@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { hasSandboxAdapter, isStrictSandbox } from "./sandbox/registry.ts";
 import { randomUUID } from "node:crypto";
 import { pathInside, permissionOwner, principalFingerprint, resourceFingerprint } from "./resources.ts";
 import { permissionCategory, permissionSourceKey } from "../../shared/permission-categories.ts";
@@ -6,6 +7,8 @@ import { redactSecurityResource, redactSecurityText } from "./audit.ts";
 import { extensionStorageAccess } from "./directory-access.ts";
 import { isBuiltin } from "../builtin-trust.ts";
 import { agentResourceReadPath } from "../agent-resources.ts";
+import { installedPackageReadPath } from "../extension-code.ts";
+import { resourcesDir } from "../paths.ts";
 import type {
   AuthorizationResult,
   Capability,
@@ -80,6 +83,7 @@ export function evaluateCapabilityRequest(
   const category=permissionCategory(request.capability);
   const preference=category?policy.sourcePermissions?.[permissionSourceKey(permissionOwner(request))]?.[category]:undefined;
   const pathResource = request.resource?.kind === "path" ? request.resource : undefined;
+  const unrestrictedLocalAgent = request.constraints?.unrestrictedLocalAgent === true;
   const storageAccess = pathResource && ["fs.read", "fs.write"].includes(request.capability)
     ? extensionStorageAccess(request.constraints, pathResource.path, request.principal.projectPath) : undefined;
   for (const rule of rules) matchedRuleIds.push(rule.id);
@@ -87,16 +91,23 @@ export function evaluateCapabilityRequest(
 
   if (request.constraints?.readOnly && request.capability !== "fs.read") {
     reason = "本次任务仅允许读取资料";
+  } else if (!unrestrictedLocalAgent && pathResource && request.capability === "fs.write"
+    && pathInside(resourcesDir, pathResource.path, request.principal.projectPath)) {
+    // This boundary precedes permission rules, grants, trusted mode and roots.
+    reason = "System resources are read-only";
+  } else if (!unrestrictedLocalAgent && request.resource?.kind === "command" && request.resource.cwd
+    && pathInside(resourcesDir, request.resource.cwd, request.principal.projectPath)) {
+    reason = "System resources cannot be used as a writable command directory";
   } else if (pathResource && request.constraints?.roots && !storageAccess && !request.constraints.roots.some(root => pathInside(root, pathResource.path, request.principal.projectPath))) {
     reason = "资源路径超出本次调用的文件范围";
   } else if (matchesAnyCapability(policy.hardDeny, request.capability)) {
     reason = "此能力属于安装级硬性禁止项";
-  } else if (storageAccess === "read" && request.capability === "fs.write") {
+  } else if (!unrestrictedLocalAgent && storageAccess === "read" && request.capability === "fs.write") {
     reason = "System extension data is read-only";
   } else if (storageAccess) {
     effect = "allow";
     reason = "扩展自有数据目录";
-  } else if (pathResource && !agentResourceReadPath(request) && policy.projectRoots?.length
+  } else if (pathResource && !agentResourceReadPath(request) && !installedPackageReadPath(request) && policy.projectRoots?.length
     && !policy.projectRoots.some((root) => pathInside(root, pathResource.path, request.principal.projectPath))) {
     reason = "资源路径超出项目授权根目录";
   } else if (preference) {
@@ -170,11 +181,11 @@ export function mergeConstraints(policy: SecurityPolicy, request: CapabilityRequ
   const constraints = { ...(request.constraints ?? {}) };
   const policyBackend = policy.runner?.defaultBackend;
   if (policyBackend && !constraints.runner) constraints.runner = policyBackend;
-  if (policyBackend === "isolated-strict" && !["isolated-strict", "container", "linux-sandbox", "macos-sandbox", "windows-sandbox"].includes(constraints.runner ?? "")) {
+  if (policyBackend === "isolated-strict" && hasSandboxAdapter(constraints.runner ?? "") && !isStrictSandbox(constraints.runner ?? "")) {
     // A caller-supplied local/cgroup/namespace backend cannot weaken a strict policy.
     constraints.runner = "isolated-strict";
   }
-  if (policy.projectRoots?.length && !agentResourceReadPath(request)) {
+  if (policy.projectRoots?.length && !agentResourceReadPath(request) && !installedPackageReadPath(request)) {
     const projectRoots = policy.projectRoots;
     constraints.roots = constraints.roots === undefined ? [...projectRoots]
       : [...new Set(constraints.roots.flatMap(root => projectRoots.flatMap(projectRoot => {

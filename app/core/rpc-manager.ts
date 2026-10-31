@@ -9,7 +9,6 @@ import {
   createAgentSessionFromServices,
   createAgentSessionServices,
   createBashToolDefinition,
-  createPowerShellToolDefinition,
   createReadToolDefinition,
   createLsToolDefinition,
   SessionManager,
@@ -21,7 +20,7 @@ import {
 import { type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   agentDir,
-  sessionDir
+  projectSessionDir
 } from "./paths.ts";
 import { projectSessionTreeForTransport } from "./history-images.ts";
 import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
@@ -41,6 +40,7 @@ import { compactionErrorMessage } from "../shared/compaction-errors.ts";
 import { installLargeToolResultPruning, type HistoricalToolResultPruneStats } from "./context-pruning.ts";
 import { archiveHistoricalToolText } from "./context-pruning-artifacts.ts";
 import { installConfiguredChatAdapters, refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
+import { readDefaultChatModel } from "./model-config.ts";
 import { registerConfiguredVirtualModels } from "./model-routing.ts";
 import type { ModelConfigChange } from './model-config-changes.ts';
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from './project-settings.ts';
@@ -48,9 +48,10 @@ import type { UiModelCapabilityKind } from './model-config.ts';
 import { deferredMcpToolNames } from "./mcp-plan.ts";
 import { createPinoryBashOperations } from "./security/pi-bash.ts";
 import { pathKey } from "./path-utils.ts";
-import { isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
+import { extensionDataSegments, isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
 import { DEFAULT_COMPACTION_SETTINGS } from "@earendil-works/pi-coding-agent";
 import { getCompactionRuntimeState } from "./pi-extensions/compaction/index.ts";
+import { installAgentToolTaskGate } from "./project-execution-gate.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 
@@ -75,7 +76,7 @@ export interface AgentEvent {
 export type PiRpcEvent = AgentEvent;
 type EventListener = (event: AgentEvent) => void;
 type ThinkingLevel = ModelThinkingLevel;
-const allCodingToolNames = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
+const allCodingToolNames = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const allCodingToolNameSet = new Set<string>(allCodingToolNames);
 // AgentSessionWrapper
 // Wraps AgentSession with the same interface the rest of the app expects
@@ -101,6 +102,7 @@ export class AgentSessionWrapper {
     this.inner = inner;
     this.bashOperations = bashOperations;
     if (inner.agent) {
+      installAgentToolTaskGate(inner.agent, inner.sessionManager.getCwd());
       installLargeToolResultPruning(inner.agent, () => this.compressOldToolResults, {
         artifactIsAvailable: async artifactPath => {
           try {
@@ -155,7 +157,7 @@ export class AgentSessionWrapper {
     this.modelConfigRefreshPending = false;
     this.modelConfigRefreshPromise = (async () => {
       try {
-        await refreshConfiguredChatAdapters(this.inner.modelRuntime);
+        await refreshConfiguredChatAdapters(this.inner.modelRuntime, this.inner.sessionManager.getCwd());
         const current = this.inner.model;
         const next = current && this.inner.modelRuntime.getModel(current.provider, current.id);
         if (next) this.inner.agent.state.model = next;
@@ -178,7 +180,8 @@ export class AgentSessionWrapper {
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       if (!this._alive) return;
-      if (this.inner.isStreaming || this.inner.isCompacting || hasActiveMediaTaskForSession(this.sessionId)) {
+      const projectDir = this.inner.sessionManager?.getCwd?.();
+      if (this.inner.isStreaming || this.inner.isCompacting || projectDir && hasActiveMediaTaskForSession(this.sessionId, projectDir)) {
         this.resetIdleTimer();
         return;
       }
@@ -270,7 +273,7 @@ export class AgentSessionWrapper {
   isStaleWithSessionFile(filePath: string): boolean {
     if (!this._alive || this.inner.isStreaming || this.inner.isCompacting) return false;
     try {
-      const fileLeafId = SessionManager.open(filePath, sessionDir).getLeafId();
+      const fileLeafId = SessionManager.open(filePath, dirname(filePath)).getLeafId();
       return fileLeafId !== this.inner.sessionManager.getLeafId();
     } catch {
       return false;
@@ -572,7 +575,8 @@ export class AgentSessionWrapper {
       const skill = skillsByName.get(skillName);
       if (!skill) throw new Error(`Skill is unavailable in this session: ${skillName}`);
       const body = stripFrontmatter(readFileSync(skill.filePath, "utf8")).trim();
-      return `<skill name="${skill.name}" location="${skill.filePath}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
+      const skillDataPath = [".pi", "data", ...extensionDataSegments(skill.name, "skill")].join("/");
+      return `<skill name="${skill.name}" location="${skill.filePath}" data-directory="${skillDataPath}">\nReferences are relative to ${skill.baseDir}. Skill-owned persistent data, when needed, belongs in ${skillDataPath} relative to the project root.\n\n${body}\n</skill>`;
     });
     return [...skillBlocks, command.message].filter(Boolean).join("\n\n");
   }
@@ -643,7 +647,7 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
 export function hasBusyRpcSessions(projectDirs: string[], exceptSessionId?: string): boolean {
   const paths = new Set(projectDirs.map(pathKey));
   return [...getLocks().keys()].some(id => id !== exceptSessionId && paths.has(globalThis.__piStartProjects?.get(id) ?? "")) || [...getRegistry().values()].some(session => session.sessionId !== exceptSessionId
-    && paths.has(pathKey(session.inner.sessionManager.getCwd())) && (session.inner.isStreaming || session.inner.isCompacting || hasActiveMediaTaskForSession(session.sessionId)));
+    && paths.has(pathKey(session.inner.sessionManager.getCwd())) && (session.inner.isStreaming || session.inner.isCompacting || hasActiveMediaTaskForSession(session.sessionId, session.inner.sessionManager.getCwd())));
 }
 
 export async function destroyAllRpcSessions(): Promise<void> {
@@ -675,11 +679,12 @@ export async function invalidateRpcSessionsForCwd(cwd: string): Promise<void> {
   await Promise.allSettled(sessions.map((session) => session.invalidateForReload()));
 }
 
-export async function applyRpcModelConfigChange(change: ModelConfigChange): Promise<void> {
+export async function applyRpcModelConfigChange(change: ModelConfigChange, projectDir?: string): Promise<void> {
   const pendingStarts = await Promise.allSettled([...getLocks().values()]);
   const sessions = new Set(getRegistry().values());
   for (const pending of pendingStarts) if (pending.status === 'fulfilled') sessions.add(pending.value.session);
-  await Promise.allSettled([...sessions].map(session => session.applyModelConfigChange(change)));
+  await Promise.allSettled([...sessions].filter(session => !projectDir || pathKey(session.inner.sessionManager.getCwd()) === pathKey(projectDir))
+    .map(session => session.applyModelConfigChange(change)));
 }
 
 export async function invalidateRpcSessionsForCapabilities(kinds: UiModelCapabilityKind[]): Promise<void> {
@@ -717,6 +722,8 @@ export async function startRpcSession(
 
   const starting = (async () => {
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+    const defaultChatModel = readDefaultChatModel(cwd);
+    if (defaultChatModel) settingsManager.applyOverrides({ defaultProvider: defaultChatModel.provider, defaultModel: defaultChatModel.modelId });
     // Host background requests are opt-in; Pi 1.0 otherwise warms caches with model calls.
     const reloadSettings = settingsManager.reload.bind(settingsManager);
     settingsManager.reload = async () => {
@@ -736,11 +743,11 @@ export async function startRpcSession(
       settingsManager,
       resourceLoaderOptions
     });
-    await installConfiguredChatAdapters(services.modelRuntime);
+    await installConfiguredChatAdapters(services.modelRuntime, cwd);
     registerConfiguredVirtualModels(services.modelRuntime, cwd);
     const sessionManager = options.temporary ? SessionManager.inMemory(cwd, { id: sessionId }) : sessionFile
-      ? SessionManager.open(sessionFile, sessionDir)
-      : SessionManager.create(cwd, sessionDir, options.newSessionId ? { id: options.newSessionId } : undefined);
+      ? SessionManager.open(sessionFile, dirname(sessionFile))
+      : SessionManager.create(cwd, projectSessionDir(cwd), options.newSessionId ? { id: options.newSessionId } : undefined);
     if (sessionFile) {
       const pathResolution = resolveSessionEntryPath(sessionManager.getEntries(), sessionManager.getLeafId());
       if (pathResolution.recovered && pathResolution.continuationLeafId) {
@@ -749,9 +756,10 @@ export async function startRpcSession(
     }
 
     const initialTools = toolNames?.length === 0 ? [] : undefined;
-    const skillFiles = () => services.resourceLoader.getSkills().skills.map(skill => skill.filePath);
-    const bashOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "pi", shell: "bash", skillFiles });
-    const powershellOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "pi", shell: "powershell", skillFiles });
+    const loadedSkills = () => services.resourceLoader.getSkills().skills;
+    const skillFiles = () => loadedSkills().map(skill => skill.filePath);
+    const skillPackages = () => loadedSkills().map(skill => ({ id: skill.name, filePath: skill.filePath }));
+    const bashOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "pi", skillFiles, skillPackages });
     const { session: inner } = await createAgentSessionFromServices({
       services,
       sessionManager,
@@ -760,8 +768,7 @@ export async function startRpcSession(
         { ...createReadToolDefinition(cwd), executionMode: "parallel" },
         { ...createLsToolDefinition(cwd), executionMode: "parallel" },
         ...createManagedSearchTools(cwd, { agentDir, skillFiles }),
-        createBashToolDefinition(cwd, { operations: bashOperations }),
-        createPowerShellToolDefinition(cwd, { operations: powershellOperations })
+        createBashToolDefinition(cwd, { operations: bashOperations })
       ] as any
     });
     const typedInner = inner as AgentSessionLike;
@@ -773,7 +780,7 @@ export async function startRpcSession(
       inner.setActiveToolsByName(withLoadedExtensionTools(typedInner, toolNames));
     }
 
-    const rpcBashOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "rpc", shell: "bash", skillFiles });
+    const rpcBashOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "rpc", skillFiles, skillPackages });
     const wrapper = new AgentSessionWrapper(typedInner, rpcBashOperations);
     wrapper.start();
 

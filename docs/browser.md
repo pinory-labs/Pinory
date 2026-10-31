@@ -1,94 +1,74 @@
-# 浏览器平台与浏览器插件
+# 浏览器 App
 
-Pinory 的浏览器由两层组成：Core 提供通用的 Browser Platform，`pinory-browser` 提供浏览器自动化能力。浏览器不是一个特殊的 Core MCP 工具集合，也不是一个独立的 Browser App。
+浏览器是内置 App `pinory-browser`，同时提供界面、59 个 MCP 工具和同名 Skill。Core 不再提供固定浏览器右栏、`/api/browser` 或 `/api/display/ws`。从应用列表打开“浏览器”，即可观看任务、接管操作和管理账号。
 
-## 职责边界
+## 代码边界
 
-| 层 | 负责 | 不负责 |
-| --- | --- | --- |
-| Core Browser Platform | Chrome 与 Fingerprint Chromium Provider；浏览器运行时、可执行文件、完整性校验、启动/连接/停止、会话所有权、CDP 连接、显示租约和右侧浏览器面板 | 账号业务、指纹策略、站点 Workflow、浏览器操作工具、录制与回放规则 |
-| `pinory-browser` 插件 | 通过普通插件 MCP 暴露浏览器工具和同名 `pinory-browser` Skill；选择 Provider；保存账号、Profile、seed、代理、时区、伪装开关和站点范围；实现页面操作、下载上传、Workflow、录制与回放 | 自己安装或维护 Core 的浏览器运行时；绕过 Core 的会话和显示边界 |
-| App | 在插件能力之上提供 UI 和交互 | 不能把浏览器业务规则重新写进 Core |
+| 内容 | 位置 |
+| --- | --- |
+| App 清单、工具、账号、Workflow、Skill | `resources/apps/pinory-browser/` |
+| App 界面与普通 HTTP / WebSocket 入口 | `resources/apps/pinory-browser/ui/`、`runtime/` |
+| 项目 Worker 所有权、授权与显示票据宿主桥 | `app/builtin-apps/browser/` |
+| 通用能力授权、执行适配器、App 连接与 SDK | `app/core/` |
 
-Core 的 Provider 是运行时能力，不等于插件的配置模型。Core 可以知道一个 Provider 是否支持 Chromium、是否支持附加 CDP，以及如何启动它；Core 不应该知道 `fingerprintSeed`、Canvas 策略或某个账号的站点规则。插件把这些配置保存在自己的数据作用域中，并以不透明的 Profile 引用请求一个浏览器会话。
+浏览器宿主桥需要创建受管进程、使用凭证代理并验证 App 连接，因此随宿主构建，独立于 Core 的通用模块。工具 schema、站点操作、指纹策略、账号与 Workflow 都由 App 包管理。`browser.control` 是浏览器能力标识，`pinory.browser` 是 App 调用宿主桥的 SDK 接口；不保留旧插件入口。
 
-## Provider 与身份配置
+## 会话与界面
 
-Core 固定提供两个 Provider：
+每个项目复用一个受管 Browser Worker。MCP 使用普通 App server facade，经 `pinory.browser.call` 转发给项目 Worker；断开 MCP 或关闭 App 界面不会停止浏览器或工作流。关闭界面会释放观看连接与人工接管租约。明确停用或卸载浏览器 App、关闭项目或退出 Pinory 才回收对应 Worker。
 
-- `chrome`：所有平台均优先使用明确指定的浏览器路径，其次使用 runtime 中已有的 Chromium，最后使用系统 Chrome/Chromium；均不存在时自动下载到 runtime。明确指定 CDP URL 时通过 `browser_connect` 直接连接。
-- `fingerprint`：使用 Pinory 管理的 Fingerprint Chromium 运行时。运行时下载、版本固定、SHA-256 校验和进程生命周期由 Core 负责。
+画面流的读取连接不占项目任务名额；打开画面和每次键鼠输入都经过项目任务门禁。项目执行边界换代时，已提交的输入先完成，随后旧 Worker 和画面流一起关闭；新环境就绪后由界面重新连接，不会把旧流接到新容器。
 
-插件决定业务上使用哪个 Provider，并管理自己的身份配置：
+浏览器 App 统一处理 CDP 连接故障。只读页面列表 `/json/list` 遇到短暂连接错误时最多请求三次；HTTP 错误响应和无效 JSON 直接失败。单次 HTTP 超时覆盖连接和读取完整响应。连接仍不可用时，工具与 Workflow 记录浏览器运行故障、CDP 接口和受限网络错误码；Workflow 停止，不以步骤重试或 `onError: continue` 重放点击、输入或提交。开发后端默认不监视源码自动重启，避免修改代码时连带关闭项目浏览器。
 
-- 账号 ID 与账号作用域（项目或全局）。
-- Profile 名称和持久化目录引用。
-- Fingerprint seed、时区、语言、GPU/Canvas 等策略。
-- 代理、允许的站点和交互模式。
+两个 Agent 或对话可以同时使用浏览器。宿主用真实对话身份区分浏览器会话，因此双方都使用 session=default 也不会冲突；工具返回的会话名仍是调用者自己使用的名字。同一项目内，同一账号 Profile 的并发启动共用一次启动和同一个浏览器进程，每个逻辑会话拥有独立标签页、弹窗、元素引用、Workflow 状态、下载事件及人工接管租约。关闭一个逻辑会话只关闭它的页面，最后一个会话退出才关闭浏览器并释放 Profile。
 
-这些字段不能被 Core 的通用平台合同扩展成一套账号设置。Core 接收的 Profile 只有插件拥有的 `id` 和 `scope`，因此卸载插件不会损坏 Core；卸载插件也不会自动删除它的数据。
+同一个 Profile 共享账号登录、Cookie 和站点存储；不同账号需使用不同 Profile。不同项目仍各自运行 Worker，不能让不同 Worker 同时写同一个全局 Profile。界面按逻辑会话显示所属页面；多个会话共用有头进程时采用逐页 CDP 画面和输入，避免共享桌面的当前窗口焦点影响其他会话。
 
-## 交互模式与窗口模式
+Worker 是“接收并执行任务的工作单元”的统称。普通 App 模块在本机可信模式下可以是 Node 内的独立线程，在严格隔离模式下是沙箱中的受管进程。Browser Worker 则始终是项目专属 Node 进程，负责接收浏览器命令、运行 Workflow 和管理会话；它启动的 Chrome / 指纹 Chromium 是另外的真实浏览器进程。Worker 本身不代表 Docker，也不代表独立内核。
 
-`browser_launch` 的 `interactionMode` 可以省略。优先级为本次显式参数 → 账号保存的交互模式 → 默认 `humanized`（模拟人工）。显式指定 `humanized` 或 `direct` 只覆盖本次浏览器会话，不修改账号设置；例如账号保存了 `direct`，本次传 `humanized` 仍会使用模拟人工。`browser_disposable_launch` 无持久账号，省略时默认模拟人工。
+界面使用 App 的 `serverApis.browser` 和标准 App WebSocket 通道。观看者绑定宿主签发的 App 连接、项目和会话；RFB 票据为单次使用、30 秒有效。跨窗口票据和已关闭 App 的连接会被拒绝。撤权时关闭画面并取消相应执行请求。App iframe 的 opaque Origin 由通用 App 通道验证，不单独开放浏览器端口。
 
-`headed` 与交互模式相互独立，无头浏览器也支持模拟人工。`headed=false` 使用无头模式；省略时 Windows 默认有头，其它平台按显示环境选择。Linux/Docker 显式传 `headed=true` 时，显示服务为会话启动独立的虚拟桌面，用户可在右侧浏览器面板查看和接管，无需已有物理屏幕或 `DISPLAY`。
+`browser_launch` 的交互模式按本次参数、账号设置、默认 `humanized` 的顺序选择。`headed=false` 使用无头模式；Windows 省略时默认有头，其他系统按显示环境选择。Linux / Docker 有头模式使用会话专属虚拟桌面，可通过 App 查看和接管。后台任务不需要先打开 App。
 
-## 调用流程
+`chrome` 模式依次选择明确路径、runtime 中的 Chromium、系统 Chrome / Chromium。`fingerprint` 模式使用固定版本且经过 SHA-256 校验的 Fingerprint Chromium。程序按 `runtime/browsers/<浏览器>/<版本>/<系统>-<架构>` 安装，例如 `runtime/browsers/fingerprint-chromium/150.0.7871.186/win32-x64`；普通 Chromium 使用当前 Playwright 锁定版本。安装下载缓存位于 `runtime/downloads/pinory-browser`。App 包提供代码与界面；常规发布包不携带本机已下载的大型浏览器。账号 Profile、截图、任务记录和使用锁位于 App 数据目录，不混入程序目录。
 
-1. Pinory 按普通插件规则发现 `resources/extensions/pinory-browser`、全局 `.pi/extensions` 或项目 `.pi/extensions` 中的插件。
-2. 插件的 MCP server 通过 `tools/list` 发布浏览器工具，工具限定名为 `mcp__plugin__pinory_browser__browser__*`。
-3. Agent 调用插件工具，例如 `browser_launch`。插件读取自己的账号/Profile 配置，选择 `chrome` 或 `fingerprint`，然后请求一个 Core 浏览器会话。
-4. Core 校验 Provider、会话 ID、Profile 作用域、URL、viewport 和安全边界，启动或连接浏览器并返回 CDP/显示连接信息。
-5. 后续页面操作、下载上传和 Workflow 仍由插件执行。Core 只维护会话、连接、显示租约和资源生命周期。
+普通启动只使用已安装程序，缺少时提示安装。`browser_install` 安装普通 Chromium，`fingerprint_install` 安装或更新指纹版本，也可从 App 的设置界面操作。runtime 是宿主管理的共享程序目录，下载需具备对应写入和联网权限，并遵守审批与确认。项目隔离只使用管理员准备好的运行环境，不因 `confirm=true` 获得 runtime 写入权；本机完整访问仍须遵守来源开关和父调用约束。
 
-Host SDK 提供 `pinory.browser.call(name, args, options)`，HTTP Host API 提供同名 `browser.call`，按绑定的项目和来源身份转发到浏览器执行层。这是宿主调用门面；浏览器工具 schema、超时、Skill 与 Workflow 实现仍由插件提供，不把整组页面工具注册到 Core MCP plan。
+只有项目权限仍可使用已安装的运行组件：宿主将程序作为只读运行依赖提供，业务文件范围保持原有设置。普通 Browser Worker 不获得 runtime 写入挂载，安装进程也只能写浏览器组件及下载目录。此规则与 Node、Python、其他语言环境及搜索工具共用目录写入检查，不增加“浏览器安装”权限类别。本机可信执行不提供操作系统级文件隔离；严格只读需运行在支持文件隔离的后端中。
 
-Agent 必须使用本轮工具列表中的完整名称；启用工具搜索时，可以用 `pinory_search_tools` 发现后再调用。历史记录中的工具名不代表当前仍已注册，`Tool … not found` 也不能单独证明 MCP 连接中断。宿主提供当前名称的发现提示，不注册旧名称别名。
+## 权限与兼容
 
-执行 Workflow 前，先通过 `browser_environment` 确认实时会话；不存在的会话需要先启动，不能把历史会话名当成仍在运行的浏览器。账号通过 `account_list` 发现，不假定存在名为 `default` 的账号。启动时省略账号作用域，按项目到全局查找，Profile 保留命中账号的作用域；显式指定作用域则只查询该层。找不到账号时应明确报错，不能悄悄换成其他身份。
+浏览器操作继续请求 `browser.control`，凭证使用继续请求 `secret.use`。界面和 App MCP 的来源是 `app:pinory-browser`，调用方插件或 Skill 按实际来源记录；Workflow 先验证源文件与 hash，再加入 Skill 权限链。加载 App 不等于授权浏览器操作，旧插件的授权不会自动升级为 App 授权。
 
-Workflow 在会话检查阶段失败也会记录为失败并释放本次凭证任务范围，不会一直显示执行中；尚未开始步骤的参数集保留供重新执行。需要登录凭证时，通过凭证插件的发现工具获取名称和引用，再由受控凭证链路使用，不直接读取保险库文件。查询完整性及隔离规则见 [凭证](secrets.md)。
+权限设置不再单列浏览器开关，浏览器与其他 App、MCP 工具统一显示为“调用应用与工具”。底层 `browser.control` 和历史授权类别保留执行检查及存量兼容；凭据仍单独授权。
 
-## 数据与作用域
+MCP server 名仍为 `browser`，工具参数和超时保持兼容，包括 `browser_launch`、`workflow_replay`、`workflow_resume`。当前限定名前缀为 `mcp__app__pinory_browser__browser__`；Agent 应通过当前工具发现获取完整名称，不能使用历史插件前缀。
 
-插件数据遵循通用扩展规则：
+浏览器 App 使用自己的 App 数据身份：
 
-- 项目账号/Profile：`<project>/.pi/data/plugin.pinory-browser`。
-- 全局账号/Profile：`userdata/.pi/data/plugin.pinory-browser`。
-- 浏览器程序与运行时缓存：`runtime/browsers` 或 Core 指定的运行时目录，不属于项目账号数据。
+- 项目数据：`<project>/.pi/data/app.pinory-browser/`。
+- 全局数据：`userdata/.pi/data/app.pinory-browser/`。
+- 参数集：`<project>/.pi/data/app.pinory-browser/workflow-inputs/<parameterSetId>.json`。
 
-Core 根据插件清单和安装层分配数据目录，原生入口使用 `pinory.data`，受管 MCP 入口使用注入的 `PINORY_*_DATA_DIR`，共享 SDK 的 `getExtensionDataDirectories` 读取同一上下文。`PINORY_PROJECT_DIR`、`PINORY_AGENT_DIR` 和 `PINORY_RUNTIME_DIR` 分别描述项目、全局配置和 Core 运行时位置，不能拿它们绕过已分配的数据边界。账号、Profile、工作流、运行记录、截图和控制状态保存在对应的插件数据目录下，不读取旧的 `.pi/data/pinory-browser`。明确选择全局账号时，全局层不可用就报错，不回退项目层。完整默认与分层规则见 [扩展数据作用域](plugin-data-scopes.md)。
+宿主根据浏览器 App 的安装层及 dataScopes 分配目录，并由 Runner 挂载。`weidian-price-update` 通过浏览器工具传递参数集编号，不直接拼出浏览器数据目录；其 Skill 路径必须与此 App 目录一致。项目安装的 Skill 设置 `PINORY_PROJECT_DIR` 后写入当前项目参数集。
 
-其他 Skill 向浏览器工作流传递参数时，将参数集写入 `<project>/.pi/data/plugin.pinory-browser/workflow-inputs/<parameterSetId>.json`，再把 `parameterSetId` 传给工作流工具。这是浏览器插件拥有并负责消费、清理的输入目录，不跟随调用方的全局配置目录。
+## 生命周期细节
 
-严格隔离 Runner 显式挂载插件合法声明的自有数据，不挂载整个全局配置根；项目目录限制不移除自有全局层。项目插件不能声明全局数据；全局插件可以同时使用全局和项目数据。Provider 运行时路径由 Core 映射，插件不能通过 `browserPath` 或任意路径绕过这个边界。
+浏览器主进程存活不代表页面仍可执行。所有页面和跨进程 iframe 连接启用 Inspector 崩溃通知；发生崩溃时立即终止受影响的页面请求，返回 BROWSER_PAGE_CRASHED，并清除旧元素引用，不再伪装成 Runtime.evaluate 等待超时。browser_environment 中每个会话的 pageStatus 区分 connected、crashed 和 unverified；connected 仅说明已连接页面，不能保证业务页面加载或登录完成。
 
-## 右侧浏览器面板
+页面崩溃后，其他逻辑会话继续使用各自的连接。明确调用 browser_open 导航当前页或新开标签页，可以复用原 Profile 恢复，无需重启整个浏览器。附加到已经崩溃的页面也能先识别崩溃状态，不会卡在 Runtime.enable。平台不自动刷新、重新登录或重放业务动作；失败前已执行的操作不视为已回滚。
 
-右侧面板是 Core 提供的显示能力，不是浏览器业务插件的替代品。它可以显示当前会话、接受受控的人工接管输入、展示连接状态；浏览器插件卸载后，面板仍可以显示平台状态和已有会话的清理结果，但不会凭空提供页面操作工具。面板关闭只释放显示租约，不停止仍被 Agent 使用的会话。
+新建标签失败时不会自动再次请求同一个地址；必须先确认失败前的业务状态，再由用户决定是否重试。新标签连接失败时保留原有页面连接，面板接管期间使用独立连接，Agent 仍受接管约束。
+
+Workflow 遇到页面崩溃、CDP 命令超时、连接中断或结果不确定的操作时直接停止，即使步骤配置了多次尝试或出错继续，也不重放该步骤或进入后续步骤。失败报告的页面信息读取使用短期限，不能在后台继续积累长时间等待的诊断请求。
+
+浏览器面板清除崩溃页的旧截图，显示明确的崩溃提示；用户接管后可点击“恢复页面”。崩溃状态跟随实际显示的标签页，不能将同一会话中的其他健康标签也标记为崩溃。错误处理按 CDP 页面与会话划分；若 Chromium 的同一渲染进程承载多个页面并一起崩溃，则分别报告这些页面的真实状态，不承诺原生进程级的崩溃隔离。
 
 停止受管浏览器时，CDP 断开不代表进程及 Profile 句柄已经释放。停止流程等待实际进程退出；Windows 同时检查 Chromium 的锁文件是否可写，确认后再释放宿主的 Profile 所有权。一次性会话还需完成临时 Profile 删除，失败时保留真实清理状态并报告原因，不能声称停止成功后立即复用仍被占用的目录。附加到用户自行启动的浏览器不执行这类进程和 Profile 删除。
+
+正常停止项目 Worker 时，宿主先请求 Worker 关闭浏览器、释放 Profile，再回收沙箱；收尾超时仍有强制终止保障。所有权记录包含进程所在主机标识，不能拿新容器中碰巧相同的 PID 判断旧浏览器是否存活。Linux 启动前只在持有 Profile 独占锁时检查 Chromium 的 Singleton 锁：本命名空间确认进程已退出，或宿主通过容器引擎确认旧容器确实不存在后，才删除三个瞬态符号链接；保留登录和 Profile 数据。Docker 不可用、权限不足、旧容器仍存在或归属不明时不解锁。
 
 关闭单个页面通过独立的浏览器管理连接执行，页面销毁不应使关闭指令丢失回执；确认目标已消失后再切回指定页面。管理连接仍遵守手动接管检查，调用结束即关闭。CDP 的并发建连共用一次握手，握手失败和页面初始化失败均释放连接；重连后旧连接的消息和关闭事件不能干扰新的请求。断开时立即结束所属请求和事件等待，不自动重发结果不明的操作。
 
 若进程退出或 Profile 解锁尚未完成，停止请求会报告仍在清理，随后自动重试清理检查。后台清理检查不会重新连接该会话；确认清理结束后才解除会话和 Profile 的占用。启动失败后的残留资源也采用相同规则。
-
-## 开发约定
-
-- 新的浏览器能力先判断它是 Provider/会话/显示基础设施，还是页面业务工具。前者进入 Core Platform，后者进入 `pinory-browser` 插件。
-- 插件不得直接启动 Core 管理的浏览器进程，也不得复制一份 CDP、Profile 锁或显示服务。
-- Core 不读取和解释插件的 Workflow schema、站点规则或指纹策略。
-- 插件可以卸载、禁用或替换，Core 仍能启动、管理和清理浏览器 Provider。
-- 浏览器 App 若将来需要 UI，应作为 `pinory-browser` 的 App 超集接入，不另建一套浏览器运行时。
-
-相关实现：
-
-| 内容 | 位置 |
-| --- | --- |
-| 浏览器会话与运行时合同 | app/core/browser/ 中实际使用的类型和实现；不另维护未接入的 Provider 接口 |
-| Core 显示与连接平台 | `app/core/browser/`、`app/server/browser-display-bridge.ts` |
-| 浏览器插件 manifest 与 MCP server | `resources/extensions/pinory-browser/plugin.json`、`resources/extensions/pinory-browser/mcp/server.mjs` |
-| 插件浏览器工具、账号和 Workflow | `resources/extensions/pinory-browser/lib/` |
-| 浏览器 Skill | `resources/extensions/pinory-browser/skills/pinory-browser/` |
-| Core 右侧面板 | `app/ui/components/BrowserPanel.vue`、`app/ui/app/browser-display.ts` |

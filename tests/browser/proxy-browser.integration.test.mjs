@@ -11,8 +11,8 @@ const root = mkdtempSync(join(tmpdir(), "pi-browser-proxy-integration-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
 process.env.PINORY_PROJECT_DIR = root;
 const authorization = `Basic ${Buffer.from("browser-user:browser-pass").toString("base64")}`;
-const { BrowserManager, discoverChrome } = await import(`../../resources/extensions/pinory-browser/lib/browser-manager.mjs?proxy=${Date.now()}`);
-const { saveAccount } = await import(`../../resources/extensions/pinory-browser/lib/storage.mjs?proxy=${Date.now()}`);
+const { BrowserManager, discoverChrome } = await import(`../../resources/apps/pinory-browser/lib/browser-manager.mjs?proxy=${Date.now()}`);
+const { saveAccount } = await import(`../../resources/apps/pinory-browser/lib/storage.mjs?proxy=${Date.now()}`);
 
 async function listen(server) {
   await new Promise((resolve, reject) => {

@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
+import { resolveVersionedRuntimeDirectory } from "../../resources/extension-runtime/runtime-environment.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { executeProcess } from "../../resources/extension-runtime/runtime-manager.mjs";
 import { isolatedEnvironment, verificationReport, verificationTemp } from "./context.mjs";
@@ -25,7 +26,8 @@ try {
   const npm = join(dirname(process.execPath), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js");
   const install = await executeProcess(process.execPath, [npm, "install", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: source, env, timeoutMs: 300000 });
   assert.equal(install.code, 0, install.stderr);
-  const go = process.env.PINORY_GO ?? join(installation, "runtime/go/bin", process.platform === "win32" ? "go.exe" : "go");
+  const goRuntime = resolveVersionedRuntimeDirectory(join(installation, "runtime"), "go");
+  const go = process.env.PINORY_GO ?? join(goRuntime ?? join(installation, "runtime", "go", "1.27.2", `${process.platform}-${process.arch}`), "bin", process.platform === "win32" ? "go.exe" : "go");
   const built = await executeProcess(process.execPath, ["build.mjs", ...(native ? ["--native"] : [])], {
     cwd: source, env: { ...env, ...(native ? { PINORY_GO: go } : {}) }, timeoutMs: 300000 });
   assert.equal(built.code, 0, built.stderr);

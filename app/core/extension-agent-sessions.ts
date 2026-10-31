@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostStateDir } from "./paths.ts";
 import { pathKey } from "./path-utils.ts";
 
 type Owner = { projectDir: string; extensionId: string; extensionKind: "app" | "plugin" };
@@ -9,7 +8,7 @@ export type AppSessionBinding = { file: string; sessionId: string; initialized: 
 /** The business key is scoped by project and package, never by the selected host chat or view. */
 export function reserveAppAgentSession(owner: Owner, key: string): AppSessionBinding {
   const identity = JSON.stringify([pathKey(owner.projectDir), owner.extensionKind, owner.extensionId, key]);
-  const dir = join(hostStateDir, "app-agent-sessions");
+  const dir = join(owner.projectDir, ".pi", "app-agent-sessions");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${createHash("sha256").update(identity).digest("hex")}.json`);
   const binding = { identity, sessionId: randomUUID(), initialized: false };

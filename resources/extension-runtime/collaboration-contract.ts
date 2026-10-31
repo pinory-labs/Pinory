@@ -13,7 +13,7 @@ export type CollaborationTask = {
   messageId: string; title: string; instruction: string; fingerprint: string; permissionConfirmed?: boolean;
   background?: boolean;
   permissionTaskId?: string;
-  executionConstraints?: {readOnly?:boolean;network?:"allow"|"deny"|"proxy";timeoutMs?:number;maxOutputBytes?:number;maxMemoryBytes?:number;maxProcesses?:number;runner?:"local"|"restricted-local"|"linux-cgroup"|"linux-namespace"|"linux-sandbox"|"macos-sandbox"|"container"|"windows-sandbox"|"isolated-strict";containerImage?:string;containerUser?:string;allowedEnvironment?:string[]};
+  executionConstraints?: {readOnly?:boolean;network?:"allow"|"deny"|"proxy";timeoutMs?:number;maxOutputBytes?:number;maxMemoryBytes?:number;maxProcesses?:number;runner?:string;containerImage?:string;containerUser?:string;allowedEnvironment?:string[]};
   members: Array<{ projectId: string; projectName: string; purpose: CollaborationPurpose }>;
   status: "preparing" | "running" | "completed" | "cancelled" | "needs_attention";
   branches: CollaborationBranch[]; revision: number; updatedAt: number; createdAt: number;

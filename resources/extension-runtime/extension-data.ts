@@ -94,12 +94,27 @@ export function findExtensionDataRecord<T>(data: ExtensionDataDirectories, selec
   return null;
 }
 
-/** Empty values explicitly mark unavailable layers and override configured worker environment values. */
+/** Managed processes receive the same directory map exposed as `pinory.data`. */
 export function extensionDataEnvironment(id: string, kind: ExtensionKind, data: ExtensionDataDirectories): Record<string, string> {
-  return { PINORY_EXTENSION_ID: id, PINORY_EXTENSION_KIND: kind,
-    PINORY_DATA_DIR: data.default ?? "", PINORY_PROJECT_DATA_DIR: data.project ?? "",
-    PINORY_GLOBAL_DATA_DIR: data.global ?? "", PINORY_SYSTEM_DATA_DIR: data.system ?? "",
-    PINORY_GLOBAL_DEFAULTS_DIR: data.globalDefaults ?? "", PINORY_SYSTEM_DEFAULTS_DIR: data.systemDefaults ?? "" };
+  return { PINORY_EXTENSION_ID: id, PINORY_EXTENSION_KIND: kind, PINORY_DATA_DIRS: JSON.stringify(data) };
+}
+
+/** Parse the single data-directory environment contract used by managed processes. */
+export function parseExtensionDataEnvironment(value: string | undefined): ExtensionDataDirectories {
+  if (value === undefined) throw new Error("Managed extension is missing PINORY_DATA_DIRS");
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); }
+  catch { throw new Error("Managed extension has invalid PINORY_DATA_DIRS JSON"); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Managed extension has invalid PINORY_DATA_DIRS object");
+  const allowed = new Set<DataDirectoryKey>(["project", "global", "system", "default", "globalDefaults", "systemDefaults"]);
+  const result: Partial<Record<DataDirectoryKey, string>> = {};
+  for (const [key, path] of Object.entries(parsed)) {
+    if (!allowed.has(key as DataDirectoryKey) || typeof path !== "string" || !path) {
+      throw new Error("Managed extension has invalid PINORY_DATA_DIRS entry");
+    }
+    result[key as DataDirectoryKey] = path;
+  }
+  return Object.freeze(result);
 }
 
 /** One directory immediately under .pi/data; kinds cannot share private data. */

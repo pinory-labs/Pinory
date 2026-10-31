@@ -7,8 +7,8 @@ import { join } from "node:path";
 const root = mkdtempSync(join(tmpdir(), "pi-browser-security-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
 process.env.PINORY_PROJECT_DIR = root;
-const { callTool, manager } = await import(`../../resources/extensions/pinory-browser/lib/tools.mjs?security=${Date.now()}`);
-const { validateBrowserUrl } = await import(`../../resources/extensions/pinory-browser/lib/browser-manager.mjs?security=${Date.now()}`);
+const { callTool, manager } = await import(`../../resources/apps/pinory-browser/lib/tools.mjs?security=${Date.now()}`);
+const { validateBrowserUrl } = await import(`../../resources/apps/pinory-browser/lib/browser-manager.mjs?security=${Date.now()}`);
 
 test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 

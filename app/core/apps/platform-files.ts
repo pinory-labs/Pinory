@@ -35,8 +35,18 @@ export async function appProjectFiles(input: { projectDir: string; definition: A
       targets: targets.map(({ key, label, icon }) => ({ key, label, icon })) };
   }
   if (isList) {
-    const entries = readdirSync(path, { withFileTypes: true }).filter(entry => !entry.isSymbolicLink() && ![".pi", ".git"].includes(entry.name.toLowerCase())).sort((a,b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
-    return { path: fileReference(input.projectDir, path), entries: entries.slice(0, 1000).map(entry => ({ name: entry.name, directory: entry.isDirectory(), path: fileReference(input.projectDir, join(path, entry.name)) })), truncated: entries.length > 1000 };
+    const allCandidates = readdirSync(path, { withFileTypes: true }).filter(entry => !entry.isSymbolicLink())
+      .sort((a,b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+    const candidates = allCandidates.slice(0, 1000);
+    const readable = new Set<string>();
+    for (let offset = 0; offset < candidates.length; offset += 500) {
+      const result = await hostFiles().request({ action: "inspect", paths: candidates.slice(offset, offset + 500).map(entry => join(path, entry.name)) }) as {
+        entries: Array<{ path: string; canRead: boolean }>;
+      };
+      for (const entry of result.entries) if (entry.canRead) readable.add(entry.path);
+    }
+    const entries = candidates.filter(entry => readable.has(join(path, entry.name)));
+    return { path: fileReference(input.projectDir, path), entries: entries.map(entry => ({ name: entry.name, directory: entry.isDirectory(), path: fileReference(input.projectDir, join(path, entry.name)) })), truncated: allCandidates.length > 1000 };
   }
   if (write) {
     if (typeof input.contentBase64 !== "string" || input.contentBase64.length > Math.ceil(maxBytes / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(input.contentBase64)) throw new Error("文件内容无效或超过 15 MB");

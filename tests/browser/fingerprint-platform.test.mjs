@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fingerprintBuild, supportsFingerprintPlatform } from "../../resources/extensions/pinory-browser/lib/fingerprint-build.mjs";
+import { fingerprintBuild, supportsFingerprintPlatform } from "../../resources/apps/pinory-browser/lib/fingerprint-build.mjs";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { installedFingerprintVersion } from "../../resources/extensions/pinory-browser/lib/fingerprint-installation.mjs";
+import { installedFingerprintVersion } from "../../resources/apps/pinory-browser/lib/fingerprint-installation.mjs";
 
 test("an old or unknown installation is never reported as the download version", () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-fingerprint-version-"));

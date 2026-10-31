@@ -19,6 +19,8 @@ test('HTTP process releases its Runner while waiting for Agent, then finalizes o
   settings.plugins = { entries: { ...disabled('../../resources/extensions/'), 'http-agent': { enabled: true, backgroundEnabled: true } } };
   settings.retry = { enabled: false }; writeFileSync(settingsFile, JSON.stringify(settings));
   const projectDir = join(root, 'project'), pkg = join(projectDir, '.pi/extensions/http-agent'); mkdirSync(pkg, { recursive: true });
+  const { writeProjectRuntimeSettings } = await import('./project-settings.ts');
+  writeProjectRuntimeSettings(projectDir, { executionMode: 'host-unrestricted' });
   writeFileSync(join(projectDir, '.pi/settings.json'), JSON.stringify({ pinory: { approvalMode: 'trusted' },
     plugins: { entries: { 'http-agent': { enabled: true, backgroundEnabled: true } } } }));
   writeFileSync(join(pkg, 'plugin.json'), JSON.stringify({ id: 'http-agent', lifecycle: 'project',
@@ -28,12 +30,13 @@ test('HTTP process releases its Runner while waiting for Agent, then finalizes o
     import {createServer} from 'node:http'; import {writeFileSync} from 'node:fs'; import {join} from 'node:path';
     async function handle(q,r){let body='';for await(const c of q)body+=c;const input=JSON.parse(body||'{}');let result={};
       if(q.url==='/run'){
-        if(input.continuation)writeFileSync(join(process.env.PINORY_DATA_DIR,'result.json'),JSON.stringify({...input.continuation,pid:process.pid}));
+        const data=JSON.parse(process.env.PINORY_DATA_DIRS).default;
+        if(input.continuation)writeFileSync(join(data,'result.json'),JSON.stringify({...input.continuation,pid:process.pid}));
         else {
           const response=await fetch(process.env.PINORY_HOST_URL+'/v1/call/agent.start',{method:'POST',headers:{authorization:'Bearer '+process.env.PINORY_HOST_TOKEN,'content-type':'application/json','x-pinory-context':q.headers['x-pinory-context']},
             body:JSON.stringify({text:'http-durable-test',session:{mode:'temporary'},tools:false,output:'final',background:{stepId:'reply',state:{businessId:'http-one'}}})});
           if(!response.ok)throw Error(await response.text());const {result:work}=await response.json();
-          writeFileSync(join(process.env.PINORY_DATA_DIR,'first-pid'),String(process.pid));result={waitFor:{requestId:work.id}};
+          writeFileSync(join(data,'first-pid'),String(process.pid));result={waitFor:{requestId:work.id}};
         }
       }r.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(result));
     }
@@ -41,8 +44,8 @@ test('HTTP process releases its Runner while waiting for Agent, then finalizes o
     server.listen(0,'127.0.0.1',()=>console.log('PINORY_READY '+JSON.stringify({port:server.address().port})));
   `);
   const bg = await import('./extension-background.ts'), modules = await import('./extension-module-host.ts');
-  const { destroyAllRpcSessions } = await import('./rpc-manager.ts'), { hostStateDir } = await import('./paths.ts');
-  const statuses = () => { const db = new DatabaseSync(join(hostStateDir, 'background.sqlite'), { readOnly: true });
+  const { destroyAllRpcSessions } = await import('./rpc-manager.ts'), { projectBackgroundDb } = await import('./paths.ts');
+  const statuses = () => { const db = new DatabaseSync(projectBackgroundDb(projectDir), { readOnly: true });
     try { return db.prepare('SELECT state,error FROM executions').all(); } finally { db.close(); } };
   const until = async check => { const end = Date.now() + 85000; while (!await check()) { t.signal.throwIfAborted(); assert.ok(Date.now() < end, JSON.stringify(statuses())); await delay(30); } };
   try {

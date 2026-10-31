@@ -1,0 +1,24 @@
+import type { createAppClient } from "../../../extension-runtime/app-client.ts";
+let client: ReturnType<typeof createAppClient>;
+export function installBrowserClient(value: typeof client) { client = value; }
+function endpoint() { return client.httpUrl("browser"); }
+export function screenWsUrl(ticket: string): string {
+  const url = new URL(endpoint(), window.location.href);
+  url.pathname = url.pathname.replace(/\/$/, "") + "/display";
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("display_ticket", ticket); return url.href;
+}
+async function send(body: unknown) {
+  const response = await fetch(endpoint(), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const value = await response.json();
+  if (!response.ok) throw new Error(value.error ?? `浏览器连接失败 (${response.status})`);
+  return value;
+}
+export function browserRequest(_projectId: string, action: string, viewerId?: string, payload?: Record<string, unknown>) {
+  return send({ action, viewerId, payload });
+}
+export async function browserTool(_projectId: string, name: string, args: Record<string, unknown> = {}) {
+  const result = await send({ action: "tool", name, arguments: args });
+  if (result.isError) throw new Error(result.structuredContent?.message ?? result.content?.[0]?.text ?? "浏览器操作失败");
+  return result.structuredContent;
+}

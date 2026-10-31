@@ -1,6 +1,6 @@
 <template>
   <div class="dialog-backdrop" @click.self="emit('close')">
-    <section ref="panel" class="dialog" :class="[panelClass, { 'settings-dialog': settings, 'dialog-wide': wide }]" role="dialog" aria-modal="true" :aria-labelledby="titleId" tabindex="-1" @keydown="keydown">
+    <section ref="panel" class="dialog" :class="[panelClass, { 'dialog-wide': wide }]" role="dialog" aria-modal="true" :aria-labelledby="titleId" tabindex="-1" @keydown="keydown">
       <header class="dialog-header">
         <span class="dialog-title-block"><strong :id="titleId">{{ title }}</strong><span v-if="subtitle" class="dialog-subtitle">{{ subtitle }}</span></span>
         <button type="button" class="dialog-close" title="关闭" aria-label="关闭" @click="emit('close')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
@@ -12,7 +12,7 @@
 </template>
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useId } from "vue";
-defineProps<{ title: string; subtitle?: string; panelClass?: string; settings?: boolean; wide?: boolean }>();
+defineProps<{ title: string; subtitle?: string; panelClass?: string; wide?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const panel = ref<HTMLElement | null>(null), titleId = useId();
 const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;

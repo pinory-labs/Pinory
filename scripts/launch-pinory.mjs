@@ -1,13 +1,32 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureRuntimeLayout, resolveRuntimeLayout, runtimeEnvironment } from "../resources/extension-runtime/runtime-environment.mjs";
+import { resolveLanguageRuntime } from "../resources/extension-runtime/runtime-manager.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const layout = resolveRuntimeLayout(root);
+const selectedNode = process.env.PINORY_NODE
+  ? { executable: process.env.PINORY_NODE }
+  : await resolveLanguageRuntime({ language: "node", layout, env: process.env });
+const executableIdentity = executable => {
+  const path = realpathSync(executable);
+  return process.platform === "win32" ? path.toLowerCase() : path;
+};
+if (executableIdentity(selectedNode.executable) !== executableIdentity(process.execPath)) {
+  const env = { ...process.env, PINORY_NODE: selectedNode.executable };
+  delete env.PINORY_BOOTSTRAP_NODE;
+  const result = spawnSync(selectedNode.executable, [fileURLToPath(import.meta.url), ...process.argv.slice(2)], {
+    cwd: root, env, stdio: "inherit", windowsHide: true
+  });
+  if (result.error) throw result.error;
+  process.exit(result.status ?? 1);
+}
 ensureRuntimeLayout(layout);
-const env = { ...runtimeEnvironment(layout), PINORY_NODE: process.execPath, PINORY_NODE_DIR: dirname(process.execPath),
+const processEnvironment = { ...process.env };
+delete processEnvironment.PINORY_BOOTSTRAP_NODE;
+const env = { ...runtimeEnvironment(layout, processEnvironment, { executable: selectedNode.executable }), PINORY_NODE: selectedNode.executable, PINORY_NODE_DIR: dirname(selectedNode.executable),
   PINORY_HOST: process.env.PINORY_HOST || "0.0.0.0", PINORY_PORT: process.env.PINORY_PORT || "30143", NEXT_TELEMETRY_DISABLED: "1" };
 if (process.argv.includes("--development")) {
   const child = spawn(process.env.ComSpec || "cmd.exe", ["/d", "/c", join(root, "scripts", "start-development.cmd")], { cwd: root, env, stdio: "inherit", windowsHide: true });

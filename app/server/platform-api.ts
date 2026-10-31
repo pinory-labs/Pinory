@@ -9,6 +9,7 @@ import type { ActivityInput, PlatformOwner } from "../../resources/extension-run
 import { withSecurityContext } from "../core/security/context.ts";
 import { appLaunchUrl, readAppLaunchOptions } from "../shared/app-launch.ts";
 import { renderAppLaunchIcon } from "../core/apps/launch-icon.ts";
+import { listProjects } from "../core/project-store.ts";
 type Options = { request: IncomingMessage; response: ServerResponse; url: URL; findProject: (id: string) => {id: string; path: string} | undefined; readBody: (req: IncomingMessage) => Promise<Record<string, unknown>> };
 export async function handlePlatformApi(options: Options) {
   const {request, response, url} = options;
@@ -23,14 +24,17 @@ export async function handlePlatformApi(options: Options) {
     const body = await options.readBody(request);
     if (url.pathname === "/api/apps/activity") {
       if (body.action === "list") {
-        const items = listPlatformActivity().filter(item => options.findProject(item.projectId));
-        json(200, {items: items.map(item => ({...item, remindersEnabled: platformRemindersEnabled(item)}))});
+        const projects = listProjects();
+        const items = listPlatformActivity(projects);
+        json(200, {items: items.map(item => ({...item, remindersEnabled: platformRemindersEnabled(options.findProject(item.projectId)!.path, item)}))});
       } else {
-        const item = listPlatformActivity().find(row => row.key === body.key && options.findProject(row.projectId));
+        const projects = listProjects();
+        const item = listPlatformActivity(projects).find(row => row.key === body.key);
         if (!item) throw new Error("找不到这条提醒");
-        if (body.action === "read") json(200, markPlatformActivityRead(item.key));
-        else if (body.action === "cancel") { await cancelPlatformActivity(item.key); json(200, {}); }
-        else if (body.action === "reminders" && typeof body.enabled === "boolean") { setPlatformReminders(item, body.enabled); json(200, {}); }
+        const project = options.findProject(item.projectId)!;
+        if (body.action === "read") json(200, markPlatformActivityRead(project.path, item.key));
+        else if (body.action === "cancel") { await cancelPlatformActivity(project.path, item.key); json(200, {}); }
+        else if (body.action === "reminders" && typeof body.enabled === "boolean") { setPlatformReminders(project.path, item, body.enabled); json(200, {}); }
         else throw new Error("不支持的提醒操作");
       }
       return true;
@@ -50,9 +54,9 @@ export async function handlePlatformApi(options: Options) {
       let target: {sessionId: string; sessionPending: boolean} | undefined;
       if (body.sessionId !== undefined) {
         if (typeof body.sessionId !== "string" || !/^[\w-]{1,128}$/.test(body.sessionId)) throw new Error("应用会话无效");
-        const { listAllSessions } = await import("../core/session-reader.ts");
+        const { listProjectSessions } = await import("../core/session-reader.ts");
         const { pathKey } = await import("../core/path-utils.ts");
-        const session = (await listAllSessions()).find(item => item.id === body.sessionId);
+        const session = (await listProjectSessions(connection.projectDir)).find(item => item.id === body.sessionId);
         if (session ? pathKey(session.cwd) !== pathKey(connection.projectDir) : body.sessionPending !== true) throw new Error("目标会话不存在或不属于此项目");
         target = { sessionId: body.sessionId, sessionPending: !session };
       }
@@ -76,10 +80,10 @@ export async function handlePlatformApi(options: Options) {
         const work = readExtensionWork(connection.projectDir, (body.item as ActivityInput).agentWorkId!);
         if (work.extensionId !== owner.packageId || work.extensionKind !== "app") throw new Error("工作不属于此应用");
       }
-      json(200, updatePlatformActivity(owner, body.item as ActivityInput));
-    } else if (body.action === "activity.list") json(200, {items: listPlatformActivity([owner.projectId]).filter(item => item.kind === owner.kind && item.packageId === owner.packageId)});
-    else if (body.action === "activity.read") json(200, markPlatformActivityRead(String(body.key), owner));
-    else if (body.action === "activity.cancel") { await cancelPlatformActivity(String(body.key),owner); json(200,{}); }
+      json(200, updatePlatformActivity(connection.projectDir, owner, body.item as ActivityInput));
+    } else if (body.action === "activity.list") json(200, {items: listPlatformActivity([{ id: owner.projectId, path: connection.projectDir }]).filter(item => item.kind === owner.kind && item.packageId === owner.packageId)});
+    else if (body.action === "activity.read") json(200, markPlatformActivityRead(connection.projectDir, String(body.key), owner));
+    else if (body.action === "activity.cancel") { await cancelPlatformActivity(connection.projectDir, String(body.key), owner); json(200,{}); }
     else throw new Error("不支持的平台操作");
   } catch (error) { json(error instanceof AppUnavailable ? 410 : 400, {error: error instanceof Error ? error.message : String(error),
     ...(error instanceof AppUnavailable && !admitted ? { code: "APP_CONNECTION_UNAVAILABLE" } : {}) }); }

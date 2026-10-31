@@ -6,7 +6,7 @@ const provider = (): UiModelConfigProvider => ({ name: 'account', displayName: '
   authHeader: false, supportsDeveloperRole: true, developerRoleMode: 'inherit', models: [{ id: 'chat', name: 'Chat', api: '', baseUrl: '', reasoning: false,
     thinkingCompat: '', thinkingLevelMap: {}, developerRoleMode: 'inherit', maxTokensField: '', sessionAffinityFormat: '', strictTools: false,
     input: ['text'], contextWindow: null, maxTokens: null, cost: { input: null, output: null, cacheRead: null, cacheWrite: null } }] });
-const config = (providers: UiModelConfigProvider[]): UiModelsConfig => ({ path: '', exists: true, providers, capabilityModels: {} as UiModelsConfig['capabilityModels'], projectDisabledCapabilityTools: [] });
+const config = (providers: UiModelConfigProvider[]): UiModelsConfig => ({ path: '', scope: 'global', globalPath: '', systemPath: '', exists: true, providers, capabilityModels: {} as UiModelsConfig['capabilityModels'], projectDisabledCapabilityTools: [] });
 test('labels and prices only update metadata; transport, capabilities and removals affect runtime', () => {
   const original = provider(), before = config([original]);
   const metadata = structuredClone(original); metadata.displayName = 'Personal'; metadata.models[0]!.cost.input = 2;

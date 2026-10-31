@@ -9,9 +9,9 @@ import { stopRuntime } from "./stop-runtime.mjs";
 const root = mkdtempSync(join(tmpdir(), "pi-browser-anchor-probe-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
 process.env.PINORY_PROJECT_DIR = root;
-const { BrowserManager, discoverChrome } = await import(`../../resources/extensions/pinory-browser/lib/browser-manager.mjs?anchor=${Date.now()}`);
-const { probeWorkflowLocator } = await import(`../../resources/extensions/pinory-browser/lib/workflow-runner.mjs?anchor=${Date.now()}`);
-const { replayWorkflow, workflowRun, workflowSave } = await import(`../../resources/extensions/pinory-browser/lib/workflow.mjs?anchor=${Date.now()}`);
+const { BrowserManager, discoverChrome } = await import(`../../resources/apps/pinory-browser/lib/browser-manager.mjs?anchor=${Date.now()}`);
+const { probeWorkflowLocator } = await import(`../../resources/apps/pinory-browser/lib/workflow-runner.mjs?anchor=${Date.now()}`);
+const { replayWorkflow, workflowRun, workflowSave } = await import(`../../resources/apps/pinory-browser/lib/workflow.mjs?anchor=${Date.now()}`);
 
 test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 

@@ -27,3 +27,17 @@ export function isolatedEnvironment(directory, env = process.env) {
   ensureRuntimeLayout(layout);
   return runtimeEnvironment(layout, env);
 }
+
+export async function grantProjectManagementScope(origin) {
+  const bootstrapResponse = await fetch(new URL("/api/bootstrap", origin));
+  const bootstrap = await bootstrapResponse.json();
+  if (!bootstrapResponse.ok || !bootstrap.projects?.[0]?.id) throw new Error("Could not load the permission project for verification");
+  const projectId = bootstrap.projects[0].id;
+  const settingsResponse = await fetch(new URL("/api/project-runtime-settings", origin), {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ projectId, executionMode: "host-unrestricted" })
+  });
+  if (!settingsResponse.ok) throw new Error(`Could not prepare project management scope: ${await settingsResponse.text()}`);
+  return projectId;
+}

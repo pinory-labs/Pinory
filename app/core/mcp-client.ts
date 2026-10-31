@@ -12,13 +12,11 @@ import { createRunnerNetworkMcpConnection } from "./mcp-network-worker.ts";
 import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
 import { modernMcpClient, modernMcpConnection } from "./mcp-modern-client.ts";
 import { currentSecurityContext } from "./security/context.ts";
-import { resolveBackend } from "./security/runner.ts";
-import { createExtensionDataDirectories, planExtensionDataAccess } from "./extension-data-context.ts";
-import { extensionDataEnvironment, mapExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { agentDir } from "./paths.ts";
-import { prepareExtensionCommand } from "./extension-environment.ts";
+import { extensionExecutionRequest, prepareExtensionCommand } from "./extension-environment.ts";
 import { ExecutionTimeoutError, withExecutionDeadline } from "./user-wait.ts";
+import { runProjectTask } from "./project-execution-gate.ts";
 
 export type McpCallOptions = {
   timeout?: number;
@@ -30,6 +28,8 @@ export type McpCallOptions = {
 export type HostMcpConnection = {
   backend: "pi" | "sdk2" | "legacy-sse";
   readonly pid: number | undefined;
+  /** Authorized environment readiness, separate from protocol connection time. */
+  prepare?: () => Promise<void>;
   connect: () => Promise<void>;
   ping?: (options?: McpCallOptions) => Promise<unknown>;
   listTools: (options?: McpCallOptions) => Promise<Tool[]>;
@@ -63,9 +63,13 @@ export type McpExecutionOptions = {
 export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: Record<string, string>, execution?: McpExecutionOptions): Promise<HostMcpConnection> {
   const connection = await createRawMcpConnection(config, extraEnv, execution);
   const call = connection.callTool.bind(connection);
-  connection.callTool = (params, options) => withExecutionDeadline(options?.maxTotalTimeout ?? options?.timeout ?? config.requestTimeoutMs ?? 60_000,
-    options?.signal ?? currentSecurityContext()?.signal,
-    signal => call(params, { ...options, signal, timeout: 2_147_483_647, maxTotalTimeout: 2_147_483_647 }));
+  connection.callTool = (params, options) => {
+    const projectDir = execution?.projectDir ?? currentSecurityContext()?.projectDir;
+    const signal = options?.signal ?? currentSecurityContext()?.signal;
+    const invoke = () => withExecutionDeadline(options?.maxTotalTimeout ?? options?.timeout ?? config.requestTimeoutMs ?? 60_000,
+      signal, deadline => call(params, { ...options, signal: deadline, timeout: 2_147_483_647, maxTotalTimeout: 2_147_483_647 }));
+    return projectDir ? runProjectTask(projectDir, invoke, signal) : invoke();
+  };
   return connection;
 }
 
@@ -75,7 +79,14 @@ async function createRawMcpConnection(config: UiMcpServerConfig, extraEnv?: Reco
     assertAppMcpConfig(config);
     if (!execution?.extensionId || !execution.projectDir) throw new Error("Package MCP requires an owning extension and project");
     const { extensionMcpFetch } = await import("./extension-mcp-server.ts");
-    return await createNetworkMcpClient({ ...config, url: "http://pinory.extension/mcp" }, extensionMcpFetch(config, execution));
+    const packageFetch = extensionMcpFetch(config, execution);
+    const connection = await createNetworkMcpClient({ ...config, url: "http://pinory.extension/mcp" }, packageFetch);
+    let preparing: Promise<void> | undefined;
+    const prepare = () => preparing ??= packageFetch.prepare().catch(error => { preparing = undefined; throw error; });
+    connection.prepare = prepare;
+    const connect = connection.connect.bind(connection);
+    connection.connect = async () => { try { await prepare(); await connect(); } finally { preparing = undefined; } };
+    return connection;
   }
   if (config.transport === "stdio" && !config.command) throw new Error("stdio MCP server is missing command");
   if (config.transport !== "stdio" && !config.url) throw new Error("HTTP MCP server is missing url");
@@ -105,7 +116,6 @@ async function createRawMcpConnection(config: UiMcpServerConfig, extraEnv?: Reco
         network: execution?.constraints?.network ?? "allow",
         cwd: config.cwd ?? execution?.constraints?.cwd ?? (execution?.extensionId ? undefined : projectDir),
         roots: execution?.constraints?.roots ?? (execution?.extensionId ? undefined : [projectDir]),
-        timeoutMs: execution?.constraints?.timeoutMs ?? config.connectionTimeoutMs ?? 120_000,
         maxOutputBytes: execution?.constraints?.maxOutputBytes ?? 4 * 1024 * 1024
       }
     });
@@ -192,8 +202,8 @@ async function createRunnerStdioOptions(
     ...(execution?.constraints ?? {
       cwd: config.cwd ?? (execution?.extensionId ? undefined : projectDir),
       roots: execution?.extensionId ? undefined : [projectDir, ...(config.cwd ? [config.cwd] : [])],
-      network: "deny" as const,
-      timeoutMs: config.connectionTimeoutMs ?? 120_000,
+      // Isolated adapters deny network unless explicitly allowed. Native mode
+      // follows host permissions; do not claim a network boundary it lacks.
       maxOutputBytes: 4 * 1024 * 1024
     }),
     cwd: config.cwd ?? execution?.constraints?.cwd ?? (execution?.extensionId ? undefined : projectDir),
@@ -212,20 +222,6 @@ async function createRunnerStdioOptions(
     constraints
   });
   let effectiveConstraints = authorization.result.snapshot.effectiveConstraints;
-  let dataAccess: ReturnType<typeof planExtensionDataAccess> | undefined;
-  if (execution?.extensionId) {
-    const kind = execution.extensionKind ?? "plugin";
-    const cwd = config.cwd ?? effectiveConstraints.cwd ?? projectDir;
-    const backend = resolveBackend(effectiveConstraints.runner ?? "restricted-local", effectiveConstraints, cwd);
-    const data = createExtensionDataDirectories({ projectDir, extensionId: execution.extensionId, extensionKind: kind, agentDir: execution.agentDir });
-    const virtual = backend === "container" || backend === "linux-sandbox";
-    dataAccess = planExtensionDataAccess(data, backend);
-    const injected = { ...extensionDataEnvironment(execution.extensionId, kind, dataAccess.data),
-      PINORY_PROJECT_DIR: virtual ? mapExtensionDataDirectories({ project: projectDir }, [{ source: cwd, target: "/workspace" }]).project ?? "" : projectDir };
-    env = { ...env, ...injected };
-    effectiveConstraints = { ...effectiveConstraints, allowedEnvironment: [...new Set([...(effectiveConstraints.allowedEnvironment ?? Object.keys(env)), ...Object.keys(injected)])] };
-    authorization = { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot, effectiveConstraints } } };
-  }
   if (process.platform === "win32" && (effectiveConstraints.runner ?? "restricted-local") === "restricted-local") {
     // Native Job Object compilation is runner startup work, not MCP protocol
     // handshake work, so prepare it before connectionTimeoutMs starts.
@@ -234,17 +230,18 @@ async function createRunnerStdioOptions(
   const prepared = await prepareExtensionCommand({ projectDir, extensionId: execution?.extensionId, extensionKind: execution?.extensionKind,
     agentDir: execution?.agentDir, command: config.command!, args: config.args, cwd: config.cwd,
     env, environment: config.environment, authorization });
-  effectiveConstraints = { ...effectiveConstraints, allowedEnvironment: [...new Set([...(effectiveConstraints.allowedEnvironment ?? []), ...Object.keys(prepared.env ?? {})])] };
-  authorization = { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot, effectiveConstraints } } };
+  const launch = extensionExecutionRequest(prepared);
+  authorization = launch.authorization;
+  effectiveConstraints = launch.constraints;
   return {
     broker: getSecurityRuntime(projectDir).broker,
     projectDir,
-    command: prepared.executable,
-    args: prepared.args,
-    cwd: prepared.cwd ?? effectiveConstraints.cwd ?? projectDir,
-    env: prepared.env,
-    readOnlyMounts: [...(dataAccess?.readOnlyMounts ?? []), ...prepared.readOnlyMounts],
-    writableMounts: dataAccess?.writableMounts,
+    command: launch.executable,
+    args: launch.arguments,
+    cwd: launch.cwd,
+    env: launch.env,
+    readOnlyMounts: launch.readOnlyMounts,
+    writableMounts: launch.writableMounts,
     authorization,
     constraints: effectiveConstraints,
     sessionId: execution?.sessionId,
@@ -265,6 +262,17 @@ function requireCompleteResult(result: unknown): CallToolResult {
 
 export function isMcpTimeout(error: unknown): boolean {
   return error instanceof ExecutionTimeoutError || error instanceof Error && (error.name === "McpTimeoutError" || ("code" in error && (error.code === -32001 || error.code === "REQUEST_TIMEOUT")));
+}
+
+/** Shared connection deadline starts after execution-environment preparation. */
+export async function connectMcpConnection(connection: HostMcpConnection, timeoutMs: number, message: string): Promise<void> {
+  await connection.prepare?.();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([connection.connect(), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
 }
 
 export function isMcpConnectionClosed(error: unknown): boolean {

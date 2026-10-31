@@ -24,7 +24,7 @@ const { callAppUi, listAppViews, invalidateAppConnections } = await import("../.
 const { disposeExtensionModules } = await import("../../app/core/extension-module-host.ts");
 const { clearSecurityRuntime } = await import("../../app/core/security/runtime.ts");
 const { writeProjectRuntimeSettings } = await import("../../app/core/project-settings.ts");
-writeProjectRuntimeSettings(project, { approvalMode: "trusted", directoryRestriction: "project" });
+writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
 const filename = "transport-preview.txt", text = "Existing App HTTP preview 中文";
 writeFileSync(join(project, filename), text);
 let origin, browser, page, mcpRequests = 0;

@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "nod
 import { createServer } from "node:http";
 import { join, resolve, relative, isAbsolute } from "node:path";
 import { chromium } from "playwright";
-import { verificationTemp } from "./context.mjs";
+import { grantProjectManagementScope, verificationTemp } from "./context.mjs";
 
 const base = resolve(verificationTemp()), home = mkdtempSync(join(base, "pinory-chat-stream-"));
 const project = join(home, "project");
@@ -55,7 +55,8 @@ try {
       body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
     const value = await response.json(); assert.equal(response.status, 200, JSON.stringify(value)); return value;
   };
-  const registered = await post("/api/projects", { path: project, name: "Streaming fixture" });
+  const permissionProjectId = await grantProjectManagementScope(origin);
+  const registered = await post("/api/projects", { path: project, name: "Streaming fixture", permissionProjectId });
   if (process.argv.includes("--message-actions")) {
     mkdirSync(join(project, "Attachments"));
     writeFileSync(join(project, "Attachments/picture.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1sAAAAASUVORK5CYII=", "base64"));

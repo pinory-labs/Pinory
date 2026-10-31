@@ -8,9 +8,11 @@ App、插件和 Skill 共用私有数据目录规则。宿主根据扩展身份�
 | --- | --- | --- |
 | 项目 `project` | `<project>/.pi/data/<kind>.<id>/` | 当前项目的业务数据、设置、运行状态 |
 | 全局 `global` | `userdata/.pi/data/<kind>.<id>/` | 显式跨项目共享的记忆、账号等数据 |
-| 系统 `system` | `resources/.pi/data/<kind>.<id>/` | 随程序发布的只读数据，不存用户写入 |
+| 系统 `system` | `resources/.pi/data/<kind>.<id>/` | 扩展自身只读的数据层，不存扩展写入 |
 
 `kind` 是 `app`、`plugin` 或 `skill`。同 ID 的 App 与插件有不同的数据目录。`userdata` 表示部署的用户数据根，默认全局 owner 为 `dirname(agentDir)`；系统 owner 是 Pinory 的 `resources` 目录，不能由包代码的位置推测。
+
+扩展不能写系统数据层。执行模式为“本机完整访问”时，Agent 可直接修改本机文件，包括此目录；这些文件写入仍遵循项目审批设置。严格隔离时系统数据仍只读。
 
 **未声明 `dataScopes` 时，一律使用 `["project"]`，系统安装和全局安装也不例外。** 安装在全局不代表业务数据自动全局共享。需要多个数据层时在 `app.json` 或 `plugin.json` 显式声明，例如：
 
@@ -57,31 +59,28 @@ export function start({ pinory }) {
 
 ## 受管进程
 
-受管 stdio MCP 进程得到以下环境变量；App 与插件使用相同注入流程，包配置中的同名值会被宿主覆盖：
+App 和插件使用完全相同的数据接口。原生模块从 `context.pinory.data` 读取；运行在独立进程里的代码无法接收 JavaScript 对象，因此宿主把同一份映射序列化到一个环境变量 `PINORY_DATA_DIRS`。`PINORY_DATA_DIR` 这样的单路径副本不再提供，避免不同变量互相不一致。包配置中的同名变量会被宿主覆盖：
 
 | 环境变量 | 值 |
 | --- | --- |
 | `PINORY_EXTENSION_ID` | 包 ID |
 | `PINORY_EXTENSION_KIND` | `app` 或 `plugin` |
 | `PINORY_PROJECT_DIR` | 当前执行环境可访问的项目路径；未挂载时为空 |
-| `PINORY_DATA_DIR` | 默认写入目录 |
-| `PINORY_PROJECT_DATA_DIR` | 项目数据目录 |
-| `PINORY_GLOBAL_DATA_DIR` | 全局数据目录 |
-| `PINORY_SYSTEM_DATA_DIR` | 系统只读数据目录 |
-| `PINORY_GLOBAL_DEFAULTS_DIR` | 同身份的全局只读默认设置目录 |
-| `PINORY_SYSTEM_DEFAULTS_DIR` | 同身份的系统只读默认设置目录 |
+| `PINORY_DATA_DIRS` | `pinory.data` 的 JSON 序列化，字段为 `default`、`project`、`global`、`system`、`globalDefaults`、`systemDefaults` |
 
-未分配的目录变量为空字符串，不能据此重新计算宿主路径。容器等虚拟执行环境只注入实际挂载后的路径。项目服务得到序列化后的 `pinory.data`；设置面板 Node RPC 的 JSON 输入包含同一结构的 `data` 和默认 `dataDir`，当前工作目录为默认数据目录。设置面板也获得上述目录变量。普通 MCP 未指定 `cwd` 时使用项目目录；显式指定的 `cwd` 仍需符合宿主目录边界，不能因启动失败自动换到其他层。
+例子：`PINORY_DATA_DIRS='{"project":"/workspace/.pi/data/app.example","default":"/workspace/.pi/data/app.example"}'`。没有分配或没有挂载的层会从对象中省略；不能按包安装位置自行拼接宿主路径。容器等虚拟执行环境只注入实际挂载后的路径。Node 子进程可用共享 SDK 的 `getExtensionDataDirectories(id, projectDir, kind)` 读同一对象；Python、Go 等语言直接解析 JSON，例如 `json.loads(os.environ["PINORY_DATA_DIRS"])["default"]`。设置面板 Node RPC 的 JSON 输入也包含同一结构的 `data`，默认工作目录为 `data.default`；普通 MCP 未指定 `cwd` 时仍使用项目目录，显式指定的 `cwd` 必须符合宿主目录边界。
 
-MCP、项目服务、配置面板和浏览器 worker 使用同一数据挂载规划：挂载本扩展已分配的项目/全局私有目录和同身份的只读默认设置目录；不能为了读取默认设置而挂载整个 `userdata/.pi`。不存在或未挂载的默认设置与系统数据不注入容器路径。
+Skill 没有独立进程或另一套数据 API。加载 Skill 时，Agent 会收到项目相对目录 `.pi/data/skill.<id>`；Skill 指令若要保存自己的数据，就使用这个目录。通过 `pinory.runtime.json` 声明并由 Pinory 管理运行环境的脚本也收到 `PINORY_DATA_DIRS`，执行时可访问完整项目，包括 `.pi`；数据目录用于归属和清理，不是同项目内的隔离。若脚本需要 Node/Python 依赖，在 Skill 根目录用 `pinory.runtime.json` 声明脚本、运行环境和平台锁文件；Pinory 用当前 Runner 对应的系统和架构准备依赖。具体格式见[运行环境](runtime-environments.md#skill-脚本依赖)。
+
+MCP、项目服务、配置面板和浏览器 worker 使用同一挂载规划：开放当前完整项目，额外挂载本扩展获分配的项目外数据和同身份的只读默认设置目录。目录映射不限制读取其他扩展的项目数据；项目外不能为了读取默认设置而挂载整个 `userdata/.pi`。不存在或未挂载的默认设置与系统数据不注入容器路径。
 
 独立运行、没有宿主上下文时，SDK 默认只解析当前项目数据路径；测试或独立工具可显式提供 owner、安装层与数据声明。这种解析不代表宿主授权，也不自动创建目录。共享低层 helper `extensionDataPath`、`ensureExtensionDataDirectory` 留给宿主分配、路径规划与明确的独立运行场景；正式接入的包优先使用已分配的目录。
 
 ## 与宿主权限的关系
 
-`dataScopes` 只选择扩展自己的私有数据层，不授予一般项目文件访问权限，也不限制扩展只能访问自己的数据目录。App、插件和 Skill 的普通项目文件操作统一遵循 [宿主项目访问范围、审批和隔离规则](security.md#项目路径边界)。
+`dataScopes` 只选择扩展自己的私有数据层，不授予一般项目文件访问权限，也不限制扩展只能访问自己的数据目录。App、插件和 Skill 的普通项目文件操作统一遵循 [宿主项目访问范围、审批和隔离规则](security.md#文件与文件夹)。
 
-宿主按扩展身份分配自己的数据目录，并只把该目录提供给对应扩展；项目与全局层可写，系统层只读。受控入口对自有私有数据读写无需逐次审批；这不授予命令、网络和凭据权限。其他扩展私有数据、宿主授权与凭据不作为普通业务文件开放；文件共享也不能打开这些内部目录。严格 Runner 的挂载范围由实际执行配置决定，挂载失败就拒绝执行，不回退到本机。
+宿主按扩展身份分配数据目录，SDK 只返回该身份获分配的目录；项目与全局层可写，系统层只读。受控入口对自有数据读写无需逐次审批；这不授予命令、网络和凭据能力。当前项目是信任边界：App、插件和 Skill 可按普通项目文件规则访问其他扩展的项目数据以及 `.pi` 配置、会话和代码，受控写入仍遵循审批。目录前缀服务于归属、接口和卸载清理，不提供同项目扩展之间的数据保密。项目外宿主状态和其他项目继续受边界约束，跨项目共享需另行授权。严格 Runner 挂载失败就拒绝执行，不回退到本机。
 
 权限路径检查不会拦截可信 Node 扩展直接进行的任意 `fs`、网络和子进程调用；需要强制约束整个扩展时使用宿主支持的隔离 Runner。Skill 本身是 Agent 指令和资源，不会因加载而启动 worker；执行 Skill 指令时沿用实际调用的工具或扩展边界。完整规则见 [安全与隔离](security.md)。
 

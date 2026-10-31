@@ -5,6 +5,7 @@ import { authorizeExecutionAsync, type ExecutionRequest } from "./execution-poli
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { builtinChain, isBundledInstallation, markBuiltin, unmarkBuiltin } from "./builtin-trust.ts";
+import { markExtensionPackage } from "./extension-code.ts";
 
 /** One owner binding for SDK operations, MCP discovery and later MCP calls. */
 export function createExtensionAuthorizer(options: {
@@ -23,9 +24,9 @@ export function createExtensionAuthorizer(options: {
     if (chain.at(-1)?.kind !== options.extensionKind || chain.at(-1)?.id !== options.extensionId) {
       chain.push({ kind: options.extensionKind, id: options.extensionId, label: current.manifest.name });
     }
-    let attributed: ExecutionRequest = { ...unmarkBuiltin(request), source: options.extensionKind, chain, enabledPluginServiceStart: false,
+    let attributed: ExecutionRequest = markExtensionPackage({ ...unmarkBuiltin(request), source: options.extensionKind, chain, enabledPluginServiceStart: false,
       extensionId: options.extensionId, extensionKind: options.extensionKind,
-      extensionDataScopes: (current.manifest.dataScopes ?? ["project"]).filter(scope => !request.extensionDataScopes || request.extensionDataScopes.includes(scope)), extensionInstallationScope: current.scope, extensionAgentDir: options.agentDir };
+      extensionDataScopes: (current.manifest.dataScopes ?? ["project"]).filter(scope => !request.extensionDataScopes || request.extensionDataScopes.includes(scope)), extensionInstallationScope: current.scope, extensionAgentDir: options.agentDir }, current.path);
     if (current.scope === "system" && isBundledInstallation(current.kind, current.manifest.id, current.path)
       && builtinChain(chain, (kind, id) => {
         const item = kind === options.extensionKind && id === options.extensionId ? current

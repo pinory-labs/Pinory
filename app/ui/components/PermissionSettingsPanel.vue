@@ -21,7 +21,6 @@
         </div>
       </div>
       <p v-if="!rows.length" class="privacy-note">尚未安装应用或插件。</p>
-      <p v-if="rows.some(row=>row.setting.id==='files')" class="privacy-note">文件访问开启时跟随 Agent 的范围，包含已加入的共享；关闭后仍可使用自己的数据。</p>
     </template>
   </section>
 </template>
@@ -32,7 +31,7 @@ import {permissionSettings,type PermissionSetting} from "../../shared/permission
 import type {PermissionCategory} from "../../shared/permission-categories";
 import {sourceKey,type WorkspaceSource} from "../../shared/workspace-access";
 type Permission={category:PermissionCategory;allowed:boolean;blocked:boolean;unavailable:boolean};
-type Source={source:WorkspaceSource;name:string;mode:string;permissions:Permission[]};
+type Source={source:WorkspaceSource;name:string;permissions:Permission[]};
 const props=defineProps<{sources:Source[];busy:boolean;sourceOnly?:WorkspaceSource}>();
 const emit=defineEmits<{change:[source:WorkspaceSource,setting:string,allowed:boolean]}>();
 const selectedId=ref<string|null>(null),selected=computed(()=>permissionSettings.find(s=>s.id===selectedId.value));
@@ -47,10 +46,10 @@ const available=permissionSettings;
 const rows=computed(()=>{
   const settings=props.sourceOnly?permissionSettings:selected.value?[selected.value]:[];
   return settings.flatMap(setting=>participating(setting).filter(item=>!props.sourceOnly||sourceKey(item.source)===sourceKey(props.sourceOnly)).map(item=>{
-    const permissions=entries(item,setting),allowed=setting.id==='files'?item.mode==='follow':permissions.length>0&&permissions.every(p=>p.allowed);
-    const blocked=setting.id!=='files'&&permissions.some(p=>p.blocked),unavailable=permissions.some(p=>p.unavailable);
+    const permissions=entries(item,setting),allowed=permissions.length>0&&permissions.every(p=>p.allowed);
+    const blocked=permissions.some(p=>p.blocked),unavailable=permissions.some(p=>p.unavailable);
     return {key:sourceKey(item.source)+':'+setting.id,source:item.source,name:item.name,setting,allowed,blocked,unavailable,title:props.sourceOnly?setting.label:item.name,
-      description:setting.id==='files'?(allowed?'跟随 Agent 的文件范围':'仅使用自己的数据'):blocked?'此操作已被系统安全规则禁用':unavailable?'凭据服务未启用':props.sourceOnly?setting.description:({app:'应用',plugin:'插件',agent:'Agent'}[item.source.kind])};
+      description:blocked?'此操作已被系统安全规则禁用':unavailable?'凭据服务未启用':props.sourceOnly?setting.description:({app:'应用',plugin:'插件',agent:'Agent'}[item.source.kind])};
   }));
 });
 watch(()=>props.sourceOnly&&sourceKey(props.sourceOnly),()=>{selectedId.value=null;});

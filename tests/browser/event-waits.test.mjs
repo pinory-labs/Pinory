@@ -8,7 +8,7 @@ import { join } from "node:path";
 const root = mkdtempSync(join(tmpdir(), "pi-browser-event-waits-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
 process.env.PINORY_PROJECT_DIR = root;
-const { BrowserManager } = await import(`../../resources/extensions/pinory-browser/lib/browser-manager.mjs?event-waits=${Date.now()}`);
+const { BrowserManager } = await import(`../../resources/apps/pinory-browser/lib/browser-manager.mjs?event-waits=${Date.now()}`);
 
 test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
@@ -59,6 +59,7 @@ test("popup wait selects only a target observed through target_created", async (
     session: "popup",
     cdpUrl: `http://127.0.0.1:${address.port}`,
     target: targets[0],
+    ownedTargets: new Set(["main", "existing", "new-popup"]),
     policyAccount: { id: "allowed", allowedDomains: ["allowed.example"] },
     events: [{ id: 1, type: "target_created", targetId: "new-popup" }]
   });

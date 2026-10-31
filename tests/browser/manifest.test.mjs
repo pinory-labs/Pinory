@@ -2,11 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 
-const pluginRoot = new URL("../../resources/extensions/pinory-browser/", import.meta.url);
+const pluginRoot = new URL("../../resources/apps/pinory-browser/", import.meta.url);
 const skillRoot = new URL("skills/pinory-browser/", pluginRoot);
 
-test("pinory-browser Skill is owned by the plugin with the same id", () => {
-  const manifest = JSON.parse(readFileSync(new URL("plugin.json", pluginRoot), "utf8"));
+test("pinory-browser Skill is owned by the App with the same id", () => {
+  const manifest = JSON.parse(readFileSync(new URL("app.json", pluginRoot), "utf8"));
   assert.deepEqual(manifest.skills, ["./skills"]);
   assert.equal(readFileSync(new URL("SKILL.md", skillRoot), "utf8").match(/^name: (.+)$/m)?.[1], manifest.id);
   assert.equal(existsSync(new URL("skills/browser-automation/SKILL.md", pluginRoot)), false);

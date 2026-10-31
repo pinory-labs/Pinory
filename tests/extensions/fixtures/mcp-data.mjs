@@ -13,7 +13,7 @@ createInterface({ input: process.stdin }).on("line", line => {
     writeFileSync(join(requireExtensionDataDirectory(data), "mcp.txt"), process.env.PINORY_EXTENSION_KIND);
     send({ jsonrpc: "2.0", id: message.id, result: { resultType: "complete", content: [], structuredContent: {
       data, projectDir: process.env.PINORY_PROJECT_DIR, id: process.env.PINORY_EXTENSION_ID, kind: process.env.PINORY_EXTENSION_KIND,
-      global: process.env.PINORY_GLOBAL_DATA_DIR, system: process.env.PINORY_SYSTEM_DATA_DIR
+      global: data.global ?? "", system: data.system ?? ""
     } } });
   } else respond(message, send, true);
 }).on("close", () => process.exit());

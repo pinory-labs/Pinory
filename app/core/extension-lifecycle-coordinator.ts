@@ -1,5 +1,9 @@
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { removePathTransaction, type PluginTransactionResult } from "./plugin-transaction.ts";
+import type { ResourceImportApplyOptions } from "./resource-import.ts";
+import type { McpToolCacheRefreshResult } from "./mcp-cache.ts";
+import { currentSecurityContext } from "./security/context.ts";
+import { assertResourceScopeAllowed } from "./resource-scope.ts";
 
 export type ManagedResourceKind = ExtensionKind | "skill";
 export type ManagedResourceScope = "global" | "project";
@@ -7,9 +11,10 @@ export type ManagedResourceScope = "global" | "project";
 export type ExtensionMutation = { projectDir: string; scope: ManagedResourceScope; extensionId: string; extensionKind: ExtensionKind; extensionPath: string; reason?: "reload" };
 export type ExtensionLifecycleCoordinator = {
   stop: (options: ExtensionMutation) => Promise<void>;
-  refresh: (options: ExtensionMutation) => Promise<void>;
+  refresh: (options: ExtensionMutation) => Promise<void | McpToolCacheRefreshResult[]>;
   restore: (options: ExtensionMutation) => Promise<void>;
   assertReloadable?: (options: ExtensionMutation) => Promise<void>;
+  refreshResourceCatalog?: (options: { projectDir: string; scope: ManagedResourceScope }) => Promise<void>;
 };
 
 let coordinator: ExtensionLifecycleCoordinator | undefined;
@@ -36,6 +41,44 @@ function requireCoordinator(): ExtensionLifecycleCoordinator {
   return coordinator;
 }
 
+/** UI imports and the Agent use the same package validation, stop, refresh and rollback. */
+export async function importManagedResource(options: Pick<ResourceImportApplyOptions, "projectDir" | "kind" | "scope" | "sourcePath" | "overwrite" | "validateSource" | "validateSourceFile" | "expectedTargetPath">) {
+  assertResourceScopeAllowed(options.projectDir, options.scope, "资源安装");
+  const lifecycle = requireCoordinator();
+  if (options.kind === "skill" && !lifecycle.refreshResourceCatalog) throw new Error("Skill resource refresh is unavailable");
+  const { applyResourceImport, previewResourceImport } = await import("./resource-import.ts");
+  await options.validateSource?.();
+  let mcpToolCache: McpToolCacheRefreshResult[] = [];
+  const mutation = (preview: { id: string; targetPath: string }): ExtensionMutation => ({ projectDir: options.projectDir, scope: options.scope,
+    extensionId: preview.id, extensionKind: options.kind === "app" ? "app" : "plugin", extensionPath: preview.targetPath });
+  const apply = () => applyResourceImport({ ...options,
+    beforeStop: async preview => {
+      currentSecurityContext()?.signal?.throwIfAborted();
+      if (options.kind !== "skill" && preview.exists) await lifecycle.assertReloadable?.(mutation(preview));
+      currentSecurityContext()?.signal?.throwIfAborted();
+    },
+    stopResources: async preview => {
+      if (options.kind === "skill") return;
+      await lifecycle.stop(mutation(preview));
+    },
+    stopBeforeRollback: async preview => {
+      if (options.kind !== "skill") await lifecycle.stop(mutation(preview));
+    },
+    refresh: async preview => {
+      if (options.kind === "skill") await lifecycle.refreshResourceCatalog!(options);
+      else mcpToolCache = await lifecycle.refresh(mutation(preview)) ?? [];
+    },
+    restoreAfterRollback: async preview => {
+      if (options.kind === "skill") await lifecycle.refreshResourceCatalog!(options);
+      else await lifecycle.restore(mutation(preview));
+    }
+  });
+  const preview = previewResourceImport(options);
+  const { withExtensionReloadLock } = options.kind === "skill" ? { withExtensionReloadLock: undefined } : await import("./extension-module-host.ts");
+  const result = withExtensionReloadLock ? await withExtensionReloadLock(preview.targetPath, apply) : await apply();
+  return { ...result, mcpToolCache };
+}
+
 /** Package and selected private data leave together and are restored together on failure. */
 export function removeManagedResource(options: {
   projectDir: string; kind: ManagedResourceKind; scope: ManagedResourceScope;
@@ -46,7 +89,7 @@ export function removeManagedResource(options: {
   const lifecycle = options.kind === "skill" ? undefined : requireCoordinator();
   return removePathTransaction({ targetPath: options.targetPath, additionalPaths: options.dataPaths, validate: options.validate,
     stopResources: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
-    refresh: lifecycle ? () => lifecycle.refresh(lifecycleOptions) : undefined,
+    refresh: lifecycle ? async () => { await lifecycle.refresh(lifecycleOptions); } : undefined,
     stopBeforeRollback: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
     restoreAfterRollback: lifecycle ? () => lifecycle.restore(lifecycleOptions) : undefined });
 }

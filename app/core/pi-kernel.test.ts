@@ -1,3 +1,4 @@
+import { flushSecurityAuditLogs } from "./security/audit.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import test from "node:test";
 import { createProvider, fauxProvider, fauxAssistantMessage, getSystemMessageText, type ClassifierModel } from "@earendil-works/pi-ai";
 import { createAgentSessionServices, createAgentSessionFromServices, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { createPinoryResourceOptions } from "./resource-policy.ts";
+import { writeProjectRuntimeSettings } from "./project-settings.ts";
 
 test("Skill catalog keeps enabled plugin Skills without initializing MCP or executing extensions", async () => {
   const home = mkdtempSync(join(tmpdir(), "pinory-resource-catalog-"));
@@ -37,7 +39,7 @@ test("Skill catalog keeps enabled plugin Skills without initializing MCP or exec
     const disabledLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, ...disabledOptions });
     await disabledLoader.reload();
     assert.ok(!disabledLoader.getSkills().skills.some(skill => skill.name === "catalog-fixture"));
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
 });
 
 test("strict projects do not load project or global Pi extension factories in the Core process", async () => {
@@ -50,8 +52,8 @@ test("strict projects do not load project or global Pi extension factories in th
   mkdirSync(projectPlugin, { recursive: true }); mkdirSync(globalPlugin, { recursive: true });
   mkdirSync(projectApp, { recursive: true }); mkdirSync(globalApp, { recursive: true });
   mkdirSync(join(agentDir, "apps"), { recursive: true }); mkdirSync(agentDir, { recursive: true });
+  writeProjectRuntimeSettings(cwd, { executionMode: "project-isolated" });
   writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({
-    pinory: { executionProfile: "isolated-strict" },
     plugins: { entries: { "strict-project-fixture": { enabled: true } } },
     apps: { entries: { "strict-project-app-fixture": { enabled: true } } }
   }));
@@ -82,7 +84,7 @@ test("strict projects do not load project or global Pi extension factories in th
     assert.ok(!loadedPaths.includes(projectEntry));
     assert.ok(!loadedPaths.includes(globalAppEntry));
     assert.ok(!loadedPaths.includes(projectAppEntry));
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
 });
 
 test("no-tools policy suppresses resources and virtual routing uses one physical request", async () => {
@@ -115,7 +117,7 @@ test("no-tools policy suppresses resources and virtual routing uses one physical
     assert.equal(faux.state.callCount, 1);
     assert.equal(session.messages.find(message => message.role === "assistant")?.model, "physical");
     assert.equal(session.model?.id, "auto");
-  } finally { await session.dispose(); rmSync(home, { recursive: true, force: true }); }
+  } finally { await session.dispose(); await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
 });
 
 test("native classifier remains explicit and returns structured answers", async () => {
@@ -138,5 +140,5 @@ test("native classifier remains explicit and returns structured answers", async 
     assert.equal(calls, 1);
     assert.equal(result.stopReason, "stop");
     assert.deepEqual(result.answers.route, { type: "bool", probability: 0.9 });
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
 });

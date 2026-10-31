@@ -44,10 +44,13 @@ export class PluginTransactionError extends Error {
 type ReplacePathTransactionOptions = {
   targetPath: string;
   overwrite: boolean;
+  validateTarget?: () => void | Promise<void>;
   stage: (stagePath: string) => void | Promise<void>;
   validate: (stagePath: string) => void | Promise<void>;
+  beforeStop?: () => void | Promise<void>;
   stopResources?: () => void | Promise<void>;
   refresh?: () => void | Promise<void>;
+  stopBeforeRollback?: () => void | Promise<void>;
   restoreAfterRollback?: () => void | Promise<void>;
 };
 
@@ -160,8 +163,10 @@ async function runReplacePathTransaction(options: ReplacePathTransactionOptions)
   const backupPath = join(targetParent, `.${stem}.backup-${nonce}${suffix}`);
   const result: PluginTransactionResult = { targetPath, replaced: false, rolledBack: false, phases: [] };
   let backupCreated = false;
+  let stopAttempted = false;
 
   try {
+    await options.validateTarget?.();
     mkdirSync(targetParent, { recursive: true });
     if (existsSync(targetPath) && !options.overwrite) throw new Error("Target already exists");
     complete(result, "preflight");
@@ -173,9 +178,12 @@ async function runReplacePathTransaction(options: ReplacePathTransactionOptions)
     await options.validate(stagePath);
     complete(result, "validate");
 
-    if (options.stopResources) await options.stopResources();
+    await options.beforeStop?.();
+    if (options.stopResources) { stopAttempted = true; await options.stopResources(); }
     complete(result, "stop_resources", options.stopResources ? "completed" : "skipped");
     if (options.stopResources) await yieldForReleasedHandles();
+
+    await options.validateTarget?.();
 
     if (existsSync(targetPath)) {
       await renameTransactionPath(targetPath, backupPath);
@@ -202,9 +210,10 @@ async function runReplacePathTransaction(options: ReplacePathTransactionOptions)
     return result;
   } catch (error) {
     failCurrentPhase(result, error);
-    if (result.replaced || backupCreated) {
+    if (result.replaced || backupCreated || stopAttempted) {
       try {
-        if (existsSync(targetPath)) rmSync(targetPath, { recursive: true, force: true });
+        if (result.replaced) await options.stopBeforeRollback?.();
+        if ((result.replaced || backupCreated) && existsSync(targetPath)) rmSync(targetPath, { recursive: true, force: true });
         if (backupCreated && existsSync(backupPath)) await renameTransactionPath(backupPath, targetPath);
         result.rolledBack = backupCreated;
         if (options.restoreAfterRollback) await options.restoreAfterRollback();

@@ -1,0 +1,6 @@
+packages: []
+nodeLinker: hoisted
+verifyDepsBeforeRun: warn
+
+patchedDependencies:
+  '@earendil-works/pi-coding-agent@1.4.0': patches/pi-coding-agent@1.4.0.patch

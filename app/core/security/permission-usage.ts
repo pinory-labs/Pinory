@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { statSync } from "node:fs";
-import { hostStateDir } from "../paths.ts";
+import { projectSecurityDir } from "../paths.ts";
 import { readJsonFile, writeJsonAtomic } from "../json-file.ts";
 import { permissionCategory, permissionOwnerFromChain, permissionSourceKey } from "../../shared/permission-categories.ts";
 import type { SecurityAuditEvent } from "./types.ts";
@@ -10,7 +9,7 @@ import { permissionSetting } from "../../shared/permission-settings.ts";
 type Usage = Record<string, string[]>;
 const cache = new Map<string, { signature: string; value: Usage }>();
 function fileFor(projectDir: string) {
-  return join(hostStateDir, "security/projects", createHash("sha256").update(projectDir).digest("hex").slice(0,24) + ".usage.json");
+  return join(projectSecurityDir(projectDir), "permission-usage.json");
 }
 function signature(file: string) {
   try { const stat=statSync(file);return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`; }

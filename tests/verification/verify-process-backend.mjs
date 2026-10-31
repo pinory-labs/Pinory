@@ -22,7 +22,7 @@ const { invalidateAppConnections } = await import("../../app/core/apps/service.t
 const { disposeExtensionModules } = await import("../../app/core/extension-module-host.ts");
 const { clearSecurityRuntime } = await import("../../app/core/security/runtime.ts");
 const { writeProjectRuntimeSettings } = await import("../../app/core/project-settings.ts");
-writeProjectRuntimeSettings(project, { approvalMode: "trusted", directoryRestriction: "project" });
+writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
 let origin, browser, page, mcpRequests = 0;
 const checks = [], errors = [], timings = {};
 const check = name => { checks.push(name); console.log("PASS", name); };

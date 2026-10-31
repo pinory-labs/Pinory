@@ -1,27 +1,22 @@
+import { isExecutionMode, type ExecutionMode } from "../shared/execution-mode.ts";
 import type { ApprovalMode } from "../shared/permission-categories.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "./json-file.ts";
 import { readSettingsRecord } from "./extension-settings.ts";
 import { DEFAULT_USER_WAIT_MS } from "./user-wait.ts";
-
-export type DirectoryRestrictionMode = "unrestricted" | "project";
+import { readProjectSecuritySettings, writeProjectSecuritySettings } from "./project-store.ts";
 
 export type ProjectRuntimeSettings = {
-  directoryRestriction: DirectoryRestrictionMode;
+  executionMode: ExecutionMode;
   disabledCapabilityTools: string[];
   codemodeEnabled: boolean;
-  executionProfile: "trusted-local" | "isolated-strict";
   approvalMode: ApprovalMode;
   approvalTimeoutMs: number;
 };
 
 export const MIN_APPROVAL_TIMEOUT_MS = 10_000;
 export const MAX_APPROVAL_TIMEOUT_MS = 5 * 60_000;
-
-export function isExecutionProfile(value: unknown): value is ProjectRuntimeSettings["executionProfile"] {
-  return value === "trusted-local" || value === "isolated-strict";
-}
 
 export function isApprovalMode(value: unknown): value is ProjectRuntimeSettings["approvalMode"] {
   return value === "smart" || value === "manual" || value === "off" || value === "trusted";
@@ -35,11 +30,11 @@ const defaultDisabledCapabilityTools = ["imageGeneration", "videoGeneration", "t
 export function readProjectRuntimeSettings(projectDir: string): ProjectRuntimeSettings {
   const settings = readSettingsRecord(projectSettingsPath(projectDir));
   const appSettings = readRecord(settings[namespaceKey]);
+  const securitySettings = readProjectSecuritySettings(projectDir);
   return {
-    directoryRestriction: readDirectoryRestrictionMode(appSettings.directoryRestriction),
+    executionMode: securitySettings.executionMode,
     disabledCapabilityTools: readDisabledCapabilityTools(appSettings),
     codemodeEnabled: appSettings.codemodeEnabled === true,
-    executionProfile: readExecutionProfile(appSettings.executionProfile),
     approvalMode: readApprovalMode(appSettings.approvalMode),
     approvalTimeoutMs: readApprovalTimeoutMs(appSettings.approvalTimeoutMs)
   };
@@ -52,15 +47,13 @@ export function writeProjectRuntimeSettings(
   const filePath = projectSettingsPath(projectDir);
   const settings = readSettingsRecord(filePath);
   const appSettings = { ...readRecord(settings[namespaceKey]) };
-  // Older versions stored this preference at project scope; it now belongs to each chat session.
-  delete appSettings.compressOldToolResults;
   if (patch.codemodeEnabled !== undefined) appSettings.codemodeEnabled = patch.codemodeEnabled === true;
-  if (patch.executionProfile !== undefined) appSettings.executionProfile = readExecutionProfile(patch.executionProfile);
   if (patch.approvalMode !== undefined) appSettings.approvalMode = readApprovalMode(patch.approvalMode);
   if (patch.approvalTimeoutMs !== undefined) appSettings.approvalTimeoutMs = readApprovalTimeoutMs(patch.approvalTimeoutMs);
-  if (patch.directoryRestriction !== undefined) {
-    const mode = readDirectoryRestrictionMode(patch.directoryRestriction);
-    appSettings.directoryRestriction = mode;
+
+  if (patch.executionMode !== undefined) {
+    if (!isExecutionMode(patch.executionMode)) throw new Error("执行模式无效");
+    writeProjectSecuritySettings(projectDir, { executionMode: patch.executionMode });
   }
 
   if (patch.disabledCapabilityTools !== undefined) {
@@ -79,9 +72,9 @@ export function writeProjectRuntimeSettings(
   return readProjectRuntimeSettings(projectDir);
 }
 
-export function buildDirectoryRestrictionPrompt(projectDir: string): string | undefined {
+export function buildExecutionBoundaryPrompt(projectDir: string): string | undefined {
   const settings = readProjectRuntimeSettings(projectDir);
-  if (settings.directoryRestriction !== "project") return undefined;
+  if (settings.executionMode !== "project-isolated") return undefined;
   return [
     "文件访问范围：当前项目和已加入的共享文件。",
     `项目目录：${projectDir}`,
@@ -89,18 +82,6 @@ export function buildDirectoryRestrictionPrompt(projectDir: string): string | un
     "使用宿主 workspace 工具查询已加入的共享位置。共享不开放其他项目的相邻目录或私有数据。",
     "文件操作必须遵守宿主实时校验的范围和只读用途。范围以外的访问需要用户在权限与文件中调整，模型不能自行授权。"
   ].join("\n");
-}
-
-export function isDirectoryRestrictionMode(value: unknown): value is DirectoryRestrictionMode {
-  return value === "unrestricted" || value === "project";
-}
-
-function readDirectoryRestrictionMode(value: unknown): DirectoryRestrictionMode {
-  return isDirectoryRestrictionMode(value) ? value : "project";
-}
-
-function readExecutionProfile(value: unknown): ProjectRuntimeSettings["executionProfile"] {
-  return isExecutionProfile(value) ? value : "trusted-local";
 }
 
 function readApprovalMode(value: unknown): ProjectRuntimeSettings["approvalMode"] {

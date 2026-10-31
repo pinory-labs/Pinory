@@ -76,6 +76,10 @@ export type ResourceSelector =
 export type ExecutionConstraints = {
   cwd?: string;
   roots?: string[];
+  /** Host-issued access to global Pinory files. */
+  globalAccess?: "deny" | "read" | "write";
+  /** Host-issued full filesystem access for the project Agent in unrestricted local mode. */
+  unrestrictedLocalAgent?: boolean;
   /** Host-issued task ceiling. It cannot be widened by nested tools. */
   readOnly?: boolean;
   /** Host-assigned private storage; independent of business roots. Never accept from worker RPC. */
@@ -83,6 +87,8 @@ export type ExecutionConstraints = {
     id: string;
     kind: "app" | "plugin" | "skill";
     data: import("../../../resources/extension-runtime/extension-data.ts").ExtensionDataDirectories;
+    /** Host-verified installed code; valid as a read-only execution cwd only. */
+    packagePath?: string;
   };
   network?: "allow" | "deny" | "proxy";
   timeoutMs?: number;
@@ -92,7 +98,7 @@ export type ExecutionConstraints = {
   containerImage?: string;
   containerUser?: string;
   allowedEnvironment?: string[];
-  runner?: "local" | "restricted-local" | "linux-cgroup" | "linux-namespace" | "linux-sandbox" | "macos-sandbox" | "container" | "windows-sandbox" | "isolated-strict";
+  runner?: import("./sandbox/types.ts").RunnerBackend;
 };
 
 export type CapabilityRequest = {

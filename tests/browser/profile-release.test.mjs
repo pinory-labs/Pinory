@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BrowserManager, waitForProfileUnlock } from '../../resources/extensions/pinory-browser/lib/browser-manager.mjs';
+import { BrowserManager, waitForProfileUnlock } from '../../resources/apps/pinory-browser/lib/browser-manager.mjs';
 
 test('shutdown does not report incomplete cleanup as a stopped browser', async t => {
   const manager = Object.create(BrowserManager.prototype);

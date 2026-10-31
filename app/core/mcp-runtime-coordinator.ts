@@ -1,6 +1,12 @@
+import { waitForProjectPreparation } from "./project-execution-gate.ts";
+
 type SharedMcpRuntimeSlot = {
   id: string;
+  scope?: string;
   owners: Set<string>;
+  activeTasks: number;
+  taskWaiters: Array<() => void>;
+  invalidated?: boolean;
   startPromise: Promise<unknown>;
   value?: unknown;
   stop: (value: unknown) => Promise<void>;
@@ -15,13 +21,16 @@ declare global {
 export async function acquireSharedMcpRuntime<T>(options: {
   id: string;
   ownerId: string;
+  scope?: string;
   start: () => Promise<T>;
   stop: (value: T) => Promise<void>;
 }): Promise<T> {
   for (;;) {
     let slot = sharedRuntimes().get(options.id);
-    if (slot?.stopPromise) {
-      await slot.stopPromise.catch(() => {});
+    if (slot?.stopPromise || slot?.invalidated) {
+      if (slot.invalidated && !slot.stopPromise) void stopSharedSlot(slot, true);
+      if (slot.invalidated && !slot.stopPromise) await slot.startPromise.catch(() => {});
+      else await slot.stopPromise!.catch(() => {});
       if (sharedRuntimes().get(options.id) === slot && slot.stopError) {
         throw sharedStopError(slot);
       }
@@ -35,12 +44,62 @@ export async function acquireSharedMcpRuntime<T>(options: {
     }
     slot.owners.add(options.ownerId);
     try {
-      return await slot.startPromise as T;
+      return await (options.scope && slot.value === undefined ? waitForProjectPreparation(options.scope, slot.startPromise) : slot.startPromise) as T;
     } catch (error) {
       slot.owners.delete(options.ownerId);
       throw error;
     }
   }
+}
+
+/** Atomically pins a shared MCP process for one submitted tools/call task. */
+export async function acquireSharedMcpRuntimeTask<T>(options: {
+  id: string;
+  ownerId: string;
+  scope: string;
+  start: () => Promise<T>;
+  stop: (value: T) => Promise<void>;
+}): Promise<{ value: T; release(): void }> {
+  for (;;) {
+    let slot = sharedRuntimes().get(options.id);
+    if (slot?.stopPromise || slot?.invalidated) {
+      if (slot.invalidated && !slot.stopPromise) void stopSharedSlot(slot, true);
+      await (slot.stopPromise ?? slot.startPromise).catch(() => {});
+      if (sharedRuntimes().get(options.id) === slot && slot.stopError) throw sharedStopError(slot);
+      continue;
+    }
+    if (!slot) {
+      slot = createSharedSlot(options);
+      slot.scope = options.scope;
+      sharedRuntimes().set(options.id, slot);
+    }
+    slot.owners.add(options.ownerId);
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      slot!.activeTasks = Math.max(0, slot!.activeTasks - 1);
+      if (slot!.activeTasks === 0) for (const resolveTask of slot!.taskWaiters.splice(0)) resolveTask();
+    };
+    try {
+      const value = await (slot.value === undefined ? waitForProjectPreparation(options.scope, slot.startPromise) : slot.startPromise) as T;
+      if (slot.invalidated) continue;
+      slot.activeTasks++;
+      return { value, release };
+    } catch (error) {
+      slot.owners.delete(options.ownerId);
+      throw error;
+    }
+  }
+}
+
+/** Invalidate all shared MCP connections for a project after its runner config changes. */
+export async function invalidateSharedMcpRuntimesForScope(scope: string, options: { preservePendingStarts?: boolean } = {}): Promise<void> {
+  const slots = [...sharedRuntimes().values()].filter(slot => slot.scope === scope && (!options.preservePendingStarts || slot.value !== undefined));
+  for (const slot of slots) slot.invalidated = true;
+  const results = await Promise.allSettled(slots.map(slot => stopSharedSlot(slot, true)));
+  const failure = results.find(result => result.status === "rejected");
+  if (failure?.status === "rejected") throw failure.reason;
 }
 
 export async function releaseSharedMcpRuntimesForOwner(ownerId: string): Promise<void> {
@@ -68,12 +127,16 @@ export function forgetSharedMcpRuntime(id: string, value: unknown): void {
 function createSharedSlot<T>(options: {
   id: string;
   ownerId: string;
+  scope?: string;
   start: () => Promise<T>;
   stop: (value: T) => Promise<void>;
 }): SharedMcpRuntimeSlot {
   const slot = {
     id: options.id,
+    scope: options.scope,
     owners: new Set<string>(),
+    activeTasks: 0,
+    taskWaiters: [],
     startPromise: Promise.resolve(),
     stop: (value: unknown) => options.stop(value as T)
   } as SharedMcpRuntimeSlot;
@@ -95,6 +158,7 @@ function stopSharedSlot(slot: SharedMcpRuntimeSlot, force: boolean): Promise<voi
   if (!force && slot.owners.size > 0) return Promise.resolve();
 
   const operation = (async () => {
+    if (slot.activeTasks > 0) await new Promise<void>(resolve => slot.taskWaiters.push(resolve));
     let value: unknown;
     try {
       value = await slot.startPromise;

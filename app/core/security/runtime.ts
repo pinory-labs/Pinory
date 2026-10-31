@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { hostStateDir } from "../paths.ts";
+import { agentDir, projectSecurityDir, resourcesDir } from "../paths.ts";
 import { createJsonlAuditSink } from "./audit.ts";
 import { ApprovalQueue } from "./approval.ts";
 import { CapabilityBroker } from "./broker.ts";
@@ -32,27 +31,26 @@ export function getSecurityRuntime(projectDir: string, settings?: ProjectRuntime
     }
     return existing;
   }
-  const fingerprint = createHash("sha256").update(projectDir).digest("hex").slice(0, 24);
-  const securityDir = join(hostStateDir, "security", "projects");
-  const audit=createJsonlAuditSink(join(securityDir, `${fingerprint}.audit.jsonl`));
+  const securityDir = projectSecurityDir(projectDir);
+  const audit=createJsonlAuditSink(join(securityDir, "security-audit.jsonl"));
   const broker = new CapabilityBroker({
     policy,
-    grantStore: createJsonGrantStore(join(securityDir, `${fingerprint}.grants.json`)),
+    grantStore: createJsonGrantStore(join(securityDir, "grants.json")),
     audit: event => { audit(event);recordPermissionUsage(projectDir,event); }
   });
-  const runtime = { broker, approvals: new ApprovalQueue(broker, runtimeSettings.approvalTimeoutMs, join(securityDir, `${fingerprint}.deferred.json`)) };
+  const runtime = { broker, approvals: new ApprovalQueue(broker, runtimeSettings.approvalTimeoutMs, join(securityDir, "deferred-approvals.json")) };
   runtimes.set(key, runtime);
   return runtime;
 }
 
 export function createProjectSecurityPolicy(projectDir: string, settings: ProjectRuntimeSettings) {
-  const policy = createDefaultSecurityPolicy(settings.directoryRestriction === "project" || settings.executionProfile === "isolated-strict" ? projectBusinessRoots(projectDir) : []);
+  const policy = createDefaultSecurityPolicy(settings.executionMode === "project-isolated" ? [...projectBusinessRoots(projectDir), agentDir, resourcesDir] : []);
   policy.approvalMode = settings.approvalMode;
   policy.sourcePermissions = readSourcePermissions(projectDir);
   for (const capability of ["process.exec", "fs.write", "mcp.connect", "mcp.invoke", "plugin.load", "app.load", "browser.control", "codemode.run"] as const) {
     policy.defaults[capability] = settings.approvalMode === "manual" ? "ask" : "allow";
   }
-  if (settings.executionProfile === "isolated-strict") policy.runner = { ...policy.runner, defaultBackend: "isolated-strict" };
+  if (settings.executionMode === "project-isolated") policy.runner = { ...policy.runner, defaultBackend: "isolated-strict" };
   return policy;
 }
 

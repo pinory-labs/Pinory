@@ -143,11 +143,11 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
   const enabledKinds = new Set(configuredKinds);
   const deliverPendingTasks = (_event: unknown, ctx: ExtensionContext) => {
     const sessionId = ctx.sessionManager.getSessionId();
-    getMediaTaskRegistry().deliverPending(sessionId, (record) => deliverMediaTaskMessage(pi, ctx, record));
+    getMediaTaskRegistry(ctx.cwd).deliverPending(sessionId, (record) => deliverMediaTaskMessage(pi, ctx, record));
   };
   pi.on("session_start", (event, ctx) => {
     if (enabledKinds.has("imageGeneration")) {
-      const config = readModelsConfig();
+      const config = readModelsConfig(ctx.cwd);
       for (const model of config.capabilityModels.imageGeneration.models) {
         const provider = config.providers.find(item => item.name === model.provider);
         const connection = resolveModelConnection(provider, model, "imageGeneration");
@@ -178,7 +178,7 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
       const taskAction = normalizeMediaTaskAction(params.action);
       const sessionId = ctx.sessionManager.getSessionId();
       if (taskAction !== "generate") {
-        return handleMediaTaskAction("image", taskAction, sessionId, normalizeString(params.taskId));
+        return handleMediaTaskAction("image", taskAction, sessionId, normalizeString(params.taskId), ctx.cwd);
       }
       const prompt = normalizeString(params.prompt);
       if (!prompt) throw new Error("image_generate requires prompt");
@@ -190,7 +190,7 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
       const inputImages = await resolveImageInputValues(resolved, "imageGeneration", ctx.cwd, inputImagePaths, "inputImagePaths", sessionId);
       generation = adaptMediaInputParameters(resolved.model.api, resolved.model.id, generation, inputImages.length > 0, parameterNotes);
       throwIfCapabilityAborted(signal, "image_generate");
-      const registry = getMediaTaskRegistry();
+      const registry = getMediaTaskRegistry(ctx.cwd);
       const submitted = registry.submit({
         kind: "image",
         sessionId,
@@ -254,7 +254,7 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
       const taskAction = normalizeMediaTaskAction(params.action);
       const sessionId = ctx.sessionManager.getSessionId();
       if (taskAction !== "generate") {
-        return handleMediaTaskAction("video", taskAction, sessionId, normalizeString(params.taskId));
+        return handleMediaTaskAction("video", taskAction, sessionId, normalizeString(params.taskId), ctx.cwd);
       }
       const prompt = normalizeString(params.prompt);
       if (!prompt) throw new Error("video_generate requires prompt");
@@ -274,7 +274,7 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
       const lastFrame = lastFramePath ? allInputs[inputImagePaths.length + (firstFramePath ? 1 : 0)] : undefined;
       generation = adaptMediaInputParameters(resolved.model.api, resolved.model.id, generation, allInputs.length > 0, parameterNotes);
       throwIfCapabilityAborted(signal, "video_generate");
-      const registry = getMediaTaskRegistry();
+      const registry = getMediaTaskRegistry(ctx.cwd);
       const submitted = registry.submit({
         kind: "video",
         sessionId,
@@ -404,7 +404,7 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
 }
 
 function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: string, cwd: string, requireProjectToolEnabled = true): ResolvedCapabilityModel {
-  const config = readModelsConfig();
+  const config = readModelsConfig(cwd);
   const group = config.capabilityModels[kind];
   const projectSettings = readProjectRuntimeSettings(cwd);
   if (requireProjectToolEnabled && !isCapabilityToolEnabledInProject(projectSettings, kind)) {
@@ -1859,9 +1859,10 @@ function handleMediaTaskAction(
   kind: MediaTaskKind,
   action: Exclude<MediaTaskAction, "generate">,
   sessionId: string,
-  taskId: string
+  taskId: string,
+  projectDir: string
 ) {
-  const registry = getMediaTaskRegistry();
+  const registry = getMediaTaskRegistry(projectDir);
   const selected = taskId ? registry.get(taskId) : registry.latest(sessionId, kind);
   if (!selected || selected.sessionId !== sessionId || selected.kind !== kind) {
     throw new Error(`当前会话没有可用的${mediaTaskKindLabel(kind)}任务${taskId ? `：${taskId}` : ""}`);
@@ -2113,7 +2114,7 @@ export async function resolveImageInputValues(resolved: ResolvedCapabilityModel,
     totalBytes += prepared.bytes;
     assertReferenceImageByteLimit(kind, totalBytes, maxBytes);
     const asset = dataUrlToAsset(prepared.dataUrl, "png");
-    const output = sessionId ? getMediaTaskRegistry().list(sessionId, "image")
+    const output = sessionId ? getMediaTaskRegistry(cwd).list(sessionId, "image")
       .filter(record => record.status === "succeeded" && record.output)
       .flatMap(record => [record.output!, ...(record.output!.additionalFiles ?? [])])
       .find(output => resolve(output.filePath) === filePath) : undefined;

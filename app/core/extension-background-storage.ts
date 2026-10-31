@@ -1,7 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { appDir, buildDir, hostStateDir } from "./paths.ts";
+import { appDir, buildDir } from "./paths.ts";
 import type { ExtensionBackgroundStore } from "./extension-background-store.ts";
 
 export class BackgroundStorage {
@@ -10,7 +10,7 @@ export class BackgroundStorage {
   private closing?: Promise<void>;
   private failed?: Error;
   private readonly pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
-  constructor(file = join(hostStateDir, "background.sqlite")) {
+  constructor(file: string) {
     const source = join(appDir, "core/extension-background-store-worker.ts");
     this.worker = new Worker(existsSync(source) ? source : join(buildDir, "server/background-store.js"), { workerData: { file }, execArgv: ["--experimental-strip-types"] });
     this.worker.on("message", ({ id, value, error }) => {

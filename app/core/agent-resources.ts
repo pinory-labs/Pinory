@@ -6,6 +6,7 @@ import { agentDir, docsDir, resourcePromptsDir } from "./paths.ts";
 import { canonicalPath, pathInside } from "./security/resources.ts";
 import { pathsEqual } from "./path-utils.ts";
 import { promptFileNames } from "../shared/prompt-settings.ts";
+import { fileMountTarget } from "./security/sandbox/mount-identity.ts";
 
 export type AgentResource = { path: string; directory: boolean; executable: boolean; pattern?: RegExp };
 
@@ -38,6 +39,8 @@ export function agentResources(skillFiles: readonly string[], options: { agentDi
 }
 
 export function findAgentResource(resources: readonly AgentResource[], path: string, cwd: string): AgentResource | undefined {
+  // A URL in shell/embedded source is never an installed filesystem resource.
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(path) && !/^file:/i.test(path)) return;
   const target = resolve(cwd, path);
   return resources.find(resource => {
     if (!(resource.directory ? pathInside(resource.path, target) : pathsEqual(resource.path, canonicalPath(target)))) return false;
@@ -80,19 +83,20 @@ export function copyAgentResourceRead<T extends object>(source: object, target: 
   return grant ? { ...target, [resourceRead]: grant } : target;
 }
 
-export function agentResourceMount(resource: AgentResource) {
-  return { source: resource.path, target: `/pinory/agent-resources/${createHash("sha256").update(resource.path).digest("hex").slice(0, 16)}` };
+export function agentResourceMount(resource: AgentResource, project?: string) {
+  return { source: resource.path, target: fileMountTarget(resource.path, project)
+    ?? `/pinory/agent-resources/${createHash("sha256").update(resource.path).digest("hex").slice(0, 16)}` };
 }
 
 /** Native spill files belong to the session that produced them, never to every project. */
 export function sessionArtifactResource(path: string, cwd: string, branch: () => readonly unknown[]): AgentResource[] {
   const target = resolve(cwd, path);
-  if (!pathsEqual(dirname(target), tmpdir()) || !/^pi-(?:(?:bash|powershell)-[a-f\d]{16}\.log|codemode-[a-f\d]{16}\.txt)$/i.test(basename(target))
+  if (!pathsEqual(dirname(target), tmpdir()) || /^(?:pi-bash|pi-codemode)-[a-f\d]{16}\.(?:log|txt)$/i.test(basename(target)) === false
     || !existsSync(target) || !pathsEqual(dirname(canonicalPath(target)), canonicalPath(tmpdir()))) return [];
   const found = branch().some(entry => {
     const message = (entry as { message?: { role?: string; toolName?: string; fullOutputPath?: unknown; details?: { fullOutputPath?: unknown } } }).message;
     const output = message?.role === "bashExecution" ? message.fullOutputPath
-      : message?.role === "toolResult" && ["bash", "powershell", "codemode"].includes(message.toolName ?? "") ? message.details?.fullOutputPath : undefined;
+      : message?.role === "toolResult" && ["bash", "codemode"].includes(message.toolName ?? "") ? message.details?.fullOutputPath : undefined;
     return typeof output === "string" && pathsEqual(output, target);
   });
   return found ? [{ path: canonicalPath(target), directory: false, executable: false }] : [];

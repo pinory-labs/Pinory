@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createSocket } from "node:net";
-import { verificationTemp as tmpdir } from "./context.mjs";
+import { grantProjectManagementScope, verificationTemp as tmpdir } from "./context.mjs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 // Exercise compiled extension entry points and the native worker without paid requests.
@@ -21,10 +21,10 @@ writeFileSync(childConfig, "persistent-child-config");
 writeFileSync(join(project, "inside.txt"), "compiled-read-ok");
 const outside = join(home, "outside.txt");
 writeFileSync(outside, "must-not-be-read");
-writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({ pinory: { codemodeEnabled: true, directoryRestriction: "project" } }));
+writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({ pinory: { codemodeEnabled: true } }));
 const code = `text(await tools.read({path:"inside.txt"}));
-text(await tools.powershell({command:"Write-Output 'native-shell-ok'"}));
-try { await tools.powershell({command:${JSON.stringify(`Get-Content '${outside}'`)}}); }
+text(await tools.bash({command:"printf 'native-shell-ok\\n'"}));
+try { await tools.bash({command:${JSON.stringify(`cat '${outside}'`)}}); }
 catch (error) { text(String(error)); }`;
 const requests = [];
 const verifyUi = process.argv.includes("--ui");
@@ -93,7 +93,7 @@ try {
   const session = await create({});
   assert.equal(requests.length, 0);
   const command = body => post(`/api/agent/${session.sessionId}`, body);
-  await command({ type: "set_tools", toolNames: ["read", "powershell", "codemode", "turn_plan"] });
+  await command({ type: "set_tools", toolNames: ["read", "bash", "codemode", "turn_plan"] });
   await command({ type: "prompt", message: "run compiled script" });
   const waitSettled = async id => {
     const limit = Date.now() + 20000;
@@ -143,7 +143,8 @@ try {
   assert.equal(requests[2].tools, undefined);
   if (verifyUi) {
     const { chromium } = await import("playwright");
-    const registered = await post("/api/projects", { path: project, name: "Internal message fixture" });
+    const permissionProjectId = await grantProjectManagementScope(origin);
+    const registered = await post("/api/projects", { path: project, name: "Internal message fixture", permissionProjectId });
     let uiSession;
     const chromePath = process.env.PINORY_CHROME_PATH;
     browser = await chromium.launch({ headless: true, ...(chromePath ? { executablePath: chromePath } : {}) });
@@ -181,7 +182,7 @@ try {
     assert.equal(await page.getByRole("button", { name: /工具预设/ }).count(), 0);
     const expectedUsers = [];
     for (let turn = 1; turn <= 2; turn++) {
-      if (turn === 2) await post(`/api/agent/${uiSession.sessionId}`, { type: "set_tools", toolNames: ["read", "powershell", "turn_plan"] });
+      if (turn === 2) await post(`/api/agent/${uiSession.sessionId}`, { type: "set_tools", toolNames: ["read", "bash", "turn_plan"] });
       const userText = `streaming fixture ${turn}`;
       expectedUsers.push(userText);
       await page.locator(".composer-body textarea").fill(userText);

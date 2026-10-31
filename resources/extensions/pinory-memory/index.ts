@@ -99,7 +99,7 @@ export default function memoryPlugin(pi: ExtensionAPI) {
     description: "Search original messages in this project's past sessions. Returns bounded real excerpts with session IDs and source line numbers; no model/embedding call. Use only when past evidence matters.",
     parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 500 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })) }),
     async execute(_call, params, signal, _update, ctx) {
-      const api = host(ctx); await indexHistory(root(api.data), join(api.agentDir, "sessions"), ctx.cwd, signal);
+      const api = host(ctx); await indexHistory(root(api.data), join(ctx.cwd, ".pi", "sessions"), ctx.cwd, signal);
       return response(await searchHistory(root(api.data), params.query, params.limit));
     }
   });

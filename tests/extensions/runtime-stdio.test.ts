@@ -34,7 +34,7 @@ for (const kind of ["app", "plugin"] as const) {
         import {createInterface} from 'node:readline';
         import {readFileSync,writeFileSync} from 'node:fs';
         import {join} from 'node:path';
-        const value = {cwd:process.cwd(),data:process.env.PINORY_DATA_DIR,project:process.env.PINORY_PROJECT_DIR,
+        const data=JSON.parse(process.env.PINORY_DATA_DIRS); const value = {cwd:process.cwd(),data:data.default,project:process.env.PINORY_PROJECT_DIR,
           marker:readFileSync(new URL('./package-marker.txt',import.meta.url),'utf8')};
         writeFileSync(join(process.cwd(),'result.json'),JSON.stringify(value));
         createInterface({input:process.stdin}).on('line',line=>{
@@ -46,7 +46,7 @@ for (const kind of ["app", "plugin"] as const) {
           process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:message.id,result:{resultType:'complete',...result}})+'\\n');
         }).on('close',()=>process.exit());
       `);
-      writeProjectRuntimeSettings(project, { approvalMode: "trusted", directoryRestriction: "project" });
+      writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "host-unrestricted" });
       const plan = (await collectMcpServerPlans({ cwd: project, agentDir,
         settingsManager: SettingsManager.create(project, agentDir, { projectTrusted: true }), includeCachedTools: false }))
         .find(item => item.pluginId === "stdio-fixture" && item.extensionKind === kind)!;

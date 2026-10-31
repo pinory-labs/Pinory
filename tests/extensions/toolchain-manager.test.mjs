@@ -20,17 +20,18 @@ test("open language declaration installs a verified distribution once, reuses th
     if (exe === "tar") { mkdirSync(join(args.at(-1), "sdk/bin"), { recursive: true }); writeFileSync(join(args.at(-1), "sdk/bin/compiler"), "fixture"); return { code: 0, stdout: "", stderr: "" }; }
     return { code: existsSync(exe) ? 0 : 1, stdout: "AnyLanguage 7.2.1", stderr: "" };
   };
-  const options = { language: "any-language", version: "^7.2", distribution, layout, run, env: { PATH: "untrusted" }, download: async () => { downloads++; return new Response(bytes); } };
+  const options = { language: "any-language", version: "^7.2", distribution, layout, run, env: { PATH: "untrusted" }, allowInstall: true, download: async () => { downloads++; return new Response(bytes); } };
   const [one, two] = await Promise.all([resolveLanguageRuntime(options), resolveLanguageRuntime(options)]);
   assert.equal(one.executable, two.executable); assert.equal(downloads, 1);
   assert.equal((await resolveLanguageRuntime(options)).source, "portable"); assert.equal(downloads, 1);
-  assert.deepEqual(readdirSync(join(layout.runtime, "any-language")), [`7.2.1-${platform}`]);
+  assert.deepEqual(readdirSync(join(layout.runtime, "any-language")), ["7.2.1"]);
+  assert.ok(existsSync(join(layout.runtime, "any-language", "7.2.1", platform, ".pinory-runtime.json")));
 });
 
 test("unknown languages need an explicit executable or distribution; checksum and traversal failures leave no installation", async () => {
   const layout = { runtime: join(root, "invalid") };
-  await assert.rejects(resolveLanguageRuntime({ language: "another-language", layout, env: { PATH: "" } }), /supply an executable or a pinned distribution/);
-  const base = { language: "another-language", layout, env: { PATH: "" }, distribution: { version: "1.0.0", platforms: { [platform]: { url: "https://example.invalid/a.tar.gz", sha256: "0".repeat(64), executable: "compiler" } } }, download: async () => new Response("bad") };
+  await assert.rejects(resolveLanguageRuntime({ language: "another-language", layout, env: { PATH: "" }, allowInstall: true }), /supply an executable or a pinned distribution/);
+  const base = { language: "another-language", layout, env: { PATH: "" }, allowInstall: true, distribution: { version: "1.0.0", platforms: { [platform]: { url: "https://example.invalid/a.tar.gz", sha256: "0".repeat(64), executable: "compiler" } } }, download: async () => new Response("bad") };
   await assert.rejects(resolveLanguageRuntime(base), /checksum/);
   assert.deepEqual(readdirSync(join(layout.runtime, "another-language")), []);
   const escape = structuredClone(base.distribution); escape.platforms[platform].executable = "../escape";
@@ -69,7 +70,7 @@ test("concurrent Rust targets share installation but each checks its own linker 
     }
     return { code: existsSync(exe) ? 0 : 1, stdout: "cargo 1.90.0", stderr: "" };
   };
-  const options = { language: "rust", version: "1.90", layout, run, env: {},
+  const options = { language: "rust", version: "1.90", layout, run, env: {}, allowInstall: true,
     distribution: { version: "1.90.0", platforms: { [platform]: { url: "https://example.invalid/rust.tar.gz", sha256: hash, executable: "bin/cargo" } } },
     download: async () => { downloads++; return new Response(bytes); } };
   const results = await Promise.allSettled([resolveLanguageRuntime({ ...options, target: "good-target" }), resolveLanguageRuntime({ ...options, target: "bad-target" })]);

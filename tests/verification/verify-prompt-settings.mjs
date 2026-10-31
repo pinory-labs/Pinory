@@ -17,6 +17,9 @@ import { pathKey } from "../../resources/extension-runtime/path.ts";
 const source = resolve(import.meta.dirname, "../.."), root = mkdtempSync(join(tmpdir(), "pinory-prompt-browser-"));
 const release = join(root, "release"), home = join(root, "home"), report = resolve(process.argv[2] ?? join(root, "report"));
 mkdirSync(report, { recursive: true }); mkdirSync(release); mkdirSync(join(home, ".pi"), { recursive: true });
+const runtime = join(root, "runtime"); mkdirSync(runtime);
+for (const name of ["node", "python", "git", "browsers", "tools"]) if (existsSync(join(source, "runtime", name)))
+  symlinkSync(join(source, "runtime", name), join(runtime, name), process.platform === "win32" ? "junction" : "dir");
 const checks = [], errors = [], commands = [], updates = [], settingsReads = [];
 let child, browser, page, logs = "";
 const check = name => { checks.push(name); console.log("PASS", name); };
@@ -45,7 +48,7 @@ try {
   const port = socket.address().port; await new Promise(done => socket.close(done)); origin = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, [join(release, "build/server/server.js")], { cwd: release, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, NODE_ENV: "production", PINORY_HOME: home, PINORY_RUNTIME_HOME: join(root, "runtime-home"), PINORY_CACHE_DIR: join(root, "cache"),
-      PINORY_RUNTIME_DIR: join(source, "runtime"), PINORY_HOST: "127.0.0.1", PINORY_PORT: String(port), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" } });
+      PINORY_RUNTIME_DIR: runtime, PINORY_HOST: "127.0.0.1", PINORY_PORT: String(port), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" } });
   child.stdout.on("data", data => { logs += data; }); child.stderr.on("data", data => { logs += data; });
   const deadline = Date.now() + 40000;
   for (;;) {
@@ -71,12 +74,12 @@ try {
     if (mobile) await page.getByRole("button", { name: "打开设置导航", exact: true }).click();
     await page.locator(".sidebar-footer").getByRole("button", { name: "设置", exact: true }).click();
     assert.equal(settingsReads.length, readCount, "prompt editing must not add requests to workspace startup");
-    await page.locator(".sidebar-footer").getByRole("button", { name: /通用与权限/ }).click();
+    await page.locator(".sidebar-footer").getByRole("button", { name: "通用", exact: true }).click();
     await page.getByRole("button", { name: "角色与工作规则", exact: true }).waitFor();
     return page;
   }
   page = await visit({ viewport: { width: 1440, height: 1000 } });
-  const dialog = page.locator(".settings-dialog"), editor = dialog.getByRole("textbox", { name: "角色与工作规则", exact: true });
+  const dialog = page.locator(".settings-page"), editor = dialog.getByRole("textbox", { name: "角色与工作规则", exact: true });
   const scope = dialog.getByRole("combobox", { name: "规则适用范围", exact: true });
   assert.deepEqual(await scope.locator("option").allTextContents(), ["当前项目", "全局"]);
   assert.equal(await dialog.locator("textarea").count(), 0);
@@ -85,16 +88,16 @@ try {
   assert.equal(await dialog.locator(".prompt-row").count(), 3);
   assert.equal(await dialog.getByRole("button", { name: "规则预览", exact: true }).count(), 0);
   assert.equal(await dialog.locator(".prompt-back").count(), 0);
-  const overviewBox = await dialog.boundingBox(); assert.equal(overviewBox.height, 760);
-  const footerBox = await dialog.locator(".dialog-footer").boundingBox();
+  const overviewBox = await dialog.boundingBox(); assert.ok(overviewBox.height > 760, "Settings fill the workspace instead of a fixed dialog");
+  const footerBox = await dialog.locator(".settings-page-footer").boundingBox();
   async function stableDialog() {
     const current = await dialog.boundingBox();
     for (const key of ["x", "y", "width", "height"]) assert.ok(Math.abs(current[key] - overviewBox[key]) < 1, JSON.stringify({ before: overviewBox, current }));
-    const footer = await dialog.locator(".dialog-footer").boundingBox();
+    const footer = await dialog.locator(".settings-page-footer").boundingBox();
     assert.ok(Math.abs(footer.y - footerBox.y) < 1, JSON.stringify({ before: footerBox, current: footer }));
   }
   await page.screenshot({ path: join(report, "desktop-default.png") });
-  check("Settings label scope as Global and use a fixed-height dialog with collapsed rows");
+  check("Settings label scope as Global and use a workspace page with collapsed rows");
   async function editRule(kind) {
     const toggle = dialog.getByRole("button", { name: kind, exact: true });
     if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
@@ -111,7 +114,7 @@ try {
   assert.ok((await dialog.getByRole("button", { name: "角色与工作规则", exact: true }).innerText()).includes("当前项目"));
   assert.equal((await dialog.locator(".prompt-settings").innerText()).includes("删除"), false);
   assert.equal(await dialog.locator(".prompt-file-info > code").isVisible(), true);
-  assert.equal(await dialog.locator(".prompt-file-info > code").innerText(), projectFile);
+  assert.equal(pathKey(await dialog.locator(".prompt-file-info > code").innerText()), pathKey(projectFile));
   assert.equal(await dialog.locator(".prompt-file-info > summary").count(), 0);
   await page.screenshot({ path: join(report, "desktop.png") });
   assert.equal(await editor.inputValue(), "PROJECT_ORIGINAL");
@@ -126,12 +129,12 @@ try {
   await scope.selectOption("global");
   assert.equal(await dialog.locator(".prompt-panel > .prompt-note").innerText(), "修改后保存到全局；清空使用系统默认。");
   assert.equal(await editor.inputValue(), "GLOBAL_ORIGINAL"); await editor.fill("GLOBAL_DRAFT");
-  await dialog.getByRole("tab", { name: "权限", exact: true }).click(); await dialog.getByRole("tab", { name: "通用", exact: true }).click();
+  await dialog.getByRole("navigation", { name: "设置页面导航" }).getByRole("button", { name: "权限", exact: true }).click(); await dialog.getByRole("navigation", { name: "设置页面导航" }).getByRole("button", { name: "通用", exact: true }).click();
   assert.equal(await scope.inputValue(), "global"); assert.equal(await editor.inputValue(), "GLOBAL_DRAFT");
   await scope.selectOption("project");
   assert.equal(await editor.inputValue(), "PROJECT_DRAFT");
   assert.equal(updates.length, 0);
-  check("Inline collapse, switching sections and project/global or permissions tabs retain drafts without saving");
+  check("Inline collapse, switching sections and project/global or permissions pages retain drafts without saving");
   const save = async () => {
     const saved = page.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/api/prompt-settings"));
     await dialog.getByRole("button", { name: "保存设置", exact: true }).click();
@@ -182,7 +185,7 @@ try {
   await editRule("基础系统规则");
   assert.equal(await dialog.getByRole("textbox", { name: "基础系统规则", exact: true }).inputValue(), "SYSTEM_REPLACEMENT");
   await stableDialog();
-  check("Saved system rules appear directly in the editor; all rules share Save without moving the dialog or footer");
+  check("Saved system rules appear directly in the editor; all rules share Save without moving the page or footer");
   await editRule("角色与工作规则");
   await editor.fill("UNSAVED_DRAFT");
   writeFileSync(projectFile, "EXTERNAL_CHANGE");
@@ -198,7 +201,7 @@ try {
   check("Host rejects builtin edits and unknown projects");
   await page.context().close();
   page = await visit({ ...devices["iPhone 13"], viewport: { width: 390, height: 844 } }, true);
-  const phoneDialog = page.locator(".settings-dialog");
+  const phoneDialog = page.locator(".settings-page");
   const phoneBounds = await phoneDialog.boundingBox();
   const overflow = await phoneDialog.evaluate(node => ({ width: node.clientWidth, scroll: node.scrollWidth })); assert.ok(overflow.scroll <= overflow.width + 1, JSON.stringify(overflow));
   assert.equal(await phoneDialog.getByRole("button", { name: "保存设置", exact: true }).isVisible(), true);
@@ -216,7 +219,7 @@ try {
   assert.equal(await phoneDialog.locator("textarea").count(), 0);
   assert.deepEqual(await phoneDialog.boundingBox(), phoneBounds);
   assert.deepEqual(await phoneDialog.getByRole("button", { name: "保存设置", exact: true }).boundingBox(), phoneFooter);
-  check("iPhone Web App simulation keeps dialog bounds and Save stable through inline expand/collapse");
+  check("iPhone Web App simulation keeps page bounds and Save stable through inline expand/collapse");
   assert.equal(commands.some(command => ["prompt", "steer", "follow_up", "compact"].includes(command.type)), false);
   assert.deepEqual(errors, []);
   check("Settings interactions produce no frontend errors or model-generation requests");

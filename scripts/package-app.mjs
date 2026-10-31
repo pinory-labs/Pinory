@@ -112,7 +112,7 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
   }
   for (const server of [...Object.values(manifest.mcp?.servers ?? {}).filter(item => item.transport === "stdio"),
     ...Object.values(manifest.serverApis ?? {}).filter(item => item.process).map(item => item.process)]) {
-    const required = [server.command?.startsWith(".") ? server.command : undefined, server.environment?.dependencies?.lockFile,
+    const required = [server.command?.startsWith(".") ? server.command : undefined, ...Object.values(server.environment?.dependencies?.lockFiles ?? {}),
       ...(["node", "node.exe", "python", "python3", "python.exe"].includes(server.command) ? (server.args ?? []).filter(arg => arg.startsWith(".") && !arg.startsWith("..")) : [])].filter(Boolean);
     for (const entry of required) if (!entry.includes("{platform}") && !entry.includes("{arch}") && !entry.includes("{exe}") && !existsSync(resolve(output, entry))) throw new Error("App backend resource is missing from output; include it in files: " + entry);
   }

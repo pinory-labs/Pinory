@@ -97,11 +97,12 @@ export function reconcileProjectPluginServices(
 
 export async function stopProjectPluginServicesForProject(
   projectDir: string,
-  reason: ProjectPluginServiceReason
+  reason: ProjectPluginServiceReason,
+  options: { preservePendingStarts?: boolean } = {}
 ): Promise<void> {
   projectServiceEpochs.set(pathKey(projectDir), {});
   clearScheduledInitializers(projectDir);
-  await stopLoadedProjectPlugins(projectDir, reason);
+  await stopLoadedProjectPlugins(projectDir, reason, options.preservePendingStarts);
   if (reason !== "shutdown") await removeExtensionBackground({ projectDir });
 }
 
@@ -357,7 +358,7 @@ export function assertProjectPluginServiceExecutionAllowed(
   pluginId: string,
   serviceId: string
 ): void {
-  if (readProjectRuntimeSettings(projectDir).executionProfile === "isolated-strict"
+  if (readProjectRuntimeSettings(projectDir).executionMode === "project-isolated"
     && !getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available)) {
     throw new RunnerUnavailableError(
       "isolated-strict",
@@ -371,10 +372,10 @@ async function authorizeProjectServiceStart(pluginId: string, serviceId: string,
   const resourceKind = extensionKind;
   const source = extensionKind;
   const settings = readProjectRuntimeSettings(projectDir);
-  const projectRoots = settings.directoryRestriction === "project" || settings.executionProfile === "isolated-strict"
+  const projectRoots = settings.executionMode === "project-isolated"
     ? [projectDir]
     : undefined;
-  if (network === "allow" && settings.executionProfile === "isolated-strict") {
+  if (network === "allow" && settings.executionMode === "project-isolated") {
     await authorizeExecutionAsync({ projectDir, capability: "network-access", source, operation: `${extensionKind}.service.network`,
       resourceKind, resource: `${pluginId}:${serviceId}`, background: true,
       chain,
@@ -390,7 +391,7 @@ async function authorizeProjectServiceStart(pluginId: string, serviceId: string,
     background: true,
     enabledPluginServiceStart: true,
     chain: [{ kind: "project", id: projectDir }, { kind: "runtime", id: "pinory-runtime", label: "Pinory / Agent" }],
-    constraints: { cwd: projectDir, ...(projectRoots ? { roots: projectRoots } : {}), network: network ?? "deny" }
+    constraints: { cwd: projectDir, ...(projectRoots ? { roots: projectRoots } : {}), network }
   });
 }
 
@@ -462,12 +463,13 @@ async function stopExtensionProjectServices(
 
 async function stopLoadedProjectPlugins(
   projectDir: string,
-  reason: ProjectPluginServiceReason
+  reason: ProjectPluginServiceReason,
+  preservePendingStarts = false
 ): Promise<void> {
   const projectKey = normalizedProjectKey(projectDir);
   await Promise.allSettled(
     [...projectServiceRegistry().values()]
-      .filter((service) => normalizedProjectKey(service.cwd) === projectKey)
+      .filter((service) => normalizedProjectKey(service.cwd) === projectKey && (!preservePendingStarts || service.worker))
       .map((service) => stopLoadedProjectService(service, reason))
   );
 }

@@ -264,7 +264,6 @@ export function displayToolActivityName(name: string): string {
   const knownNames: Record<string, string> = {
     apply_patch: "修改文件",
     bash: "执行命令",
-    powershell: "执行命令",
     edit: "修改文件",
     execute_code: "执行代码",
     find: "查找文件",

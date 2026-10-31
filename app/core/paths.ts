@@ -1,6 +1,7 @@
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveRuntimeLayout } from "../../resources/extension-runtime/runtime-environment.mjs";
+import { resolveRuntimeInstallation, resolveRuntimeLayout, resolveVersionedRuntimeDirectory } from "../../resources/extension-runtime/runtime-environment.mjs";
+import { runtimeVersions } from "../../resources/extension-runtime/runtime-manager.mjs";
 
 const currentFile = fileURLToPath(import.meta.url);
 
@@ -13,6 +14,7 @@ export const windowsJobDir = join(runningCompiledServer ? buildDir : join(appDir
 export const docsDir = join(projectRoot, "docs");
 export const docsReadmeFile = join(docsDir, "README.md");
 export const resourcesDir = join(projectRoot, "resources");
+export const systemModelsFile = join(resourcesDir, "models.json");
 export const resourceSettingsFile = join(resourcesDir, "settings.json");
 export const resourceSkillsDir = join(resourcesDir, "skills");
 export const resourcePromptsDir = join(resourcesDir, "prompts");
@@ -29,15 +31,33 @@ export const logsDir = layout.logs;
 export const tempDir = join(runtimeHomeDir, "Temp");
 export const defaultProjectDir = join(appHomeDir, "default");
 export const projectsFile = join(appHomeDir, "projects.json");
-export const uploadsDir = join(appHomeDir, "uploads");
-export const sessionDir = join(agentDir, "sessions");
-export const sessionTrashDir = join(agentDir, "sessions-trash");
+
+/** Persist durable Agent history beside the project that owns it. */
+export function projectSessionDir(projectDir: string): string { return join(resolve(projectDir), ".pi", "sessions"); }
+export function projectSessionTrashDir(projectDir: string): string { return join(resolve(projectDir), ".pi", "sessions-trash"); }
+export function projectPiDir(projectDir: string): string { return join(resolve(projectDir), ".pi"); }
+export function projectPinoryDir(projectDir: string): string { return join(projectPiDir(projectDir), "pinory"); }
+export function projectSecurityDir(projectDir: string): string { return join(projectPinoryDir(projectDir), "security"); }
+export function projectMcpPlanDir(projectDir: string): string { return join(projectPinoryDir(projectDir), "mcp-plans"); }
+export function projectCollaborationDir(projectDir: string): string { return join(projectPinoryDir(projectDir), "collaboration"); }
+export function projectMediaTaskFile(projectDir: string): string { return join(projectPinoryDir(projectDir), "media-tasks.json"); }
+export function projectPlatformActivityFile(projectDir: string): string { return join(projectPinoryDir(projectDir), "platform-activity.json"); }
+export function projectPlatformRemindersFile(projectDir: string): string { return join(projectPinoryDir(projectDir), "platform-reminders.json"); }
+export function projectAppLaunchesFile(projectDir: string): string { return join(projectPinoryDir(projectDir), "app-launches.json"); }
+export function projectWorkspaceAccessFile(projectDir: string): string { return join(projectPinoryDir(projectDir), "workspace-access.json"); }
+export function projectBackgroundDb(projectDir: string): string { return join(projectPinoryDir(projectDir), "background.sqlite"); }
+export function projectBackgroundRepairsDir(projectDir: string): string { return join(projectPinoryDir(projectDir), "background-repairs"); }
 export const globalModelsFile = join(agentDir, "models.json");
 export const globalSettingsFile = join(agentDir, "settings.json");
 export const globalSystemPromptFile = join(agentDir, "SYSTEM.md");
 export const globalAppendSystemPromptFile = join(agentDir, "APPEND_SYSTEM.md");
-export const runtimeNodeDir = join(runtimeDir, "node");
-export const runtimeGitDir = join(runtimeDir, "git");
+export const runtimeNodeDir = resolveVersionedRuntimeDirectory(runtimeDir, "node")
+  ?? join(runtimeDir, "node", runtimeVersions.node, `${process.platform}-${process.arch}`);
+export const runtimePythonDir = resolveVersionedRuntimeDirectory(runtimeDir, "python")
+  ?? join(runtimeDir, "python", runtimeVersions.python, `${process.platform}-${process.arch}`);
+export const runtimeBashInstallation = resolveRuntimeInstallation(runtimeDir, "bash");
+export const runtimeBashDir = runtimeBashInstallation?.directory ?? join(runtimeDir, "bash");
+export const runtimeBashExecutable = runtimeBashInstallation?.executable;
 export const nodeExe = process.execPath;
 export const piPackageDir = join(projectRoot, "node_modules", "@earendil-works", "pi-coding-agent");
 export const piCli = join(piPackageDir, "dist", "cli.js");

@@ -11,7 +11,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
   const root = mkdtempSync(join(tmpdir(), "pinory-approval-http-"));
   mkdirSync(join(root, ".pi"));
   writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: {
-    "pi-secrets-local": { enabled: true }, "pinory-browser": { enabled: true }
+    "pi-secrets-local": { enabled: true }
   } } }));
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
@@ -29,6 +29,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     const other = addProject(project.path + "/other", "Other project");
     const token = secretBroker().registerRuntime({ projectId: project.id, projectPath: project.path,
       pluginId: "pinory-browser", runtimeId: "test-runtime",
+      chain: [{ kind: "project", id: project.path }, { kind: "app", id: "pinory-browser" }],
       permissions: [{ provider: "local", actions: ["browser_type", "api_auth"] }] });
     process.on("message", message => {
       if (message.kind !== "input") return;
@@ -102,7 +103,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
       return { request, consume: () => api("/api/_secret-broker/consume", { runtimeId: "test-runtime", requestId: request.id, nonce: requestNonce }, true) };
     };
     const username = await create("username");
-    const setSourceChoice=(choice:string)=>api('/api/workspace',{projectId:ready.projectId,action:'permission',source:{kind:'plugin',id:'pinory-browser'},category:'credentials',choice});
+    const setSourceChoice=(choice:string)=>api('/api/workspace',{projectId:ready.projectId,action:'permission',source:{kind:'app',id:'pinory-browser'},category:'credentials',choice});
     const path = `/api/secrets/pending/${username.request.id}`;
     const detail = await api(`${path}?projectId=${ready.projectId}`);
     assert.match(detail.headers.get("cache-control") ?? "", /no-store/);
@@ -213,7 +214,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     const grants = (await (await api(`/api/security/grants?projectId=${ready.projectId}`)).json()).grants;
     const credentialGrant = grants.find((grant: { category: string; scope: string }) => grant.category === "credentials" && grant.scope === "project");
     assert.ok(credentialGrant);
-    assert.equal(credentialGrant.owner.kind, "plugin");
+    assert.equal(credentialGrant.owner.kind, "app");
     assert.equal(credentialGrant.owner.id, "pinory-browser");
     assert.equal(credentialGrant.projectId, ready.projectPath);
     assert.equal((await projectPending.consume()).status, 200);
@@ -225,9 +226,8 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
 
     if (page) {
       await page.getByRole("button", { name: "设置", exact: true }).click();
-      await page.getByRole("navigation",{name:'设置分类'}).getByRole("button", { name: /通用与权限/ }).click();
-      await page.getByRole("tab", { name: /^权限/ }).click();
-      const permissions = page.getByRole("dialog", { name: "设置",exact:true });
+      await page.getByRole("navigation",{name:'设置分类'}).getByRole("button", { name: "权限", exact: true }).click();
+      const permissions = page.getByRole("region", { name: "权限",exact:true });
       await permissions.waitFor({ state: "visible" });
       await permissions.locator(".security-grants > summary").click();
       const group = permissions.locator(".security-grant-group").filter({ hasText: "pinory-browser" });
@@ -283,7 +283,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     assert.equal((await api(rememberPath+'/confirm',{projectId:ready.projectId,remember:true,password:'test master password'})).status,200);
     assert.equal((await remembered.consume()).status,200);
     const permissions=await(await api('/api/workspace?projectId='+ready.projectId)).json();
-    assert.equal(permissions.sources.find((s:any)=>s.source.kind==='plugin'&&s.source.id==='pinory-browser').permissions.find((p:any)=>p.category==='credentials').allowed,true);
+    assert.equal(permissions.sources.find((s:any)=>s.source.kind==='app'&&s.source.id==='pinory-browser').permissions.find((p:any)=>p.category==='credentials').allowed,true);
     await setSourceChoice('ask');
     const rejected=await create('secret','api_auth',null);
     assert.equal((await api(`/api/secrets/pending/${rejected.request.id}/deny`,{projectId:ready.projectId,remember:true})).status,200);

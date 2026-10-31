@@ -85,7 +85,7 @@ await withExtensionLock(pinory, "index", async () => {
 
 默认 `retry:"never"`：失败或重启时结果不明的外部写入不会自动重放。只有重复执行不会产生重复副作用的工作才可声明 `retry:"safe"`，失败后最多再试两次，退避一秒、十秒；重启恢复保留 `executionId` 与次数。模型付费、消息发送、下单等不能仅为方便而标为 safe。计划修订后，旧执行结果不能覆盖新登记时间。
 
-SQLite 位于 `agentDir` 对应宿主 state 目录，由轻量存储 Worker 持有；同一数据库只允许一个存活宿主拥有。完成历史受 14 天、2,000 条和约 8 MiB 正文预算共同约束，活跃工作不按历史策略删除。
+每个项目的 SQLite 位于 `<project>/.pi/pinory/background.sqlite`，由轻量存储 Worker 持有；同一项目数据库只允许一个存活宿主拥有。完成历史受 14 天、2,000 条和约 8 MiB 正文预算共同约束，活跃工作不按历史策略删除。修复队列也位于同项目的 `.pi/pinory/background-repairs/`。
 
 ### 等待 Agent 而不保留扩展执行器
 

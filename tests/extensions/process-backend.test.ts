@@ -23,9 +23,9 @@ function fixture(name: string) {
   const projectDir = join(root, name), packagePath = join(projectDir, ".pi", "apps", "http-process-example");
   mkdirSync(packagePath, { recursive: true });
   cpSync(resolve("docs/examples/http-process-app"), packagePath, { recursive: true });
-  writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted", directoryRestriction: "project" });
+  writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted", executionMode: "host-unrestricted" });
   const manifest = readAppManifest(packagePath);
-  const context = { projectDir, constraints: { roots: [projectDir] } };
+  const context = { projectDir };
   const fetch = (path: string, body?: unknown, signal?: AbortSignal) => fetchExtensionModule({
     projectDir, packagePath, extensionId: manifest.id, extensionKind: "app", mode: "http", backend: true,
     entry: join(packagePath, "app.json"), handler: "", apiId: "business", context: { ...context, signal }
@@ -119,7 +119,7 @@ test("invalid readiness stops its process, clears active state, and allows a lat
   const raw = JSON.parse(readFileSync(join(f.packagePath, "app.json"), "utf8"));
   raw.serverApis.business.process = { command: process.execPath, args: ["./bad.mjs"], readyTimeoutMs: 5000 };
   writeFileSync(join(f.packagePath, "app.json"), JSON.stringify(raw));
-  writeFileSync(join(f.packagePath, "bad.mjs"), "import {writeFileSync} from 'node:fs';import {join} from 'node:path';writeFileSync(join(process.env.PINORY_DATA_DIR,'pid.txt'),String(process.pid));console.log('PINORY_READY {\"port\":0}');setInterval(()=>{},1000);");
+  writeFileSync(join(f.packagePath, "bad.mjs"), "import {writeFileSync} from 'node:fs';import {join} from 'node:path';const data=JSON.parse(process.env.PINORY_DATA_DIRS).default;writeFileSync(join(data,'pid.txt'),String(process.pid));console.log('PINORY_READY {\"port\":0}');setInterval(()=>{},1000);");
   try {
     await assert.rejects(f.fetch("/state"), /Invalid backend readiness record/);
     const pid = Number(readFileSync(join(f.projectDir, ".pi/data/app.http-process-example/pid.txt"), "utf8"));
@@ -184,7 +184,7 @@ test("crash recovery waits for the old Runner to retire before dispatching concu
 test("Go: compiled native backend uses the same HTTP and Host API without Node source or runtime declaration", async () => {
   const f = fixture("native");
   const exe = join(f.packagePath, "backend" + (process.platform === "win32" ? ".exe" : ""));
-  const go = resolve("runtime/go/bin/go" + (process.platform === "win32" ? ".exe" : ""));
+  const go = resolve("runtime/go/1.27.2/" + process.platform + "-" + process.arch + "/bin/go" + (process.platform === "win32" ? ".exe" : ""));
   const { prepareExtensionEnvironment } = await import("../../resources/extension-runtime/runtime-manager.mjs");
   const { resolveRuntimeLayout } = await import("../../resources/extension-runtime/runtime-environment.mjs");
   const selected = await prepareExtensionEnvironment({ command: "go", environment: { language: "go", executable: go },

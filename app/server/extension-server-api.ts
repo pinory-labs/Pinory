@@ -5,6 +5,7 @@ import { resolveExecutionContext } from "../core/execution-policy.ts";
 import { readProjectRuntimeSettings } from "../core/project-settings.ts";
 import { resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
 import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../core/security/context.ts";
+import { runProjectTask } from "../core/project-execution-gate.ts";
 import type { ExtensionDataScope } from "../shared/extension-scope.ts";
 import { callExtensionModuleJson, forwardExtensionHttp, forwardExtensionWebSocket, disposeExtensionModules } from "../core/extension-module-host.ts";
 import { discoverExtensionResources, extensionUnavailableError } from "../core/extension-discovery.ts";
@@ -21,21 +22,24 @@ export async function callExtensionServerApi(options: {
   boundary?: { dataScopes?: ExtensionDataScope[] };
 }): Promise<JsonValue> {
   const kind = options.extensionKind ?? "plugin";
-  const binding = findExtensionServerApi(options.projectDir, options.extensionId, options.apiId, kind);
-  if (binding.api.transport === "http") throw new Error("HTTP server API requires HTTP transport");
-  const execution = serverApiExecutionContext(options, binding, kind);
-  return await withSecurityContext(execution, async () => {
-    execution.signal?.throwIfAborted();
-    options.validate?.();
-    return await callExtensionModuleJson({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind: kind,
-      packagePath: binding.packagePath, apiId: options.apiId, entry: binding.entryPath, handler: binding.api.handler,
-      mode: "json", context: execution,
-      boundary: { dataScopes: options.boundary?.dataScopes ?? binding.dataScopes } }, options.body);
-  });
+  return await runProjectTask(options.projectDir, async () => {
+    const binding = findExtensionServerApi(options.projectDir, options.extensionId, options.apiId, kind);
+    if (binding.api.transport === "http") throw new Error("HTTP server API requires HTTP transport");
+    const execution = serverApiExecutionContext(options, binding, kind);
+    return await withSecurityContext(execution, async () => {
+      execution.signal?.throwIfAborted();
+      options.validate?.();
+      return await callExtensionModuleJson({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind: kind,
+        packagePath: binding.packagePath, apiId: options.apiId, entry: binding.entryPath, handler: binding.api.handler,
+        mode: "json", context: execution,
+        boundary: { dataScopes: options.boundary?.dataScopes ?? binding.dataScopes } }, options.body);
+    });
+  }, options.signal);
 }
 
 /** Dispatch enabled extension code; transport does not request a load capability. */
 export async function callExtensionHttpApi(options: {
+  appConnectionId?: string;
   projectDir: string;
   extensionId: string;
   apiId: string;
@@ -56,19 +60,22 @@ export async function callExtensionHttpApi(options: {
   options.response.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
   options.response.setHeader("Access-Control-Expose-Headers", "Content-Type, Content-Disposition, Content-Length, Content-Range");
   if (options.request.method === "OPTIONS") { options.response.writeHead(204); options.response.end(); return; }
-  const execution = serverApiExecutionContext(options, binding, kind);
-  await withSecurityContext(execution, async () => {
-    execution.signal?.throwIfAborted();
-    await forwardExtensionHttp({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind: kind,
-      packagePath: binding.packagePath, apiId: options.apiId, entry: binding.entryPath, handler: binding.api.handler,
-      mode: "http", backend: Boolean(binding.api.process), context: execution, boundary: { dataScopes: options.boundary?.dataScopes ?? binding.dataScopes },
-      onResourcesChanged: options.onResourcesChanged }, options.request, options.response,
-      binding.api.process || options.businessPath && options.businessPath !== "/" ? new URL((options.businessPath ?? "/") + options.url.search, "http://pinory.business") : options.url);
-  });
+  await runProjectTask(options.projectDir, async () => {
+    const execution = serverApiExecutionContext(options, binding, kind);
+    await withSecurityContext(execution, async () => {
+      execution.signal?.throwIfAborted();
+      await forwardExtensionHttp({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind: kind,
+        packagePath: binding.packagePath, apiId: options.apiId, entry: binding.entryPath, handler: binding.api.handler,
+        mode: "http", backend: Boolean(binding.api.process), context: execution, boundary: { dataScopes: options.boundary?.dataScopes ?? binding.dataScopes },
+        onResourcesChanged: options.onResourcesChanged }, options.request, options.response,
+        binding.api.process || options.businessPath && options.businessPath !== "/" ? new URL((options.businessPath ?? "/") + options.url.search, "http://pinory.business") : options.url);
+    });
+  }, options.signal);
 }
 
 /** Identity/constraint propagation is separate from authorizing a host capability. */
 export async function callExtensionWebSocketApi(options: {
+  appConnectionId?: string;
   projectDir: string; extensionId: string; apiId: string; extensionKind: "app" | "plugin";
   request: IncomingMessage; socket: Duplex; head: Buffer; businessPath: string; url: URL; signal?: AbortSignal;
   boundary?: { dataScopes?: ExtensionDataScope[] };
@@ -84,6 +91,7 @@ export async function callExtensionWebSocketApi(options: {
 }
 
 function serverApiExecutionContext(options: {
+  appConnectionId?: string;
   projectDir: string; extensionId: string; signal?: AbortSignal;
   boundary?: { dataScopes?: ExtensionDataScope[] };
 }, binding: ReturnType<typeof findExtensionServerApi>, kind: "app" | "plugin"): SecurityExecutionContext {
@@ -99,7 +107,7 @@ function serverApiExecutionContext(options: {
       extensionDataScopes: options.boundary?.dataScopes ?? binding.dataScopes,
       extensionInstallationScope: binding.installationScope, extensionId: options.extensionId, extensionKind: kind
     }, settings);
-    return { ...parent, projectDir: options.projectDir, chain: request.chain, constraints: request.constraints, signal: request.signal };
+    return { ...parent, projectDir: options.projectDir, chain: request.chain, constraints: request.constraints, signal: request.signal, appConnectionId: options.appConnectionId };
   });
 }
 

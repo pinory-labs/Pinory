@@ -50,7 +50,7 @@ try {
   const { getSecurityRuntime } = await import('../../app/core/security/runtime.ts');
   getSecurityRuntime(project).broker.addGrant({ effect: 'allow', scope: 'project', projectId: project, principalId: '*',
     capability: 'net.connect', resourceKind: 'network', resourcePattern: '*', reason: 'Local context-pruning measurement fixture' });
-  const { SessionManager, createReadTool, createPowerShellTool } = await import('@earendil-works/pi-coding-agent');
+  const { SessionManager, createReadTool, createBashTool } = await import('@earendil-works/pi-coding-agent');
   const rpc = await import('../../app/core/rpc-manager.ts');
   destroyAllRpcSessions = rpc.destroyAllRpcSessions;
   const { limitMcpResultForModel, MCP_TURN_RESULT_MAX_BYTES } = await import('../../app/core/pi-extensions/mcp-bridge/index.ts');
@@ -61,8 +61,8 @@ try {
   writeFileSync(join(project, 'fixture-36000.txt'), text(36000));
   writeFileSync(join(project, 'fixture-90000.txt'), text(90000));
   const read = await createReadTool(project).execute('measure-read', { path: 'fixture-36000.txt' });
-  const powershell = await createPowerShellTool(project).execute('measure-shell', { command: "Get-Content -Raw -LiteralPath 'fixture-36000.txt'" });
-  const shellSpill = await createPowerShellTool(project).execute('measure-shell-spill', { command: "Get-Content -Raw -LiteralPath 'fixture-90000.txt'" });
+  const bash = await createBashTool(project).execute('measure-shell', { command: "cat 'fixture-36000.txt'" });
+  const shellSpill = await createBashTool(project).execute('measure-shell-spill', { command: "cat 'fixture-90000.txt'" });
   const mcp = length => limitMcpResultForModel({ content: [{ type: 'text', text: text(length) }], details: {} }, {
     cwd: project, pluginId: 'fixture', serverName: 'fixture', toolName: 'search',
     budget: { usedBytes: 0, maxBytes: MCP_TURN_RESULT_MAX_BYTES }
@@ -77,7 +77,7 @@ try {
   writeFileSync(join(project, '.pi', 'settings.json'), JSON.stringify({ pinory: { codemodeEnabled: true } }));
   getSecurityRuntime(project).broker.addGrant({ effect: 'allow', scope: 'project', projectId: project, principalId: '*',
     capability: 'codemode.run', resourceKind: 'generic', resourcePattern: '*', reason: 'Pure text isolated measurement' });
-  const { session: codeSession } = await rpc.startRpcSession(randomUUID(), '', project, ['read', 'powershell', 'codemode']);
+  const { session: codeSession } = await rpc.startRpcSession(randomUUID(), '', project, ['read', 'bash', 'codemode']);
   await codeSession.send({ type: 'prompt', message: 'seed-codemode-output', compressOldToolResults: true });
   const seedDeadline = Date.now() + 30000;
   while (codeSession.inner.isStreaming || !codeSession.inner.messages.some(message => message.role === 'toolResult')) {
@@ -91,15 +91,15 @@ try {
   report.actualCodemodeExecuted = true;
   await codeSession.destroy();
   writeFileSync(join(project, '.pi', 'settings.json'), JSON.stringify({ pinory: { codemodeEnabled: false } }));
-  report.actualToolResults = [ ['read', read], ['powershell', powershell], ['powershell-spilled', shellSpill], ['codemode', codemode], ['mcp-36000', mcpSmall], ['mcp-90000', mcpLarge[0]] ]
+  report.actualToolResults = [ ['read', read], ['bash', bash], ['bash-spilled', shellSpill], ['codemode', codemode], ['mcp-36000', mcpSmall], ['mcp-90000', mcpLarge[0]] ]
     .map(([name, result]) => ({ name, textChars: lengthOf(result), detailKeys: Object.keys(result.details ?? {}),
       savedForMcpPruning: !!result.details?.mcpResultArtifactPath, hasFullOutputPath: !!result.details?.fullOutputPath }));
-  assert.ok(lengthOf(read) >= 12000 && lengthOf(powershell) >= 12000);
+  assert.ok(lengthOf(read) >= 12000 && lengthOf(bash) >= 12000);
   assert.ok(shellSpill.details.fullOutputPath, 'Real command output should have been saved separately');
   const scenarios = [
     ['read-four', Array(4).fill(read), 'read', 2],
-    ['powershell-four', Array(4).fill(powershell), 'powershell', 2],
-    ['powershell-saved-four', Array(4).fill(shellSpill), 'powershell', 2],
+    ['bash-four', Array(4).fill(bash), 'bash', 2],
+    ['bash-saved-four', Array(4).fill(shellSpill), 'bash', 2],
     ['codemode-four', Array(4).fill(codemode), 'codemode', 2],
     ['mcp-medium-four', Array(4).fill(mcpSmall), 'mcp__fixture__search', 2],
     ['mcp-saved-four', mcpLarge, 'mcp__fixture__search', 2],
@@ -123,11 +123,11 @@ try {
     results.forEach((result, index) => {
       const id = `fixture-call-${index}`;
       manager.appendMessage({ ...modelFields, role: 'assistant', stopReason: 'toolUse',
-        content: [{ type: 'toolCall', id, name: toolName, arguments: toolName === 'read' ? { path: 'fixture-36000.txt' } : toolName === 'powershell' ? { command: 'fixture command' } : { query: 'fixture' } }] });
+        content: [{ type: 'toolCall', id, name: toolName, arguments: toolName === 'read' ? { path: 'fixture-36000.txt' } : toolName === 'bash' ? { command: 'fixture command' } : { query: 'fixture' } }] });
       manager.appendMessage({ ...structuredClone(result), role: 'toolResult', toolName, toolCallId: id, isError: false, timestamp: 1 });
     });
     manager.appendMessage({ ...modelFields, role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Fixture history complete.' }] });
-    const { session } = await rpc.startRpcSession(manager.getSessionId(), manager.getSessionFile(), project, ['read', 'powershell']);
+    const { session } = await rpc.startRpcSession(manager.getSessionId(), manager.getSessionFile(), project, ['read', 'bash']);
     const inner = session.inner;
     const historyHash = sha(inner.messages.filter(message => message.role === 'toolResult'));
     const pruningEvents = [];

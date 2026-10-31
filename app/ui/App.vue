@@ -1,5 +1,5 @@
 <template>
-    <div class="app-shell" :class="{ dark: isDarkMode, 'web-app-mode': isStandaloneNavigationVisible, 'mobile-app-immersive': isMobileAppImmersive, 'exclusive-app-mode': isExclusiveApp }" @pointerdown.capture="handlePointerDown">
+    <div class="app-shell" :class="{ dark: isDarkMode, 'web-app-mode': isStandaloneNavigationVisible, 'mobile-app-immersive': !activeSettingsPage && isMobileAppImmersive, 'exclusive-app-mode': isExclusiveApp }" @pointerdown.capture="handlePointerDown">
       <UserInputDialog :project-id="activeProjectId" :enabled="!isAuthChecking && (!authRequired || authAuthenticated)" :blocked="Boolean(secretApprovalRequest)" />
       <PlatformCenter v-if="!isAuthChecking && (!authRequired || authAuthenticated)" :dark="isDarkMode" />
       <SecretApprovalDialog
@@ -50,7 +50,7 @@
           <button class="primary" type="submit" :disabled="isLoggingIn">{{ isLoggingIn ? '登录中' : '登录' }}</button>
         </form>
       </section>
-      <main v-else class="workspace" :class="{ 'sidebar-hidden': !isSidebarOpen, 'right-panel-hidden': !isRightPanelVisible, 'app-open': Boolean(activeAppTab), 'app-drawer-mode': Boolean(activeAppTab) && isAppDrawerMode, 'chat-drawer-open': isChatDrawerOpen, 'mobile-app-immersive': isMobileAppImmersive }" :style="workspaceStyle">
+      <main v-else class="workspace" :class="{ 'sidebar-hidden': !isSidebarOpen, 'right-panel-hidden': !isRightPanelVisible, 'app-open': hasWorkspacePage, 'app-drawer-mode': !activeSettingsPage && Boolean(activeAppTab) && isAppDrawerMode, 'chat-drawer-open': !activeSettingsPage && isChatDrawerOpen, 'mobile-app-immersive': !activeSettingsPage && isMobileAppImmersive }" :style="workspaceStyle">
         <button
           v-if="isSidebarBackdropVisible"
           class="sidebar-backdrop"
@@ -100,7 +100,7 @@
             </button>
             <div v-if="isProjectMenuOpen" class="project-menu">
               <div v-for="project in projects" :key="project.id" class="project-menu-row">
-                <template v-if="deletingProjectId === project.id">
+                <template v-if="canManageProjects && deletingProjectId === project.id">
                   <span class="project-delete-confirm">
                     <span class="project-delete-title">删除项目？</span>
                     <span class="project-delete-actions" @click.stop @mousedown.stop>
@@ -140,7 +140,7 @@
                       <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
                     </svg>
                   </button>
-                  <button class="project-icon-action danger project-delete-trigger" type="button" title="删除项目" aria-label="删除项目" @click.stop="startDeleteProject(project)">
+                  <button v-if="canManageProjects" class="project-icon-action danger project-delete-trigger" type="button" title="删除项目" aria-label="删除项目" @click.stop="startDeleteProject(project)">
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M3 6h18"></path>
                       <path d="M8 6V4h8v2"></path>
@@ -151,21 +151,21 @@
                   </button>
                 </template>
               </div>
-              <template v-if="!isCustomProjectOpen">
-                <button class="project-menu-action with-divider" type="button" @click="void openDefaultProject()">
+              <template v-if="!isCustomProjectOpen && canManageProjects">
+                <button class="project-menu-action with-divider" type="button" title="添加助手" @click="void openDefaultProject()">
                   <svg viewBox="0 0 10 10" aria-hidden="true">
                     <path d="M1 3a1 1 0 0 1 1-1h2l1 1.5h3.5A.5.5 0 0 1 9 4v4a.5.5 0 0 1-.5.5h-7A.5.5 0 0 1 1 8Z"></path>
                   </svg>
                   <span>添加助手</span>
                 </button>
-                <button class="project-menu-action" type="button" @click="openCustomProject">
+                <button class="project-menu-action" type="button" title="使用指定目录添加助手" @click="openCustomProject">
                   <svg viewBox="0 0 10 10" aria-hidden="true">
                     <path d="M5 1v8M1 5h8"></path>
                   </svg>
                   <span>使用指定目录添加助手</span>
                 </button>
               </template>
-              <div v-else class="project-custom-box">
+              <div v-if="isCustomProjectOpen && canManageProjects" class="project-custom-box">
                 <input
                   ref="customProjectInput"
                   v-model="newProjectName"
@@ -275,7 +275,7 @@
 
           </section>
           <AppsLauncher
-            :apps="isAllAppsOpen ? availableApps : pinnedApps" :pinned-keys="pinnedAppKeys" :active-key="activeAppKey" :opening-key="openingAppKey"
+            :apps="isAllAppsOpen ? availableApps : pinnedApps" :pinned-keys="pinnedAppKeys" :active-key="activeSettingsPage ? '' : activeAppKey" :opening-key="openingAppKey"
             :view="appListView" :expanded="isAppsExpanded" :all="isAllAppsOpen" :error="appCatalogError || appPreferencesError || appError" :catalog-error="Boolean(appCatalogError)" :preferences-error="Boolean(appPreferencesError)"
             @open="void openApp($event)" @toggle-pin="togglePinnedApp" @reorder="reorderApps"
             @toggle-expanded="isAppsExpanded = !isAppsExpanded" @expand="isAppsExpanded = true"
@@ -289,7 +289,8 @@
             <details ref="settingsNav" class="settings-nav" @keydown.esc="settingsNav && (settingsNav.open = false)">
               <summary role="button" aria-label="设置">设置 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></summary>
               <nav aria-label="设置分类">
-                <button type="button" @click="openSettings()">通用与权限 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
+                <button type="button" @click="openSettings()">通用</button>
+                <button type="button" @click="openSettings('permissions')">权限 <em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
                 <HomeScreenGuide @open="settingsNav && (settingsNav.open = false)" />
               </nav>
             </details>
@@ -307,7 +308,7 @@
         ></div>
 
         <section
-          v-show="(!isExclusiveApp && !activeAppTab) || (activeAppTab && (!isExclusiveApp || exclusiveAgentPanel) && rightPanelTab === 'chat' && isChatDrawerOpen)"
+          v-show="!activeSettingsPage && ((!isExclusiveApp && !activeAppTab) || (activeAppTab && (!isExclusiveApp || exclusiveAgentPanel) && rightPanelTab === 'chat' && isChatDrawerOpen))"
           class="chat-panel"
           :class="{ 'blank-session-start': isBlankSessionStart, 'app-chat-drawer': activeAppTab && isAppDrawerMode }"
           :style="{ '--composer-status-clearance': composerStatusClearance }"
@@ -1076,179 +1077,36 @@
           </div>
         </section>
 
-        <section v-if="activeAppTab" class="app-workspace-panel" aria-label="应用工作区">
-          <nav v-if="!isExclusiveApp" class="app-workspace-tabs" aria-label="打开的应用">
-            <button type="button" class="app-nav-action topbar-icon-button" :class="{ active: !isSidebarOpen }" :aria-label="sidebarToggleTitle" :title="sidebarToggleTitle" @click="toggleSidebar">
-              <WorkspaceIcon kind="left-panel" />
-            </button>
-            <div class="app-tab-list">
-              <div v-for="tab in appTabs" :key="tab.id" class="app-tab" :class="{ active: activeAppKey === tab.definition.key }">
-                <button type="button" @click="activeAppKey = tab.definition.key"><span>{{ tab.definition.label }}</span><span v-if="appDirty[tab.id]" title="有未保存的修改">●</span></button>
-                <button type="button" class="app-tab-close" :aria-label="'关闭 ' + tab.definition.label" :title="'关闭 ' + tab.definition.label" @click="void closeApp(tab.definition.key)">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"></path></svg>
-                </button>
-              </div>
-            </div>
-            <AppActionsMenu :busy="appBusy" :dark="isDarkMode" @action="void platformMenuAction($event)" />
-            <button type="button" class="app-nav-action topbar-icon-button" :class="{ active: isDarkMode }" :aria-label="themeToggleTitle" :title="themeToggleTitle" :aria-pressed="isDarkMode" @click="toggleTheme">
-              <WorkspaceIcon kind="theme" :dark="isDarkMode" />
-            </button>
-            <button type="button" class="app-nav-action topbar-icon-button right-panel-toggle" :class="{ active: !isRightPanelVisible && !isChatDrawerOpen }" :aria-label="rightPanelToggleTitle" :title="rightPanelToggleTitle" @click="toggleRightPanel">
-              <WorkspaceIcon kind="right-panel" />
-            </button>
-          </nav>
-          <WorkspaceAppView
-            v-for="tab in appTabs"
-            :key="tab.id"
-            v-show="tab.definition.key === activeAppKey"
-            :tab="tab"
-            :active="tab.definition.key === activeAppKey"
-            :session-id="activeSessionId" :session-pending="isBlankSession" :project-id="activeProjectId" :project-path="activeProject.path" :refresh-key="fileTreeRefreshKey"
-            :dark="isDarkMode"
-            :dirty="Boolean(appDirty[tab.id])"
-            :mobile="isMobilePlatform"
-            :exclusive="isExclusiveApp" :agent-panel="!isExclusiveApp || exclusiveAgentPanel"
-            :mobile-immersive="isExclusiveApp || tab.mobileDisplayMode === 'fullscreen'"
-            :overlay-open="isImmersiveAppOverlayOpen"
-            :menu-open="isImmersiveAppMenuOpen"
-            :request-display-mode="(mode: 'inline' | 'fullscreen') => handleAppDisplayModeRequest(tab.definition.key, mode)"
-            @close="void closeApp(tab.definition.key)"
-
-            @dirty="appDirty[tab.id] = $event"
-            @invalidated="tab.connection && handleAppInvalidated(tab.connection, $event)"
-            @connection-recovered="replaceAppConnection"
-            @details="void showAppDetails($event, tab.definition.key)"
-            @compose="composeFromApp"
-            @agent-work="void handleAppAgentWork($event)"
-            :open-file-handoff="openAppFileHandoff"
-            :open-document="openDocument" :open-target="openPlatformApp" :open-agent="openPlatformAgent"
-            @share-file="enqueueAppShare($event)"
-            @share-file-cancel="cancelAppShareRequest($event)"
-            @chat="openImmersiveAppChat"
-            @reload="void changeAppView('reload')"
-            @refresh="void changeAppView('refresh')"
-            @clear-session="clearAppSessionConfirm = true"
-            @menu-open="setImmersiveAppMenuOpen"
-          />
-        </section>
-
-        <section v-if="isExclusiveApp && !activeAppTab" class="exclusive-app-start" role="status">
-          <p>{{ appLaunchError || (appLaunchLoading ? '正在打开应用…' : '应用暂时不可用') }}</p>
-          <button v-if="!appLaunchLoading" type="button" @click="void loadBootstrap()">重新打开</button>
-        </section>
-        <div
-          v-if="!isMobileLayout && (activeAppTab ? !isAppDrawerMode && (isChatDrawerOpen || isRightPanelVisible) : isRightPanelVisible)"
-          class="column-resizer right-panel-resizer"
-          role="separator"
-          aria-label="调整右侧栏宽度"
-          @pointerdown.stop="startColumnResize('right', $event)"
-        ></div>
-
-        <button
-          v-if="isRightPanelBackdropVisible"
-          class="right-panel-backdrop"
-          type="button"
-          aria-label="隐藏右侧栏"
-          @click="closeRightPanel"
-        ></button>
-
-        <button
-          v-if="activeAppTab && isAppDrawerMode && isChatDrawerOpen"
-          class="chat-drawer-backdrop"
-          type="button"
-          aria-label="隐藏对话"
-          @click="closeChatDrawer"
-        ></button>
-
-        <aside v-show="isRightPanelVisible && (!activeAppTab || rightPanelTab !== 'chat')" class="right-panel with-tabs" :class="{ 'app-aux-drawer': activeAppTab && isAppDrawerMode }" aria-label="右侧面板">
-          <RightPanelTabs
-            :active-tab="rightPanelTab"
-            :show-chat="Boolean(activeAppTab)"
-            :panels="rightExtensionPanels"
-            @select="selectRightPanelTab"
-            @close="closeRightPanel"
-          />
-          <div class="right-panel-body" :class="{ 'extension-active': activeRightExtensionPanel }">
-            <ReviewPanel
-              v-if="isRightPanelVisible && rightPanelTab === 'review'"
-              :project-id="activeProjectId"
-              :summary="gitReviewSummary"
-              :loading="isGitReviewLoading"
-              :error="gitReviewError"
-              @refresh="void refreshGitReview()"
-              @updated="updateGitReviewSummary"
-            />
-            <BrowserPanel v-else-if="isRightPanelVisible && rightPanelTab === 'browser'" :key="activeProjectId" :project-id="activeProjectId" :session-id="activeSessionId" />
-            <div v-else-if="isRightPanelVisible && activeRightExtensionPanel" class="extension-panel-host">
-              <iframe
-                v-if="extensionPanelSourceUrl"
-                :key="extensionPanelSourceUrl"
-                :src="extensionPanelSourceUrl"
-                :title="activeRightExtensionPanel.label"
-                sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
-                referrerpolicy="no-referrer"
-              ></iframe>
-              <div v-else class="right-panel-empty">
-                <strong>{{ activeRightExtensionPanel.label }}</strong>
-                <span>当前没有可加载的持久会话。</span>
-              </div>
-            </div>
-            <div v-else class="right-panel-empty">
-              <strong>选择右侧视图</strong>
-              <span>查看文件改动、浏览器或扩展面板。</span>
-            </div>
-          </div>
-        </aside>
-      </main>
-
-      <StandaloneBottomBar
-        v-if="isStandaloneNavigationVisible"
-        :apps="pinnedApps"
-        :active-key="activeAppKey"
-        :sidebar-open="isSidebarOpen"
-        :dark="isDarkMode"
-        :show-close="Boolean(activeAppTab)"
-        :show-chat="Boolean(activeAppTab)"
-        :chat-open="isChatDrawerOpen"
-        @open-sidebar="openStandaloneSidebar"
-        @open-app="void openApp($event)"
-        @close-app="void closeApp(activeAppKey)"
-        @toggle-theme="toggleTheme"
-        @open-chat="openStandaloneChat"
-      />
-
-      <DialogFrame v-if="closeConfirmAppKey" title="应用有未保存的修改" @close="closeConfirmAppKey = ''">
-        可以返回应用保存，或放弃修改并{{ appConfirmAction === 'close' ? '关闭标签' : appConfirmAction === 'refresh' ? '刷新界面' : '重载应用' }}。
-        <template #footer><button type="button" @click="closeConfirmAppKey = ''">返回应用</button><button type="button" class="manager-danger" :disabled="appBusy" @click="void confirmAppAction()">放弃并{{ appConfirmAction === 'close' ? '关闭' : appConfirmAction === 'refresh' ? '刷新' : '重载' }}</button></template>
-      </DialogFrame>
-      <DialogFrame v-if="clearAppSessionConfirm" title="清空当前会话？" @close="clearAppSessionConfirm = false">
-        将永久删除当前会话的全部消息和历史分支，继续使用这条空会话。应用数据不会删除。
-        <template #footer><button type="button" @click="clearAppSessionConfirm = false">取消</button><button type="button" class="manager-danger" :disabled="clearingAppSession || isStreaming || isSubmittingPrompt" @click="void clearAppSession()">{{ clearingAppSession ? '正在清空…' : '清空会话' }}</button></template>
-      </DialogFrame>
-      <AppDetailsDialog v-if="appDetails" :details="appDetails" @close="appDetails = null" />
-      <AppShareSheet v-if="activeAppSharePrompt" :prompt="activeAppSharePrompt" @select="selectAppShareTarget" @close="closeAppShare" />
-      <DialogFrame v-if="fileOpenError" title="文件操作未完成" @close="fileOpenError = ''; failedDocument = undefined">
-        <p role="alert">{{ fileOpenError }}</p>
-        <template #footer><button v-if="failedDocument" type="button" @click="void chooseDocumentApp()">选择其他应用</button><button type="button" @click="fileOpenError = ''; failedDocument = undefined">关闭</button></template>
-      </DialogFrame>
-
-      <DialogFrame
-        v-if="activeDialog" :key="activeDialog"
-        :inert="uninstallRequest !== null || pendingModelNavigation !== null"
-        :title="activeDialog === 'modelManager' ? '模型' : activeDialog === 'skillManager' ? '扩展' : activeDialog === 'settings' ? '设置' : activeDialog === 'fork' ? '从当前消息分叉' : activeDialog === 'newSession' ? '新建空白会话' : '总结会话'"
-        :subtitle="activeDialog === 'settings' || activeDialog === 'skillManager' ? activeProject.name : activeDialog === 'modelManager' ? '管理供应商、模型与默认设置' : undefined"
-        :settings="['modelManager', 'skillManager', 'settings'].includes(activeDialog)"
-        :wide="activeDialog === 'modelManager' || activeDialog === 'skillManager'"
-        :panel-class="activeDialog === 'modelManager' ? 'model-settings-dialog' : activeDialog === 'skillManager' ? 'extension-settings-dialog' : activeDialog === 'settings' ? (settingsTab === 'general' ? 'permission-settings-dialog general-settings-dialog' : 'permission-settings-dialog') : undefined"
-        @close="closeDialog"
-      >
-            <template v-if="activeDialog === 'modelManager'">
+        <SettingsPageFrame
+          v-if="activeSettingsPage"
+          :key="activeSettingsPage"
+          :title="activeSettingsPage === 'modelManager' ? '模型' : activeSettingsPage === 'skillManager' ? '扩展' : activeSettingsPage === 'permissions' ? '权限' : '通用'"
+          :subtitle="activeProject.name"
+          :return-label="settingsReturnLabel"
+          :active-page="activeSettingsPage"
+          :dirty-pages="{ general: fileAssociationsDirty || promptSettingsDirty, permissions: executionPolicyDirty }"
+          :pending-count="securityPendingCount"
+          :busy="Boolean(settingsPageBusy)"
+          :class="activeSettingsPage === 'modelManager' ? 'model-settings-dialog' : activeSettingsPage === 'skillManager' ? 'extension-settings-dialog' : (activeSettingsPage === 'general' ? 'general-settings-dialog' : 'permission-settings-dialog')"
+          :inert="uninstallRequest !== null || pendingModelNavigation !== null || pendingSettingsLeave !== null"
+          @close="void closeSettingsPage()"
+          @navigate="void openSettingsPage($event)"
+        >
+          <template #sidebar>
+            <button type="button" class="topbar-icon-button" :aria-label="sidebarToggleTitle" :title="sidebarToggleTitle" @click="toggleSidebar"><WorkspaceIcon kind="left-panel" /></button>
+          </template>
+            <template v-if="activeSettingsPage === 'modelManager'">
               <div class="manager-layout model-manager" :inert="isDeletingModelProvider || isSavingModelProvider || isSavingCapabilityModels">
                 <aside class="manager-list model-manager-sidebar">
                   <div class="manager-section-titlebar model-section-titlebar">
                     <strong>供应商与模型</strong>
-                    <button class="manager-section-action" type="button" title="新增供应商" @click="startNewProviderDraft">新增</button>
+                    <button class="manager-section-action" type="button" title="新增供应商" :disabled="modelConfigReadOnly" @click="startNewProviderDraft">新增</button>
                   </div>
+                  <select :value="modelConfigScope" class="model-manager-filter" aria-label="模型配置范围" @change="changeModelConfigScope">
+                    <option value="project">当前项目</option>
+                    <option value="global">{{ canEditGlobalModels ? '全局' : '全局（只读）' }}</option>
+                  </select>
+                  <p v-if="modelConfigReadOnly" class="settings-note">当前访问范围仅可查看全局配置；修改需要“不限制”范围。</p>
                   <input v-model="modelManagerSearch" class="model-manager-search" type="search" placeholder="搜索供应商或模型" aria-label="搜索供应商或模型" />
                   <select v-model="modelManagerFilter" class="model-manager-filter" aria-label="按用途筛选模型">
                     <option value="all">全部用途</option>
@@ -1294,7 +1152,7 @@
                     <strong>默认用途与工具</strong>
                   </button>
                 </aside>
-                <section class="manager-detail">
+                <section class="manager-detail" :inert="modelConfigReadOnly">
                   <section v-if="showModelDefaults" class="model-defaults-panel">
                     <div class="manager-title"><strong>默认用途与工具</strong></div>
                     <p class="settings-note">默认模型用于新会话和未指定模型的功能调用。工具开关仅影响当前助手。</p>
@@ -1314,7 +1172,7 @@
                         </select>
                       </label>
                       <label v-if="isExecutableCapabilityKind(tab.id)" class="capability-tool-toggle">
-                        <input type="checkbox" :checked="isCapabilityToolEnabled(tab.id)" @change="handleCapabilityToolEnabledChange(tab.id, $event)" />启用工具
+                        <input type="checkbox" :checked="isCapabilityToolEnabled(tab.id)" :disabled="modelConfigScope === 'global'" @change="handleCapabilityToolEnabledChange(tab.id, $event)" />启用工具
                       </label>
                       <button class="manager-secondary" type="button" @click="openCapabilityModelManager(tab.id)">配置模型</button>
                     </div>
@@ -1329,7 +1187,7 @@
                           v-if="selectedProviderName"
                           class="manager-danger"
                           type="button"
-                          :disabled="isDeletingModelProvider || isSavingModelProvider || isFetchingProviderModels || !!testingModelKey"
+                          :disabled="isDeletingModelProvider || isSavingModelProvider || isFetchingProviderModels || !!testingModelKey || selectedModelProviderSource !== modelConfigScope"
                           @click="void deleteModelProvider()"
                         >
                           {{ isDeletingModelProvider ? '删除中' : '删除供应商' }}
@@ -1833,7 +1691,7 @@
                 </section>
               </div>
             </template>
-            <template v-else-if="activeDialog === 'skillManager'">
+            <template v-else-if="activeSettingsPage === 'skillManager'">
               <nav class="extension-category-tabs" aria-label="扩展分类">
                 <button type="button" :class="{ active: extensionTab === 'apps' }" @click="selectExtensionTab('apps')">应用</button>
                 <button type="button" :class="{ active: extensionTab === 'plugins' }" @click="selectExtensionTab('plugins')">插件</button>
@@ -2176,15 +2034,11 @@
                 </section>
               </div>
             </template>
-            <template v-else-if="activeDialog === 'settings'">
-              <nav class="extension-category-tabs settings-tabs" role="tablist" aria-label="设置页面" @keydown="handleSettingsTabsKeydown">
-                <button id="settings-tab-general" type="button" role="tab" aria-label="通用" aria-controls="settings-panel-general" :aria-selected="settingsTab === 'general'" :tabindex="settingsTab === 'general' ? 0 : -1" :class="{ active: settingsTab === 'general' }" @click="settingsTab = 'general'">通用<span v-if="fileAssociationsDirty || promptSettingsDirty" class="settings-tab-dot" aria-label="有未保存修改"></span></button>
-                <button id="settings-tab-permissions" type="button" role="tab" aria-label="权限" aria-controls="settings-panel-permissions" :aria-selected="settingsTab === 'permissions'" :tabindex="settingsTab === 'permissions' ? 0 : -1" :class="{ active: settingsTab === 'permissions' }" @click="settingsTab = 'permissions'">权限<span v-if="executionPolicyDirty" class="settings-tab-dot" aria-label="有未保存修改"></span><em v-if="securityPendingCount" class="sidebar-footer-badge">{{ securityPendingCount }}</em></button>
-              </nav>
+            <template v-else-if="activeSettingsPage === 'general' || activeSettingsPage === 'permissions'">
               <div class="manager-layout settings-manager permissions-manager">
                 <section class="manager-detail settings-detail">
                   <p v-if="fileAssociationsError" class="settings-save-error" role="alert">{{ fileAssociationsError }}</p>
-                  <div v-if="settingsTab === 'general'" id="settings-panel-general" class="settings-section general-settings-panel" role="tabpanel" aria-labelledby="settings-tab-general">
+                  <div v-if="activeSettingsPage === 'general'" class="settings-section general-settings-panel">
                     <PromptSettings :state="promptSettingsState" :dirty="promptSettingsDirty" :busy="isSavingExecutionPolicy" @reload="void reloadPromptSettings()" />
                     <section class="file-association-settings">
                       <strong>默认打开方式</strong>
@@ -2201,35 +2055,31 @@
                       </div>
                     </section>
                   </div>
-                  <div v-else id="settings-panel-permissions" role="tabpanel" aria-labelledby="settings-tab-permissions">
+                  <div v-else class="permission-settings-panel">
                   <div class="settings-section permission-settings-section">
                     <div class="permission-header">
                       <div>
                         <p class="permissions-project">当前项目</p>
                         <strong class="permission-project-name">{{ activeProject.name }}</strong>
                       </div>
-                      <span class="permission-save-state" :class="{ dirty: executionPolicyDirty || fileAssociationsDirty }">{{ executionPolicyDirty || fileAssociationsDirty ? '有未保存修改' : '已保存' }}</span>
+                      <span class="permission-save-state" :class="{ dirty: executionPolicyDirty }">{{ executionPolicyDirty ? '有未保存修改' : '已保存' }}</span>
                     </div>
-                    <p class="permission-settings-intro">这里分开设置三件事：能访问哪里、在哪里运行、哪些操作需要先问你。应用和扩展的私有数据各自保存。</p>
+                    <p class="permission-settings-intro">选择项目隔离或本机完整访问，再决定哪些操作需要先问你。项目隔离包含完整项目和 .pi。</p>
                     <div class="permission-control-list">
                       <section class="permission-control-row">
-                        <div class="permission-control-copy"><span class="permission-step">01</span><div><strong>访问范围</strong><p><template v-if="directoryRestriction === 'project'">当前项目和已加入的共享文件。跟随 Agent 的应用、插件使用相同范围。</template><template v-else>允许服务器项目外的业务文件；跟随 Agent 的应用、插件也会使用这个范围。自有数据、凭据和隔离限制仍然有效。</template></p></div></div>
-                        <label class="permission-control-input"><span class="sr-only">访问范围</span><select v-model="directoryRestriction" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option v-for="option in directoryRestrictionOptions" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
-                      </section>
-                      <section class="permission-control-row">
-                        <div class="permission-control-copy"><span class="permission-step">02</span><div><strong>运行位置</strong><p><template v-if="executionProfile === 'isolated-strict'">本项目的 Agent 命令、App 和插件统一在隔离环境中运行；环境不可用时停止执行。</template><template v-else>本项目的 Agent 命令、App 和插件统一在这台电脑上运行；第三方代码可直接使用本机资源，不受隔离保护。</template></p></div></div>
-                        <label class="permission-control-input"><span class="sr-only">运行位置</span><select v-model="executionProfile" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option value="trusted-local">这台电脑</option><option value="isolated-strict">严格隔离环境</option></select></label>
+                        <div class="permission-control-copy"><span class="permission-step">01</span><div><strong>执行模式</strong><p>{{ executionModes.find(option => option.id === executionMode)?.description }} Agent、App 和插件遵循同一项目边界；隔离不可用时不会降级到本机执行。</p></div></div>
+                        <label class="permission-control-input"><span class="sr-only">执行模式</span><select v-model="executionMode" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option v-for="option in executionModes" :key="option.id" :value="option.id">{{ option.label }}</option></select></label>
                       </section>
                       <section class="permission-control-row permission-control-row-approval">
-                        <div class="permission-control-copy"><span class="permission-step">03</span><div><strong>什么时候确认</strong><p id="approval-mode-description" class="approval-mode-description"><template v-if="approvalMode === 'smart'">普通文件读写、命令、外部工具和已启用扩展直接通过；后台任务、密码和密钥仍需单独授权。</template><template v-else-if="approvalMode === 'manual'">读取文件无需确认；修改文件、运行命令、调用外部工具和启动扩展等先问你。</template><template v-else-if="approvalMode === 'trusted'">需要确认的操作直接通过。文件范围、隔离环境和密码密钥库仍按各自设置生效。</template><template v-else>不弹出审批；没有授权的操作会停止，适合无人值守任务。</template></p></div></div>
+                        <div class="permission-control-copy"><span class="permission-step">02</span><div><strong>什么时候确认</strong><p id="approval-mode-description" class="approval-mode-description"><template v-if="approvalMode === 'smart'">普通文件读写、命令、外部工具和已启用扩展直接通过；后台任务、密码和密钥仍需单独授权。</template><template v-else-if="approvalMode === 'manual'">读取文件无需确认；修改文件、运行命令、调用外部工具和启动扩展等先问你。</template><template v-else-if="approvalMode === 'trusted'">需要确认的操作直接通过。文件范围、隔离环境和密码密钥库仍按各自设置生效。</template><template v-else>不弹出审批；没有授权的操作会停止，适合无人值守任务。</template></p></div></div>
                         <label class="permission-control-input"><span class="sr-only">哪些操作先问你</span><select v-model="approvalMode" aria-describedby="approval-mode-description" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option value="smart">日常操作自动通过（推荐）</option><option value="manual">涉及修改或外部操作时确认</option><option value="off">没有授权就停止</option><option value="trusted">完全信任，不确认</option></select></label>
                       </section>
                       <section class="permission-control-row">
-                        <div class="permission-control-copy"><span class="permission-step">04</span><div><strong>审批等待时间</strong><p>你未点击时，操作会在此时间后取消，不会自动执行。</p></div></div>
+                        <div class="permission-control-copy"><span class="permission-step">03</span><div><strong>审批等待时间</strong><p>你未点击时，操作会在此时间后取消，不会自动执行。</p></div></div>
                         <label class="permission-control-input"><span class="sr-only">审批等待时间</span><select v-model.number="approvalTimeoutMs" :disabled="isSavingExecutionPolicy" @change="markExecutionPolicyDirty"><option :value="30_000">30 秒</option><option :value="60_000">1 分钟（推荐）</option><option :value="120_000">2 分钟</option><option :value="300_000">5 分钟</option></select></label>
                       </section>
                     </div>
-                    <SecurityRunnerSettings :execution-profile="executionProfile" />
+                    <SecurityRunnerSettings :execution-mode="executionMode" />
                     <WorkspaceAccessPanel :project-id="activeProjectId" />
                     <SecurityApprovalPanel :active-session-id="activeSessionId" :sessions="securitySessions" :plugins="securityPlugins" />
                   </div>
@@ -2237,7 +2087,201 @@
                 </section>
               </div>
             </template>
-            <template v-else-if="activeDialog === 'fork'">
+          <template #footer>
+            <template v-if="activeSettingsPage === 'general' || activeSettingsPage === 'permissions'">
+              <button type="button" :disabled="isSavingExecutionPolicy" @click="void closeSettingsPage()">关闭</button>
+              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy || (activeSettingsPage === 'general' && promptSettingsState.loading)" @click="void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : '保存设置' }}</button>
+            </template>
+            <template v-else-if="activeSettingsPage === 'modelManager'">
+              <span v-if="modelSaveFeedback" class="dialog-status" :class="{ error: modelSaveFeedback.includes('失败') }">{{ modelSaveFeedback }}</span>
+              <button type="button" :disabled="isDeletingModelProvider" @click="void closeSettingsPage()">关闭</button>
+              <button
+                class="primary dialog-save-button"
+                type="button"
+                :disabled="modelConfigReadOnly || isDeletingModelProvider || (!showModelDefaults && activeModelManagerTab === 'chat' ? isSavingModelProvider || !isChatModelConfigDirty : isSavingCapabilityModels || !isCapabilityModelConfigDirty)"
+                @click="!showModelDefaults && activeModelManagerTab === 'chat' ? void saveModelProvider() : void saveCapabilityModels()"
+              >
+                {{ isSavingModelProvider || isSavingCapabilityModels ? '保存中' : '保存设置' }}
+              </button>
+            </template>
+            <template v-else-if="activeSettingsPage === 'skillManager'">
+              <span v-if="extensionTab === 'apps' ? appSaveStatus : extensionSaveStatus" class="dialog-status" :class="{ error: (extensionTab === 'apps' ? appSaveStatus : extensionSaveStatus).includes('失败') }">{{ extensionTab === 'apps' ? appSaveStatus : extensionSaveStatus }}</span>
+              <button type="button" @click="void closeSettingsPage()">关闭</button>
+              <button
+                v-if="!skillAddMode && (extensionTab === 'apps' || extensionTab === 'plugins')"
+                class="primary dialog-save-button"
+                type="button"
+                :disabled="extensionTab === 'apps' ? appAvailabilityBusy || !hasAppDraftChanges : isSavingExtensions || !hasExtensionDraftChanges"
+                @click="extensionTab === 'apps' ? void saveAppChanges() : void saveExtensionChanges()"
+              >
+                {{ isSavingExtensions || appAvailabilityBusy ? '保存中' : '保存并重载' }}
+              </button>
+            </template>
+          </template>
+        </SettingsPageFrame>
+
+        <section v-if="activeAppTab" v-show="!activeSettingsPage" class="app-workspace-panel" aria-label="应用工作区">
+          <nav v-if="!isExclusiveApp" class="app-workspace-tabs" aria-label="打开的应用">
+            <button type="button" class="app-nav-action topbar-icon-button" :class="{ active: !isSidebarOpen }" :aria-label="sidebarToggleTitle" :title="sidebarToggleTitle" @click="toggleSidebar">
+              <WorkspaceIcon kind="left-panel" />
+            </button>
+            <div class="app-tab-list">
+              <div v-for="tab in appTabs" :key="tab.id" class="app-tab" :class="{ active: activeAppKey === tab.definition.key }">
+                <button type="button" @click="activeAppKey = tab.definition.key"><span>{{ tab.definition.label }}</span><span v-if="appDirty[tab.id]" title="有未保存的修改">●</span></button>
+                <button type="button" class="app-tab-close" :aria-label="'关闭 ' + tab.definition.label" :title="'关闭 ' + tab.definition.label" @click="void closeApp(tab.definition.key)">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"></path></svg>
+                </button>
+              </div>
+            </div>
+            <AppActionsMenu :busy="appBusy" :dark="isDarkMode" @action="void platformMenuAction($event)" />
+            <button type="button" class="app-nav-action topbar-icon-button" :class="{ active: isDarkMode }" :aria-label="themeToggleTitle" :title="themeToggleTitle" :aria-pressed="isDarkMode" @click="toggleTheme">
+              <WorkspaceIcon kind="theme" :dark="isDarkMode" />
+            </button>
+            <button type="button" class="app-nav-action topbar-icon-button right-panel-toggle" :class="{ active: !isRightPanelVisible && !isChatDrawerOpen }" :aria-label="rightPanelToggleTitle" :title="rightPanelToggleTitle" @click="toggleRightPanel">
+              <WorkspaceIcon kind="right-panel" />
+            </button>
+          </nav>
+          <WorkspaceAppView
+            v-for="tab in appTabs"
+            :key="tab.id"
+            v-show="tab.definition.key === activeAppKey"
+            :tab="tab"
+            :active="!activeSettingsPage && tab.definition.key === activeAppKey"
+            :session-id="activeSessionId" :session-pending="isBlankSession" :project-id="activeProjectId" :project-path="activeProject.path" :refresh-key="fileTreeRefreshKey"
+            :dark="isDarkMode"
+            :dirty="Boolean(appDirty[tab.id])"
+            :mobile="isMobilePlatform"
+            :exclusive="isExclusiveApp" :agent-panel="!isExclusiveApp || exclusiveAgentPanel"
+            :mobile-immersive="isExclusiveApp || tab.mobileDisplayMode === 'fullscreen'"
+            :overlay-open="isImmersiveAppOverlayOpen"
+            :menu-open="isImmersiveAppMenuOpen"
+            :request-display-mode="(mode: 'inline' | 'fullscreen') => handleAppDisplayModeRequest(tab.definition.key, mode)"
+            @close="void closeApp(tab.definition.key)"
+
+            @dirty="appDirty[tab.id] = $event"
+            @invalidated="tab.connection && handleAppInvalidated(tab.connection, $event)"
+            @connection-recovered="replaceAppConnection"
+            @details="void showAppDetails($event, tab.definition.key)"
+            @compose="composeFromApp"
+            @agent-work="void handleAppAgentWork($event)"
+            :open-file-handoff="openAppFileHandoff"
+            :open-document="openDocument" :open-target="openPlatformApp" :open-agent="openPlatformAgent"
+            @share-file="enqueueAppShare($event)"
+            @share-file-cancel="cancelAppShareRequest($event)"
+            @chat="openImmersiveAppChat"
+            @reload="void changeAppView('reload')"
+            @refresh="void changeAppView('refresh')"
+            @clear-session="clearAppSessionConfirm = true"
+            @menu-open="setImmersiveAppMenuOpen"
+          />
+        </section>
+
+        <section v-if="isExclusiveApp && !activeAppTab" class="exclusive-app-start" role="status">
+          <p>{{ appLaunchError || (appLaunchLoading ? '正在打开应用…' : '应用暂时不可用') }}</p>
+          <button v-if="!appLaunchLoading" type="button" @click="void loadBootstrap()">重新打开</button>
+        </section>
+        <div
+          v-if="!activeSettingsPage && !isMobileLayout && (activeAppTab ? !isAppDrawerMode && (isChatDrawerOpen || isRightPanelVisible) : isRightPanelVisible)"
+          class="column-resizer right-panel-resizer"
+          role="separator"
+          aria-label="调整右侧栏宽度"
+          @pointerdown.stop="startColumnResize('right', $event)"
+        ></div>
+
+        <button
+          v-if="isRightPanelBackdropVisible"
+          class="right-panel-backdrop"
+          type="button"
+          aria-label="隐藏右侧栏"
+          @click="closeRightPanel"
+        ></button>
+
+        <button
+          v-if="!activeSettingsPage && activeAppTab && isAppDrawerMode && isChatDrawerOpen"
+          class="chat-drawer-backdrop"
+          type="button"
+          aria-label="隐藏对话"
+          @click="closeChatDrawer"
+        ></button>
+
+        <aside v-show="!activeSettingsPage && isRightPanelVisible && (!activeAppTab || rightPanelTab !== 'chat')" class="right-panel with-tabs" :class="{ 'app-aux-drawer': activeAppTab && isAppDrawerMode }" aria-label="右侧面板">
+          <RightPanelTabs
+            :active-tab="rightPanelTab"
+            :show-chat="Boolean(activeAppTab)"
+            :panels="rightExtensionPanels"
+            @select="selectRightPanelTab"
+            @close="closeRightPanel"
+          />
+          <div class="right-panel-body" :class="{ 'extension-active': activeRightExtensionPanel }">
+            <ReviewPanel
+              v-if="isRightPanelVisible && rightPanelTab === 'review'"
+              :project-id="activeProjectId"
+              :summary="gitReviewSummary"
+              :loading="isGitReviewLoading"
+              :error="gitReviewError"
+              @refresh="void refreshGitReview()"
+              @updated="updateGitReviewSummary"
+            />
+            <div v-else-if="isRightPanelVisible && activeRightExtensionPanel" class="extension-panel-host">
+              <iframe
+                v-if="extensionPanelSourceUrl"
+                :key="extensionPanelSourceUrl"
+                :src="extensionPanelSourceUrl"
+                :title="activeRightExtensionPanel.label"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
+                referrerpolicy="no-referrer"
+              ></iframe>
+              <div v-else class="right-panel-empty">
+                <strong>{{ activeRightExtensionPanel.label }}</strong>
+                <span>当前没有可加载的持久会话。</span>
+              </div>
+            </div>
+            <div v-else class="right-panel-empty">
+              <strong>选择右侧视图</strong>
+              <span>查看文件改动或扩展面板。</span>
+            </div>
+          </div>
+        </aside>
+      </main>
+
+      <StandaloneBottomBar
+        v-if="isStandaloneNavigationVisible"
+        :apps="pinnedApps"
+        :active-key="activeSettingsPage ? '' : activeAppKey"
+        :sidebar-open="isSidebarOpen"
+        :dark="isDarkMode"
+        :show-close="hasWorkspacePage"
+        :close-label="activeSettingsPage ? '关闭设置' : '关闭当前应用'"
+        :show-chat="!activeSettingsPage && Boolean(activeAppTab)"
+        :chat-open="isChatDrawerOpen"
+        @open-sidebar="openStandaloneSidebar"
+        @open-app="void openApp($event)"
+        @close-app="closeStandalonePage"
+        @toggle-theme="toggleTheme"
+        @open-chat="openStandaloneChat"
+      />
+
+      <DialogFrame v-if="closeConfirmAppKey" title="应用有未保存的修改" @close="closeConfirmAppKey = ''">
+        可以返回应用保存，或放弃修改并{{ appConfirmAction === 'close' ? '关闭标签' : appConfirmAction === 'refresh' ? '刷新界面' : '重载应用' }}。
+        <template #footer><button type="button" @click="closeConfirmAppKey = ''">返回应用</button><button type="button" class="manager-danger" :disabled="appBusy" @click="void confirmAppAction()">放弃并{{ appConfirmAction === 'close' ? '关闭' : appConfirmAction === 'refresh' ? '刷新' : '重载' }}</button></template>
+      </DialogFrame>
+      <DialogFrame v-if="clearAppSessionConfirm" title="清空当前会话？" @close="clearAppSessionConfirm = false">
+        将永久删除当前会话的全部消息和历史分支，继续使用这条空会话。应用数据不会删除。
+        <template #footer><button type="button" @click="clearAppSessionConfirm = false">取消</button><button type="button" class="manager-danger" :disabled="clearingAppSession || isStreaming || isSubmittingPrompt" @click="void clearAppSession()">{{ clearingAppSession ? '正在清空…' : '清空会话' }}</button></template>
+      </DialogFrame>
+      <AppDetailsDialog v-if="appDetails" :details="appDetails" @close="appDetails = null" />
+      <AppShareSheet v-if="activeAppSharePrompt" :prompt="activeAppSharePrompt" @select="selectAppShareTarget" @close="closeAppShare" />
+      <DialogFrame v-if="fileOpenError" title="文件操作未完成" @close="fileOpenError = ''; failedDocument = undefined">
+        <p role="alert">{{ fileOpenError }}</p>
+        <template #footer><button v-if="failedDocument" type="button" @click="void chooseDocumentApp()">选择其他应用</button><button type="button" @click="fileOpenError = ''; failedDocument = undefined">关闭</button></template>
+      </DialogFrame>
+
+      <DialogFrame
+        v-if="activeDialog" :key="activeDialog"
+        :title="activeDialog === 'fork' ? '从当前消息分叉' : activeDialog === 'newSession' ? '新建空白会话' : '总结会话'"
+        @close="closeDialog"
+      >
+            <template v-if="activeDialog === 'fork'">
               <div v-if="forkMessages.length > 0" class="fork-list">
                 <button
                   v-for="message in forkMessages"
@@ -2257,41 +2301,12 @@
             </template>
             <p v-else-if="activeDialog === 'compact'">总结对应 compact，可以减少长会话上下文占用。</p>
             <p v-else>新会话对应 new_session，会继承当前项目配置。</p>
-            <template v-if="activeDialog !== 'modelManager' && activeDialog !== 'skillManager' && activeDialog !== 'settings'">
+            <template>
               <div class="list-row"><strong>项目</strong><span>{{ activeProject.name }}</span></div>
               <div class="list-row"><strong>路径</strong><span>{{ activeProject.path }}</span></div>
             </template>
           <template #footer>
-            <template v-if="activeDialog === 'settings'">
-              <button type="button" :disabled="isSavingExecutionPolicy" @click="closeDialog">关闭</button>
-              <button class="primary dialog-save-button" type="button" :disabled="isSavingExecutionPolicy || promptSettingsState.loading" @click="void saveExecutionPolicySettings()">{{ isSavingExecutionPolicy ? '保存中' : '保存设置' }}</button>
-            </template>
-            <template v-else-if="activeDialog === 'modelManager'">
-              <span v-if="modelSaveFeedback" class="dialog-status" :class="{ error: modelSaveFeedback.includes('失败') }">{{ modelSaveFeedback }}</span>
-              <button type="button" :disabled="isDeletingModelProvider" @click="closeDialog">关闭</button>
-              <button
-                class="primary dialog-save-button"
-                type="button"
-                :disabled="isDeletingModelProvider || (!showModelDefaults && activeModelManagerTab === 'chat' ? isSavingModelProvider || !isChatModelConfigDirty : isSavingCapabilityModels || !isCapabilityModelConfigDirty)"
-                @click="!showModelDefaults && activeModelManagerTab === 'chat' ? void saveModelProvider() : void saveCapabilityModels()"
-              >
-                {{ isSavingModelProvider || isSavingCapabilityModels ? '保存中' : '保存设置' }}
-              </button>
-            </template>
-            <template v-else-if="activeDialog === 'skillManager'">
-              <span v-if="extensionTab === 'apps' ? appSaveStatus : extensionSaveStatus" class="dialog-status" :class="{ error: (extensionTab === 'apps' ? appSaveStatus : extensionSaveStatus).includes('失败') }">{{ extensionTab === 'apps' ? appSaveStatus : extensionSaveStatus }}</span>
-              <button type="button" @click="closeDialog">关闭</button>
-              <button
-                v-if="!skillAddMode && (extensionTab === 'apps' || extensionTab === 'plugins')"
-                class="primary dialog-save-button"
-                type="button"
-                :disabled="extensionTab === 'apps' ? appAvailabilityBusy || !hasAppDraftChanges : isSavingExtensions || !hasExtensionDraftChanges"
-                @click="extensionTab === 'apps' ? void saveAppChanges() : void saveExtensionChanges()"
-              >
-                {{ isSavingExtensions || appAvailabilityBusy ? '保存中' : '保存并重载' }}
-              </button>
-            </template>
-            <template v-else>
+            <template>
               <button type="button" @click="closeDialog">取消</button>
               <button v-if="activeDialog === 'newSession'" class="primary" type="button" @click="void createNewSession()">新建</button>
               <button v-else-if="activeDialog === 'compact'" class="primary" type="button" @click="void compactSession()">总结</button>
@@ -2299,6 +2314,10 @@
               <button v-else class="primary" type="button" @click="closeDialog">确认</button>
             </template>
           </template>
+      </DialogFrame>
+      <DialogFrame v-if="pendingSettingsLeave" title="有未保存的设置" @close="settleSettingsLeave(false)">
+        <p>离开前请保存修改，或放弃尚未保存的修改。</p>
+        <template #footer><button type="button" @click="settleSettingsLeave(false)">继续编辑</button><button type="button" class="manager-danger" @click="settleSettingsLeave(true)">放弃并离开</button></template>
       </DialogFrame>
       <DialogFrame v-if="pendingModelNavigation" title="有未保存的模型修改" panel-class="model-navigation-confirm-dialog" @close="cancelModelProviderNavigation">
         <p>当前供应商或聊天模型有修改。保存或放弃这些修改后，就可以继续切换或新增供应商。</p>

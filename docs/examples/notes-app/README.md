@@ -45,4 +45,4 @@ app_ui({ action: "call", instanceId: "<同一实例 ID>",
 
 自动化检查：`npm test` 使用模拟 DOM、宿主与 HTTP 接口验证 UI 工具，既不调用真实模型也不保存真实笔记；它不代替上述实际安装后的桥接和界面验收。
 
-也可在 Pinory 源码开发环境使用 `node scripts/package-app.mjs <source> <new-output> --with-dependencies` 生成成品，仍先运行示例自己的 `npm run build`；输出目录应在源码目录外且为空或不存在。Windows 自带 Node 位于 `runtime/node/node.exe`。数据位于项目 `.pi/data/app.pinory-notes-example/note.json`；卸载默认保留数据，选择删除数据是另一项明确操作。发布包要携带运行依赖和构建资产，不能仅复制 `app.json` 与源码入口。协议、隔离、设置与完整验证步骤见 [App 开发文档](../../apps.md)。
+也可在 Pinory 源码开发环境使用 `node scripts/package-app.mjs <source> <new-output> --with-dependencies` 生成成品，仍先运行示例自己的 `npm run build`；输出目录应在源码目录外且为空或不存在。Windows Node 位于 `runtime/node/<版本>/win32-x64/node.exe`。数据位于项目 `.pi/data/app.pinory-notes-example/note.json`；卸载默认保留数据，选择删除数据是另一项明确操作。发布包要携带运行依赖和构建资产，不能仅复制 `app.json` 与源码入口。协议、隔离、设置与完整验证步骤见 [App 开发文档](../../apps.md)。

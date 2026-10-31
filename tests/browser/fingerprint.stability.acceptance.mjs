@@ -10,10 +10,10 @@ const fingerprintPath = process.env.PINORY_BROWSER_FINGERPRINT_PATH;
 const root = enabled ? mkdtempSync(join(tmpdir(), "pi-browser-stability-")) : null;
 if (root) { process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi"); process.env.PINORY_PROJECT_DIR = root; }
 
-const { BrowserManager } = await import(`../../resources/extensions/pinory-browser/lib/browser-manager.mjs?acceptance=${Date.now()}`);
-const { probeIdentity } = await import(`../../resources/extensions/pinory-browser/lib/identity.mjs?acceptance=${Date.now()}`);
-const { saveAccount, saveWorkflow, accountProfileDir, removePath } = await import(`../../resources/extensions/pinory-browser/lib/storage.mjs?acceptance=${Date.now()}`);
-const { replayWorkflow } = await import(`../../resources/extensions/pinory-browser/lib/workflow.mjs?acceptance=${Date.now()}`);
+const { BrowserManager } = await import(`../../resources/apps/pinory-browser/lib/browser-manager.mjs?acceptance=${Date.now()}`);
+const { probeIdentity } = await import(`../../resources/apps/pinory-browser/lib/identity.mjs?acceptance=${Date.now()}`);
+const { saveAccount, saveWorkflow, accountProfileDir, removePath } = await import(`../../resources/apps/pinory-browser/lib/storage.mjs?acceptance=${Date.now()}`);
+const { replayWorkflow } = await import(`../../resources/apps/pinory-browser/lib/workflow.mjs?acceptance=${Date.now()}`);
 
 test.after(() => {
   if (root) rmSync(root, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 });

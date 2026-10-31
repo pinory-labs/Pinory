@@ -14,6 +14,7 @@ import { reloadManagedExtension } from "../extension-lifecycle-coordinator.ts";
 import { hasActiveExtensionWork } from "../extension-ai.ts";
 import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../security/context.ts";
 import { onExtensionDataChanged } from "../extension-data-events.ts";
+import { runProjectTask, waitForProjectPreparation } from "../project-execution-gate.ts";
 export class AppUnavailable extends Error {}
 export class AppConnectionBusy extends Error {}
 type Connection = {
@@ -27,6 +28,8 @@ type Connection = {
   revision: string;
   releaseModules: () => void;
   mcpContext?: SecurityExecutionContext;
+  mcpRuntimeDiagnostic?: AppMcpRuntimeDiagnostic;
+  mcpOperationDiagnostic?: AppMcpOperationDiagnostic;
 };
 export type AppAssetCapability = {
   token: string; projectDir: string; projectId: string; key: string; packageId: string;
@@ -35,8 +38,10 @@ export type AppAssetCapability = {
 const connections = new Map<string, Connection>();
 const assetCapabilities = new Map<string, AppAssetCapability>();
 const assetRevisionCache = new Map<string, { revision: string; checkedAt: number }>();
+type AppMcpRuntimeDiagnostic = { stage: string; status: "starting" | "ready" | "failed"; startedAt: number; updatedAt: number; errorName?: string };
+type AppMcpOperationDiagnostic = { method: string; status: "pending" | "succeeded" | "failed" | "cancelled"; startedAt: number; durationMs?: number; errorName?: string };
 type AppRuntime = { owners: Set<string>; controller: AbortController; start: Promise<HostMcpConnection>; stops: (() => void)[]; listen?: () => Promise<void>; checkedAt: number; probe?: Promise<void>;
-  ready: boolean; activeRequests: number; lastUsedAt: number };
+  ready: boolean; activeRequests: number; lastUsedAt: number; diagnostic: AppMcpRuntimeDiagnostic };
 const runtimes = new Map<string, AppRuntime>();
 function appMcpRuntimeKey(view: Connection): string | undefined {
   const { definition, resource } = view.view;
@@ -221,6 +226,15 @@ export async function reloadAppConnections(packagePath: string): Promise<void> {
   assetRevisionCache.set(path, { revision, checkedAt: Date.now() });
   await Promise.all(closing);
 }
+/** Container replacement closes idle transports while retaining pages and drafts.
+ * Pending starts have not entered the old container and may own this transition. */
+export async function suspendProjectAppRuntimes(projectDir: string): Promise<void> {
+  await Promise.all([...runtimes].filter(([, runtime]) => runtime.ready && [...runtime.owners].some(token => {
+    const view = connections.get(token);
+    return view && pathKey(view.projectDir) === pathKey(projectDir);
+  })).map(([id, runtime]) => releaseAppRuntime(id, runtime)));
+}
+
 export function assertAppPackageReloadable(packagePath: string): void {
   for (const view of connections.values()) if (pathKey(view.installedPath) === pathKey(packagePath)) {
     if ((view.context.structuredContent as Record<string, unknown> | undefined)?.dirty) throw new Error("应用有未保存的修改，请先保存或放弃修改");
@@ -233,12 +247,51 @@ export function beginAppOperation(token: string, stage: "mcp" | "http" = "mcp") 
   let finished = false;
   return (status: "succeeded" | "failed" | "cancelled") => { if (!finished) { finished = true; view.activeRequests--; view.expiresAt = Date.now() + idleGraceMs; done(status); } };
 }
+
+/** Run one App operation as a project task, excluding idle App and MCP connections. */
+export async function runAppOperation<T>(token: string, stage: "mcp" | "http", signal: AbortSignal | undefined,
+  execute: (done: (status: "succeeded" | "failed" | "cancelled") => void) => Promise<T>): Promise<T> {
+  const view = getAppConnection(token);
+  return await runProjectTask(view.projectDir, async () => {
+    const done = beginAppOperation(token, stage);
+    try { return await execute(done); }
+    catch (error) { done(signal?.aborted || view.controller.signal.aborted ? "cancelled" : "failed"); throw error; }
+  }, signal ?? view.controller.signal);
+}
 export function appDiagnostics(projectDir: string, instanceId: string) {
   const view = getAppConnectionById(instanceId); if (pathKey(view.projectDir) !== pathKey(projectDir)) throw new AppUnavailable("App view belongs to another project");
   return { packageId: view.packageId, packageVersion: appView(instanceId).definition.packageVersion, instanceId,
-    revision: extensionRevision(view.installedPath), uiRevision: view.revision, runtimes: extensionModuleStatus(view.installedPath).instances,
+    revision: extensionRevision(view.installedPath), uiRevision: view.revision,
+    mcp: {
+      runtime: view.mcpRuntimeDiagnostic ? { ...view.mcpRuntimeDiagnostic, elapsedMs: Math.max(0, view.mcpRuntimeDiagnostic.updatedAt - view.mcpRuntimeDiagnostic.startedAt) } : undefined,
+      operation: view.mcpOperationDiagnostic ? { ...view.mcpOperationDiagnostic } : undefined
+    },
+    runtimes: extensionModuleStatus(view.installedPath).instances,
     records: extensionDiagnostics(projectDir, view.installedPath) };
 }
+
+export function setAppMcpOperation(token: string, method: string, status: AppMcpOperationDiagnostic["status"], error?: unknown): void {
+  const view = connections.get(token);
+  if (!view) return;
+  const previous = view.mcpOperationDiagnostic;
+  if (status === "pending") {
+    view.mcpOperationDiagnostic = { method, status, startedAt: Date.now() };
+    return;
+  }
+  if (!previous || previous.method !== method || previous.status !== "pending") return;
+  view.mcpOperationDiagnostic = { ...previous, status, durationMs: Math.max(0, Date.now() - previous.startedAt),
+    ...(status === "failed" && error instanceof Error ? { errorName: error.name.slice(0, 80) } : {}) };
+}
+
+function publishAppMcpRuntimeDiagnostic(slot: AppRuntime, stage: string, status: AppMcpRuntimeDiagnostic["status"], error?: unknown): void {
+  slot.diagnostic = { stage, status, startedAt: slot.diagnostic.startedAt, updatedAt: Date.now(),
+    ...(status === "failed" && error instanceof Error ? { errorName: error.name.slice(0, 80) } : {}) };
+  for (const owner of slot.owners) {
+    const view = connections.get(owner);
+    if (view) view.mcpRuntimeDiagnostic = { ...slot.diagnostic };
+  }
+}
+
 export async function reloadAppInstance(projectDir: string, instanceId: string, discardDirty = false) {
   const view = getAppConnectionById(instanceId); if (pathKey(view.projectDir) !== pathKey(projectDir)) throw new AppUnavailable("App view belongs to another project");
   const current = appView(instanceId);
@@ -268,7 +321,10 @@ export function disconnectAppUi(token: string): void {
   for (const call of [...view.calls.values()]) call.reject(new AppUnavailable("App UI disconnected; operation was not replayed"));
 }
 export async function appMcp(token: string, signal?: AbortSignal, check = true): Promise<HostMcpConnection> {
-  await waitForExtensionReload(getAppConnection(token).installedPath, signal);
+  const initialConnection = getAppConnection(token);
+  const diagnosticStartedAt = Date.now();
+  initialConnection.mcpRuntimeDiagnostic = { stage: "waiting-for-extension-reload", status: "starting", startedAt: diagnosticStartedAt, updatedAt: diagnosticStartedAt };
+  await waitForExtensionReload(initialConnection.installedPath, signal);
   const connection = getAppConnection(token), { definition, resource } = connection.view;
   connection.mcpContext = { ...currentSecurityContext(), projectDir: connection.projectDir, signal: connection.controller.signal };
   const configured = resource.manifest.mcp!.servers[definition.server]!;
@@ -281,31 +337,53 @@ export async function appMcp(token: string, signal?: AbortSignal, check = true):
     // Closing one view cannot cancel a peer's pending handshake.
     const owners = new Set([...connections.values()].filter(view => appMcpRuntimeKey(view) === id).map(view => view.token)), stops: (() => void)[] = [];
     const slot: AppRuntime = { owners, stops, controller: new AbortController(), start: Promise.resolve(undefined as unknown as HostMcpConnection), checkedAt: 0,
-      ready: false, activeRequests: 0, lastUsedAt: Date.now() };
+      ready: false, activeRequests: 0, lastUsedAt: Date.now(),
+      diagnostic: { stage: "creating-mcp-client", status: "starting", startedAt: diagnosticStartedAt, updatedAt: Date.now() } };
     runtimes.set(id, slot);
     slot.start = withSecurityContext({ ...connection.mcpContext, signal: slot.controller.signal }, async () => {
-      const client = await createMcpConnection(config, undefined, { projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
-        authorize: createExtensionAuthorizer({ cwd: connection.projectDir, agentDir, extensionKind: "app", extensionId: connection.packageId }) });
-      const cancelStart = () => { void client.close().catch(() => {}); };
-      slot.controller.signal.addEventListener("abort", cancelStart, { once: true });
+      let client: HostMcpConnection | undefined;
       try {
+        publishAppMcpRuntimeDiagnostic(slot, "creating-mcp-client", "starting");
+        client = await createMcpConnection(config, undefined, { projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
+          authorize: createExtensionAuthorizer({ cwd: connection.projectDir, agentDir, extensionKind: "app", extensionId: connection.packageId }) });
+        if (client.prepare) {
+          publishAppMcpRuntimeDiagnostic(slot, "preparing-extension-worker", "starting");
+          await client.prepare();
+        }
+        publishAppMcpRuntimeDiagnostic(slot, "mcp-handshake", "starting");
+        const cancelStart = () => { void client!.close().catch(() => {}); };
+        slot.controller.signal.addEventListener("abort", cancelStart, { once: true });
+        try {
         slot.controller.signal.throwIfAborted();
         client.onclose = () => { if (runtimes.get(id) === slot) runtimes.delete(id); slot.controller.abort(); for (const stop of stops) stop(); void slot.listen?.().catch(() => {}); };
         await client.connect();
         stops.push(client.onNotification!(notification => { for (const owner of owners) { const view = connections.get(owner); if (view) notifyApp(view, { type: "notification", notification }); } }));
+        publishAppMcpRuntimeDiagnostic(slot, "listing-resources", "starting");
         const resources = await client.listResources!();
         const uris = resources.resources.filter(item => !item.uri.startsWith("ui://")).map(item => item.uri);
-        if (uris.length) slot.listen = await client.listen!(uris);
+        if (uris.length) {
+          publishAppMcpRuntimeDiagnostic(slot, "subscribing-resources", "starting");
+          slot.listen = await client.listen!(uris);
+        }
         slot.controller.signal.throwIfAborted();
         slot.checkedAt = slot.lastUsedAt = Date.now(); slot.ready = true;
+        publishAppMcpRuntimeDiagnostic(slot, "ready", "ready");
         return trackAppMcpActivity(slot, client);
-      } catch (error) { if (runtimes.get(id) === slot) runtimes.delete(id); slot.controller.abort(); await client.close(); throw error; }
-      finally { slot.controller.signal.removeEventListener("abort", cancelStart); }
+        } finally { slot.controller.signal.removeEventListener("abort", cancelStart); }
+      } catch (error) {
+        publishAppMcpRuntimeDiagnostic(slot, slot.diagnostic.stage, "failed", error);
+        if (runtimes.get(id) === slot) runtimes.delete(id);
+        slot.controller.abort();
+        await client?.close().catch(() => {});
+        throw error;
+      }
     });
     runtime = slot;
   }
   runtime.owners.add(token);
-  const client = await waitForAppRuntime(runtime.start, signal); getAppConnection(token);
+  connection.mcpRuntimeDiagnostic = { ...runtime.diagnostic };
+  const client = await (runtime.ready ? waitForAppRuntime(runtime.start, signal)
+    : waitForProjectPreparation(connection.projectDir, runtime.start, signal)); getAppConnection(token);
   if (check && Date.now() - runtime.checkedAt >= 15_000 && (runtime.probe || !hasOtherActiveAppRequests(runtime, token))) {
     try { await waitForAppRuntime(probeAppRuntime(runtime), signal); }
     catch (error) {
@@ -329,10 +407,13 @@ async function probeAppRuntime(slot: AppRuntime): Promise<void> {
     const client = await slot.start;
     const signal = AbortSignal.any([slot.controller.signal, AbortSignal.timeout(10_000)]);
     try {
+      publishAppMcpRuntimeDiagnostic(slot, "checking-mcp-connection", "starting");
       if (client.ping) await client.ping({ signal, timeout: 10_000 });
       else await client.listTools({ signal, timeout: 10_000 });
       slot.checkedAt = Date.now();
+      publishAppMcpRuntimeDiagnostic(slot, "ready", "ready");
     } catch (error) {
+      publishAppMcpRuntimeDiagnostic(slot, "checking-mcp-connection", "failed", error);
       for (const [id, current] of runtimes) if (current === slot) runtimes.delete(id);
       slot.controller.abort(); for (const stop of slot.stops) stop();
       await slot.listen?.().catch(() => {}); await client.close().catch(() => {});

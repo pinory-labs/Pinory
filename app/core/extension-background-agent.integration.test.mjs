@@ -9,6 +9,7 @@ const root = mkdtempSync(join(tmpdir(), 'pinory-bg-agent-'));
 process.env.PINORY_HOME = join(root, 'home');
 process.env.PINORY_RUNTIME_HOME = join(root, 'runtime');
 process.env.PI_OFFLINE = '1';
+const { writeProjectRuntimeSettings } = await import("./project-settings.ts");
 after(async () => {
   const bg=await import('./extension-background.ts'), modules=await import('./extension-module-host.ts');
   const {destroyAllRpcSessions}=await import('./rpc-manager.ts');
@@ -27,10 +28,11 @@ test('a real accepted Agent keeps running after its scheduled Worker naturally e
   const pkg=join(process.env.PINORY_HOME,'.pi/extensions/scheduled-agent-example'), project=join(root,'project');
   cpSync(new URL('../../docs/examples/scheduled-agent-plugin/',import.meta.url),pkg,{recursive:true}); mkdirSync(join(project,'.pi'),{recursive:true});
   writeFileSync(join(project,'.pi/settings.json'),JSON.stringify({pinory:{approvalMode:'trusted'}}));
+  writeProjectRuntimeSettings(project, { executionMode: 'host-unrestricted' });
   const bg=await import('./extension-background.ts'), modules=await import('./extension-module-host.ts');
-  const {destroyAllRpcSessions}=await import('./rpc-manager.ts'), {hostStateDir}=await import('./paths.ts');
+  const {destroyAllRpcSessions}=await import('./rpc-manager.ts'), {projectBackgroundDb}=await import('./paths.ts');
   const until=async condition=>{const end=Date.now()+85000;while(!await condition()){t.signal.throwIfAborted();assert.ok(Date.now()<end,'scheduled Agent must make progress');await delay(30);}};
-  const statuses=()=>{const db=new DatabaseSync(join(hostStateDir,'background.sqlite'),{readOnly:true});try{return db.prepare('SELECT state,error FROM executions').all()}finally{db.close()}};
+  const statuses=()=>{const db=new DatabaseSync(projectBackgroundDb(project),{readOnly:true});try{return db.prepare('SELECT state,error FROM executions').all()}finally{db.close()}};
   try {
     await bg.startExtensionBackground();
     await bg.scheduleExtensionBackground({projectDir:project,extensionId:'scheduled-agent-example',extensionKind:'plugin'},{serviceId:'work',planId:'one',dueAt:Date.now(),payload:{text:'durable-local-test'}});
@@ -58,6 +60,7 @@ test('the bundled Tasks App suspends a scheduled Agent, frees its data lock, and
   settings.retry={enabled:false};writeFileSync(settingsFile,JSON.stringify(settings));
   const project=join(root,'tasks-project');mkdirSync(join(project,'.pi'),{recursive:true});
   writeFileSync(join(project,'.pi/settings.json'),JSON.stringify({pinory:{approvalMode:'trusted'}}));
+  writeProjectRuntimeSettings(project, { executionMode: 'host-unrestricted' });
   const bg=await import('./extension-background.ts'), modules=await import('./extension-module-host.ts');
   const {createExtensionHostApi}=await import('./extension-host-api.ts'),{destroyAllRpcSessions}=await import('./rpc-manager.ts');
   const {createPiTask,readPiTasksConfig}=await import('../../resources/apps/pinory-tasks/runtime/lib/task-config.ts');

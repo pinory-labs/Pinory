@@ -1,3 +1,6 @@
+import { dataMountTarget } from "./sandbox/mount-identity.ts";
+import { sandboxLayout } from "./sandbox/registry.ts";
+import { agentDir, resourcesDir } from "../paths.ts";
 import { existsSync, lstatSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { mapExtensionDataDirectories, type ExtensionDataDirectories } from "../../../resources/extension-runtime/extension-data.ts";
@@ -26,13 +29,30 @@ function storageRootWithoutLinks(path: string): boolean {
 }
 
 export function canAccessExecutionDirectory(constraints: ExecutionConstraints, path: string, base?: string): boolean {
-  return Boolean(extensionStorageAccess(constraints, path, base)) || constraints.roots === undefined
+  if (extensionStorageAccess(constraints, path, base)) return true;
+  return constraints.roots === undefined
     || constraints.roots.some(root => pathInside(root, path, base));
 }
 
+/** Code location is separate from the directories an extension may read/write. */
+export function isExtensionPackageDirectory(constraints: ExecutionConstraints, path: string, base?: string): boolean {
+  const root = constraints.extensionStorage?.packagePath;
+  return Boolean(root && storageRootWithoutLinks(root) && pathInside(root, path, base));
+}
+
+export function canUseExecutionCwd(constraints: ExecutionConstraints, path: string, base?: string): boolean {
+  if (isExtensionPackageDirectory(constraints, path, base)) return true;
+  if (extensionStorageAccess(constraints, path, base)) return true;
+  // Scoped callers cannot use system resources as a command workspace. The
+  // host-issued unrestricted-local Agent permission is the only exception.
+  if (!constraints.unrestrictedLocalAgent && pathInside(resourcesDir, path)) return false;
+  if (constraints.globalAccess !== "write" && pathInside(agentDir, path)) return false;
+  return canAccessExecutionDirectory(constraints, path, base);
+}
+
 /** Only private storage is mounted automatically; access to other directories uses ordinary roots. */
-export function planExtensionDataAccess(data: ExtensionDataDirectories, backend: RunnerBackend) {
-  const virtual = backend === "container" || backend === "linux-sandbox";
+export function planExtensionDataAccess(data: ExtensionDataDirectories, backend: RunnerBackend, project?: string, projectTarget = "/workspace") {
+  const virtual = sandboxLayout(backend).filesystem === "mapped";
   const readOnlyMounts: Array<{ source: string; target: string }> = [];
   const writableMounts: Array<{ source: string; target: string }> = [];
   for (const scope of ["project", "global", "system", "globalDefaults", "systemDefaults"] as const) {
@@ -40,7 +60,7 @@ export function planExtensionDataAccess(data: ExtensionDataDirectories, backend:
     const readOnly = scope === "system" || scope.endsWith("Defaults");
     if (!source || readOnly && !existsSync(source)) continue;
     if (!storageRootWithoutLinks(source)) throw new Error(`Extension data root contains a link: ${source}`);
-    const mount = { source, target: virtual ? `/pinory/data/${scope}` : source };
+    const mount = { source, target: virtual ? dataMountTarget(source, scope, project, projectTarget) : source };
     (readOnly ? readOnlyMounts : writableMounts).push(mount);
   }
   return { readOnlyMounts, writableMounts,

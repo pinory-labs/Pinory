@@ -15,9 +15,10 @@ const runtime = argument < 0 ? join(temporary, "release") : resolve(process.argv
 const home = join(temporary, "home"), projectDir = join(home, "project");
 // A Node-only release must not borrow a system interpreter or download one
 // while opening its first App. Register the bootstrap distribution explicitly.
-mkdirSync(join(temporary, "runtime"));
+const nodeRuntimeDirectory = join(temporary, "runtime", "node", "22.21.1", `${process.platform}-${process.arch}`);
+mkdirSync(nodeRuntimeDirectory, { recursive: true });
 symlinkSync(process.platform === "win32" ? dirname(process.execPath) : dirname(dirname(process.execPath)),
-  join(temporary, "runtime", "node"), process.platform === "win32" ? "junction" : "dir");
+  nodeRuntimeDirectory, process.platform === "win32" ? "junction" : "dir");
 let child, output = "";
 const verifyUi = process.argv.includes("--verify-ui");
 try {

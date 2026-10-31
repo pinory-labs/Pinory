@@ -9,8 +9,8 @@ const projectDir = join(root, "project");
 mkdirSync(projectDir, { recursive: true });
 process.env.PINORY_AGENT_DIR = join(root, ".pi");
 process.env.PINORY_PROJECT_DIR = root;
-const { handleBrowserPanelApi } = await import(`../../resources/extensions/pinory-browser/lib/panel-api.mjs?panel=${Date.now()}`);
-const { panelKeyDescriptor } = await import(`../../resources/extensions/pinory-browser/lib/browser-panel.mjs?keys=${Date.now()}`);
+const { handleBrowserPanelApi } = await import(`../../resources/apps/pinory-browser/lib/panel-api.mjs?panel=${Date.now()}`);
+const { panelKeyDescriptor } = await import(`../../resources/apps/pinory-browser/lib/browser-panel.mjs?keys=${Date.now()}`);
 
 test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 

@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendBoundedModelDiagnostics, summarizeProviderStreamEvent } from "./model-stream-diagnostics.ts";
+import { appendBoundedModelDiagnostics, serializeModelStreamDiagnostic, summarizeProviderStreamEvent } from "./model-stream-diagnostics.ts";
 
 test("summarizes tool stream shape without retaining arguments", () => {
   const summary = summarizeProviderStreamEvent({
@@ -43,6 +43,11 @@ test("records missing identity in the summary instead of guessing it", () => {
   assert.equal(summary?.toolCalls?.[0]?.hasId, false);
   assert.equal(summary?.toolCalls?.[0]?.hasName, false);
   assert.equal(summary?.finishReason, "tool_calls");
+});
+
+test("persisted diagnostics do not retain session identifiers", () => {
+  const record = JSON.parse(serializeModelStreamDiagnostic({ type: "request_timeline", sessionId: "session-private", outcome: "stop" }, "2026-01-01T00:00:00.000Z"));
+  assert.deepEqual(record, { at: "2026-01-01T00:00:00.000Z", type: "request_timeline", outcome: "stop" });
 });
 
 test("records Responses terminal shape without response text or reasoning", () => {

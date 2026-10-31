@@ -76,7 +76,12 @@ func main() {
 			return
 		}
 		body, _ := json.Marshal(map[string]any{"executionId": value.ExecutionID, "updatedAt": time.Now().UnixMilli()})
-		data := os.Getenv("PINORY_DATA_DIR")
+		var dataDirectories map[string]string
+		if err := json.Unmarshal([]byte(os.Getenv("PINORY_DATA_DIRS")), &dataDirectories); err != nil || dataDirectories["default"] == "" {
+			http.Error(w, "Data unavailable", 500)
+			return
+		}
+		data := dataDirectories["default"]
 		if err := os.MkdirAll(data, 0700); err != nil {
 			http.Error(w, "Data unavailable", 500)
 			return

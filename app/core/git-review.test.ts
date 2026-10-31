@@ -1,3 +1,5 @@
+import { flushSecurityAuditLogs } from "./security/audit.ts";
+import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,6 +33,7 @@ test("summarizes, previews, stages, unstages, and reverts a repository", async (
   }
   const root = mkdtempSync(join(tmpdir(), "pinory-git-review-"));
   try {
+    writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted" });
     git(root, "init");
     git(root, "config", "user.email", "pinory@example.invalid");
     git(root, "config", "user.name", "PiAgentUI Test");
@@ -40,10 +43,14 @@ test("summarizes, previews, stages, unstages, and reverts a repository", async (
 
     writeFileSync(join(root, "tracked.txt"), "after\nsecond\n", "utf8");
     writeFileSync(join(root, "new.txt"), "new\nfile\n", "utf8");
+    mkdirSync(join(root, ".pi", "session-index"), { recursive: true });
+    writeFileSync(join(root, ".pi", "session-index", "session.json"), "{}\n", "utf8");
     const initial = await readGitReviewSummary(root);
     assert.equal(initial.repository, true);
-    assert.deepEqual(initial.files.map((file) => file.path), ["new.txt", "tracked.txt"]);
+    assert.deepEqual(initial.files.map((file) => file.path), [".pi/settings.json", "new.txt", "tracked.txt"]);
     assert.ok(initial.additions >= 3);
+    await assert.rejects(() => readGitReviewDiff(root, ".pi/pinory/security/execution-audit.jsonl"), /改动列表/);
+    await assert.rejects(() => readGitReviewDiff(root, ".pi/session-index/session.json"), /改动列表/);
 
     const diff = await readGitReviewDiff(root, "tracked.txt");
     assert.match(diff.content, /\+after/);
@@ -58,7 +65,7 @@ test("summarizes, previews, stages, unstages, and reverts a repository", async (
     assert.equal(existsSync(join(root, "new.txt")), false);
     await assert.rejects(() => readGitReviewDiff(root, "../outside.txt"), /边界|改动列表/);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -73,12 +80,13 @@ test("does not treat a project ignored by a parent repository as a review worksp
     git(root, "init");
     writeFileSync(join(root, ".gitignore"), "userdata/\n", "utf8");
     mkdirSync(project, { recursive: true });
+    writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
     writeFileSync(join(project, "generated.txt"), "content\n", "utf8");
     const summary = await readGitReviewSummary(project);
     assert.equal(summary.repository, false);
     assert.match(summary.error ?? "", /忽略/);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true });
   }
 });
 

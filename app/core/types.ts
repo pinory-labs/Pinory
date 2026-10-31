@@ -1,10 +1,10 @@
+import type { ExecutionMode } from "../shared/execution-mode.ts";
 import type { ApprovalMode } from "../shared/permission-categories.ts";
 import type { MediaTaskSummary } from "../shared/media-task-summary.ts";
 import type { ExtensionDataScope, ExtensionInstallationScope } from "../shared/extension-scope.ts";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
-export type DirectoryRestrictionMode = "unrestricted" | "project";
 
 export type RpcCommand =
   | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string; promptThinkingLevel?: string; capabilities?: UiPreparedCapability[]; compressOldToolResults?: boolean; collaboration?: import("../shared/collaboration.ts").CollaborationSelection }
@@ -66,9 +66,7 @@ export type HealthResponse = {
   ok: boolean;
   status: AgentStatus;
   piVersion?: string;
-  cwd: string;
   agentDir: string;
-  sessionDir: string;
   error?: string;
 };
 
@@ -77,6 +75,7 @@ export type UiProject = {
   name: string;
   path: string;
   summary: string;
+  executionMode?: ExecutionMode;
 };
 
 export type UiProjectFile = {
@@ -359,8 +358,7 @@ export type UiConfigSummary = {
   userDataDir: string;
   agentDir: string;
   projectDir: string;
-  directoryRestriction: DirectoryRestrictionMode;
-  executionProfile: "trusted-local" | "isolated-strict";
+  executionMode: ExecutionMode;
   approvalMode: ApprovalMode;
   approvalTimeoutMs: number;
   globalSettingsPath: string;
@@ -485,6 +483,7 @@ export type UiSessionStats = {
 export type BootstrapResponse = {
   health: HealthResponse;
   projects: UiProject[];
+  projectId: string;
   sessions: UiSession[];
   files: UiProjectFile[];
   messages: UiMessage[];

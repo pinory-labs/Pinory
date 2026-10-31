@@ -19,7 +19,7 @@ class Api:
 retail=w.apply_retail_updates(dict(version=1,kind='weidian-price-plan',catalogPath=str(project/'fixture.sqlite3'),items=items),Api(),'local fixture')
 assert retail['counts']['updated']==3 and calls.count('vdian.item.sku.update')==3
 for i in retail['browserItems']: i['distributionUrl']=f"{base_url}/distribution/{i['itemId']}"
-input_dir=project/'.pi/data/plugin.pinory-browser/workflow-inputs'
+input_dir=project/'.pi/data/app.pinory-browser/workflow-inputs'
 parameter_set=w.create_workflow_parameter_set(retail,directory=input_dir)
 run=Path(tempfile.mkdtemp(prefix='weidian-price-FIXTURE-'))
 (run/'retail.json').write_text(json.dumps(retail),encoding='utf8')

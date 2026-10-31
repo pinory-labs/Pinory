@@ -1,11 +1,14 @@
 import { importedPluginManifest } from "./import-plugin-manifest.ts";
-import { cpSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
 import { readAppManifest } from "./apps/manifest.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
 import { extensionDataScopeError } from "./extension-installations.ts";
 import { isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
+import { pathInside } from "./security/resources.ts";
+import { pathKey } from "./path-utils.ts";
+import { assertResourceScopeAllowed } from "./resource-scope.ts";
 
 export type ResourceImportKind = "app" | "plugin" | "skill";
 export type ResourceImportScope = "global" | "project";
@@ -33,16 +36,21 @@ export type ResourceImportApplyResult = {
   transaction: import("./plugin-transaction.ts").PluginTransactionResult;
 };
 
-type ResourceImportOptions = {
+export type ResourceImportOptions = {
   kind: ResourceImportKind;
   scope: ResourceImportScope;
   sourcePath: string;
   projectDir: string;
 };
 
-type ResourceImportApplyOptions = ResourceImportOptions & {
+export type ResourceImportApplyOptions = ResourceImportOptions & {
   overwrite: boolean;
+  expectedTargetPath?: string;
+  validateSource?: () => void | Promise<void>;
+  validateSourceFile?: (path: string) => void;
+  beforeStop?: (preview: ResourceImportPreview) => void | Promise<void>;
   stopResources?: (preview: ResourceImportPreview) => void | Promise<void>;
+  stopBeforeRollback?: (preview: ResourceImportPreview) => void | Promise<void>;
   refresh?: (preview: ResourceImportPreview) => void | Promise<void>;
   restoreAfterRollback?: (preview: ResourceImportPreview) => void | Promise<void>;
 };
@@ -61,6 +69,7 @@ const manifestFileNames = ["plugin.json", "openclaw.plugin.json"] as const;
 const scriptPluginExtensions = new Set([".js", ".ts"]);
 
 export function previewResourceImport(options: ResourceImportOptions): ResourceImportPreview {
+  assertResourceScopeAllowed(options.projectDir, options.scope, "资源导入");
   const sourcePath = resolve(options.sourcePath.trim());
   if (!sourcePath) {
     throw new Error("先填写来源路径");
@@ -88,7 +97,15 @@ export function previewResourceImport(options: ResourceImportOptions): ResourceI
 }
 
 export async function applyResourceImport(options: ResourceImportApplyOptions): Promise<ResourceImportApplyResult> {
+  await options.validateSource?.();
   const preview = previewResourceImport(options);
+  if (options.expectedTargetPath && pathKey(preview.targetPath) !== pathKey(options.expectedTargetPath)) throw new Error("安装包身份已改变，请重新预览后安装");
+  const sourceRoot = importSourceRoot(preview);
+  const validateTarget = () => {
+    assertImportTarget(preview.targetPath, targetRootFor(options.scope, options.projectDir));
+    if (pathInside(sourceRoot, preview.targetPath) || pathInside(preview.targetPath, sourceRoot)) throw new Error("来源和安装目标不能相同或互相包含，请先复制到独立工作目录");
+  };
+  validateTarget();
   if (preview.exists && !options.overwrite) {
     throw new Error("目标已存在，确认覆盖后再导入");
   }
@@ -97,12 +114,19 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
   const transaction = await replacePathTransaction({
     targetPath: preview.targetPath,
     overwrite: options.overwrite,
-    stage(stagePath) {
+    validateTarget,
+    async stage(stagePath) {
+      await options.validateSource?.();
       const sourceRoot = importSourceRoot(preview);
+      const filter = (path: string) => {
+        if (lstatSync(path).isSymbolicLink()) throw new Error(`安装包不能包含符号链接：${path}`);
+        options.validateSourceFile?.(path);
+        return true;
+      };
       if (preview.sourceType === "file" && preview.kind === "plugin") {
-        cpSync(preview.sourcePath, stagePath, { force: true });
+        cpSync(preview.sourcePath, stagePath, { force: true, filter });
       } else {
-        cpSync(sourceRoot, stagePath, { recursive: true, force: true });
+        cpSync(sourceRoot, stagePath, { recursive: true, force: true, filter });
       }
       if (preview.kind === "plugin" && preview.manifestFormat === "openclaw") {
         writeMigratedPluginManifest(stagePath, preview.sourcePath);
@@ -111,14 +135,22 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
     validate(stagePath) {
       if (preview.kind === "app" || preview.kind === "plugin") {
         const manifest = preview.kind === "app" ? readAppManifest(stagePath) : readPluginManifest(stagePath);
+        const declaredId = preview.kind === "app" ? manifest.id : preview.sourceType === "directory" ? readPluginManifestInfo(stagePath).raw.id : undefined;
+        if (typeof declaredId === "string" && declaredId !== preview.id) throw new Error("安装包身份在准备期间发生变化，请重新预览");
         const dataError = extensionDataScopeError(manifest.dataScopes, preview.scope);
         if (dataError) throw new Error(dataError);
       }
       if (preview.kind === "plugin" && preview.sourceType === "directory") readPluginManifestInfo(stagePath);
       if (preview.kind === "skill" && !existsSync(join(stagePath, "SKILL.md"))) throw new Error("Staged Skill is missing SKILL.md");
+      if (preview.kind === "skill") {
+        const name = readSkillName(join(stagePath, "SKILL.md"));
+        if (name && sanitizePathSegment(name) !== preview.id) throw new Error("Skill 名称在准备期间发生变化，请重新预览");
+      }
     },
+    beforeStop: options.beforeStop ? () => options.beforeStop?.(preview) : undefined,
     stopResources: options.stopResources ? () => options.stopResources?.(preview) : undefined,
     refresh: options.refresh ? () => options.refresh?.(preview) : undefined,
+    stopBeforeRollback: options.stopBeforeRollback ? () => options.stopBeforeRollback?.(preview) : options.stopResources ? () => options.stopResources?.(preview) : undefined,
     restoreAfterRollback: options.restoreAfterRollback ? () => options.restoreAfterRollback?.(preview) : undefined
   });
 
@@ -126,6 +158,20 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
     preview: { ...preview, exists: true },
     transaction
   };
+}
+
+function assertImportTarget(target: string, owner: string): void {
+  const parts = relative(resolve(owner), resolve(target)).split(/[\\/]/);
+  if (!parts.length || parts.some(part => !part || part === ".." || part.startsWith("."))) throw new Error("安装目标无效");
+  let current = resolve(owner);
+  // The project .pi itself must not redirect an installation into another owner.
+  if (existsSync(current) && lstatSync(current).isSymbolicLink()) throw new Error("安装目录不能是符号链接");
+  for (let i = 0; i < parts.length; i++) {
+    current = join(current, parts[i]!);
+    if (!existsSync(current)) continue;
+    const stat = lstatSync(current);
+    if (stat.isSymbolicLink() || i < parts.length - 1 && !stat.isDirectory()) throw new Error("安装目标不能经过链接或普通文件");
+  }
 }
 
 function previewPluginImport(

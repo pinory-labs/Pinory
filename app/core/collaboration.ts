@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostStateDir, agentDir } from "./paths.ts";
+import { agentDir, projectCollaborationDir } from "./paths.ts";
 import { discoverExtensionResources } from "./extension-discovery.ts";
 import { currentSecurityContext } from "./security/context.ts";
 import { readJsonFile, writeJsonAtomic } from "./json-file.ts";
-import { findProject } from "./project-store.ts";
+import { findProject, listProjects } from "./project-store.ts";
 import { agentWorkLimits } from "./agent-work-limits.ts";
 import { emptyCollaborationUsage, type CollaborationTask, type CollaborationBranch, type CollaborationSelection, type CollaborationUsage } from "../shared/collaboration.ts";
 import type { SharedParticipant, WorkspaceSource } from "../shared/workspace-access.ts";
@@ -48,50 +48,68 @@ const terminal = (s: string) => ["completed", "failed", "cancelled"].includes(s)
 /** Durable task metadata; Agent sessions and provider requests remain native Pi. */
 export class CollaborationManager {
   private active = new Map<string, { controller: AbortController; done: Promise<void> }>();
-  private recovered = false;
+  private readonly recoveredDirectories = new Set<string>();
   private preparing=new Map<string,Caller>();
   private deleting=new Set<string>();
   private dispatches=new Map<string,Set<Promise<unknown>>>();
   private dispatchControllers=new Map<string,Set<AbortController>>();
-  readonly directory: string;
+  private readonly directoryFor: (projectId: string) => string;
+  private readonly sharedTestDirectory?: string;
   private execute: Executor;
-  constructor(directory: string, execute: Executor = executePiBranch) { this.directory=directory; this.execute=execute; }
-  private path(id: string) { if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error("协作标识无效"); return join(this.directory, id + ".json"); }
-  private write(task: CollaborationTask) { task.revision++; task.updatedAt = Date.now(); writeJsonAtomic(this.path(task.id), task); }
-  private removeRecord(task:CollaborationTask) {
-    workspaceAccess.removeDeliveries(task.id);
-    unlinkSync(this.path(task.id));
-    for(const branch of task.branches)try{unlinkSync(join(this.directory,branch.id+".txt"));}catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
+  constructor(directory: string | ((projectId: string) => string), execute: Executor = executePiBranch) {
+    this.sharedTestDirectory = typeof directory === "string" ? directory : undefined;
+    this.directoryFor = typeof directory === "string" ? () => directory : directory;
+    this.execute=execute;
   }
-  private reserveStorage(bytes:number,keep:string) {
-    const used=()=>readdirSync(this.directory).filter(f=>/\.(json|txt)$/.test(f)).reduce((sum,file)=>sum+statSync(join(this.directory,file)).size,0);
+  private directories(): string[] {
+    return this.sharedTestDirectory ? [this.sharedTestDirectory] : [...new Set(listProjects().map(project => this.directoryFor(project.id)))];
+  }
+  private taskDirectory(task: Pick<CollaborationTask, "sourceProjectId">) { return this.directoryFor(task.sourceProjectId); }
+  private findDirectory(id: string): string | undefined {
+    if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error("协作标识无效");
+    return this.directories().find(directory => existsSync(join(directory, id + ".json")));
+  }
+  private path(id: string, directory = this.findDirectory(id)) { if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error("协作标识无效"); return join(directory ?? this.directories()[0] ?? "", id + ".json"); }
+  private write(task: CollaborationTask) { task.revision++; task.updatedAt = Date.now(); writeJsonAtomic(this.path(task.id, this.taskDirectory(task)), task); }
+  private removeRecord(task:CollaborationTask) {
+    const directory = this.taskDirectory(task);
+    const source = findProject(task.sourceProjectId);
+    if (source) workspaceAccess.removeDeliveries(task.id, source.path);
+    unlinkSync(this.path(task.id, directory));
+    for(const branch of task.branches)try{unlinkSync(join(this.taskDirectory(task),branch.id+".txt"));}catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
+  }
+  private reserveStorage(directory:string,bytes:number,keep:string) {
+    const used=()=>readdirSync(directory).filter(f=>/\.(json|txt)$/.test(f)).reduce((sum,file)=>sum+statSync(join(directory,file)).size,0);
     let size=used();
     if(size+bytes<=maxStoredBytes)return;
     for(const task of this.list().reverse()) {
-      if(task.id===keep||!terminal(task.status)||task.branches.some(b=>this.active.has(b.id)))continue;
+      if((!this.sharedTestDirectory&&this.taskDirectory(task)!==directory)||task.id===keep||!terminal(task.status)||task.branches.some(b=>this.active.has(b.id)))continue;
       this.removeRecord(task);size=used();
       if(size+bytes<=maxStoredBytes)return;
     }
     throw new Error("未完成的协作记录已占满 128 MiB，请先处理现有任务");
   }
   private recover() {
-    if (this.recovered) return; this.recovered = true;
-    if (!existsSync(this.directory)) return;
-    for (const file of readdirSync(this.directory).filter(f=>/^[a-f0-9-]{32,36}\.json$/.test(f))) {
+    for (const directory of this.directories()) {
+    if (this.recoveredDirectories.has(directory)) continue;
+    if (!existsSync(directory)) continue;
+    this.recoveredDirectories.add(directory);
+    for (const file of readdirSync(directory).filter(f=>/^[a-f0-9-]{32,36}\.json$/.test(f))) {
       let task:CollaborationTask|undefined;
-      try{task=readJsonFile(join(this.directory,file)) as CollaborationTask|undefined;}catch{continue;}
+      try{task=readJsonFile(join(directory,file)) as CollaborationTask|undefined;}catch{continue;}
       if (!task || !Array.isArray(task.branches) || !Array.isArray(task.members)) continue;
       let changed = false;
       for (const branch of task.branches) if (["running","queued"].includes(branch.status)) { branch.status = "needs_attention"; branch.error = "宿主重启中断了这项工作，请查看记录后决定是否继续；未自动重放操作。"; changed = true; }
       if (changed) { task.status = "needs_attention"; this.write(task); }
     }
+    }
   }
-  read(id: string): CollaborationTask { this.recover(); const task = readJsonFile(this.path(id)) as CollaborationTask | undefined; if (!task || !Array.isArray(task.branches) || !Array.isArray(task.members)) throw new Error("找不到这项协作或记录已损坏");if(task.status==='preparing'&&!task.branches.length&&Date.now()-task.updatedAt>15*60_000){task.status='cancelled';this.preparing.delete(id);this.write(task);} return task; }
+  read(id: string): CollaborationTask { this.recover(); const directory=this.findDirectory(id); const task = directory ? readJsonFile(this.path(id,directory)) as CollaborationTask | undefined : undefined; if (!task || !Array.isArray(task.branches) || !Array.isArray(task.members)) throw new Error("找不到这项协作或记录已损坏");if(task.status==='preparing'&&!task.branches.length&&Date.now()-task.updatedAt>15*60_000){task.status='cancelled';this.preparing.delete(id);this.write(task);} return task; }
   finishPreparing(id:string,failed=false) { const task=this.read(id);this.preparing.delete(id);if(task.status==="preparing"&&!task.branches.length){task.status=failed?"needs_attention":"completed";this.write(task);} }
   finishSessionPreparing(projectDir:string,sessionId:string,failed=false){for(const[id,caller]of this.preparing){const project=findProject(caller.projectId);if(caller.source.kind==='agent'&&caller.sessionId===sessionId&&project&&canonicalPath(project.path)===canonicalPath(projectDir))this.finishPreparing(id,failed);}}
   list(projectId?: string): CollaborationTask[] {
-    this.recover(); if (!existsSync(this.directory)) return [];
-    return readdirSync(this.directory).filter(f=>/^[a-f0-9-]{32,36}\.json$/.test(f)).flatMap(f=>{try{return [this.read(f.slice(0,-5))];}catch{return [];}})
+    this.recover();
+    return this.directories().filter(existsSync).flatMap(directory=>readdirSync(directory).filter(f=>/^[a-f0-9-]{32,36}\.json$/.test(f)).flatMap(f=>{try{return [this.read(f.slice(0,-5))];}catch{return [];}}))
       .filter(t=>!projectId || t.sourceProjectId===projectId || t.members.some(m=>m.projectId===projectId)).sort((a,b)=>b.updatedAt-a.updatedAt);
   }
   assertCaller(task: CollaborationTask, caller: Caller) {
@@ -102,15 +120,15 @@ export class CollaborationManager {
     // single-task ticket, never a flag that could approve their own request.
     if(!selection?.projects?.length||selection.projects.length>8)throw new Error("请选择合作 Agent");
     if(cooperationDecision(caller).effect==='deny')throw new Error("此来源已被禁止使用 Agent 合作，请在权限设置中修改");
-    mkdirSync(this.directory,{recursive:true});
-    const grants=readdirSync(this.directory).filter(f=>/^[a-f0-9-]{36}\.grant\.json$/.test(f));
-    for(const file of grants){const grant=readJsonFile(join(this.directory,file)) as {expiresAt:number};if(grant.expiresAt<Date.now())unlinkSync(join(this.directory,file));}
-    if(readdirSync(this.directory).filter(f=>f.endsWith(".grant.json")).length>=256)throw new Error("待提交的协作过多");
-    const id=randomUUID();writeJsonAtomic(join(this.directory,id+".grant.json"),{caller,selection,expiresAt:Date.now()+15*60_000});return{grantId:id};
+    const directory=this.directoryFor(caller.projectId);mkdirSync(directory,{recursive:true});
+    const grants=readdirSync(directory).filter(f=>/^[a-f0-9-]{36}\.grant\.json$/.test(f));
+    for(const file of grants){const grant=readJsonFile(join(directory,file)) as {expiresAt:number};if(grant.expiresAt<Date.now())unlinkSync(join(directory,file));}
+    if(readdirSync(directory).filter(f=>f.endsWith(".grant.json")).length>=256)throw new Error("待提交的协作过多");
+    const id=randomUUID();writeJsonAtomic(join(directory,id+".grant.json"),{caller,selection,expiresAt:Date.now()+15*60_000});return{grantId:id};
   }
   createPrepared(caller:Caller,grantId:string,messageId:string,instruction:string) {
     if(!/^[a-f0-9-]{36}$/.test(grantId))throw new Error("协作确认无效");
-    const path=join(this.directory,grantId+".grant.json"),grant=readJsonFile(path) as {caller:Caller;selection:CollaborationSelection;expiresAt:number;messageId?:string};
+    const path=join(this.directoryFor(caller.projectId),grantId+".grant.json"),grant=readJsonFile(path) as {caller:Caller;selection:CollaborationSelection;expiresAt:number;messageId?:string};
     if(!grant || fingerprint(grant.caller)!==fingerprint(caller) || grant.expiresAt<Date.now() || grant.messageId && grant.messageId!==messageId)throw new Error("协作确认已失效，请重新选择");
     grant.messageId=messageId;writeJsonAtomic(path,grant);
     return this.create(caller,grant.selection,messageId,instruction,true);
@@ -128,8 +146,9 @@ export class CollaborationManager {
       throw new Error("PERMISSION_REQUIRED: 请在前台允许此来源使用 Agent 合作，再继续任务");
     }
     const id = fingerprint([caller,messageId]).slice(0,32), hash = fingerprint([selection,instruction]);
-    if (existsSync(this.path(id))) { const existing = this.read(id); this.assertCaller(existing,caller); if (existing.fingerprint!==hash) throw new Error("同一消息不能替换协作内容"); return existing; }
-    const all = this.list();
+    const taskFile=this.path(id,this.directoryFor(source.id));
+    if (existsSync(taskFile)) { const existing = this.read(id); this.assertCaller(existing,caller); if (existing.fingerprint!==hash) throw new Error("同一消息不能替换协作内容"); return existing; }
+    const all = this.list(source.id);
     if (all.filter(t=>!terminal(t.status)).length>=64) throw new Error("正在进行的协作太多，请先处理现有任务");
     // Keep bounded history; active and attention tasks are never silently discarded.
     const removable = all.filter(t=>terminal(t.status)).reverse();
@@ -214,7 +233,7 @@ export class CollaborationManager {
     // Persist accepted work before granting access. A failed validation or store
     // write must never leave permissions for an unaccepted assignment.
     task.status="running";this.write(task);
-    try{workspaceAccess.deliverFiles(task.id,deliveries);}catch(error){this.write(before);throw error;}
+    try{workspaceAccess.deliverFiles(task.id,deliveries,source.path);}catch(error){this.write(before);throw error;}
     this.preparing.delete(id);
     const promises=new Map<string,Promise<void>>();
     const run=(key:string):Promise<void>=>{
@@ -246,10 +265,10 @@ export class CollaborationManager {
           const prompt=`${work.instruction}${dependencies?`\n\n[已完成的前置结果]\n${limitResult(dependencies,4000)}`:""}\n\n[文件位置]\n当前项目：${target.path}\n本次共同原件（绝对路径）：${JSON.stringify(work.files??[])}\n${shared.length?`已加入共享：${JSON.stringify(shared).slice(0,8000)}\n`:""}各 Agent 的相对路径属于各自项目，同名不代表同一原件。共同文件必须使用已获准的绝对路径；找不到或无权访问时报告阻碍，不要在本地新建同名替代品。\n\n[协作要求]\n只完成分工，按主任务要求交付正文或结果，不要附加无关报告。不要广播日志或转派。${work.purpose==="read"?"本次只读，不能修改资料或执行任意代码。":"共同原件先读最新完整内容，再保留其他人的内容提交，携带 expectedVersion；冲突时重读合并，不得用摘要覆盖正文。"}`;
           const result=await this.execute(fresh,work,prompt,controller.signal,usage=>{ const current=this.read(id), b=current.branches.find(b=>b.id===work.id)!;b.usage=usage;this.write(current); });
           const current=this.read(id), b=current.branches.find(b=>b.id===work.id)!;
-          mkdirSync(this.directory,{recursive:true});
+          const directory=this.taskDirectory(current);mkdirSync(directory,{recursive:true});
           const artifact=Buffer.from(result), clipped=artifact.length>maxArtifactBytes?Buffer.from(artifact.subarray(0,maxArtifactBytes).toString('utf8').replace(/\uFFFD$/,"" )+"\n[产物超过 1 MiB，已截断]"):artifact;
-          this.reserveStorage(clipped.length,current.id);
-          writeFileSync(join(this.directory,b.id+".txt"),clipped,{mode:0o600});
+          this.reserveStorage(directory,clipped.length,current.id);
+          writeFileSync(join(directory,b.id+".txt"),clipped,{mode:0o600});
           b.result=limitResult(result,Math.floor(6000/assignments.length));b.status=controller.signal.aborted?"cancelled":"completed";b.updatedAt=Date.now();this.write(current);
         } catch(error) {const current=this.read(id),b=current.branches.find(b=>b.id===branch.id)!;b.status=controller.signal.aborted?"cancelled":"needs_attention";b.error=error instanceof Error?error.message:String(error);this.write(current);}
         finally {release?.();signal?.removeEventListener("abort",aborted);this.active.delete(branch.id);}
@@ -266,18 +285,18 @@ export class CollaborationManager {
     for(const branch of task.branches.filter(b=>!branchId||b.id===branchId))if(!terminal(branch.status)){this.active.get(branch.id)?.controller.abort(new Error("用户停止协作"));if(!this.active.has(branch.id))branch.status="cancelled";}
     this.write(task);return task;
   }
-  async remove(id:string,archive:(sessionId:string,taskId:string)=>Promise<void>) {
+  async remove(id:string,archive:(sessionId:string,taskId:string,projectId:string)=>Promise<void>) {
     if(this.deleting.has(id))throw new Error('合作正在删除');
     this.deleting.add(id);
     try{
       this.cancel(id);
       await Promise.allSettled([...(this.dispatches.get(id)??[])]);
       const task=this.read(id);
-      for(const sessionId of new Set(task.branches.map(b=>b.sessionId)))await archive(sessionId,task.id);
+      for(const branch of task.branches)await archive(branch.sessionId,task.id,branch.projectId);
       this.removeRecord(task);this.preparing.delete(id);
     }finally{this.deleting.delete(id);}
   }
-  artifact(id:string,branchId:string,offset=0) { const task=this.read(id);const branch=task.branches.find(b=>b.id===branchId);if(!branch||!existsSync(join(this.directory,branch.id+".txt")))throw new Error("产物尚未就绪");if(!Number.isSafeInteger(offset)||offset<0)throw new Error("产物位置无效");const full=readFileSync(join(this.directory,branch.id+".txt"),"utf8");const text=clipResult(full.slice(offset),2000);return{text,nextOffset:offset+text.length,complete:offset+text.length>=full.length}; }
+  artifact(id:string,branchId:string,offset=0) { const task=this.read(id),directory=this.taskDirectory(task);const branch=task.branches.find(b=>b.id===branchId);if(!branch||!existsSync(join(directory,branch.id+".txt")))throw new Error("产物尚未就绪");if(!Number.isSafeInteger(offset)||offset<0)throw new Error("产物位置无效");const full=readFileSync(join(directory,branch.id+".txt"),"utf8");const text=clipResult(full.slice(offset),2000);return{text,nextOffset:offset+text.length,complete:offset+text.length>=full.length}; }
   summary(id:string,offset=0){if(!Number.isSafeInteger(offset)||offset<0)throw new Error("分工位置无效");const task=this.read(id);return{id:task.id,status:task.status,members:task.members,branches:task.branches.slice(offset,offset+4).map(b=>({id:b.id,key:b.key,projectId:b.projectId,status:b.status,result:b.result?limitResult(b.result,1300):undefined,error:b.error?.slice(0,1000),usage:b.usage})),nextOffset:offset+4<task.branches.length?offset+4:undefined};}
 }
 function clipResult(text:string,budget:number) {if(estimateTextTokens(text)<=budget)return text;let low=0,high=text.length;while(low<high){const middle=Math.ceil((low+high)/2);if(estimateTextTokens(text.slice(0,middle))<=budget)low=middle;else high=middle-1;}if(low>0 && /[\uD800-\uDBFF]/.test(text[low-1]!))low--;return text.slice(0,low);}
@@ -287,7 +306,7 @@ async function abortable<T>(promise:Promise<T>,signal:AbortSignal):Promise<T>{si
 async function executePiBranch(task:CollaborationTask,branch:CollaborationBranch,prompt:string,signal:AbortSignal,onUsage:(usage:CollaborationUsage)=>void):Promise<string> {
   const project=findProject(branch.projectId);if(!project)throw new Error("目标项目不存在");
   const {startRpcSession}=await import("./rpc-manager.ts"),{resolveSessionPath}=await import("./session-reader.ts");
-  const file=await resolveSessionPath(branch.sessionId);
+  const file=await resolveSessionPath(branch.sessionId,project.path);
   const started=await startRpcSession(branch.sessionId,file??"",project.path,undefined,{newSessionId:branch.sessionId});
   const session=started.session;let unsubscribe:(()=>void)|undefined;const usage=emptyCollaborationUsage();
   const abort=()=>{void session.inner.abort();};signal.addEventListener("abort",abort,{once:true});
@@ -308,5 +327,9 @@ async function executePiBranch(task:CollaborationTask,branch:CollaborationBranch
     return result.content.filter(c=>c.type==="text").map(c=>c.text).join("");
   } finally {unsubscribe?.();signal.removeEventListener("abort",abort);await session.destroy();}
 }
-export const collaborationManager=new CollaborationManager(join(hostStateDir,"collaboration"));
+export const collaborationManager=new CollaborationManager(projectId => {
+  const project=findProject(projectId);
+  if(!project)throw new Error("协作所属项目不存在");
+  return projectCollaborationDir(project.path);
+});
 installCollaborationGuard(context=>collaborationManager.checkExecution(context.collaborationTaskId!,context.collaborationBranchId!,context.projectDir));

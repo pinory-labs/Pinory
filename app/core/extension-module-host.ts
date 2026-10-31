@@ -19,11 +19,12 @@ import { agentDir, globalModelsFile } from "./paths.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { withLifecycleDeadline } from "./extension-lifecycle-timeout.ts";
+import { waitForProjectPreparation } from "./project-execution-gate.ts";
 
 type Call = { context: SecurityExecutionContext; streaming: boolean; changed?: () => Promise<void>; done: ReturnType<typeof beginExtensionDiagnostic>; completed: Promise<void>; complete: () => void; release?: () => void; removeAbort?: () => void };
 type Upload = { reader: ReadableStreamDefaultReader<Uint8Array>; pending: Buffer };
 type Slot = { id: string; key: string; path: string; projectDir: string; revision: string; calls: Map<string, Call>; uploads: Map<string, Upload>; responses: Set<string>; services: Map<string, SecurityExecutionContext>; worker: Promise<ExtensionServiceWorker>;
-  preparing: number; sharedBackground?: boolean; backendContexts: Set<string>; cancellations: Map<string, Promise<void>>; serviceClosures: Map<string, () => void>; idleTimer?: ReturnType<typeof setTimeout>; idleSince?: number; closeWhenIdle?: boolean };
+  preparing: number; started?: boolean; sharedBackground?: boolean; backendContexts: Set<string>; cancellations: Map<string, Promise<void>>; serviceClosures: Map<string, () => void>; idleTimer?: ReturnType<typeof setTimeout>; idleSince?: number; closeWhenIdle?: boolean };
 const slots = new Map<string, Slot>();
 const moduleOwners = new Map<string, number>();
 const stopping = new Map<Slot, Promise<void>>();
@@ -109,7 +110,7 @@ function cancelOperation(slot: Slot, id: string): Promise<void> {
     await Promise.all([
       cancelUpload(slot, id),
       worker.rpc.call("extension.cancel", { id }, { timeoutMs: 5000 }),
-      worker.rpc.call("extension.forget", { id }, { timeoutMs: 5000 })
+      worker.rpc.call("extension.release", { id, failed: true }, { timeoutMs: 5000 })
     ]);
     await slot.calls.get(id)?.completed;
   })(), 5000, "Extension request cancellation").catch(async () => {
@@ -135,7 +136,7 @@ function requiresManagedModule(operation: ModuleOperation): boolean {
   if (operation.backend) return true;
   const settings = readProjectRuntimeSettings(operation.projectDir);
   const runner = operation.context.constraints?.runner ?? getSecurityRuntime(operation.projectDir).broker.getPolicy().runner?.defaultBackend;
-  return settings.executionProfile === "isolated-strict"
+  return settings.executionMode === "project-isolated"
     || runner === "isolated-strict"
     || Boolean(runner && !["local", "restricted-local"].includes(runner));
 }
@@ -143,7 +144,7 @@ function requiresManagedModule(operation: ModuleOperation): boolean {
 async function authorizeManagedModule(operation: ModuleOperation): Promise<import("./security/runner.ts").AuthorizedExecution> {
   const settings = readProjectRuntimeSettings(operation.projectDir);
   const policyRunner = getSecurityRuntime(operation.projectDir).broker.getPolicy().runner?.defaultBackend;
-  const strictRequired = settings.executionProfile === "isolated-strict" || policyRunner === "isolated-strict";
+  const strictRequired = settings.executionMode === "project-isolated" || policyRunner === "isolated-strict";
   // A strict project owns the runner choice.  A caller may narrow ordinary
   // constraints, but it must not turn a strict package worker back into the
   // host or a merely restricted local process.
@@ -251,8 +252,19 @@ function runtime(operation: ModuleOperation): Slot {
     onRetiring() { void retire(slot).catch(error => console.warn("[Pinory] crashed extension retirement failed", error)); },
     onClose() { if (slots.get(key) === slot) slots.delete(key); clearIdle(slot); for (const call of slot.calls.values()) { call.done(call.context.signal?.aborted ? "cancelled" : "failed"); call.removeAbort?.(); call.release?.(); call.complete(); } slot.calls.clear(); slot.responses.clear(); slot.services.clear(); slot.backendContexts.clear(); for (const id of slot.uploads.keys()) void cancelUpload(slot, id); for (const closed of slot.serviceClosures.values()) closed(); slot.serviceClosures.clear(); }
   });
-  })().catch(error => { if (slots.get(key) === slot) slots.delete(key); throw error; });
+  })().then(worker => { slot.started = true; return worker; }).catch(error => { if (slots.get(key) === slot) slots.delete(key); throw error; });
   slots.set(key, slot); return slot;
+}
+
+/** Prepare the authorized Worker and module graph before the protocol probe clock starts. */
+export async function prepareExtensionModuleRuntime(operation: ModuleOperation): Promise<void> {
+  const prepared = await prepare(operation, "http://pinory.extension/mcp", false);
+  try {
+    // Release the prepared request without invoking a handler or retaining its identity.
+    await prepared.worker.rpc.call("extension.release", { id: prepared.id, failed: false }, { signal: operation.context.signal, timeoutMs: 5000 });
+    await waitForCompletion(prepared.completed);
+    operation.context.signal?.throwIfAborted();
+  } catch (error) { void cancelOperation(prepared.slot, prepared.id); throw error; }
 }
 
 async function prepare(operation: ModuleOperation, url: string, streaming: boolean) {
@@ -270,7 +282,7 @@ async function prepare(operation: ModuleOperation, url: string, streaming: boole
   operation = {...operation,context:{...operation.context,constraints}};
   slot.preparing++;
   try {
-  const worker = await slot.worker;
+  const worker = await (slot.started ? slot.worker : waitForProjectPreparation(operation.projectDir, slot.worker, operation.context.signal));
   if (![...slots.values()].includes(slot)) throw new Error("Extension runtime has been replaced");
   if (locks.has(slot.path) && reloadContext.getStore() !== slot.path) throw new Error("扩展正在重载，请稍后再试");
   const id = randomUUID();
@@ -305,7 +317,7 @@ export async function createExtensionModuleService(options: {
   const slot = runtime({ ...options, handler: options.http?.handler ?? "", mode: options.http ? "http" : "json", backend: options.http?.backend });
   slot.preparing++;
   let worker: ExtensionServiceWorker;
-  try { worker = await slot.worker; } finally { slot.preparing--; scheduleIdle(slot); }
+  try { worker = await (slot.started ? slot.worker : waitForProjectPreparation(options.projectDir, slot.worker, options.context.signal)); } finally { slot.preparing--; scheduleIdle(slot); }
   const id = randomUUID();
   let started: Promise<unknown> | undefined;
   let releaseWorker: (() => void) | undefined;
@@ -470,9 +482,9 @@ export async function withExtensionReloadLock<T>(packagePath: string, reload: ()
   try { if (extensionModuleStatus(packagePath).busy) throw new Error("扩展有正在执行的请求，请完成后再重载"); return await reloadContext.run(key, reload); }
   finally { locks.delete(key); release(); }
 }
-export async function disposeExtensionModules(packagePath?: string, projectDir?: string): Promise<void> {
+export async function disposeExtensionModules(packagePath?: string, projectDir?: string, options: { preservePendingStarts?: boolean } = {}): Promise<void> {
   // Shared scheduled workers are released through their project service leases.
-  const matches = (slot: Slot) => (!packagePath || slot.path === pathKey(packagePath))
+  const matches = (slot: Slot) => (!options.preservePendingStarts || slot.started) && (!packagePath || slot.path === pathKey(packagePath))
     && (!projectDir || !slot.sharedBackground && pathKey(slot.projectDir) === pathKey(projectDir));
   const selected = [...slots.entries()].filter(([, slot]) => matches(slot));
   await Promise.all([...selected.map(([, slot]) => retire(slot)), ...[...stopping].filter(([slot]) => matches(slot)).map(([, task]) => task)]);

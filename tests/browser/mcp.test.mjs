@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../resources/extensions/pinory-browser");
+const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../resources/apps/pinory-browser");
 const root = mkdtempSync(join(tmpdir(), "pi-browser-mcp-"));
 
 test.after(() => rmSync(root, { recursive: true, force: true }));
@@ -38,7 +38,7 @@ test("MCP server initializes and lists browser tools", async () => {
   assert.ok(listed.tools.some((tool) => tool.name === "canvas_consistency_probe"));
   assert.ok(listed.tools.some((tool) => tool.name === "browser_job_status"));
   assert.ok(listed.tools.some((tool) => tool.name === "browser_job_cancel"));
-  assert.equal(listed.tools.length, 58);
+  assert.equal(listed.tools.length, 59);
   for (const name of [
     "browser_hover", "browser_double_click", "browser_right_click", "browser_press_key", "browser_select_option", "browser_check", "browser_uncheck", "browser_drag_drop", "browser_scroll_into_view", "browser_download_wait", "browser_popup_wait",
     "workflow_get", "workflow_validate", "workflow_save", "workflow_delete", "workflow_dry_run", "workflow_skill_inspect", "workflow_locator_probe", "workflow_trace", "workflow_promote_trace", "workflow_resume", "workflow_import", "workflow_run_list", "workflow_run_result"

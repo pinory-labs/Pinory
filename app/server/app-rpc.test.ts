@@ -22,7 +22,7 @@ after(async () => {
   clearSecurityRuntime(); rmSync(root, { recursive: true, force: true });
 });
 
-function project(name: string) { const directory = join(root, name); mkdirSync(directory); return directory; }
+function project(name: string) { const directory = join(root, name); mkdirSync(directory); writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted" }); return directory; }
 function install(directory: string) {
   const app = join(directory, ".pi/apps/rpc-fixture"); mkdirSync(join(app, "ui"), { recursive: true });
   writeFileSync(join(app, "ui/index.html"), "<main>fixture</main>");
@@ -170,7 +170,7 @@ test("frequent App asset reads do not postpone package revision validation", t =
 // Windows suite can exceed five seconds before the first request completes.
 test("App RPC transport does not request load approval in manual mode", { timeout: 30_000 }, async t => {
   const directory = project("manual-rpc"); install(directory);
-  writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
+  writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted", approvalMode: "manual" });
   const post = await serve(t, directory);
   const opened = openAppConnection(directory, "p", "rpc-fixture:main");
   t.after(() => closeAppConnection(opened.token));
@@ -218,7 +218,7 @@ test("closing an App view releases its unused Agent origins", async t => {
 
 test("App host capability calls still require operation approval and closing cancels it", async t => {
   const directory = project("approval"); install(directory);
-  writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
+  writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted", approvalMode: "manual" });
   const post = await serve(t, directory);
   const opened = openAppConnection(directory, "p", "rpc-fixture:main");
   const pending = post(opened.token, { apiId: "managed", body: {} });
@@ -236,7 +236,7 @@ test("App host capability calls still require operation approval and closing can
 
 test("Files App uploads, downloads and previews its own files without transport or filesystem approval", { timeout: 30_000 }, async t => {
   const directory = project("manual-files");
-  writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
+  writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted", approvalMode: "manual" });
   const server = createServer((request, response) => { void handleAppApi({ request, response,
     url: new URL(request.url!, "http://localhost"), findProject: id => id === "p" ? { id, path: directory } : undefined,
     readBody: async () => ({}) }); });
@@ -269,7 +269,7 @@ test("Files App uploads, downloads and previews its own files without transport 
 
 test("the task App owns its configuration and data, and settings writes preserve its connection", async t => {
   const directory = project("tasks");
-  mkdirSync(join(directory, ".pi"));
+  mkdirSync(join(directory, ".pi"), { recursive: true });
   const hostPath = join(directory, ".pi/settings.json");
   writeFileSync(hostPath, JSON.stringify({ apps: { entries: { "pinory-tasks": { config: { tickIntervalMs: 5000, displayTriggeredMessages: false } } } } }));
   const original = readFileSync(hostPath, "utf8");
@@ -304,7 +304,7 @@ test("the task App owns its configuration and data, and settings writes preserve
 
 test("Tasks HTTP reads and writes work before MCP starts and share data with Agent tools", async t => {
   const directory = project("http-tasks");
-  writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
+  writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted", approvalMode: "manual" });
   const post = await serve(t, directory);
   const opened = openAppConnection(directory, "p", "pinory-tasks:tasks");
   const updates: unknown[] = [];
@@ -336,7 +336,7 @@ test("Tasks HTTP reads and writes work before MCP starts and share data with Age
 
 test("Installed App HTTP works without MCP and releases the operation lease after success or rejection", async t => {
   const directory = project("http-fixture"); install(directory);
-  writeProjectRuntimeSettings(directory, { approvalMode: "manual" });
+  writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted", approvalMode: "manual" });
   const post = await serve(t, directory);
   const opened = openAppConnection(directory, "p", "rpc-fixture:main");
   t.after(() => closeAppConnection(opened.token));

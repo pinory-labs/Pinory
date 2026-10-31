@@ -9,6 +9,8 @@ import { disposeExtensionModules, extensionModuleStatus } from "../core/extensio
 import { discoverExtensionResources } from "../core/extension-discovery.ts";
 import { agentDir } from "../core/paths.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "../core/security/runtime.ts";
+import { writeProjectRuntimeSettings } from "../core/project-settings.ts";
+import { getRunnerCapabilities } from "../core/security/runner.ts";
 
 type TestProjectService = {
   extensionKind: "app" | "plugin";
@@ -43,6 +45,7 @@ test("a delayed project entry cannot start a receiver after that project was rem
 
 test("an idle receiver releases its service ownership, stays stopped, and can be rechecked and disabled", { timeout: 30_000 }, async () => {
   const cwd = mkdtempSync(join(tmpdir(), "pinory-idle-receiver-"));
+  writeProjectRuntimeSettings(cwd, { executionMode: "host-unrestricted" });
   const directory = join(cwd, ".pi/extensions/fixture-idle"); mkdirSync(directory, { recursive: true });
   const plugins: Record<string, { enabled: boolean; backgroundEnabled?: boolean }> = {}, apps: Record<string, { enabled: boolean }> = {};
   for (const resource of discoverExtensionResources({ cwd, agentDir, includeDisabled: true, tolerateInvalid: true })) {
@@ -140,8 +143,11 @@ test("strict mode refuses to load project plugin services in the host process", 
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-strict-"));
   try {
     mkdirSync(join(projectDir, ".pi"), { recursive: true });
-    writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ pinory: { executionProfile: "isolated-strict" } }));
-    assert.throws(
+    writeProjectRuntimeSettings(projectDir, { executionMode: "project-isolated" });
+    const runnerAvailable = getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available);
+    if (runnerAvailable) {
+      assert.doesNotThrow(() => assertProjectPluginServiceExecutionAllowed(projectDir, "demo", "worker"));
+    } else assert.throws(
       () => assertProjectPluginServiceExecutionAllowed(projectDir, "demo", "worker"),
       /尚未接入 Runner worker|isolated-strict/
     );
@@ -152,6 +158,7 @@ test("strict mode refuses to load project plugin services in the host process", 
 
 test("one host extension permission starts different plugins and Apps without authorizing their business", { timeout: 30_000 }, async () => {
   const cwd = mkdtempSync(join(tmpdir(), "pinory-extension-category-"));
+  writeProjectRuntimeSettings(cwd, { executionMode: "host-unrestricted" });
   const fixtures = [{ kind: "plugin", id: "fixture-first" }, { kind: "plugin", id: "fixture-second" }, { kind: "app", id: "fixture-app" }] as const;
   const controller = new AbortController();
   const waitUntil = async (ready: () => boolean) => {

@@ -47,18 +47,18 @@ test("paginates large directories and filters hidden entries", () => {
 
     const first = listProjectDirectory(root, "", { limit: 200 });
     assert.equal(first.entries.length, 200);
-    assert.equal(first.entries.some((entry) => entry.name === ".pi"), false);
+    assert.equal(first.entries.some((entry) => entry.name === ".pi"), true);
     assert.equal(first.entries.some((entry) => entry.name === ".hidden.txt"), false);
     assert.equal(first.nextCursor, "200");
 
     const second = listProjectDirectory(root, "", { cursor: Number(first.nextCursor), limit: 200 });
     const third = listProjectDirectory(root, "", { cursor: Number(second.nextCursor), limit: 200 });
-    assert.equal(first.entries.length + second.entries.length + third.entries.length, 525);
+    assert.equal(first.entries.length + second.entries.length + third.entries.length, 526);
     assert.equal(third.nextCursor, undefined);
 
     const visibleHidden = listProjectDirectory(root, "", { limit: 500, showHidden: true });
     assert.equal(visibleHidden.entries.some((entry) => entry.name === ".hidden.txt"), true);
-    assert.equal(visibleHidden.entries.some((entry) => entry.name === ".pi"), false);
+    assert.equal(visibleHidden.entries.some((entry) => entry.name === ".pi"), true);
 
     const search = searchProjectFiles(root, "page-");
     assert.equal(search.entries.length, 200);

@@ -2,6 +2,8 @@
 
 本页说明 Linux 与容器部署、数据挂载、运行环境和执行边界。源码启动流程见[启动与运行](startup-runtime.md)。
 
+这里的 Docker 部署指把 Pinory 服务本身部署到容器。Windows 桌面版的“项目隔离”在 WSL 2 中由 Pinory 准备 Docker Engine，不需要 Docker Desktop；配置和复用规则见 [沙箱接入](sandbox-adapters.md)。这两种部署用途不要混为同一个设置。
+
 ## Docker 镜像源
 
 默认镜像在 `docker-compose.yml` 内为：
@@ -66,9 +68,10 @@ $env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 Linux 或服务器环境与 Windows 共用运行环境规则。直接从源码启动时，需要预先提供用于启动的 Node；以下命令假设已将它加入 PATH：
 
 ```bash
-corepack enable
-pnpm install --frozen-lockfile --ignore-scripts
-pnpm run build
+export PINORY_HOME="${PINORY_HOME:-./userdata}"
+export COREPACK_HOME="$PINORY_HOME/.pi/cache/corepack"
+node scripts/pnpm.mjs install --frozen-lockfile --ignore-scripts
+node scripts/pnpm.mjs run build
 PINORY_HOME=/data PINORY_HOST=0.0.0.0 PINORY_PORT=30143 \
   node build/server/server.js
 ```
@@ -92,21 +95,23 @@ PI_OFFLINE
 PI_SKIP_VERSION_CHECK
 ```
 
-镜像以 Node.js 为基础，不直接安装系统 Python。启动时将镜像的 Node 注册到共享 `runtime`；Python 在业务首次需要时校验下载，Agent、App 和插件复用同一套兼容解释器。扩展依赖仍私有隔离，规则见 [多语言运行环境](runtime-environments.md)。同级的 `runtime` 和 `userdata` 分别保存运行组件与用户数据，更新镜像保留两者。
+Pinory 主服务镜像包含 Node.js 来启动 Core；启动时不会把该 Node 注册到共享 `runtime`。Docker/Podman Runner 镜像只提供系统库、浏览器和 Pinory 自身依赖，隔离 Worker 与扩展所用的 Node、Python 等环境从共享 `runtime` 挂载。检测会准备并验证 Linux Worker Node。Runner 同时挂载 `runtime/commands`，并以非登录 Shell 启动 Agent 命令，确保受管 `PATH` 和 runtime 版本选择器在容器内生效。扩展依赖仍按扩展隔离，规则见 [多语言运行环境](runtime-environments.md)。同级的 `runtime` 和 `userdata` 分别保存运行组件与用户数据，更新镜像保留两者。
 
 远程桌面只提取 Debian 包中的 `xfsettingsd` 守护进程及默认配置，保留许可证并检查动态库，不安装会间接引入系统 Python 的邮件辅助工具。构建会检查镜像中没有 `/usr/bin/python3`。
 
-内置浏览器在 Linux x64/Docker 中使用 fingerprint-chromium 时，首次确认安装会将校验后的固定版本写入 `/app/runtime/browsers/fingerprint-chromium`。严格 Runner 只读挂载安装级运行组件，Profile 使用可写的扩展数据层，不在项目中另建 runtime。没有显示服务时省略 `headed` 保持无头；显式 `headed=true` 按 Pinory Browser Display 启动会话独立的 TigerVNC/Xfce，无需物理屏幕。容器内受 Runner 管理的 Chromium 使用 `--no-sandbox`，执行边界由外层容器提供；不能由此宣称 Chromium 自身 sandbox 已启用。
+内置浏览器在 Linux x64/Docker 中使用 fingerprint-chromium 时，首次确认安装会将校验后的固定版本写入 `/app/runtime/browsers/fingerprint-chromium/150.0.7871.186/linux-x64`。严格 Runner 只读挂载安装级运行组件，Profile 使用可写的扩展数据层，不在项目中另建 runtime。没有显示服务时省略 `headed` 保持无头；显式 `headed=true` 按 Pinory Browser Display 启动会话独立的 TigerVNC/Xfce，无需物理屏幕。容器内受 Runner 管理的 Chromium 使用 `--no-sandbox`，执行边界由外层容器提供；不能由此宣称 Chromium 自身 sandbox 已启用。
 
 浏览器启动前会验证继承临时目录创建的 `0700` 测试目录没有 group/other 权限位。NAS 挂载或 ACL 将权限扩展为 `0705` 时，仅 Chromium 子进程的 `TMPDIR`、`TEMP`、`TMP` 自动切换到 `/tmp/pinory-browser-<uid>`；Pinory、Agent、Skill 和其他插件仍使用 `/data/runtime-home/Temp`。可通过 `PINORY_BROWSER_TMP_DIR` 指定其他浏览器专用目录，但目录无法保持严格权限时启动会明确失败。Profile 不会移到 `/tmp`。
 
-普通后台浏览器任务不启动桌面。新的 Dockerfile 包含 TigerVNC 和最小 Xfce 依赖，noVNC 是网页依赖且按需加载；更新旧部署需要重新构建镜像。反向代理透传同源 `/api/display/ws` 的 WebSocket，RFB 使用私有 Unix socket 和 Worker 隧道，不开放额外 VNC 端口。配置及排错见 [browser.md](browser.md)。
+普通后台浏览器任务不启动桌面。新的 Dockerfile 包含 TigerVNC 和最小 Xfce 依赖，noVNC 是网页依赖且按需加载；更新旧部署需要重新构建镜像。反向代理透传 App `/api/apps/view/<connectionId>/_api/browser/display` 的 WebSocket，RFB 使用私有 Unix socket 和 Worker 隧道，不开放额外 VNC 端口。配置及排错见 [browser.md](browser.md)。
 
 镜像默认入口启动 Pinory 服务器；传入命令时直接执行该命令，不创建服务器数据目录。例如 `docker run --rm pinory:local node --version` 应输出版本后退出。严格 Runner 需要这一行为来启动 Worker，不能把 Worker 命令误当作启动整个服务器。执行边界还取决于 Runner 的只读挂载、网络和 UID 配置；镜像包含桌面依赖本身不提供隔离。
 
 通过外部反向代理访问 noVNC 时，需要验证 WebSocket 持续连接、窗口接管、重连与交还。Compose 的 `privileged`、host PID 和宿主挂载会影响外层隔离，不能因为浏览器运行在容器内就认定整个应用具有严格隔离。实际执行边界见 [安全与隔离](security.md)。
 
 Docker 镜像会直接安装 `fd` 和 `ripgrep`，保证 Pinory 的基础搜索能力可用，不依赖启动时联网下载。
+
+项目明确允许联网时，Runner 默认使用配置的 bridge 或管理员创建的 Docker/Podman 网络，并可附加 DNS 服务器；项目禁网约束仍强制使用 none。权限页可填写 hostname:port 测试地址，检测会在实际网络配置下验证名称解析和 TCP 连通。配置为 host 网络时容器共享宿主网络，Runner 不再传 DNS 覆盖。
 
 ## 记忆插件
 

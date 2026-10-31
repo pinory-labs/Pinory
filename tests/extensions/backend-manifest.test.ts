@@ -23,7 +23,16 @@ test("environment languages are open; custom archives require pinned safe assets
   } } };
   assert.equal(readRuntimeEnvironment(environment)?.language, "a-new-language");
   assert.throws(() => readRuntimeEnvironment({ ...environment, unexpected: true }), /Unknown environment/);
-  assert.throws(() => readRuntimeEnvironment({ ...environment, dependencies: { lockFile: "lock" } }), /Node\/Python/);
+  assert.throws(() => readRuntimeEnvironment({ ...environment, dependencies: { lockFiles: { default: "lock" } } }), /Node\/Python/);
+  assert.deepEqual(readRuntimeEnvironment({ language: "python", dependencies: { lockFiles: { default: "requirements.lock", "linux-x64": "linux.lock" } } })?.dependencies,
+    { lockFiles: { default: "requirements.lock", "linux-x64": "linux.lock" } });
+  assert.deepEqual(readRuntimeEnvironment({ language: "node", subprocesses: {
+    python: { language: "python", version: "~3.12", dependencies: { lockFiles: { "linux-x64": "requirements-linux.lock" } } }
+  } })?.subprocesses?.python, { language: "python", version: "~3.12", executable: undefined, dependencies: { lockFiles: { "linux-x64": "requirements-linux.lock" } },
+    distribution: undefined, probeArgs: undefined, target: undefined, subprocesses: undefined });
+  assert.throws(() => readRuntimeEnvironment({ language: "node", subprocesses: { python: { language: "node" } } }), /matching runtime/);
+  assert.throws(() => readRuntimeEnvironment({ language: "node", subprocesses: { python: { language: "python", subprocesses: { node: { language: "node" } } } } }), /without nested subprocesses/);
+  assert.throws(() => readRuntimeEnvironment({ ...environment, language: "python", dependencies: { lockFiles: { "win32-x64": "../outside" } } }), /stay inside/);
   assert.throws(() => readRuntimeEnvironment({ ...environment, distribution: { ...environment.distribution, platforms: {
     "linux-x64": { ...environment.distribution.platforms["linux-x64"], executable: "../outside" }
   } } }), /escaped/);

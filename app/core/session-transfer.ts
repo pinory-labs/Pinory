@@ -53,14 +53,14 @@ export function exportSessionJsonl(manager: SessionManager, output: string): voi
   AgentSession.prototype.exportToJsonl.call({ sessionManager: manager } as AgentSession, output);
 }
 
-export function importSessionJsonl(content: string, cwd: string, sessionDir: string): { sessionId: string; sessionFile: string } {
+export function importSessionJsonl(content: string, cwd: string, sessionDirectory: string): { sessionId: string; sessionFile: string } {
   validateSessionJsonl(content);
-  mkdirSync(sessionDir, { recursive: true });
+  mkdirSync(sessionDirectory, { recursive: true });
   const temporary = mkdtempSync(join(tmpdir(), "pinory-session-import-"));
   try {
     const source = join(temporary, "session.jsonl");
     writeFileSync(source, content.replace(/^\uFEFF/, ""), { mode: 0o600 });
-    const manager = SessionManager.forkFrom(source, cwd, sessionDir);
+    const manager = SessionManager.forkFrom(source, cwd, sessionDirectory);
     const destination = manager.getSessionFile()!;
     // Re-export natively to discard the temporary parent path and bind to the target project.
     exportSessionJsonl(manager, destination);

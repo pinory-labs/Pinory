@@ -34,3 +34,13 @@ test("deny permissions and explicit policy grants remain distinguishable", () =>
   assert.match(policy.label, /策略授权/);
   assert.equal(policy.permissions[0].grants[0].resourcePattern, "explicit-target");
 });
+
+test("legacy browser grants and App MCP grants share the generic tools row without losing revoke IDs", () => {
+  const groups = groupPermissionGrants([
+    grant("browser", { capability: "browser.control", category: "browser" }),
+    grant("mcp", { capability: "mcp.invoke", category: "external-tools" })
+  ]);
+  assert.equal(groups[0].permissions.length, 1);
+  assert.equal(groups[0].permissions[0].label, "调用应用与工具");
+  assert.deepEqual(groups[0].permissions[0].grants.map(grant => grant.id), ["browser", "mcp"]);
+});

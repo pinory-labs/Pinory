@@ -15,7 +15,7 @@ npm install
 npm run build
 ```
 
-默认 Python 后端无需 Go。Pinory 选择兼容的共享 Python，或校验后下载到安装级 `runtime/python`。示例仅用 Python 标准库。需要第三方依赖时声明包内哈希锁文件；宿主将依赖安装到该扩展自己的数据目录。
+默认 Python 后端无需 Go。Pinory 选择兼容的共享 Python，或校验后下载到安装级 `runtime/python/<版本>/<系统>-<架构>`。示例仅用 Python 标准库。需要第三方依赖时声明包内哈希锁文件；宿主将依赖安装到该扩展自己的数据目录。
 
 原生版本在开发机器执行 `node build.mjs --native`。可以用 `PINORY_GO` 指定编译器，或用 `GOOS`、`GOARCH` 交叉编译；生成的 `bin/worker-<platform>-<arch>` 随包发布。使用者不需要 Go。只在包中确实存在目标平台二进制时，将应用配置 `backend` 设置为 `native`。
 

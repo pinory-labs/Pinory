@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CdpConnection } from "../../resources/extensions/pinory-browser/lib/cdp.mjs";
+import { CdpConnection } from "../../resources/apps/pinory-browser/lib/cdp.mjs";
 
 class FakeWebSocket {
   static OPEN = 1;

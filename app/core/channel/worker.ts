@@ -54,7 +54,7 @@ async function handleLine(line: string): Promise<void> {
 }
 
 async function runRequest(request: ChannelWorkerRequest): Promise<ChannelReply> {
-  const sessionFile = await resolveSessionPath(request.sessionId);
+  const sessionFile = await resolveSessionPath(request.sessionId, request.cwd);
   if (request.command === "compact" && !sessionFile) {
     return { text: "当前没有可总结的会话。", attachments: [] };
   }

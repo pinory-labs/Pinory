@@ -1,7 +1,6 @@
-import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { hostStateDir } from "../paths.ts";
+import { projectSecurityDir } from "../paths.ts";
 import { readJsonFile, writeJsonAtomic } from "../json-file.ts";
 import { permissionCategories, permissionSourceKey, permissionSourceOwner, type PermissionCategory, type PermissionSource, type SourcePermissionChoice } from "../../shared/permission-categories.ts";
 import type { SecurityPolicy } from "./types.ts";
@@ -9,8 +8,7 @@ import type { SecurityPolicy } from "./types.ts";
 type Preferences = NonNullable<SecurityPolicy["sourcePermissions"]>;
 const cache=new Map<string,{signature:string;value:Preferences}>();
 function fileFor(projectDir:string) {
-  const id=createHash("sha256").update(projectDir).digest("hex").slice(0,24);
-  return join(hostStateDir,"security","projects",`${id}.permissions.json`);
+  return join(projectSecurityDir(projectDir), "source-permissions.json");
 }
 export function readSourcePermissions(projectDir:string): Preferences {
   const file=fileFor(projectDir),stat=existsSync(file)?statSync(file):undefined;

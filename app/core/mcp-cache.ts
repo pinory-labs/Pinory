@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createMcpConnection, type HostMcpConnection } from "./mcp-client.ts";
+import { createMcpConnection, connectMcpConnection, type HostMcpConnection } from "./mcp-client.ts";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { agentDir, cacheDir, runtimeDir } from "./paths.ts";
 import { writeJsonAtomic } from "./json-file.ts";
@@ -46,6 +46,7 @@ export type McpToolCacheRefreshResult = {
 
 const defaultConnectionTimeoutMs = 15_000;
 const mcpToolCacheDir = join(cacheDir, "mcp-tools");
+const toolRefreshes = new Map<string, Promise<McpToolCacheRefreshResult>>();
 
 export function readCachedMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefined {
   const cacheFile = mcpToolCacheFileForPlan(plan);
@@ -108,7 +109,18 @@ function shouldSkipMcpToolRefresh(plan: McpServerPlan): boolean {
   return plan.config.tools !== undefined || readCachedMcpTools(plan) !== undefined;
 }
 
-async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRefreshResult> {
+function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRefreshResult> {
+  const key = mcpServerPlanFingerprint(plan);
+  const existing = toolRefreshes.get(key);
+  if (existing) return existing;
+  const refreshing = performMcpToolCacheRefresh(plan).finally(() => {
+    if (toolRefreshes.get(key) === refreshing) toolRefreshes.delete(key);
+  });
+  toolRefreshes.set(key, refreshing);
+  return refreshing;
+}
+
+async function performMcpToolCacheRefresh(plan: McpServerPlan): Promise<McpToolCacheRefreshResult> {
   const cacheFile = mcpToolCacheFileForPlan(plan);
   let connection: HostMcpConnection | undefined;
   let runtime: ReturnType<typeof registerMcpRuntime> | undefined;
@@ -132,8 +144,7 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
     });
     const executionConstraints = {
       cwd: plan.config.cwd ?? (plan.extensionKind ? undefined : plan.projectPath),
-      network: plan.config.transport === "stdio" ? "deny" as const : "allow" as const,
-      timeoutMs: plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
+      network: plan.config.transport === "stdio" ? undefined : "allow" as const,
       maxOutputBytes: 4 * 1024 * 1024,
       allowedEnvironment: Object.keys(workerEnv)
     };
@@ -169,7 +180,7 @@ async function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRef
     });
     connection.onstderr = (chunk) => runtime?.appendStderr(chunk);
     const timeout = plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs;
-    await withTimeout(connection.connect(), timeout, `MCP server connection timed out: ${plan.serverName}`);
+    await connectMcpConnection(connection, timeout, `MCP server connection timed out: ${plan.serverName}`);
     runtime.update({ status: "running", pid: connection.pid });
     const listed = await connection.listTools({ timeout });
     const tools = listed.map(toUiMcpToolConfig);
@@ -279,6 +290,9 @@ export function mcpServerSchemaFingerprint(plan: McpServerPlan): string {
     serverName: plan.serverName,
     transport: plan.config.transport,
     protocolVersion: plan.config.protocolVersion,
+    entry: plan.config.entry,
+    handler: plan.config.handler,
+    adapter: plan.config.adapter,
     authenticationScope: plan.config.transport !== "stdio" || plan.secrets?.permissions.length ? pathKey(plan.projectPath) : undefined,
     command: plan.config.command,
     args: plan.config.args,
@@ -398,22 +412,6 @@ function hashJson(value: unknown): string {
 }
 
 
-
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const timer = setTimeout(() => rejectPromise(new Error(message)), timeoutMs);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolvePromise(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        rejectPromise(error);
-      }
-    );
-  });
-}
 
 function isMcpToolConfig(value: unknown): value is UiMcpToolConfig {
   return isObject(value) && typeof value.name === "string" && isJsonValue(value.inputSchema);

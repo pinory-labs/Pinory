@@ -71,7 +71,7 @@ try {
   if (processBackend) writeFileSync(join(packageDir, "business.mjs"), `import {createServer} from 'node:http';
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-writeFileSync(join(process.env.PINORY_DATA_DIR,'business-pid.txt'),String(process.pid));
+writeFileSync(join(JSON.parse(process.env.PINORY_DATA_DIRS).default,'business-pid.txt'),String(process.pid));
 const server=createServer((req,res)=>res.writeHead(200,{'content-type':'application/json'}).end('{"ok":true}'));
 server.listen(0,'127.0.0.1',()=>console.log('PINORY_READY '+JSON.stringify({port:server.address().port})));
 `);

@@ -77,7 +77,7 @@ try {
     } else await route.continue();
   });
   await dialog.locator(".extension-toggle-group").getByRole("button", { name: "启用", exact: true }).click();
-  await dialog.locator(".dialog-footer .dialog-save-button").click();
+  await dialog.locator(".settings-page-footer .dialog-save-button").click();
   const frame = page.frameLocator('iframe[title="插件配置面板"]');
   await frame.locator("#status").filter({ hasText: "Extension unavailable" }).waitFor();
   await frame.getByRole("textbox", { name: "当前项目记忆", exact: true }).waitFor();
@@ -114,7 +114,7 @@ try {
   assert.equal(await field("每次最多触发任务数").inputValue(), "3");
   await field("每次最多触发任务数").fill("5");
   const appSaved = page.waitForResponse(response => response.url().endsWith("/api/apps/settings") && response.request().method() === "POST");
-  await dialog.locator(".dialog-footer .dialog-save-button").click();
+  await dialog.locator(".settings-page-footer .dialog-save-button").click();
   const appResponse = await appSaved; assert.equal(appResponse.status(), 200, await appResponse.text());
   assert.deepEqual(appResponse.request().postDataJSON().patches, [{ packageId: "pinory-tasks", scope: "project", config: { maxDuePerTick: 5, displayTriggeredMessages: true, dryRun: false } }]);
   assert.deepEqual(json(projectFile).apps.entries["pinory-tasks"], { config: { maxDuePerTick: 5 } });

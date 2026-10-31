@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import test from 'node:test';
-import { CdpConnection, connectPage } from '../../resources/extensions/pinory-browser/lib/cdp.mjs';
+import { CdpConnection, connectPage, fetchJson, listPageTargets } from '../../resources/apps/pinory-browser/lib/cdp.mjs';
 
 class ControlledSocket extends EventTarget {
   static OPEN = 1;
@@ -47,6 +48,85 @@ test('concurrent CDP connects share one opening socket', async t => {
   for (const socket of ControlledSocket.instances) socket.emit('open');
   await ready;
   assert.equal(ControlledSocket.instances.length, 1);
+});
+
+test('page target discovery retries transient CDP HTTP connection failures', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls += 1;
+    if (calls === 1) throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
+    return new Response(JSON.stringify([{ id: 'page', type: 'page', webSocketDebuggerUrl: 'ws://controlled' }]));
+  });
+
+  assert.deepEqual(await listPageTargets('http://controlled'), [
+    { id: 'page', type: 'page', webSocketDebuggerUrl: 'ws://controlled' }
+  ]);
+  assert.equal(calls, 2);
+});
+
+test('page target discovery reports typed diagnostics after transient retries are exhausted', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls += 1;
+    throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
+  });
+
+  await assert.rejects(listPageTargets('http://controlled'), error => {
+    assert.equal(error.code, 'CDP_HTTP_REQUEST_FAILED');
+    assert.equal(error.cdpPath, '/json/list');
+    assert.equal(error.networkCode, 'ECONNREFUSED');
+    assert.match(error.message, /CDP HTTP GET \/json\/list failed/);
+    return true;
+  });
+  assert.equal(calls, 3);
+});
+
+test('page discovery does not retry HTTP or invalid JSON responses', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls += 1;
+    return calls === 1 ? new Response('{}', { status: 503 }) : new Response('{');
+  });
+  await assert.rejects(listPageTargets('http://controlled'), { code: 'CDP_HTTP_STATUS', httpStatus: 503 });
+  assert.equal(calls, 1);
+  await assert.rejects(listPageTargets('http://controlled'), { code: 'CDP_HTTP_INVALID_JSON' });
+  assert.equal(calls, 2);
+});
+
+test('page discovery recovers from an actual HTTP connection reset', async t => {
+  let calls = 0;
+  const server = createServer((request, response) => {
+    calls += 1;
+    if (calls === 1) { request.socket.destroy(); return; }
+    response.end(JSON.stringify([{ id: 'page', type: 'page', webSocketDebuggerUrl: 'ws://controlled' }]));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  assert.equal((await listPageTargets(`http://127.0.0.1:${server.address().port}`))[0].id, 'page');
+  assert.equal(calls, 2);
+});
+
+test('CDP HTTP deadline also bounds a stalled response body', async t => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.write('{');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  await assert.rejects(fetchJson(`http://127.0.0.1:${server.address().port}/json/list`, 100), {
+    code: 'CDP_HTTP_REQUEST_FAILED', cdpPath: '/json/list', networkCode: 'ETIMEDOUT'
+  });
+});
+
+test('CDP HTTP diagnostics do not include arbitrary network error codes', async t => {
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw new TypeError('fetch failed', { cause: { code: 'secret-value/path' } });
+  });
+  await assert.rejects(fetchJson('http://controlled/json/list'), error => {
+    assert.equal(error.networkCode, 'FETCH_FAILED');
+    assert.doesNotMatch(error.message, /secret-value/);
+    return true;
+  });
 });
 
 test('a replaced CDP socket cannot reject new requests or deliver stale events', async t => {
@@ -114,9 +194,44 @@ test('CDP disconnect settles pending event waits and commands without replay', a
 test('a synchronous CDP send error clears its pending command and timer', async t => {
   const c = setup(t);
   const socket = await open(c);
-  socket.sendError = new Error('fixture write failed');
-  await assert.rejects(c.send('Runtime.enable', {}, 500), /fixture write failed/);
+  socket.sendError = new Error('private fixture detail');
+  await assert.rejects(c.send('Runtime.enable', {}, 500), error => {
+    assert.equal(error.code, 'CDP_SEND_FAILED');
+    assert.equal(error.method, 'Runtime.enable');
+    assert.doesNotMatch(error.message, /private fixture detail/);
+    return true;
+  });
   assert.equal(c.pending.size, 0);
+});
+
+test('Runtime.evaluate page exceptions remain distinct from locator resolution failures', async t => {
+  const connection = setup(t), socket = await open(connection);
+  const failed = import('../../resources/apps/pinory-browser/lib/cdp.mjs').then(({ evaluate }) =>
+    assert.rejects(evaluate(connection, 'throw new Error("page failed")'), error => {
+      assert.equal(error.code, 'BROWSER_PAGE_EVALUATION_FAILED');
+      assert.equal(error.method, 'Runtime.evaluate');
+      assert.match(error.message, /Error during Runtime.evaluate/);
+      assert.doesNotMatch(error.message, /page failed/);
+      return true;
+    }));
+  await new Promise(resolve => setImmediate(resolve));
+  socket.reply(socket.sent[0].id, { exceptionDetails: { text: 'Uncaught Error: secret page value', exception: { className: 'Error' } } });
+  await failed;
+});
+
+test('page network exceptions get a useful bounded diagnosis without exposing page data', async t => {
+  const connection = setup(t), socket = await open(connection);
+  const failed = import('../../resources/apps/pinory-browser/lib/cdp.mjs').then(({ evaluate }) =>
+    assert.rejects(evaluate(connection, 'fetch("/private")'), error => {
+      assert.equal(error.code, 'BROWSER_PAGE_EVALUATION_FAILED');
+      assert.equal(error.operationMayHaveCompleted, true);
+      assert.match(error.message, /failed network request \(TypeError\)/);
+      assert.doesNotMatch(error.message, /api-key|private/);
+      return true;
+    }));
+  await new Promise(resolve => setImmediate(resolve));
+  socket.reply(socket.sent[0].id, { exceptionDetails: { text: 'Uncaught (in promise) TypeError: Failed to fetch https://shop.test/?api-key=secret', exception: { className: 'TypeError' } } });
+  await failed;
 });
 
 test('a failed page initialization closes its already connected socket', async t => {
@@ -125,7 +240,11 @@ test('a failed page initialization closes its already connected socket', async t
     { id: 'page', type: 'page', url: 'about:blank', webSocketDebuggerUrl: 'ws://controlled' }
   ])));
   const ready = connectPage('http://controlled');
-  const result = assert.rejects(ready, /fixture initialization failed/);
+  const result = assert.rejects(ready, error => {
+    assert.equal(error.code, 'CDP_PROTOCOL_ERROR');
+    assert.equal(error.method, 'Inspector.enable');
+    return true;
+  });
   await new Promise(resolve => setImmediate(resolve));
   const socket = ControlledSocket.instances.at(-1);
   socket.emit('open');
@@ -133,4 +252,108 @@ test('a failed page initialization closes its already connected socket', async t
   socket.emit('message', { data: JSON.stringify({ id: socket.sent[0].id, error: { message: 'fixture initialization failed' } }) });
   await result;
   assert.equal(socket.closeCalls, 1);
+});
+
+test('a CDP timeout identifies its command, drops late replies and does not replay it', async t => {
+  const connection = setup(t);
+  const socket = await open(connection);
+  const failed = assert.rejects(connection.send('Runtime.evaluate', { expression: '1+1' }, 25), error => {
+    assert.equal(error.code, "CDP_COMMAND_TIMEOUT");
+    assert.equal(error.method, "Runtime.evaluate");
+    assert.equal(error.timeoutMs, 25);
+    return true;
+  });
+  await failed;
+  assert.equal(connection.pending.size, 0);
+  assert.equal(socket.sent.length, 1);
+  socket.reply(socket.sent[0].id, { result: { value: "late" } });
+  const next = connection.send('Page.getFrameTree', {}, 500);
+  await new Promise(resolve => setImmediate(resolve));
+  socket.reply(socket.sent[1].id, { frameTree: { frame: { id: "current" } } });
+  assert.deepEqual(await next, { frameTree: { frame: { id: "current" } } });
+  assert.deepEqual(socket.sent.map(item => item.method), ["Runtime.evaluate", "Page.getFrameTree"]);
+});
+
+test('renderer crash immediately fails pending reads and blocks new reads until explicit navigation', async t => {
+  const connection = setup(t);
+  const socket = await open(connection);
+  const failed = assert.rejects(connection.send('Runtime.evaluate', { expression: '1+1' }, 1000), { code: 'BROWSER_PAGE_CRASHED' });
+  await new Promise(resolve => setImmediate(resolve));
+  socket.emit('message', { data: JSON.stringify({ method: 'Inspector.targetCrashed', params: {} }) });
+  await failed;
+  assert.equal(connection.isCrashed(), true);
+  assert.equal(connection.pending.size, 0);
+  await assert.rejects(connection.send('Page.getFrameTree'), { code: 'BROWSER_PAGE_CRASHED' });
+  assert.equal(socket.sent.length, 1);
+  const navigation = connection.send('Page.navigate', { url: 'about:blank' });
+  await new Promise(resolve => setImmediate(resolve));
+  socket.reply(socket.sent.at(-1).id, { frameId: 'recovered' });
+  await navigation;
+  assert.equal(connection.isCrashed(), false);
+  const read = connection.send('Runtime.evaluate', { expression: '1+1' });
+  await new Promise(resolve => setImmediate(resolve));
+  socket.reply(socket.sent.at(-1).id, { result: { value: 2 } });
+  assert.deepEqual(await read, { result: { value: 2 } });
+});
+
+test('a flattened renderer crash affects its own session and preserves sibling requests', async t => {
+  const connection = setup(t);
+  const socket = await open(connection);
+  const first = connection.session('first'), second = connection.session('second');
+  const failed = assert.rejects(first.send('Runtime.evaluate', { expression: '1' }), { code: 'BROWSER_PAGE_CRASHED' });
+  const unaffected = second.send('Runtime.evaluate', { expression: '2' });
+  await new Promise(resolve => setImmediate(resolve));
+  socket.emit('message', { data: JSON.stringify({ method: 'Inspector.targetCrashed', sessionId: 'first', params: {} }) });
+  socket.reply(socket.sent.find(item => item.sessionId === 'second').id, { result: { value: 2 } });
+  await failed;
+  assert.deepEqual(await unaffected, { result: { value: 2 } });
+  assert.equal(first.isCrashed(), true);
+  assert.equal(second.isCrashed(), false);
+  assert.equal(connection.isCrashed(), false);
+  assert.equal(socket.sent.length, 2);
+});
+
+test('a renderer crash terminates page event waits while preserving browser events', async t => {
+  const connection = setup(t);
+  const socket = await open(connection);
+  const failed = assert.rejects(connection.waitFor('Page.loadEventFired', 1000), { code: 'BROWSER_PAGE_CRASHED' });
+  const unaffected = connection.waitFor('Browser.downloadProgress', 1000);
+  socket.emit('message', { data: JSON.stringify({ method: 'Inspector.targetCrashed', params: {} }) });
+  await failed;
+  await assert.rejects(connection.waitFor('Page.loadEventFired'), { code: 'BROWSER_PAGE_CRASHED' });
+  socket.emit('message', { data: JSON.stringify({ method: 'Browser.downloadProgress', params: { guid: 'download', state: 'completed' } }) });
+  assert.deepEqual(await unaffected, { guid: 'download', state: 'completed' });
+});
+
+test('connecting to an already crashed page does not wait on Runtime.enable', async t => {
+  setup(t);
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify([
+    { id: 'page', type: 'page', url: 'about:blank', webSocketDebuggerUrl: 'ws://controlled' }
+  ])));
+  const ready = connectPage('http://controlled');
+  await new Promise(resolve => setImmediate(resolve));
+  const socket = ControlledSocket.instances.at(-1);
+  socket.emit('open');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(socket.sent[0].method, 'Inspector.enable');
+  socket.emit('message', { data: JSON.stringify({ method: 'Inspector.targetCrashed', params: {} }) });
+  socket.reply(socket.sent[0].id, {});
+  const page = await ready;
+  assert.equal(page.connection.isCrashed(), true);
+  assert.deepEqual(socket.sent.map(item => item.method), ['Inspector.enable']);
+  page.connection.close();
+});
+
+test('failed navigation and child frame navigation do not clear a crashed page', async t => {
+  const connection = setup(t);
+  const socket = await open(connection);
+  socket.emit('message', { data: JSON.stringify({ method: 'Inspector.targetCrashed', params: {} }) });
+  const navigation = connection.send('Page.navigate', { url: 'about:blank' });
+  await new Promise(resolve => setImmediate(resolve));
+  socket.reply(socket.sent.at(-1).id, { errorText: 'navigation blocked' });
+  await navigation;
+  socket.emit('message', { data: JSON.stringify({ method: 'Page.frameNavigated', params: { frame: { id: 'child', parentId: 'main' } } }) });
+  assert.equal(connection.isCrashed(), true);
+  socket.emit('message', { data: JSON.stringify({ method: 'Inspector.targetReloadedAfterCrash', params: {} }) });
+  assert.equal(connection.isCrashed(), false);
 });

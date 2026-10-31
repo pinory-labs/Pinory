@@ -32,7 +32,7 @@ function fixture(name: string, kind: "app" | "plugin") {
   const projectDir = join(root, name), packagePath = join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", "fixture");
   mkdirSync(packagePath, { recursive: true });
   if (kind === "plugin") writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { fixture: { enabled: true } } } }));
-  writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted" });
+  writeProjectRuntimeSettings(projectDir, { executionMode: "host-unrestricted", approvalMode: "trusted" });
   writeFileSync(join(packagePath, "ui.html"), "<html>Fixture</html>");
   writeFileSync(join(packagePath, `${kind}.json`), JSON.stringify({ id: "fixture", name: "Fixture",
     ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://127.0.0.1:1/mcp" } } }, apps: [{ id: "main", label: "Fixture", entry: "ui.html", server: "main", resourceUri: "ui://fixture/main.html", instanceScope: "project" }] } : {}) }));
@@ -72,7 +72,7 @@ test("scheduled work shares one global package graph while keeping concurrent pr
   mkdirSync(packagePath, { recursive: true });
   writeFileSync(join(packagePath, "plugin.json"), JSON.stringify({ id: "shared-background", configSchema: { type: "object", properties: { owner: { type: "string" } } } }));
   for (const [projectDir, owner] of [[a, "a"], [b, "b"]]) {
-    mkdirSync(join(projectDir!, ".pi"), { recursive: true }); writeProjectRuntimeSettings(projectDir!, { approvalMode: "trusted" });
+    mkdirSync(join(projectDir!, ".pi"), { recursive: true }); writeProjectRuntimeSettings(projectDir!, { executionMode: "host-unrestricted", approvalMode: "trusted" });
     writeFileSync(join(projectDir!, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { "shared-background": { enabled: true, config: { owner } } } } }));
   }
   writeFileSync(entry, `import {randomUUID} from 'node:crypto';import {mkdir,writeFile} from 'node:fs/promises';import {join} from 'node:path';

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
-import { createCredentialGateway, resolveAccountProxy } from "../../resources/extensions/pinory-browser/lib/proxy-gateway.mjs";
+import { createCredentialGateway, resolveAccountProxy } from "../../resources/apps/pinory-browser/lib/proxy-gateway.mjs";
 
 const credentials = "proxy-user:proxy-pass";
 const authorization = `Basic ${Buffer.from(credentials).toString("base64")}`;

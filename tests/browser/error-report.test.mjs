@@ -1,6 +1,81 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatToolError, getToolErrorReport } from "../../resources/extensions/pinory-browser/lib/error-report.mjs";
+import { formatToolError, getToolErrorReport } from "../../resources/apps/pinory-browser/lib/error-report.mjs";
+
+test("renderer crashes are reported as browser runtime failures rather than workflow or timeout errors", () => {
+  const error = Object.assign(new Error("Browser page renderer crashed: Runtime.evaluate"), {
+    code: "BROWSER_PAGE_CRASHED", method: "Runtime.evaluate",
+    workflowStep: { id: "read-page", type: "assertUrl", phase: "action" }
+  });
+  const report = getToolErrorReport(error, { tool: "browser_state", args: { session: "first" } });
+  assert.equal(report.phase, "browser_runtime");
+  assert.equal(report.cdpMethod, "Runtime.evaluate");
+  assert.match(report.suggestion, /渲染进程已崩溃/);
+  assert.match(report.suggestion, /不会自动刷新/);
+  assert.doesNotMatch(report.suggestion, /增加超时/);
+});
+
+test("CDP transport failures are reported as browser runtime failures with bounded network diagnostics", () => {
+  const error = Object.assign(new Error("CDP HTTP GET /json/list failed (ECONNREFUSED)"), {
+    code: "CDP_HTTP_REQUEST_FAILED", cdpPath: "/json/list", networkCode: "ECONNREFUSED"
+  });
+  const report = getToolErrorReport(error, { tool: "workflow_replay", args: { session: "shop" } });
+  assert.equal(report.phase, "browser_runtime");
+  assert.equal(report.cdpPath, "/json/list");
+  assert.equal(report.networkCode, "ECONNREFUSED");
+  assert.match(report.suggestion, /浏览器连接问题/);
+  assert.match(formatToolError(report), /CDP HTTP GET \/json\/list failed/);
+  const unsafe = getToolErrorReport(Object.assign(new Error("failure"), {
+    code: "CDP_HTTP_REQUEST_FAILED", cdpPath: "C:\\private\\path", networkCode: "secret value"
+  }));
+  assert.equal(unsafe.cdpPath, undefined);
+  assert.equal(unsafe.networkCode, undefined);
+});
+
+test("page script errors and CDP connection errors are distinct runtime failures", () => {
+  const page = getToolErrorReport(Object.assign(new Error("Browser page script hit a failed network request (TypeError) during Runtime.evaluate"), {
+    code: "BROWSER_PAGE_EVALUATION_FAILED", method: "Runtime.evaluate", operationMayHaveCompleted: true,
+    workflowStep: { id: "ready", type: "waitForSelector", phase: "action" }
+  }));
+  assert.equal(page.phase, "browser_runtime");
+  assert.match(page.suggestion, /不是定位器未命中/);
+  assert.equal(page.cdpMethod, "Runtime.evaluate");
+  assert.equal(page.operationMayHaveCompleted, true);
+  assert.match(formatToolError(page), /此前动作可能已经生效/);
+  const connection = getToolErrorReport(Object.assign(new Error("CDP connection failed"), {
+    code: "CDP_CONNECTION_FAILED", method: "Runtime.evaluate"
+  }));
+  assert.equal(connection.phase, "browser_runtime");
+  assert.match(connection.suggestion, /CDP 连接失败/);
+});
+
+test("uncertain browser actions retain their receipt warning", () => {
+  const report = getToolErrorReport(Object.assign(new Error("CDP command timed out: Input.dispatchMouseEvent"), {
+    code: "CDP_COMMAND_TIMEOUT", method: "Input.dispatchMouseEvent", operationMayHaveCompleted: true
+  }));
+  assert.equal(report.operationMayHaveCompleted, true);
+  assert.match(formatToolError(report), /此前动作可能已经生效/);
+});
+
+test("cancellation reports retain run progress and distinguish cancellation from timeout", () => {
+  const error = Object.assign(new Error("workflow execution was cancelled"), {
+    code: "WORKFLOW_CANCELLED", cancellationSource: "timeout", runId: "0123456789abcdef0123456789abcdef",
+    completedSteps: 13, totalSteps: 41,
+    workflowStep: { id: "close-page", path: "steps[12]", type: "closePage", phase: "cancellation" }
+  });
+  const report = getToolErrorReport(error, { tool: "workflow_replay" });
+  assert.equal(report.phase, "cancellation"); assert.equal(report.cancellationSource, "timeout");
+  assert.equal(report.runId, error.runId); assert.equal(report.completedSteps, 13); assert.equal(report.totalSteps, 41);
+  assert.match(formatToolError(report), /运行编号：0123456789abcdef0123456789abcdef/);
+  assert.match(formatToolError(report), /已完成步骤：13\/41/);
+  assert.match(formatToolError(report), /阶段：取消/);
+  const invalid = getToolErrorReport(Object.assign(new Error("failure"), {
+    runId: "secret-value", completedSteps: -1, totalSteps: NaN, cancellationSource: "secret-value"
+  }));
+  assert.equal(invalid.runId, undefined); assert.equal(invalid.completedSteps, undefined);
+  assert.equal(invalid.totalSteps, undefined); assert.equal(invalid.cancellationSource, undefined);
+  assert.doesNotMatch(JSON.stringify(invalid), /secret-value/);
+});
 
 test("runtime target handles are redacted from every structured diagnostic surface", () => {
   const handle = "targethandle:0123456789abcdef:2";

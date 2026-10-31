@@ -124,6 +124,6 @@ Pinory 从 `plugin.json` 读取 `contracts`、`toolMetadata` 和 `activation`，
 
 ## 包管理边界
 
-Pinory 根项目固定使用 `pnpm@10.32.1` 和 `node-linker=hoisted`。这会让根项目直接依赖的 `pi-ai`、`pi-agent-core` 与 `pi-coding-agent` 共享同版本物理包，避免 npm shrinkwrap 产生重复依赖树，同时保持 Windows 发布包需要的平坦 `node_modules` 形态。
+Pinory 根项目固定使用 `pnpm@12.16.1`，并在 `pnpm-workspace.yaml` 中设置 `nodeLinker: hoisted`。这会让根项目直接依赖的 `pi-ai`、`pi-agent-core` 与 `pi-coding-agent` 共享同版本物理包，避免 npm shrinkwrap 产生重复依赖树，同时保持 Windows 发布包需要的平坦 `node_modules` 形态。
 
 插件自己的依赖仍按插件隔离规则安装。不要把根项目 pnpm 迁移扩展成强制修改第三方插件包管理器。

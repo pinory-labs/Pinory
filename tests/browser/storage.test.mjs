@@ -7,8 +7,8 @@ import { join } from "node:path";
 const root = mkdtempSync(join(tmpdir(), "pi-browser-storage-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
 process.env.PINORY_PROJECT_DIR = root;
-const storage = await import(`../../resources/extensions/pinory-browser/lib/storage.mjs?storage=${Date.now()}`);
-const workflow = await import(`../../resources/extensions/pinory-browser/lib/workflow.mjs?workflow=${Date.now()}`);
+const storage = await import(`../../resources/apps/pinory-browser/lib/storage.mjs?storage=${Date.now()}`);
+const workflow = await import(`../../resources/apps/pinory-browser/lib/workflow.mjs?workflow=${Date.now()}`);
 
 test.after(() => rmSync(root, { recursive: true, force: true }));
 

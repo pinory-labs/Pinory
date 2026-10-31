@@ -49,8 +49,8 @@ test("exact local-name collisions activate every qualified candidate", () => {
 });
 
 test("get_tools exposes deferred search and exact searches activate upgraded browser tools", async () => {
-  const planDir = mkdtempSync(join(tmpdir(), "pinory-deferred-mcp-"));
-  const cwd = join(planDir, "project");
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-deferred-mcp-"));
+  const planDir = join(cwd, ".pi", "pinory", "mcp-plans");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const handlers = new Map<string, (event: unknown, context: unknown) => unknown>();
   const tools = new Map<string, { constrainedSampling?: unknown; execute: (...args: any[]) => Promise<unknown> }>();
@@ -75,6 +75,7 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
   } as unknown as ExtensionAPI;
 
   try {
+    mkdirSync(planDir, { recursive: true });
     process.env.PINORY_MCP_PLAN_DIR = planDir;
     const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
     writeFileSync(join(planDir, `${hash}.json`), JSON.stringify({
@@ -182,13 +183,13 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
   } finally {
     if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
     else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
-    rmSync(planDir, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
   }
 });
 
 test("session start rejects a deferred MCP server whose tool metadata is unresolved", async () => {
-  const planDir = mkdtempSync(join(tmpdir(), "pinory-pending-mcp-"));
-  const cwd = join(planDir, "project");
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-pending-mcp-"));
+  const planDir = join(cwd, ".pi", "pinory", "mcp-plans");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const handlers = new Map<string, (event: unknown, context: unknown) => unknown>();
   const pi = {
@@ -201,6 +202,7 @@ test("session start rejects a deferred MCP server whose tool metadata is unresol
   } as unknown as ExtensionAPI;
 
   try {
+    mkdirSync(planDir, { recursive: true });
     process.env.PINORY_MCP_PLAN_DIR = planDir;
     const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
     writeFileSync(join(planDir, `${hash}.json`), JSON.stringify({
@@ -224,14 +226,14 @@ test("session start rejects a deferred MCP server whose tool metadata is unresol
   } finally {
     if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
     else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
-    rmSync(planDir, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
   }
 });
 
 for (const withHealthyServer of [false, true]) {
   test(`failed extensions are reported to UI and Agent ${withHealthyServer ? "alongside healthy tools" : "without any healthy MCP server"}`, async () => {
-    const planDir = mkdtempSync(join(tmpdir(), "pinory-mcp-diagnostics-"));
-    const cwd = join(planDir, "project"), previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
+    const root = mkdtempSync(join(tmpdir(), "pinory-mcp-diagnostics-"));
+    const cwd = join(root, "project"), planDir = join(cwd, ".pi", "pinory", "mcp-plans"), previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
     const handlers = new Map<string, (event: any, context: any) => any>();
     const tools: string[] = [], notifications: string[] = [];
     const pi = {
@@ -240,6 +242,7 @@ for (const withHealthyServer of [false, true]) {
       getActiveTools: () => ["read", ...tools], setActiveTools() {}
     } as unknown as ExtensionAPI;
     try {
+      mkdirSync(planDir, { recursive: true });
       process.env.PINORY_MCP_PLAN_DIR = planDir;
       const file = join(planDir, `${createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16)}.json`);
       writeFileSync(file, JSON.stringify({ cwd, servers: withHealthyServer ? [{
@@ -264,7 +267,7 @@ for (const withHealthyServer of [false, true]) {
     } finally {
       if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
       else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
-      rmSync(planDir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   });
 }
@@ -273,7 +276,7 @@ test("project-enabled lazy native tools remain active and searchable when a save
   const root = mkdtempSync(join(tmpdir(), "pinory-native-tool-discovery-"));
   const cwd = join(root, "project");
   const agentDir = join(root, "agent");
-  const planDir = join(root, "plans");
+  const planDir = join(cwd, ".pi", "pinory", "mcp-plans");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   let session: Awaited<ReturnType<typeof createAgentSessionFromServices>>["session"] | undefined;
   try {

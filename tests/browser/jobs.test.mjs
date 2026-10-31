@@ -7,7 +7,7 @@ import { join } from "node:path";
 const root = mkdtempSync(join(tmpdir(), "pi-browser-jobs-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
 process.env.PINORY_PROJECT_DIR = root;
-const { JobManager } = await import(`../../resources/extensions/pinory-browser/lib/jobs.mjs?jobs=${Date.now()}`);
+const { JobManager } = await import(`../../resources/apps/pinory-browser/lib/jobs.mjs?jobs=${Date.now()}`);
 const manager = new JobManager();
 
 test.after(async () => {

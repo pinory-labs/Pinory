@@ -11,14 +11,15 @@ import { agentDir, resourcesDir } from "./paths.ts";
 import type { Capability, CapabilityRequest, ResourceSelector, ExecutionConstraints } from "./security/types.ts";
 import type { AuthorizedExecution } from "./security/runner.ts";
 import { type ExtensionDataScope, type ExtensionInstallationScope } from "../shared/extension-scope.ts";
-import { canAccessExecutionDirectory, extensionStorageAccess } from "./security/directory-access.ts";
+import { canAccessExecutionDirectory, canUseExecutionCwd, extensionStorageAccess } from "./security/directory-access.ts";
 import { isBuiltin, markBuiltin } from "./builtin-trust.ts";
 import { projectBusinessRoots, workspaceAccess } from "./workspace-access.ts";
 import { pathInside } from "./security/resources.ts";
 import { checkCollaborationContext } from "./collaboration-context.ts";
 import { agentResourceReadPath, copyAgentResourceRead } from "./agent-resources.ts";
+import { markInstalledPackageRead, installedPackageReadPath, installedExtensionPackagePath, copyInstalledPackageRead, verifiedExtensionPackage } from "./extension-code.ts";
+import { isStrictSandbox } from "./security/sandbox/registry.ts";
 
-export type ExecutionProfile = "trusted-local" | "isolated-strict";
 export type { ApprovalMode } from "../shared/permission-categories.ts";
 export { EXECUTION_CAPABILITIES, isExecutionCapability } from "../shared/execution-capabilities.ts";
 export type { ExecutionCapability } from "../shared/execution-capabilities.ts";
@@ -64,7 +65,8 @@ export type ExecutionDecision = { effect: "allow" | "deny" | "ask"; reason?: str
 
 type ExecutionContextRequest = Pick<ExecutionRequest,
   "projectDir" | "constraints" | "chain" | "background" | "parentRequestId" | "signal" |
-  "extensionId" | "extensionKind" | "extensionDataScopes" | "extensionInstallationScope" | "extensionAgentDir" | "directoryRoot">;
+  "extensionId" | "extensionKind" | "extensionDataScopes" | "extensionInstallationScope" | "extensionAgentDir" | "directoryRoot"> &
+  { source?: ExecutionSource };
 
 export class ExecutionPolicyError extends Error {
   readonly decision: ExecutionDecision;
@@ -91,9 +93,12 @@ export function evaluateExecutionRequest(
   }
   if (request.resourceKind === "command" || request.command) {
     const cwd = request.constraints?.cwd ?? request.projectDir;
-    if (!canAccessExecutionDirectory(request.constraints ?? {}, cwd, request.projectDir)) {
+    if (!canUseExecutionCwd(request.constraints ?? {}, cwd, request.projectDir)) {
       return { effect: "deny", reason: "命令工作目录超出扩展获得的目录范围" };
     }
+  }
+  if (request.command && request.constraints?.unrestrictedLocalAgent !== true && isSystemResourceWriteCommand(request.command)) {
+    return { effect: "deny", reason: "System resources are read-only" };
   }
   if (!isBuiltin(request) && settings.approvalMode !== "trusted" && request.capability === "command-execute" && request.command) {
     const dangerousReason = findDangerousCommandReason(request.command);
@@ -103,15 +108,37 @@ export function evaluateExecutionRequest(
   if (request.resource && isPathResource(request)) {
     const resolved = resolve(request.projectDir, request.resource);
     const systemRoot = extensionDataRoot(resourcesDir, request.extensionId ?? principalExtensionId(request), request.extensionKind);
-    if (request.capability === "file-write" && systemRoot && isSameOrInsideDirectory(systemRoot, resolved)) {
+    if (request.capability === "file-write" && request.constraints?.unrestrictedLocalAgent !== true
+      && !pathInside(request.projectDir, resolved) && installedExtensionPackagePath(request.projectDir, resolved)) {
+      return { effect: "deny", reason: "已安装 App 和插件代码属于私有安装资源，请通过资源管理操作更新" };
+    }
+    if (request.capability === "file-write" && request.constraints?.unrestrictedLocalAgent !== true
+      && systemRoot && isSameOrInsideDirectory(systemRoot, resolved)) {
       return { effect: "deny", reason: "System extension data is read-only" };
     }
+    // Ordinary project and extension access cannot write the shipped resource
+    // tree. Unrestricted local Agent access is derived by the host above.
+    if (request.capability === "file-write" && request.constraints?.unrestrictedLocalAgent !== true && pathInside(resourcesDir, resolved)) {
+      return { effect: "deny", reason: "System resources are read-only" };
+    }
     if (isOwnDataOperation(request)) return { effect: "allow" };
-    if (!agentResourceReadPath(request) && (pathInside(agentDir, resolved) || isPrivateProjectPath(request.projectDir, resolved))) return { effect: "deny", reason: "宿主状态、授权、凭据及扩展私有数据不能作为普通业务文件访问" };
-    if (!canAccessExecutionDirectory(request.constraints ?? {}, resolved)) {
+    const globalPath = pathInside(agentDir, resolved) || pathInside(resourcesDir, resolved);
+    const globalDenied = globalPath && request.constraints?.globalAccess === "deny";
+    const globalWriteDenied = globalPath && request.capability === "file-write" && request.constraints?.globalAccess !== "write";
+    if (!agentResourceReadPath(request) && !installedPackageReadPath(request)
+      && (globalDenied || globalWriteDenied))
+      return { effect: "deny", reason: "资源路径超出当前文件范围" };
+    if (!canAccessExecutionDirectory(request.constraints ?? {}, resolved, request.projectDir)) {
       return { effect: "deny", reason: "资源路径超出当前项目及已加入共享的范围" };
     }
-    if (settings.directoryRestriction === "project" && request.capability === "file-write" && !pathInside(request.projectDir, resolved)
+    if (settings.executionMode === "project-isolated" && !pathInside(request.projectDir, resolved) && !globalPath
+      && !agentResourceReadPath(request) && !installedPackageReadPath(request)) {
+      const sharedAccess = workspaceAccess.sharedAccess(request.projectDir, resolved);
+      if (!sharedAccess || request.capability === "file-write" && sharedAccess !== "write") {
+        return { effect: "deny", reason: "资源路径超出当前项目及已加入共享的范围" };
+      }
+    }
+    if (settings.executionMode === "project-isolated" && request.capability === "file-write" && !pathInside(request.projectDir, resolved)
       && workspaceAccess.sharedAccess(request.projectDir, resolved) !== "write") return { effect: "deny", reason: "这个共享只允许查看，不能修改原件" };
   }
 
@@ -190,7 +217,32 @@ export async function authorizeExecutionAsync(request: ExecutionRequest): Promis
   const decision: ExecutionDecision = { effect: result.effect, reason: result.reason };
   recordExecutionAudit({ request, decision });
   if (result.effect !== "allow") throw new ExecutionPolicyError(decision, request);
-  return { request: capabilityRequest, result };
+  const authorized = { request: capabilityRequest, result };
+  return applyApprovedNetworkAccess(request, settings, runtime.broker, authorized);
+}
+
+/** A strict process receives egress only when its owner has an explicit network grant. */
+function applyApprovedNetworkAccess(request: ExecutionRequest, settings: ProjectRuntimeSettings,
+  broker: ReturnType<typeof getSecurityRuntime>["broker"], execution: AuthorizedExecution): AuthorizedExecution {
+  if (!["command-execute", "app-run", "plugin-run", "mcp-start", "process-management", "codemode"].includes(request.capability)
+    || execution.result.snapshot.effectiveConstraints.network !== undefined) return execution;
+  const runner = execution.result.snapshot.effectiveConstraints.runner;
+  if (!(settings.executionMode === "project-isolated" || runner && isStrictSandbox(runner))) return execution;
+
+  const networkRequest = toCapabilityRequest({ ...request, capability: "network-access", operation: "execution.network",
+    command: undefined, resource: undefined, resourceKind: undefined, networkHost: undefined,
+    constraints: { ...execution.result.snapshot.effectiveConstraints, network: "allow" } }, settings);
+  const policy = broker.getPolicy();
+  const preview = evaluateCapabilityRequest(networkRequest, { policy, grants: broker.listGrants() });
+  if (preview.effect !== "allow") return execution;
+  const networkAuthorization = broker.authorize(networkRequest);
+  if (networkAuthorization.effect !== "allow") return execution;
+
+  const constraints = { ...execution.result.snapshot.effectiveConstraints, network: "allow" as const };
+  return { ...execution, result: { ...execution.result,
+    matchedRuleIds: [...new Set([...execution.result.matchedRuleIds, ...networkAuthorization.matchedRuleIds])],
+    snapshot: { ...execution.result.snapshot, effectiveConstraints: constraints }
+  } };
 }
 
 /** Bind identity and constraints without requesting approval or granting a capability. */
@@ -219,6 +271,10 @@ function bindExecutionContext<T extends ExecutionContextRequest>(request: T): T 
       containerImage: inherited.containerImage ?? desired.containerImage, containerUser: inherited.containerUser ?? desired.containerUser,
       allowedEnvironment: inherited.allowedEnvironment ? desired.allowedEnvironment?.filter(key => inherited.allowedEnvironment!.includes(key)) ?? inherited.allowedEnvironment : desired.allowedEnvironment
     };
+    constraints = { ...constraints,
+      globalAccess: inherited.globalAccess === "deny" || desired.globalAccess === "deny" ? "deny"
+        : inherited.globalAccess === "read" || desired.globalAccess === "read" ? "read" : constraints.globalAccess
+    };
   }
   return { ...request, constraints, chain: parent.chain ?? request.chain,
     parentRequestId: parent.parentRequestId ?? request.parentRequestId, background: parent.background || request.background,
@@ -227,26 +283,53 @@ function bindExecutionContext<T extends ExecutionContextRequest>(request: T): T 
 
 /** Business roots are intersected; private storage is separately assigned by identity. */
 export function applyExtensionStorageBoundary<T extends ExecutionContextRequest>(request: T, settings: ProjectRuntimeSettings): T & ExecutionContextRequest {
-  const isolationRoots = intersectDirectoryRoots(request.constraints?.roots,
-    settings.executionProfile === "isolated-strict" || settings.directoryRestriction === "project" ? projectBusinessRoots(request.projectDir) : undefined);
+  const extensionPrincipals = (request.chain ?? []).filter(item => item.kind === "app" || item.kind === "plugin");
+  if (request.extensionId && (request.extensionKind === "app" || request.extensionKind === "plugin")
+    && !extensionPrincipals.some(item => item.kind === request.extensionKind && item.id === request.extensionId)) {
+    extensionPrincipals.push({ kind: request.extensionKind, id: request.extensionId });
+  }
+  // Recompute this host-only marker here so callers cannot supply it in constraints.
+  const isProjectAgentRequest = request.source === "pi" && !request.extensionId
+    && !(request.chain ?? []).some(item => ["app", "plugin", "skill"].includes(item.kind));
+  const unrestrictedLocalAgent = isProjectAgentRequest
+    && settings.executionMode === "host-unrestricted";
+  // All project code shares the project execution boundary.
+  const globalAccess = request.constraints?.globalAccess === "deny" ? "deny"
+    : request.constraints?.globalAccess === "read" ? "read"
+    : settings.executionMode === "host-unrestricted" ? "write" : "read";
+  const agentRoots = settings.executionMode === "project-isolated"
+    ? projectBusinessRoots(request.projectDir) : undefined;
+  const scopedRoots = agentRoots ? [...agentRoots, ...(globalAccess === "deny" ? [] : [agentDir, resourcesDir])] : undefined;
+  const isolationRoots = intersectDirectoryRoots(request.constraints?.roots, scopedRoots);
   const extensionId = request.extensionId ?? principalExtensionId(request);
   const principal = [...(request.chain ?? [])].reverse().find(item => ["app", "plugin", "skill"].includes(item.kind));
-  const kind = request.extensionKind ?? (principal?.kind as ExecutionRequest["extensionKind"]) ?? "plugin";
+  const principalKind = principal?.kind;
+  const kind = request.extensionKind ?? (principalKind === "app" || principalKind === "plugin" || principalKind === "skill" ? principalKind : undefined) ?? "plugin";
   const data = extensionId ? resolveExtensionDataDirectories({ id: extensionId, kind, projectDir: request.projectDir,
     agentDir: request.extensionAgentDir ?? agentDir, resourcesDir, dataScopes: request.extensionDataScopes,
     installationScope: request.extensionInstallationScope }) : {};
   const dataRoots = [data.project, data.global, data.system].filter((root): root is string => Boolean(root));
   const suppliedRoot = request.directoryRoot ? resolve(request.directoryRoot) : undefined;
+  const parentExtension = [...extensionPrincipals].reverse()[1];
+  if (suppliedRoot && parentExtension) {
+    const parentKind = parentExtension.kind === "app" || parentExtension.kind === "plugin" || parentExtension.kind === "skill" ? parentExtension.kind : undefined;
+    if (!parentKind) return { ...request, constraints: { ...request.constraints, roots: [], extensionStorage: undefined } };
+    const parentData = resolveExtensionDataDirectories({ id: parentExtension.id, kind: parentKind,
+      projectDir: request.projectDir, agentDir: request.extensionAgentDir ?? agentDir, resourcesDir });
+    const parentRoots = [parentData.project, parentData.global, parentData.system].filter((root): root is string => Boolean(root));
+    if (!parentRoots.some(root => isSameOrInsideDirectory(root, suppliedRoot))) {
+      return { ...request, constraints: { ...request.constraints, roots: [], extensionStorage: undefined } };
+    }
+  }
   // directoryRoot is host-owned. A caller may narrow its own data root (for
   // example an App instance directory), but can never point the request at a
   // sibling extension or an arbitrary filesystem location.
   if (suppliedRoot && !dataRoots.some(root => isSameOrInsideDirectory(root, suppliedRoot))) {
     return { ...request, constraints: { ...request.constraints, roots: [], extensionStorage: undefined } };
   }
-  const ownOnly = (request.chain ?? []).some(p => (p.kind === "app" || p.kind === "plugin") && workspaceAccess.fileMode(request.projectDir, { kind: p.kind, id: p.id }) === "own")
-    || (kind === "app" || kind === "plugin") && Boolean(extensionId) && workspaceAccess.fileMode(request.projectDir, { kind, id: extensionId! }) === "own";
-  const resourceReadPath = agentResourceReadPath(request);
-  const roots = resourceReadPath ? [resourceReadPath] : ownOnly ? [] : isolationRoots;
+  request = markInstalledPackageRead(request);
+  const resourceReadPath = agentResourceReadPath(request) ?? installedPackageReadPath(request);
+  const roots = resourceReadPath ? [resourceReadPath] : isolationRoots;
   const storageData = { ...data };
   if (suppliedRoot) {
     for (const layer of ["project", "global", "system", "default", "globalDefaults", "systemDefaults"] as const) {
@@ -254,17 +337,10 @@ export function applyExtensionStorageBoundary<T extends ExecutionContextRequest>
       else delete storageData[layer];
     }
   }
-  if(ownOnly&&(request.chain??[]).some(p=>(p.kind==='app'||p.kind==='plugin')&&workspaceAccess.fileMode(request.projectDir,{kind:p.kind,id:p.id})==='own'&&(p.id!==extensionId||p.kind!==kind)))for(const layer of Object.keys(storageData))delete storageData[layer as keyof typeof storageData];
   // Always replace caller/parent storage, including on non-extension requests.
-  return { ...request, constraints: { ...request.constraints, roots, ...(resourceReadPath ? { readOnly: true } : {}),
-    extensionStorage: extensionId ? { id: extensionId, kind, data: storageData } : undefined } };
-}
-
-function isPrivateProjectPath(projectDir: string, path: string): boolean {
-  const privateRoot = resolve(projectDir, ".pi");
-  if (!pathInside(privateRoot, path)) return path.split(/[\\/]/).some(part=>part.toLowerCase()===".pi");
-  const relative = path.slice(privateRoot.length).replaceAll("\\", "/").replace(/^\//, "").toLowerCase();
-  return !["agents.md", "skills", "prompts"].some(allowed => relative === allowed || relative.startsWith(allowed + "/"));
+  return { ...request, constraints: { ...request.constraints, roots, globalAccess, unrestrictedLocalAgent,
+    ...(resourceReadPath ? { readOnly: true } : {}),
+    extensionStorage: extensionId ? { id: extensionId, kind, data: storageData, packagePath: verifiedExtensionPackage(request) } : undefined } };
 }
 
 export function extensionDataRoot(projectDir: string, extensionId?: string, kind: ExecutionRequest["extensionKind"] = "plugin"): string | undefined {
@@ -306,8 +382,8 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
   // An explicit logical target (for example a task) keeps its identity even
   // when the operation uses a command as its execution transport.
   if (request.command && (!request.resource || !request.resourceKind || request.resourceKind === "command")) {
-    const shell = request.operation === "bash" || request.operation === "powershell";
-    resource = { kind: "command", executable: request.command, cwd: request.constraints?.cwd ?? request.projectDir, shell: shell ? "shell" : undefined };
+    const shell = request.operation === "bash";
+    resource = { kind: "command", executable: request.command, cwd: request.constraints?.cwd ?? request.projectDir, shell: shell ? "bash" : undefined };
   } else if (request.networkHost) {
     resource = { kind: "network", host: request.networkHost, direction: "outbound" };
   } else if (request.resource) {
@@ -358,12 +434,22 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
     constraints: request.constraints,
     summary: request.summary
   };
-  const withResourceRead = copyAgentResourceRead(request, capabilityRequest);
+  const withResourceRead = copyInstalledPackageRead(request, copyAgentResourceRead(request, capabilityRequest));
   return isBuiltin(request) ? markBuiltin(withResourceRead) : withResourceRead;
 }
 
 function isPathResource(request: ExecutionRequest): boolean {
   return !request.resourceKind || request.resourceKind === "path";
+}
+
+function isSystemResourceWriteCommand(command: string): boolean {
+  const absoluteResourcesPath = resourcesDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const hasResourcePath = new RegExp("(?:^|[\\s\"'])" + absoluteResourcesPath + "(?:[\\\\/][^\\s\"'<>|;&)]*)?", "i").test(command)
+    || /(?:^|[^A-Za-z0-9_.-])(?:\.\.?[\\/])?resources[\\/][^\s"'`<>|;&)]*/i.test(command);
+  if (!hasResourcePath) return false;
+  const hasWriteOperator = /(?<![=!<>])>{1,2}(?![=>])|\b(?:set-content|add-content|out-file|remove-item|copy-item|move-item|rename-item|del|erase|touch|mkdir|rmdir)\b/i.test(command);
+  const hasWriteApi = /\b(?:writefile(?:sync)?|writealltext|appendfile(?:sync)?|appendalltext|createwritestream|unlink(?:sync)?|rm(?:sync)?|open(?:sync)?)\s*\(/i.test(command);
+  return hasWriteOperator || hasWriteApi;
 }
 
 function approvalRequiredForSettings(request: ExecutionRequest, settings: ProjectRuntimeSettings): boolean {

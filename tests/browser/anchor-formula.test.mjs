@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compileAnchorFormula, prepareLocator } from "../../resources/extensions/pinory-browser/lib/anchor-formula.mjs";
+import { compileAnchorFormula, prepareLocator } from "../../resources/apps/pinory-browser/lib/anchor-formula.mjs";
 
 test("Anchor formulas compile every supported relationship method", () => {
   const methods = [

@@ -1,3 +1,4 @@
+import { sandboxLayout } from "./security/sandbox/registry.ts";
 import { authorizeExecutionAsync, evaluateExecutionRequest, ExecutionPolicyError } from "./execution-policy.ts";
 import { extensionDataEnvironment, mapExtensionDataDirectories, prepareExtensionDataDirectories, requireExtensionDataDirectory, resolveExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
 import { dirname } from "node:path";
@@ -5,6 +6,7 @@ import { planExtensionDataAccess } from "./extension-data-context.ts";
 import { agentDir, resourcesDir } from "./paths.ts";
 import { ExecutionRunner, resolveBackend } from "./security/runner.ts";
 import { planExtensionCodeMounts } from "./security/worker-client.ts";
+import { executionProjectPath } from "./security/sandbox/environment.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { createPinoryEnvironment } from "./runtime-env.ts";
 import type { ExtensionConfigPanel } from "../shared/extension-config.ts";
@@ -35,12 +37,12 @@ export async function runExtensionConfigPanelProcess(options: {
     chain: [{ kind: "project", id: projectDir }, { kind: options.kind, id: options.id }],
     constraints });
   const backend = resolveBackend(authorization.result.snapshot.effectiveConstraints.runner ?? "restricted-local", authorization.result.snapshot.effectiveConstraints, dataDir);
-  const virtual = backend === "container" || backend === "linux-sandbox";
+  const virtual = sandboxLayout(backend).filesystem === "mapped";
   const mounts = planExtensionCodeMounts(options.packageDir ?? dirname(entryPath), backend);
   const assignedData = prepareExtensionDataDirectories(dataOptions);
-  const access = planExtensionDataAccess(assignedData, backend);
+  const access = planExtensionDataAccess(assignedData, backend, projectDir);
   mounts.push(...access.readOnlyMounts);
-  const pathMounts = [{ source: dataDir, target: "/workspace" }, ...mounts, ...access.writableMounts];
+  const pathMounts = [{ source: projectDir, target: executionProjectPath(projectDir, sandboxLayout(backend).filesystem)! }, ...mounts, ...access.writableMounts];
   const data = access.data;
   const workerPath = (value: string) => virtual ? mapExtensionDataDirectories({ project: value }, pathMounts).project : value;
   env = { ...env, PINORY_PROJECT_DIR: workerPath(projectDir) ?? "", ...extensionDataEnvironment(options.id, options.kind, data) };
@@ -48,7 +50,7 @@ export async function runExtensionConfigPanelProcess(options: {
   for (const key of ["pluginDir", "appDir", "extensionDir", "agentDir"]) {
     if (typeof input[key] === "string") input[key] = workerPath(input[key]);
   }
-  const result = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run({ executable: backend === "container" ? "node" : process.execPath,
+  const result = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run({ executable: sandboxLayout(backend).nodeExecutable,
     arguments: ["--experimental-strip-types", workerPath(entryPath)!], cwd: dataDir, readOnlyMounts: mounts, writableMounts: access.writableMounts,
     env, stdin: `${JSON.stringify(input)}\n`, authorization,
     constraints: { ...authorization.result.snapshot.effectiveConstraints, ...constraints } });

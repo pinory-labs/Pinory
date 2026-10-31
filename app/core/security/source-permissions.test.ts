@@ -1,31 +1,47 @@
 import test from "node:test";
+import { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { appHomeDir } from "../paths.ts";
 import { writeProjectRuntimeSettings } from "../project-settings.ts";
-import { addProject } from "../project-store.ts";
+import { addProject, deleteProject, listProjects } from "../project-store.ts";
 import { createDefaultSecurityPolicy, evaluateCapabilityRequest } from "./policy.ts";
 import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
 import { createApprovalGrant } from "./approval.ts";
 import { getSecurityRuntime, clearSecurityRuntime } from "./runtime.ts";
+import { flushSecurityAuditLogs } from "./audit.ts";
 import { setSourcePermission, decideExtensionPermission } from "./permission-settings.ts";
 import { readPermissionUsage } from "./permission-usage.ts";
 import { writeSourcePermission, readSourcePermissions } from "./source-permissions.ts";
 import { markBuiltin } from "../builtin-trust.ts";
 import { withSecurityContext } from "./context.ts";
 import { CollaborationManager } from "../collaboration.ts";
-import { workspaceAccess } from "../workspace-access.ts";
+import { resourcesDir } from "../paths.ts";
 import { handleWorkspaceApi } from "../../server/workspace-api.ts";
+import { authorizeExecutionAsync } from "../execution-policy.ts";
 import type { CapabilityRequest } from "./types.ts";
 
+const fixtureRoots: string[] = [];
+const fixtureProjects = new Set<string>();
+after(async () => {
+  await flushSecurityAuditLogs();
+  for (const id of fixtureProjects) if (listProjects().some(project => project.id === id)) deleteProject(id, "keepData");
+  for (const root of fixtureRoots) rmSync(root, { recursive: true, force: true });
+});
+
 function fixture() {
-  mkdirSync(appHomeDir, { recursive: true });
-  const root = mkdtempSync(join(appHomeDir, "source-permissions-"));
-  writeProjectRuntimeSettings(root, { approvalMode: "manual", directoryRestriction: "project" });
+  const root = mkdtempSync(join(tmpdir(), "pinory-source-permissions-"));
+  fixtureRoots.push(root);
+  writeProjectRuntimeSettings(root, { approvalMode: "manual", executionMode: "project-isolated" });
   return root;
+}
+function registerProject(path: string) {
+  const project = addProject(path);
+  fixtureProjects.add(project.id);
+  return project;
 }
 const source = { kind: "plugin" as const, id: "fixture" };
 function request(root: string, capability: CapabilityRequest["capability"] = "net.connect"): CapabilityRequest {
@@ -75,6 +91,17 @@ test("allow never bypasses hard boundaries, readonly constraints, roots or dange
   assert.equal(evaluateCapabilityRequest({...req,capability:"process.exec",resource:{kind:"command",executable:"sudo",arguments:["command"]}},{policy}).effect,"deny");
 });
 
+test("system resources stay read-only even when a source has unrestricted write access", () => {
+  const root = fixture(), policy = createDefaultSecurityPolicy();
+  policy.approvalMode = "trusted";
+  policy.sourcePermissions = { "plugin:fixture": { "files-write": "allow" } };
+  const result = evaluateCapabilityRequest({ ...request(root), capability: "fs.write",
+    resource: { kind: "path", path: join(resourcesDir, "models.json"), access: "write" },
+    constraints: { globalAccess: "write" }
+  }, { policy });
+  assert.deepEqual({ effect: result.effect, reason: result.reason }, { effect: "deny", reason: "System resources are read-only" });
+});
+
 test("switching to ask revokes old grants; new once approval works exactly once", async () => {
   const root = fixture(), runtime = getSecurityRuntime(root), req = request(root);
   runtime.broker.addGrant(createApprovalGrant(req, "project"));
@@ -87,6 +114,20 @@ test("switching to ask revokes old grants; new once approval works exactly once"
   assert.equal(runtime.broker.authorize(req).effect,"ask");
 });
 
+test("smart mode queues an explicit source ask, while an out-of-project write stays a hard boundary", async () => {
+  const root = fixture(), runtime = getSecurityRuntime(root);
+  writeProjectRuntimeSettings(root, { approvalMode: "smart", executionMode: "project-isolated" });
+  setSourcePermission(root, source, "network", "ask");
+  const pending = authorizeExecutionAsync({ projectDir: root, capability: "network-access", source: "plugin",
+    networkHost: "example.invalid", chain: [{ kind: "project", id: root }, source], sessionId: "session" });
+  assert.equal(runtime.approvals.list().length, 1);
+  runtime.approvals.approve(runtime.approvals.list()[0]!.id, "once");
+  await pending;
+  await assert.rejects(authorizeExecutionAsync({ projectDir: root, capability: "file-write", source: "pi",
+    resource: join(root, "..", "outside.txt") }), /范围/);
+  assert.equal(runtime.approvals.list().length, 0);
+});
+
 test("permission changes recheck pending requests without letting stale grants authorize them", async () => {
   const root = fixture(), runtime = getSecurityRuntime(root), req = request(root);
   setSourcePermission(root,source,"network","ask");
@@ -96,26 +137,26 @@ test("permission changes recheck pending requests without letting stale grants a
   assert.equal(runtime.approvals.list().length,0);
 });
 
-test("only-own-data sources can cooperate; denied cooperation still blocks accepted task access", async () => {
-  const a=fixture(),b=fixture(),pa=addProject(a),pb=addProject(b),installation=join(a,".pi/apps/fixture-app");
+test("project-scoped sources can cooperate; denied cooperation still blocks accepted task access", async () => {
+  const a=fixture(),b=fixture(),pa=registerProject(a),pb=registerProject(b),installation=join(a,".pi/apps/fixture-app");
   mkdirSync(installation,{recursive:true});
   const manifest=JSON.parse(readFileSync("resources/apps/pinory-files/app.json","utf8"));
   manifest.id="fixture-app";writeFileSync(join(installation,"app.json"),JSON.stringify(manifest));
   mkdirSync(join(installation,"runtime"),{recursive:true});mkdirSync(join(installation,"ui/dist"),{recursive:true});
   writeFileSync(join(installation,"runtime/index.ts"),"export function handleFilesHttp() {}");writeFileSync(join(installation,"runtime/mcp.ts"),"export function handleMcp() {}");writeFileSync(join(installation,"ui/dist/index.html"),"<!doctype html><title>Fixture</title>");
   const app={kind:"app" as const,id:"fixture-app"},caller={projectId:pa.id,sessionId:"extension:fixture-app",source:app,installation};
-  workspaceAccess.setFileMode(a,app,"own");setSourcePermission(a,app,"agent-cooperation","allow");
+  setSourcePermission(a,app,"agent-cooperation","allow");
   let calls=0;
   const manager=new CollaborationManager(join(a,"tasks"),async(task,branch)=>{calls++;manager.checkExecution(task.id,branch.id,b);return "done";});
-  const task=manager.create(caller,{projects:[{projectId:pb.id,purpose:"read"}]},"own-data","read task");
+  const task=manager.create(caller,{projects:[{projectId:pb.id,purpose:"read"}]},"project-files","read task");
   const result=await manager.dispatch(task.id,caller,[{key:"one",projectId:pb.id,instruction:"inspect"}]);
-  assert.equal(result.status,"completed",JSON.stringify(result));assert.equal(calls,1);assert.equal(workspaceAccess.fileMode(a,app),"own");
+  assert.equal(result.status,"completed",JSON.stringify(result));assert.equal(calls,1);
   setSourcePermission(a,app,"agent-cooperation","deny");
   assert.throws(()=>manager.create(caller,{projects:[{projectId:pb.id,purpose:"read"}]},"denied","read task",true),/禁止/);
 });
 
 test("registered Agents cooperate in foreground and background without invitation approvals", async () => {
-  const a=fixture(),b=fixture(),pa=addProject(a),pb=addProject(b),caller={projectId:pa.id,sessionId:"source",source:{kind:"agent" as const,id:"project-agent"}};
+  const a=fixture(),b=fixture(),pa=registerProject(a),pb=registerProject(b),caller={projectId:pa.id,sessionId:"source",source:{kind:"agent" as const,id:"project-agent"}};
   const manager=new CollaborationManager(join(a,"tasks"),async(task,branch)=>{manager.checkExecution(task.id,branch.id,b);return "done";});
   const selection={projects:[{projectId:pb.id,purpose:"read" as const}]};
   await withSecurityContext({projectDir:a,background:true,taskId:"background-execution"},async()=>{
@@ -130,7 +171,7 @@ test("registered Agents cooperate in foreground and background without invitatio
 });
 
 test("permission discovery and switches use one source of truth without starting credential providers", async () => {
-  const root=fixture(),project=addProject(root);
+  const root=fixture(),project=registerProject(root);
   const settings=join(root,".pi/settings.json"),data=JSON.parse(readFileSync(settings,"utf8"));
   data.plugins={entries:{"pi-secrets-local":{enabled:false}}};writeFileSync(settings,JSON.stringify(data));
   const server=createServer((req,res)=>void handleWorkspaceApi(req,res,new URL(req.url!,"http://localhost")));
@@ -139,15 +180,31 @@ test("permission discovery and switches use one source of truth without starting
   try {
     const get=async()=>await(await fetch(origin+"/api/workspace?projectId="+project.id)).json();
     const state=await get();assert.equal("connections" in state,false);
+    assert.ok(state.sources.some((s:any)=>s.source.kind==='app'&&s.source.id==='pinory-browser'));
+    assert.ok(!state.sources.some((s:any)=>s.source.kind==='plugin'&&s.source.id==='pinory-browser'));
     const agent=state.sources.find((s:any)=>s.source.kind==="agent");
+    assert.equal('mode' in agent,false);
     assert.deepEqual(agent.permissions.map((p:any)=>p.category).sort(),
-      ['agent-cooperation','agent-use','browser','credentials','execution','external-tools','files-read','files-write','network'],
+      ['agent-cooperation','agent-use','browser','credentials','execution','external-tools','network'],
       'supported permissions are listed before their first use');
     assert.ok(agent.permissions.some((p:any)=>p.category==='agent-use'));
     for(const category of ['tasks','devices','network-listen','system','extensions'])assert.ok(!agent.permissions.some((p:any)=>p.category===category));
     assert.ok(agent.permissions.some((p:any)=>p.category==="credentials"));
+    writeProjectRuntimeSettings(root,{executionMode: "host-unrestricted"});
+    assert.equal('mode' in (await get()).sources.find((s:any)=>s.source.kind==="agent"),false);
+    writeProjectRuntimeSettings(root,{executionMode: "project-isolated"});
     assert.ok(state.sources.filter((s:any)=>s.source.kind!=='agent').every((s:any)=>s.permissions.some((p:any)=>p.category==='browser')));
     const post=(body:unknown,foreign=false)=>fetch(origin+"/api/workspace",{method:"POST",headers:{"content-type":"application/json",...(foreign?{Origin:"https://foreign.invalid"}:{})},body:JSON.stringify({projectId:project.id,...body as object})});
+    const browser={kind:'app' as const,id:'pinory-browser'};
+    assert.equal((await post({action:'permissionSetting',source:browser,setting:'browser',allowed:false})).status,400,'browser has no dedicated permission setting');
+    assert.equal((await post({action:'permissionSetting',source:browser,setting:'external-tools',allowed:false})).status,200);
+    const browserRequest={...request(root),principal:createSystemPrincipal({projectId:root,projectPath:root,chain:[browser]})};
+    for(const capability of ['mcp.invoke','browser.control'] as const)
+      assert.equal(getSecurityRuntime(root).broker.authorize({...browserRequest,capability}).effect,'deny');
+    assert.equal((await post({action:'permissionSetting',source:browser,setting:'external-tools',allowed:true})).status,200);
+    for(const capability of ['mcp.invoke','browser.control'] as const)
+      assert.equal(getSecurityRuntime(root).broker.authorize({...browserRequest,capability}).effect,'allow');
+    assert.equal(getSecurityRuntime(root).broker.authorize({...browserRequest,capability:'secret.use'}).effect,'ask','tool access does not grant credentials');
     assert.equal((await post({action:"permission",source:{kind:"plugin",id:"missing"},category:"network",choice:"allow"})).status,400);
     assert.equal((await post({action:"permission",source:{kind:"plugin",id:"pinory-memory"},category:"system",choice:"allow"})).status,400);
     assert.equal((await post({action:"permission",source:{kind:"agent",id:"project-agent"},category:"network",choice:"deny"},true)).status,400);
@@ -165,13 +222,14 @@ test("permission discovery and switches use one source of truth without starting
     assert.equal(runtime.broker.authorize(net).effect,'deny');
     assert.equal((await post({action:'permissionSetting',source:plugin,setting:'network',allowed:true})).status,200);
     assert.equal(runtime.broker.authorize(net).effect,'allow');
-    assert.equal((await post({action:'permissionSetting',source:plugin,setting:'files',allowed:false})).status,200);
-    assert.equal(workspaceAccess.fileMode(root,plugin),'own');
+    assert.equal((await post({action:'permissionSetting',source:plugin,setting:'files',allowed:false})).status,400);
+    assert.equal((await post({action:'fileMode',source:plugin,mode:'project'})).status,400);
+    assert.equal(pluginState.permissions.some((p:any)=>p.category==='files-read'||p.category==='files-write'),false);
+    assert.equal('mode' in pluginState,false);
     const own=join(root,'.pi/data/plugin.pinory-memory');mkdirSync(own,{recursive:true});
     const file={...net,capability:'fs.write' as const,resource:{kind:'path' as const,path:join(own,'a.json')},constraints:{roots:[],extensionStorage:{...plugin,data:{project:own,default:own}}}};
     assert.equal(runtime.broker.authorize(file).effect,'allow','private data remains available');
-    assert.equal((await post({action:'permissionSetting',source:plugin,setting:'files',allowed:true})).status,200);
-    assert.equal(workspaceAccess.fileMode(root,plugin),'follow');
+    assert.equal((await post({action:'permissionSetting',source:plugin,setting:'files',allowed:true})).status,400);
     assert.equal(runtime.broker.authorize({...file,constraints:undefined,resource:{kind:'path',path:join(root,'..','outside.txt')}}).effect,'deny');
     assert.equal((await post({action:'permissionSetting',source:plugin,setting:'unknown',allowed:true})).status,400);
     getSecurityRuntime(root).broker.authorize({...net,capability:'secret.use',resource:{kind:'secret',provider:'vault'}});

@@ -19,6 +19,12 @@ function isRuntimeDataPath(value: string): boolean {
   return normalized === runtimeDataPath || normalized.startsWith(`${runtimeDataPath}/`);
 }
 
+const appUiOutput = normalizeWatchPath(resolve("resources/apps"));
+function ignoredDevelopmentPath(value: string): boolean {
+  const path = normalizeWatchPath(value);
+  return isRuntimeDataPath(path) || path.startsWith(appUiOutput + "/") && /\/ui\/dist(?:\/|$)/.test(path);
+}
+
 export default defineConfig({
   plugins: [vue(), {
     name: "pinory-app-launch-metadata",
@@ -77,7 +83,9 @@ export default defineConfig({
     // Shared Pinory middleware enforces the global rules, including IP and deny entries.
     allowedHosts: true,
     watch: {
-      ignored: isRuntimeDataPath
+      // App builds are served by the backend. Their output must not trigger
+      // HMR during configureServer, before Vue's compiler has initialized.
+      ignored: ignoredDevelopmentPath
     },
     proxy: {
       "^/launch/[a-f0-9]{32}/(?:manifest\\.webmanifest|icon(?:\\.png)?)(?:\\?|$)": { target: "http://127.0.0.1:30143" },

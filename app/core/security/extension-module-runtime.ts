@@ -16,6 +16,10 @@ import { readServiceResponse } from "./extension-service-response.ts";
 export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir: string; pluginPath: string; pluginId: string; extensionKind: string }, api: PinoryHostApi,
   apiForRequest: (id: string, binding?: WorkerExtensionApiContext) => PinoryHostApi = () => api, releaseApi: (id: string) => void = () => {}) {
   const modules = new Map<string, Promise<Record<string, unknown>>>();
+  // Host authorization retains host paths. Code inside the worker must see the
+  // same project identity as its bound SDK, including mapped sandbox filesystems.
+  const workerContext = (context: SecurityExecutionContext, boundApi: PinoryHostApi): SecurityExecutionContext =>
+    ({ ...context, projectDir: boundApi.cwd ?? base.projectDir });
   type HttpService = { apiId: string; handler: string; backend: boolean };
   const services = new Map<string, { entry: string; stopName?: string; serviceId: string; context: SecurityExecutionContext; controller: AbortController; ready: Promise<void>; stopping?: Promise<void>; http?: HttpService; releaseBackend?: () => void }>();
   const pending = new Map<string, { mode: "mcp" | "json" | "http" | "websocket"; entry: string; handler: string; context: SecurityExecutionContext; apiId?: string; backend?: boolean; url?: string; binding?: WorkerExtensionApiContext; api?: PinoryHostApi }>();
@@ -73,6 +77,7 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
           const result: Response = await handler(web, context);
           failed = !result.ok;
           response.writeHead(result.status, Object.fromEntries(result.headers));
+          response.flushHeaders();
           await sendBody(result, response);
         } else if (operation.mode === "json") {
           const chunks: Buffer[] = []; let size = 0;
@@ -138,10 +143,10 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
       if (pending.size >= 128) throw new Error("Too many extension requests");
       const scopedApi = apiForRequest(id, operation.binding);
       try {
-      const normalizedOperation = { ...operation, api: scopedApi, entry: packageEntry(operation.entry) };
+      const normalizedOperation = { ...operation, context: workerContext(operation.context, scopedApi), api: scopedApi, entry: packageEntry(operation.entry) };
       // Fail module/export resolution on the control channel, preserving the
       // cause before an MCP client reduces a failed probe to a generic HTTP 500.
-      const handler = await withWorkerHostApi(scopedApi, () => withSecurityContext({ ...operation.context, extensionCallId: id, signal }, async () => {
+      const handler = await withWorkerHostApi(scopedApi, () => withSecurityContext({ ...normalizedOperation.context, extensionCallId: id, signal }, async () => {
         if (operation.backend) {
           await (await ensureBackends()).prepare(operation.apiId!); return () => {};
         }
@@ -238,9 +243,10 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
       const stream = responseReaders.get(id); responseReaders.delete(id); await stream?.reader.cancel().catch(() => {});
       activeRequests.delete(id);
     },
-    async forget(id: string) { if (pending.delete(id)) { releaseApi(id); await rpc.call("module.complete", { id, failed: true }); } },
+    async release(id: string, failed: boolean) { if (pending.delete(id)) { releaseApi(id); await rpc.call("module.complete", { id, failed }); } },
     async startService(value: { id: string; entry: string; startName: string; stopName?: string; serviceId: string; context: SecurityExecutionContext; http?: HttpService }) {
       assertRunning();
+      value = { ...value, context: workerContext(value.context, api) };
       if (services.has(value.id)) throw new Error("Service already started");
       const controller = new AbortController();
       const service: NonNullable<ReturnType<typeof services.get>> = { ...value, controller, ready: Promise.resolve() };

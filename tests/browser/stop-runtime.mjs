@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
-import {isProcessAlive} from '../../resources/extensions/pinory-browser/lib/file-lock.mjs';
+import {isProcessAlive} from '../../resources/apps/pinory-browser/lib/file-lock.mjs';
 
 // Stop has a bounded synchronous window; a busy Profile retains ownership and
 // finishes through the cleanup monitor. Assert actual release before reuse.

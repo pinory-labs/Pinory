@@ -1,8 +1,9 @@
 <template>
-  <section class="native-file-app" :class="{ 'has-preview': Boolean(preview) }" aria-label="文件应用">
+  <section class="native-file-app" :class="{ 'has-preview': Boolean(preview), 'drag-active': dragDepth > 0 }" aria-label="文件应用"
+    @dragenter="handleDragEnter" @dragover="handleDragOver" @dragleave="handleDragLeave" @drop="void handleDrop($event)">
     <FileWorkspace ref="workspace" :project-id="projectId" :project-path="projectPath" :refresh-key="localRefresh + refreshKey"
       :initial-path="navigation?.path" :initial-type="navigation?.type" :navigation-key="navigation?.revision" :default-show-hidden="config.showHiddenFiles === true"
-      @close="emit('close')" @preview="requestPreview($event)" @open="void requestOpen($event)" @reference="emit('reference', $event)" @changed="filesChanged" @dirty="workspaceDirty = $event" />
+      @close="emit('close')" @preview="requestPreview($event)" @open="void requestOpen($event)" @reference="emit('reference', $event)" @changed="filesChanged" @dirty="workspaceDirty = $event" @upload-status="setUploadStatus" />
     <FilePreviewPanel v-if="preview" :preview="preview" :project-path="projectPath" :location="previewLocation" v-model:draft="draft" v-model:mode="mode" v-model:wrap="wrap"
       :editing="editing" :saving="saving" :sharing="sharing" :source-url="sourceUrl" :download-url="downloadUrl" :active="active"
       @edit="editing = true; mode = 'source'" @cancel="cancelEdit" @save="save" @save-as="void saveAs()" @share-original="void filesClient().manageSharedFiles(preview!.path).then(()=>workspace?.refresh()).catch(e=>{failed=true;status=String(e)})" @open-with="void requestOpen({ path: previewPath, type: 'file', name: preview!.name, depth: 0, canDelete: false }, true)" @close="requestClosePreview" @image="openImage" @share="void shareCurrentFile()" @link="void openPreviewLink($event)" />
@@ -14,6 +15,10 @@
       <button v-if="candidate" type="button" @click="candidate = null">放弃候选</button>
     </div>
     <pre v-if="candidate" class="files-ai-candidate">{{ candidate.text }}</pre>
+    <div v-if="dragDepth > 0" class="files-upload-target" aria-hidden="true">
+      <strong>{{ workspace?.canUpload ? '松开以上传文件' : '当前目录暂不可上传' }}</strong>
+      <span>{{ workspace?.currentPath || projectPath }}</span>
+    </div>
     <p v-if="status" class="native-file-status" :class="{ error: failed }" role="status">{{ status }}</p>
     <div v-if="pending" class="file-operation-backdrop">
       <section class="file-operation-dialog" role="alertdialog" aria-label="文件有未保存的修改">
@@ -53,6 +58,31 @@ watch(() => props.config.previewWrap, value => { wrap.value = value !== false; }
 const localRefresh = ref(0);
 const status = ref("");
 const failed = ref(false);
+const dragDepth = ref(0);
+function hasFiles(event: DragEvent) { return Array.from(event.dataTransfer?.types ?? []).includes("Files"); }
+function handleDragEnter(event: DragEvent) {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  dragDepth.value++;
+}
+function handleDragOver(event: DragEvent) {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = workspace.value?.canUpload ? "copy" : "none";
+}
+function handleDragLeave(event: DragEvent) {
+  if (!hasFiles(event)) return;
+  dragDepth.value = Math.max(0, dragDepth.value - 1);
+}
+async function handleDrop(event: DragEvent) {
+  dragDepth.value = 0;
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  // Read synchronously: the browser clears the drag data after dispatch.
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  await workspace.value?.uploadFiles(files);
+}
+function setUploadStatus(message: string, error: boolean) { status.value = message; failed.value = error; }
 let versionTimer:ReturnType<typeof setTimeout>|undefined;
 async function checkVersion(){try{if(alive&&props.active&&!document.hidden&&preview.value&&!saving.value){const path=previewPath.value;const response=await fetch(fileUrl('revision',{path}),{signal:controller.signal}),result=await response.json();if(!alive||previewPath.value!==path||!preview.value)return;if(!response.ok){preview.value.canWrite=false;status.value=`原件暂不可访问：${result.error??response.status}。已有草稿已保留。`;failed.value=true;return;}preview.value.canWrite=result.canWrite!==false;if(result.revision!==preview.value.revision){if(dirty.value){if(!previewRefreshPending){previewRefreshPending=true;if(!failed.value)status.value="原件已更新；你的修改已保留，保存时会检查并尝试合并。";}}else await refreshPreview();}}}catch{/* Retry on the next visible interval; never discard a draft. */}finally{if(alive)versionTimer=setTimeout(checkVersion,5000);}}
 versionTimer=setTimeout(checkVersion,5000);
@@ -191,7 +221,7 @@ async function receiveFile(file: File) {
   requestRevision++;
   try {
     const response = await fetch(fileUrl("upload", { name: file.name, mimeType: file.type || "application/octet-stream" }), {
-      method: "POST", headers: { "Content-Type": file.type || "application/octet-stream" }, body: file, signal: controller.signal
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file, signal: controller.signal
     });
     const result = await response.json();
     if (!response.ok || result.error) throw new Error(result.error || "接收文件失败");

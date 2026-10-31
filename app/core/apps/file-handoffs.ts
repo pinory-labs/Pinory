@@ -104,6 +104,12 @@ export function releaseFileHandoff(id: string, sourceInstanceId: string, project
   handoffs.delete(id);
 }
 
+/** Drop all in-memory file grants when a project's execution boundary changes. */
+export function clearFileHandoffs(projectDir: string): void {
+  const normalized = resolve(projectDir);
+  for (const [id, handoff] of handoffs) if (handoff.projectDir === normalized) handoffs.delete(id);
+}
+
 function resolveProjectFilePath(projectDir: string, value?: string): string {
   if (typeof value !== "string" || !value.trim()) {
     throw new Error("Invalid project file path");

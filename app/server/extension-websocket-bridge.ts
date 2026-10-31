@@ -22,6 +22,7 @@ export function upgradeExtensionBusiness(request: IncomingMessage, socket: Duple
     if (view) {
       const connection = getAppConnectionById(view[1]!);
       await callExtensionWebSocketApi({ projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
+        appConnectionId: connection.id,
         apiId: decodeURIComponent(view[2]!), request, socket, head, url, businessPath: view[3] ?? "/",
         signal: connection.controller.signal, boundary: { dataScopes: connection.view.definition.dataScopes } });
     } else {

@@ -279,18 +279,15 @@ test('cache request serialization matches native Pi defaults and explicit overri
   assert.equal(requests[6]!.prompt_cache_retention, undefined, 'native unsupported-long declaration is preserved');
 });
 
-test('model save removes retired Pinory cache fields and preserves native compatibility', () => {
+test('model save preserves native cache and strict tool declarations', () => {
   writeFileSync(modelsFile, JSON.stringify({ providers: {
     fixture: { api: 'openai-completions', baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key', models: [
-      { id: 'cache', compat: { supportsPromptCacheKey: false, promptCacheKeyScope: 'prefix', promptCacheRetention: 'long', supportsLongCacheRetention: false, strictTools: false } }
+      { id: 'cache', compat: { supportsLongCacheRetention: false, strictTools: false } }
     ] }
   } }));
   const provider = readModelsConfig().providers.find(item => item.name === 'fixture')!;
   saveProviderConfig({ ...provider, models: provider.models });
   const saved = JSON.parse(readFileSync(modelsFile, 'utf8')).providers.fixture.models[0];
-  assert.equal(saved.compat?.supportsPromptCacheKey, undefined);
-  assert.equal(saved.compat?.promptCacheKeyScope, undefined);
-  assert.equal(saved.compat?.promptCacheRetention, undefined);
   assert.equal(saved.compat?.supportsLongCacheRetention, false);
   assert.equal(saved.compat?.strictTools, false);
 });

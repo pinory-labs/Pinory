@@ -4,7 +4,7 @@ import { checkExtensionBoundaries } from "./scripts/check-extension-boundaries.m
 
 await checkExtensionBoundaries();
 
-await build({ entryPoints: ["app/core/browser/rfb-input-filter.ts"], outfile: "resources/extensions/pinory-browser/lib/rfb-input-filter.mjs", platform: "node", format: "esm", target: "node22", legalComments: "inline" });
+await build({ entryPoints: ["app/builtin-apps/browser/rfb-input-filter.ts"], outfile: "resources/apps/pinory-browser/lib/rfb-input-filter.mjs", platform: "node", format: "esm", target: "node22", legalComments: "inline" });
 
 rmSync("build", { recursive: true, force: true });
 
@@ -17,6 +17,7 @@ await build({
     "pi-extensions/directory-guard/index": "app/core/pi-extensions/directory-guard/index.ts",
     "pi-extensions/mcp-bridge/index": "app/core/pi-extensions/mcp-bridge/index.ts",
     "pi-extensions/app-interaction/index": "app/core/pi-extensions/app-interaction/index.ts",
+    "pi-extensions/resource-management/index": "app/core/pi-extensions/resource-management/index.ts",
     "pi-extensions/collaboration/index": "app/core/pi-extensions/collaboration/index.ts",
     "pi-extensions/media-references/index": "app/core/pi-extensions/media-references/index.ts",
     "pi-extensions/model-capabilities/index": "app/core/pi-extensions/model-capabilities/index.ts",
@@ -38,6 +39,7 @@ await build({
 await build({
   entryPoints: { "security-worker": "app/core/security/worker-entry.ts" },
   outdir: "build/server",
+  outExtension: { ".js": ".mjs" },
   chunkNames: "worker-[name]-[hash]",
   bundle: true,
   splitting: true,

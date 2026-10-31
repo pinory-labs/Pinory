@@ -150,11 +150,17 @@ function summarizeToolCall(toolCall: Record<string, unknown>): ProviderToolCallD
 
 function recordModelStreamDiagnostic(entry: Record<string, unknown>): void {
   if (queue.length >= 256 || queuedBytes >= 512 * 1024) return;
-  const line = `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`;
+  const line = serializeModelStreamDiagnostic(entry);
   const bytes = Buffer.byteLength(line);
   if (queuedBytes + bytes > 512 * 1024) return;
   queue.push(line); queuedBytes += bytes;
   if (!timer) { timer = setTimeout(() => { timer = undefined; void flushModelStreamDiagnostics(); }, 25); timer.unref(); }
+}
+
+export function serializeModelStreamDiagnostic(entry: Record<string, unknown>, at = new Date().toISOString()): string {
+  const persisted = { ...entry };
+  delete persisted.sessionId;
+  return `${JSON.stringify({ at, ...persisted })}\n`;
 }
 
 export async function flushModelStreamDiagnostics(): Promise<void> {

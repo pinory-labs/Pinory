@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { resolveExtensionDataDirectories, type ExtensionDataDirectories, type ExtensionDataOptions, type ExtensionKind } from "./extension-data.ts";
+import { parseExtensionDataEnvironment, resolveExtensionDataDirectories, type ExtensionDataDirectories, type ExtensionDataOptions, type ExtensionKind } from "./extension-data.ts";
 
 /** Native extensions use the host context; managed processes use host-injected paths. */
 export function getExtensionDataDirectories(id: string, projectDir = process.env.PINORY_PROJECT_DIR || process.cwd(), kind: ExtensionKind = "plugin",
@@ -14,11 +14,7 @@ export function getExtensionDataDirectories(id: string, projectDir = process.env
       || resolve(projectDir) !== resolve(injectedProject)) {
       throw new Error("Extension data context belongs to another extension or project");
     }
-    return Object.freeze(Object.fromEntries([
-      ["default", process.env.PINORY_DATA_DIR], ["project", process.env.PINORY_PROJECT_DATA_DIR],
-      ["global", process.env.PINORY_GLOBAL_DATA_DIR], ["system", process.env.PINORY_SYSTEM_DATA_DIR],
-      ["globalDefaults", process.env.PINORY_GLOBAL_DEFAULTS_DIR], ["systemDefaults", process.env.PINORY_SYSTEM_DEFAULTS_DIR]
-    ].filter(([, value]) => Boolean(value))));
+    return parseExtensionDataEnvironment(process.env.PINORY_DATA_DIRS);
   }
   // Standalone tools/tests can explicitly supply their owner and declaration.
   // Without a host, the safe default remains project data only.

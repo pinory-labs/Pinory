@@ -3,7 +3,10 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
-const extensionsDir = resolve("resources", "extensions");
+const extensionRoots = [
+  { dir: resolve("resources", "extensions"), manifest: "plugin.json" },
+  { dir: resolve("resources", "apps"), manifest: "app.json" }
+];
 const maxSystemSkillEntryBytes = 5 * 1024;
 
 test("declared system Skill entries stay compact and link valid references", () => {
@@ -27,19 +30,21 @@ test("declared system Skill entries stay compact and link valid references", () 
 
 function declaredSystemSkillFiles(): string[] {
   const files = new Set<string>();
-  for (const entry of readdirSync(extensionsDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const pluginDir = join(extensionsDir, entry.name);
-    const manifestPath = join(pluginDir, "plugin.json");
-    if (!existsSync(manifestPath)) continue;
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { skills?: unknown };
-    if (!Array.isArray(manifest.skills)) continue;
+  for (const root of extensionRoots) {
+    for (const entry of readdirSync(root.dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const packageDir = join(root.dir, entry.name);
+      const manifestPath = join(packageDir, root.manifest);
+      if (!existsSync(manifestPath)) continue;
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { skills?: unknown };
+      if (!Array.isArray(manifest.skills)) continue;
 
-    for (const declared of manifest.skills) {
-      if (typeof declared !== "string") continue;
-      const skillPath = resolve(pluginDir, declared);
-      assert.ok(skillPath === pluginDir || skillPath.startsWith(`${pluginDir}\\`) || skillPath.startsWith(`${pluginDir}/`));
-      collectSkillFiles(skillPath, files);
+      for (const declared of manifest.skills) {
+        if (typeof declared !== "string") continue;
+        const skillPath = resolve(packageDir, declared);
+        assert.ok(skillPath === packageDir || skillPath.startsWith(`${packageDir}\\`) || skillPath.startsWith(`${packageDir}/`));
+        collectSkillFiles(skillPath, files);
+      }
     }
   }
   return [...files].sort();

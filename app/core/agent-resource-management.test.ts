@@ -1,0 +1,247 @@
+import { flushSecurityAuditLogs } from "./security/audit.ts";
+import assert from "node:assert/strict";
+import test, { after } from "node:test";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentResourceOperation } from "./agent-resource-management.ts";
+
+const testHome = mkdtempSync(join(tmpdir(), "pinory-resource-tool-home-"));
+process.env.PINORY_HOME = join(testHome, "home");
+const { manageAgentResource } = await import("./agent-resource-management.ts");
+const { setExtensionLifecycleCoordinator } = await import("./extension-lifecycle-coordinator.ts");
+const { writeProjectRuntimeSettings } = await import("./project-settings.ts");
+const { clearSecurityRuntime, getSecurityRuntime } = await import("./security/runtime.ts");
+const { writeSourcePermission } = await import("./security/source-permissions.ts");
+const { withSecurityContext } = await import("./security/context.ts");
+const { agentDir } = await import("./paths.ts");
+const { enforceExecutionAsync } = await import("./execution-policy.ts");
+const { callExtensionModuleJson, disposeExtensionModules, extensionModuleStatus } = await import("./extension-module-host.ts");
+const { default: resourceManagement } = await import("./pi-extensions/resource-management/index.ts");
+after(async () => { await flushSecurityAuditLogs(); return rmSync(testHome, { recursive: true, force: true }); });
+
+function fixture(t: test.TestContext, kind: "app" | "plugin" | "skill" = "plugin") {
+  const root = mkdtempSync(join(tmpdir(), "pinory-agent-install-")), projectDir = join(root, "project"), sourcePath = join(projectDir, "source");
+  mkdirSync(sourcePath, { recursive: true });
+  writeProjectRuntimeSettings(projectDir, { executionMode: "project-isolated", approvalMode: "smart" });
+  const events: string[] = [];
+  setExtensionLifecycleCoordinator({
+    async assertReloadable() { events.push("check"); },
+    async stop() { events.push("stop"); },
+    async refresh() { events.push("refresh"); },
+    async restore() { events.push("restore"); },
+    async refreshResourceCatalog() { events.push("catalog"); }
+  });
+  const write = (version = "1") => {
+    if (kind === "skill") writeFileSync(join(sourcePath, "SKILL.md"), "---\nname: editable\ndescription: Example\n---\n" + version);
+    else writeFileSync(join(sourcePath, `${kind}.json`), JSON.stringify({ id: "editable", version,
+      ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost/mcp" } } },
+        apps: [{ id: "main", label: "Example", entry: "ui.html", instanceScope: "project", server: "main", resourceUri: "ui://example/main.html" }] } : {}) }));
+    writeFileSync(join(sourcePath, "ui.html"), "<html>" + version + "</html>");
+    writeFileSync(join(sourcePath, "runtime.mjs"), `export function read(){return {version:${JSON.stringify(version)}}}`);
+  };
+  write();
+  const run = (args: AgentResourceOperation) => manageAgentResource({ projectDir, sessionId: "updater" }, args) as Promise<any>;
+  const target = join(projectDir, ".pi", kind === "app" ? "apps" : kind === "plugin" ? "extensions" : "skills", "editable");
+  t.after(async () => { await disposeExtensionModules(); clearSecurityRuntime(projectDir); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); });
+  return { root, projectDir, sourcePath, target, kind, events, write, run };
+}
+
+for (const kind of ["app", "plugin", "skill"] as const) {
+  test(`${kind}: Agent prepares, installs, exports and updates without login or raw installed-package writes`, async t => {
+    const f = fixture(t, kind), options = { kind, sourcePath: f.sourcePath };
+    const preview = await f.run({ action: "preview", ...options });
+    assert.equal(preview.targetPath, f.target);
+    assert.deepEqual(f.events, []);
+    await f.run({ action: "install", ...options });
+    assert.deepEqual(f.events, kind === "skill" ? ["catalog"] : ["stop", "refresh"]);
+    const list = await f.run({ action: "list", kind });
+    assert.ok(list.installations.some((item: any) => item.path === f.target));
+    writeFileSync(join(f.target, ".env"), "NEVER_EXPORT");
+    mkdirSync(join(f.target, "data")); writeFileSync(join(f.target, "data/private.txt"), "NEVER_EXPORT");
+    writeFileSync(join(f.target, "credentials.txt"), "NEVER_EXPORT");
+    writeFileSync(join(f.target, "package-lock.json"), '{"lockfileVersion":3}');
+    const destination = join(f.projectDir, "editable-source");
+    const exported = await f.run({ action: "export", kind, installedPath: f.target, destination });
+    assert.ok(exported.omittedCount >= 3);
+    assert.equal(existsSync(join(destination, ".env")), false);
+    assert.equal(existsSync(join(destination, "data")), false);
+    assert.equal(existsSync(join(destination, "credentials.txt")), false);
+    assert.ok(existsSync(join(destination, "runtime.mjs")));
+    assert.ok(existsSync(join(destination, "package-lock.json")));
+    await assert.rejects(f.run({ action: "export", kind, installedPath: f.target, destination }), /已存在/);
+    await enforceExecutionAsync({ projectDir: f.projectDir, source: "pi", capability: "file-write",
+      resource: join(f.target, kind === "skill" ? "SKILL.md" : "runtime.mjs") });
+    f.write("2");
+    await assert.rejects(f.run({ action: "install", ...options }), /已存在/);
+    const privateData = join(f.projectDir, ".pi/data", `${kind}.editable`);
+    mkdirSync(privateData, { recursive: true }); writeFileSync(join(privateData, "state.db"), "keep");
+    f.events.length = 0;
+    await f.run({ action: "install", ...options, overwrite: true });
+    assert.equal(readFileSync(join(privateData, "state.db"), "utf8"), "keep");
+    assert.match(readFileSync(join(f.target, "runtime.mjs"), "utf8"), /2/);
+    assert.deepEqual(f.events, kind === "skill" ? ["catalog"] : ["check", "stop", "refresh"]);
+    assert.equal(getSecurityRuntime(f.projectDir).approvals.list().length, 0, "ordinary maintenance adds no approval in smart mode");
+  });
+}
+
+test("updates replace the real loaded worker and rollback stops the failed new worker before restoring", async t => {
+  const f = fixture(t), options = { action: "install" as const, kind: f.kind, sourcePath: f.sourcePath, overwrite: true };
+  writeProjectRuntimeSettings(f.projectDir, { executionMode: "host-unrestricted" });
+  const settingsPath = join(f.projectDir, ".pi/settings.json");
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, "utf8")), plugins: { entries: { editable: { enabled: true } } } }));
+  const call = () => callExtensionModuleJson({ projectDir: f.projectDir, packagePath: f.target, extensionId: "editable", extensionKind: "plugin",
+    entry: join(f.target, "runtime.mjs"), handler: "read", mode: "json", context: { projectDir: f.projectDir } }, {}) as Promise<{ version: string }>;
+  let fail = false;
+  setExtensionLifecycleCoordinator({
+    async stop() { f.events.push("stop"); await disposeExtensionModules(f.target); },
+    async refresh() { f.events.push("refresh:" + (await call()).version); if (fail) throw new Error("new backend failed"); },
+    async restore() { f.events.push("restore:" + (await call()).version); }
+  });
+  await f.run(options); const first = extensionModuleStatus(f.target).instances[0]!.id;
+  assert.equal((await call()).version, "1");
+  f.write("2"); await f.run(options);
+  assert.equal((await call()).version, "2");
+  assert.notEqual(extensionModuleStatus(f.target).instances[0]!.id, first);
+  f.write("3"); fail = true; f.events.length = 0;
+  await assert.rejects(f.run(options), /new backend failed/);
+  assert.deepEqual(f.events, ["stop", "refresh:3", "stop", "restore:2"]);
+  assert.equal((await call()).version, "2");
+  assert.equal(extensionModuleStatus(f.target).instances.length, 1);
+});
+
+test("unsaved or busy resources reject updates before stopping anything", async t => {
+  const f = fixture(t), options = { action: "install" as const, kind: f.kind, sourcePath: f.sourcePath, overwrite: true };
+  await f.run(options); f.write("2"); f.events.length = 0;
+  setExtensionLifecycleCoordinator({
+    async assertReloadable() { throw new Error("unsaved app draft"); },
+    async stop() { f.events.push("stop"); }, async refresh() { f.events.push("refresh"); }, async restore() { f.events.push("restore"); }
+  });
+  await assert.rejects(f.run(options), /unsaved app draft/);
+  assert.deepEqual(f.events, []);
+  assert.match(readFileSync(join(f.target, "runtime.mjs"), "utf8"), /1/);
+});
+
+test("Agent permissions, read-only cooperation, extension identity and global boundaries still apply", async t => {
+  const f = fixture(t), args = { action: "install" as const, kind: f.kind, sourcePath: f.sourcePath };
+  await assert.rejects(f.run({ ...args, scope: "global" }), /项目外访问/);
+  const outside = join(f.root, "outside"); mkdirSync(outside); writeFileSync(join(outside, "plugin.json"), '{"id":"outside"}');
+  await assert.rejects(f.run({ ...args, sourcePath: outside }), /范围|目录/);
+  await assert.rejects(withSecurityContext({ projectDir: f.projectDir, constraints: { readOnly: true } }, () => f.run(args)), /只允许读取/);
+  for (const kind of ["app", "plugin", "skill"] as const) await assert.rejects(withSecurityContext({ projectDir: f.projectDir, chain: [{ kind, id: "caller" }] }, () => f.run(args)), /仅供项目 Agent/);
+  writeSourcePermission(f.projectDir, { kind: "agent", id: "project-agent" }, "files-write", "deny");
+  await assert.rejects(f.run(args), /禁止/);
+  writeSourcePermission(f.projectDir, { kind: "agent", id: "project-agent" }, "files-write", "default");
+  writeSourcePermission(f.projectDir, { kind: "agent", id: "project-agent" }, "files-read", "deny");
+  await assert.rejects(f.run(args), /禁止/);
+  assert.equal(existsSync(f.target), false); assert.deepEqual(f.events, []);
+});
+
+test("package links and protected nested source files cannot become an installation read bypass", async t => {
+  const f = fixture(t), args = { action: "install" as const, kind: f.kind, sourcePath: f.sourcePath };
+  const outside = join(f.root, "outside"); mkdirSync(outside); writeFileSync(join(outside, "private.txt"), "secret");
+  symlinkSync(outside, join(f.sourcePath, "linked"), process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(f.run(args), /链接/);
+  rmSync(join(f.sourcePath, "linked"));
+  mkdirSync(join(f.sourcePath, ".pi")); writeFileSync(join(f.sourcePath, ".pi/auth.json"), "secret");
+  await assert.rejects(f.run(args), /不可读取/);
+  assert.equal(existsSync(f.target), false);
+});
+
+test("global install uses the same transaction only when the Agent can access outside the project", async t => {
+  const f = fixture(t), id = "global-test-" + basenameSafe(f.root);
+  writeFileSync(join(f.sourcePath, "plugin.json"), JSON.stringify({ id }));
+  writeProjectRuntimeSettings(f.projectDir, { executionMode: "host-unrestricted" });
+  const target = join(agentDir, "extensions", id);
+  t.after(async () => { await flushSecurityAuditLogs(); return rmSync(target, { recursive: true, force: true }); });
+  await f.run({ action: "install", kind: "plugin", sourcePath: f.sourcePath, scope: "global" });
+  assert.ok(existsSync(join(target, "plugin.json")));
+  await assert.doesNotReject(enforceExecutionAsync({ projectDir: f.projectDir, source: "pi", capability: "file-write", resource: join(target, "runtime.mjs") }));
+});
+
+
+function basenameSafe(path: string) { return path.split(/[\\/]/).at(-1)!.toLowerCase(); }
+
+test("maintenance tool has one stable schema and performs no discovery during registration", () => {
+  const tools: unknown[] = [];
+  const pi = { registerTool(tool: unknown) { tools.push(tool); }, on() { throw new Error("No prompt injection needed"); } } as unknown as ExtensionAPI;
+  resourceManagement(pi); resourceManagement(pi);
+  assert.equal(tools.length, 2);
+  assert.equal(JSON.stringify(tools[0]), JSON.stringify(tools[1]));
+  assert.equal((tools[0] as { name: string }).name, "manage_resource");
+});
+
+test("single-file Pi plugins keep their filename identity through staging and export", async t => {
+  const f = fixture(t), sourcePath = join(f.projectDir, "plain-plugin.js");
+  writeFileSync(sourcePath, "export default function extension() {};");
+  const installed = await f.run({ action: "install", kind: "plugin", sourcePath });
+  assert.equal(installed.preview.id, "plain-plugin");
+  const exported = await f.run({ action: "export", kind: "plugin", installedPath: installed.preview.targetPath, destination: "plain-draft" });
+  assert.match(readFileSync(exported.sourcePath, "utf8"), /extension/);
+  await f.run({ action: "install", kind: "plugin", sourcePath: exported.sourcePath, overwrite: true });
+});
+
+test("manual approval uses Agent file-write permission and cancellation leaves the package untouched", async t => {
+  const f = fixture(t), runtime = getSecurityRuntime(f.projectDir);
+  writeProjectRuntimeSettings(f.projectDir, { approvalMode: "manual" });
+  const controller = new AbortController();
+  const pending = manageAgentResource({ projectDir: f.projectDir, sessionId: "manual", signal: controller.signal },
+    { action: "install", kind: "plugin", sourcePath: f.sourcePath });
+  const cancelled = assert.rejects(pending, /取消/);
+  const deadline = Date.now() + 3000;
+  while (!runtime.approvals.list().length) {
+    assert.ok(Date.now() < deadline, "No file-write approval appeared");
+    await new Promise<void>(done => setImmediate(done));
+  }
+  assert.equal(runtime.approvals.list().length, 1);
+  assert.equal(runtime.approvals.list()[0]!.request.capability, "fs.write");
+  controller.abort(); await cancelled;
+  assert.equal(existsSync(f.target), false); assert.deepEqual(f.events, []);
+});
+
+test("installation parents cannot redirect a project update into an external directory", async t => {
+  const f = fixture(t), outside = join(f.root, "external-installations"), folder = join(f.projectDir, ".pi/extensions");
+  mkdirSync(outside);
+  symlinkSync(outside, folder, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(f.run({ action: "install", kind: "plugin", sourcePath: f.sourcePath }), /链接/);
+  assert.equal(existsSync(join(outside, "editable")), false);
+  assert.deepEqual(f.events, []);
+});
+
+test("native Pi completes four maintenance tool rounds with an unchanged system/tool prefix", async t => {
+  const f = fixture(t);
+  const { fauxProvider, fauxAssistantMessage, fauxToolCall } = await import("@earendil-works/pi-ai");
+  const { createAgentSessionServices, createAgentSessionFromServices, ModelRuntime, SessionManager, SettingsManager } = await import("@earendil-works/pi-coding-agent");
+  const runtime = await ModelRuntime.create({ modelsPath: null, authPath: join(f.root, "auth.json"), allowModelNetwork: false });
+  const faux = fauxProvider({ provider: "resource-management-fixture", tokensPerSecond: 1_000_000 });
+  runtime.registerNativeProvider(faux.provider);
+  const services = await createAgentSessionServices({ cwd: f.projectDir, agentDir,
+    modelRuntime: runtime, settingsManager: SettingsManager.inMemory({ cacheWarming: "off", compaction: { enabled: false } }),
+    resourceLoaderOptions: { noExtensions: true, noSkills: true, noContextFiles: true, noThemes: true, noPromptTemplates: true,
+      extensionFactories: [resourceManagement] } });
+  const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(f.projectDir), model: faux.getModel() });
+  t.after(() => session.dispose());
+  await session.bindExtensions({});
+  assert.ok(session.getActiveToolNames().includes("manage_resource"));
+  const prefixes: string[] = [], results: { isError?: boolean; content: unknown }[] = [];
+  session.subscribe(event => { if (event.type === "message_end" && event.message.role === "toolResult") results.push(event.message); });
+  async function round(args: AgentResourceOperation) {
+    faux.setResponses([context => {
+      prefixes.push(JSON.stringify(context.messages.filter(message => message.role === "system")));
+      return fauxAssistantMessage([fauxToolCall("manage_resource", args)]);
+    }, fauxAssistantMessage("completed")]);
+    await session.prompt("Perform the specified extension maintenance operation.");
+    assert.equal(results.at(-1)?.isError, false, JSON.stringify(results.at(-1)));
+  }
+  await round({ action: "preview", kind: "plugin", sourcePath: f.sourcePath });
+  await round({ action: "install", kind: "plugin", sourcePath: f.sourcePath });
+  const destination = join(f.projectDir, "maintenance-draft");
+  await round({ action: "export", kind: "plugin", installedPath: f.target, destination });
+  writeFileSync(join(destination, "runtime.mjs"), "export function read(){return {version:'updated-by-native-tool'}}");
+  await round({ action: "install", kind: "plugin", sourcePath: destination, overwrite: true });
+  assert.match(readFileSync(join(f.target, "runtime.mjs"), "utf8"), /updated-by-native-tool/);
+  assert.equal(results.length, 4);
+  assert.equal(faux.state.callCount, 8, "maintenance itself adds no model calls");
+  assert.equal(new Set(prefixes).size, 1, "installed paths and operation state must not rewrite the cached prefix");
+});

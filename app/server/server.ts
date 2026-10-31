@@ -8,23 +8,24 @@ import { writeJsonAtomic } from "../core/json-file.ts";
 import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { gzipSync } from "node:zlib";
-import { handleBrowserApi, invalidateBrowserViewers } from "./browser-api.ts";
+import { invalidateBrowserViewers } from "../builtin-apps/browser/panel.ts";
 import { handleAttachmentApi } from "./attachment-api.ts";
 import { readFileAssociations, updateFileAssociations } from "../core/apps/file-associations.ts";
 import { appOpensFile } from "../shared/file-associations.ts";
+import { clearFileHandoffs } from "../core/apps/file-handoffs.ts";
 import { discoverApps } from "../core/apps/registry.ts";
 import { handleSpeechApi } from "./speech-api.ts";
 import { handleAppApi } from "./app-api.ts";
+import { createRequestLifetime } from "./request-lifecycle.ts";
 import { handleLaunchMetadata } from "./platform-api.ts";
 import { decorateAppLaunchHtml } from "../core/apps/launch.ts";
 import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
-import { invalidateAppConnections, assertAppPackageReloadable, reloadAppConnections } from "../core/apps/service.ts";
+import { invalidateAppConnections, assertAppPackageReloadable, reloadAppConnections, suspendProjectAppRuntimes } from "../core/apps/service.ts";
 import { hasActiveExtensionWork } from "../core/extension-ai.ts";
 import { currentSecurityContext } from "../core/security/context.ts";
-import { upgradeBrowserDisplay } from "./browser-display-bridge.ts";
 import { upgradeAppEvents } from "./app-event-bridge.ts";
 import { upgradeExtensionBusiness } from "./extension-websocket-bridge.ts";
-import { revokeBrowserPlugin, stopBrowserServices } from "../core/browser/service.ts";
+import { revokeBrowserPlugin, stopBrowserServices } from "../builtin-apps/browser/service.ts";
 import { createHmac, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,7 +35,7 @@ import { dispatchAgentCommand } from "./agent-command.ts";
 import { readCapabilityModelDetails } from "../shared/media-capabilities.ts";
 import { fetchProviderModelCatalog, saveDefaultChatModel } from "../core/model-config.ts";
 import { registerConfiguredVirtualModels } from "../core/model-routing.ts";
-import { assertCapabilityModelProtocols, deleteProviderConfig, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
+import { assertCapabilityModelProtocols, deleteProviderConfig, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type ModelConfigScope, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
 import { inputCountingStatuses } from "../core/input-counting-status.ts";
 import { SseWriter } from "./sse-writer.ts";
 import { flushSecurityAuditLogs } from "../core/security/audit.ts";
@@ -50,7 +51,7 @@ import {
   resourceSkillsDir,
   piCli,
   piPackageDir,
-  sessionDir
+  projectSessionDir
 } from "../core/paths.ts";
 import {
   addProject,
@@ -74,10 +75,12 @@ import {
 } from "../core/plugin-manifest.ts";
 import { discoverPluginResources } from "../core/plugin-discovery.ts";
 import type { McpServerPlan } from "../core/mcp-plan.ts";
-import { isApprovalMode, isApprovalTimeoutMs, isDirectoryRestrictionMode, isExecutionProfile, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
-import { applyResourceImport, previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
+import { isExecutionMode } from "../shared/execution-mode.ts";
+import { isApprovalMode, isApprovalTimeoutMs, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
+import { assertResourceScopeAllowed } from "../core/resource-scope.ts";
+import { previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
 import { PluginTransactionError } from "../core/plugin-transaction.ts";
-import { setExtensionLifecycleCoordinator } from "../core/extension-lifecycle-coordinator.ts";
+import { importManagedResource, setExtensionLifecycleCoordinator } from "../core/extension-lifecycle-coordinator.ts";
 import { cleanupOrphanedMcpWorkers, listMcpRuntimes, stopMcpRuntimes } from "../core/mcp-runtime-registry.ts";
 import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
 import { isSameOrInsideDirectory, normalizePathInput, pathKey } from "../core/path-utils.ts";
@@ -128,9 +131,12 @@ import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./web-host-
 import { getSecurityRuntime } from "../core/security/runtime.ts";
 import { decideExtensionPermission } from "../core/security/permission-settings.ts";
 import { authorizeExecutionAsync } from "../core/execution-policy.ts";
-import { ExecutionRunner } from "../core/security/runner.ts";
-import { runnerConfigStore } from "../core/security/runner-config.ts";
-import { runnerConfigurationStatus, checkContainerRunner } from "../core/security/runner-probe.ts";
+import { ExecutionRunner, resolveContainerRuntime, stopManagedExecutions } from "../core/security/runner.ts";
+import { runnerConfigStore, validateRunnerConfig } from "../core/security/runner-config.ts";
+import { projectContainers } from "../core/security/sandbox/project-containers.ts";
+import { runnerConfigurationStatus, checkSandboxRunner } from "../core/security/runner-probe.ts";
+import { invalidateSharedMcpRuntimesForScope } from "../core/mcp-runtime-coordinator.ts";
+import { beginProjectTransition, registerProjectContainerTransitionHandler } from "../core/project-execution-gate.ts";
 
 const host = process.env.PINORY_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PINORY_PORT ?? "30143", 10);
@@ -190,17 +196,21 @@ setExtensionLifecycleCoordinator({
   },
   stop: (options) => stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind, options.reason),
   async refresh(options) {
-    await refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
+    return refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
   },
   async restore(options) {
     await stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind);
     await refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
+  },
+  async refreshResourceCatalog(options) {
+    if (options.scope === "global") await invalidateRpcSessions();
+    else await invalidateRpcSessionsForProject(options.projectDir);
   }
 });
 
 ensurePinoryRuntimeDirs();
 Object.assign(process.env, createPinoryEnvironment());
-process.env.PINORY_SECRET_BROKER_URL ??= process.env.PINORY_SECRET_BROKER_URL ?? `http://127.0.0.1:${port}`;
+process.env.PINORY_SECRET_BROKER_URL ??= `http://127.0.0.1:${port}`;
 configureSecretBroker(new SecretBroker((projectPath, secretRef, options) => secretProviderRegistry.resolve(projectPath, secretRef, options), undefined, undefined, projectSecretAuthorization, {
   async ensure(runtime, pending) {
     try {
@@ -253,7 +263,7 @@ try {
 
 server.on("upgrade", (request, socket, head) => {
   rejectDisallowedWebUpgrade(request, socket, webAccess);
-  if (!socket.destroyed && !upgradeAppEvents(request, socket, head) && !upgradeBrowserDisplay(request, socket, head)
+  if (!socket.destroyed && !upgradeAppEvents(request, socket, head)
     && !upgradeExtensionBusiness(request, socket, head, { findProject, authenticated: request => {
       const settings = readAppAuthSettings();
       return settings.mode === "none" || isLocalRequest(request) || isAuthCookieValid(request, settings);
@@ -262,6 +272,11 @@ server.on("upgrade", (request, socket, head) => {
 server.listen(port, host, () => {
   console.log(`Pinory server listening on http://${host}:${port}`);
   void (async () => {
+    const engine = resolveContainerRuntime();
+    if (engine) {
+      try { await projectContainers.cleanupAbandoned(engine); }
+      catch (error) { console.warn("Project environment cleanup unavailable", error); }
+    }
     await (await import("../core/extension-background.ts")).startExtensionBackground();
     scheduleStartupProjectPluginServices();
   })().catch(error => console.warn("Background scheduling unavailable", error));
@@ -302,6 +317,42 @@ async function invalidateRpcSessions(): Promise<void> {
   await invalidateSessions();
 }
 
+async function stopProjectExecutionServices(projectDir: string): Promise<void> {
+  const transition = beginProjectTransition(projectDir);
+  await transition.ready;
+  try {
+    await quiesceProjectExecutionServices(projectDir, { closing: true });
+  } finally { transition.release(); }
+}
+
+/** Stop idle project services only after submitted work has drained at the gate. */
+async function quiesceProjectExecutionServices(projectDir: string, options: {
+  closing?: boolean;
+  closeContainer?: boolean;
+  preservePendingStarts?: boolean;
+} = {}): Promise<void> {
+  const { closing = false, closeContainer = true, preservePendingStarts = false } = options;
+  if (closing) clearFileHandoffs(projectDir);
+  if (preservePendingStarts) await suspendProjectAppRuntimes(projectDir);
+  else invalidateAppConnections(undefined, projectDir);
+  await invalidateSharedMcpRuntimesForScope(pathKey(projectDir), { preservePendingStarts });
+  await stopBrowserServices(projectDir, preservePendingStarts);
+  await stopProjectPluginServicesForProject(projectDir, "reload", { preservePendingStarts });
+  await disposeExtensionModules(undefined, projectDir, { preservePendingStarts });
+  await invalidateRpcSessionsForProject(projectDir);
+  await stopManagedExecutions(projectDir, { preservePendingStarts });
+  if (closeContainer) await projectContainers.closeProject(projectDir);
+}
+
+registerProjectContainerTransitionHandler(async (projectDir, apply) => {
+  // Drain active calls at the project gate, then let long-lived workers release
+  // browser profiles and MCP transports before the old container is removed.
+  await quiesceProjectExecutionServices(projectDir, { closeContainer: false, preservePendingStarts: true });
+  await apply();
+  const project = listProjects().find(item => pathKey(item.path) === pathKey(projectDir));
+  if (project) scheduleProjectPluginServicesReconcile([project], "reload");
+});
+
 async function invalidateRpcSessionsForProject(projectDir: string): Promise<void> {
   const managerPromise = loadedRpcManager();
   if (!managerPromise) return;
@@ -309,20 +360,20 @@ async function invalidateRpcSessionsForProject(projectDir: string): Promise<void
   await invalidateSessions(projectDir);
 }
 
-async function applyModelConfigChange(before: ReturnType<typeof readModelsConfig>, after: ReturnType<typeof readModelsConfig>) {
+async function applyModelConfigChange(before: ReturnType<typeof readModelsConfig>, after: ReturnType<typeof readModelsConfig>, projectDir?: string) {
   const { classifyModelConfigChange } = await import('../core/model-config-changes.ts');
   const change = classifyModelConfigChange(before, after);
   const managerPromise = loadedRpcManager();
   if (managerPromise) {
     const { applyRpcModelConfigChange } = await managerPromise;
-    await applyRpcModelConfigChange(change);
+    await applyRpcModelConfigChange(change, projectDir);
   }
   return change.runtimeProviders.length ? 'affected' : change.metadataProviders.length ? 'metadata' : 'none';
 }
 
-async function resolveSessionPath(sessionId: string): Promise<string | null> {
+async function resolveSessionPath(sessionId: string, projectDir: string): Promise<string | null> {
   const { resolveSessionPath: resolvePath } = await loadSessionReader();
-  return resolvePath(sessionId);
+  return resolvePath(sessionId, projectDir);
 }
 
 async function getLoadedRpcSession(sessionId: string) {
@@ -330,6 +381,14 @@ async function getLoadedRpcSession(sessionId: string) {
   if (!managerPromise) return undefined;
   const { getRpcSession: readRpcSession } = await managerPromise;
   return readRpcSession(sessionId);
+}
+
+function assertProjectManagementAllowed(permissionProjectId?: string): void {
+  const projectDir = currentSecurityContext()?.projectDir
+    ?? (permissionProjectId ? findProject(permissionProjectId)?.path : undefined);
+  if (!projectDir) throw new HttpError(400, "项目管理需要有效的当前权限项目。");
+  try { assertResourceScopeAllowed(projectDir, "global", "新建和删除项目"); }
+  catch (error) { throw new HttpError(403, error instanceof Error ? error.message : String(error)); }
 }
 
 async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -388,13 +447,20 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/bootstrap" && request.method === "GET") {
     const projects = listProjects();
-    const activeProject = projects[0];
+    const requestedProjectId = url.searchParams.get("projectId");
+    const activeProject = requestedProjectId
+      ? projects.find(project => project.id === requestedProjectId)
+      : projects[0];
+    if (requestedProjectId && !activeProject) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
     const health = await getHealth();
     const sessions = activeProject ? listSessions(activeProject.id) : [];
     const files = activeProject ? listProjectFiles(activeProject.id) : [];
     if (activeProject) scheduleProjectEntryServices(activeProject, "startup");
     const messagePage = createMessagePage([], undefined, defaultMessageLimit, maxMessageLimit);
-    const bootstrap: BootstrapResponse = { health, projects, sessions, files, messages: messagePage.messages, messagePage };
+    const bootstrap: BootstrapResponse = { health, projects, projectId: activeProject?.id ?? "", sessions, files, messages: messagePage.messages, messagePage };
     sendJson(response, 200, bootstrap);
     scheduleRuntimePreload();
     return;
@@ -516,13 +582,13 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   const agentSessionEventMatch = pathname.match(/^\/api\/agent\/([^/]+)\/events$/);
   if (agentSessionEventMatch && request.method === "GET") {
-    await handleAgentSessionEvents(decodeURIComponent(agentSessionEventMatch[1]), request, response);
+    await handleAgentSessionEvents(decodeURIComponent(agentSessionEventMatch[1]), request, response, url);
     return;
   }
 
   const agentSessionMatch = pathname.match(/^\/api\/agent\/([^/]+)$/);
   if (agentSessionMatch && (request.method === "GET" || request.method === "POST")) {
-    await handleAgentSessionRequest(request, response, decodeURIComponent(agentSessionMatch[1]));
+    await handleAgentSessionRequest(request, response, decodeURIComponent(agentSessionMatch[1]), url);
     return;
   }
 
@@ -532,6 +598,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (pathname === "/api/default-cwd" && request.method === "POST") {
+    const body = await readJsonBody(request);
+    assertProjectManagementAllowed(readOptionalString(body, "permissionProjectId"));
     sendJson(response, 200, { cwd: createDefaultCwd(), home: appHomeDir });
     return;
   }
@@ -560,6 +628,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/projects" && request.method === "POST") {
     const body = await readJsonBody(request);
+    assertProjectManagementAllowed(readOptionalString(body, "permissionProjectId"));
     const project = addProject(readString(body, "path"), readOptionalString(body, "name"));
     scheduleProjectPluginServicesReconcile([project], "reload");
     sendJson(response, 200, { project });
@@ -584,8 +653,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
     const projectId = readString(body, "projectId");
     const target = findProject(projectId);
-    if (target) await stopProjectPluginServicesForProject(target.path, "project-delete");
+    if (!target) throw new HttpError(404, "项目不存在。");
+    assertProjectManagementAllowed(readOptionalString(body, "permissionProjectId"));
+    await stopProjectExecutionServices(target.path);
     await destroyAllRpcSessions();
+    await flushSecurityAuditLogs();
     const projects = deleteProject(projectId, mode);
     scheduleProjectPluginServicesReconcile(projects, "reload");
     sendJson(response, 200, { projects });
@@ -639,7 +711,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const sessionId = url.searchParams.get("sessionId")?.trim() ?? "";
-    const sessionPath = sessionId ? await resolveSessionPath(sessionId) : null;
+    const sessionPath = sessionId ? await resolveSessionPath(sessionId, project.path) : null;
     const sessionInfo = sessionPath ? readSessionFileInfo(sessionPath) : undefined;
     const projectSessionPath = sessionPath && sessionInfo?.cwd && pathKey(sessionInfo.cwd) === pathKey(project.path)
       ? sessionPath
@@ -663,7 +735,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const sessionId = url.searchParams.get("sessionId")?.trim() ?? "";
-    const sessionPath = sessionId ? await resolveSessionPath(sessionId) : null;
+    const sessionPath = sessionId ? await resolveSessionPath(sessionId, project.path) : null;
     const sessionInfo = sessionPath ? readSessionFileInfo(sessionPath) : undefined;
     if (!sessionPath || !sessionInfo?.cwd || pathKey(sessionInfo.cwd) !== pathKey(project.path)) {
       sendJson(response, 404, { error: "Session not found in project" });
@@ -762,25 +834,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sourcePath: readString(body, "sourcePath"),
       projectDir: project.path
     };
-    let mcpToolCache: Awaited<ReturnType<typeof refreshProjectMcpToolCaches>> = [];
     let applied;
     try {
-      applied = await applyResourceImport({
+      applied = await importManagedResource({
         ...importOptions,
-        overwrite: readOptionalBoolean(body, "overwrite") ?? false,
-        stopResources: async (preview) => {
-          if (preview.kind === "skill") return;
-          await stopExtensionResourcesForMutation(project.path, preview.scope, preview.id, preview.targetPath, preview.kind);
-        },
-        refresh: async (preview) => {
-          if (preview.kind === "skill") return;
-          mcpToolCache = await refreshExtensionAfterMutation(project.path, preview.scope, preview.id, preview.targetPath, true, preview.kind);
-        },
-        restoreAfterRollback: async (preview) => {
-          if (preview.kind === "skill") return;
-          await stopExtensionResourcesForMutation(project.path, preview.scope, preview.id, preview.targetPath, preview.kind);
-          await refreshExtensionAfterMutation(project.path, preview.scope, preview.id, preview.targetPath, true, preview.kind);
-        }
+        overwrite: readOptionalBoolean(body, "overwrite") ?? false
       });
     } catch (error) {
       if (error instanceof PluginTransactionError) {
@@ -789,11 +847,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       }
       throw error;
     }
-    await invalidateRpcSessions();
     sendJson(response, 200, {
       preview: applied.preview,
       transaction: applied.transaction,
-      mcpToolCache,
+      mcpToolCache: applied.mcpToolCache,
       resources: await listResources(project.path),
       skills: await listSkills(project.path)
     });
@@ -1040,11 +1097,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (extensionHttp) {
     const project = findProject(decodeURIComponent(extensionHttp[2]!));
     if (!project) { sendJson(response, 404, { error: "Project not found" }); return; }
-    const controller = new AbortController();
-    response.once("close", () => { if (!response.writableFinished) controller.abort(); });
-    await callExtensionHttpApi({ projectDir: project.path, extensionKind: extensionHttp[1] as "app" | "plugin",
-      extensionId: decodeURIComponent(extensionHttp[3]!), apiId: decodeURIComponent(extensionHttp[4]!),
-      request, response, url, businessPath: extensionHttp[5] ?? "/", signal: controller.signal });
+    const lifetime = createRequestLifetime(request, response);
+    try {
+      await callExtensionHttpApi({ projectDir: project.path, extensionKind: extensionHttp[1] as "app" | "plugin",
+        extensionId: decodeURIComponent(extensionHttp[3]!), apiId: decodeURIComponent(extensionHttp[4]!),
+        request, response, url, businessPath: extensionHttp[5] ?? "/", signal: lifetime.signal });
+    } catch (error) {
+      if (!lifetime.timedOut) throw error;
+      if (!response.headersSent && !response.destroyed) sendJson(response, 504, { error: "Extension HTTP request timed out" });
+      else if (!response.destroyed) response.destroy();
+    } finally { lifetime.dispose(); }
     return;
   }
 
@@ -1140,7 +1202,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/skills/install" && request.method === "POST") {
     const body = await readJsonBody(request);
     const project = findProjectOrDefault(readOptionalString(body, "projectId"));
-    await installSkill(readString(body, "package"), readOptionalString(body, "scope") === "project" ? "project" : "global", project?.path);
+    if (!project) throw new HttpError(404, "项目不存在。");
+    const rawScope = readOptionalString(body, "scope") ?? "project";
+    if (rawScope !== "project" && rawScope !== "global") throw new HttpError(400, "scope 必须是 project 或 global");
+    assertResourceScopeAllowed(project.path, rawScope, "Skill 安装");
+    await installSkill(readString(body, "package"), rawScope, project.path);
     sendJson(response, 200, { success: true });
     return;
   }
@@ -1153,19 +1219,18 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/project-runtime-settings" && request.method === "PATCH") {
     const body = await readJsonBody(request);
+    if (Object.keys(body).some(key => !["projectId", "executionMode", "approvalMode", "approvalTimeoutMs"].includes(key))) {
+      sendJson(response, 400, { error: "项目执行设置包含未知字段" });
+      return;
+    }
     const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     if (!project) {
       sendJson(response, 404, { error: "Project not found" });
       return;
     }
-    const directoryRestriction = readOptionalString(body, "directoryRestriction");
-    if (directoryRestriction !== undefined && !isDirectoryRestrictionMode(directoryRestriction)) {
-      sendJson(response, 400, { error: "directoryRestriction 必须是 unrestricted 或 project" });
-      return;
-    }
-    const executionProfile = readOptionalString(body, "executionProfile");
-    if (executionProfile !== undefined && !isExecutionProfile(executionProfile)) {
-      sendJson(response, 400, { error: "executionProfile 必须是 trusted-local 或 isolated-strict" });
+    const executionMode = readOptionalString(body, "executionMode");
+    if (executionMode !== undefined && !isExecutionMode(executionMode)) {
+      sendJson(response, 400, { error: "executionMode 必须是 project-isolated 或 host-unrestricted" });
       return;
     }
     const approvalMode = readOptionalString(body, "approvalMode");
@@ -1178,10 +1243,28 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 400, { error: "approvalTimeoutMs 必须是 10000 到 300000 之间的整数" });
       return;
     }
-    const settings = writeProjectRuntimeSettings(project.path, { directoryRestriction, executionProfile, approvalMode, approvalTimeoutMs });
-    getSecurityRuntime(project.path, settings);
-    await invalidateRpcSessions();
-    sendJson(response, 200, settings);
+    const previous = readProjectRuntimeSettings(project.path);
+    const boundaryChanged = executionMode !== undefined && previous.executionMode !== executionMode;
+    const transition = boundaryChanged ? beginProjectTransition(project.path) : undefined;
+    let reloaded = false;
+    try {
+      if (transition) {
+        await transition.ready;
+        await quiesceProjectExecutionServices(project.path);
+      }
+      const settings = writeProjectRuntimeSettings(project.path, { executionMode, approvalMode, approvalTimeoutMs });
+      getSecurityRuntime(project.path, settings);
+      if (previous.executionMode !== settings.executionMode) {
+        scheduleProjectPluginServicesReconcile([project], "reload");
+        reloaded = true;
+      }
+      sendJson(response, 200, settings);
+    } finally {
+      if (transition) {
+        if (!reloaded) scheduleProjectPluginServicesReconcile([project], "reload");
+        transition.release();
+      }
+    }
     return;
   }
 
@@ -1239,7 +1322,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (!project) throw new HttpError(404, "Project not found");
     try {
       const { importSessionJsonl } = await import("../core/session-transfer.ts");
-      const result = importSessionJsonl(readString(body, "content"), project.path, sessionDir);
+      const result = importSessionJsonl(readString(body, "content"), project.path, projectSessionDir(project.path));
       const { cacheSessionPath } = await import("../core/session-reader.ts");
       cacheSessionPath(result.sessionId, result.sessionFile);
       sendJson(response, 200, { sessionId: result.sessionId });
@@ -1261,7 +1344,9 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   const sessionExportMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/export$/);
   if (sessionExportMatch && request.method === "GET") {
-    await handleSessionExport(response, decodeURIComponent(sessionExportMatch[1]), url.searchParams.get("format") === "jsonl" ? "jsonl" : "html");
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) throw new HttpError(404, "Project not found");
+    await handleSessionExport(response, decodeURIComponent(sessionExportMatch[1]), project.path, url.searchParams.get("format") === "jsonl" ? "jsonl" : "html");
     return;
   }
 
@@ -1272,7 +1357,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/models-config" && request.method === "GET") {
     const project = findProjectOrDefault(url.searchParams.get("projectId"));
-    const config = withProjectCapabilityModelSettings(readModelsConfig(), project?.path);
+    const scope = readModelConfigScope(url.searchParams.get("scope"));
+    const config = withProjectCapabilityModelSettings(readModelsConfig(project?.path, scope), scope === "project" ? project?.path : undefined);
     try {
       const auth = await readModelsAuthState();
       const authByProvider = new Map(auth.providers.map((item) => [item.providerId, item]));
@@ -1307,10 +1393,6 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
   })) return;
 
-  if (pathname === "/api/browser" && request.method === "POST") {
-    sendJson(response, 200, await handleBrowserApi(await readJsonBody(request)), noStoreHeaders());
-    return;
-  }
 
   if (pathname === "/api/security/runner-status" && request.method === "GET") {
     sendJson(response, 200, runnerConfigurationStatus(), noStoreHeaders());
@@ -1319,14 +1401,29 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/security/runner-config" && request.method === "POST") {
     try {
-      runnerConfigStore.save(await readJsonBody(request));
+      const config = validateRunnerConfig(await readJsonBody(request));
+      const previous = runnerConfigStore.read();
+      if (JSON.stringify(previous) !== JSON.stringify(config)) {
+        const projects = listProjects();
+        const transitions = projects.map(project => ({ project, transition: beginProjectTransition(project.path) }));
+        try {
+          await Promise.all(transitions.map(item => item.transition.ready));
+          await Promise.all(projects.map(project => quiesceProjectExecutionServices(project.path)));
+          runnerConfigStore.save(config);
+        } finally {
+          scheduleProjectPluginServicesReconcile(projects, "reload");
+          for (const item of transitions) item.transition.release();
+        }
+      } else {
+        runnerConfigStore.save(config);
+      }
       sendJson(response, 200, runnerConfigurationStatus(), noStoreHeaders());
     } catch (error) { sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) }); }
     return;
   }
 
   if (pathname === "/api/security/runner-check" && request.method === "POST") {
-    sendJson(response, 200, await checkContainerRunner(), noStoreHeaders());
+    sendJson(response, 200, await checkSandboxRunner(), noStoreHeaders());
     return;
   }
 
@@ -1468,7 +1565,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/models-config/provider" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const before = readModelsConfig();
+    const target = resolveModelConfigTarget(body);
+    const before = readModelsConfig(target.projectDir, target.scope);
     const config = saveProviderConfig({
       originalName: readOptionalString(body, "originalName"),
       name: readString(body, "name"),
@@ -1481,8 +1579,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       supportsDeveloperRole: readOptionalBoolean(body, "supportsDeveloperRole"),
       ...(typeof body.developerRoleMode === "string" ? { developerRoleMode: readDeveloperRoleMode(body, "developerRoleMode") } : {}),
       models: readModelConfigModels(body, "models")
-    });
-    const updateScope = await applyModelConfigChange(before, config);
+    }, target.path, target.projectDir);
+    const updateScope = await applyModelConfigChange(before, config, target.projectDir);
     const auth = await readModelsAuthState().catch(() => ({ providers: [] }));
     const authByProvider = new Map(auth.providers.map((item) => [item.providerId, item]));
     sendJson(response, 200, { config: { ...config, providers: config.providers.map((provider) => ({ ...provider, auth: authByProvider.get(provider.name) })) }, updateScope });
@@ -1491,9 +1589,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/models-config/provider" && request.method === "DELETE") {
     const body = await readJsonBody(request);
-    const before = readModelsConfig();
-    const config = deleteProviderConfig(readString(body, "name"));
-    const updateScope = await applyModelConfigChange(before, config);
+    const target = resolveModelConfigTarget(body);
+    const before = readModelsConfig(target.projectDir, target.scope);
+    const config = deleteProviderConfig(readString(body, "name"), target.path, target.projectDir);
+    const updateScope = await applyModelConfigChange(before, config, target.projectDir);
     const auth = await readModelsAuthState().catch(() => ({ providers: [] }));
     const authByProvider = new Map(auth.providers.map((item) => [item.providerId, item]));
     sendJson(response, 200, { config: { ...config, providers: config.providers.map((provider) => ({ ...provider, auth: authByProvider.get(provider.name) })) }, updateScope });
@@ -1503,7 +1602,8 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   if (pathname === "/api/models-config/capabilities" && request.method === "POST") {
     const body = await readJsonBody(request);
     const project = findProjectOrDefault(readOptionalString(body, "projectId"));
-    const before = readModelsConfig();
+    const target = resolveModelConfigTarget(body);
+    const before = readModelsConfig(target.projectDir, target.scope);
     let capabilityModels: UiModelCapabilityGroups;
     try {
       capabilityModels = readCapabilityModelGroups(body, "capabilityModels");
@@ -1511,7 +1611,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     } catch (error) {
       throw new HttpError(400, error instanceof Error ? error.message : String(error));
     }
-    const previousDisabled = project ? readProjectRuntimeSettings(project.path).disabledCapabilityTools : [];
+    const previousDisabled = target.scope === "project" && project ? readProjectRuntimeSettings(project.path).disabledCapabilityTools : [];
     const nextDisabled = readOptionalStringArray(body, "disabledCapabilityTools") ?? previousDisabled;
     if (Object.hasOwn(body, 'defaultChatModel')) {
       const value = body.defaultChatModel;
@@ -1519,24 +1619,24 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       const provider = value === null ? '' : readString(value, 'provider');
       const modelId = value === null ? '' : readString(value, 'modelId');
       if ((provider || modelId) && !before.providers.some(item => item.name === provider && item.models.some(model => model.id === modelId))) throw new HttpError(400, '默认聊天模型必须是已保存的模型');
-      if (provider !== (before.defaultChatModel?.provider ?? '') || modelId !== (before.defaultChatModel?.modelId ?? '')) saveDefaultChatModel(provider, modelId);
+      if (provider !== (before.defaultChatModel?.provider ?? '') || modelId !== (before.defaultChatModel?.modelId ?? '')) saveDefaultChatModel(provider, modelId, target.scope === "project" ? target.projectDir : undefined);
     }
     const config = saveCapabilityModelsConfig({
       capabilityModels
-    });
+    }, target.path, target.projectDir);
     const changedKinds = (Object.keys(capabilityModels) as UiModelCapabilityKind[]).filter(kind => Boolean(before.capabilityModels[kind].models.length) !== Boolean(config.capabilityModels[kind].models.length));
     const managerPromise = loadedRpcManager();
     if (changedKinds.length && managerPromise) {
       const { invalidateRpcSessionsForCapabilities } = await managerPromise;
       await invalidateRpcSessionsForCapabilities(changedKinds);
     }
-    if (project) {
+    if (target.scope === "project" && project) {
       if (JSON.stringify([...previousDisabled].sort()) !== JSON.stringify([...nextDisabled].sort())) {
         writeProjectRuntimeSettings(project.path, { disabledCapabilityTools: nextDisabled });
         await invalidateRpcSessionsForProject(project.path);
       }
     }
-    sendJson(response, 200, { config: withProjectCapabilityModelSettings(config, project?.path) });
+    sendJson(response, 200, { config: withProjectCapabilityModelSettings(config, target.scope === "project" ? project?.path : undefined) });
     return;
   }
 
@@ -1578,15 +1678,32 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   sendJson(response, 404, { error: "Not found" });
 }
 
+function resolveModelConfigTarget(body: Record<string, unknown>) {
+  const project = findProjectOrDefault(readOptionalString(body, "projectId"));
+  const scope = readModelConfigScope(body.scope);
+  if (scope === "project" && !project) throw new HttpError(400, "项目模型配置需要有效项目");
+  if (!project) throw new HttpError(400, "修改模型配置需要有效项目");
+  if (scope === "global") {
+    try { assertResourceScopeAllowed(project.path, "global", "全局模型配置"); }
+    catch (error) { throw new HttpError(403, error instanceof Error ? error.message : String(error)); }
+  }
+  return { projectDir: scope === "project" ? project?.path : undefined, scope,
+    path: scope === "project" && project ? join(project.path, ".pi", "models.json") : globalModelsFile } as const;
+}
+
+function readModelConfigScope(value: unknown): ModelConfigScope {
+  if (value === undefined || value === null || value === "project") return "project";
+  if (value === "global") return "global";
+  if (value === "system") throw new HttpError(400, "System model configuration is read-only; choose global or project scope for an override");
+  throw new HttpError(400, "Model configuration scope must be global or project");
+}
+
 async function getHealth(): Promise<HealthResponse> {
-  const cwd = listProjects()[0]?.path ?? appHomeDir;
   return {
     ok: true,
     status: "ready",
     piVersion: piPackageVersion,
-    cwd,
     agentDir,
-    sessionDir
   };
 }
 
@@ -1913,7 +2030,7 @@ type ModelsResponse = {
 };
 
 async function readAvailableModels(projectDir = appHomeDir): Promise<ModelsResponse> {
-  const configuredModels = readConfiguredModels();
+  const configuredModels = readConfiguredModels(projectDir);
   if (configuredModels.modelList.length > 0) return configuredModels;
 
   const names = new Map<string, string>();
@@ -1969,13 +2086,13 @@ async function readAvailableModels(projectDir = appHomeDir): Promise<ModelsRespo
   };
 }
 
-function readConfiguredModels(): ModelsResponse {
-  const config = readModelsConfig();
+function readConfiguredModels(projectDir?: string): ModelsResponse {
+  const config = readModelsConfig(projectDir);
   const names = new Map<string, string>();
   const modelList: AvailableModelItem[] = [];
   const thinkingLevels: Record<string, string[]> = {};
   const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
-  let defaultModel = readConfiguredDefaultModel();
+  let defaultModel = config.defaultChatModel ?? null;
 
   for (const provider of config.providers) {
     for (const model of provider.models) {
@@ -2012,22 +2129,6 @@ function readConfiguredModels(): ModelsResponse {
     thinkingLevels,
     thinkingLevelMaps
   };
-}
-
-function readConfiguredDefaultModel(): ModelsResponse["defaultModel"] {
-  const settings = readJsonFile(globalSettingsFile);
-  const provider = isRecord(settings) && typeof settings.defaultProvider === "string" ? settings.defaultProvider : "";
-  const modelId = isRecord(settings) && typeof settings.defaultModel === "string" ? settings.defaultModel : "";
-  return provider && modelId ? { provider, modelId } : null;
-}
-
-function readJsonFile(filePath: string): unknown {
-  if (!existsSync(filePath)) return null;
-  try {
-    return JSON.parse(readFileSync(filePath, "utf8")) as unknown;
-  } catch {
-    return null;
-  }
 }
 
 async function handleNewAgentSession(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -2074,23 +2175,28 @@ async function handleNewAgentSession(request: IncomingMessage, response: ServerR
   }
 }
 
-async function handleSessionFileRequest(request: IncomingMessage, response: ServerResponse, sessionId: string, url?: URL): Promise<void> {
+async function handleSessionFileRequest(request: IncomingMessage, response: ServerResponse, sessionId: string, url: URL): Promise<void> {
   try {
     const { SessionManager } = await loadPiCodingAgent();
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
     if (request.method === "GET") {
-      const filePath = await resolveSessionPath(sessionId);
+      const filePath = await resolveSessionPath(sessionId, project.path);
       if (!filePath) {
         sendJson(response, 404, { error: "Session not found" });
         return;
       }
-      const view = url?.searchParams.get("view");
-      const data = await readSessionData(sessionId, filePath, url?.searchParams.has("includeState") ?? false, view, url ? readIntegerQuery(url, "limit") : undefined);
+      const view = url.searchParams.get("view");
+      const data = await readSessionData(sessionId, filePath, url.searchParams.has("includeState"), view, readIntegerQuery(url, "limit"));
       sendJsonNegotiated(request, response, 200, data);
       return;
     }
 
     const body = request.method === "PATCH" || request.method === "DELETE" ? await readJsonBody(request) : {};
-    const filePath = await resolveSessionPath(sessionId) ?? readSafeSessionPath(body);
+    const filePath = await resolveSessionPath(sessionId, project.path) ?? readSafeSessionPath(body, project.path);
     if (!filePath) {
       sendJson(response, 404, { error: "Session not found" });
       return;
@@ -2098,7 +2204,7 @@ async function handleSessionFileRequest(request: IncomingMessage, response: Serv
 
     if (request.method === "PATCH") {
       const name = readString(body, "name").trim();
-      const manager = SessionManager.open(filePath, sessionDir);
+      const manager = SessionManager.open(filePath, dirname(filePath));
       manager.appendSessionInfo(name);
       sessionReadCache.invalidate(filePath);
       const session = await getLoadedRpcSession(sessionId);
@@ -2126,12 +2232,17 @@ async function handleSessionFileRequest(request: IncomingMessage, response: Serv
 }
 
 async function handleSessionContextRequest(request: IncomingMessage, url: URL, response: ServerResponse, sessionId: string): Promise<void> {
+  const project = findProject(url.searchParams.get("projectId") ?? "");
+  if (!project) {
+    sendJson(response, 404, { error: "Project not found" });
+    return;
+  }
   try {
     const leafId = url.searchParams.has("leafId") ? url.searchParams.get("leafId") : undefined;
     const cursor = url.searchParams.get("cursor") ?? undefined;
     const limit = readIntegerQuery(url, "limit");
     const chatView = url.searchParams.get("view") === "chat";
-    const data = await readSessionContextById(sessionId, leafId, cursor, limit, !chatView);
+    const data = await readSessionContextById(sessionId, project.path, leafId, cursor, limit, !chatView);
     if (chatView) {
       delete data.context.messages;
       delete data.context.entryIds;
@@ -2143,7 +2254,7 @@ async function handleSessionContextRequest(request: IncomingMessage, url: URL, r
   }
 }
 
-async function readSessionContextById(sessionId: string, leafId: string | null | undefined, cursor: string | undefined, limit: number | undefined, includeEntryIds = true): Promise<{
+async function readSessionContextById(sessionId: string, projectDir: string, leafId: string | null | undefined, cursor: string | undefined, limit: number | undefined, includeEntryIds = true): Promise<{
   context: Record<string, JsonValue>;
   messagePage: UiMessagePage;
   total: number;
@@ -2152,7 +2263,7 @@ async function readSessionContextById(sessionId: string, leafId: string | null |
   nextCursor?: string;
   entryIds?: string[];
 }> {
-  const filePath = await resolveSessionPath(sessionId);
+  const filePath = await resolveSessionPath(sessionId, projectDir);
   if (!filePath) throw new Error("Session not found");
   return readSessionContextData(filePath, leafId, cursor, limit, includeEntryIds);
 }
@@ -2252,7 +2363,7 @@ async function readSessionProjection(filePath: string, leafId?: string | null): 
 async function readSessionTreeSnapshot(filePath: string): Promise<Extract<SessionReadCacheValue, { kind: "tree" }>> {
   const value = await sessionReadCache.get(filePath, "tree", async () => {
     const { SessionManager } = await loadPiCodingAgent();
-    const manager = SessionManager.open(filePath, sessionDir);
+    const manager = SessionManager.open(filePath, dirname(filePath));
     const entries = manager.getEntries();
     return {
       kind: "tree" as const,
@@ -2269,7 +2380,7 @@ async function createSessionProjection(
   requestedLeafId?: string | null
 ): Promise<Extract<SessionReadCacheValue, { kind: "messages" }>> {
   const { SessionManager } = await loadPiCodingAgent();
-  const activeManager = SessionManager.open(filePath, sessionDir);
+  const activeManager = SessionManager.open(filePath, dirname(filePath));
   const entries = activeManager.getEntries();
   const leafId = requestedLeafId === undefined
     ? activeManager.getLeafId() ?? entries[entries.length - 1]?.id ?? null
@@ -2302,8 +2413,8 @@ function cloneJsonValue(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value)) as JsonValue;
 }
 
-async function handleSessionExport(response: ServerResponse, sessionId: string, format: "html" | "jsonl" = "html"): Promise<void> {
-  const filePath = await resolveSessionPath(sessionId);
+async function handleSessionExport(response: ServerResponse, sessionId: string, projectDir: string, format: "html" | "jsonl" = "html"): Promise<void> {
+  const filePath = await resolveSessionPath(sessionId, projectDir);
   if (!filePath) {
     sendJson(response, 404, { error: "Session not found" });
     return;
@@ -2313,7 +2424,7 @@ async function handleSessionExport(response: ServerResponse, sessionId: string, 
     const { exportSessionJsonl } = await import("../core/session-transfer.ts");
     const outputPath = join(tmpdir(), `pinory-export-${randomUUID()}.jsonl`);
     try {
-      exportSessionJsonl(SessionManager.open(filePath, sessionDir), outputPath);
+      exportSessionJsonl(SessionManager.open(filePath, dirname(filePath)), outputPath);
       response.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Content-Disposition": `attachment; filename="pi-session-${sessionId}.jsonl"`, "Cache-Control": "no-store" });
       response.end(readFileSync(outputPath));
     } finally { rmSync(outputPath, { force: true }); }
@@ -2328,15 +2439,20 @@ async function handleSessionExport(response: ServerResponse, sessionId: string, 
   mkdirSync(outputDir, { recursive: true });
   const outputPath = join(outputDir, `${randomUUID()}.html`);
   try {
-    await runProcess(process.execPath, [piCli, "--export", filePath, outputPath], projectRoot);
+    await runProcess(process.execPath, [piCli, "--export", filePath, outputPath], projectRoot, projectRoot);
     sendHtmlDownload(response, outputPath, `pi-session-${basename(filePath, ".jsonl")}.html`);
   } finally {
     rmSync(outputPath, { force: true });
   }
 }
 
-async function handleAgentSessionRequest(request: IncomingMessage, response: ServerResponse, sessionId: string): Promise<void> {
+async function handleAgentSessionRequest(request: IncomingMessage, response: ServerResponse, sessionId: string, url: URL): Promise<void> {
   try {
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
     if (request.method === "GET") {
       const managerPromise = loadedRpcManager();
       if (!managerPromise) {
@@ -2345,7 +2461,7 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
       }
       const { getRpcSession } = await managerPromise;
       const session = getRpcSession(sessionId);
-      if (!session?.isAlive()) {
+      if (!session?.isAlive() || pathKey(session.inner.sessionManager.getCwd()) !== pathKey(project.path)) {
         sendJson(response, 200, { running: false });
         return;
       }
@@ -2356,7 +2472,7 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
     const { getRpcSession, startRpcSession } = await loadRpcManager();
     const body = await readJsonBody(request);
     const existing = getRpcSession(sessionId);
-    const filePath = await resolveSessionPath(sessionId);
+    const filePath = await resolveSessionPath(sessionId, project.path);
 
     if (existing?.isAlive()) {
       if (filePath && (existing.isStaleWithSessionFile(filePath) || existing.shouldReloadBeforeCommand())) {
@@ -2373,7 +2489,7 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
     }
 
     const { SessionManager } = await loadPiCodingAgent();
-    const cwd = SessionManager.open(filePath, sessionDir).getHeader()?.cwd ?? process.cwd();
+    const cwd = SessionManager.open(filePath, dirname(filePath)).getHeader()?.cwd ?? process.cwd();
     const { session } = await startRpcSession(sessionId, filePath, cwd);
     sendJson(response, 200, { success: true, data: await dispatchAgentCommand(session, body) ?? null });
   } catch (error) {
@@ -2381,8 +2497,13 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
   }
 }
 
-async function handleAgentSessionEvents(sessionId: string, request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const filePath = await resolveSessionPath(sessionId);
+async function handleAgentSessionEvents(sessionId: string, request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+  const project = findProject(url.searchParams.get("projectId") ?? "");
+  if (!project) {
+    sendText(response, 404, "Project not found");
+    return;
+  }
+  const filePath = await resolveSessionPath(sessionId, project.path);
   if (!filePath) {
     const managerPromise = loadedRpcManager();
     if (!managerPromise) {
@@ -2391,7 +2512,7 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
     }
     const { getRpcSession } = await managerPromise;
     const session = getRpcSession(sessionId);
-    if (!session?.isAlive()) {
+    if (!session?.isAlive() || pathKey(session.inner.sessionManager.getCwd()) !== pathKey(project.path)) {
       sendText(response, 404, "Session not found");
       return;
     }
@@ -2494,11 +2615,11 @@ function normalizeCwd(cwd: string): string {
   return isAbsolute(normalizedInput) ? resolve(normalizedInput) : resolve(normalizedInput);
 }
 
-function readSafeSessionPath(body: Record<string, unknown>): string | null {
+function readSafeSessionPath(body: Record<string, unknown>, projectDir: string): string | null {
   const value = readOptionalString(body, "sessionPath");
   if (!value) return null;
   const resolvedSession = resolve(value);
-  if (!pathInside(sessionDir, resolvedSession)) return null;
+  if (!pathInside(projectSessionDir(projectDir), resolvedSession)) return null;
   return existsSync(resolvedSession) ? resolvedSession : null;
 }
 
@@ -2769,7 +2890,7 @@ function updateExtensionEnabled(options: {
   setPluginEnabled(settings, extensionPluginName(options.path), options.enabled);
   if (!options.enabled) {
     const projects = options.targetScope === "global" ? listProjects() : [{ path: options.projectDir }];
-    for (const project of projects) revokeBrowserPlugin(project.path, extensionPluginName(options.path));
+    for (const project of projects) void revokeBrowserPlugin(project.path, extensionPluginName(options.path)).catch(error => console.warn("Browser caller cleanup failed", error));
   }
 
   writeJsonAtomic(settingsPath, settings);
@@ -2902,7 +3023,7 @@ async function assertSessionBelongsToProject(project: UiProject, sessionId: stri
   const expectedProjectPath = pathKey(project.path);
   const cached = uiPanelSessionOwnershipCache.get(sessionId);
   if (cached && cached.expiresAt > now && cached.projectPath === expectedProjectPath) return;
-  const sessionPath = await resolveSessionPath(sessionId);
+  const sessionPath = await resolveSessionPath(sessionId, project.path);
   const sessionInfo = sessionPath ? readSessionFileInfo(sessionPath) : undefined;
   if (!sessionInfo?.cwd || pathKey(sessionInfo.cwd) !== expectedProjectPath) {
     throw new HttpError(404, "Session not found for project");
@@ -3114,26 +3235,28 @@ async function searchSkills(query: string, limit: number): Promise<SkillSearchRe
 }
 
 async function installSkill(pkg: string, scope: "global" | "project", projectDir: string | undefined): Promise<void> {
+  if (!projectDir) throw new Error("Project not found");
   const trimmed = pkg.trim();
   if (!trimmed) throw new Error("package 不能为空");
+  assertResourceScopeAllowed(projectDir, scope, "Skill 安装");
   const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
   const args = ["exec", "--yes", "skills", "--", "add", trimmed, "-y", "--agent", "pi"];
   if (scope === "global") args.push("-g");
-  const output = await runProcess(npmCmd, args, scope === "project" && projectDir ? projectDir : projectRoot);
+  const output = await runProcess(npmCmd, args, projectDir, projectDir);
   if (!/Installation complete|Installed \d+ skill/i.test(output)) {
     throw new Error("Invalid request");
   }
 }
 
-async function runProcess(command: string, args: string[], cwd: string): Promise<string> {
+async function runProcess(command: string, args: string[], cwd: string, projectDir: string): Promise<string> {
   const authorization = await authorizeExecutionAsync({
-    projectDir: cwd,
+    projectDir,
     capability: "command-execute",
     source: "rpc",
     operation: "server.command",
     resourceKind: "command",
-    resource: command,
-    command,
+    resource: [command, ...args].join(" "),
+    command: [command, ...args].join(" "),
     background: false,
     constraints: {
       cwd,
@@ -3241,8 +3364,7 @@ function readConfigSummary(projectDir: string): UiConfigSummary {
     userDataDir: appHomeDir,
     agentDir,
     projectDir,
-    directoryRestriction: runtimeSettings.directoryRestriction,
-    executionProfile: runtimeSettings.executionProfile,
+    executionMode: runtimeSettings.executionMode,
     approvalMode: runtimeSettings.approvalMode,
     approvalTimeoutMs: runtimeSettings.approvalTimeoutMs,
     globalSettingsPath: globalSettingsFile,
@@ -3344,7 +3466,7 @@ async function stopExtensionResourcesForMutation(
     throw new Error(`Failed to stop MCP workers: ${failedWorkers.map((worker) => `${worker.serverName}: ${worker.lastError ?? "unknown error"}`).join("; ")}`);
   }
   const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
-  for (const project of projects) revokeBrowserPlugin(project.path, pluginId, extensionKind);
+  for (const project of projects) await revokeBrowserPlugin(project.path, pluginId, extensionKind);
   await Promise.all(projects.map((project) => stopProjectExtensionServices(project.path, pluginId, extensionKind, "reload")));
   await invalidateExtensionServerApiModules(pluginPath, scope === "project" ? projectDir : undefined);
   secretUnlocks().cancelRequester(pluginId, scope === "project" ? projectDir : undefined);
@@ -3650,5 +3772,7 @@ async function shutdown(): Promise<void> {
   await secretProviderRegistry.invalidate();
   await destroyAllRpcSessions();
   await flushSecurityAuditLogs();
+  await stopManagedExecutions();
+  await projectContainers.close();
   server.close(() => process.exit(0));
 }

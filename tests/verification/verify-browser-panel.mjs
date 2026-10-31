@@ -6,15 +6,15 @@ import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
 const root = resolve(import.meta.dirname, "../..");
 const output = process.env.PINORY_BROWSER_QA_DIR ?? verificationReport('browser-panel-qa'); mkdirSync(output, { recursive: true });
-const fixtureHtml = '<html><body style="margin:0"><div id="app"></div><script type="module">import {createApp} from "vue";import Panel from "/app/ui/components/BrowserPanel.vue";import "/app/ui/styles.css";createApp(Panel,{projectId:"fixture"}).mount("#app");</script><style>html,body,#app{height:100%;--bg:#fff;--panel-bg:#fff;--text-primary:#172033;--border-color:#d1d5db;--input-bg:#f8fafc}</style></body></html>';
-const browser = await chromium.launch({ executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE ?? join(root, "runtime/browsers/fingerprint-chromium/chrome.exe"), headless: true });
+const fixtureHtml = '<html><body style="margin:0"><div id="app"></div><script type="module">import {createApp} from "vue";import Panel from "/resources/apps/pinory-browser/ui/Browser.vue";import {installBrowserClient} from "/resources/apps/pinory-browser/ui/client.ts";import "/resources/apps/pinory-browser/ui/styles.css";installBrowserClient({httpUrl:()=>"/api/apps/view/fixture/_api/browser"});createApp(Panel,{projectId:"fixture"}).mount("#app");</script><style>html,body,#app{height:100%;--bg:#fff;--panel-bg:#fff;--text-primary:#172033;--border-color:#d1d5db;--input-bg:#f8fafc}</style></body></html>';
+const browser = await chromium.launch({ executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE ?? join(root, "runtime/browsers/fingerprint-chromium/150.0.7871.186/win32-x64/chrome.exe"), headless: true });
 let saves = 0, held = false, epoch = 0, screenshot = "", typed = [], selectedMode = "fingerprint";
 try {
   const page = await browser.newPage({ viewport: { width: 430, height: 900 } });
   await page.setContent('<body style="font:24px sans-serif;background:#eef2ff;padding:40px"><h1>本地验收网页</h1><input placeholder="接管后输入"><p>微店真实数据不会出现在这个测试中。</p>', { waitUntil: "domcontentloaded" });
   screenshot = `data:image/png;base64,${(await page.screenshot()).toString("base64")}`;
   const state = () => ({ session: "fixture-session", runtime: { accountId: "default" }, runtimes: [{ session: "fixture-session", accountId: "default" }], tabs: [], lease: { heldByCurrentPanel: held, active: held, epoch }, display: { backend: "cdp" }, view: { image: screenshot, url: "https://example.test/", epoch, targetId: "fixture-tab", metrics: { viewportWidth: 430, viewportHeight: 900 } } });
-  await page.route("**/api/browser", async route => {
+  await page.route("**/api/apps/view/fixture/_api/browser", async route => {
     const request = route.request().postDataJSON(); let result;
     if (request.action === "observe") result = { ...state(), viewerId: "fixture-viewer" };
     else if (request.action === "take_control") { held = true; epoch++; result = state(); }

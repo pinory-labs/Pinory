@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { isolatedEnvironment } from './context.mjs';
+import { grantProjectManagementScope, isolatedEnvironment } from './context.mjs';
 
 const root=mkdtempSync(join(tmpdir(),'pinory-workspace-files-')), project=join(root,'project');
 mkdirSync(project); mkdirSync(join(root,'home/.pi'),{recursive:true});
@@ -31,10 +31,15 @@ try{
  const deadline=Date.now()+25000;
  while(true){try{if((await(await fetch(origin+'/api/health')).json()).ok)break;}catch{}assert.ok(Date.now()<deadline&&child.exitCode===null,output);await pause(50);}
  const post=async(path,body)=>{const response=await fetch(origin+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const data=await response.json();assert.equal(response.status,200,JSON.stringify(data));return data;};
- const {project:registered}=await post('/api/projects',{path:project,name:'File fixture'});
- const initialPolicy=await fetch(origin+'/api/project-runtime-settings',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:registered.id,directoryRestriction:'project',approvalMode:'trusted',executionProfile:'trusted-local'})});assert.equal(initialPolicy.status,200);
+ const permissionProjectId=await grantProjectManagementScope(origin);
+ const {project:registered}=await post('/api/projects',{path:project,name:'File fixture',permissionProjectId});
+ const initialPolicy=await fetch(origin+'/api/project-runtime-settings',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:registered.id,executionMode: 'project-isolated',approvalMode:'trusted'})});assert.equal(initialPolicy.status,200);
+ const deniedCreate=await fetch(origin+'/api/projects',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({path:join(root,'denied-project'),name:'Denied fixture',permissionProjectId:registered.id})});assert.equal(deniedCreate.status,403);
+ const deniedDefault=await fetch(origin+'/api/default-cwd',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({permissionProjectId:registered.id})});assert.equal(deniedDefault.status,403);
  const firstProject=join(root,'first-project');mkdirSync(firstProject);
- await post('/api/projects',{path:firstProject,name:'Bootstrap first project'});
+ const {project:firstProjectRecord}=await post('/api/projects',{path:firstProject,name:'Bootstrap first project',permissionProjectId});
+ const deniedDelete=await fetch(origin+'/api/project-delete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:firstProjectRecord.id,mode:'keepData',permissionProjectId:registered.id})});assert.equal(deniedDelete.status,403);
+ const rename=await fetch(origin+'/api/project-name',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:registered.id,name:'Renamed fixture'})});assert.equal(rename.status,200);
  const bootstrap=await(await fetch(origin+'/api/bootstrap')).json();
  assert.notEqual(bootstrap.projects[0].id,registered.id,'exercise restored project instead of bootstrap first-project shortcut');
  const session=SessionManager.create(project,join(root,'home/.pi/sessions'));
@@ -142,7 +147,7 @@ try{
  // Host scope controls the same external file, including App-origin requests.
  await reopened.getByRole('link',{name:'项目外文件',exact:true}).click();
  await reopened.locator('.native-file-status.error').filter({hasText:/超出|权限|根目录/}).waitFor();
- const policy=await fetch(origin+'/api/project-runtime-settings',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:registered.id,directoryRestriction:'unrestricted'})});assert.equal(policy.status,200);
+ const policy=await fetch(origin+'/api/project-runtime-settings',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:registered.id,executionMode: 'host-unrestricted'})});assert.equal(policy.status,200);
  await reopened.getByRole('link',{name:'项目外文件',exact:true}).click();
  await reopened.getByRole('heading',{name:'项目外原件',exact:true}).waitFor();
  await reopened.getByRole('button',{name:'编辑文本',exact:true}).click();

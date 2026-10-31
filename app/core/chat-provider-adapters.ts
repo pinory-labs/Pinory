@@ -2,7 +2,7 @@ import type { Api, Model, StreamOptions, ModelsRequestTransforms } from '@earend
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { resolveChatRequestHeaders, chatProtocolDefaults, hasAutomaticChatHeaders, automaticChatHeaders } from '../shared/chat-protocol-defaults.ts';
 import { resolveModelConnection } from '../shared/model-connections.ts';
-import { readModelsConfig, normalizeThinkingLevelMap, type UiModelConfigProvider } from './model-config.ts';
+import { readModelsConfig, readRuntimeModelProviders, normalizeThinkingLevelMap, type UiModelConfigProvider } from './model-config.ts';
 import { configureInputBudget } from './input-budget.ts';
 
 const installed = new WeakMap<ModelRuntime, Map<string, UiModelConfigProvider>>();
@@ -33,7 +33,7 @@ function installRequestPolicy(runtime: ModelRuntime, providers: Map<string, UiMo
   runtime.stream = ((model, context, options) => stream(model, context, prepareOptions(model, options))) as ModelRuntime['stream'];
 }
 
-export async function installConfiguredChatAdapters(runtime: ModelRuntime): Promise<void> {
+export async function installConfiguredChatAdapters(runtime: ModelRuntime, projectDir?: string): Promise<void> {
   let providers = installed.get(runtime);
   if (!providers) {
     providers = new Map();
@@ -41,11 +41,38 @@ export async function installConfiguredChatAdapters(runtime: ModelRuntime): Prom
     ownedRegistrations.set(runtime, new Map());
     installRequestPolicy(runtime, providers);
   }
-  for (const provider of readModelsConfig().providers) {
+  const runtimeConfig = readRuntimeModelProviders(projectDir);
+  const declarations = runtimeConfig.providers;
+  for (const provider of readModelsConfig(projectDir).providers) {
+    const source = runtimeConfig.scope[provider.name];
     const registered = runtime.getRegisteredProviderConfig(provider.name);
-    if (runtime.getRegisteredNativeProvider(provider.name) || registered && registered !== ownedRegistrations.get(runtime)?.get(provider.name)) {
+    const systemBase = runtimeConfig.systemProviders.has(provider.name);
+    const needsLayeredRegistration = systemBase || source === 'project' || source === 'system';
+    if ((!needsLayeredRegistration && runtime.getRegisteredNativeProvider(provider.name))
+      || registered && registered !== ownedRegistrations.get(runtime)?.get(provider.name) && !needsLayeredRegistration) {
       providers.delete(provider.name);
       continue;
+    }
+    if (needsLayeredRegistration) {
+      const declaration = declarations[provider.name]!;
+      const inheritedModels = runtime.getModels(provider.name);
+      const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+      const layeredModels = provider.models.map(model => {
+        const raw = declaration.models?.find(item => item.id === model.id);
+        const base = inheritedModels.find(item => item.id === model.id);
+        const override = record(declaration.modelOverrides?.[model.id]);
+        return { ...base, ...raw, ...override, type: 'chat' as const, id: model.id, name: model.name, api: (model.api || provider.api) as Api,
+          baseUrl: model.baseUrl || provider.baseUrl, reasoning: model.reasoning, input: model.input as ('text' | 'image')[],
+          contextWindow: typeof override.contextWindow === 'number' ? override.contextWindow : model.contextWindow ?? model.catalog?.contextWindow ?? base?.contextWindow ?? 128000,
+          maxTokens: typeof override.maxTokens === 'number' ? override.maxTokens : model.maxTokens ?? model.catalog?.maxTokens ?? base?.maxTokens ?? 16384,
+          cost: { input: model.cost.input ?? base?.cost.input ?? 0, output: model.cost.output ?? base?.cost.output ?? 0, cacheRead: model.cost.cacheRead ?? base?.cost.cacheRead ?? 0, cacheWrite: model.cost.cacheWrite ?? base?.cost.cacheWrite ?? 0, ...record(override.cost) },
+          compat: { ...record(declaration.compat), ...record(raw?.compat), ...record(override.compat) } as Model<Api>['compat'],
+          thinkingLevelMap: normalizeThinkingLevelMap(record(override.thinkingLevelMap ?? raw?.thinkingLevelMap))
+        };
+      });
+      runtime.registerProvider(provider.name, { name: provider.displayName, baseUrl: provider.baseUrl, api: provider.api as Api,
+        apiKey: declaration.apiKey, headers: declaration.headers, authHeader: declaration.authHeader, models: layeredModels });
+      ownedRegistrations.get(runtime)!.set(provider.name, runtime.getRegisteredProviderConfig(provider.name));
     }
     providers.set(provider.name, provider);
     const models = runtime.getModels(provider.name).map(model => {
@@ -82,22 +109,22 @@ export async function installConfiguredChatAdapters(runtime: ModelRuntime): Prom
       // Native authHeader resolves the credential once and exposes the Bearer header
       // to transforms, including when only one model uses the Anthropic protocol.
       const bearerAuth = provider.models.some(model => automaticChatHeaders(resolveModelConnection(provider, model), 'probe').Authorization);
-      runtime.registerProvider(provider.name, { api: provider.api as Api, ...(bearerAuth ? { authHeader: true } : {}), models: [...models, ...otherModels] });
+      runtime.registerProvider(provider.name, { ...runtime.getRegisteredProviderConfig(provider.name), api: provider.api as Api, ...(bearerAuth ? { authHeader: true } : {}), models: [...models, ...otherModels] });
       ownedRegistrations.get(runtime)!.set(provider.name, runtime.getRegisteredProviderConfig(provider.name));
     }
   }
   await runtime.refresh({ allowNetwork: false });
 }
 
-export async function refreshConfiguredChatAdapters(runtime: ModelRuntime): Promise<void> {
+export async function refreshConfiguredChatAdapters(runtime: ModelRuntime, projectDir?: string): Promise<void> {
   const providers = installed.get(runtime);
   if (providers) {
     for (const name of providers.keys()) {
-      if (runtime.getRegisteredProviderConfig(name) === ownedRegistrations.get(runtime)?.get(name) && !runtime.getRegisteredNativeProvider(name)) runtime.unregisterProvider(name);
+      if (runtime.getRegisteredProviderConfig(name) === ownedRegistrations.get(runtime)?.get(name)) runtime.unregisterProvider(name);
     }
     providers.clear();
     ownedRegistrations.get(runtime)?.clear();
   }
   await runtime.refresh({ allowNetwork: false });
-  await installConfiguredChatAdapters(runtime);
+  await installConfiguredChatAdapters(runtime, projectDir);
 }

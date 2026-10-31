@@ -53,7 +53,7 @@ test("owned MCP workers receive authoritative data paths and can write with the 
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-data-"));
   try {
     for (const kind of ["app", "plugin"] as const) install(root, kind);
-    writeProjectRuntimeSettings(root, { approvalMode: "off" });
+    writeProjectRuntimeSettings(root, { approvalMode: "off", executionMode: "host-unrestricted" });
     writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({
       plugins: { entries: { fixture: { enabled: true } } }, apps: { entries: { fixture: { enabled: true } } }
     }));
@@ -62,7 +62,7 @@ test("owned MCP workers receive authoritative data paths and can write with the 
       const client = await api.security.connectMcp({ transport: "stdio", command: process.execPath, protocolVersion: "2026-07-28",
         args: [fileURLToPath(new URL("./fixtures/mcp-data.mjs", import.meta.url))],
         env: { PINORY_EXTENSION_ID: "other", PINORY_EXTENSION_KIND: "skill", PINORY_PROJECT_DIR: "other",
-          PINORY_DATA_DIR: "other", PINORY_GLOBAL_DATA_DIR: "other", PINORY_SYSTEM_DATA_DIR: "other" } });
+          PINORY_DATA_DIRS: JSON.stringify({ default: "other", project: "other", global: "other" }) } });
       try {
         await client.connect();
         const result = await client.callTool({ name: "data" });

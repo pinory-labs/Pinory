@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { open, rm, stat } from "node:fs/promises";
 import { statSync } from "node:fs";
-import { join } from "node:path";
-import { hostStateDir } from "./paths.ts";
+import { dirname, join } from "node:path";
 import { readJsonFile, writeJsonAtomic } from "./json-file.ts";
 import type { SessionFileInfo } from "./project-store.ts";
 
@@ -12,7 +11,7 @@ const pending = new Map<string, { stamp: string; size: number; info: SessionFile
 const queue: string[] = [];
 let active = 0;
 const stamp = (s: { size: number; mtimeMs: number; ctimeMs: number }) => `${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
-const fileFor = (file: string) => join(hostStateDir, "session-metadata", createHash("sha256").update(file).digest("hex") + ".json");
+const fileFor = (file: string) => join(dirname(dirname(file)), "session-index", createHash("sha256").update(file).digest("hex") + ".json");
 function remember(file: string, entry: Entry): void {
   cache.delete(file); cache.set(file, entry);
   if (cache.size > 2048) cache.delete(cache.keys().next().value!);

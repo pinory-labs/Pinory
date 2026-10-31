@@ -14,7 +14,7 @@ import type { WorkspaceSource } from "../shared/workspace-access.ts";
 import { getSecurityRuntime } from "../core/security/runtime.ts";
 import { setSourcePermission, setPermissionSetting } from "../core/security/permission-settings.ts";
 import { permissionCategories, permissionCategory, permissionCategoryLabel, permissionDescriptions, permissionSourceKey, permissionSourceOwner, type PermissionCategory, type SourcePermissionChoice } from "../shared/permission-categories.ts";
-import { invalidateBrowserViewers } from "./browser-api.ts";
+import { invalidateBrowserViewers } from "../builtin-apps/browser/panel.ts";
 import { permissionSetting, permissionSettings } from "../shared/permission-settings.ts";
 import { evaluateCapabilityRequest } from "../core/security/policy.ts";
 import { createSystemPrincipal } from "../core/security/broker.ts";
@@ -44,7 +44,7 @@ export async function handleWorkspaceApi(request: IncomingMessage,response: Serv
         else sendJson(response,200,{tasks:manager.list(url.searchParams.get("all")==="1"?undefined:projectId).map(({branches,instruction,fingerprint,...task})=>({...task,branchCount:branches.length,completedBranchCount:branches.filter(b=>b.status==='completed').length,usage:branches.reduce((u,b)=>({input:u.input+b.usage.input,output:u.output+b.usage.output,cacheRead:u.cacheRead+b.usage.cacheRead,cacheWrite:u.cacheWrite+b.usage.cacheWrite,cost:u.cost+b.usage.cost,requests:u.requests+b.usage.requests}),{input:0,output:0,cacheRead:0,cacheWrite:0,cost:0,requests:0})}))});
       } else if(request.method==="POST" && (body.action==="cancel"||body.action==="delete")) {
         const task=manager.read(String(body.id));if(task.sourceProjectId!==projectId)throw new Error("请在发起 Agent 所属项目管理这项合作");
-        if(body.action==='delete'){const {archiveCooperationSession}=await import('../core/session-deletion.ts');await manager.remove(task.id,archiveCooperationSession);sendJson(response,200,{success:true});}
+        if(body.action==='delete'){const {archiveCooperationSession}=await import('../core/session-deletion.ts');await manager.remove(task.id,async(sessionId,taskId,branchProjectId)=>{const branchProject=findProject(branchProjectId);if(!branchProject)throw new Error("协作项目不存在");await archiveCooperationSession(sessionId,taskId,branchProject.path);});sendJson(response,200,{success:true});}
         else sendJson(response,200,{task:manager.cancel(task.id,typeof body.branchId==="string"?body.branchId:undefined)});
       }
       else throw new Error("不支持的协作操作");
@@ -73,13 +73,12 @@ export async function handleWorkspaceApi(request: IncomingMessage,response: Serv
             blocked:capabilities.every(c=>policy.hardDeny.some(p=>p==='*'||p===c||p.endsWith('.*')&&c.startsWith(p.slice(0,-1))))};
         });
       };
-      const sources=[{source:{kind:'agent' as const,id:'project-agent'},name:'当前 Agent',mode:'follow',permissions:permissions({kind:'agent',id:'project-agent'})},...resources.map(r=>{const s={kind:r.kind as 'app'|'plugin',id:r.manifest.id};return{source:s,name:r.manifest.name??r.manifest.id,mode:workspaceAccess.fileMode(project.path,s),permissions:permissions(s)};})];
+        const sources=[{source:{kind:'agent' as const,id:'project-agent'},name:'当前 Agent',permissions:permissions({kind:'agent',id:'project-agent'})},...resources.map(r=>{const s={kind:r.kind as 'app'|'plugin',id:r.manifest.id};return{source:s,name:r.manifest.name??r.manifest.id,permissions:permissions(s)};})];
       sendJson(response,200,{backgroundAttention:await (await import("../core/extension-background.ts")).extensionBackgroundAttention(project.path),shares:workspaceAccess.list(project.path),sources,projects:listProjects().map(p=>{const settings=readSettingsRecord(join(p.path,".pi","settings.json"));const model=typeof settings.defaultModel==="string"?`${settings.defaultProvider??""}/${settings.defaultModel}`:Object.values(readDefaultChatModel()??{}).join("/");return{id:p.id,name:p.name,model};})});return;
     }
     if(request.method!=="POST")throw new Error("不支持的请求");
     switch(body.action){
       case "backgroundRetry":await (await import("../core/extension-background.ts")).resumeExtensionPermissions(project.path,String(body.executionId),body.confirm!==true);break;
-      case "fileMode":workspaceAccess.setFileMode(project.path,source(body.source),body.mode as "own"|"follow");break;
       case "permission":{
         if(typeof body.category!=='string'||!permissionSetting(body.category))throw new Error('权限选项无效');
         setSourcePermission(project.path,source(body.source),body.category as PermissionCategory,body.choice as SourcePermissionChoice);
@@ -89,12 +88,8 @@ export async function handleWorkspaceApi(request: IncomingMessage,response: Serv
       case "permissionSetting":{
         const s=source(body.source),setting=permissionSettings.find(item=>item.id===body.setting);
         if(!setting||typeof body.allowed!=='boolean')throw new Error('权限设置无效');
-        if(setting.id==='files'){
-          if(s.kind==='agent')throw new Error('Agent 文件范围请使用上方设置');
-          workspaceAccess.setFileMode(project.path,s,body.allowed?'follow':'own');
-        }
         setPermissionSetting(project.path,s,setting,body.allowed);
-        if(setting.id==='browser')invalidateBrowserViewers(project.path);
+        if((setting.categories as readonly string[]).includes('browser'))invalidateBrowserViewers(project.path);
         break;
       }
       case "collaborationGrant":{
@@ -107,9 +102,9 @@ export async function handleWorkspaceApi(request: IncomingMessage,response: Serv
         if(!Array.isArray(body.participants))throw new Error("请选择参与项目");
         const participants=body.participants.map(v=>{const p=v as {projectId:string;access:"read"|"edit"};const target=findProject(p.projectId);if(!target)throw new Error("参与项目已不存在");return{projectId:target.id,projectPath:target.path,access:p.access};});
         if(!participants.some(p=>p.projectId===projectId))throw new Error("当前项目必须加入共享");
-        workspaceAccess.save({id:typeof body.id==="string"?body.id:undefined,revision:body.revision as number|undefined,name:String(body.name??""),path:String(body.path??""),participants});break;
+        workspaceAccess.save(project.path,{id:typeof body.id==="string"?body.id:undefined,revision:body.revision as number|undefined,name:String(body.name??""),path:String(body.path??""),participants});break;
       }
-      case "unshare":workspaceAccess.remove(String(body.id??""),Number(body.revision));break;
+      case "unshare":workspaceAccess.remove(project.path,String(body.id??""),Number(body.revision));break;
       default:throw new Error("不支持的权限操作");
     }
     sendJson(response,200,{success:true});

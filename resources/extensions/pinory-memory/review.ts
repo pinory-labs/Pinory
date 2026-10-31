@@ -89,7 +89,7 @@ async function readSlice(handle: Awaited<ReturnType<typeof open>>, start: number
   return buffer.subarray(0, offset).toString("utf8");
 }
 async function sourceExcerpt(host: PinoryHostApi, source: Source) {
-  const file = await realpath(source.file), sessions = await realpath(join(host.agentDir, "sessions"));
+  const file = await realpath(source.file), sessions = await realpath(join(host.cwd, ".pi", "sessions"));
   const rel = relative(sessions, file); if (isAbsolute(rel) || rel === ".." || rel.startsWith("..\\") || rel.startsWith("../")) throw new InvalidSessionSource("会话来源超出历史目录");
   const handle = await open(file, "r"); let raw: string, header: any, firstLine = 1;
   try {

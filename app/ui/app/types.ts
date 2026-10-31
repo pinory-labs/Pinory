@@ -1,13 +1,13 @@
+import type { ExecutionMode } from "../../shared/execution-mode.ts";
 import type { ApprovalMode } from "../../shared/permission-categories.ts";
 import type { MediaTaskSummary } from "../../shared/media-task-summary";
+
+export type SettingsPageKey = "modelManager" | "skillManager" | "general" | "permissions";
 
 export type DialogKey =
   | "newSession"
   | "fork"
   | "compact"
-  | "modelManager"
-  | "skillManager"
-  | "settings"
   | null;
 
 export type TopPanelKey = "branches" | "system";
@@ -273,7 +273,6 @@ export type ResourceImportKind = "app" | "plugin" | "skill";
 
 export type ResourceImportScope = "global" | "project";
 
-export type DirectoryRestrictionMode = "unrestricted" | "project";
 
 export type ResourceImportPreview = {
   kind: ResourceImportKind;
@@ -306,8 +305,7 @@ export type ConfigSummary = {
   userDataDir: string;
   agentDir: string;
   projectDir: string;
-  directoryRestriction: DirectoryRestrictionMode;
-  executionProfile: "trusted-local" | "isolated-strict";
+  executionMode: ExecutionMode;
   approvalMode: ApprovalMode;
   approvalTimeoutMs: number;
   globalSettingsPath: string;
@@ -381,6 +379,7 @@ export type ModelConfigModel = {
 };
 
 export type ModelConfigProvider = {
+  source?: "system" | "global" | "project";
   profile?: string;
   name: string;
   displayName: string;
@@ -455,7 +454,11 @@ export type ModelsConfigResponse = {
   inputCounting?: Record<string, { source: "sdk" | "estimate"; note: string }>;
   defaultChatModel?: { provider: string; modelId: string } | null;
   path: string;
+  scope: "global" | "project";
   exists: boolean;
+  globalPath: string;
+  systemPath: string;
+  projectPath?: string;
   providers: ModelConfigProvider[];
   capabilityModels: ModelCapabilityGroups;
   projectDisabledCapabilityTools: string[];
@@ -539,9 +542,7 @@ export type AgentHealth = {
   ok: boolean;
   status: "starting" | "ready" | "stopped" | "error";
   piVersion?: string;
-  cwd: string;
   agentDir: string;
-  sessionDir: string;
   error?: string;
 };
 
@@ -666,6 +667,7 @@ export type Attachment = {
 export type BootstrapData = {
   health: AgentHealth;
   projects: Project[];
+  projectId: string;
   sessions: Session[];
   files: ProjectFile[];
   messages: ChatMessage[];

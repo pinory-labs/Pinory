@@ -1,5 +1,5 @@
 import { channelDataPath } from "../../../resources/extension-runtime/channel-data.ts";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import type { SandboxProcess } from "../security/sandbox/types.ts";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -133,7 +133,7 @@ type PendingReply = {
 type ChannelReplyWorker = {
   key: string;
   cwd: string;
-  child: ChildProcessWithoutNullStreams;
+  child: SandboxProcess;
   nextId: number;
   pending: Map<string, PendingReply>;
   stdoutBuffer: string;
@@ -342,10 +342,10 @@ export async function resetChannelSession(options: ChannelControlOptions): Promi
     sessionPrefix: options.sessionPrefix,
     sessionScope: options.sessionScope
   });
-  const sessionFile = await resolveSessionPath(sessionId);
+  const sessionFile = await resolveSessionPath(sessionId, options.cwd);
   if (!sessionFile) return false;
   rmSync(sessionFile, { force: true });
-  invalidateSessionPathCache(sessionId);
+  invalidateSessionPathCache(sessionId, options.cwd);
   return true;
 }
 
@@ -420,6 +420,7 @@ async function awaitManagedChannelWorker(
     env: channelWorkerEnv(options.workerEnv) as Record<string, string>,
     principal: authorization.request.principal,
     authorization,
+    persistentService: true,
     signal: currentSecurityContext()?.signal
   });
 }

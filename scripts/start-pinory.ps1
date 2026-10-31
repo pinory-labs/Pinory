@@ -6,30 +6,39 @@ function Test-Node([string]$candidate) {
   if (!(Test-Path -LiteralPath $candidate -PathType Leaf)) { return $false }
   try { $version = & $candidate --version 2>$null; return $LASTEXITCODE -eq 0 -and $version -match '^v(\d+\.\d+\.\d+)$' -and [version]$Matches[1] -ge [version]'22.21.1' } catch { return $false }
 }
+function Test-ManagedNode([string]$candidate, [string]$version, [string]$architecture) {
+  if (!(Test-Node $candidate)) { return $false }
+  try {
+    $manifest = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $candidate) '.pinory-runtime.json') -Raw | ConvertFrom-Json
+    return $manifest.language -eq 'node' -and $manifest.version -eq $version -and $manifest.platform -eq 'win32' `
+      -and $manifest.arch -eq $architecture -and $manifest.executable -eq 'node.exe'
+  } catch { return $false }
+}
 $nodeCommand = $null
+$explicitNode = $false
 if ($env:PINORY_NODE) {
   if (!(Test-Node $env:PINORY_NODE)) { throw "Configured PINORY_NODE is not compatible: $env:PINORY_NODE" }
   $nodeCommand = $env:PINORY_NODE
+  $explicitNode = $true
 }
 if (!$nodeCommand) {
   $managedRoot = Join-Path $runtimeRoot 'node'
   if (Test-Path -LiteralPath $managedRoot) {
-    foreach ($item in (Get-ChildItem -LiteralPath $managedRoot -Directory | Sort-Object Name -Descending)) {
-      $candidate = Join-Path $item.FullName 'node.exe'
-      if ($item.Name -match '-win32-(x64|arm64)$' -and (Test-Node $candidate)) { $nodeCommand = $candidate; break }
+    $architecture = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+    # This only bootstraps JavaScript. The shared runtime resolver chooses the actual version.
+    foreach ($versionDir in (Get-ChildItem -LiteralPath $managedRoot -Directory | Where-Object Name -Match '^\d+\.\d+\.\d+$')) {
+      $platformDir = Join-Path $versionDir.FullName "win32-$architecture"
+      $candidate = Join-Path $platformDir 'node.exe'
+      if (Test-ManagedNode $candidate $versionDir.Name $architecture) { $nodeCommand = $candidate; break }
     }
   }
-}
-if (!$nodeCommand) {
-  $portable = Join-Path $runtimeRoot 'node\node.exe'
-  if (Test-Node $portable) { $nodeCommand = $portable }
 }
 if (!$nodeCommand) {
   # This is the only bootstrap that cannot use JavaScript: Node is not installed yet.
   $version = '22.21.1'
   $architecture = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
   $name = "node-v$version-win-$architecture"
-  $destination = Join-Path $runtimeRoot "node\$version-win32-$architecture"
+  $destination = Join-Path $runtimeRoot "node\$version\win32-$architecture"
   $nodeCommand = Join-Path $destination 'node.exe'
   New-Item -ItemType Directory -Path (Split-Path $destination) -Force | Out-Null
   $lockPath = "$destination.bootstrap.lock"
@@ -53,7 +62,10 @@ if (!$nodeCommand) {
         Invoke-WebRequest "$base/$name.zip" -OutFile $archive -UseBasicParsing -TimeoutSec 180
         if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Node checksum mismatch' }
         Expand-Archive -LiteralPath $archive -DestinationPath $stage
-        if (!(Test-Node (Join-Path $stage "$name\node.exe"))) { throw 'Downloaded Node failed validation' }
+        $extractedNode = Join-Path $stage "$name\node.exe"
+        if (!(Test-Node $extractedNode)) { throw 'Downloaded Node failed validation' }
+        $manifest = @{ language = 'node'; version = $version; platform = 'win32'; arch = $architecture } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path (Join-Path $stage $name) '.pinory-runtime.json'), $manifest + "`n", [Text.UTF8Encoding]::new($false))
         Move-Item -LiteralPath (Join-Path $stage $name) -Destination $destination
       } finally {
         $resolvedStage = [IO.Path]::GetFullPath($stage)
@@ -63,6 +75,7 @@ if (!$nodeCommand) {
     }
   } finally { $lockHandle.Dispose() }
 }
-$env:PINORY_NODE = $nodeCommand
+if ($explicitNode) { $env:PINORY_NODE = $nodeCommand }
+else { $env:PINORY_BOOTSTRAP_NODE = $nodeCommand }
 & $nodeCommand (Join-Path $PSScriptRoot 'launch-pinory.mjs') $(if ($Development) { '--development' } else { '--release' })
 exit $LASTEXITCODE

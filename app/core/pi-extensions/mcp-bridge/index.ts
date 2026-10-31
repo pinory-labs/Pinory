@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, s
 import { basename, join, relative, resolve } from "node:path";
 import { pathKey } from "../../path-utils.ts";
 import type { CallToolResult, Progress } from "@modelcontextprotocol/sdk/types.js";
-import { createMcpConnection, isMcpTimeout, isMcpConnectionClosed, type HostMcpConnection } from "../../mcp-client.ts";
+import { createMcpConnection, connectMcpConnection, isMcpTimeout, isMcpConnectionClosed, type HostMcpConnection } from "../../mcp-client.ts";
 import { createMcpAuthorizer } from "../../mcp-authorization.ts";
 import type { UiMcpServerConfig } from "../../types.ts";
 import { createToolSearchExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -19,7 +19,7 @@ import {
   redactMcpValue
 } from "../../mcp-security.ts";
 import {
-  acquireSharedMcpRuntime,
+  acquireSharedMcpRuntimeTask,
   forgetSharedMcpRuntime,
   releaseSharedMcpRuntimesForOwner,
   stopSharedMcpRuntime
@@ -292,7 +292,7 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     return message === event.message ? undefined : { message: message as typeof event.message };
   });
 
-  async function getMcpServer(plan: McpServerPlan): Promise<ActiveMcpServer> {
+  async function getMcpServer(plan: McpServerPlan): Promise<{ value: ActiveMcpServer; release(): void }> {
     const key = mcpServerKey(plan);
     await waitForMcpRestart(plan, restartStates.get(key));
 
@@ -301,20 +301,22 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     const serverCwd = currentCwd;
     const runtimeId = mcpRuntimeId(serverCwd, plan);
     try {
-      const server = await acquireSharedMcpRuntime({
+      const lease = await acquireSharedMcpRuntimeTask({
         id: runtimeId,
         ownerId: serverOwnerId,
+        scope: pathKey(serverCwd),
         start: () => startMcpServer(plan, runtimeId, serverCwd, currentSessionId, () => {
           recordMcpRestartFailure(plan, restartStates, key);
         }),
         stop: stopMcpServer
       });
       if (serverGeneration !== generation || serverOwnerId !== ownerId) {
+        lease.release();
         await releaseSharedMcpRuntimesForOwner(serverOwnerId);
         throw new Error(`MCP server was closed before it finished starting: ${plan.serverName}`);
       }
-      clearMcpIdleTimer(server);
-      return server;
+      clearMcpIdleTimer(lease.value);
+      return lease;
     } catch (error) {
       if (serverGeneration === generation) recordMcpRestartFailure(plan, restartStates, key);
       throw error;
@@ -562,8 +564,9 @@ async function startMcpServer(
   });
   const executionConstraints = {
     cwd: plan.config.cwd ?? (plan.extensionKind ? undefined : cwd),
-    network: plan.config.transport === "stdio" ? "deny" as const : "allow" as const,
-    timeoutMs: plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
+    network: plan.config.transport === "stdio" ? undefined : "allow" as const,
+    // A connection deadline belongs to connect(), never to later tool calls.
+    // Each invocation supplies its own execution budget and cancellation signal.
     maxOutputBytes: 4 * 1024 * 1024,
     allowedEnvironment: Object.keys(workerEnv)
   };
@@ -631,8 +634,8 @@ async function startMcpServer(
   server.addRuntimeSensitiveValues = runtime.addSensitiveValues;
   connection.onstderr = (chunk) => runtime.appendStderr(chunk);
   try {
-    await withTimeout(
-      connection.connect(),
+    await connectMcpConnection(
+      connection,
       plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
       `MCP server connection timed out: ${plan.serverName}`
     );
@@ -726,7 +729,7 @@ function createMcpToolExecutor(
   plan: McpServerPlan,
   tool: McpToolPlan,
   secrets: ReadonlyMap<string, unknown>,
-  getServer: () => Promise<ActiveMcpServer>,
+  getServer: () => Promise<{ value: ActiveMcpServer; release(): void }>,
   scheduleIdleStop: (server: ActiveMcpServer) => void,
   markServerHealthy: () => void,
   getCwd: () => string,
@@ -750,8 +753,9 @@ function createMcpToolExecutor(
       });
       const sensitivePlaintext = collectSensitiveValues(toolArguments, tool.inputSchema);
       const startedTaskId = getSecretTaskId();
-      const server = await getServer();
-      if (signal?.aborted || startedTaskId !== getSecretTaskId()) throw new Error("MCP tool call task ended before it started");
+      const serverLease = await getServer();
+      const server = serverLease.value;
+      if (signal?.aborted || startedTaskId !== getSecretTaskId()) { serverLease.release(); throw new Error("MCP tool call task ended before it started"); }
       const taskId = server.revokeSecretBrokerRuntime ? startedTaskId : undefined;
       if (taskId) secretBroker().registerTask(server.runtimeId, taskId);
       for (const value of sensitivePlaintext) server.sensitiveValues.add(value);
@@ -786,7 +790,7 @@ function createMcpToolExecutor(
             timeout: timeoutMs,
             maxTotalTimeout: timeoutMs,
             signal,
-            onprogress(progress) {
+            onprogress(progress: any) {
               onUpdate?.(mcpProgressResult(server.plan, tool.name, {
                 status: cancelling ? "cancelling" : "running",
                 message: cancelling ? "Cancelling" : typeof progress.message === "string" ? redactMcpText(progress.message, redactionValues) : "Running",
@@ -823,6 +827,7 @@ function createMcpToolExecutor(
         });
       } finally {
         signal?.removeEventListener("abort", onAbort);
+        serverLease.release();
         scheduleIdleStop(server);
       }
     });
@@ -1005,8 +1010,7 @@ export function limitMcpResultForModel(
       pluginId: options.pluginId,
       serverName: options.serverName,
       toolName: options.toolName,
-      result
-    });
+    }, serialized);
   } catch (error) {
     artifactError = formatError(error);
   }
@@ -1049,7 +1053,8 @@ export function limitMcpResultForModel(
 
 function writeMcpResultArtifact(
   cwd: string,
-  value: { pluginId: string; serverName: string; toolName: string; result: McpModelToolResult }
+  value: { pluginId: string; serverName: string; toolName: string },
+  serializedResult: string
 ): string {
   const directory = resolve(cwd, mcpResultArtifactDirectory);
   mkdirSync(directory, { recursive: true });
@@ -1057,14 +1062,14 @@ function writeMcpResultArtifact(
   const fileName = `mcp-result-${randomUUID()}.json`;
   const target = join(directory, fileName);
   const temporary = join(directory, `.${fileName}.${process.pid}.tmp`);
-  const payload = `${JSON.stringify({
+  const metadata = JSON.stringify({
     version: 1,
     createdAt: new Date().toISOString(),
     pluginId: value.pluginId,
     serverName: value.serverName,
-    toolName: value.toolName,
-    result: value.result
-  }, null, 2)}\n`;
+    toolName: value.toolName
+  });
+  const payload = `${metadata.slice(0, -1)},"result":${serializedResult}}\n`;
   try {
     writeFileSync(temporary, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
     renameSync(temporary, target);
@@ -1148,11 +1153,14 @@ function classifyMcpCallError(error: unknown, context: {
   sensitiveValues: string[];
 }): Error {
   const upstream = redactMcpText(formatError(error), context.sensitiveValues);
-  if (context.aborted || isAbortError(error)) {
-    return new Error(`MCP tool cancelled: ${context.serverName}/${context.toolName}. Cancellation was sent; server termination was not confirmed. Upstream: ${upstream}`);
-  }
+  const cancellation = isObject(error) && error.cancellationAcknowledged === true
+    ? "Worker acknowledged termination; earlier actions were not rolled back."
+    : "Cancellation was sent; server termination was not confirmed; background state is unknown.";
   if (isMcpTimeout(error)) {
-    return new Error(`MCP client timed out after ${context.timeoutMs} ms: ${context.serverName}/${context.toolName}. Cancellation was sent; background state is unknown. Upstream: ${upstream}`);
+    return new Error(`MCP client timed out after ${context.timeoutMs} ms: ${context.serverName}/${context.toolName}. ${cancellation} Upstream: ${upstream}`);
+  }
+  if (context.aborted || isAbortError(error)) {
+    return new Error(`MCP tool cancelled: ${context.serverName}/${context.toolName}. ${cancellation} Upstream: ${upstream}`);
   }
   if (isMcpConnectionClosed(error)) {
     return new Error(`MCP worker exited while running ${context.serverName}/${context.toolName}. Upstream: ${upstream}`);
@@ -1202,8 +1210,7 @@ function isMcpServerDiagnostic(value: unknown): value is McpRuntimePlan["diagnos
 }
 
 function runtimePlanFileForCwd(cwd: string): string {
-  const planDir = process.env.PINORY_MCP_PLAN_DIR;
-  if (!planDir) return "";
+  const planDir = join(cwd, ".pi", "pinory", "mcp-plans");
   const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
   return join(planDir, `${hash}.json`);
 }
@@ -1366,22 +1373,6 @@ function recordMcpRestartFailure(
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
-}
-
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const timer = setTimeout(() => rejectPromise(new Error(message)), timeoutMs);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolvePromise(value);
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        rejectPromise(error);
-      }
-    );
-  });
 }
 
 function isObject(value: unknown): value is JsonObject {

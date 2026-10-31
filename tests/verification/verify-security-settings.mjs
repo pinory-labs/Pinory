@@ -5,6 +5,9 @@ import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 
 const origin = process.env.PINORY_VERIFY_ORIGIN ?? 'http://127.0.0.1:30142';
+const bootstrap = await (await fetch(origin + '/api/bootstrap')).json();
+const projectId = bootstrap.projects[0].id;
+const sessions = [{ id: 'security-qa-session', projectId, title: '权限验收', time: '刚刚', branch: 'main', depth: 0 }];
 const report = { verifiedAt: new Date().toISOString(), origin, usesMockSecurityResponses: true, mutatesRealSettings: false, viewports: [], errors: [], passed: false };
 const executablePath = ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(existsSync);
 const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
@@ -15,7 +18,7 @@ const bounds = locator => locator.evaluate(element => {
 try {
   for (const [width, height, theme] of [[1440, 1000, 'light'], [390, 844, 'light'], [1440, 1000, 'dark']]) {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme });
-    await context.addInitScript(value => localStorage.setItem('pinory.theme', value), theme);
+    await context.addInitScript(({ theme, projectId }) => { localStorage.setItem('pinory.theme', theme); localStorage.setItem('pinory.activeProjectId', projectId); }, { theme, projectId });
     const counts = { approvals: 0, grants: 0, runner: 0, approved: 0, denied: 0, config: 0, check: 0, revoked: 0 };
     let pendingIds = ['service', 'command', 'unlabelled'];
     let taskPending = false, grantVisible = true;
@@ -24,8 +27,10 @@ try {
       { id: 'qa-user', role: 'user', text: '帮我整理项目说明，并检查 Node 的版本。', seq: 1 },
       { id: 'qa-assistant', role: 'assistant', text: '项目说明已经读完。我会补齐启动步骤，然后检查运行环境。需要单独授权的操作会显示在输入框上方，你可以继续查看这段对话。', seq: 2 }
     ], total: 2, limit: 50, hasMoreBefore: false };
-    let config = { runtime: 'auto', image: '' };
-    const runner = () => ({ config, effective: { ...config, overridden: { runtime: false, image: false } }, runtimeAvailable: false, strictConfigured: false, platform: 'win32', buildDirectory: 'F:\\PiAgentUI' });
+    let config = { runtime: 'auto', image: '', network: 'bridge', dnsServers: [], probeTarget: '', idleMinutes: 15 };
+    const runner = () => ({ config, effective: { ...config, overridden: { runtime: false, image: false, network: false, dnsServers: false, probeTarget: false } },
+      backends: [{ backend: 'container', label: 'WSL / Docker Engine', selectable: true, platforms: ['win32', 'linux', 'darwin'], available: false, setup: '启用 WSL 2 后准备环境。' }],
+      runtimeAvailable: false, strictConfigured: false, platform: 'win32', buildDirectory: 'F:\\Pinory', wslDistributions: ['Ubuntu'], environments: [] });
     const fixture = (id, projectId) => ({
       id, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
       decisionReason: taskPending ? '后台任务不能自动获得写入或执行权限' : '手动审批模式要求用户确认此操作',
@@ -42,13 +47,15 @@ try {
       const request = route.request(), url = new URL(request.url()), path = url.pathname;
       if (url.origin !== new URL(origin).origin) return route.abort();
       const json = value => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(value) });
+      if (path === '/api/bootstrap') return json({ ...bootstrap, sessions, messages: messagePage.messages, messagePage });
+      if (path === '/api/sessions' && request.method() === 'GET') return json({ sessions });
       if (/^\/api\/sessions\/[^/]+(?:\/context)?$/.test(path) && request.method() === 'GET') {
         exampleSessionId = decodeURIComponent(path.split('/')[3]);
         return json({ leafId: 'qa-leaf', tree: [], context: {}, messagePage });
       }
       if (path === '/api/security/runner-status') { counts.runner++; return json(runner()); }
       if (path === '/api/security/runner-config' && request.method() === 'POST') { counts.config++; config = request.postDataJSON(); return json(runner()); }
-      if (path === '/api/security/runner-check' && request.method() === 'POST') { counts.check++; return json({ ready: false, stage: 'runtime', message: '找不到容器程序。安装并启动 Docker Desktop 或 Podman 后，用新的终端启动 Pinory，再检测。' }); }
+      if (path === '/api/security/runner-check' && request.method() === 'POST') { counts.check++; return json({ ready: false, stage: 'runtime', message: 'WSL 环境尚未准备。启用 WSL 2 后重新准备并检测。' }); }
       if (path === '/api/security/approvals' && request.method() === 'GET') {
         counts.approvals++; return json({ approvals: pendingIds.map(id => fixture(id, url.searchParams.get('projectId'))) });
       }
@@ -105,7 +112,7 @@ try {
     await page.screenshot({ path: chatShot, fullPage: true });
     await chat.getByRole('button', { name: '查看', exact: true }).click();
     await chat.getByRole('button', { name: '允许', exact: true }).click();
-    await chat.getByRole('button', { name: '拒绝', exact: true }).click();
+    await chat.locator('button.approval-deny').click();
     await chat.waitFor({ state: 'hidden' });
     assert.equal(counts.approved, 2); assert.equal(counts.denied, 1);
 
@@ -113,41 +120,40 @@ try {
     assert.equal(await page.locator('.sidebar-footer > :first-child').getAttribute('class'), 'settings-nav');
     await page.locator('.settings-nav summary').click();
     await page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '权限', exact: true }).click();
-    await page.getByRole('button', { name: '保存权限设置', exact: true }).waitFor();
+    await page.getByRole('button', { name: '保存设置', exact: true }).waitFor();
     const settings = page.locator('.settings-detail');
-    for (const label of ['访问范围', '运行位置', '哪些操作先问你']) {
+    for (const label of ['执行模式', '哪些操作先问你']) {
       await settings.getByLabel(label).waitFor({ state: 'visible' });
     }
     assert.equal(await page.locator('.task-manager-list').count(), 0);
-    const mode = settings.getByLabel('哪些操作先问你'), location = settings.getByLabel('运行位置');
+    const mode = settings.getByLabel('哪些操作先问你'), location = settings.getByLabel('执行模式');
     await mode.selectOption('smart');
-    assert.match(await settings.locator('.approval-mode-description').innerText(), /启动直接通过/);
+    assert.match(await settings.locator('.approval-mode-description').innerText(), /已启用扩展直接通过/);
     const layout = await bounds(page.locator('.permission-settings-dialog'));
     const settingsShot = verificationReport('security-settings-' + suffix + '.png');
     await page.screenshot({ path: settingsShot, fullPage: true });
-    assert.ok(layout.width <= 900 && layout.left >= -1 && layout.right <= width + 1);
-    const maxDialogHeight = width <= 600 ? height - 24 : Math.min(760, height - 40);
-    assert.ok(layout.height <= maxDialogHeight && layout.top >= 0 && layout.bottom <= height, 'Permissions must fit the shared dialog layout and viewport: ' + JSON.stringify(layout));
-    const footerLayout = await bounds(page.locator('.permission-settings-dialog .dialog-footer'));
+    assert.ok(layout.left >= -1 && layout.right <= width + 1);
+    const maxDialogHeight = height;
+    assert.ok(layout.height <= maxDialogHeight && layout.top >= 0 && layout.bottom <= height, 'Permissions must fit the center workspace layout and viewport: ' + JSON.stringify(layout));
+    const footerLayout = await bounds(page.locator('.permission-settings-dialog .settings-page-footer'));
     assert.ok(footerLayout.top >= layout.top && footerLayout.bottom <= layout.bottom, 'Save and close must remain visible outside the scrolling body');
     assert.ok(layout.scrollWidth <= layout.clientWidth + 1);
     assert.equal(await settings.locator('.security-grant-row:visible').count(), 0);
-    await settings.locator('.security-grants summary').click();
+    await settings.locator('.security-grants > summary').click();
     await settings.getByRole('button', { name: '撤销', exact: true }).click();
     assert.equal(counts.revoked, 1);
-    await settings.locator('.security-grants summary').click();
-    await location.selectOption('isolated-strict');
+    await settings.locator('.security-grants > summary').click();
+    await location.selectOption('project-isolated');
     assert.equal(await settings.locator('.runner-setup').getAttribute('open'), null, 'Isolation setup is opened intentionally');
-    await settings.locator('.runner-setup summary').click();
-    await settings.getByRole('link', { name: 'Docker Desktop', exact: true }).waitFor();
-    assert.match(await settings.locator('.runner-command code').innerText(), /docker build -f docker\/security-runner.Dockerfile/);
-    await settings.getByRole('button', { name: '保存环境并检测', exact: true }).click();
-    await settings.getByText('找不到容器程序。', { exact: false }).waitFor();
+    await settings.locator('.runner-setup > summary').click();
+    await settings.getByText('Windows 使用 WSL 2 运行隔离环境。', { exact: false }).waitFor();
+    await settings.getByRole('button', { name: '保存、准备并检测', exact: true }).click();
+    await settings.getByText('WSL 环境尚未准备。', { exact: false }).waitFor();
     assert.equal(counts.config, 1); assert.equal(counts.check, 1); assert.equal(config.image, 'pinory-security-runner:local');
     const setupLayout = await bounds(settings);
     assert.ok(setupLayout.scrollWidth <= setupLayout.clientWidth + 1, 'Setup must fit narrow screens');
-    await settings.locator('.runner-setup summary').click();
-    await location.selectOption('trusted-local'); await mode.selectOption('manual');
+    await settings.locator('.runner-setup > summary').click();
+    await location.selectOption('host-unrestricted'); await mode.selectOption('manual');
     assert.match(await settings.locator('.approval-mode-description').innerText(), /读取文件无需确认/);
     pendingIds = ['command']; taskPending = true;
     await settings.getByRole('button', { name: '刷新', exact: true }).click();
@@ -159,14 +165,15 @@ try {
     assert.equal(counts.grants, initial.grants); assert.equal(counts.runner, initial.runner);
     assert.equal(await mode.inputValue(), 'manual', 'Background config refresh must preserve drafts');
     await mode.selectOption('off'); assert.match(await settings.locator('.approval-mode-description').innerText(), /不弹出审批/);
-    await page.getByRole('button', { name: '关闭', exact: true }).first().click();
+    await page.locator('.permission-settings-dialog .settings-page-footer').getByRole('button', { name: '关闭', exact: true }).click();
+    await page.getByRole('button', { name: '放弃并离开', exact: true }).click();
     await settings.waitFor({ state: 'hidden' });
     await chat.waitFor();
     const beforeClose = counts.approvals; await page.waitForTimeout(1600);
     assert.ok(counts.approvals > beforeClose, 'Chat must keep approvals after settings closes');
     await chat.getByRole('button', { name: '查看', exact: true }).click();
     await chat.getByText('后台任务 示例任务', { exact: true }).waitFor();
-    await chat.getByRole('button', { name: '拒绝', exact: true }).click();
+    await chat.locator('button.approval-deny').click();
     await chat.waitFor({ state: 'hidden' });
     if (!await page.locator('.settings-nav').isVisible()) await page.getByRole('button', { name: '显示侧边栏', exact: true }).click();
     assert.equal(await page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '任务', exact: true }).count(), 0,

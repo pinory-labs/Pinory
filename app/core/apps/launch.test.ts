@@ -8,26 +8,28 @@ import { createAppLaunch, decorateAppLaunchHtml, readAppLaunch } from "./launch.
 import { renderAppLaunchIcon } from "./launch-icon.ts";
 import { appLaunchUrl, readAppLaunchOptions } from "../../shared/app-launch.ts";
 import { handleLaunchMetadata } from "../../server/platform-api.ts";
+import { addProject } from "../project-store.ts";
 
 test("App shortcuts keep independent conversations, mode and PNG metadata before login", async t => {
   const project = mkdtempSync(join(tmpdir(), "pinory-launch-"));
   t.after(() => rmSync(project, { recursive: true, force: true }));
+  const projectRecord = addProject(project);
   const dir = join(project, ".pi/apps/test-launch"); mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "index.html"), "<h1>Test</h1>");
   writeFileSync(join(dir, "app.json"), JSON.stringify({ id: "test-launch", name: "Test", apps: [{ id: "main", label: "Notes & files", icon: "folder", connection: "page", entry: "index.html", instanceScope: "project" }] }));
-  const one = createAppLaunch("test", project, "test-launch:main", { sessionId: "chat-a", sessionPending: true });
-  const two = createAppLaunch("test", project, "test-launch:main", { sessionId: "chat-b", sessionPending: true });
+  const one = createAppLaunch(projectRecord.id, project, "test-launch:main", { sessionId: "chat-a", sessionPending: true });
+  const two = createAppLaunch(projectRecord.id, project, "test-launch:main", { sessionId: "chat-b", sessionPending: true });
   assert.notEqual(one.id, two.id);
-  assert.equal(readAppLaunch(one.id).sessionId, "chat-a");
-  assert.equal(createAppLaunch("test", project, "test-launch:main").sessionId, createAppLaunch("test", project, "test-launch:main").sessionId);
+  assert.equal(readAppLaunch(one.id, project).sessionId, "chat-a");
+  assert.equal(createAppLaunch(projectRecord.id, project, "test-launch:main").sessionId, createAppLaunch(projectRecord.id, project, "test-launch:main").sessionId);
   const url = appLaunchUrl(one.url, { exclusive: true, agentPanel: true });
   assert.deepEqual(readAppLaunchOptions(new URL(url, "http://localhost")), { exclusive: true, agentPanel: true });
   assert.equal(readAppLaunchOptions(new URL("http://localhost/?exclusive=1")).exclusive, false);
-  const html = decorateAppLaunchHtml(readFileSync("index.html", "utf8"), new URL(url, "http://localhost"));
+  const html = decorateAppLaunchHtml(readFileSync("index.html", "utf8"), new URL(url, "http://localhost"), project);
   assert.match(html, /apple-mobile-web-app-title" content="Notes &amp; files"/);
   assert.ok(html.includes(`${one.url}manifest.webmanifest?exclusive=1&amp;agent=1`));
   assert.ok(html.includes(`${one.url}icon.png`));
-  const server = createServer((request, response) => { void handleLaunchMetadata({ request, response, url: new URL(request.url!, "http://localhost"), findProject: id => id === "test" ? { id, path: project } : undefined }).then(handled => { if (!handled) response.writeHead(404).end(); }); });
+  const server = createServer((request, response) => { void handleLaunchMetadata({ request, response, url: new URL(request.url!, "http://localhost"), findProject: id => id === projectRecord.id ? projectRecord : undefined }).then(handled => { if (!handled) response.writeHead(404).end(); }); });
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   t.after(() => new Promise<void>(done => server.close(() => done())));
   const origin = `http://127.0.0.1:${(server.address() as {port:number}).port}`;

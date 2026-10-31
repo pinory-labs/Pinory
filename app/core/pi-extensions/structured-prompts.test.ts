@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { createAgentSessionServices, createAgentSessionFromServices, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { projectSessionDir } from "../paths.ts";
 import turnPlan from "./turn-plan/index.ts";
 
 test("all host prompt contributors preserve old messages as tools and memory change, including after compaction", async () => {
@@ -16,7 +17,8 @@ test("all host prompt contributors preserve old messages as tools and memory cha
   const { writeFact } = await import("../../../resources/extensions/pinory-memory/store.ts");
   const { getPinoryHostApi } = await import("../../../resources/extension-runtime/pinory-host.ts");
   const cwd = join(root, "project"), agentDir = join(root, ".pi"); mkdirSync(cwd); mkdirSync(agentDir, { recursive: true });
-  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ plugins: { entries: { "pinory-memory": { enabled: true, config: { autoLearn: false, dream: false } } } } }));
+  mkdirSync(join(cwd, ".pi"), { recursive: true });
+  writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "pinory-memory": { enabled: true, config: { autoLearn: false, dream: false } } } } }));
   const runtime = await ModelRuntime.create({ modelsPath: null, authPath: join(agentDir, "auth.json"), refreshOnCreate: false });
   const faux = fauxProvider({ provider: "fixture", tokensPerSecond: 1000000 }); runtime.registerNativeProvider(faux.provider);
   const snapshots: any[][] = [];
@@ -24,7 +26,7 @@ test("all host prompt contributors preserve old messages as tools and memory cha
   const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime: runtime, settingsManager,
     resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
       extensionFactories: [turnPlan, pi => capabilities(pi, ["imageGeneration", "textToSpeech"]), memory] } });
-  const manager = SessionManager.create(cwd, join(agentDir, "sessions"));
+  const manager = SessionManager.create(cwd, projectSessionDir(cwd));
   manager.appendMessage({ role: "user", content: "Seed test history.", timestamp: 1 });
   manager.appendMessage(fauxAssistantMessage("Seed acknowledged."));
   const api = getPinoryHostApi("pinory-memory", cwd);

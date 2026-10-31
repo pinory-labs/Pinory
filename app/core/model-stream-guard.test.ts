@@ -30,11 +30,15 @@ import { isRetryableAssistantError } from "@earendil-works/pi-ai/compat";
 
 test("request diagnostics forward native callbacks and persist timing and usage without payload text", async () => {
   const sessionId = `timeline-${crypto.randomUUID()}`;
-  const secret = `private-${crypto.randomUUID()}`, callbacks: string[] = [], stages: unknown[] = [];
+  const secret = `private-${crypto.randomUUID()}`, callbacks: string[] = [], stages: unknown[] = [], requestIds = new Set<string>();
   const payload = { messages: [{ content: secret }] }, transformed = { ...payload, extra: true };
   const response = { status: 200, headers: {} }, raw = { usage: { prompt_tokens_details: { cached_tokens: 5 } }, text: secret };
   const message = createMessage({ content: [{ type: "text", text: secret }], totalTokens: 10 });
-  const unsubscribe = onSessionRuntimeEvent(event => { if (event.sessionId === sessionId) stages.push(event.event.stage); });
+  const unsubscribe = onSessionRuntimeEvent(event => {
+    if (event.sessionId !== sessionId) return;
+    stages.push(event.event.stage);
+    if (typeof event.event.requestId === "string") requestIds.add(event.event.requestId);
+  });
   try {
     const guarded = createModelStreamGuard(async (model, _context, options) => {
       assert.equal(await options?.onPayload?.(payload, model), transformed);
@@ -55,9 +59,10 @@ test("request diagnostics forward native callbacks and persist timing and usage 
     assert.deepEqual(callbacks, ["payload", "response", "provider"]);
     assert.deepEqual(stages, ["payload_ready", "response_headers", "provider_first_event"]);
     const records = readFileSync(join(hostStateDir, "diagnostics/model-stream.jsonl"), "utf8").trim().split("\n")
-      .map(line => JSON.parse(line)).filter(row => row.sessionId === sessionId);
+      .map(line => JSON.parse(line)).filter(row => requestIds.has(row.requestId));
     assert.equal(records.length, 1);
     const record = records[0];
+    assert.equal(Object.hasOwn(record, "sessionId"), false);
     assert.equal(record.type, "request_timeline"); assert.equal(record.status, 200);
     assert.equal(record.providerEvents, 1); assert.equal(record.normalizedEvents, 2);
     assert.equal(record.usage.input, 10); assert.equal(record.usage.cacheStatus, "reported");

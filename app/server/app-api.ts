@@ -9,13 +9,14 @@ import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../cor
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
 import { agentDir } from "../core/paths.ts";
 import { isSettingsRecord } from "../core/extension-settings.ts";
-import { AppConnectionBusy, AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppAssetCapability, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp } from "../core/apps/service.ts";
+import { AppConnectionBusy, AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppAssetCapability, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp, runAppOperation } from "../core/apps/service.ts";
 import { startExtensionWork, readExtensionWork, cancelExtensionWork, captureExtensionOrigin, releaseExtensionOrigin } from "../core/extension-ai.ts";
 import { callExtensionServerApi, callExtensionHttpApi } from "./extension-server-api.ts";
 import { appVisibleMcpTool } from "../shared/mcp-policy.ts";
-import { appDiagnostics, reloadAppInstance, beginAppOperation } from "../core/apps/service.ts";
+import { appDiagnostics, reloadAppInstance, setAppMcpOperation } from "../core/apps/service.ts";
 import { consumeFileHandoff, createFileHandoff, fileHandoffTargets, openFileHandoff, releaseFileHandoff } from "../core/apps/file-handoffs.ts";
 import { readAppLauncherPreferences, updateAppLauncherPreferences } from "../core/apps/launcher.ts";
+import { createRequestLifetime } from "./request-lifecycle.ts";
 
 export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global"; backgroundOnly?: boolean };
 
@@ -62,16 +63,25 @@ export async function handleAppApi(options: {
       response.setHeader("Access-Control-Allow-Origin", "*");
       const connection = getAppConnectionById(http[1]!);
       const definition = connection.view.definition;
-      const done = beginAppOperation(connection.token, "http");
       admitted = true;
+      const lifetime = createRequestLifetime(request, response);
       try {
-        await callExtensionHttpApi({ projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
-          apiId: decodeURIComponent(http[2]!), request, response, url, businessPath: http[3] ?? "/",
-          signal: connection.controller.signal,
-          boundary: { dataScopes: definition.dataScopes },
-          onResourcesChanged: () => options.onResourcesChanged?.({ id: connection.projectId, path: connection.projectDir }) ?? Promise.resolve() });
-        done(response.statusCode >= 400 ? "failed" : "succeeded");
-      } catch (error) { done(connection.controller.signal.aborted ? "cancelled" : "failed"); throw error; }
+        await runAppOperation(connection.token, "http", lifetime.signal, async done => {
+          try {
+            await callExtensionHttpApi({ projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
+              appConnectionId: connection.id,
+              apiId: decodeURIComponent(http[2]!), request, response, url, businessPath: http[3] ?? "/",
+              signal: AbortSignal.any([connection.controller.signal, lifetime.signal]),
+              boundary: { dataScopes: definition.dataScopes },
+              onResourcesChanged: () => options.onResourcesChanged?.({ id: connection.projectId, path: connection.projectDir }) ?? Promise.resolve() });
+            done(response.statusCode >= 400 ? "failed" : "succeeded");
+          } catch (error) { done(lifetime.signal.aborted || connection.controller.signal.aborted ? "cancelled" : "failed"); throw error; }
+        });
+      } catch (error) {
+        if (!lifetime.timedOut) throw error;
+        if (!response.headersSent && !response.destroyed) json(504, { error: "App request timed out" });
+        else if (!response.destroyed) response.destroy();
+      } finally { lifetime.dispose(); }
       return true;
     }
     const cachedAsset = url.pathname.match(/^\/api\/apps\/assets\/([A-Za-z0-9_-]{32,64})\/(.*)$/);
@@ -268,32 +278,47 @@ export async function handleAppApi(options: {
       } else throw new Error("Unsupported file handoff operation");
     }
     else if (url.pathname === "/api/apps/mcp") {
-      const cancellation = new AbortController(); response.once("close", () => cancellation.abort());
-      const done = beginAppOperation(token);
+      const initial = getAppConnection(token);
+      const serverName = initial.view.definition.server;
+      const serverConfig = serverName ? initial.view.resource.manifest.mcp?.servers[serverName] : undefined;
+      const params = isSettingsRecord(body.params) ? body.params : {};
+      const toolTimeout = typeof params.name === "string" ? serverConfig?.toolTimeouts?.[params.name] ?? serverConfig?.requestTimeoutMs : undefined;
+      const timeout = body.method === "tools/call" ? toolTimeout ?? 120_000 : 30_000;
+      const lifetime = createRequestLifetime(request, response, timeout);
+      const method = typeof body.method === "string" ? body.method : "unknown";
+      setAppMcpOperation(token, method, "pending");
       try {
-      const connection = getAppConnection(token), client = await appMcp(token, cancellation.signal);
-      const signal = AbortSignal.any([connection.controller.signal, cancellation.signal]);
-      if (!isSettingsRecord(body.params)) throw new Error("Invalid MCP params");
-      const params = body.params;
-      const progressToken = (params._meta as Record<string, unknown> | undefined)?.progressToken;
-      if (progressToken !== undefined && typeof progressToken !== "string" && typeof progressToken !== "number") throw new Error("Invalid progress token");
-      // The backend SDK allocates its own token on the shared connection. Route
-      // progress back to the original token and view, never to other owners.
-      const onprogress = progressToken === undefined ? undefined : (progress: import("@modelcontextprotocol/sdk/types.js").Progress) => notifyApp(connection, { type: "notification", notification: { method: "notifications/progress", params: { ...progress, progressToken } } });
-      const current = connection.view, serverConfig = current.resource.manifest.mcp!.servers[current.definition.server]!;
-      const timeout = typeof params.name === "string" ? serverConfig.toolTimeouts?.[params.name] ?? serverConfig.requestTimeoutMs : undefined;
-      if (body.method === "tools/call") { const tool = (await client.listTools({ signal, timeout: timeout ?? 120_000 })).find(tool => tool.name === params.name); if (!tool || !appVisibleMcpTool(tool)) throw new Error("MCP tool is unavailable to this App UI"); }
-      const result = body.method === "tools/list" ? { tools: (await client.listTools({ signal })).filter(appVisibleMcpTool) }
-        : body.method === "tools/call" && typeof params.name === "string" ? await client.callTool({ name: params.name, arguments: params.arguments as Record<string, unknown> | undefined }, {signal, onprogress, timeout: timeout ?? 120_000})
-        // appMcp has already initialized/probed this shared runtime.
-        : body.method === "ping" ? {}
-        : body.method === "resources/list" ? await client.listResources!({ signal })
-        : body.method === "resources/read" && typeof params.uri === "string" ? await client.readResource!({uri: params.uri}, {signal})
-        : undefined;
-      if (result === undefined) throw new Error("Unsupported MCP operation"); getAppConnection(token);
-      done((result as { isError?: boolean }).isError ? "failed" : "succeeded");
-      json(200, result);
-      } catch (error) { done(cancellation.signal.aborted ? "cancelled" : "failed"); throw error; }
+        await runAppOperation(token, "mcp", lifetime.signal, async done => {
+          try {
+            const connection = getAppConnection(token), client = await appMcp(token, lifetime.signal);
+            const signal = AbortSignal.any([connection.controller.signal, lifetime.signal]);
+            if (!isSettingsRecord(body.params)) throw new Error("Invalid MCP params");
+            const params = body.params;
+            const progressToken = (params._meta as Record<string, unknown> | undefined)?.progressToken;
+            if (progressToken !== undefined && typeof progressToken !== "string" && typeof progressToken !== "number") throw new Error("Invalid progress token");
+            const onprogress = progressToken === undefined ? undefined : (progress: import("@modelcontextprotocol/sdk/types.js").Progress) => notifyApp(connection, { type: "notification", notification: { method: "notifications/progress", params: { ...progress, progressToken } } });
+            const current = connection.view, activeServer = current.resource.manifest.mcp!.servers[current.definition.server]!;
+            const configuredTimeout = typeof params.name === "string" ? activeServer.toolTimeouts?.[params.name] ?? activeServer.requestTimeoutMs : undefined;
+            const toolCallTimeout = configuredTimeout ?? 120_000;
+            if (body.method === "tools/call") { const tool = (await client.listTools({ signal, timeout: toolCallTimeout })).find(tool => tool.name === params.name); if (!tool || !appVisibleMcpTool(tool)) throw new Error("MCP tool is unavailable to this App UI"); }
+            const result = body.method === "tools/list" ? { tools: (await client.listTools({ signal })).filter(appVisibleMcpTool) }
+              : body.method === "tools/call" && typeof params.name === "string" ? await client.callTool({ name: params.name, arguments: params.arguments as Record<string, unknown> | undefined }, {signal, onprogress, timeout: toolCallTimeout})
+              : body.method === "ping" ? {}
+              : body.method === "resources/list" ? await client.listResources!({ signal })
+              : body.method === "resources/read" && typeof params.uri === "string" ? await client.readResource!({uri: params.uri}, {signal})
+              : undefined;
+            if (result === undefined) throw new Error("Unsupported MCP operation"); getAppConnection(token);
+            setAppMcpOperation(token, method, (result as { isError?: boolean }).isError ? "failed" : "succeeded");
+            done((result as { isError?: boolean }).isError ? "failed" : "succeeded");
+            json(200, result);
+          } catch (error) { setAppMcpOperation(token, method, lifetime.signal.aborted ? "cancelled" : "failed", error); done(lifetime.signal.aborted ? "cancelled" : "failed"); throw error; }
+        });
+      } catch (error) {
+        setAppMcpOperation(token, method, lifetime.signal.aborted ? "cancelled" : "failed", error);
+        if (!lifetime.timedOut) throw error;
+        if (!response.headersSent && !response.destroyed) json(504, { error: "App MCP request timed out" });
+        else if (!response.destroyed) response.destroy();
+      } finally { lifetime.dispose(); }
     } else if (url.pathname === "/api/apps/ui") {
       const connection = getAppConnection(token);
       if (body.tools !== undefined) {
@@ -327,6 +352,7 @@ export async function handleAppApi(options: {
     } else json(404, { error: "Unknown App route" });
 
   } catch (error) {
+    if (response.destroyed) return true;
     if (response.headersSent) response.end();
     else json(error instanceof AppUnavailable ? 410 : error instanceof AppConnectionBusy ? 409 : 400, { error: error instanceof Error ? error.message : String(error),
       ...(error instanceof AppUnavailable && !admitted ? { code: "APP_CONNECTION_UNAVAILABLE" } : {}) });

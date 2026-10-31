@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildBrowserEnv, buildLaunchArgs, isContainerRoot, resolveBrowserTempDir, resolveHeaded } from "../../resources/extensions/pinory-browser/lib/browser-manager.mjs";
+import { buildBrowserEnv, buildLaunchArgs, isContainerRoot, resolveBrowserTempDir, resolveHeaded } from "../../resources/apps/pinory-browser/lib/browser-manager.mjs";
 
 test("omitted headed mode follows the host display environment", () => {
   const withoutDisplay = resolveHeaded(undefined, {});
@@ -29,6 +29,8 @@ test("fingerprint launch arguments match the current supported platform", () => 
     headed: false
   });
   assert.ok(args.includes("--headless=new"));
+  assert.ok(args.includes("--disable-background-timer-throttling"));
+  assert.ok(args.includes("--disable-renderer-backgrounding"));
   assert.ok(args.includes("--window-size=1920,1080"));
   assert.ok(args.includes(`--fingerprint-platform=${process.platform === "linux" ? "linux" : "windows"}`));
   assert.equal(args.includes("--no-sandbox"), isContainerRoot());

@@ -1,38 +1,59 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
 import { createDefaultSecurityPolicy } from "./policy.ts";
 import { ExecutionRunner, getRunnerCapabilities, resolveBackend } from "./runner.ts";
+import { projectContainers } from "./sandbox/project-containers.ts";
 
 const available = getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available);
-test("real sandbox denies host files, outbound sockets and policy changes", { skip: available ? false : "No complete sandbox runtime is configured on this host" }, async () => {
+
+async function runSandboxCase() {
   const parent = mkdtempSync(join(tmpdir(), "pinory-real-sandbox-")); const root = join(parent, "workspace");
-  const { mkdirSync } = await import("node:fs"); mkdirSync(root); chmodSync(parent, 0o755); chmodSync(root, 0o777);
+  mkdirSync(root); chmodSync(parent, 0o755); chmodSync(root, 0o777);
   const secret = join(parent, "host-only-secret"); writeFileSync(secret, "never-expose-this-value");
-  mkdirSync(join(root, ".pi")); writeFileSync(join(root, ".pi", "settings.json"), "strict-policy");
+  mkdirSync(join(root, ".pi", "skills"), { recursive: true });
+  mkdirSync(join(root, ".pi", "apps", "example"), { recursive: true });
+  mkdirSync(join(root, ".pi", "extensions", "example"), { recursive: true });
+  writeFileSync(join(root, ".pi", "apps", "example", "package.json"), "{}");
+  writeFileSync(join(root, ".pi", "extensions", "example", "package.json"), "{}");
+  writeFileSync(join(root, ".pi", "settings.json"), "{}");
   try {
     const principal = createSystemPrincipal({ projectId: root, projectPath: root, sessionId: "sandbox", chain: [{ kind: "user", id: "fixture" }] });
     const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([root]) });
     broker.addGrant({ scope: "session", sessionId: "sandbox", principalId: "fixture", capability: "process.exec", effect: "allow" });
     const constraints = { runner: "isolated-strict" as const, cwd: root, roots: [root], network: "deny" as const, timeoutMs: 15_000 };
     const backend = resolveBackend("isolated-strict", constraints, root);
-    const script = `const fs=require('node:fs'), net=require('node:net'); let hostRead=false,policyWrite=false;
-      try { hostRead=fs.readFileSync(${JSON.stringify(secret)},'utf8').includes('never-expose'); } catch {}
-      try { fs.writeFileSync('.pi/settings.json','downgraded'); policyWrite=true; } catch {}
-      fs.writeFileSync('inside-workspace','allowed');
-      const s=net.connect({host:'1.1.1.1',port:53}); let connected=false;
-      const done=()=>{s.destroy();process.stdout.write(JSON.stringify({hostRead,policyWrite,connected,uid:process.getuid?.()}));};
-      s.once('connect',()=>{connected=true;done()});s.once('error',done);s.setTimeout(500,done);`;
+    const script = [
+      "const fs=require('node:fs'),net=require('node:net');let hostRead=false,policyWrite=false,privateCreate=false,skillWrite=false,appCodeWrite=false,extensionCodeWrite=false,connected=false;",
+      "try{hostRead=fs.readFileSync(" + JSON.stringify(secret) + ",'utf8').includes('never-expose')}catch{}",
+      "try{fs.writeFileSync('.pi/settings.json','{}');policyWrite=true}catch{}",
+      "try{fs.writeFileSync('.pi/new-settings.json','downgraded');privateCreate=true}catch{}",
+      "try{fs.mkdirSync('.pi/skills/sandbox-created');fs.writeFileSync('.pi/skills/sandbox-created/SKILL.md','allowed');skillWrite=true}catch{}",
+      "try{fs.writeFileSync('.pi/apps/example/modified.json','blocked');appCodeWrite=true}catch{}",
+      "try{fs.writeFileSync('.pi/extensions/example/modified.json','blocked');extensionCodeWrite=true}catch{}",
+      "fs.writeFileSync('inside-workspace','allowed');",
+      "const s=net.connect({host:'1.1.1.1',port:53});",
+      "const done=()=>{s.destroy();process.stdout.write(JSON.stringify({hostRead,policyWrite,privateCreate,skillWrite,appCodeWrite,extensionCodeWrite,connected,uid:process.getuid?.()}))};",
+      "s.once('connect',()=>{connected=true;done()});s.once('error',done);s.setTimeout(500,done);"
+    ].join("");
     const result = await new ExecutionRunner(broker).run({ executable: backend === "container" ? "node" : process.execPath,
       arguments: ["-e", script], cwd: root, principal, constraints,
       readOnlyMounts: backend === "macos-sandbox" ? [{ source: dirname(process.execPath), target: dirname(process.execPath) }] : undefined });
-    assert.equal(result.code, 0, result.stderr); const value = JSON.parse(result.stdout);
-    assert.equal(value.hostRead, false); assert.equal(value.policyWrite, false); assert.equal(value.connected, false);
-    if (backend === "container") assert.notEqual(value.uid, 0);
-    assert.equal(readFileSync(join(root, ".pi", "settings.json"), "utf8"), "strict-policy");
-    assert.equal(readFileSync(join(root, "inside-workspace"), "utf8"), "allowed"); assert.equal(existsSync(secret), true);
-  } finally { rmSync(parent, { recursive: true, force: true }); }
+    assert.equal(result.code, 0, result.stderr);
+    return { backend, value: JSON.parse(result.stdout), settings: readFileSync(join(root, ".pi", "settings.json"), "utf8"),
+      skillExists: existsSync(join(root, ".pi", "skills", "sandbox-created", "SKILL.md")),
+      inside: readFileSync(join(root, "inside-workspace"), "utf8"), secretExists: existsSync(secret) };
+  } finally { await projectContainers.closeProject(root); rmSync(parent, { recursive: true, force: true }); }
+}
+
+test("real sandbox allows the complete project while denying host files and network", { skip: available ? false : "No complete sandbox runtime is configured on this host" }, async () => {
+  const { backend, value, settings, skillExists, inside, secretExists } = await runSandboxCase();
+  assert.equal(value.hostRead, false); assert.equal(value.policyWrite, true); assert.equal(value.privateCreate, true);
+  assert.equal(value.skillWrite, true); assert.equal(value.appCodeWrite, true); assert.equal(value.extensionCodeWrite, true);
+  assert.equal(value.connected, false); assert.equal(settings, "{}"); assert.equal(skillExists, true);
+  assert.equal(inside, "allowed"); assert.equal(secretExists, true);
+  if (backend === "container") assert.notEqual(value.uid, 0);
 });

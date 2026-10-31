@@ -54,3 +54,11 @@ test("Markdown preview never navigates to browser filesystem or script URLs", ()
   assert.match(html, /src="\/api\/file\?path=images%2Fpic.png"/);
   assert.doesNotMatch(html, /href="(?:file:|F:|javascript:)|<script>/);
 });
+
+test("chat does not turn tool identifiers, extensions and private directory names into files", () => {
+  const text = '执行 `functions.bash`，保存 `.mjs`，不要开放 `.pi`。报告在 `宿主限制问题复现.md`，源码在 `.pi/apps/example/runtime.mjs`，也可用 `./.env` 或 [自定义格式](result.custom)。';
+  assert.deepEqual(textFileLinks(text).filter(part => part.href).map(part => part.href),
+    ['宿主限制问题复现.md', '.pi/apps/example/runtime.mjs', './.env', 'result.custom']);
+  for (const value of ['.mjs', '.pi', 'functions.bash', 'foo.bar', 'object.method'])
+    assert.deepEqual(textFileLinks('`' + value + '`'), [{ text: '`' + value + '`' }]);
+});

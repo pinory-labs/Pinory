@@ -1,3 +1,4 @@
+import { flushSecurityAuditLogs } from "./security/audit.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,14 +14,14 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), "pinory-prompt-settings-"));
   const directories: PromptDirectories = { builtin: join(root, "builtin"), global: join(root, "global"), project: join(root, "project", ".pi") };
   for (const directory of Object.values(directories)) mkdirSync(directory, { recursive: true });
-  return { root, directories, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, directories, cleanup: async () => { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); } };
 }
 function change(directories: PromptDirectories, kind: PromptKind, scope: WritablePromptScope, content: string) {
   const file = readPromptSettings(directories).find(file => file.kind === kind && file.scope === scope)!;
   return { kind, scope, content, revision: file.revision };
 }
 
-test("blank saves remove each file and reveal global then builtin rules without touching other files", () => {
+test("blank saves remove each file and reveal global then builtin rules without touching other files", async () => {
   const { directories, cleanup } = fixture();
   try {
     for (const kind of promptKinds) for (const [scope, directory] of Object.entries(directories)) {
@@ -37,10 +38,10 @@ test("blank saves remove each file and reveal global then builtin rules without 
       assert.equal(globalReset.files.find(file => file.kind === kind && file.scope === "builtin")?.content, `builtin-${kind}`);
     }
     assert.equal(readFileSync(join(directories.project, "settings.json"), "utf8"), '{"untouched":true}');
-  } finally { cleanup(); }
+  } finally { await cleanup(); }
 });
 
-test("lowercase files are editable and reset removes both supported aliases", () => {
+test("lowercase files are editable and reset removes both supported aliases", async () => {
   const { directories, cleanup } = fixture();
   try {
     writeFileSync(join(directories.project, "agents.md"), "lowercase");
@@ -51,10 +52,10 @@ test("lowercase files are editable and reset removes both supported aliases", ()
     savePromptSettings(directories, [change(directories, "agents", "project", "")]);
     assert.equal(existsSync(join(directories.project, "agents.md")), false);
     assert.equal(existsSync(join(directories.project, "AGENTS.md")), false);
-  } finally { cleanup(); }
+  } finally { await cleanup(); }
 });
 
-test("stale edits and invalid batch entries cannot overwrite existing rules", () => {
+test("stale edits and invalid batch entries cannot overwrite existing rules", async () => {
   const { directories, cleanup } = fixture();
   try {
     const first = change(directories, "agents", "project", "old draft");
@@ -67,10 +68,10 @@ test("stale edits and invalid batch entries cannot overwrite existing rules", ()
       { ...first, content: "a".repeat(256 * 1024 + 1) }
     ]) assert.throws(() => savePromptSettings(directories, [change(directories, "append", "global", "new"), invalid]));
     assert.equal(existsSync(join(directories.global, "APPEND_SYSTEM.md")), false);
-  } finally { cleanup(); }
+  } finally { await cleanup(); }
 });
 
-test("unchanged saves do not rewrite files or request an Agent configuration reload", () => {
+test("unchanged saves do not rewrite files or request an Agent configuration reload", async () => {
   const { directories, cleanup } = fixture();
   try {
     writeFileSync(join(directories.global, "AGENTS.md"), "stable prefix\r\n");
@@ -79,7 +80,7 @@ test("unchanged saves do not rewrite files or request an Agent configuration rel
     assert.equal(result.globalChanged, false);
     assert.equal(readFileSync(join(directories.global, "AGENTS.md"), "utf8"), "stable prefix\r\n");
     assert.equal(savePromptSettings(directories, []).changed, false);
-  } finally { cleanup(); }
+  } finally { await cleanup(); }
 });
 
 test("empty saves do not create directories and runtime deduplicates identical rules", async () => {
@@ -99,7 +100,7 @@ test("empty saves do not create directories and runtime deduplicates identical r
     const options = await createPinoryResourceOptions({ cwd, agentDir: directories.global, settingsManager });
     assert.equal(options.appendSystemPrompt?.filter(section => section === "same rule").length, 1);
     assert.equal(options.appendSystemPrompt?.filter(section => section === "extra").length, 1);
-  } finally { cleanup(); }
+  } finally { await cleanup(); }
 });
 
 test("deleting project and global AGENTS changes the actual runtime prompt and preserves stable bytes between loads", async () => {
@@ -124,7 +125,7 @@ test("deleting project and global AGENTS changes the actual runtime prompt and p
     assert.ok(!defaults.appendSystemPrompt?.includes("GLOBAL_RULE_UNIQUE"));
     assert.ok(defaults.appendSystemPrompt?.some(section => section.includes("提醒用户初始化")));
     assert.equal(defaults.systemPrompt, initial.systemPrompt);
-  } finally { cleanup(); }
+  } finally { await cleanup(); }
 });
 
 test("SYSTEM selects one layer, falls back for whitespace and keeps APPEND additive", async () => {
@@ -153,5 +154,5 @@ test("SYSTEM selects one layer, falls back for whitespace and keeps APPEND addit
     const defaults = await load();
     assert.equal(defaults.systemPrompt, builtin);
     assert.deepEqual(defaults.appendSystemPrompt, project.appendSystemPrompt);
-  } finally { cleanup(); }
+  } finally { await cleanup(); }
 });

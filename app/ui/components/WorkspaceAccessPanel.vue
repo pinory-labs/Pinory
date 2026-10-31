@@ -26,7 +26,7 @@ import type {PermissionCategory,SourcePermissionChoice} from "../../shared/permi
 import {permissionChanges} from "../app/permission-changes";
 const props=defineProps<{projectId:string;sharesOnly?:boolean;initialPath?:string;sourceOnly?:WorkspaceSource}>();
 type PermissionRow={category:PermissionCategory;label:string;description:string;choice:SourcePermissionChoice;remembered:number;unavailable:boolean;blocked:boolean;allowed:boolean};
-const sources=ref<Array<{source:WorkspaceSource;name:string;mode:string;permissions:PermissionRow[]}>>([]),shares=ref<SharedWorkspaceResource[]>([]),projects=ref<Array<{id:string;name:string}>>([]),error=ref(""),busy=ref(false);
+const sources=ref<Array<{source:WorkspaceSource;name:string;permissions:PermissionRow[]}>>([]),shares=ref<SharedWorkspaceResource[]>([]),projects=ref<Array<{id:string;name:string}>>([]),error=ref(""),busy=ref(false);
 const editing=ref<{id?:string;revision?:number;name:string;path:string}|null>(null),participants=ref<Record<string,"read"|"edit">>({});
 const browser=ref<{path:string;parent:string;entries:Array<{name:string;path:string;directory:boolean}>}|null>(null);
 const attention=ref<Array<{id:string;plan:{extensionId:string;serviceId:string;retry:string;registration?:boolean};error:string}>>([]);

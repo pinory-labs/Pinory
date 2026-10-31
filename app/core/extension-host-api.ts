@@ -1,3 +1,4 @@
+import { createFilePaths } from "../../resources/extension-runtime/file-paths.ts";
 import {
   getBackgroundServiceHandle,
   startBackgroundService,
@@ -54,7 +55,7 @@ import type { ExtensionDataDirectories } from "../../resources/extension-runtime
 import { secretUnlocks } from "./secret-unlock.ts";
 import { listProjects } from "./project-store.ts";
 import { randomUUID } from "node:crypto";
-import { prepareExtensionCommand } from "./extension-environment.ts";
+import { extensionExecutionRequest, prepareExtensionCommand } from "./extension-environment.ts";
 import { readRuntimeEnvironment } from "./plugin-manifest.ts";
 import { userInputs } from "./user-input.ts";
 import type { UserInputSpec } from "../shared/user-input.ts";
@@ -106,7 +107,13 @@ export type SecurityCommandHandle = {
 };
 
 export type PinoryHostApi = {
-  files: { request: (input: import("./workspace-files.ts").WorkspaceFileRequest) => Promise<unknown> };
+  files: {
+    request: (input: import("./workspace-files.ts").WorkspaceFileRequest) => Promise<unknown>;
+    /** Convert a file reference to this process's native path; this grants no access. */
+    nativePath: (path: string) => string;
+    /** Project-relative reference, or host path for files outside the project. */
+    referencePath: (path: string) => string;
+  };
   collaboration: {
     start: (input: { messageId: string; instruction: string; projects: import("../shared/collaboration.ts").CollaborationSelection["projects"]; grantId?: string }) => Promise<import("../shared/collaboration.ts").CollaborationTask>;
     read: (taskId: string) => Promise<import("../shared/collaboration.ts").CollaborationTask>;
@@ -168,7 +175,14 @@ export type PinoryHostApi = {
       constraints?: ExecutionConstraints;
     }) => Promise<HostMcpConnection>;
   };
-  browser: { call: (name: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal; sessionId?: string; taskId?: string }) => Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult> };
+  browser: {
+    call: (name: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal; sessionId?: string; taskId?: string; onprogress?: (value: import("@modelcontextprotocol/sdk/types.js").Progress) => void }) => Promise<import("@modelcontextprotocol/sdk/types.js").CallToolResult>;
+    panel: (action: string, viewerId?: string, payload?: Record<string, unknown>, options?: { signal?: AbortSignal }) => Promise<any>;
+    openDisplay: (ticket: string) => Promise<{ id: string }>;
+    readDisplay: (id: string) => Promise<{ data?: string; done?: boolean }>;
+    writeDisplay: (id: string, data: string) => Promise<void>;
+    closeDisplay: (id: string) => Promise<void>;
+  };
   interaction: { request: (options: UserInputSpec & { sessionId?: string; signal?: AbortSignal }) => Promise<Record<string, string>> };
   secrets: { unlock: (options: { provider: string; scope: string; sessionId?: string; signal?: AbortSignal; timeoutMs?: number | null }) => Promise<void> };
   channel: {
@@ -281,7 +295,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     if(!task.background)throw new Error("这是前台创建的合作任务；后台计划应使用自己的参与者创建任务");
   }
   const api: PinoryHostApi = {
-    files: { request: async input => {
+    files: { ...createFilePaths({ projectDir: cwd, executionProjectDir: cwd, mounts: [] }), request: async input => {
       void api.data;
       available();const resource=discoverExtensionResources({cwd,agentDir,kind:extensionKind}).find(r=>r.manifest.id===options.extensionId)!;
       return (await import("./workspace-files.ts")).workspaceFiles(cwd,input,authorizeExtensionExecution,{source:extensionKind,extensionId:options.extensionId,extensionKind,extensionAgentDir:agentDir,extensionInstallationScope:resource.scope,extensionDataScopes:resource.manifest.dataScopes??["project"],chain:[...(currentSecurityContext()?.chain??[{kind:"project" as const,id:cwd}]),{kind:extensionKind,id:options.extensionId}]});
@@ -297,11 +311,11 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       update: async (item, controls) => {
         const owner = activityOwner();
         if (item.agentWorkId) await ownWork(item.agentWorkId);
-        return updatePlatformActivity(owner, item, controls?.onCancel);
+        return updatePlatformActivity(cwd, owner, item, controls?.onCancel);
       },
-      list: async () => { const owner = activityOwner(); return listPlatformActivity([owner.projectId]).filter(item => item.packageId === owner.packageId && item.kind === owner.kind); },
-      markRead: async key => markPlatformActivityRead(key, activityOwner()),
-      cancel: async key => cancelPlatformActivity(key, activityOwner()),
+      list: async () => { const owner = activityOwner(); return listPlatformActivity([{ id: owner.projectId, path: cwd }]).filter(item => item.packageId === owner.packageId && item.kind === owner.kind); },
+      markRead: async key => markPlatformActivityRead(cwd, key, activityOwner()),
+      cancel: async key => cancelPlatformActivity(cwd, key, activityOwner()),
     },
     version: 1,
     extensionId: options.extensionId,
@@ -410,19 +424,8 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
         const prepared = await prepareExtensionCommand({ projectDir, extensionId: options.extensionId, extensionKind,
           command: request.executable, args: request.arguments, cwd: request.cwd, env: request.env,
           environment: request.environment ? readRuntimeEnvironment(request.environment) : undefined, authorization, signal: request.signal });
-        if (prepared) authorization = { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot,
-          effectiveConstraints: { ...authorization.result.snapshot.effectiveConstraints, allowedEnvironment: Object.keys(prepared.env ?? {}) } } } };
-        return await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run({
-          executable: prepared?.executable ?? request.executable,
-          arguments: prepared?.args ?? request.arguments,
-          cwd: prepared?.cwd ?? request.cwd ?? authorization.result.snapshot.effectiveConstraints.cwd ?? projectDir,
-          env: prepared?.env ?? request.env,
-          readOnlyMounts: prepared?.readOnlyMounts,
-          stdin: request.stdin,
-          signal: request.signal,
-          authorization,
-          constraints: authorization.result.snapshot.effectiveConstraints
-        });
+        return await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run(
+          extensionExecutionRequest(prepared, { stdin: request.stdin, signal: request.signal }));
       },
       startCommand: async (request) => {
         const projectDir = request.projectDir ?? cwd;
@@ -450,19 +453,8 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
         const prepared = await prepareExtensionCommand({ projectDir, extensionId: options.extensionId, extensionKind,
           command: request.executable, args: request.arguments, cwd: request.cwd, env: request.env,
           environment: request.environment ? readRuntimeEnvironment(request.environment) : undefined, authorization, signal: request.signal });
-        if (prepared) authorization = { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot,
-          effectiveConstraints: { ...authorization.result.snapshot.effectiveConstraints, allowedEnvironment: Object.keys(prepared.env ?? {}) } } } };
-        const managed = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).start({
-          executable: prepared?.executable ?? request.executable,
-          arguments: prepared?.args ?? request.arguments,
-          cwd: prepared?.cwd ?? request.cwd ?? authorization.result.snapshot.effectiveConstraints.cwd ?? projectDir,
-          env: prepared?.env ?? request.env,
-          readOnlyMounts: prepared?.readOnlyMounts,
-          stdin: request.stdin,
-          signal: request.signal,
-          authorization,
-          constraints: authorization.result.snapshot.effectiveConstraints
-        });
+        const managed = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).start(
+          extensionExecutionRequest(prepared, { stdin: request.stdin, signal: request.signal }));
         return {
           pid: managed.processPid ?? managed.child.pid,
           stdin: managed.child.stdin,
@@ -486,10 +478,32 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       }
     },
     browser: { call: async (name, args, callOptions) => {
-      const { browserCall } = await import("./browser/service.ts");
+      const { browserCall } = await import("../builtin-apps/browser/service.ts");
       const context = currentSecurityContext();
-      return browserCall(cwd, name, args, { extensionId: options.extensionId, extensionKind, sessionId: callOptions?.sessionId ?? context?.sessionId, taskId: callOptions?.taskId ?? context?.taskId }, { signal: callOptions?.signal });
-    } },
+      if (callOptions?.sessionId && context?.sessionId && callOptions.sessionId !== context.sessionId) throw new Error("Browser call belongs to another session");
+      return browserCall(cwd, name, args, { extensionId: options.extensionId, extensionKind, sessionId: context?.sessionId ?? callOptions?.sessionId, taskId: callOptions?.taskId ?? context?.taskId }, { signal: callOptions?.signal ?? context?.signal, onprogress: callOptions?.onprogress });
+    },
+      panel: async (action, viewerId, payload, callOptions) => {
+        const { browserPanel } = await import("../builtin-apps/browser/panel.ts");
+        return browserPanel(cwd, { extensionId: options.extensionId, extensionKind, connectionId: currentSecurityContext()?.appConnectionId }, action, viewerId, payload, callOptions?.signal ?? currentSecurityContext()?.signal);
+      },
+      openDisplay: async ticket => {
+        const { openBrowserDisplay } = await import("../builtin-apps/browser/panel.ts");
+        return openBrowserDisplay(cwd, { extensionId: options.extensionId, extensionKind, connectionId: currentSecurityContext()?.appConnectionId }, ticket, currentSecurityContext()?.signal);
+      },
+      readDisplay: async id => {
+        const { readBrowserDisplay } = await import("../builtin-apps/browser/panel.ts");
+        return readBrowserDisplay(cwd, { extensionId: options.extensionId, extensionKind, connectionId: currentSecurityContext()?.appConnectionId }, id, currentSecurityContext()?.signal);
+      },
+      writeDisplay: async (id, data) => {
+        const { writeBrowserDisplay } = await import("../builtin-apps/browser/panel.ts");
+        await writeBrowserDisplay(cwd, { extensionId: options.extensionId, extensionKind, connectionId: currentSecurityContext()?.appConnectionId }, id, data, currentSecurityContext()?.signal);
+      },
+      closeDisplay: async id => {
+        const { closeBrowserDisplay } = await import("../builtin-apps/browser/panel.ts");
+        closeBrowserDisplay(cwd, { extensionId: options.extensionId, extensionKind, connectionId: currentSecurityContext()?.appConnectionId }, id);
+      }
+    },
     channel: {
       dataDir: (projectDir, id, channelId) => {
         if (id !== options.extensionId || pathKey(projectDir) !== pathKey(cwd)) throw new Error("Channel data identity mismatch");

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-const interactions = await import(`../../resources/extensions/pinory-browser/lib/interactions.mjs?action-unit=${Date.now()}`);
+const interactions = await import(`../../resources/apps/pinory-browser/lib/interactions.mjs?action-unit=${Date.now()}`);
 
 function harness({ shiftOnMove = false, continuousShift = false } = {}) {
   const commands = [];

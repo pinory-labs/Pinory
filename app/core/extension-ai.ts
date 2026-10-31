@@ -25,7 +25,7 @@ export async function generateExtensionText(projectDir: string, options: Extensi
   if (typeof options.prompt !== "string" || !options.prompt.trim() || options.prompt.length > 100_000) throw new Error("Invalid inference prompt");
   if (Boolean(options.provider) !== Boolean(options.modelId)) throw new Error("provider and modelId must be selected together");
   const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: globalModelsFile, allowModelNetwork: false });
-  await installConfiguredChatAdapters(runtime); registerConfiguredVirtualModels(runtime, projectDir);
+  await installConfiguredChatAdapters(runtime, projectDir); registerConfiguredVirtualModels(runtime, projectDir);
   const available = await runtime.getAvailable();
   const settings = { ...readSettingsRecord(join(agentDir, "settings.json")), ...readSettingsRecord(join(projectDir, ".pi/settings.json")) };
   const provider = options.provider ?? settings.defaultProvider, modelId = options.modelId ?? settings.defaultModel;
@@ -136,9 +136,9 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       const project = listProjects().find(item => pathKey(item.path) === pathKey(projectDir));
       if (project) {
         try {
-          const previous = listPlatformActivity([project.id]).find(item => item.agentWorkId === id && item.packageId === extensionId && item.kind === extensionKind);
+          const previous = listPlatformActivity([project]).find(item => item.agentWorkId === id && item.packageId === extensionId && item.kind === extensionKind);
           const status = work.status === "completed" || work.status === "failed" || work.status === "cancelled" ? work.status : "running";
-          updatePlatformActivity({projectId:project.id,packageId:extensionId,kind:extensionKind}, {
+          updatePlatformActivity(projectDir, {projectId:project.id,packageId:extensionId,kind:extensionKind}, {
             ...previous, id:`agent:${id}`, agentWorkId:id, title:previous?.title ?? text.slice(0,100), status,
             unread:status === "running" ? previous?.unread : true, target:previous?.target ?? (work.sessionId ? {sessionId:work.sessionId} : undefined),
           }, status === "running" ? async () => { await cancelExtensionWork(projectDir,id); } : undefined);
@@ -167,7 +167,7 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
     let originalTools: string[] | undefined;
     try {
       work.controller.signal.throwIfAborted();
-      const live = temporary ? undefined : getRpcSession(requested), file = temporary ? null : await resolveSessionPath(requested);
+      const live = temporary ? undefined : getRpcSession(requested), file = temporary ? null : await resolveSessionPath(requested, projectDir);
       if (origin.binding && !file && !live?.isAlive() && appAgentSessionInitialized(origin.binding)) throw new Error("应用对话已删除，请使用新的业务会话标识");
       if (!file && !live?.isAlive() && !origin.createSession) throw new Error("目标会话不存在");
       if ((file && pathKey(SessionManager.open(file).getCwd()) !== pathKey(projectDir)) ||

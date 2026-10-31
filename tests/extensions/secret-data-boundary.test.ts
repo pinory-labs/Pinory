@@ -42,9 +42,9 @@ test("cached providers preserve declared global data under project restrictions 
          const discovered = await tool.execute('lookup',{query:'global credential'},undefined,undefined,{cwd:project});
         assert.deepEqual(JSON.parse(discovered.content[0].text).entries,[{label:'global credential',secretRef:ref,scope:'global'}]);
         assert.equal(discovered.content[0].text.includes('global-private-value'),false);
-        writeProjectRuntimeSettings(project, {directoryRestriction:'project'});
-        for (const executionProfile of ['trusted-local','isolated-strict']) {
-          writeProjectRuntimeSettings(project, {executionProfile});
+        writeProjectRuntimeSettings(project, {executionMode: 'project-isolated'});
+        for (const executionMode of ['host-unrestricted','project-isolated']) {
+          writeProjectRuntimeSettings(project, {executionMode});
           assert.deepEqual(JSON.parse((await tool.execute('isolated',{query:'global credential'},undefined,undefined,{cwd:project})).content[0].text).entries,[{label:'global credential',secretRef:ref,scope:'global'}]);
           assert.deepEqual((await registry.manage(project,'local','status',{})).layers.map(value=>value.scope),['project','global']);
           assert.deepEqual((await registry.manage(project,'local','find',{scope:'global'})).entries[0].secretRef,ref);

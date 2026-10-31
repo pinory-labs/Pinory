@@ -1,3 +1,4 @@
+import { writeProjectRuntimeSettings } from "../project-settings.ts";
 import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -82,6 +83,7 @@ for (const protocolVersion of [undefined, "2026-07-28", "2024-11-05"] as const) 
 
 test("plugin service binds host project access and extension storage in its worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-plugin-worker-"));
+  writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted" });
   const pluginPath = join(root, ".pi", "extensions", "fixture-plugin");
   mkdirSync(pluginPath, { recursive: true });
   const entryPath = join(pluginPath, "plugin.mjs");

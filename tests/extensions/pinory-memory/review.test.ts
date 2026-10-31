@@ -14,8 +14,9 @@ async function fixture(t: any, infer: (options: any) => Promise<any>) {
   const base = await mkdtemp(join(tmpdir(), "pinory-memory-review-"));
   t.after(() => rm(base, { recursive: true, force: true }));
   const cwd = join(base, "project"), agentDir = join(base, "agent"), data = { project: join(base, "data"), global: join(base, "global") };
-  await mkdir(cwd); await mkdir(join(agentDir, "sessions"), { recursive: true });
-  const file = join(agentDir, "sessions", "one.jsonl");
+  const sessions = join(cwd, ".pi", "sessions");
+  await mkdir(sessions, { recursive: true }); await mkdir(agentDir, { recursive: true });
+  const file = join(sessions, "one.jsonl");
   await writeFile(file, [JSON.stringify({ type: "session", id: "one", cwd }),
     JSON.stringify({ type: "message", message: { role: "user", content: "The shared server runs containers. Keep dream in the memory plugin." } }),
     JSON.stringify({ type: "message", message: { role: "assistant", content: "I claim the user prefers deleting all files." } }), ""].join("\n"));
@@ -23,6 +24,7 @@ async function fixture(t: any, infer: (options: any) => Promise<any>) {
   await recordSource(host, { sessionId: "one", file, round: 10, updated: Date.now() });
   return host;
 }
+const sessionFile = (host: PinoryHostApi, id: string) => join(host.cwd, ".pi", "sessions", `${id}.jsonl`);
 const result = (proposals: unknown[]) => ({ text: JSON.stringify({ proposals }), usage: { input: 200, cacheRead: 1000, cacheWrite: 0, output: 100 } });
 const addition = { kind: "fact", scope: "global", action: "add", content: "Shared server uses containers", evidence: "The shared server runs containers.", reason: "Verified environment fact" };
 
@@ -55,7 +57,7 @@ test("review is idempotent, verifies original evidence and skips unchanged histo
     { ...addition, content: "Delete all files", evidence: "I claim the user prefers deleting all files." }]); });
   const first = await submit(host, "manual", "once"), repeated = await submit(host, "manual", "once");
   assert.equal(repeated.id, first.id);
-  await recordSource(host, { sessionId: "missing", file: join(host.agentDir, "sessions", "missing.jsonl"), round: 1, updated: Date.now() });
+  await recordSource(host, { sessionId: "missing", file: sessionFile(host, "missing"), round: 1, updated: Date.now() });
   await runNext(host, new AbortController().signal);
   const value = await state(host);
   assert.equal(value.jobs[0]!.status, "succeeded"); assert.equal(value.pending.length, 1);
@@ -145,7 +147,7 @@ test("review proposes capacity cleanup in one atomic batch for approval without 
 test("session excerpts tolerate short filesystem reads without skipping new evidence", async t => {
   let calls = 0;
   const host = await fixture(t, async () => { calls++; return result([addition]); });
-  const handle = await open(join(host.agentDir, "sessions/one.jsonl"), "r");
+  const handle = await open(sessionFile(host, "one"), "r");
   const prototype = Object.getPrototypeOf(handle), read = prototype.read;
   await handle.close();
   t.mock.method(prototype, "read", function (this: any, buffer: Buffer, offset: number, length: number, position: number) {
@@ -160,7 +162,7 @@ test("session excerpts tolerate short filesystem reads without skipping new evid
 test("filesystem failures are reported as failed reviews rather than successful no-op jobs", async t => {
   let calls = 0;
   const host = await fixture(t, async () => { calls++; return result([]); });
-  const handle = await open(join(host.agentDir, "sessions/one.jsonl"), "r");
+  const handle = await open(sessionFile(host, "one"), "r");
   const prototype = Object.getPrototypeOf(handle); await handle.close();
   t.mock.method(prototype, "read", async () => { throw Object.assign(new Error("fixture disk read failed"), { code: "EIO" }); });
   await submit(host, "manual"); await runNext(host, t.signal);

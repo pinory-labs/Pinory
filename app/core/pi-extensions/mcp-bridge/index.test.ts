@@ -14,6 +14,10 @@ import {
   MCP_TURN_RESULT_MAX_BYTES
 } from "./index.ts";
 import mcpBridge from "./index.ts";
+import { withSecurityContext } from "../../security/context.ts";
+import { disposeExtensionModules } from "../../extension-module-host.ts";
+import { writeProjectRuntimeSettings } from "../../project-settings.ts";
+import { flushSecurityAuditLogs } from "../../security/audit.ts";
 
 type Handler = (event: Record<string, unknown>, context: { cwd: string }) => unknown | Promise<unknown>;
 type RegisteredTool = {
@@ -29,9 +33,41 @@ type RegisteredTool = {
   ) => Promise<{ content: Array<{ type: string; text?: string }>; details?: unknown }>;
 };
 
+test("MCP bridge package calls keep connection and per-invocation budgets separate", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-package-budget-"));
+  const planDir = join(root, ".pi", "pinory", "mcp-plans"), serverFile = join(root, "unused.mjs");
+  mkdirSync(planDir, { recursive: true }); writeRuntimePlan(planDir, root, serverFile);
+  const planFile = join(planDir, createHash("sha1").update(pathKey(root)).digest("hex").slice(0, 16) + ".json");
+  const plan = JSON.parse(readFileSync(planFile, "utf8")), item = plan.servers[0], entry = join(item.pluginPath, "handler.mjs");
+  const config = { transport: "streamable-http", protocolVersion: "2026-07-28", entry, handler: "handle",
+    connectionTimeoutMs: 5000, requestTimeoutMs: 10000, tools: [{ name: "quick", inputSchema: { type: "object" } }] };
+  item.config = config; writeFileSync(planFile, JSON.stringify(plan));
+  writeFileSync(join(item.pluginPath, "plugin.json"), JSON.stringify({ id: "demo", name: "Demo", version: "1.0.0",
+    mcp: { servers: { worker: { ...config, entry: "./handler.mjs" } } } }));
+  writeFileSync(entry,
+    'import {Server,createMcpHandler} from ' + JSON.stringify(import.meta.resolve("@modelcontextprotocol/server")) + ';' +
+    'import {currentSecurityContext} from ' + JSON.stringify(new URL("../../security/context.ts", import.meta.url).href) + ';' +
+    'export async function handle(request){return createMcpHandler(()=>{const server=new Server({name:"fixture",version:"1"},{supportedProtocolVersions:["2026-07-28"],capabilities:{tools:{}}});' +
+    'server.setRequestHandler("tools/list",async()=>({tools:[{name:"quick",inputSchema:{type:"object"}}]}));' +
+    'server.setRequestHandler("tools/call",async({params})=>{await new Promise(resolve=>setTimeout(resolve,params.arguments?.delayMs??80));return {content:[{type:"text",text:JSON.stringify({timeoutMs:currentSecurityContext()?.constraints?.timeoutMs})}]};});return server;},{legacy:"reject",keepAliveMs:0}).fetch(request);}');
+  const extension = createTestExtension(); mcpBridge(extension.pi);
+  try {
+    await emit(extension.handlers, "session_start", {}, root);
+    const quick = requireTool(extension.tools, "mcp__demo__worker__quick");
+    const first = await quick.execute("first", { delayMs: 5200 });
+    assert.deepEqual(JSON.parse(first.content[0]!.text!), {});
+    const second = await withSecurityContext({ projectDir: root, constraints: { timeoutMs: 2500 } }, () => quick.execute("second", {}));
+    assert.deepEqual(JSON.parse(second.content[0]!.text!), { timeoutMs: 2500 });
+  } finally {
+    await emit(extension.handlers, "session_shutdown", {}, root).catch(() => {});
+    await disposeExtensionModules(); await flushSecurityAuditLogs();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts sensitive values", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-bridge-"));
-  const planDir = join(root, "plans");
+  const planDir = join(root, ".pi", "pinory", "mcp-plans");
   const serverFile = join(root, "server.mjs");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   mkdirSync(planDir, { recursive: true });
@@ -49,7 +85,7 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
   } as unknown as ExtensionAPI;
 
   try {
-    process.env.PINORY_MCP_PLAN_DIR = planDir;
+    process.env.PINORY_MCP_PLAN_DIR = join(root, "foreign-plans");
     writeRuntimePlan(planDir, root, serverFile);
     mcpBridge(pi);
     await emit(handlers, "session_start", {}, root);
@@ -121,7 +157,7 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
 
 test("two extension instances share one worker during concurrent first tool calls", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-shared-start-"));
-  const planDir = join(root, "plans");
+  const planDir = join(root, ".pi", "pinory", "mcp-plans");
   const serverFile = join(root, "server.mjs");
   const startMarker = join(root, "worker-starts.log");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
@@ -170,7 +206,7 @@ test("two extension instances share one worker during concurrent first tool call
 
 test("registry stop reconnects the current session on its next tool call", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-registry-restart-"));
-  const planDir = join(root, "plans");
+  const planDir = join(root, ".pi", "pinory", "mcp-plans");
   const serverFile = join(root, "server.mjs");
   const startMarker = join(root, "worker-starts.log");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
@@ -210,7 +246,7 @@ test("registry stop reconnects the current session on its next tool call", async
 
 test("deferred search activates native MCP tools without starting a worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-deferred-bridge-"));
-  const planDir = join(root, "plans");
+  const planDir = join(root, ".pi", "pinory", "mcp-plans");
   const serverFile = join(root, "server.mjs");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const extension = createTestExtension();
@@ -282,7 +318,7 @@ test("deferred search activates native MCP tools without starting a worker", asy
 
 test("a project stdio worker receives broker identity without a SecretRef declaration", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-secret-broker-"));
-  const planDir = join(root, "plans");
+  const planDir = join(root, ".pi", "pinory", "mcp-plans");
   const serverFile = join(root, "server.mjs");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const previousBrokerUrl = process.env.PINORY_SECRET_BROKER_URL;
@@ -505,6 +541,8 @@ function writeRuntimePlan(
   mkdirSync(pluginPath, { recursive: true });
   writeFileSync(join(pluginPath, "plugin.json"), JSON.stringify({ id: "demo", name: "Demo", version: "1.0.0" }));
   writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { demo: { enabled: true } } } }));
+  // These fixtures execute the host Node and may import host-only test modules.
+  writeProjectRuntimeSettings(cwd, { executionMode: "host-unrestricted", approvalMode: "off" });
   const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
   const inputSchema = {
     type: "object",

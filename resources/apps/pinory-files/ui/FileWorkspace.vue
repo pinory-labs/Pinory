@@ -1,5 +1,5 @@
 <template>
-  <section ref="workspaceElement" class="file-workspace" :class="{ 'navigation-open': navigationOpen }" @dragover.prevent @drop.prevent="void handleDrop($event)">
+  <section ref="workspaceElement" class="file-workspace" :class="{ 'navigation-open': navigationOpen }">
     <header class="file-workspace-topbar">
       <button ref="navigationTrigger" class="file-toolbar-button file-navigation-toggle" type="button" title="浏览位置与文件夹" aria-label="浏览位置与文件夹" :aria-expanded="navigationOpen" aria-controls="file-location-navigation" @click="navigationOpen = !navigationOpen">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M9 4v16"></path></svg>
@@ -27,7 +27,7 @@
       <button class="file-toolbar-button" type="button" title="新建文件夹" aria-label="新建文件夹" :disabled="page?.canWrite === false" @click="openOperation('new-folder')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4l2 2h7A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z"></path><path d="M12 10v6M9 13h6"></path></svg>
       </button>
-      <button class="file-toolbar-button" type="button" title="上传到当前目录" aria-label="上传到当前目录" :disabled="uploading || page?.canWrite === false" @click="uploadInput?.click()">
+      <button class="file-toolbar-button" type="button" title="上传到当前目录" aria-label="上传到当前目录" :disabled="!canUpload" @click="uploadInput?.click()">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5"></path><path d="M5 20h14"></path></svg>
       </button>
       <input ref="uploadInput" class="file-workspace-input" type="file" multiple @change="void handleUploadInput($event)" />
@@ -224,6 +224,7 @@ const emit = defineEmits<{
   reference: [entry: ProjectFile];
   changed: [];
   dirty: [value: boolean];
+  uploadStatus: [message: string, failed: boolean];
 }>();
 
 const currentPath = ref("");
@@ -235,10 +236,10 @@ const breadcrumbsElement = ref<HTMLElement>();
 const navigationOpen = ref(false), compactNavigation = ref(false);
 let navigationObserver: ResizeObserver | undefined;
 function absolutePath(value:string){const path=normalizeProjectPath(value);return /^(?:[a-z]:\/|\/)/i.test(path)?path:normalizeProjectPath(props.projectPath).replace(/\/$/,"")+(path?"/"+path:"");}
-const activeLocation=computed(()=>locations.value.filter(l=>l.type==='folder'&&(absolutePath(currentPath.value)===normalizeProjectPath(l.path)||absolutePath(currentPath.value).startsWith(normalizeProjectPath(l.path).replace(/\/$/,"")+"/"))).sort((a,b)=>b.path.length-a.path.length)[0]);
+const activeLocation=computed(()=>locations.value.filter(l=>l.type==='folder'&&(absolutePath(currentPath.value)===absolutePath(l.path)||absolutePath(currentPath.value).startsWith(absolutePath(l.path).replace(/\/$/,"")+"/"))).sort((a,b)=>b.path.length-a.path.length)[0]);
 const activeRoot=computed(()=>activeLocation.value?.id==='project'?"":activeLocation.value?.path??"");
 const locationName=computed(()=>activeLocation.value?.name??"服务器位置");
-const atLocationRoot = computed(() => Boolean(activeLocation.value && absolutePath(currentPath.value) === normalizeProjectPath(activeLocation.value.path)));
+const atLocationRoot = computed(() => Boolean(activeLocation.value && absolutePath(currentPath.value) === absolutePath(activeLocation.value.path)));
 const canGoBack = computed(() => !atLocationRoot.value && Boolean(currentPath.value) && projectParentPath(currentPath.value) !== currentPath.value);
 const navigationStorage=()=>`pinory.files.locations:${props.projectId}`;
 async function loadLocations() {
@@ -296,11 +297,12 @@ let directoryRequestSeq = 0;
 let searchRequestSeq = 0;
 
 const dirty = computed(() => Boolean(operation.value) || uploading.value || deleting.value);
+const canUpload = computed(() => Boolean(page.value) && page.value?.canWrite !== false && !loading.value && !error.value && !dirty.value);
 watch(dirty, value => emit("dirty", value), { immediate: true, flush: "sync" });
 
 const projectName = computed(() => props.projectPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "项目");
 const breadcrumbs = computed(() => {
-  const absolute=absolutePath(currentPath.value),root=activeLocation.value?normalizeProjectPath(activeLocation.value.path).replace(/\/$/,""):"";
+  const absolute=absolutePath(currentPath.value),root=activeLocation.value?absolutePath(activeLocation.value.path).replace(/\/$/,""):"";
   if(root&&(absolute===root||absolute.startsWith(root+"/"))){const parts=absolute.slice(root.length).split('/').filter(Boolean);return parts.map((name,index)=>({name,path:root+'/'+parts.slice(0,index+1).join('/')}));}
   const value = normalizeProjectPath(currentPath.value), prefix = /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i.exec(value)?.[0] ?? "";
   const parts = value.slice(prefix.length).split("/").filter(Boolean);
@@ -402,7 +404,7 @@ async function openDirectory(path: string) {
   }
 }
 onBeforeUnmount(()=>{directoryRequestSeq++;searchRequestSeq++;navigationObserver?.disconnect();});
-defineExpose({ refresh: refreshAll, async navigate(path: string) { const link = resolveFileLink(path || props.projectPath, props.projectPath); if (link.kind !== "file") throw new Error("目录路径无效"); await openDirectory(link.path); if (error.value || currentPath.value !== link.path) throw new Error(error.value || "Navigation not applied"); return { path: currentPath.value }; } });
+defineExpose({ refresh: refreshAll, uploadFiles, canUpload, currentPath, async navigate(path: string) { const link = resolveFileLink(path || props.projectPath, props.projectPath); if (link.kind !== "file") throw new Error("目录路径无效"); await openDirectory(link.path); if (error.value || currentPath.value !== link.path) throw new Error(error.value || "Navigation not applied"); return { path: currentPath.value }; } });
 
 async function refreshAll() {
   treeRefreshKey.value += 1;
@@ -621,22 +623,29 @@ async function handleUploadInput(event: Event) {
   await uploadFiles(files);
 }
 
-async function handleDrop(event: DragEvent) {
-  await uploadFiles(Array.from(event.dataTransfer?.files ?? []));
-}
-
 async function uploadFiles(files: File[]) {
-  if (files.length === 0) return;
+  if (files.length === 0 || uploading.value) return;
+  if (!canUpload.value) {
+    reportUploadStatus(page.value?.canWrite === false ? "当前目录为只读，无法上传文件。" : "当前目录暂不可上传，请等待目录加载或文件操作完成。", true);
+    return;
+  }
+  const projectId = props.projectId, directory = currentPath.value;
   uploading.value = true;
+  reportUploadStatus(`正在上传 ${files.length} 个文件…`);
+  let uploaded = 0;
   try {
-    for (const file of files) await uploadProjectFile(props.projectId, currentPath.value, file);
-    await changed(`已上传 ${files.length} 个文件。`);
+    for (const file of files) { await uploadProjectFile(projectId, directory, file); uploaded++; }
+    await changed(`已上传 ${uploaded} 个文件。`);
+    reportUploadStatus(status.value);
   } catch (cause) {
-    status.value = `上传失败：${cause instanceof Error ? cause.message : String(cause)}`;
+    reportUploadStatus(`${uploaded ? `已上传 ${uploaded} 个文件；` : ""}上传失败：${cause instanceof Error ? cause.message : String(cause)}`, true);
+    if (uploaded > 0) { emit("changed"); await refreshAll(); }
   } finally {
     uploading.value = false;
   }
 }
+
+function reportUploadStatus(message: string, failed = false) { status.value = message; emit("uploadStatus", message, failed); }
 
 async function changed(message: string) {
   clearSelection();

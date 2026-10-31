@@ -9,6 +9,7 @@ const sandbox = mkdtempSync(join(tmpdir(), "pinory-task-contract-"));
 process.env.PINORY_HOME = join(sandbox, "home");
 process.env.PINORY_RUNTIME_HOME = join(sandbox, "runtime");
 process.env.PINORY_CACHE_DIR = join(sandbox, "cache");
+const { writeProjectRuntimeSettings } = await import("../../../app/core/project-settings.ts");
 const { createExtensionHostApi } = await import("../../../app/core/extension-host-api.ts");
 const { discoverApps } = await import("../../../app/core/apps/registry.ts");
 const { extensionDataPath } = await import("../../../resources/extension-runtime/extension-data.ts");
@@ -313,7 +314,7 @@ test("current-session tasks bind through MCP, survive session switches and execu
   const original = randomUUID(), other = randomUUID();
   const { session } = await startRpcSession(original, "", cwd, [], { newSessionId: original });
   await session.inner.prompt("Persist the original conversation", { expandPromptTemplates: false });
-  assert.ok(await resolveSessionPath(original));
+  assert.ok(await resolveSessionPath(original, cwd));
   const draft = { title: "Scheduled reply", mode: "agent", prompt: "Reply 123 in the original conversation", scheduleKind: "once", onceAt: "2020-01-01T00:00:00Z", delivery: "current-session" };
   await assert.rejects(mcp(cwd, "tasks.manage", { action: "create-task", draft }), /没有可用的目标会话/);
   const created = await withSecurityContext({ projectDir: cwd, sessionId: original }, () => mcp(cwd, "tasks.manage", { action: "create-task", draft }));
@@ -337,7 +338,7 @@ test("current-session tasks bind through MCP, survive session switches and execu
   const blankConfig = await mcp(cwd, "tasks.manage", { action: "create-task", draft: { ...draft, title: "Blank target" }, sessionTarget: { sessionId: blank, createSession: true } });
   const blankTask = blankConfig.tasks.find(item => item.title === "Blank target");
   const blankRun = await runtime.runPiTask({ cwd, taskId: blankTask.id, signal: t.signal });
-  assert.equal(blankRun.status, "success"); assert.ok(await resolveSessionPath(blank));
+  assert.equal(blankRun.status, "success"); assert.ok(await resolveSessionPath(blank, cwd));
   assert.deepEqual(ui.readPiTasksConfig(cwd).tasks.find(item => item.id === blankTask.id).sessionTarget, { sessionId: blank, createSession: false });
   const missing = await mcp(cwd, "tasks.manage", { action: "create-task", draft: { ...draft, title: "Missing target" }, sessionTarget: { sessionId: randomUUID(), createSession: false } });
   const missingRun = await runtime.runPiTask({ cwd, taskId: missing.tasks.find(item => item.title === "Missing target").id, signal: t.signal });
@@ -346,8 +347,10 @@ test("current-session tasks bind through MCP, survive session switches and execu
 
 test("real Pi MCP entry binds each invocation even when two chats share the App connection", { timeout: 30000 }, async t => {
   const cwd = project("bridge-session");
+  writeProjectRuntimeSettings(cwd, { executionMode: "host-unrestricted" });
   const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
-  const { collectMcpServerPlans, mcpPlanDir, writeMcpRuntimePlan } = await import("../../../app/core/mcp-plan.ts");
+  const { collectMcpServerPlans, writeMcpRuntimePlan } = await import("../../../app/core/mcp-plan.ts");
+  const { projectMcpPlanDir } = await import("../../../app/core/paths.ts");
   const { createMcpConnection } = await import("../../../app/core/mcp-client.ts");
   const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../app/core/security/runtime.ts");
   const { withSecurityContext } = await import("../../../app/core/security/context.ts");
@@ -368,7 +371,7 @@ test("real Pi MCP entry binds each invocation even when two chats share the App 
   assert.equal(absent.isError, true); // An ambient request cannot inherit a stale connection's address.
   plan.config = { ...plan.config, tools: await direct.listTools(), toolLoading: "eager" };
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
-  process.env.PINORY_MCP_PLAN_DIR = mcpPlanDir;
+  process.env.PINORY_MCP_PLAN_DIR = projectMcpPlanDir(cwd);
   writeMcpRuntimePlan(cwd, [plan]);
   const chat = sessionId => {
     const handlers = new Map(), tools = [];
@@ -415,18 +418,18 @@ test("bundled scheduled new-session work skips approval and waits for Agent comp
   await stopWork(cwd);
   run = ui.readPiTasksConfig(cwd).runs[0];
   assert.equal(run.status, "success", JSON.stringify(run)); assert.equal(run.delivery, "new-session"); assert.equal(run.trigger, "auto");
-  assert.match(run.message, /fixture-reply/); assert.ok(await resolveSessionPath(run.sessionId));
+  assert.match(run.message, /fixture-reply/); assert.ok(await resolveSessionPath(run.sessionId, cwd));
   assert.ok(getRpcSession(run.sessionId));
   assert.equal(ui.readPiTasksConfig(cwd).tasks.find(item => item.id === task.id).sessionTarget, undefined);
   const second = await runtime.runPiTask({ cwd, taskId: task.id });
   assert.equal(second.status, "success", JSON.stringify(second)); assert.notEqual(second.sessionId, run.sessionId);
-  assert.ok(await resolveSessionPath(second.sessionId)); assert.equal(security.approvals.list().length, 0);
+  assert.ok(await resolveSessionPath(second.sessionId, cwd)); assert.equal(security.approvals.list().length, 0);
   assert.equal(provider.requests.length, 2);
   const different = ui.createPiTask(cwd, { title: "Another task", mode: "agent", prompt: "A different prompt in another new chat", scheduleKind: "once", onceAt: "2030-01-01T00:00:00Z", delivery: "new-session" }).tasks.find(item => item.title === "Another task");
   assert.notEqual(different.id, task.id);
   const third = await runtime.runPiTask({ cwd, taskId: different.id });
   assert.equal(third.status, "success", JSON.stringify(third));
-  assert.notEqual(third.sessionId, second.sessionId); assert.ok(await resolveSessionPath(third.sessionId));
+  assert.notEqual(third.sessionId, second.sessionId); assert.ok(await resolveSessionPath(third.sessionId, cwd));
   assert.match(third.message, /fixture-reply/); assert.equal(security.approvals.list().length, 0);
   assert.equal(provider.requests.length, 3);
   assert.match(JSON.stringify(provider.requests.at(-1)), /A different prompt in another new chat/);
@@ -502,7 +505,7 @@ test("missing background permission is durable without prompts or expiry and nev
       const current = ui.readPiTasksConfig(cwd), run = current.runs[0];
       assert.equal(run.status, "error", JSON.stringify(run));
       assert.match(run.message, /PERMISSION_REQUIRED/);
-      assert.equal(getRpcSession(run.sessionId), undefined); assert.equal(await resolveSessionPath(run.sessionId), null);
+      assert.equal(getRpcSession(run.sessionId), undefined); assert.equal(await resolveSessionPath(run.sessionId, cwd), null);
       assert.ok(current.tasks.some(item => item.id === task.id)); assert.equal(security.approvals.list().length, 0);
     } finally { await stopWork(cwd); clearSecurityRuntime(cwd); }
   });

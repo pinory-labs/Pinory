@@ -51,7 +51,7 @@ Host API v1 是已发布的跨语言能力集合，不代表包含所有 Node �
 
 预编译程序省略 `environment`，例如 `command: "./bin/backend-{platform}-{arch}{exe}"`；宿主替换命令中的 `platform`、`arch` 和 `exe`（Windows 为 `.exe`，其它系统为空）。发布方须提供目标系统和架构的程序，不能把 Windows 文件当作 Linux 文件使用。运行成品不安装编译器。Python、Java、.NET 等解释型或运行时驱动程序可声明需要的环境；详见[环境管理](runtime-environments.md)。
 
-默认工作目录为安装包，包内资产用 `PINORY_PACKAGE_DIR` 定位；可写数据用 `PINORY_DATA_DIR` / `PINORY_DATA_DIRS` 定位，不能向包目录写业务数据。Node 声明私有依赖时，运行的是准备后的私有包副本。数据层和授权仍遵循[数据作用域](plugin-data-scopes.md)与[安全规则](security.md)，不增加应用自设的目录权限。
+默认工作目录为安装包，包内资产用 `PINORY_PACKAGE_DIR` 定位；可写数据从 `PINORY_DATA_DIRS` JSON 映射中读取，不能向包目录写业务数据。Node 声明私有依赖时，运行的是准备后的私有包副本。数据层和授权仍遵循[数据作用域](plugin-data-scopes.md)与[安全规则](security.md)，不增加应用自设的目录权限。
 
 ## 进程就绪与退出
 
@@ -151,8 +151,9 @@ export function upgradeBusiness({ context: { request, socket, head } }) {
 | `PINORY_HOST_URL` | 当前执行环境内的 Host API 地址 |
 | `PINORY_HOST_TOKEN` | 当前实例专用 Bearer 凭据，退出后作废 |
 | `PINORY_PACKAGE_DIR` | 安装包资产路径 |
-| `PINORY_DATA_DIR` | 本实例默认私有数据目录 |
 | `PINORY_DATA_DIRS` | 已分配数据层的 JSON 对象 |
+
+`PINORY_DATA_DIRS` 与模块接口 `pinory.data` 字段相同，默认目录读 `default`，也可按需读 `project`、`global`、`system`、`globalDefaults`、`systemDefaults`。未分配或未挂载的层不会出现。示例 Python 后端用 `json.loads(os.environ["PINORY_DATA_DIRS"])["default"]` 取默认写入目录。
 
 请求带 `Authorization: Bearer <PINORY_HOST_TOKEN>`。业务请求中宿主注入 `X-Pinory-Context`，后端在与本次业务相关的 Host 调用中原样传递该头，继承会话、调用链及取消状态。这个标识随业务请求结束失效，不得长期保存。没有该头的 Host 调用使用实例后台上下文，不继承启动它的聊天会话。身份由宿主绑定，不接受请求体中的 `projectDir`、`extensionId`、`extensionKind`、`principal`、`chain`、`callId`。
 

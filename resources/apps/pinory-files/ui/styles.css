@@ -1099,6 +1099,10 @@
 /* App views share the existing chat and auxiliary panels. */
 .native-file-app { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto auto; min-width: 0; min-height: 0; overflow: hidden; container-type: inline-size; container-name: native-files; }
 .native-file-app.has-preview { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.files-upload-target { position: absolute; inset: 8px; z-index: 8; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; border: 2px dashed #2563eb; border-radius: 8px; color: #1d4ed8; background: #eff6fff2; pointer-events: none; text-align: center; overflow-wrap: anywhere; }
+.files-upload-target span { max-width: 100%; font-size: 12px; }
+.native-file-app.drag-active iframe { pointer-events: none; }
+.app-shell.dark .files-upload-target { color: #93c5fd; border-color: #60a5fa; background: #172554f2; }
 .native-file-app .file-workspace { grid-column: 1; grid-row: 1; container-type: inline-size; container-name: file-browser; }
 .native-file-app > .right-panel-preview { grid-column: 2; grid-row: 1; min-width: 0; border-left: 1px solid #dfe5ee; background: #fff; }
 .native-file-app .right-panel-preview-head { padding: 8px 10px; }

@@ -15,6 +15,7 @@ const { readAppManifest } = await import("./manifest.ts");
 const { discoverPluginResources } = await import("../plugin-discovery.ts");
 const { readPluginConfigState, readPluginManifest } = await import("../plugin-manifest.ts");
 const { previewResourceImport, applyResourceImport } = await import("../resource-import.ts");
+const { writeProjectRuntimeSettings } = await import("../project-settings.ts");
 const { handleAppApi } = await import("../../server/app-api.ts");
 const { invalidateAppConnections, openAppConnection, getAppConnection } = await import("./service.ts");
 after(() => { invalidateAppConnections(); rmSync(root, { recursive: true, force: true }); });
@@ -94,6 +95,8 @@ test("App import uses apps directories, validates app.json, and preserves plugin
   assert.equal(readAppManifest(result.preview.targetPath).id, "imported");
   assert.equal(definition("imported").installationScope, "project");
   assert.equal(settings(project).plugins.entries["same-name"].config.mode, "plugin");
+  assert.throws(() => previewResourceImport({ kind: "app", scope: "global", sourcePath: source, projectDir: project }), /项目外访问权限/);
+  writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
   const globalPreview = previewResourceImport({ kind: "app", scope: "global", sourcePath: source, projectDir: project });
   assert.equal(globalPreview.targetPath, join(agent, "apps", "imported"));
   const invalidSource = install(sourceOwner, "invalid-project-import", { dataScopes: ["global"] });

@@ -178,14 +178,14 @@ try {
       await showSidebar();
       if (name === '权限') {
         await page.locator('.settings-nav summary').click();
-        await page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name, exact: true }).click();
+        await page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '权限', exact: true }).click();
       } else await page.locator('.sidebar-footer').getByRole('button', { name, exact: true }).click();
       const dialog = page.locator(selector);
       await dialog.waitFor();
       await page.screenshot({ path: resolve(reportDir, `dialog-${name}-${width}-${theme}.png`) });
-      assert.ok(!await dialog.locator('.dialog-header').innerText().then(text => text.includes('??')), 'Dialog titles must be readable');
+      assert.ok(!await dialog.locator('.settings-page-header').innerText().then(text => text.includes('??')), 'Dialog titles must be readable');
       const layout = await box(dialog); fits(layout, width, height);
-      const footer = await box(dialog.locator('.dialog-footer')); fits(footer, width, height);
+      const footer = await box(dialog.locator('.settings-page-footer')); fits(footer, width, height);
       if (name !== '权限') {
         const list = await box(dialog.locator('.manager-list')), detail = await box(dialog.locator('.manager-detail'));
         if (detail.scrollWidth > detail.clientWidth + 1) {

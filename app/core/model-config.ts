@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { globalModelsFile, globalSettingsFile } from "./paths.ts";
+import { globalModelsFile, globalSettingsFile, resourcesDir, systemModelsFile, resourceSettingsFile } from "./paths.ts";
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from "./project-settings.ts";
 import type { JsonValue } from "./types.ts";
 import {
@@ -21,6 +21,7 @@ import { resolveChatRequestHeaders, chatProtocolDefaults } from "../shared/chat-
 import { resolveModelConnection } from '../shared/model-connections.ts';
 import { capabilityMode, resolveCapability, type CapabilityMode, type ChatModelMetadata } from '../shared/chat-model-capabilities.ts';
 import { readChatModelMetadata } from './chat-model-metadata.ts';
+import { pathInside } from "./security/resources.ts";
 
 const supportedApis = new Set([
   "openai-completions",
@@ -91,6 +92,7 @@ export type UiModelCost = {
 };
 
 export type UiModelConfigProvider = {
+  source?: "system" | "global" | "project";
   profile?: string;
   name: string;
   displayName: string;
@@ -106,7 +108,11 @@ export type UiModelConfigProvider = {
 
 export type UiModelsConfig = {
   path: string;
+  scope: ModelConfigScope;
   exists: boolean;
+  globalPath: string;
+  systemPath: string;
+  projectPath?: string;
   providers: UiModelConfigProvider[];
   capabilityModels: UiModelCapabilityGroups;
   projectDisabledCapabilityTools: string[];
@@ -237,35 +243,85 @@ export type SaveCapabilityModelsInput = {
   capabilityModels: UiModelCapabilityGroups;
 };
 
-export function readModelsConfig(): UiModelsConfig {
-  const config = readModelsConfigFile();
+export type ModelConfigScope = "global" | "project";
+
+export function projectModelsFile(projectDir: string): string {
+  return join(projectDir, ".pi", "models.json");
+}
+
+/** Keep native transport fields intact when installing layered providers. */
+export function readRuntimeModelProviders(projectDir?: string): { providers: Record<string, StoredProviderConfig>; scope: Record<string, 'system' | 'global' | 'project'>; systemProviders: Set<string> } {
+  const systemConfig = readModelsConfigFile(systemModelsFile);
+  const globalLayer = readModelsConfigFile(globalModelsFile);
+  let config = mergeModelsConfig(systemConfig, globalLayer);
+  const projectConfig = projectDir ? readModelsConfigFile(projectModelsFile(projectDir)) : undefined;
+  if (projectConfig) config = mergeModelsConfig(config, projectConfig);
+  const scope = Object.fromEntries(Object.keys(config.providers).map(name => [name, projectConfig && Object.hasOwn(projectConfig.providers, name) ? 'project'
+    : Object.hasOwn(globalLayer.providers, name) ? 'global' : 'system'])) as Record<string, 'system' | 'global' | 'project'>;
+  return { providers: config.providers, scope, systemProviders: new Set(Object.keys(systemConfig.providers)) };
+}
+
+export function readModelsConfig(projectDir?: string, scope: ModelConfigScope = projectDir ? "project" : "global"): UiModelsConfig {
+  const systemConfig = readModelsConfigFile(systemModelsFile);
+  const globalLayer = readModelsConfigFile(globalModelsFile);
+  const globalConfig = mergeModelsConfig(systemConfig, globalLayer);
+  const projectPath = projectDir ? projectModelsFile(projectDir) : undefined;
+  const projectConfig = scope === "project" && projectPath ? readModelsConfigFile(projectPath) : undefined;
+  const config = projectConfig ? mergeModelsConfig(globalConfig, projectConfig) : globalConfig;
+  const targetPath = scope === "project" && projectPath ? projectPath : globalModelsFile;
   return {
-    path: globalModelsFile,
-    exists: existsSync(globalModelsFile),
+    path: targetPath,
+    scope,
+    exists: existsSync(targetPath),
+    globalPath: globalModelsFile,
+    systemPath: systemModelsFile,
+    ...(projectPath ? { projectPath } : {}),
     providers: Object.entries(config.providers)
-      .map(([providerName, providerConfig]) => toUiProvider(providerName, providerConfig, config.pinory?.providerProfiles?.[providerName], config.pinory?.chatModelPreferences?.[providerName]))
+      .map(([providerName, providerConfig]) => ({
+        ...toUiProvider(providerName, providerConfig, config.pinory?.providerProfiles?.[providerName], config.pinory?.chatModelPreferences?.[providerName]),
+        source: projectConfig && Object.hasOwn(projectConfig.providers, providerName) ? "project" as const
+          : Object.hasOwn(globalLayer.providers, providerName) ? "global" as const : "system" as const
+      }))
       .sort((a, b) => a.name.localeCompare(b.name)),
     capabilityModels: toUiCapabilityGroups(config.pinory?.capabilityModels, config),
-    defaultChatModel: readDefaultChatModel(),
+    defaultChatModel: readEffectiveDefaultChatModel(projectDir, scope, config),
     projectDisabledCapabilityTools: []
   };
 }
 
-export function readDefaultChatModel(): { provider: string; modelId: string } | null {
-  const value = readSettingsRecord(globalSettingsFile);
+export function readDefaultChatModel(projectDir?: string): { provider: string; modelId: string } | null {
+  if (projectDir) {
+    const projectValue = readDefaultChatModelFromSettings(join(projectDir, ".pi", "settings.json"));
+    if (projectValue) return projectValue;
+  }
+  return readDefaultChatModelFromSettings(globalSettingsFile) ?? readDefaultChatModelFromSettings(resourceSettingsFile);
+}
+
+function readDefaultChatModelFromSettings(settingsPath: string): { provider: string; modelId: string } | null {
+  const value = readSettingsRecord(settingsPath);
   return typeof value.defaultProvider === 'string' && typeof value.defaultModel === 'string'
     ? { provider: value.defaultProvider, modelId: value.defaultModel } : null;
 }
 
-export function saveDefaultChatModel(provider: string, modelId: string): void {
-  const config = readModelsConfig();
+function readEffectiveDefaultChatModel(projectDir: string | undefined, scope: ModelConfigScope, config: ModelsConfigFile): { provider: string; modelId: string } | null {
+  const selected = scope === "project" && projectDir ? readDefaultChatModel(projectDir) : readDefaultChatModel();
+  if (selected && config.providers[selected.provider]?.models?.some(model => model.id === selected.modelId && (!model.type || model.type === "chat"))) return selected;
+  const fallback = scope === "project" && projectDir ? readDefaultChatModel() : null;
+  return fallback && config.providers[fallback.provider]?.models?.some(model => model.id === fallback.modelId && (!model.type || model.type === "chat")) ? fallback : null;
+}
+
+export function saveDefaultChatModel(provider: string, modelId: string, projectDir?: string): void {
+  const config = readModelsConfig(projectDir);
   if ((provider || modelId) && !config.providers.some(item => item.name === provider && item.models.some(model => model.id === modelId))) {
     throw new Error('默认聊天模型必须是已保存的模型');
   }
-  const settings = readSettingsRecord(globalSettingsFile);
+  const settingsPath = projectDir ? join(projectDir, ".pi", "settings.json") : globalSettingsFile;
+  if (projectDir) mkdirSync(dirname(settingsPath), { recursive: true });
+  const settings = readSettingsRecord(settingsPath);
   if (provider && modelId) { settings.defaultProvider = provider; settings.defaultModel = modelId; }
   else { delete settings.defaultProvider; delete settings.defaultModel; }
-  writeJsonAtomic(globalSettingsFile, settings);
+  if (projectDir) mkdirSync(dirname(settingsPath), { recursive: true });
+  writeJsonAtomic(settingsPath, settings);
 }
 
 export function hasEnabledCapabilityModels(kinds: UiModelCapabilityKind[] = [...capabilityKinds], projectDir?: string): boolean {
@@ -279,7 +335,7 @@ export function enabledCapabilityKinds(
   projectDir?: string
 ): UiModelCapabilityKind[] {
   try {
-    const groups = readModelsConfig().capabilityModels;
+    const groups = readModelsConfig(projectDir).capabilityModels;
     const projectSettings = projectDir ? readProjectRuntimeSettings(projectDir) : undefined;
     return kinds.filter((kind) =>
       (!projectSettings || isCapabilityToolEnabledInProject(projectSettings, kind))
@@ -291,11 +347,11 @@ export function enabledCapabilityKinds(
   }
 }
 
-export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
+export function saveProviderConfig(input: SaveProviderInput, targetPath = globalModelsFile, projectDir?: string): UiModelsConfig {
   const providerName = normalizeProviderName(input.name);
   const api = input.api.trim();
   const baseUrl = input.baseUrl.trim();
-  const apiKey = input.apiKey.trim();
+  const apiKeyInput = input.apiKey.trim();
   const models = input.models
     .map((model) => ({
       id: model.id.trim(),
@@ -321,14 +377,15 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
 
   if (!providerName) throw new Error("provider 名称不能为空");
   if (!baseUrl) throw new Error("baseUrl 不能为空");
-  if (!apiKey) throw new Error("apiKey 不能为空");
   if (!supportedApis.has(api)) throw new Error(`api 必须是 ${Array.from(supportedApis).join(" / ")}`);
   if (input.profile && !providerProfiles.some(profile => profile.id === input.profile)) throw new Error("未知供应商模板");
 
-  const config = readRawModelsConfigFile() as unknown as ModelsConfigFile;
+  const config = readRawModelsConfigFile(targetPath) as unknown as ModelsConfigFile;
   const originalName = input.originalName ? normalizeProviderName(input.originalName) : providerName;
   if (originalName !== providerName && Object.hasOwn(config.providers, providerName)) throw new Error("供应商 ID 已存在，请使用其它 ID");
   const existing = originalName ? config.providers[originalName] : undefined;
+  const inheritedApiKey = readRuntimeModelProviders(projectDir).providers[originalName]?.apiKey;
+  const apiKey = apiKeyInput || existing?.apiKey || inheritedApiKey || "";
   if (originalName && originalName !== providerName) {
     delete config.providers[originalName];
   }
@@ -369,33 +426,45 @@ export function saveProviderConfig(input: SaveProviderInput): UiModelsConfig {
       if (group.defaultModel?.startsWith(originalName + "/")) group.defaultModel = providerName + group.defaultModel.slice(originalName.length);
     }
   }
-  writeModelsConfigFile(config);
-  const selected = readDefaultChatModel();
+  writeModelsConfigFile(config, targetPath);
+  const settingsPath = projectDir && targetPath !== globalModelsFile ? join(projectDir, ".pi", "settings.json") : targetPath === globalModelsFile ? globalSettingsFile : resourceSettingsFile;
+  const selected = readDefaultChatModelFromSettings(settingsPath);
   if (selected?.provider === originalName && (originalName !== providerName || !models.some(model => model.id === selected.modelId))) {
-    if (models.some(model => model.id === selected.modelId)) saveDefaultChatModel(providerName, selected.modelId);
-    else saveDefaultChatModel('', '');
+    if (models.some(model => model.id === selected.modelId)) saveDefaultChatModel(providerName, selected.modelId, targetPath !== globalModelsFile ? projectDir : undefined);
+    else saveDefaultChatModel('', '', targetPath !== globalModelsFile ? projectDir : undefined);
   }
-  return readModelsConfig();
+  return readModelsConfig(projectDir, targetPath !== globalModelsFile ? "project" : "global");
 }
 
-export function saveCapabilityModelsConfig(input: SaveCapabilityModelsInput): UiModelsConfig {
+export function saveCapabilityModelsConfig(input: SaveCapabilityModelsInput, targetPath = globalModelsFile, projectDir?: string): UiModelsConfig {
   assertCapabilityModelProtocols(input.capabilityModels);
-  const config = readRawModelsConfigFile();
+  const config = readRawModelsConfigFile(targetPath);
   const previous = isRecord(config.pinory) ? config.pinory : {};
-  config.pinory = {
-    ...previous,
-    capabilityConfigVersion: 2,
-    capabilityModels: fromUiCapabilityGroups(input.capabilityModels, previous.capabilityModels)
-  };
-  writeModelsConfigFile(config);
-  return readModelsConfig();
+  const nextGroups = fromUiCapabilityGroups(input.capabilityModels, previous.capabilityModels);
+  if (projectDir && targetPath !== globalModelsFile) {
+    const currentEffective = readModelsConfig(projectDir).capabilityModels;
+    const globalGroups = readModelsConfig().capabilityModels;
+    const localGroups = isRecord(previous.capabilityModels) ? { ...previous.capabilityModels } : {};
+    for (const kind of capabilityKinds) {
+      const requested = input.capabilityModels[kind];
+      if (JSON.stringify(requested) === JSON.stringify(currentEffective[kind])) continue;
+      if (JSON.stringify(requested) === JSON.stringify(globalGroups[kind])) delete localGroups[kind];
+      else localGroups[kind] = nextGroups[kind];
+    }
+    config.pinory = { ...previous, capabilityConfigVersion: 2, capabilityModels: localGroups };
+  } else {
+    config.pinory = { ...previous, capabilityConfigVersion: 2, capabilityModels: nextGroups };
+  }
+  writeModelsConfigFile(config, targetPath);
+  return readModelsConfig(projectDir, targetPath !== globalModelsFile ? "project" : "global");
 }
 
-export function deleteProviderConfig(name: string): UiModelsConfig {
+export function deleteProviderConfig(name: string, targetPath = globalModelsFile, projectDir?: string): UiModelsConfig {
   if (!name.trim()) throw new Error("供应商名称不能为空");
-  const config = readRawModelsConfigFile();
+  const config = readRawModelsConfigFile(targetPath);
   if (!Object.hasOwn(config.providers, name)) throw new Error(`供应商不存在：${name}`);
-  const defaultChatModel = readDefaultChatModel();
+  const settingsPath = projectDir && targetPath !== globalModelsFile ? join(projectDir, ".pi", "settings.json") : targetPath === globalModelsFile ? globalSettingsFile : resourceSettingsFile;
+  const defaultChatModel = readDefaultChatModelFromSettings(settingsPath);
   delete config.providers[name];
   const pinory = isRecord(config.pinory) ? config.pinory : undefined;
   if (isRecord(pinory?.providerProfiles)) delete pinory.providerProfiles[name];
@@ -405,9 +474,14 @@ export function deleteProviderConfig(name: string): UiModelsConfig {
     if (Array.isArray(group.models)) group.models = group.models.filter(model => !isRecord(model) || model.provider !== name);
     if (typeof group.defaultModel === "string" && group.defaultModel.startsWith(`${name}/`)) group.defaultModel = "";
   }
-  writeModelsConfigFile(config);
-  if (defaultChatModel?.provider === name) saveDefaultChatModel('', '');
-  return readModelsConfig();
+  writeModelsConfigFile(config, targetPath);
+  if (defaultChatModel?.provider === name) {
+    const remaining = readModelsConfig(projectDir, targetPath !== globalModelsFile ? "project" : "global");
+    if (!remaining.providers.some(provider => provider.name === name && provider.models.some(model => model.id === defaultChatModel.modelId))) {
+      saveDefaultChatModel('', '', targetPath !== globalModelsFile ? projectDir : undefined);
+    }
+  }
+  return readModelsConfig(projectDir, targetPath !== globalModelsFile ? "project" : "global");
 }
 
 export function assertCapabilityModelProtocols(groups: UiModelCapabilityGroups): void {
@@ -704,8 +778,8 @@ function resolveTemplateConfigValue(value: string): string | undefined {
   return resolved;
 }
 
-function readModelsConfigFile(): ModelsConfigFile {
-  const parsed = readRawModelsConfigFile();
+function readModelsConfigFile(filePath = globalModelsFile): ModelsConfigFile {
+  const parsed = readRawModelsConfigFile(filePath);
   const providers = parsed.providers;
 
   const result: ModelsConfigFile = { providers: {} };
@@ -719,18 +793,49 @@ function readModelsConfigFile(): ModelsConfigFile {
   return result;
 }
 
-function readRawModelsConfigFile(): Record<string, unknown> & { providers: Record<string, unknown> } {
-  if (!existsSync(globalModelsFile)) return { providers: {} };
-  const parsed = JSON.parse(stripJsonComments(stripBom(readFileSync(globalModelsFile, "utf8")))) as unknown;
+function mergeModelsConfig(globalConfig: ModelsConfigFile, projectConfig: ModelsConfigFile): ModelsConfigFile {
+  const pinory = mergeConfigValues(globalConfig.pinory, projectConfig.pinory) as StoredPinoryConfig | undefined;
+  const providers = { ...globalConfig.providers };
+  for (const [name, override] of Object.entries(projectConfig.providers)) {
+    const base = providers[name];
+    providers[name] = base ? {
+      ...base,
+      ...override,
+      models: override.models ?? base.models,
+      compat: mergeConfigValues(base.compat, override.compat) as JsonValue | undefined,
+      modelOverrides: mergeConfigValues(base.modelOverrides, override.modelOverrides) as Record<string, JsonValue> | undefined
+    } : override;
+  }
+  return {
+    ...globalConfig,
+    ...projectConfig,
+    providers,
+    ...(pinory ? { pinory } : {})
+  };
+}
+
+function mergeConfigValues(base: unknown, override: unknown): unknown {
+  if (!isRecord(base) || !isRecord(override)) return structuredClone(override ?? base);
+  const result: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    result[key] = isRecord(result[key]) && isRecord(value) ? mergeConfigValues(result[key], value) : structuredClone(value);
+  }
+  return result;
+}
+
+function readRawModelsConfigFile(filePath = globalModelsFile): Record<string, unknown> & { providers: Record<string, unknown> } {
+  if (!existsSync(filePath)) return { providers: {} };
+  const parsed = JSON.parse(stripJsonComments(stripBom(readFileSync(filePath, "utf8")))) as unknown;
   if (!isRecord(parsed)) throw new Error("models.json 顶层必须是对象");
   if (!isRecord(parsed.providers)) throw new Error("models.json 缺少 providers 对象");
   const config = { ...parsed, providers: parsed.providers };
   return config;
 }
 
-function writeModelsConfigFile(config: ModelsConfigFile | Record<string, unknown>): void {
-  mkdirSync(dirname(globalModelsFile), { recursive: true });
-  writeJsonAtomic(globalModelsFile, config);
+function writeModelsConfigFile(config: ModelsConfigFile | Record<string, unknown>, filePath = globalModelsFile): void {
+  if (pathInside(resourcesDir, filePath)) throw new Error("System model configuration is read-only; write the global or project configuration instead");
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeJsonAtomic(filePath, config);
 }
 
 function toUiProvider(providerName: string, providerConfig: StoredProviderConfig, profile?: string, preferences?: NonNullable<StoredPinoryConfig['chatModelPreferences']>[string]): UiModelConfigProvider {
@@ -1178,10 +1283,7 @@ function mergeModelCompat(
   } else {
     delete base.sessionAffinityFormat;
   }
-  // Remove retired Pinory controls; preserve Pi native compatibility fields.
-  delete base.supportsPromptCacheKey;
-  delete base.promptCacheKeyScope;
-  delete base.promptCacheRetention;
+  // Strict tool support uses the provider's native protocol field.
   delete base.supportsStrictMode;
   delete base.supportsStrictTools;
   if (strictTools) base[strictToolCompatKey(api)] = true;

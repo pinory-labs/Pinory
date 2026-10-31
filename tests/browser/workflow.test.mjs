@@ -8,14 +8,71 @@ import { join } from "node:path";
 const root = mkdtempSync(join(tmpdir(), "pi-browser-workflow-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
 process.env.PINORY_PROJECT_DIR = join(root, "project");
-const schema = await import(`../../resources/extensions/pinory-browser/lib/workflow-schema.mjs?workflow=${Date.now()}`);
-const storage = await import(`../../resources/extensions/pinory-browser/lib/storage.mjs?workflow=${Date.now()}`);
-const workflowApi = await import(`../../resources/extensions/pinory-browser/lib/workflow.mjs?workflow=${Date.now()}`);
+const schema = await import(`../../resources/apps/pinory-browser/lib/workflow-schema.mjs?workflow=${Date.now()}`);
+const storage = await import(`../../resources/apps/pinory-browser/lib/storage.mjs?workflow=${Date.now()}`);
+const workflowApi = await import(`../../resources/apps/pinory-browser/lib/workflow.mjs?workflow=${Date.now()}`);
 const { extensionDataPath } = await import("../../resources/extension-runtime/extension-data.ts");
-const anchorFormula = await import(`../../resources/extensions/pinory-browser/lib/anchor-formula.mjs?workflow=${Date.now()}`);
-const browserTools = await import(`../../resources/extensions/pinory-browser/lib/tools.mjs?workflow=${Date.now()}`);
+const anchorFormula = await import(`../../resources/apps/pinory-browser/lib/anchor-formula.mjs?workflow=${Date.now()}`);
+const browserTools = await import(`../../resources/apps/pinory-browser/lib/tools.mjs?workflow=${Date.now()}`);
 
 test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+test("runtime failures stop workflows without retrying or obeying onError continue", async () => {
+  const { executeWorkflow } = await import("../../resources/apps/pinory-browser/lib/workflow-runner.mjs");
+  for (const code of ["BROWSER_PAGE_CRASHED", "BROWSER_PAGE_EVALUATION_FAILED", "CDP_COMMAND_TIMEOUT", "CDP_CONNECTION_FAILED", "CDP_CONNECTION_CLOSED", "CDP_SEND_FAILED", "CDP_PROTOCOL_ERROR",
+    "CDP_HTTP_REQUEST_FAILED", "CDP_HTTP_STATUS", "CDP_HTTP_INVALID_JSON", "AMBIGUOUS_ACTION"]) {
+    const calls = [], runtime = { recording: null };
+    const manager = { get() { return runtime; }, async open(_session, url) {
+      calls.push(url);
+      throw Object.assign(new Error("browser runtime failed"), { code, ...(code === "AMBIGUOUS_ACTION" ? { operationMayHaveCompleted: true } : {}) });
+    } };
+    const workflow = { version: 1, name: "Runtime failure " + code, parameters: {}, outputs: {}, steps: [
+      { id: "failed", type: "open", url: "https://example.test/action", maxAttempts: 3, onError: "continue" },
+      { id: "later", type: "open", url: "https://example.test/later" }
+    ] };
+    await assert.rejects(executeWorkflow(manager, workflow, { session: "mock" }), error => {
+      assert.equal(error.code, code);
+      const run = workflowApi.workflowRun(error.runId);
+      assert.equal(run.status, "failed");
+      assert.equal(run.steps.length, 1);
+      assert.equal(run.steps[0].status, "failed");
+      assert.equal(run.steps[0].attempts.length, 1);
+      return true;
+    });
+    assert.deepEqual(calls, ["https://example.test/action"]);
+  }
+});
+
+test("cancelled workflows preserve completed actions and close the active step without retrying", async () => {
+  const { executeWorkflow } = await import("../../resources/apps/pinory-browser/lib/workflow-runner.mjs");
+  const controller = new AbortController(), runtime = { recording: "original" };
+  const calls = [];
+  const manager = { get() { return runtime; }, async open(_session, url) {
+    calls.push(url);
+    if (url.endsWith("second")) {
+      controller.abort(Object.assign(new Error("deadline"), { cancellationSource: "timeout" }));
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return {};
+  } };
+  const workflow = { version: 1, name: "Cancellation Receipt", parameters: {}, outputs: {}, steps: [
+    { id: "first", type: "open", url: "https://example.test/first" },
+    { id: "second", type: "open", url: "https://example.test/second", maxAttempts: 3 },
+    { id: "third", type: "open", url: "https://example.test/third" }
+  ] };
+  await assert.rejects(executeWorkflow(manager, workflow, { session: "mock", signal: controller.signal }), error => {
+    assert.equal(error.code, "WORKFLOW_CANCELLED"); assert.equal(error.cancellationSource, "timeout");
+    assert.equal(error.completedSteps, 1); assert.equal(error.totalSteps, 3);
+    const run = workflowApi.workflowRun(error.runId);
+    assert.equal(run.status, "cancelled"); assert.equal(run.completedSteps, 1);
+    assert.equal(run.steps[0].status, "completed"); assert.equal(run.steps[1].status, "cancelled");
+    assert.equal(run.steps[1].attempts.length, 1); assert.equal(run.steps[1].attempts[0].status, "cancelled");
+    assert.ok(run.steps[1].endedAt); assert.equal(run.failedStep.id, "second");
+    assert.equal(run.error.cancellationSource, "timeout"); return true;
+  });
+  assert.deepEqual(calls, ["https://example.test/first", "https://example.test/second"]);
+  assert.equal(runtime.recording, "original");
+});
 
 test("Unified Workflow schema accepts one format and rejects sensitive defaults", () => {
   const valid = schema.validateWorkflow({ version: 1, name: "Current", parameters: {}, steps: [], outputs: {} });
@@ -348,7 +405,7 @@ test("workflow consumes one bounded parameter set without returning parameter va
     }
   });
   const id = "0123456789abcdef0123456789abcdef";
-  const directory = join(extensionDataPath(join(root, "project"), "pinory-browser"), "workflow-inputs");
+  const directory = join(extensionDataPath(join(root, "project"), "pinory-browser", "app"), "workflow-inputs");
   const file = join(directory, `${id}.json`);
   mkdirSync(directory, { recursive: true });
   writeFileSync(file, JSON.stringify({ version: 1, workflow: saved.name, expiresAt: new Date(Date.now() + 60000).toISOString(), parameters: { items: [{ sku: "A" }] } }));
@@ -365,7 +422,7 @@ test("workflow retains a parameter set when execution fails before a run starts"
     workflow: { version: 1, name: "Preflight Retention", parameters: { items: { type: "json", required: true } }, steps: [], outputs: {} }
   });
   const id = "fedcba9876543210fedcba9876543210";
-  const directory = join(extensionDataPath(join(root, "project"), "pinory-browser"), "workflow-inputs");
+  const directory = join(extensionDataPath(join(root, "project"), "pinory-browser", "app"), "workflow-inputs");
   const file = join(directory, `${id}.json`);
   mkdirSync(directory, { recursive: true });
   writeFileSync(file, JSON.stringify({ version: 1, workflow: saved.name, expiresAt: new Date(Date.now() + 60000).toISOString(), parameters: { items: [] } }));
@@ -715,7 +772,7 @@ test("resume retains parameters if its browser session disappeared before any ne
   workflowApi.workflowSave({ workflow: { version: 1, name, parameters: {},
     steps: [{ id: "open", type: "open", url: "https://example.test" }], outputs: {} } });
   const id = "aabbccddaabbccddaabbccddaabbccdd";
-  const directory = join(extensionDataPath(join(root, "project"), "pinory-browser"), "workflow-inputs");
+  const directory = join(extensionDataPath(join(root, "project"), "pinory-browser", "app"), "workflow-inputs");
   const file = join(directory, `${id}.json`);
   mkdirSync(directory, { recursive: true });
   writeFileSync(file, JSON.stringify({ version: 1, workflow: name, expiresAt: new Date(Date.now() + 60000).toISOString(), parameters: {} }));
@@ -891,6 +948,34 @@ test("workflow replays a hash-pinned file bundled in a project domain Skill", as
     skillScope: "project",
     workflowFile: "../browser-flow.json"
   }), /workflowFile/);
+});
+
+test("isolated Worker replays only the host-authorized project Skill source", async () => {
+  const workflow = { version: 1, name: "Worker Source Transfer", parameters: {}, steps: [], outputs: {} };
+  const directory = join(root, "project", ".pi", "skills", "worker-source", "references");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "workflow.json"), JSON.stringify(workflow));
+  const inspected = workflowApi.inspectWorkflowSkill({ skill: "worker-source", skillScope: "project" });
+  const source = workflowApi.resolveWorkflowSkillSource({ skill: "worker-source", skillScope: "project" });
+  assert.equal(source.workflowHash, inspected.workflowHash);
+  rmSync(join(root, "project", ".pi", "skills"), { recursive: true });
+
+  const runtime = { recording: null, trace: [] };
+  const manager = { get() { return runtime; } };
+  const request = {
+    session: "worker-source",
+    skill: "worker-source",
+    skillScope: "project",
+    workflowHash: inspected.workflowHash
+  };
+  const run = await workflowApi.replayWorkflow(manager, request, source);
+  assert.equal(run.status, "completed");
+  assert.equal(run.source.skill, "worker-source");
+  await assert.rejects(
+    workflowApi.replayWorkflow(manager, request, { ...source, raw: JSON.stringify({ ...workflow, name: "Changed in transit" }) }),
+    /hash changed in transit/
+  );
+  await assert.rejects(workflowApi.replayWorkflow(manager, request), /workflow Skill is missing/);
 });
 
 test("workflow Skill inspection supports global scope and reports validation without executing", () => {

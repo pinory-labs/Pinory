@@ -7,13 +7,15 @@ $normalizedRoot = $root.Replace("/", "\").ToLowerInvariant()
 $argumentStart = '(?:^|[\s"])'
 $argumentEnd = '(?=$|[\s"])'
 $rootPathPattern = [regex]::Escape("$normalizedRoot\")
+$managedNpmPattern = $argumentStart + '(?:' + $rootPathPattern + '|\.\\)?runtime\\node\\[^\\]+\\win32-(?:x64|arm64)\\node_modules\\npm\\bin\\npm-cli\.js' + $argumentEnd
 $launcherPattern = $argumentStart + $rootPathPattern + 'start\.cmd' + $argumentEnd
 $relativeLauncherPattern = $argumentStart + '(?:\.\\)?start\.cmd' + $argumentEnd
 $runtimeEntrypoints = @(
   'app\server\server.ts',
   'build\server\server.js',
   'node_modules\vite\bin\vite.js',
-  'runtime\node\node_modules\npm\bin\npm-cli.js'
+  'scripts\launch-pinory.mjs',
+  'scripts\start-development.cmd'
 )
 $entrypointAlternatives = ($runtimeEntrypoints | ForEach-Object { [regex]::Escape($_) }) -join '|'
 # Entrypoints may be absolute, relative, or prefixed with .\; match whole arguments.
@@ -48,7 +50,7 @@ $targets = @($processInventory | Where-Object {
   if (!$commandLine.Contains("$normalizedRoot\") -and !$executablePath.StartsWith("$normalizedRoot\")) {
     return $false
   }
-  $commandLine -match $launcherPattern -or $commandLine -match $runtimePattern
+  $commandLine -match $launcherPattern -or $commandLine -match $runtimePattern -or $commandLine -match $managedNpmPattern
 })
 
 # A relative start.cmd has no project path; its owned runtime children prove ownership.
@@ -56,7 +58,8 @@ $targetIds = [System.Collections.Generic.HashSet[int]]::new()
 $launcherIds = [System.Collections.Generic.HashSet[int]]::new()
 foreach ($process in $targets) {
   [void]$targetIds.Add([int]$process.ProcessId)
-  if ($process.Name -eq 'cmd.exe' -and ([string]$process.CommandLine).Replace('/', '\').ToLowerInvariant() -match $launcherPattern) {
+  $commandLine = ([string]$process.CommandLine).Replace('/', '\').ToLowerInvariant()
+  if (($process.Name -eq 'cmd.exe' -and $commandLine -match $launcherPattern) -or $commandLine -match ($argumentStart + $rootPathPattern + 'scripts\\(?:launch-pinory\.mjs|start-development\.cmd)' + $argumentEnd)) {
     [void]$launcherIds.Add([int]$process.ProcessId)
   }
 }

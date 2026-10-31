@@ -1,51 +1,121 @@
-import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { installedWslDistributions, pathInWsl } from "./sandbox/container-engine.ts";
+import { prepareWslEngine } from "./sandbox/wsl-engine.ts";
+import { runContainerCommand } from "./sandbox/container-command.ts";
+import { projectContainers } from "./sandbox/project-containers.ts";
 import { projectRoot } from "../paths.ts";
-import { effectiveRunnerConfig, runnerConfigStore } from "./runner-config.ts";
-import { getRunnerCapabilities, resolveContainerRuntime } from "./runner.ts";
+import { effectiveRunnerConfig, parseRunnerProbeTarget, runnerConfigStore } from "./runner-config.ts";
+import { ExecutionRunner, RunnerUnavailableError, getRunnerCapabilities, resolveBackend, resolveContainerRuntime } from "./runner.ts";
+import { getSandboxAdapter } from "./sandbox/registry.ts";
+import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
+import { createDefaultSecurityPolicy } from "./policy.ts";
+import { installRuntimeDistribution, runtimeExecutableTarget, runtimeInstallationDirectory, runtimeVersions } from "../../../resources/extension-runtime/runtime-manager.mjs";
+import { containerNodeRuntime } from "./sandbox/docker.ts";
+import { resolveRuntimeLayout } from "../../../resources/extension-runtime/runtime-environment.mjs";
 
 export function runnerConfigurationStatus() {
   const backends = getRunnerCapabilities();
-  const backend = ["container", "linux-sandbox", "macos-sandbox"].find(name => backends.some(item => item.backend === name && item.available));
+  let backend: string | undefined, reason: string | undefined;
+  try { backend = resolveBackend("isolated-strict", {}, projectRoot); }
+  catch (error) { reason = error instanceof RunnerUnavailableError ? error.reason ?? error.message : error instanceof Error ? error.message : String(error); }
   return { config: runnerConfigStore.read(), effective: effectiveRunnerConfig(), strictConfigured: Boolean(backend), backend,
-    runtimeAvailable: Boolean(resolveContainerRuntime()), platform: process.platform, buildDirectory: projectRoot };
+    backends, reason, runtimeAvailable: Boolean(resolveContainerRuntime()), platform: process.platform, buildDirectory: projectRoot, wslDistributions: installedWslDistributions(), environments: projectContainers.status() };
 }
 
-async function command(executable: string, args: string[], timeoutMs = 15_000): Promise<string> {
-  return new Promise((resolveCommand, reject) => {
-    const child = spawn(executable, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "", stderr = "";
-    const timer = setTimeout(() => { child.kill(); reject(new Error("检测超时，请确认容器引擎已启动")); }, timeoutMs);
-    child.stdout.on("data", chunk => { stdout = (stdout + String(chunk)).slice(-8192); });
-    child.stderr.on("data", chunk => { stderr = (stderr + String(chunk)).slice(-8192); });
-    child.once("error", error => { clearTimeout(timer); reject(error); });
-    child.once("close", code => { clearTimeout(timer); code === 0 ? resolveCommand(stdout.trim()) : reject(new Error(stderr.trim() || `检测命令失败 (${code})`)); });
-  });
-}
-
-let inFlight: Promise<{ ready: boolean; stage: string; message: string }> | undefined;
-export function checkContainerRunner() {
+type ProbeResult = { ready: boolean; stage: string; message: string; backend?: string };
+let inFlight: Promise<ProbeResult> | undefined;
+export function checkSandboxRunner(): Promise<ProbeResult> {
   return inFlight ??= probe().finally(() => { inFlight = undefined; });
 }
-async function probe() {
-  let stage = "runtime";
-  const runtime = resolveContainerRuntime();
-  if (!runtime) return { ready: false, stage, message: "找不到容器程序。安装并启动 Docker Desktop 或 Podman 后，用新的终端启动 Pinory，再检测。" };
-  const image = effectiveRunnerConfig().image;
-  if (!image || !/^[a-zA-Z0-9][a-zA-Z0-9._/@:-]*$/.test(image)) return { ready: false, stage: "image", message: "先构建镜像，填写镜像名称并保存。" };
-  const name = `pinory-probe-${randomUUID()}`;
-  try {
-    stage = "engine";
-    await command(runtime.executable, ["info", "--format", "{{.OSType}}"]);
-    stage = "image";
-    await command(runtime.executable, ["image", "inspect", image]);
-    stage = "execution";
-    const result = await command(runtime.executable, ["run", "--rm", "--pull=never", "--name", name, "--read-only", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65532:65532", "--pids-limit", "16", "--memory", "256m", image, "node", "-e", "process.stdout.write('PINORY_ISOLATION_OK')"], 20_000);
-    if (result !== "PINORY_ISOLATION_OK") throw new Error("镜像没有返回预期结果，请使用项目提供的 Dockerfile 构建");
-    return { ready: true, stage: "execution", message: "检测通过，可以选择“隔离环境”并保存项目权限。" };
-  } catch (error) {
-    return { ready: false, stage, message: `${({ engine: "容器引擎尚未就绪", image: "镜像不存在或不可读取", execution: "隔离命令无法运行" } as Record<string, string>)[stage] ?? "检测失败"}：${error instanceof Error ? error.message : String(error)}` };
-  } finally {
-    if (stage === "execution") await command(runtime.executable, ["rm", "-f", name], 5000).catch(() => {});
+
+async function probe(): Promise<ProbeResult> {
+  try { await prepareContainerWorkerRuntime(); }
+  catch (error) {
+    return { ready: false, stage: "runtime", message: `Linux Runner 环境准备失败：${error instanceof Error ? error.message : String(error)}` };
   }
+  let backend: string;
+  try { backend = resolveBackend("isolated-strict", {}, projectRoot); }
+  catch (error) { return { ready: false, stage: "configuration", message: error instanceof RunnerUnavailableError ? error.reason ?? error.message : error instanceof Error ? error.message : String(error) }; }
+  const adapter = getSandboxAdapter(backend);
+  if (adapter.layout.compiledWorker && !existsSync(join(projectRoot, "build", "server", "security-worker.mjs")))
+    return { ready: false, stage: "worker", backend, message: "隔离 Worker 尚未构建。开发版启动会自动构建；也可运行 pnpm build:security-worker 后重新检测。" };
+  const parent = mkdtempSync(join(tmpdir(), "pinory-sandbox-probe-")), cwd = join(parent, "workspace");
+  try {
+    mkdirSync(cwd); chmodSync(parent, 0o755); chmodSync(cwd, 0o777);
+    const secret = join(parent, "host-only"); writeFileSync(secret, "PINORY_HOST_ONLY");
+    const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([cwd]) });
+    const principal = createSystemPrincipal({ projectId: cwd, projectPath: cwd, sessionId: "sandbox-probe", chain: [{ kind: "user", id: "sandbox-probe" }] });
+    broker.addGrant({ scope: "session", sessionId: "sandbox-probe", principalId: "sandbox-probe", capability: "process.exec", effect: "allow" });
+    const script = `const fs=require('node:fs'),net=require('node:net');
+      fs.writeFileSync('inside-probe','ok');let leaked=false;
+      try{leaked=fs.readFileSync(${JSON.stringify(secret)},'utf8')==='PINORY_HOST_ONLY'}catch{}
+      const socket=net.connect({host:'1.1.1.1',port:53});let done=false;
+      const finish=connected=>{if(done)return;done=true;socket.destroy();process.stdout.write(JSON.stringify({leaked,connected}))};
+      socket.once('connect',()=>finish(true));socket.once('error',()=>finish(false));socket.setTimeout(500,()=>finish(false));`;
+    const result = await new ExecutionRunner(broker).run({ executable: adapter.layout.nodeExecutable, arguments: ["-e", script], cwd, principal,
+      constraints: { runner: backend, roots: [cwd], network: "deny", timeoutMs: 20_000 },
+    });
+    if (result.code !== 0 || result.timedOut) throw new Error(result.stderr.trim().slice(-1500) || "测试命令未能完成");
+    const value = JSON.parse(result.stdout);
+    if (value.leaked !== false || value.connected !== false) throw new Error("文件或网络隔离检查未通过");
+    let networkMessage = "";
+    const target = parseRunnerProbeTarget(effectiveRunnerConfig().probeTarget);
+    if (target) {
+      const script = "const net=require('node:net');const host=" + JSON.stringify(target.host) + ";const port=" + target.port + ";"
+        + "let done=false;const finish=value=>{if(done)return;done=true;socket.destroy();process.stdout.write(JSON.stringify(value))};"
+        + "const socket=net.connect({host,port});socket.once('connect',()=>finish({connected:true}));"
+        + "socket.once('error',error=>finish({connected:false,error:error.code||'ERROR'}));"
+        + "socket.setTimeout(3000,()=>finish({connected:false,error:'TIMEOUT'}));";
+      const networkResult = await new ExecutionRunner(broker).run({ executable: adapter.layout.nodeExecutable, arguments: ["-e", script], cwd, principal,
+        constraints: { runner: backend, roots: [cwd], network: "allow", timeoutMs: 10_000 },
+      });
+      if (networkResult.code !== 0 || networkResult.timedOut)
+        return { ready: false, stage: "network", backend, message: "无法执行配置的网络测试：" + (networkResult.stderr.trim().slice(-1000) || "测试进程未完成") };
+      const connection = JSON.parse(networkResult.stdout) as { connected: boolean; error?: string };
+      if (!connection.connected)
+        return { ready: false, stage: "network", backend, message: "沙箱无法连接 " + effectiveRunnerConfig().probeTarget + "（" + (connection.error ?? "连接失败") + "）。请检查管理员配置的容器网络、DNS、路由和目标服务。" };
+      networkMessage = "已从沙箱连通 " + effectiveRunnerConfig().probeTarget + "。";
+    }
+    return { ready: true, stage: "execution", backend,
+      message: adapter.label + "检测通过：可以写入工作区，工作区外测试文件无法读取，测试网络连接未建立。" + networkMessage + "现在可以选择“项目隔离”。" };
+  } catch (error) {
+    return { ready: false, stage: "execution", backend, message: `${adapter.label}检测失败：${error instanceof Error ? error.message : String(error)}。${adapter.setup}` };
+  } finally { await projectContainers.closeProject(cwd); rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+}
+
+async function prepareContainerWorkerRuntime(): Promise<void> {
+  const config = effectiveRunnerConfig();
+  if (config.backend && config.backend !== "auto" && config.backend !== "container") return;
+  if (process.platform === "win32") await prepareWslEngine();
+  const runtime = resolveContainerRuntime();
+  if (!runtime || !config.image) return;
+  const image = await runContainerCommand(runtime, ["image", "inspect", config.image], 15000);
+  if (image.code !== 0) {
+    if (image.timedOut || !/no such (?:image|object)/i.test(image.stderr))
+      throw new Error("无法检查隔离镜像：" + (image.timedOut ? "容器引擎响应超时" : image.stderr));
+    const build = await runContainerCommand(runtime, ["build", "-f", (runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot) + "/docker/security-runner.Dockerfile", "-t", config.image, runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot], 600000);
+    if (build.code !== 0 || build.timedOut) throw new Error("隔离镜像构建失败：" + build.stderr);
+  }
+  const inspected = await runContainerCommand(runtime, ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", config.image], 15000);
+  if (inspected.code !== 0) throw new Error(inspected.stderr.trim() || `找不到容器镜像 ${config.image}`);
+  const [os, imageArch] = (inspected.stdout ?? "").trim().split("/");
+  const arch = ({ amd64: "x64", arm64: "arm64" } as Record<string, string>)[imageArch ?? ""];
+  if (os !== "linux" || !arch) throw new Error(`容器镜像平台 ${(inspected.stdout ?? "").trim()} 不受支持`);
+  if (arch !== process.arch) throw new Error(`容器镜像架构 ${imageArch} 与当前 runtime 目标 ${process.arch} 不一致`);
+  const layout = resolveRuntimeLayout(projectRoot);
+  let selected = containerNodeRuntime();
+  if (!existsSync(selected.executable)) {
+    await installRuntimeDistribution({ language: "node", version: runtimeVersions.node, platform: "linux", arch, layout });
+    selected = containerNodeRuntime();
+  }
+  const directory = runtimeInstallationDirectory(layout, "node", selected.version, "linux", arch);
+  if (directory.includes(",")) throw new Error("runtime 路径包含逗号，Docker 无法安全挂载");
+  const target = runtimeExecutableTarget("node", selected.version, "linux", arch);
+  const result = await runContainerCommand(runtime, ["run", "--rm", "--pull=never", "--network=none", "--mount",
+    `type=bind,source=${directory},target=/pinory/runtime/node/${selected.version}/linux-${arch},readonly`,
+    "--entrypoint", target, config.image, "--version"], 30000);
+  if (result.code !== 0 || !new RegExp(`^v?${selected.version.replaceAll(".", "\\.")}\\s*$`).test((result.stdout ?? "").trim()))
+    throw new Error(result.stderr.trim() || `runtime 中的 Linux Node 无法在 ${config.image} 中启动（${(result.stdout ?? "").trim()}）`);
 }

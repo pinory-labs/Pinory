@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type * as PiCodingAgentModule from "@earendil-works/pi-coding-agent";
-import { sessionDir } from "./paths.ts";
+import { projectSessionDir } from "./paths.ts";
 import { pathInside } from "./security/resources.ts";
+import { pathKey } from "./path-utils.ts";
 
 declare global {
   var __piSessionPathCache: Map<string, string> | undefined;
@@ -10,6 +11,9 @@ declare global {
 
 type SessionManager = PiCodingAgentModule.SessionManager;
 type SessionEntry = ReturnType<SessionManager["getEntries"]>[number];
+type ProjectSessions = Awaited<ReturnType<typeof PiCodingAgentModule.SessionManager.listAll>>;
+const sessionScans = new Map<string, Promise<ProjectSessions>>();
+const maxCachedSessionPaths = 4096;
 
 let piCodingAgentPromise: Promise<typeof PiCodingAgentModule> | undefined;
 
@@ -28,42 +32,74 @@ function loadPiCodingAgent(): Promise<typeof PiCodingAgentModule> {
   return piCodingAgentPromise;
 }
 
-export async function listAllSessions() {
-  const { SessionManager } = await loadPiCodingAgent();
-  const piSessions = await SessionManager.listAll(sessionDir);
+export function listProjectSessions(projectDir: string): Promise<ProjectSessions> {
+  const key = pathKey(resolve(projectDir));
+  const existing = sessionScans.get(key);
+  if (existing) return existing;
+  const scanning = readProjectSessions(projectDir).finally(() => {
+    if (sessionScans.get(key) === scanning) sessionScans.delete(key);
+  });
+  sessionScans.set(key, scanning);
+  return scanning;
+}
+
+function rememberSessionPath(key: string, file: string): void {
   const cache = getPathCache();
+  cache.delete(key); cache.set(key, file);
+  while (cache.size > maxCachedSessionPaths) cache.delete(cache.keys().next().value!);
+}
+
+async function readProjectSessions(projectDir: string): Promise<ProjectSessions> {
+  const { SessionManager } = await loadPiCodingAgent();
+  const directory = projectSessionDir(projectDir);
+  if (!existsSync(directory)) return [];
+  const piSessions = await SessionManager.listAll(directory);
   for (const session of piSessions) {
-    cache.set(session.id, session.path);
+    rememberSessionPath(cacheKey(projectDir, session.id), session.path);
   }
   return piSessions;
 }
 
-export async function resolveSessionPath(sessionId: string): Promise<string | null> {
+export async function resolveSessionPath(sessionId: string, projectDir: string): Promise<string | null> {
   if (!sessionId || isAbsolute(sessionId) || /[\\/]/.test(sessionId) || sessionId === "." || sessionId === "..") return null;
-  const cached = getPathCache().get(sessionId);
-  if (cached && isSessionPath(cached) && existsSync(cached)) return cached;
+  const directory = projectSessionDir(projectDir);
+  const key = cacheKey(projectDir, sessionId);
+  const cached = getPathCache().get(key);
+  if (cached && isSessionPath(cached, projectDir) && existsSync(cached)) return cached;
+  if (cached) getPathCache().delete(key);
 
-  await listAllSessions();
-  const scanned = getPathCache().get(sessionId);
-  if (scanned && isSessionPath(scanned) && existsSync(scanned)) return scanned;
+  // An explicit filename needs no expensive scan of every session transcript.
+  const name = sessionId.endsWith(".jsonl") ? sessionId : `${sessionId}.jsonl`;
+  const fallback = join(directory, name);
+  if (isSessionPath(fallback, projectDir) && existsSync(fallback)) {
+    rememberSessionPath(key, fallback);
+    return fallback;
+  }
 
-  const fallback = join(sessionDir, sessionId.endsWith(".jsonl") ? sessionId : `${sessionId}.jsonl`);
-  return isSessionPath(fallback) && existsSync(fallback) ? fallback : null;
+  const sessions = await listProjectSessions(projectDir);
+  // A large project may have more sessions than the bounded path cache.
+  const matched = sessions.find(session => session.id === sessionId || basename(session.path) === name);
+  const scanned = matched?.path ?? getPathCache().get(key);
+  if (matched) rememberSessionPath(key, matched.path);
+  if (scanned && isSessionPath(scanned, projectDir) && existsSync(scanned)) return scanned;
+
+  return null;
 }
 
 export function cacheSessionPath(sessionId: string, filePath: string): void {
   if (!isSessionPath(filePath)) throw new Error("Session path is outside the session directory");
-  getPathCache().set(sessionId, filePath);
-  getPathCache().set(basename(filePath, ".jsonl"), filePath);
+  const projectDir = resolve(dirname(dirname(dirname(filePath))));
+  rememberSessionPath(cacheKey(projectDir, sessionId), filePath);
+  rememberSessionPath(cacheKey(projectDir, basename(filePath, ".jsonl")), filePath);
 }
 
-export function invalidateSessionPathCache(sessionId: string): void {
-  getPathCache().delete(sessionId);
+export function invalidateSessionPathCache(sessionId: string, projectDir: string): void {
+  getPathCache().delete(cacheKey(projectDir, sessionId));
 }
 
 export async function getSessionEntries(filePath: string): Promise<SessionEntry[]> {
   const { SessionManager } = await loadPiCodingAgent();
-  return SessionManager.open(filePath, sessionDir).getEntries();
+  return SessionManager.open(filePath, dirname(filePath)).getEntries();
 }
 
 export async function buildSessionContext(entries: SessionEntry[], leafId?: string | null) {
@@ -78,6 +114,13 @@ export function getLeafId(entries: SessionEntry[]): string | null {
   return entries[entries.length - 1]?.id ?? null;
 }
 
-function isSessionPath(filePath: string): boolean {
-  return filePath.toLowerCase().endsWith(".jsonl") && pathInside(sessionDir, filePath);
+function cacheKey(projectDir: string, sessionId: string): string {
+  return `${pathKey(resolve(projectDir))}\0${sessionId}`;
+}
+
+function isSessionPath(filePath: string, projectDir?: string): boolean {
+  if (!filePath.toLowerCase().endsWith(".jsonl")) return false;
+  if (projectDir) return pathInside(projectSessionDir(projectDir), filePath);
+  const directory = dirname(filePath);
+  return basename(directory) === "sessions" && basename(dirname(directory)) === ".pi";
 }

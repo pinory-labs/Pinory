@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { MediaTaskRegistry } from "../../media-task-registry.ts";
 import {
@@ -421,7 +421,7 @@ test("generated URLs requiring provider authentication are not reusable public r
 
 test("a generated local image feeds a URL-only video through its original source", async () => {
   const directory = temporaryDirectory();
-  const previous = globalThis.__pinoryMediaTaskRegistry;
+  const previous = globalThis.__pinoryMediaTaskRegistries;
   try {
     await fixture((request, response, bytes, origin) => {
       if (request.url === "/v1/images/generations") json(response, { data: [{ url: `${origin}/generated.png` }], expires_at: "2099-01-01T00:00:00Z" });
@@ -437,18 +437,18 @@ test("a generated local image feeds a URL-only video through its original source
       const submitted = registry.submit({ kind: "image", sessionId: "chain", cwd: directory, requestHash: "chain", model: "image", timeoutMs: 1000, deliver: () => false,
         run: async () => ({ filePath, projectPath: "generated.png", mimeType: image.mimeType, sourceUrl: image.sourceUrl, sourceUrlExpiresAt: image.sourceUrlExpiresAt, contentHash: createHash("sha256").update(image.bytes).digest("hex") }) });
       await submitted.completion;
-      globalThis.__pinoryMediaTaskRegistry = new MediaTaskRegistry({ storeFile: join(directory, "tasks.json") });
+      globalThis.__pinoryMediaTaskRegistries = new Map([[process.platform === "win32" ? resolve(directory).toLowerCase() : resolve(directory), new MediaTaskRegistry({ storeFile: join(directory, "tasks.json") })]]);
       const resolved = model("agnes-video-async", `${origin}/v1`);
       const inputImages = await resolveImageInputValues(resolved, "videoGeneration", directory, ["generated.png"], "reference", "chain");
       const asset = await requestVideo(resolved, { prompt: "p", inputImages, timeoutMs: 5000 });
       assert.deepEqual(asset.bytes, video);
     });
-  } finally { globalThis.__pinoryMediaTaskRegistry = previous; removeTemporaryDirectory(directory); }
+  } finally { globalThis.__pinoryMediaTaskRegistries = previous; removeTemporaryDirectory(directory); }
 });
 
 test("generated image URL survives persistence and is reused only for unchanged, unexpired local content", async () => {
   const directory = temporaryDirectory();
-  const previous = globalThis.__pinoryMediaTaskRegistry;
+  const previous = globalThis.__pinoryMediaTaskRegistries;
   try {
     const filePath = join(directory, "image.png");
     writeFileSync(filePath, png);
@@ -458,7 +458,7 @@ test("generated image URL survives persistence and is reused only for unchanged,
       run: async () => ({ filePath, projectPath: "image.png", mimeType: "image/png", sourceUrl: "https://assets.example.test/image.png",
         sourceUrlExpiresAt: "2099-01-01T00:00:00Z", contentHash: createHash("sha256").update(png).digest("hex") }) });
     await submitted.completion;
-    globalThis.__pinoryMediaTaskRegistry = new MediaTaskRegistry({ storeFile: join(directory, "tasks.json") });
+    globalThis.__pinoryMediaTaskRegistries = new Map([[process.platform === "win32" ? resolve(directory).toLowerCase() : resolve(directory), new MediaTaskRegistry({ storeFile: join(directory, "tasks.json") })]]);
     const resolved = model("agnes-video-async", "https://video.example.test/v1");
     const input = await resolveImageInputValues(resolved, "videoGeneration", directory, ["image.png"], "reference", "fixture");
     assert.equal(typeof input[0] === "object" ? input[0].sourceUrl : "", "https://assets.example.test/image.png");
@@ -469,8 +469,8 @@ test("generated image URL survives persistence and is reused only for unchanged,
     state.tasks[0].output.sourceUrlExpiresAt = "2000-01-01T00:00:00Z";
     writeFileSync(filePath, png);
     writeFileSync(join(directory, "tasks.json"), JSON.stringify(state));
-    globalThis.__pinoryMediaTaskRegistry = new MediaTaskRegistry({ storeFile: join(directory, "tasks.json") });
+    globalThis.__pinoryMediaTaskRegistries = new Map([[process.platform === "win32" ? resolve(directory).toLowerCase() : resolve(directory), new MediaTaskRegistry({ storeFile: join(directory, "tasks.json") })]]);
     const expired = await resolveImageInputValues(resolved, "videoGeneration", directory, ["image.png"], "reference", "fixture");
     assert.equal(typeof expired[0] === "object" ? expired[0].sourceUrl : "", undefined);
-  } finally { globalThis.__pinoryMediaTaskRegistry = previous; removeTemporaryDirectory(directory); }
+  } finally { globalThis.__pinoryMediaTaskRegistries = previous; removeTemporaryDirectory(directory); }
 });

@@ -2,48 +2,56 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import test from "node:test";
-import { cacheDir, runtimeDir, runtimeGitDir, runtimeHomeDir, runtimeNodeDir } from "./paths.ts";
+import { cacheDir, runtimeBashDir, runtimeHomeDir, runtimeNodeDir, runtimePythonDir } from "./paths.ts";
 import { createPinoryEnvironment, prependPathEntries } from "./runtime-env.ts";
 
-test("portable runtime paths take precedence without duplicating inherited entries", () => {
-  const runtimeBashDir = "runtime-git-bin";
-  const runtimeGitCmdDir = "runtime-git-cmd";
+test("selected runtime paths take precedence without duplicating inherited entries", () => {
+  const runtimeNodeBin = "runtime-node-bin";
+  const hostGitCmdDir = "host-git-cmd";
   const systemDir = "system-bin";
   const result = prependPathEntries(
-    [systemDir, runtimeBashDir].join(delimiter),
-    [runtimeBashDir, runtimeGitCmdDir]
+    [hostGitCmdDir, systemDir, runtimeNodeBin].join(delimiter),
+    [runtimeNodeBin]
   ).split(delimiter);
 
   assert.deepEqual(result, [
-    runtimeBashDir,
-    runtimeGitCmdDir,
+    runtimeNodeBin,
+    hostGitCmdDir,
     systemDir
   ]);
 });
 
-test("Windows PATH removes inherited portable MSYS entries and keeps other Git installations", { skip: process.platform !== "win32" }, () => {
+test("Agent commands keep the explicitly selected Pinory Node ahead of the runtime default", () => {
+  const explicitNode = process.execPath;
+  const environment = createPinoryEnvironment({ PINORY_NODE: explicitNode, PATH: "" });
+  assert.equal(environment.PATH!.split(delimiter)[0], dirname(explicitNode));
+});
+
+test("Windows PATH keeps the host Git installation and does not add the Bash runtime", { skip: process.platform !== "win32" }, () => {
   const systemDir = join(process.env.SystemRoot!, "System32");
-  const otherGitDir = join(tmpdir(), "other-git", "usr", "bin");
+  const hostGitCmdDir = join(tmpdir(), "host-git", "cmd");
+  const hostGitUsrDir = join(tmpdir(), "host-git", "usr", "bin");
   const environment = createPinoryEnvironment({ PATH: [
-    `"${join(runtimeGitDir, "bin").toUpperCase()}\\"`,
-    join(runtimeGitDir, "usr", "bin").replaceAll("\\", "/") + "/",
+    hostGitCmdDir,
+    hostGitUsrDir,
     systemDir,
-    otherGitDir
   ].join(delimiter) });
   const entries = environment.PATH!.split(delimiter);
-  assert.equal(entries.includes(otherGitDir), true);
-  assert.equal(entries.some(entry => /[\\/]git[\\/](?:usr[\\/])?bin/i.test(entry)), false);
+  assert.equal(entries.includes(hostGitCmdDir), true);
+  assert.equal(entries.includes(hostGitUsrDir), true);
+  assert.equal(entries.some(entry => entry.toLowerCase() === join(runtimeBashDir, "usr", "bin").toLowerCase()), false);
   assert.ok(entries.includes(systemDir));
   const repeated = createPinoryEnvironment({ PATH: environment.PATH });
   assert.equal(repeated.PATH, environment.PATH);
 });
 
-test("Windows batches use native commands while portable Git, Node and Python keep precedence", { skip: process.platform !== "win32" }, () => {
+test("Windows batches keep native commands and the host Git path while Python uses its dispatcher", { skip: process.platform !== "win32" }, () => {
   const systemDir = join(process.env.SystemRoot!, "System32");
+  const hostGitCmdDir = join(tmpdir(), "host-git", "cmd");
   const environment = createPinoryEnvironment({ PATH: [
-    join(runtimeGitDir, "bin"), join(runtimeGitDir, "usr", "bin"), process.env.PATH
+    hostGitCmdDir, process.env.PATH
   ].join(delimiter) });
   for (const name of ["bash", "expand", "find", "hostname", "reset", "sort", "tar", "timeout", "whoami"]) {
     const expected = join(systemDir, `${name}.exe`);
@@ -52,11 +60,18 @@ test("Windows batches use native commands while portable Git, Node and Python ke
     assert.equal(found.status, 0, found.stderr);
     assert.equal(found.stdout.trim().split(/\r?\n/)[0].toLowerCase(), expected.toLowerCase(), name);
   }
-  for (const [name, directory] of [["git", join(runtimeGitDir, "cmd")], ["node", runtimeNodeDir], ["python", join(runtimeDir, "python")]]) {
+  assert.ok(environment.PATH!.split(delimiter).includes(hostGitCmdDir));
+  assert.equal(environment.PATH!.split(delimiter).some(entry => entry.toLowerCase().includes("\\runtime\\git\\")), false);
+  for (const [name, directory] of [["node", runtimeNodeDir]]) {
     if (!existsSync(join(directory, `${name}.exe`))) continue;
     const found = spawnSync(join(systemDir, "where.exe"), [name], { env: environment, encoding: "utf8", windowsHide: true });
     assert.equal(found.status, 0, found.stderr);
-    assert.equal(found.stdout.trim().split(/\r?\n/)[0].toLowerCase(), join(directory, `${name}.exe`).toLowerCase());
+    assert.equal(found.stdout.trim().split(/\r?\n/)[0].toLowerCase(), join(directory, `${name}.exe`).toLowerCase(), name);
+  }
+  if (existsSync(join(runtimePythonDir, "python.exe"))) {
+    const python = spawnSync(join(systemDir, "cmd.exe"), ["/d", "/c", "python --version"], { env: environment, encoding: "utf8", windowsHide: true });
+    assert.equal(python.status, 0, python.stderr);
+    assert.equal(python.stdout.trim(), `Python ${basename(dirname(runtimePythonDir))}`);
   }
   const root = mkdtempSync(join(tmpdir(), "pinory-native-batch-"));
   try {

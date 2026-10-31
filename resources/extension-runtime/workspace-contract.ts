@@ -1,4 +1,4 @@
-export type FileAccessMode = "own" | "follow";
+/** File scope for an App or plugin. */
 export type CollaborationPurpose = "read" | "edit";
 export type WorkspaceSource = { kind: "agent" | "app" | "plugin"; id: string };
 export type SharedParticipant = { projectId: string; projectPath: string; access: CollaborationPurpose };

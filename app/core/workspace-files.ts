@@ -54,13 +54,13 @@ export async function workspaceFiles(projectDir: string, input: WorkspaceFileReq
     })};
   }
   if (input.action === "locations") {
-    // The same authorizer filters the project and shared roots for an own-data-only source.
+    // The same authorizer filters the project and shared roots for a project-scoped source.
     const data=identity.extensionId ? resolveExtensionDataDirectories({projectDir,id:identity.extensionId,kind:identity.extensionKind,agentDir:identity.extensionAgentDir??agentDir,resourcesDir,dataScopes:identity.extensionDataScopes,installationScope:identity.extensionInstallationScope}) : {};
     const roots = [...Object.entries(data).filter(([key,path])=>key!=="default"&&existsSync(path)).map(([key,path])=>({id:`data-${key}`,name:key==="project"?"App 自有数据":key==="global"?"App 全局数据":"App 默认数据",path,type:"folder",access:key==="system"||key.endsWith("Defaults")?"read":"edit"})),{ id: "project", name: "当前项目", path: projectDir, type: "folder", access: "edit" },
       ...workspaceAccess.list(projectDir).map(r=>({ id:r.id,name:r.name,path:r.path,type:r.type,access:workspaceAccess.sharedAccess(projectDir,r.path)==="write"?"edit":"read" }))];
     const locations=[],settings=readProjectRuntimeSettings(projectDir);
     for (const root of roots) { try { const request={ ...identity, projectDir, source:identity.source??"pi", capability:"file-read" as const,resourceKind:"path" as const,resource:root.path,operation:"workspace.locations" };await authorize(request);const writable=evaluateExecutionRequest(resolveExecutionContext({...request,capability:"file-write"},settings),settings).effect!=="deny";locations.push({...root,access:writable?"edit":"read"}); } catch { /* Unavailable locations do not grant access. */ } }
-    return { locations };
+    return { locations: locations.map(location => ({ ...location, path: fileReference(projectDir, location.path) })) };
   }
   if (["mkdir","move","delete"].includes(input.action)) return mutateWorkspaceFiles(projectDir,input,authorize,identity);
   if (!["list","read","commit"].includes(input.action)) throw new Error("不支持的文件操作");
@@ -77,7 +77,7 @@ export async function workspaceFiles(projectDir: string, input: WorkspaceFileReq
   if(input.action==="list") {
     const entries=[];let truncated=false;
     for(const item of readdirSync(path,{withFileTypes:true}).sort((a,b)=>Number(b.isDirectory())-Number(a.isDirectory())||a.name.localeCompare(b.name))) {
-      if(item.isSymbolicLink()||[".pi",".git"].includes(item.name.toLowerCase()))continue;
+      if(item.isSymbolicLink())continue;
       if(entries.length===1000){truncated=true;break;}
       entries.push({name:item.name,directory:item.isDirectory(),path:fileReference(projectDir,join(path,item.name)),absolutePath:join(path,item.name)});
     }
@@ -104,7 +104,7 @@ async function mutateWorkspaceFiles(projectDir:string,input:WorkspaceFileRequest
     const settings=readProjectRuntimeSettings(projectDir);
     const check=(path:string)=>{serverFilePath(projectDir,path,true);const request={...requests[0]!,resource:path};const decision=evaluateExecutionRequest(resolveExecutionContext(request,settings),settings);if(decision.effect==="deny")throw new ExecutionPolicyError(decision,request);};
     for(const request of requests)check(request.resource!);
-    // A recursive operation must not smuggle private subdirectories or links.
+    // Check every descendant against the project/share boundary, including links.
     let count=0;
     const tree=(path:string)=>{check(path);if(!statSync(path).isDirectory())return;for(const item of readdirSync(path,{withFileTypes:true})){if(++count>50_000)throw new Error("目录过大，请分批操作");if(item.isSymbolicLink())throw new Error("目录包含链接，请先单独处理");tree(join(path,item.name));}};
     if(input.action!=="mkdir")for(const path of paths)tree(path);

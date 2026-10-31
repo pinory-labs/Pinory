@@ -7,7 +7,7 @@ import { join } from "node:path";
 const root = mkdtempSync(join(tmpdir(), "pi-browser-control-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
 process.env.PINORY_PROJECT_DIR = root;
-const control = await import(`../../resources/extensions/pinory-browser/lib/manual-control.mjs?control=${Date.now()}`);
+const control = await import(`../../resources/apps/pinory-browser/lib/manual-control.mjs?control=${Date.now()}`);
 
 test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 

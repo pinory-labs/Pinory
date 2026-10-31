@@ -48,10 +48,10 @@ iPhone / iPad 可用 Safari 打开地址，通过「分享 → 添加到主屏�
 开发时也可以分开启动：
 
 ```cmd
-set PATH=%CD%\runtime\node;%PATH%
-runtime\node\corepack.cmd pnpm run server
-runtime\node\corepack.cmd pnpm run dev
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\start-pinory.ps1 -Development
 ```
+
+启动器会从 `runtime/node/<版本>/win32-<架构>` 选择最高的已安装版本，至少需要 Node 22.21.1；没有可用版本时会下载并校验该默认版本。Agent 的 `node` 命令跟随当前 Pinory 进程使用的 Node，App、插件和 Skill 的显式版本要求由运行环境解析器单独匹配。
 
 默认地址：
 

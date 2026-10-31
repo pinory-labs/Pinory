@@ -1,5 +1,6 @@
-import { readFileSync, watch } from "node:fs";
+import { readFileSync } from "node:fs";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
+import { watchAppFiles } from "./app-file-watcher.mjs";
 
 export type AppMcpContext = { projectDir: string; packageDir: string; extensionId: string; extensionKind: "app" | "plugin"; pinory: import("./pinory-host.ts").PinoryHostApi };
 /** Package helper around the official serving entry. Business schemas and data stay in the package. */
@@ -10,12 +11,13 @@ export function createAppServer(options: {
   notifyChanged?: () => void;
 }) {
   let changeTimer: ReturnType<typeof setTimeout> | undefined;
-  const changed = () => {
-    options.notifyChanged?.();
+  const resourceChanged = () => {
     if (changeTimer) return;
     changeTimer = setTimeout(() => { changeTimer = undefined; handler.notify.resourceUpdated(options.stateUri); }, 75);
     changeTimer.unref();
   };
+  const changed = () => { options.notifyChanged?.(); resourceChanged(); };
+  let watchUsers = 0, stopWatching: (() => void) | undefined;
   const handler = createMcpHandler(() => {
     const server = new McpServer({ name: options.name, version: "1.0.0" }, { supportedProtocolVersions: ["2026-07-28"], capabilities: { resources: { subscribe: true } } });
     server.registerResource("view", options.resourceUri, { mimeType: "text/html;profile=mcp-app" }, async uri => ({ contents: [{ uri: uri.href, mimeType: "text/html;profile=mcp-app", text: readFileSync(options.htmlPath, "utf8") }] }));
@@ -29,11 +31,14 @@ export function createAppServer(options: {
       if (request.method === "POST") {
         const body = await request.clone().json().catch(() => ({})) as { method?: string };
         if (body.method === "subscriptions/listen") {
-          const watchers = (options.watchPaths ?? []).flatMap(path => {
-            try { const watcher = watch(path, { recursive: true }, () => changed()); watcher.unref(); return [watcher]; }
-            catch { return []; }
-          });
-          stop = () => { for (const watcher of watchers) watcher.close(); request.signal.removeEventListener("abort", stop!); };
+          if (watchUsers++ === 0) stopWatching = watchAppFiles(options.watchPaths ?? [], resourceChanged);
+          let stopped = false;
+          stop = () => {
+            if (stopped) return;
+            stopped = true;
+            if (--watchUsers === 0) { stopWatching?.(); stopWatching = undefined; }
+            request.signal.removeEventListener("abort", stop!);
+          };
           request.signal.addEventListener("abort", stop, { once: true });
           if (request.signal.aborted) stop();
         }

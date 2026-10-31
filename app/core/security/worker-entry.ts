@@ -123,7 +123,7 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
   if (method === "extension.request") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.request(value.id, value.input, signal); }
   if (method === "extension.response.pull") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.responseChunk(value.id); }
   if (method === "extension.cancel") { await moduleRuntime?.cancel(value.id); return; }
-  if (method === "extension.forget") { await moduleRuntime?.forget(value.id); return; }
+  if (method === "extension.release") { await moduleRuntime?.release(value.id, value.failed); return; }
   if (method === "extension.releaseIdleBackends") { await moduleRuntime?.releaseIdleBackends(); return; }
   if (method === "extension.service.start") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.startService(value); }
   if (method === "extension.service.stop") { await moduleRuntime?.stopService(value.id, value.reason); return; }

@@ -424,7 +424,7 @@ async function sendWechatNotification(
   if (!isChannelTarget(target, wechatChannelId)) {
     return { channelId: wechatChannelId, status: "skipped", message: "wechat notification target missing" };
   }
-  const files = normalizeChannelAttachments(cwd, attachments);
+  const files = await normalizeChannelAttachments(cwd, attachments);
   try {
     await sendWechatMessage({
       account,
@@ -480,7 +480,7 @@ async function sendFeishuNotification(
   if (!isChannelTarget(target, feishuChannelId)) {
     return { channelId: feishuChannelId, status: "skipped", message: "feishu notification target missing" };
   }
-  const files = normalizeChannelAttachments(cwd, attachments);
+  const files = await normalizeChannelAttachments(cwd, attachments);
   try {
     await sendFeishuMessage({
       dataDir: dir,
@@ -520,16 +520,14 @@ function isChannelTarget(target: ChannelNotificationTarget | null | undefined, c
   return Boolean(target?.channelId === channelId && target.targetId.trim() && target.participantId.trim());
 }
 
-function normalizeChannelAttachments(cwd: string, attachments: ChannelAttachment[] | undefined): ChannelAttachment[] {
+async function normalizeChannelAttachments(cwd: string, attachments: ChannelAttachment[] | undefined): Promise<ChannelAttachment[]> {
   if (!attachments?.length) return [];
-  const projectRoot = path.resolve(cwd);
-  const restrictToProject = isProjectDirectoryRestrictionEnabled(cwd);
   const result: ChannelAttachment[] = [];
   const seen = new Set<string>();
   for (const attachment of attachments) {
     if (!attachment?.path?.trim()) continue;
     const filePath = resolveAttachmentPath(cwd, attachment.path);
-    if (restrictToProject && !getPinoryHostApi(pluginId, cwd).path.isSameOrInsideDirectory(projectRoot, filePath)) continue;
+    await getPinoryHostApi(pluginId, cwd).security.enforceExecution({ source: "plugin", capability: "file-read", resourceKind: "path", resource: filePath, operation: "channel.attachment" });
     let stat;
     try {
       stat = statSync(filePath);
@@ -565,31 +563,15 @@ function resolveAttachmentPath(cwd: string, rawPath: string): string {
     : path.resolve(cwd, trimmed);
 }
 
-function isProjectDirectoryRestrictionEnabled(cwd: string): boolean {
-  const settingsPath = path.join(cwd, ".pi", "settings.json");
-  if (!existsSync(settingsPath)) return false;
-  try {
-    const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as unknown;
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
-    const appSettings = ((parsed as Record<string, unknown>).pinory ?? (parsed as Record<string, unknown>).pinory);
-    return typeof appSettings === "object" &&
-      appSettings !== null &&
-      !Array.isArray(appSettings) &&
-      (appSettings as Record<string, unknown>).directoryRestriction === "project";
-  } catch {
-    return false;
-  }
-}
-
-function withReplyPrefix(
+async function withReplyPrefix(
   cwd: string,
   reply: { text: string; attachments: ChannelAttachment[] },
   prefix: string
-): { text: string; attachments: ChannelAttachment[] } {
+): Promise<{ text: string; attachments: ChannelAttachment[] }> {
   const text = prefix && reply.text ? `${prefix}${reply.text}` : reply.text;
   return {
     text,
-    attachments: normalizeChannelAttachments(cwd, reply.attachments)
+    attachments: await normalizeChannelAttachments(cwd, reply.attachments)
   };
 }
 
@@ -912,7 +894,7 @@ async function handleWechatInboundMessage(
     text: inboundText,
     sessionScope: currentChannelSessionScope(dir, config.sessionPrefix, route.participantId)
   }, config);
-  const output = withReplyPrefix(cwd, reply, config.replyPrefix);
+  const output = await withReplyPrefix(cwd, reply, config.replyPrefix);
   if (!output.text.trim() && output.attachments.length === 0) {
     channelApi(cwd).appendRun(dir, {
       status: "ignored",
@@ -1303,7 +1285,7 @@ async function handleFeishuInboundMessage(
     config,
     currentChannelSessionScope(dir, config.sessionPrefix, route.participantId)
   );
-  const output = withReplyPrefix(cwd, reply, config.replyPrefix);
+  const output = await withReplyPrefix(cwd, reply, config.replyPrefix);
   if (!output.text.trim() && output.attachments.length === 0) {
     channelApi(cwd).appendRun(dir, {
       status: "ignored",

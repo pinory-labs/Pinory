@@ -10,8 +10,9 @@ import { fileURLToPath } from "node:url";
 
 test("HTTP deletion accepts provider 123 and removes its models and overrides from disk", { timeout: 30_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-provider-delete-http-"));
-  mkdirSync(join(root, ".pi"));
-  const modelsPath = join(root, ".pi", "models.json");
+  const project = join(root, "default");
+  mkdirSync(join(project, ".pi"), { recursive: true });
+  const modelsPath = join(project, ".pi", "models.json");
   const otherProvider = { baseUrl: "https://example.test/v1", api: "openai-completions", models: [{ id: "keep-model" }] };
   writeFileSync(modelsPath, JSON.stringify({ providers: {
     "123": { baseUrl: "https://example.test/v1", api: "openai-completions", models: [{ id: "remove-model" }], modelOverrides: { "remove-model": { maxTokens: 1234 } } },
@@ -45,12 +46,23 @@ test("HTTP deletion accepts provider 123 and removes its models and overrides fr
   try {
     await ready;
     const base = `http://127.0.0.1:${port}`;
+    const originalProjectModels = readFileSync(modelsPath, "utf8");
+    const systemRead = await fetch(base + "/api/models-config?scope=system");
+    assert.equal(systemRead.status, 400);
+    assert.match((await systemRead.json()).error, /system model configuration is read-only/i);
+    const systemWrite = await fetch(base + "/api/models-config/provider", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scope: "system", name: "builtin", baseUrl: "https://example.test/v1", api: "openai-completions", apiKey: "", models: [] })
+    });
+    assert.equal(systemWrite.status, 400);
+    assert.match((await systemWrite.json()).error, /system model configuration is read-only/i);
+    assert.equal(readFileSync(modelsPath, "utf8"), originalProjectModels);
     const before = await (await fetch(base + "/api/models-config")).json();
     assert.equal(before.providers.some((provider: { name: string }) => provider.name === "123"), true);
     const response = await fetch(base + "/api/models-config/provider", {
       method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "123" })
     });
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 200, await response.clone().text());
     const result = await response.json();
     assert.deepEqual(result.config.providers.map((provider: { name: string }) => provider.name), ["keep"]);
     const saved = JSON.parse(readFileSync(modelsPath, "utf8"));

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import {spawn,execFileSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,createWriteStream,readdirSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,createWriteStream,readdirSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isolatedEnvironment,verificationTemp,verificationReport} from './context.mjs';
 import {preview} from 'vite';
 import {chromium} from 'playwright';
+import {permissionSettings} from '../../app/shared/permission-settings.ts';
 const installation=fileURLToPath(new URL('../../',import.meta.url));
 const out=process.env.PINORY_PERMISSION_SCREENSHOT_DIR??verificationReport('ios-permissions');mkdirSync(out,{recursive:true});
 const uiDir=process.env.PINORY_PERMISSION_UI_DIR??join(installation,'dist');
@@ -21,7 +22,7 @@ const {setSourcePermission}=await import(new URL('../../app/core/security/permis
 const {getSecurityRuntime}=await import(new URL('../../app/core/security/runtime.ts',import.meta.url).href);
 const {createSystemPrincipal}=await import(new URL('../../app/core/security/broker.ts',import.meta.url).href);
 const path=join(root,'Privacy project');mkdirSync(path);execFileSync('git',['init',path],{windowsHide:true,stdio:'ignore'});
-const project=addProject(path);writeProjectRuntimeSettings(path,{approvalMode:'trusted',directoryRestriction:'project'});
+const project=addProject(path);writeProjectRuntimeSettings(path,{approvalMode:'trusted',executionMode: 'project-isolated'});
 const plugin={kind:'plugin',id:'privacy-fixture'},app={kind:'app',id:'pinory-files'};
 const install=join(path,'.pi/extensions/privacy-fixture');mkdirSync(install,{recursive:true});
 writeFileSync(join(install,'plugin.json'),JSON.stringify({id:plugin.id,name:'权限测试插件',version:'1.0.0',runtimeEntries:['./index.ts'],configPanel:{entry:'./panel.html',height:180},configSchema:{type:'object',properties:{note:{type:'string',default:''}}},uiHints:{note:{label:'测试配置'}}}));
@@ -47,10 +48,10 @@ try{
   page.on('pageerror',e=>report.errors.push(String(e)));page.on('request',r=>{if(/\/mcp(?:[/?]|$)/.test(r.url()))report.requests.push(r.url());});
   await page.goto('http://127.0.0.1:30262/');await page.waitForSelector('textarea',{timeout:45000});
   async function sidebar(){const nav=page.locator('.sidebar-footer');if(!await nav.isVisible())await page.locator('button[title="显示侧边栏"]').click();}
-  async function settings(){await sidebar();await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('navigation',{name:'设置分类'}).getByRole('button',{name:/通用与权限/}).click();await page.getByRole('tabpanel',{name:'通用',exact:true}).waitFor();assert.equal(await page.locator('.privacy-category').count(),0);}
-  async function privacy(){await settings();await page.getByRole('tab',{name:/^权限/}).click();await page.locator('.privacy-category').first().waitFor();assert.equal(await page.locator('.file-association-settings').count(),0);}
+  async function settings(){await sidebar();await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('navigation',{name:'设置分类'}).getByRole('button',{name:'通用',exact:true}).click();await page.getByRole('region',{name:'通用',exact:true}).waitFor();assert.equal(await page.locator('.privacy-category').count(),0);}
+  async function privacy(){await settings();await page.getByRole('navigation',{name:'设置页面导航'}).getByRole('button',{name:'权限',exact:true}).click();await page.locator('.privacy-category').first().waitFor();assert.equal(await page.locator('.privacy-category[data-permission=files]').count(),0);assert.equal(await page.locator('.file-association-settings').count(),0);}
   async function extensions(tab){await sidebar();await page.locator('.sidebar-footer').getByRole('button',{name:'扩展',exact:true}).click();await page.getByRole('navigation',{name:'扩展分类'}).getByRole('button',{name:tab,exact:true}).click();}
-  async function close(){await page.keyboard.press('Escape');await page.locator('.dialog-backdrop').waitFor({state:'detached',timeout:5000});}
+  async function close(){await page.keyboard.press('Escape');if(await page.locator('.settings-page[inert]').count())await page.getByRole('button',{name:'放弃并离开',exact:true}).click();await page.locator('.settings-page').waitFor({state:'detached',timeout:5000});}
   async function checkSwitch(name,value){await page.getByRole('switch',{name,exact:true}).waitFor();await page.waitForFunction(({name,value})=>{const b=[...document.querySelectorAll('[role="switch"]')].find(b=>b.getAttribute('aria-label')===name);return b?.getAttribute('aria-checked')===String(value)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true';},{name,value});return page.getByRole('switch',{name,exact:true});}
   async function delayedRefresh(pattern,patch){
    const gate=Promise.withResolvers();
@@ -71,22 +72,23 @@ try{
    await page.locator('.privacy-category').filter({hasText:'调用在线服务'}).first().click();await checkSwitch('权限测试插件 · 调用在线服务',true);
    report.checks.push({firstRequestAllowsPersistently:true,noScopeDropdownForExtensions:true});await close();
   }
-  await privacy();assert.equal(await page.locator('.privacy-category').count(),9);
-  for(const label of ['安排任务','设备','提供网络服务','系统设置','调用其他应用与插件'])assert.equal(await page.locator('.privacy-category').filter({hasText:label}).count(),0);
+  await privacy();assert.equal(await page.locator('.privacy-category').count(),permissionSettings.length);
+  for(const label of ['文件与文件夹','操作浏览器','安排任务','设备','提供网络服务','系统设置','调用其他应用与插件'])assert.equal(await page.locator('.privacy-category').filter({hasText:label}).count(),0);
   await page.locator('.privacy-category').filter({hasText:'使用 Agent 与模型'}).click();await page.getByRole('switch',{name:'权限测试插件 · 使用 Agent 与模型',exact:true}).waitFor();await page.getByRole('button',{name:'所有权限'}).click();
   const timeoutSetting=page.getByRole('combobox',{name:'审批等待时间',exact:true}),timeoutDraft=await timeoutSetting.inputValue()==='120000'?'300000':'120000';
   await timeoutSetting.selectOption(timeoutDraft);
-  await page.getByRole('tab',{name:/^通用/}).click();assert.equal(await page.locator('.privacy-category').count(),0);
-  await page.getByRole('tab',{name:/^通用/}).press('ArrowRight');await page.getByRole('tabpanel',{name:'权限',exact:true}).waitFor();
+  const settingsNavigation=page.getByRole('navigation',{name:'设置页面导航'});
+  await settingsNavigation.getByRole('button',{name:'通用',exact:true}).click();assert.equal(await page.locator('.privacy-category').count(),0);
+  await settingsNavigation.getByRole('button',{name:'权限',exact:true}).focus();await page.keyboard.press('Enter');await page.getByRole('region',{name:'权限',exact:true}).waitFor();
   assert.equal(await page.getByRole('combobox',{name:'审批等待时间',exact:true}).inputValue(),timeoutDraft);
   await page.getByRole('button',{name:'保存设置',exact:true}).click();await page.locator('.permission-save-state').filter({hasText:'已保存'}).waitFor();
-  report.checks.push({width,separateSettingsTabs:true,permissionDraftSurvivesTabChange:true,keyboardTabs:true});
-  await page.locator('.privacy-category').filter({hasText:'操作浏览器'}).click();await page.getByRole('switch',{name:'权限测试插件 · 操作浏览器',exact:true}).waitFor();await page.getByRole('button',{name:'所有权限'}).click();
-  await page.locator('.privacy-category').filter({hasText:'文件与文件夹'}).click();
-  await page.getByRole('switch',{name:'文件 · 文件与文件夹',exact:true}).waitFor();
-  const files=await checkSwitch('文件 · 文件与文件夹',true);await files.click();await checkSwitch('文件 · 文件与文件夹',false);
-  const scope=(await(await page.request.get(url)).json()).sources.find(s=>s.source.kind==='app'&&s.source.id===app.id);assert.equal(scope.mode,'own');
-  const fit=await page.locator('.privacy-row').filter({has:page.getByRole('switch',{name:'文件 · 文件与文件夹',exact:true})}).evaluate(e=>({row:e.getBoundingClientRect().toJSON(),button:e.querySelector('[role="switch"]').getBoundingClientRect().toJSON(),viewport:innerWidth}));
+  report.checks.push({width,separateSettingsPages:true,permissionDraftSurvivesPageChange:true,keyboardNavigation:true});
+  await page.locator('.privacy-category').filter({hasText:'调用应用与工具'}).click();await page.getByRole('switch',{name:'权限测试插件 · 调用应用与工具',exact:true}).waitFor();await page.getByRole('button',{name:'所有权限'}).click();
+  await page.locator('.privacy-category').filter({hasText:'调用在线服务'}).click();
+  await page.getByRole('switch',{name:'文件 · 调用在线服务',exact:true}).waitFor();
+  const files=await checkSwitch('文件 · 调用在线服务',true);await files.click();await checkSwitch('文件 · 调用在线服务',false);
+  const scope=(await(await page.request.get(url)).json()).sources.find(s=>s.source.kind==='app'&&s.source.id===app.id);assert.equal('mode' in scope,false);assert.equal(scope.permissions.find(p=>p.category==='network').allowed,false);
+  const fit=await page.locator('.privacy-row').filter({has:page.getByRole('switch',{name:'文件 · 调用在线服务',exact:true})}).evaluate(e=>({row:e.getBoundingClientRect().toJSON(),button:e.querySelector('[role="switch"]').getBoundingClientRect().toJSON(),viewport:innerWidth}));
   assert.ok(fit.row.left>=0&&fit.button.right<=fit.viewport);await page.screenshot({path:out+`/ios-permission-files-${width}.png`,fullPage:true});await close();
   const appRefresh=await delayedRefresh('**/api/apps/catalog?*',data=>({...data,apps:data.apps.map(a=>a.packageId===app.id?{...a,description:'应用配置刷新已完成'}:a)}));
   const appRefreshStarted=page.waitForRequest(r=>r.url().includes('/api/apps/catalog?'));
@@ -97,9 +99,9 @@ try{
   assert.equal(await appConfigField.isChecked(),appConfigValue,'late App catalog must preserve configuration drafts');
   await appRefresh.stop();
   assert.equal(await page.locator('.privacy-settings').count(),0);await page.getByRole('tab',{name:'权限',exact:true}).click();
-  const detail=await checkSwitch('文件 · 文件与文件夹',false);assert.equal(await page.locator('.privacy-settings select').count(),0);assert.equal(await page.locator('.privacy-back').count(),0);
-  await detail.click();await checkSwitch('文件 · 文件与文件夹',true);await page.screenshot({path:out+`/ios-app-permissions-${width}.png`,fullPage:true});await close();
-  await privacy();await page.locator('.privacy-category').filter({hasText:'文件与文件夹'}).click();await checkSwitch('文件 · 文件与文件夹',true);await close();
+  const detail=await checkSwitch('文件 · 调用在线服务',false);assert.equal(await page.locator('.privacy-settings select').count(),0);assert.equal(await page.locator('.privacy-back').count(),0);
+  await detail.click();await checkSwitch('文件 · 调用在线服务',true);await page.screenshot({path:out+`/ios-app-permissions-${width}.png`,fullPage:true});await close();
+  await privacy();await page.locator('.privacy-category').filter({hasText:'调用在线服务'}).click();await checkSwitch('文件 · 调用在线服务',true);await close();
   const pluginRefresh=await delayedRefresh('**/api/resources?*',data=>({...data,resources:data.resources.map(r=>r.pluginId===plugin.id?{...r,description:'插件配置刷新已完成'}:r)}));
   const pluginRefreshStarted=page.waitForRequest(r=>r.url().includes('/api/resources?'));
   await extensions('插件');await pluginRefreshStarted;await page.locator('.manager-list-item').filter({hasText:'权限测试插件'}).click();
@@ -120,4 +122,4 @@ try{
  }
  assert.deepEqual(report.errors,[]);assert.equal(report.requests.length,0);report.passed=true;
 }catch(e){report.error=String(e);console.error(e);process.exitCode=1;try{report.failureText=await page.locator('body').innerText({timeout:3000});await page.screenshot({path:out+'/ios-permissions-failure.png',fullPage:true,timeout:5000});}catch{}}
-finally{writeFileSync(out+'/ios-permissions-ui.json',JSON.stringify(report,null,2));await browser?.close();server?.httpServer.close();if(backend.exitCode===null){try{execFileSync('taskkill',['/pid',String(backend.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'});}catch{backend.kill();}}stream.end();}
+finally{writeFileSync(out+'/ios-permissions-ui.json',JSON.stringify(report,null,2));await browser?.close();server?.httpServer.close();if(backend.exitCode===null){try{execFileSync('taskkill',['/pid',String(backend.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'});}catch{backend.kill();}}stream.end();await (await import('../../app/core/security/audit.ts')).flushSecurityAuditLogs();rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:100});}

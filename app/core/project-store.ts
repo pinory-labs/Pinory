@@ -1,3 +1,4 @@
+import { defaultExecutionMode, isExecutionMode } from "../shared/execution-mode.ts";
 import { createHash } from "node:crypto";
 import { cacheStatus } from "../shared/cache-usage.ts";
 import { forgetSessionMetadata, sessionListMetadata } from "./session-metadata.ts";
@@ -7,13 +8,16 @@ import { basename, join, parse, resolve } from "node:path";
 import { isAbortMessage } from "../shared/abort-message.ts";
 import { parseMediaTaskSummary } from "../shared/media-task-summary.ts";
 import { mediaTaskCustomType } from "./media-task-registry.ts";
-import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, sessionDir } from "./paths.ts";
+import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, projectSessionDir } from "./paths.ts";
 import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, pathKey, pathsEqual } from "./path-utils.ts";
 import type { JsonValue, UiMessage, UiMessageBlock, UiMessageContent, UiMessageContentBlock, UiMessageImageContent, UiProject, UiProjectFile, UiSession } from "./types.ts";
 
 type StoredProjects = {
+  schemaVersion?: number;
   projects: UiProject[];
 };
+
+export type ProjectSecuritySettings = Required<Pick<UiProject, "executionMode">>;
 
 export type DeleteProjectMode = "keepData" | "deleteData";
 
@@ -68,14 +72,18 @@ const sessionInfoMarker = Buffer.from('"session_info"');
 let projectsCache: ProjectsCache | undefined;
 const sessionsCache = new Map<string, SessionListCache>();
 const sessionInfoLineCache = new Map<string, SessionInfoLineCache>();
+const transientProjectSecuritySettings = new Map<string, ProjectSecuritySettings>();
+const projectsSchemaVersion = 4;
+const defaultProjectSecuritySettings: ProjectSecuritySettings = {
+  executionMode: defaultExecutionMode
+};
 
 export function listProjects(): UiProject[] {
   ensureUserdata();
   if (!existsSync(projectsFile)) {
-    const defaults: StoredProjects = { projects: [createDefaultProject()] };
-    writeJsonAtomic(projectsFile, defaults);
-    projectsCache = readProjectsCacheEntry(defaults.projects);
-    return defaults.projects;
+    const projects = [createDefaultProject()];
+    writeProjects(projects);
+    return projects;
   }
 
   const stats = statSync(projectsFile);
@@ -83,9 +91,19 @@ export function listProjects(): UiProject[] {
     return projectsCache.projects;
   }
 
-  const parsed = JSON.parse(stripJsonBom(readFileSync(projectsFile, "utf8"))) as StoredProjects;
-  const projects = normalizeStoredProjects(parsed.projects);
-  if (JSON.stringify(parsed.projects) !== JSON.stringify(projects)) {
+  const raw = stripJsonBom(readFileSync(projectsFile, "utf8"));
+  const parsed = JSON.parse(raw) as StoredProjects;
+  const normalized = normalizeStoredProjects(parsed.projects);
+  const projects = normalized.map((project) => ({ ...project, ...withDefaultProjectSecuritySettings(project) }));
+  const projectMetadataChanged = parsed.projects.length !== projects.length || parsed.projects.some((project, index) => {
+    const normalizedProject = projects[index];
+    return !normalizedProject
+      || project.id !== normalizedProject.id
+      || project.name !== normalizedProject.name
+      || project.path !== normalizedProject.path
+      || project.summary !== normalizedProject.summary;
+  });
+  if (projectMetadataChanged) {
     writeProjects(projects);
   } else {
     projectsCache = readProjectsCacheEntry(projects);
@@ -107,14 +125,48 @@ export function addProject(path: string, name?: string): UiProject {
     return existing;
   }
 
+  const transientSettings = transientProjectSecuritySettings.get(pathKey(projectPath));
   const project: UiProject = {
     id: createProjectId(projectPath),
+    ...defaultProjectSecuritySettings,
+    ...(transientSettings ?? {}),
     name: projectName || basename(projectPath) || "项目助手",
     path: projectPath,
     summary: "项目助手"
   };
+  transientProjectSecuritySettings.delete(pathKey(projectPath));
   writeProjects([project, ...projects]);
   return project;
+}
+
+export function readProjectSecuritySettings(projectPath: string): ProjectSecuritySettings {
+  const normalizedPath = normalizeProjectPath(projectPath);
+  const project = existsSync(projectsFile)
+    ? listProjects().find((item) => pathsEqual(item.path, normalizedPath))
+    : undefined;
+  if (project) return withDefaultProjectSecuritySettings(project);
+  return transientProjectSecuritySettings.get(pathKey(normalizedPath)) ?? { ...defaultProjectSecuritySettings };
+}
+
+export function writeProjectSecuritySettings(
+  projectPath: string,
+  patch: Partial<ProjectSecuritySettings>
+): ProjectSecuritySettings {
+  const normalizedPath = normalizeProjectPath(projectPath);
+  const current = readProjectSecuritySettings(normalizedPath);
+  if (patch.executionMode !== undefined && !isExecutionMode(patch.executionMode)) throw new Error("执行模式无效");
+  const next: ProjectSecuritySettings = { executionMode: patch.executionMode ?? current.executionMode };
+  const projects = existsSync(projectsFile) ? listProjects() : [];
+  const index = projects.findIndex((item) => pathsEqual(item.path, normalizedPath));
+  if (index < 0) {
+    // Unregistered transient contexts must not create or rewrite host project registrations.
+    transientProjectSecuritySettings.set(pathKey(normalizedPath), next);
+    return next;
+  }
+
+  transientProjectSecuritySettings.delete(pathKey(normalizedPath));
+  writeProjects(projects.map((project, projectIndex) => projectIndex === index ? { ...project, ...next } : project));
+  return next;
 }
 
 export function findProject(projectId: string): UiProject | undefined {
@@ -159,7 +211,7 @@ function normalizeAssistantName(name: string | undefined): string {
 }
 
 export function listProjectFiles(projectId: string): UiProjectFile[] {
-  const project = listProjects().find((item) => item.id === projectId) ?? listProjects()[0];
+  const project = listProjects().find((item) => item.id === projectId);
   if (!project || !existsSync(project.path)) return [];
   // Root names used by the chat reference picker; file management belongs to Apps.
   return readdirSync(project.path, { withFileTypes: true })
@@ -169,13 +221,15 @@ export function listProjectFiles(projectId: string): UiProjectFile[] {
 }
 
 export function listSessions(projectId: string): UiSession[] {
-  const project = listProjects().find((item) => item.id === projectId) ?? listProjects()[0];
-  if (!project || !existsSync(sessionDir)) return [];
+  const project = listProjects().find((item) => item.id === projectId);
+  if (!project) return [];
 
   const projectPath = pathKey(project.path);
-  const sessionFiles = readdirSync(sessionDir, { withFileTypes: true })
+  const directory = projectSessionDir(project.path);
+  const sessionFiles = existsSync(directory) ? readdirSync(directory, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-    .map((entry) => join(sessionDir, entry.name));
+    .map((entry) => join(directory, entry.name)) : [];
+  if (!sessionFiles.length) return [];
   const signature = sessionFilesSignature(sessionFiles);
   const cacheKey = `${project.id}|${projectPath}`;
   const cached = sessionsCache.get(cacheKey);
@@ -189,7 +243,6 @@ export function listSessions(projectId: string): UiSession[] {
       sessionInfo: sessionListMetadata(filePath, () => readSessionFileInfo(filePath, false), () => sessionsCache.clear()),
       stats: statSync(filePath)
     }))
-    .filter((record) => sessionBelongsToProject(record.sessionInfo, projectPath))
     .sort((a, b) => b.stats.mtimeMs - a.stats.mtimeMs)
     .map((record) => ({
       filePath: record.filePath,
@@ -284,8 +337,9 @@ function ensureUserdata(): void {
 
 function writeProjects(projects: UiProject[]): void {
   ensureUserdata();
-  writeJsonAtomic(projectsFile, { projects });
-  projectsCache = readProjectsCacheEntry(projects);
+  const normalizedProjects = projects.map(normalizeStoredProject);
+  writeJsonAtomic(projectsFile, { schemaVersion: projectsSchemaVersion, projects: normalizedProjects });
+  projectsCache = readProjectsCacheEntry(normalizedProjects);
   sessionsCache.clear();
 }
 
@@ -329,11 +383,16 @@ function normalizeStoredProject(project: UiProject): UiProject {
   const projectPath = normalizeProjectPath(project.path);
   const isDefault = isDefaultProjectPath(projectPath);
   return {
+    ...withDefaultProjectSecuritySettings(project),
     id: createProjectId(projectPath),
     name: normalizeAssistantName(project.name) || (isDefault ? "默认项目" : basename(projectPath) || "项目助手"),
     path: projectPath,
     summary: project.summary || (isDefault ? "默认工作目录" : "项目助手")
   };
+}
+
+function withDefaultProjectSecuritySettings(project: UiProject): ProjectSecuritySettings {
+  return { executionMode: isExecutionMode(project.executionMode) ? project.executionMode : defaultExecutionMode };
 }
 
 function normalizeProjectPath(projectPath: string): string {
@@ -353,16 +412,13 @@ export function deleteProjectData(projectPath: string): void {
 }
 
 function deleteProjectSessions(projectPath: string): void {
-  if (!existsSync(sessionDir)) return;
-  const targetProjectPathKey = pathKey(projectPath);
-  for (const entry of readdirSync(sessionDir, { withFileTypes: true })) {
+  const directory = projectSessionDir(projectPath);
+  if (!existsSync(directory)) return;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-    const filePath = join(sessionDir, entry.name);
-    if (sessionBelongsToProject(readSessionFileInfo(filePath), targetProjectPathKey)) {
-      rmSync(filePath, { force: true });
-      sessionInfoLineCache.delete(filePath);
-      void forgetSessionMetadata(filePath).catch(error => console.warn("Could not remove session metadata", error));
-    }
+    const filePath = join(directory, entry.name);
+    sessionInfoLineCache.delete(filePath);
+    void forgetSessionMetadata(filePath).catch(error => console.warn("Could not remove session metadata", error));
   }
 }
 
@@ -409,15 +465,11 @@ function stripJsonBom(value: string): string {
 function createDefaultProject(): UiProject {
   return {
     id: "default",
+    ...defaultProjectSecuritySettings,
     name: "默认项目",
     path: defaultProjectDir,
     summary: "默认工作目录"
   };
-}
-
-function sessionBelongsToProject(sessionInfo: SessionFileInfo, projectPath: string): boolean {
-  if (!sessionInfo.cwd) return false;
-  return pathKey(sessionInfo.cwd) === projectPath;
 }
 
 export function readSessionFileInfo(filePath: string, exactName = true): SessionFileInfo {

@@ -9,11 +9,11 @@ import { stopRuntime, waitForRuntimeCleanup } from "./stop-runtime.mjs";
 const root = mkdtempSync(join(tmpdir(), "pi-browser-chrome-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
 process.env.PINORY_PROJECT_DIR = root;
-const { BrowserManager, discoverChrome } = await import(`../../resources/extensions/pinory-browser/lib/browser-manager.mjs?chrome=${Date.now()}`);
-const { probeIdentity } = await import(`../../resources/extensions/pinory-browser/lib/identity.mjs?chrome=${Date.now()}`);
-const { state, click, scroll, typeText, uploadFile, selectOptionSelector, setCheckedSelector } = await import(`../../resources/extensions/pinory-browser/lib/interactions.mjs?chrome=${Date.now()}`);
-const { getAccount, normalizeAccount, saveAccount } = await import(`../../resources/extensions/pinory-browser/lib/storage.mjs?chrome=${Date.now()}`);
-const { replayWorkflow, resumeWorkflow, startRecording, stopRecording, workflowSave } = await import(`../../resources/extensions/pinory-browser/lib/workflow.mjs?chrome=${Date.now()}`);
+const { BrowserManager, discoverChrome } = await import(`../../resources/apps/pinory-browser/lib/browser-manager.mjs?chrome=${Date.now()}`);
+const { probeIdentity } = await import(`../../resources/apps/pinory-browser/lib/identity.mjs?chrome=${Date.now()}`);
+const { state, click, scroll, typeText, uploadFile, selectOptionSelector, setCheckedSelector } = await import(`../../resources/apps/pinory-browser/lib/interactions.mjs?chrome=${Date.now()}`);
+const { getAccount, normalizeAccount, saveAccount } = await import(`../../resources/apps/pinory-browser/lib/storage.mjs?chrome=${Date.now()}`);
+const { replayWorkflow, resumeWorkflow, startRecording, stopRecording, workflowSave } = await import(`../../resources/apps/pinory-browser/lib/workflow.mjs?chrome=${Date.now()}`);
 
 test.after(async () => {
   await new Promise((resolve) => setTimeout(resolve, 2500));
@@ -539,7 +539,7 @@ test("managed Chrome can expose state and perform indexed actions", { timeout: 1
 });
 
 test("browser launch interaction mode overrides account defaults and controls actual typing", { timeout: 90000, skip: !discoverChrome() }, async (t) => {
-  const { callTool, manager } = await import("../../resources/extensions/pinory-browser/lib/tools.mjs");
+  const { callTool, manager } = await import("../../resources/apps/pinory-browser/lib/tools.mjs");
   const server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(`<!doctype html><title>Interaction Mode Test</title><input id="mode-input">

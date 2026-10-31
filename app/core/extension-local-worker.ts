@@ -53,7 +53,7 @@ export class LocalExtensionWorker {
   }
   static async start(handler: RpcHandler): Promise<LocalExtensionWorker> {
     const source = join(appDir, "core/security/worker-entry.ts");
-    const entry = existsSync(source) ? source : join(buildDir, "server/security-worker.js");
+    const entry = existsSync(source) ? source : join(buildDir, "server/security-worker.mjs");
     const channel = new MessageChannel();
     const worker = new Worker(entry, { workerData: { transport: "message", port: channel.port2 }, transferList: [channel.port2],
       stdout: true, stderr: true, env: { ...process.env, PINORY_RUNNER_MANAGED: "1" }, execArgv: ["--experimental-strip-types"] });

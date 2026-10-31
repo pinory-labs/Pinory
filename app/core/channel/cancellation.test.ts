@@ -12,7 +12,7 @@ import { runChannelReply, shutdownChannelReplyWorkers } from "./index.ts";
 
 test("cancelling channel work waits for the managed child to exit and never starts a fallback model", { timeout: 20_000 }, async t => {
   const cwd = mkdtempSync(join(tmpdir(), "pinory-channel-cancel-")), marker = join(cwd, "started.json");
-  writeProjectRuntimeSettings(cwd, { approvalMode: "trusted" });
+  writeProjectRuntimeSettings(cwd, { executionMode: "host-unrestricted", approvalMode: "trusted" });
   const controller = new AbortController();
   let completion: Promise<PromiseSettledResult<void>[]> | undefined;
   let starts = 0;

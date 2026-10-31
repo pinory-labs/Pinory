@@ -13,13 +13,14 @@ import { UserInputRequests } from "./user-input.ts";
 import { ApprovalQueue } from "./security/approval.ts";
 import { CapabilityBroker, createSystemPrincipal } from "./security/broker.ts";
 import { createDefaultSecurityPolicy } from "./security/policy.ts";
+import { createPinoryBashToolDefinition } from "./security/pi-bash.ts";
 
 test("native Codemode worker preserves nested guards, bounded execution, redaction and branch storage", async () => {
   const home = mkdtempSync(join(tmpdir(), "pinory-codemode-"));
   const cwd = join(home, "project"), agentDir = join(home, "agent");
   mkdirSync(cwd); mkdirSync(agentDir);
   writeFileSync(join(home, "outside.txt"), "outside guard");
-  writeProjectRuntimeSettings(cwd, { directoryRestriction: "project" });
+  writeProjectRuntimeSettings(cwd, { executionMode: "project-isolated" });
   const settingsManager = SettingsManager.create(cwd, agentDir);
   settingsManager.getCacheWarmingMode = () => "off";
   const runtime = await ModelRuntime.create({ modelsPath: null, authPath: join(agentDir, "auth.json"), refreshOnCreate: false });
@@ -34,8 +35,14 @@ test("native Codemode worker preserves nested guards, bounded execution, redacti
   let inputStarted: (() => void) | undefined;
   let approvalStarted: (() => void) | undefined;
   const sessionManager = SessionManager.create(cwd, join(home, "sessions"));
+  const bash = createPinoryBashToolDefinition(cwd, {
+    projectDir: cwd,
+    agentDir,
+    sessionId: sessionManager.getSessionId(),
+    source: "pi"
+  });
   const { session } = await createAgentSessionFromServices({ services, model: faux.getModel(), sessionManager,
-    customTools: [
+    customTools: [bash as any,
       { name: "fixture_read", label: "Independent read", description: "Independent read", exposure: "deferred", executionMode: "parallel", parameters: Type.Object({}),
         async execute() { assert.equal(active, 0); reads++; peakReads = Math.max(peakReads, reads); await new Promise(resolve => setTimeout(resolve, 25)); reads--; return { content: [{ type: "text", text: "read" }], details: {} }; } },
       { name: "fixture_echo", label: "Echo", description: "Echo", exposure: "deferred", parameters: Type.Object({ apiKey: Type.String() }),
@@ -68,7 +75,7 @@ test("native Codemode worker preserves nested guards, bounded execution, redacti
   session.subscribe(event => events.push(projectCodemodeEvent(event)));
   try {
     await session.bindExtensions({});
-    session.setActiveToolsByName([...session.getActiveToolNames(), "powershell"]);
+    session.setActiveToolsByName([...session.getActiveToolNames(), "bash"]);
     const assistant: AssistantMessage = { role: "assistant", content: [{ type: "toolCall", id: "parent", name: "codemode", arguments: { code: "fixture" } }],
       api: "openai-completions", provider: "fixture", model: "fixture", stopReason: "toolUse", timestamp: Date.now(),
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
@@ -79,9 +86,9 @@ test("native Codemode worker preserves nested guards, bounded execution, redacti
     const blocked = await execute(`text(await tools.read({path:${JSON.stringify(join(home, "outside.txt"))}}));`);
     assert.equal(blocked.isError, true);
     assert.match(JSON.stringify(blocked), /当前项目/);
-    const shellBlocked = await execute(`text(await tools.powershell({command:${JSON.stringify(`Get-Content '${join(home, "outside.txt")}'`)}}));`);
+    const shellBlocked = await execute(`text(await tools.bash({command:${JSON.stringify(`cat '${join(home, "outside.txt")}'`)}}));`);
     assert.equal(shellBlocked.isError, true);
-    assert.match(JSON.stringify(shellBlocked), /项目目录/);
+    assert.doesNotMatch(JSON.stringify(shellBlocked), /outside guard/);
     assert.ok(events.some(event => event.type === "tool_execution_start" && event.parentToolCallId === "parent"), JSON.stringify({ blocked, events }));
     const failed = await execute("text(await tools.fixture_failure({}));");
     assert.equal(failed.isError, true);

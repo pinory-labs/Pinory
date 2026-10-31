@@ -1,4 +1,5 @@
 import { requireExtensionDataDirectory } from "../../../resources/extension-runtime/extension-data.ts";
+import { createFilePaths, type FilePathView } from "../../../resources/extension-runtime/file-paths.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -19,7 +20,7 @@ import { AsyncResource } from "node:async_hooks";
 
 /** Files and callbacks stay in the worker. Only the enumerated asynchronous
  * operations cross the host RPC boundary. */
-export type WorkerExtensionApiContext = { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState; data: ExtensionDataDirectories; localModule?: boolean; requestBound?: boolean; scheduled?: boolean; hostPaths?: PinoryHostApi["paths"] };
+export type WorkerExtensionApiContext = { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState; data: ExtensionDataDirectories; localModule?: boolean; requestBound?: boolean; scheduled?: boolean; hostPaths?: PinoryHostApi["paths"]; filePathView?: FilePathView };
 export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensionApiContext) {
   const transport = rpc;
   if (context.requestBound) rpc = { call: (method: string, params: unknown, options: any) => transport.call(method,
@@ -80,7 +81,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
       list: () => remote("activity.list"), markRead: key => remote("activity.read", {key}), cancel: key => remote("activity.cancel", {key}),
     },
     data: Object.freeze(context.data),
-    files: {request: input=>remote("files.request",input)},
+    files: { ...createFilePaths(context.filePathView ?? { projectDir: context.projectDir, executionProjectDir: context.projectDir, mounts: [] }), request: input=>remote("files.request",input)},
     collaboration: {start:input=>remote("collaboration.start",input),read:taskId=>remote("collaboration.read",{taskId}),dispatch:(taskId,assignments)=>remote("collaboration.dispatch",{taskId,assignments}),cancel:(taskId,branchId)=>remote("collaboration.cancel",{taskId,branchId})},
     locks: { acquire: (key, options) => rpc.call("locks.acquire", { key, wait: options?.wait }, { signal: options?.signal, timeoutMs: null }),
       release: lease => remote("locks.release", { lease }) },
@@ -160,7 +161,19 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
     channel,
     interaction: { request: options => rpc.call("interaction.request", { ...options, signal: undefined }, { signal: options.signal, timeoutMs: null }) },
     secrets: { unlock: options => rpc.call("secrets.unlock", { ...options, signal: undefined }, { signal: options.signal, timeoutMs: null }) },
-    browser: { call: (name, args, options) => rpc.call("browser.call", { name, args, options: options ? { ...options, signal: undefined } : undefined }, { signal: options?.signal }) },
+    browser: {
+      call: async (name, args, options) => {
+        const progressId = options?.onprogress ? randomUUID() : undefined;
+        if (progressId) mcpProgress.set(progressId, options!.onprogress!);
+        try { return await rpc.call("browser.call", { name, args, progressId, options: options ? { ...options, signal: undefined, onprogress: undefined } : undefined }, { signal: options?.signal, timeoutMs: null }); }
+        finally { if (progressId) mcpProgress.delete(progressId); }
+      },
+      panel: (action, viewerId, payload, options) => rpc.call("browser.panel", { action, viewerId, payload }, { signal: options?.signal, timeoutMs: null }),
+      openDisplay: ticket => rpc.call("browser.openDisplay", { ticket }),
+      readDisplay: id => rpc.call("browser.readDisplay", { id }, { timeoutMs: null }),
+      writeDisplay: (id, data) => remote("browser.writeDisplay", { id, data }),
+      closeDisplay: id => remote("browser.closeDisplay", { id })
+    },
     extensions: {
       notifyDataChanged: options => remote("extensions.notifyDataChanged", options),
       discoverResources: options => context.localModule ? discoverExtensionResources(options)

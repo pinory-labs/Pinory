@@ -1,23 +1,11 @@
 import { applyDocumentTheme, readThemePreference } from "./app/theme-preference";
+import { readAuthStatus, type AuthStatus } from "./app/auth-status";
 
 applyDocumentTheme(readThemePreference());
-
-type AuthStatus = {
-  required: boolean;
-  authenticated: boolean;
-  mode: "none" | "token" | "password";
-  localBypass: boolean;
-};
 
 const rootElement = document.querySelector<HTMLElement>("#app");
 if (!rootElement) throw new Error("Pinory app root is missing");
 const root: HTMLElement = rootElement;
-
-async function readAuthStatus(): Promise<AuthStatus> {
-  const response = await fetch("/api/auth/status", { signal: AbortSignal.timeout(15_000), cache: "no-store" });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return await response.json() as AuthStatus;
-}
 
 function showLoading(message: string) {
   const screen = document.createElement("div");
@@ -140,7 +128,7 @@ async function mountApp(initialAuthStatus: AuthStatus) {
 async function initialize() {
   showLoading("正在检查登录状态...");
   try {
-    const status = await readAuthStatus();
+    const status = await readAuthStatus({ onRetry: () => showLoading("连接较慢，正在重新检查登录状态...") });
     if (status.required && !status.authenticated) showLogin(status);
     else await mountApp(status);
   } catch (error) {

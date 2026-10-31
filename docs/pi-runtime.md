@@ -2,7 +2,7 @@
 
 Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai`、`pi-mcp`、`pi-codemode` 1.4.0，TypeBox 为 1.3.27。版本在 `package.json` 与 `pnpm-lock.yaml` 精确锁定；配套包升级必须一起验证，运行时不保留旧 Pi API 分支。
 
-`pi-coding-agent` 的发布包自带 `npm-shrinkwrap.json`；直接用 npm 安装可能形成包内副本。Pinory 使用 pnpm 10.32.1 与 `node-linker=hoisted`，让配套依赖共享锁定的物理包并保持 Windows 发布所需的平坦目录。不要手工删除依赖文件；安装和发布均以冻结的 pnpm 锁文件为准。
+`pi-coding-agent` 的发布包自带 `npm-shrinkwrap.json`；直接用 npm 安装可能形成包内副本。Pinory 使用 pnpm 12.16.1 与 `nodeLinker: hoisted`，让配套依赖共享锁定的物理包并保持 Windows 发布所需的平坦目录。不要手工删除依赖文件；安装和发布均以冻结的 pnpm 锁文件为准。
 
 ## 当前集成
 
@@ -28,7 +28,7 @@ Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai
 | TranscriptContext、SDK 事件与模型测试 | 使用 system message 的工具和提示；延续 `agent_settled`、重试、总结与完整用量统计 |
 | 原生图片模型 | 使用 `ImageModel` / `generateImages`；现有协议注册为 Provider operation；宿主保留任务账本、去重、落盘和原会话续跑 |
 | chat / image / classifier 混合目录 | 保存聊天供应商不会覆盖非聊天目录；视频、音频和 Embedding 继续使用现有宿主执行器 |
-| 原生 PowerShell | 已加载扩展工具自动可用；目录 guard 与嵌套工具调用生效；默认 read/bash/edit/write 不变 |
+| 统一 Bash | Windows 使用 Pinory runtime 中版本化的 Bash/MSYS 环境，Linux/macOS/容器使用目标环境的 POSIX shell；目录 guard 与嵌套工具调用生效 |
 | exposure 与工具搜索 | 延迟 MCP 按原生 exposure 注册，声明 namespace、aliases 和 reachesTools；英文复用 Pi BM25 / stemming，中文与准确名称保留宿主召回 |
 | Codemode | 项目显式开启；复用 Pi 执行器、通过 `ctx.executeTool` 调用工具；原生裸模型访问关闭 |
 | Virtual models / classifier | `pinory.modelRouting` 可注册规则型 Virtual Model；默认关闭且零额外请求。Classifier 只有配置 `enabled: true` 才在虚拟模型路由中调用，每轮会增加一次分类请求，默认不启用 |
@@ -43,9 +43,9 @@ Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai
 
 请求计数使用 Pi 原生 `fetch` / `onPayload` 扩展接口，由宿主的 `provider-input-count.ts` 调用供应商 SDK。OpenAI / Anthropic 的计数沿用 Pi 实际生成请求的地址、认证及头部，不修改生成请求；Google 无法完整计数时继续估算。未设置输入预算时不增加计数，不加载计数 SDK。SDK 原已属于 Pi 的间接依赖，宿主直接调用后显式声明相同版本，不安装另一套版本。`pi-ai` 使用官方原包，不再打补丁。
 
-目前保留一份 `pi-coding-agent` pnpm 补丁：提供预算内总结、已超限分块恢复、空白或未完成总结保护，以及宿主目录检查使用的路径解析公开导出和 grep 结果过滤入口。补丁是提交到 Git 的依赖差异源码，`package.json` 与锁文件共同引用 `patches/` 中的文件；pnpm 在安装时应用，运行时只加载 `node_modules` 中的包。
+目前保留一份 `pi-coding-agent` pnpm 补丁：提供预算内总结、已超限分块恢复、空白或未完成总结保护，以及宿主目录检查使用的路径解析公开导出和 grep 结果过滤入口。补丁是提交到 Git 的依赖差异源码，`pnpm-workspace.yaml` 与锁文件共同引用 `patches/` 中的文件；pnpm 在安装时应用，运行时只加载 `node_modules` 中的包。
 
-Pi 1.4.0 的公开手动总结会先中止当前运行；自定义总结钩子在准备失败后不会触发；直接写入公开检查点不触发总结状态和扩展回调。原生 grep 的自定义文件读取接口也不能在匹配数量达到上限之前过滤文件。因此当前仍使用这一份补丁保留完整行为，不在宿主复制 Pi 的会话调度和搜索实现。升级时先核对原生能力，已由上游提供的改动应删除。修改补丁后必须通过 pnpm 冻结安装验证，不直接编辑已安装包作为发布来源。补丁文件、配置和锁文件必须在同一次提交中保持一致；普通 Docker 和隔离运行环境的依赖构建都必须携带补丁和 `.npmrc`。
+Pi 1.4.0 的公开手动总结会先中止当前运行；自定义总结钩子在准备失败后不会触发；直接写入公开检查点不触发总结状态和扩展回调。原生 grep 的自定义文件读取接口也不能在匹配数量达到上限之前过滤文件。因此当前仍使用这一份补丁保留完整行为，不在宿主复制 Pi 的会话调度和搜索实现。升级时先核对原生能力，已由上游提供的改动应删除。修改补丁后必须通过 pnpm 冻结安装验证，不直接编辑已安装包作为发布来源。补丁文件、`pnpm-workspace.yaml` 配置和锁文件必须在同一次提交中保持一致；普通 Docker 和隔离运行环境的依赖构建都必须携带这两个输入文件。
 
 `scripts/check-dependencies.mjs` 检查补丁存在性、规范化换行后的哈希、直接依赖声明与锁文件、实际安装版本和入口。开发启动与构建共用此检查；替换旧安装前先做 `--inputs-only` 检查，源码不完整时保留现有依赖。Windows 的 CRLF 与 Linux 的 LF 不会单独触发重新安装。
 

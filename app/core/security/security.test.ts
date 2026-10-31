@@ -13,7 +13,7 @@ import { RunnerPiStdioTransport } from "./stdio-transport.ts";
 import { createJsonlAuditSink, flushSecurityAuditLogs } from "./audit.ts";
 import { principalFingerprint, resourceFingerprint } from "./resources.ts";
 import { createPinoryEnvironment } from "../runtime-env.ts";
-import { runtimeGitDir } from "../paths.ts";
+import { runtimeBashExecutable } from "../paths.ts";
 
 function request(overrides: Partial<Parameters<CapabilityBroker["authorize"]>[0]> = {}) {
   return {
@@ -92,7 +92,7 @@ test("runner can execute an explicitly granted command", async () => {
 });
 
 test("Windows shell runner uses bundled GNU tools with a native parent PATH", {
-  skip: process.platform !== "win32" || !existsSync(join(runtimeGitDir, "bin", "bash.exe"))
+  skip: process.platform !== "win32" || !runtimeBashExecutable || !existsSync(runtimeBashExecutable)
 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-bash-runner-"));
   try {

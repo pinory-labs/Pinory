@@ -12,10 +12,14 @@ export type SecurityExecutionContext = {
   constraints?: ExecutionConstraints;
   /** Host-issued identity for the active package request, never an authority supplied by an App. */
   extensionCallId?: string;
+  /** Host-issued live App view; extensions cannot choose another view's authority. */
+  appConnectionId?: string;
   /** Host-owned, request-local ceiling, including nested tool calls. */
   agentToolNames?: readonly string[];
   collaborationTaskId?: string;
   collaborationBranchId?: string;
+  /** Host-owned project task lease propagated through nested extension calls. */
+  projectTaskId?: string;
 };
 const executionContext = new AsyncLocalStorage<SecurityExecutionContext>();
 export function currentSecurityContext(): SecurityExecutionContext | undefined { return executionContext.getStore(); }

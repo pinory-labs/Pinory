@@ -9,4 +9,4 @@
 
 完整检查入口：`node tests/verification/verify-project.mjs`，依次执行类型检查、前后端构建与自动测试，结果默认写入 `userdata/runtime-home/Temp` 下的临时目录并在进程结束时删除；传入输出目录参数才会保留。其他验证默认使用夹具或临时数据；名称带 `live` 的脚本涉及现有服务或会话，运行前查看参数和作用范围。
 
-本目录不进入 Windows 或 Docker 运行包。正式发布只带所需构建产物与运行资源，规则见 [发布说明](../docs/release-packaging.md)。
+本目录不进入 Windows 或 Docker 运行包。正式发布只带所需构建产物与运行资源，规则见 [发布说明](../docs/research/release-packaging.md)。

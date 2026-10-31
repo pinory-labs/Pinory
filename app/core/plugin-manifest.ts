@@ -585,7 +585,7 @@ export function readRuntimeEnvironment(raw: unknown): UiMcpServerConfig["environ
   if (raw === undefined) return undefined;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("environment must be an object");
   const value = raw as Record<string, unknown>;
-  if (Object.keys(value).some(key => !["language", "version", "executable", "dependencies", "distribution", "probeArgs", "target"].includes(key))) throw new Error("Unknown environment declaration field");
+  if (Object.keys(value).some(key => !["language", "version", "executable", "dependencies", "distribution", "probeArgs", "target", "subprocesses"].includes(key))) throw new Error("Unknown environment declaration field");
   if (typeof value.language !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(value.language)) throw new Error("Invalid environment.language identifier");
   if (value.version !== undefined && (typeof value.version !== "string" || !/^(?:>=|\^|~|=)?\d+(?:\.\d+){0,2}$/.test(value.version))) throw new Error("Invalid environment.version");
   if (value.executable !== undefined && (typeof value.executable !== "string" || !value.executable.trim())) throw new Error("Invalid environment.executable");
@@ -601,16 +601,37 @@ export function readRuntimeEnvironment(raw: unknown): UiMcpServerConfig["environ
       for (const path of [item.executable, item.root].filter(path => path !== undefined)) if (typeof path !== "string" || !path || /^(?:[a-z]:|[\\/])/i.test(path) || path.split(/[\\/]/).includes("..")) throw new Error("Distribution path escaped its archive");
     }
   }
-  let dependencies: { lockFile: string } | undefined;
+  let dependencies: { lockFiles: Record<string, string> } | undefined;
   if (value.dependencies !== undefined) {
     if (!["node", "python"].includes(value.language)) throw new Error("environment.dependencies currently supports Node/Python only");
     const dependency = value.dependencies as Record<string, unknown>;
-    if (!dependency || typeof dependency !== "object" || Object.keys(dependency).some(key => key !== "lockFile") || typeof dependency.lockFile !== "string" || !dependency.lockFile || /^(?:[a-z]:|[\\/])/i.test(dependency.lockFile) || dependency.lockFile.split(/[\\/]/).includes("..")) throw new Error("environment.dependencies.lockFile must be a package-relative lock file");
-    dependencies = { lockFile: dependency.lockFile };
+    if (!dependency || typeof dependency !== "object" || Array.isArray(dependency) || Object.keys(dependency).some(key => key !== "lockFiles")
+      || !isRecord(dependency.lockFiles) || Object.keys(dependency.lockFiles).length === 0) throw new Error("environment.dependencies.lockFiles must declare package-relative lock files");
+    const lockFiles: Record<string, string> = {};
+    for (const [platform, path] of Object.entries(dependency.lockFiles)) {
+      if (platform !== "default" && !/^(win32|linux|darwin)-(x64|arm64)$/.test(platform)) throw new Error("Invalid environment dependency platform: " + platform);
+      if (typeof path !== "string" || !path || /^(?:[a-z]:|[\\/])/i.test(path) || path.split(/[\\/]/).includes(".."))
+        throw new Error("environment.dependencies.lockFiles paths must stay inside the package");
+      lockFiles[platform] = path;
+    }
+    dependencies = { lockFiles };
+  }
+  let subprocesses: Record<string, NonNullable<UiMcpServerConfig["environment"]>> | undefined;
+  if (value.subprocesses !== undefined) {
+    if (!isRecord(value.subprocesses) || Object.keys(value.subprocesses).length > 8)
+      throw new Error("environment.subprocesses must be a small object keyed by language");
+    subprocesses = {};
+    for (const [name, rawChild] of Object.entries(value.subprocesses)) {
+      if (!/^[a-z][a-z0-9-]{0,31}$/.test(name)) throw new Error("Invalid environment subprocess name: " + name);
+      const child = readRuntimeEnvironment(rawChild);
+      if (!child || child.language !== name || child.subprocesses)
+        throw new Error(`environment.subprocesses.${name} must declare one matching runtime without nested subprocesses`);
+      subprocesses[name] = child;
+    }
   }
   return { language: value.language, version: value.version as string | undefined, executable: value.executable as string | undefined, dependencies,
     distribution: value.distribution as import("../../resources/extension-runtime/runtime-manager.mjs").RuntimeDistribution | undefined,
-    probeArgs: value.probeArgs as string[] | undefined, target: value.target as string | undefined };
+    probeArgs: value.probeArgs as string[] | undefined, target: value.target as string | undefined, subprocesses };
 }
 
 function readMcpToolLoading(value: unknown): UiMcpServerConfig["toolLoading"] {

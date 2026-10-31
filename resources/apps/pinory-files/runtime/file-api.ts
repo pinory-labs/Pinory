@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { fileReference } from "../../../extension-runtime/server-files.ts";
 import { searchFilesAuthorized, type FileAccess } from "./file-access.ts";
 import { readTextPrefix } from "../../../extension-runtime/text.ts";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
@@ -26,36 +25,39 @@ export async function handleFileApi(options: {
   const { request, response, url } = options;
   const operation = url.searchParams.get("operation");
   const project = options.project;
-  const access = options.access;
   const files=options.files;
+  const nativePath = files.nativePath;
+  const reference = <T extends { path: string }>(entry: T): T => ({ ...entry, path: files.referencePath(entry.path) });
+  const access: FileAccess = (path, write, recursive) => options.access(nativePath(path), write, recursive);
+  const queryPath = () => nativePath(url.searchParams.get("path") ?? "");
   async function capabilities<T extends {path:string}>(entries:T[]) {
     const result=await files.request({action:"inspect",paths:entries.map(e=>e.path)}) as {entries:Array<{path:string;canRead:boolean;canWrite:boolean;canDelete:boolean}>};
     const grants=new Map(result.entries.map(e=>[e.path,e]));
     return entries.filter(e=>grants.get(e.path)?.canRead).map(e=>({...e,canWrite:grants.get(e.path)!.canWrite,canDelete:grants.get(e.path)!.canDelete}));
   }
   async function preview(path:string) {
-    const result=await readFilePreview(project.path,path) as Record<string,JsonValue>;
+    const result=await readFilePreview(project.path,nativePath(path)) as Record<string,JsonValue>;
     const [grant]=await capabilities([{path}]);
-    return {...result,canWrite:grant?.canWrite===true};
+    return {...result,path:files.referencePath(String(result.path)),canWrite:grant?.canWrite===true};
   }
   if(operation==="locations"&&request.method==="GET"){sendJson(response,200,await files.request({action:"locations"}));return true;}
-  if(operation==="revision"&&request.method==="GET"){const path=url.searchParams.get('path')??'';await access(path);const file=resolveExistingProjectPath(project.path,path),stat=statSync(file);const revision=isTextPreviewPath(file)?readTextPrefix(file,textPreviewMaxBytes,true).version:`${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;const [grant]=await capabilities([{path}]);sendJson(response,200,{revision,canWrite:grant?.canWrite===true});return true;}
+  if(operation==="revision"&&request.method==="GET"){const path=queryPath();await access(path);const file=resolveExistingProjectPath(project.path,path),stat=statSync(file);const revision=isTextPreviewPath(file)?readTextPrefix(file,textPreviewMaxBytes,true).version:`${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;const [grant]=await capabilities([{path}]);sendJson(response,200,{revision,canWrite:grant?.canWrite===true});return true;}
   async function notifyChanges(project: UiProject, paths: string[]): Promise<boolean> {
     options.onFilesChanged?.();
-    const reloaded = paths.some(shouldReloadAfterProjectTextFileSave);
+    const reloaded = paths.map(files.referencePath).some(shouldReloadAfterProjectTextFileSave);
     if (reloaded) await options.onProjectFilesChanged(project);
     return reloaded;
   }
   if (operation === "directory" && request.method === "GET") {
     try {
       await access(url.searchParams.get("path") ?? "");
-      const page=listProjectDirectory(project.path, url.searchParams.get("path") ?? "", {
+      const page=listProjectDirectory(project.path, queryPath(), {
         cursor: readIntegerQuery(url, "cursor"),
         limit: readIntegerQuery(url, "limit"),
         showHidden: url.searchParams.get("showHidden") === "1"
       });
       const grants=await capabilities([{path:page.path},...page.entries]);
-      sendJson(response,200,{...page,canWrite:grants.find(e=>e.path===page.path)?.canWrite===true,entries:grants.filter(e=>e.path!==page.path)});
+      sendJson(response,200,{...reference(page),canWrite:grants.find(e=>e.path===page.path)?.canWrite===true,entries:grants.filter(e=>e.path!==page.path).map(reference)});
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
@@ -65,11 +67,11 @@ export async function handleFileApi(options: {
   if (operation === "search" && request.method === "GET") {
     try {
       const result=await searchFilesAuthorized(project.path, url.searchParams.get("query") ?? "", {
-        path: url.searchParams.get("path") ?? "",
+        path: queryPath(),
         limit: readIntegerQuery(url, "limit"),
         showHidden: url.searchParams.get("showHidden") === "1"
       }, access);
-      sendJson(response,200,{...result,entries:await capabilities(result.entries)});
+      sendJson(response,200,{...result,entries:(await capabilities(result.entries)).map(reference)});
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
@@ -85,10 +87,10 @@ export async function handleFileApi(options: {
     }
     try {
       const name=readString(body,"name");if(!name.trim()||/[\\/\x00-\x1f<>:"|?*]/.test(name)||[".",".."].includes(name))throw new Error("文件名称无效");
-      const path=join(readOptionalString(body,"parentPath")??"",name);
+      const path=join(nativePath(readOptionalString(body,"parentPath")??""),name);
       await files.request(type==="folder"?{action:"mkdir",path}:{action:"commit",path,text:""});
       const entry = projectFileFromPath(project.path,resolveExistingProjectPath(project.path,path));
-      sendJson(response, 200, { entry, reloaded: await notifyChanges(project, [entry.path]) });
+      sendJson(response, 200, { entry: reference(entry), reloaded: await notifyChanges(project, [entry.path]) });
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
@@ -98,11 +100,11 @@ export async function handleFileApi(options: {
   if (operation === "move" && request.method === "POST") {
     const body = await readJsonBody(request);
     try {
-      const sourcePath = readString(body, "sourcePath");
-      const destination=readOptionalString(body,"targetDirectoryPath")??"",name=readOptionalString(body,"name");
+      const sourcePath = nativePath(readString(body, "sourcePath"));
+      const destination=nativePath(readOptionalString(body,"targetDirectoryPath")??""),name=readOptionalString(body,"name");
       await files.request({action:"move",path:sourcePath,destination,name});
       const entry=projectFileFromPath(project.path,resolveExistingProjectPath(project.path,join(destination,name??basename(sourcePath))));
-      sendJson(response, 200, { entry, reloaded: await notifyChanges(project, [sourcePath, entry.path]) });
+      sendJson(response, 200, { entry: reference(entry), reloaded: await notifyChanges(project, [sourcePath, entry.path]) });
     } catch (error) {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }
@@ -113,15 +115,15 @@ export async function handleFileApi(options: {
     const body = await readJsonBody(request);
     try {
       const action = readString(body, "action");
-      const paths = readStringArray(body, "paths");
+      const paths = readStringArray(body, "paths").map(nativePath);
       if (action === "delete") {
         await files.request({action:"delete",paths});
-        sendJson(response, 200, { action, paths, reloaded: await notifyChanges(project, paths) });
+        sendJson(response, 200, { action, paths: paths.map(files.referencePath), reloaded: await notifyChanges(project, paths) });
       } else if (action === "move") {
-        const destination=readOptionalString(body,"targetDirectoryPath")??"";
+        const destination=nativePath(readOptionalString(body,"targetDirectoryPath")??"");
         await files.request({action:"move",paths,destination});
         const entries=paths.map(path=>projectFileFromPath(project.path,resolveExistingProjectPath(project.path,join(destination,basename(path)))));
-        sendJson(response, 200, { action, entries, reloaded: await notifyChanges(project, [...paths, ...entries.map(entry => entry.path)]) });
+        sendJson(response, 200, { action, entries: entries.map(reference), reloaded: await notifyChanges(project, [...paths, ...entries.map(entry => entry.path)]) });
       } else {
         sendJson(response, 400, { error: "Invalid project batch action" });
       }
@@ -142,7 +144,7 @@ export async function handleFileApi(options: {
     sendFileDownload(
       request,
       response,
-      resolveExistingProjectPath(project.path, url.searchParams.get("path") ?? ""),
+      resolveExistingProjectPath(project.path, queryPath()),
       url.searchParams.get("inline") === "1" ? "inline" : "attachment"
     );
     return true;
@@ -157,14 +159,14 @@ export async function handleFileApi(options: {
       sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
       return true;
     }
-    sendJson(response, 200, { success: true, files: listProjectDirectory(project.path).entries });
+    sendJson(response, 200, { success: true, files: listProjectDirectory(project.path).entries.map(reference) });
     return true;
   }
 
   if (operation === "text" && request.method === "PATCH") {
     const body = await readJsonBody(request);
-    const relativePath = readString(body, "path");
-    const shouldReload = shouldReloadAfterProjectTextFileSave(relativePath);
+    const relativePath = nativePath(readString(body, "path"));
+    const shouldReload = shouldReloadAfterProjectTextFileSave(files.referencePath(relativePath));
     try {
       await saveProjectTextFile(project.path, relativePath, readString(body, "content"), readOptionalString(body, "expectedRevision"),files);
     } catch (error) {
@@ -205,19 +207,19 @@ async function handleUploadRequest(request: IncomingMessage, response: ServerRes
   const name = sanitizeUploadName(payload.name);
   const mimeType = payload.mimeType ?? contentType(name);
   if(payload.directory===undefined&&!existsSync(join(project.path,"Attachments")))await files.request({action:"mkdir",path:"Attachments"});
-  const uploadDir=resolveExistingProjectPath(project.path,payload.directory??"Attachments");
+  const uploadDir=resolveExistingProjectPath(project.path,files.nativePath(payload.directory??"Attachments"));
   if (!statSync(uploadDir).isDirectory()) throw new Error("Upload target is not a directory");
   assertProjectPathWritable(project.path, uploadDir);
   const fileName = getAvailableUploadName(uploadDir, name);
   const filePath = join(uploadDir, fileName);
   await files.request({action:"commit",path:filePath,contentBase64:payload.data.toString("base64")});
-  const relativePath = fileReference(project.path, filePath);
+  const relativePath = files.referencePath(filePath);
   const reloaded = shouldReloadAfterProjectTextFileSave(relativePath);
   if (reloaded) await onProjectFilesChanged?.(project);
 
   sendJson(response, 200, {
     name: fileName,
-    path: filePath,
+    path: relativePath,
     relativePath,
     reloaded,
     mimeType
@@ -225,7 +227,9 @@ async function handleUploadRequest(request: IncomingMessage, response: ServerRes
 }
 
 async function readUploadRequestPayload(request: IncomingMessage, url: URL): Promise<UploadRequestPayload> {
-  if (isJsonRequest(request)) {
+  // A raw JSON file carries its name in the query; only the legacy envelope
+  // puts upload metadata and base64 content in the JSON body.
+  if (isJsonRequest(request) && !url.searchParams.has("name")) {
     const body = await readJsonBody(request);
     const contentBase64 = readString(body, "contentBase64");
     const decodedBytes = estimateBase64DecodedBytes(contentBase64);

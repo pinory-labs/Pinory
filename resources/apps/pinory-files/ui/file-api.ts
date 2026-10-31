@@ -134,7 +134,7 @@ export async function uploadProjectFile(projectId: string, directory: string, fi
   params.set("operation", "upload");
   const payload = await requestJson<{ relativePath: string; name: string }>(fileUrl(params.get("operation" )!, Object.fromEntries(params)), {
     method: "POST",
-    headers: { "Content-Type": file.type || "application/octet-stream" },
+    headers: { "Content-Type": "application/octet-stream" },
     body: file
   });
   invalidateDirectoryCache();

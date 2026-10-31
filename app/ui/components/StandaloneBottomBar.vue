@@ -32,8 +32,8 @@
       v-if="showClose"
       class="standalone-bottom-item standalone-bottom-close"
       type="button"
-      aria-label="关闭当前应用"
-      title="关闭当前应用"
+      :aria-label="closeLabel ?? '关闭当前应用'"
+      :title="closeLabel ?? '关闭当前应用'"
       @click="emit('close-app')"
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6 18 18M18 6 6 18" /></svg>
@@ -76,6 +76,7 @@ defineProps<{
   sidebarOpen: boolean;
   dark: boolean;
   showClose: boolean;
+  closeLabel?: string;
   showChat: boolean;
   chatOpen: boolean;
 }>();

@@ -1,4 +1,4 @@
-import { verificationReport } from "./context.mjs";
+import { grantProjectManagementScope, verificationReport } from "./context.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
@@ -48,7 +48,8 @@ async function post(path, body, status = 200, token) {
 }
 try {
   await wait(async () => { try { return (await fetch(origin + "/api/health")).ok; } catch { return false; } }, "server health");
-  const registered = await post("/api/projects", { path: project, name: "App session regression" });
+  const permissionProjectId = await grantProjectManagementScope(origin);
+  const registered = await post("/api/projects", { path: project, name: "App session regression", permissionProjectId });
   const projectId = registered.project.id;
   browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
   page = await browser.newPage({ viewport: { width: 1440, height: 1000 } }); page.setDefaultTimeout(20000);

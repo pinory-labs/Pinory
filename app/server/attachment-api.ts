@@ -2,6 +2,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createReadStream, existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { enforceExecutionAsync } from "../core/execution-policy.ts";
+import { agentDir } from "../core/paths.ts";
+import { extensionInstallations } from "../core/extension-installations.ts";
+import { isPackageCodePath } from "../core/extension-code.ts";
 import { HttpError, contentType, isJsonRequest, readBinaryBody, readJsonBody, readString, requestBodyMaxBytes, sendJson } from "./http.ts";
 import { createFileHandoff, releaseFileHandoff } from "../core/apps/file-handoffs.ts";
 import { serverFilePath, fileReference } from "../../resources/extension-runtime/server-files.ts";
@@ -28,6 +31,7 @@ export async function handleAttachmentApi(options: {
     }
     const path = String(body?.path ?? url.searchParams.get("path") ?? "");
     const root = realpathSync(project.path), actual = serverFilePath(root, path), stats = statSync(actual);
+    assertAttachmentPathVisible(root, actual);
     if (!stats.isFile() && !stats.isDirectory()) throw new HttpError(400, "这个路径不是普通文件或文件夹");
     await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-read", operation: "file.inspect", resourceKind: "path", resource: actual });
     const name = basename(actual), mimeType = contentType(actual).split(";")[0]!;
@@ -48,6 +52,7 @@ export async function handleAttachmentApi(options: {
     if (!project) throw new HttpError(404, "Project not found");
     const root = realpathSync(project.path);
     const file = serverFilePath(root, url.searchParams.get("path") ?? "");
+    assertAttachmentPathVisible(root, file);
     if (!statSync(file).isFile()) throw new HttpError(400, "请选择普通文件");
     await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-read", operation: "attachment.download", resourceKind: "path", resource: file });
     const disposition = url.searchParams.get("inline") === "1" ? "inline" : "attachment";
@@ -92,6 +97,18 @@ export async function handleAttachmentApi(options: {
       mimeType: body?.mimeType ?? url.searchParams.get("mimeType") ?? request.headers["content-type"] ?? contentType(file) }); return true;
   }
   throw new HttpError(405, "Attachment operation unavailable");
+}
+
+function assertAttachmentPathVisible(projectDir: string, target: string): void {
+  const segments = relative(projectDir, target).replaceAll("\\", "/").split("/");
+  const privateIndex = segments.findIndex(segment => segment.toLowerCase() === ".pi");
+  if (privateIndex < 0) return;
+  const kind = segments[privateIndex + 1] === "apps" ? "app" : segments[privateIndex + 1] === "extensions" ? "plugin" : undefined;
+  const installation = kind && extensionInstallations(projectDir, agentDir, kind).find(item => {
+    const packagePath = relative(item.path, target).replaceAll("\\", "/");
+    return packagePath !== ".." && !packagePath.startsWith("../") && !packagePath.startsWith("/") && isPackageCodePath(packagePath);
+  });
+  if (!installation) throw new HttpError(403, "椤圭洰 Pinory 鍐呴儴鏂囦欢涓嶅彲浣滀负闄勪欢璇诲彇");
 }
 
 function readByteRange(value: string | undefined, size: number): { start: number; end: number } | false | undefined {

@@ -9,10 +9,11 @@ import { join } from "node:path";
 const root = mkdtempSync(join(tmpdir(), "pi-browser-concurrency-"));
 process.env.PINORY_AGENT_DIR = join(root, "userdata", ".pi");
 process.env.PINORY_PROJECT_DIR = root;
-const storageUrl = new URL("../../resources/extensions/pinory-browser/lib/storage.mjs", import.meta.url).href;
+process.env.PINORY_RUNTIME_DIR = join(root, "runtime");
+const storageUrl = new URL("../../resources/apps/pinory-browser/lib/storage.mjs", import.meta.url).href;
 const { readAccounts } = await import(`${storageUrl}?parent=${Date.now()}`);
-const { paths } = await import("../../resources/extensions/pinory-browser/lib/paths.mjs");
-const { acquireDirectoryLock } = await import(`../../resources/extensions/pinory-browser/lib/file-lock.mjs?lock=${Date.now()}`);
+const { paths } = await import("../../resources/apps/pinory-browser/lib/paths.mjs");
+const { acquireDirectoryLock, confirmNamespaceRemoved } = await import(`../../resources/apps/pinory-browser/lib/file-lock.mjs?lock=${Date.now()}`);
 
  test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
@@ -66,10 +67,21 @@ test("a contender cannot erase the next owner after observing a released lock", 
   }
 });
 
+test("foreign namespace ownership is never decided using a reused local PID", () => {
+  const lockPath = join(paths.locksDir, "namespace.lock");
+  mkdirSync(lockPath, { recursive: true });
+  writeFileSync(join(lockPath, "owner.json"), JSON.stringify({ token: "old-namespace", ownerHostname: "removed-container", ownerPid: process.pid, browserPid: process.pid }));
+  assert.throws(() => acquireDirectoryLock(lockPath, { timeoutMs: 100 }), /is locked/);
+  confirmNamespaceRemoved("removed-container");
+  const recovered = acquireDirectoryLock(lockPath, { timeoutMs: 100 });
+  assert.notEqual(recovered.owner.token, "old-namespace");
+  recovered.release();
+});
+
 function runChild(source) {
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", source], {
-      env: { ...process.env, PINORY_AGENT_DIR: join(root, "userdata", ".pi"), PINORY_PROJECT_DIR: root },
+      env: { ...process.env, PINORY_AGENT_DIR: join(root, "userdata", ".pi"), PINORY_PROJECT_DIR: root, PINORY_RUNTIME_DIR: join(root, "runtime") },
       stdio: ["ignore", "ignore", "pipe"]
     });
     let stderr = "";

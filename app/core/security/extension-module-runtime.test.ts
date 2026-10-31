@@ -8,6 +8,75 @@ import { createExtensionModuleRuntime } from "./extension-module-runtime.ts";
 import type { WorkerRpc } from "./worker-rpc.ts";
 import type { PinoryHostApi } from "../extension-host-api.ts";
 
+test("idle response streams expose headers immediately and cancellation leaves peer calls usable", { timeout: 3000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-idle-stream-"));
+  writeFileSync(join(root, "entry.mjs"), `export function handle(request){
+    return request.method==='GET' ? new Response(new ReadableStream(), {headers:{'content-type':'text/event-stream'}})
+      : Response.json({ok:true});
+  }`);
+  const completed = new Set<string>();
+  const runtime = createExtensionModuleRuntime({ call: async (method: string, value: { id: string }) => {
+    if (method === "module.complete") completed.add(value.id);
+  } } as unknown as WorkerRpc, { projectDir: root, pluginPath: root, pluginId: "fixture", extensionKind: "app" }, { cwd: root } as PinoryHostApi);
+  const signal = new AbortController().signal;
+  try {
+    const operation = { mode: "mcp" as const, entry: "entry.mjs", handler: "handle", context: { projectDir: root }, url: "http://fixture/mcp" };
+    await runtime.prepare("stream", operation, signal);
+    assert.equal((await runtime.request("stream", { method: "GET", headers: [] }, signal)).status, 200);
+    const pendingRead = runtime.responseChunk("stream").catch(() => ({ done: true }));
+    await runtime.cancel("stream");
+    await pendingRead;
+    await runtime.prepare("peer", operation, signal);
+    assert.equal((await runtime.request("peer", { method: "POST", headers: [] }, signal)).status, 200);
+    assert.deepEqual(JSON.parse(Buffer.from((await runtime.responseChunk("peer")).data!, "base64").toString()), { ok: true });
+    assert.equal((await runtime.responseChunk("peer")).done, true);
+    for (let i = 0; i < 50 && !completed.has("stream"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(completed.has("stream"));
+  } finally { await runtime.stop(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("module requests expose the bound worker project path and preserve caller identity", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-worker-context-"));
+  writeFileSync(join(root, "entry.mjs"), `
+    import {currentSecurityContext} from ${JSON.stringify(new URL("./context.ts", import.meta.url).href)};
+    export function read({context}){const caller=currentSecurityContext();return {projectDir:context.projectDir,callerProject:caller.projectDir,sessionId:caller.sessionId};}
+  `);
+  const context = { projectDir: join(root, "host-project"), sessionId: "original-session" };
+  const runtime = createExtensionModuleRuntime({ call: async () => {} } as unknown as WorkerRpc,
+    { projectDir: root, pluginPath: root, pluginId: "fixture", extensionKind: "plugin" }, { cwd: root } as PinoryHostApi);
+  try {
+    await runtime.prepare("request", { mode: "json", entry: "entry.mjs", handler: "read", context }, new AbortController().signal);
+    assert.equal((await runtime.request("request", { method: "POST", headers: [] }, new AbortController().signal)).status, 200);
+    const chunk = await runtime.responseChunk("request");
+    assert.deepEqual(JSON.parse(Buffer.from(chunk.data!, "base64").toString()).result,
+      { projectDir: root, callerProject: root, sessionId: "original-session" });
+    assert.equal(context.projectDir, join(root, "host-project"));
+    await runtime.responseChunk("request");
+  } finally { await runtime.stop(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("prepared module requests release their identity with the correct completion status", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-module-preload-"));
+  writeFileSync(join(root, "entry.mjs"), "export function handle(){throw new Error('Preparation must not execute handlers');}");
+  const completed: Array<{ id: string; failed: boolean }> = [];
+  const released: string[] = [];
+  const rpc = { call: async (method: string, value: { id: string; failed: boolean }) => {
+    if (method === "module.complete") completed.push(value);
+  } } as unknown as WorkerRpc;
+  const api = { cwd: root } as PinoryHostApi;
+  const runtime = createExtensionModuleRuntime(rpc, { projectDir: root, pluginPath: root, pluginId: "fixture", extensionKind: "plugin" },
+    api, () => api, id => { released.push(id); });
+  try {
+    for (const [id, failed] of [["preloaded", false], ["cancelled", true]] as const) {
+      await runtime.prepare(id, { mode: "mcp", entry: "entry.mjs", handler: "handle", context: { projectDir: root } }, new AbortController().signal);
+      await runtime.release(id, failed);
+      await runtime.release(id, failed);
+    }
+    assert.deepEqual(released, ["preloaded", "cancelled"]);
+    assert.deepEqual(completed, [{ id: "preloaded", failed: false }, { id: "cancelled", failed: true }]);
+  } finally { await runtime.stop(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test("background service uses no HTTP listener; concurrent first requests share one and stop closes it", async t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-lazy-listener-"));
   writeFileSync(join(root, "service.mjs"), "let running=false; export function start(){running=true;} export function stop(){running=false;} export function read(){return {running};}");

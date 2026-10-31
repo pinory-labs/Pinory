@@ -10,32 +10,36 @@ process.env.PINORY_HOME = join(isolatedHome, "home");
 process.env.PINORY_RUNTIME_HOME = join(isolatedHome, "runtime-home");
 process.env.PINORY_CACHE_DIR = join(isolatedHome, "cache");
 
-const { markPlatformActivityRead, setPlatformReminders, updatePlatformActivity } = await import("./platform-activity.ts");
+const { listPlatformActivity, markPlatformActivityRead, setPlatformReminders, updatePlatformActivity } = await import("./platform-activity.ts");
 after(() => rmSync(isolatedHome, { recursive: true, force: true }));
 
 function owner() {
-  return { projectId: `test-${randomUUID()}`, packageId: `test-${randomUUID()}`, kind: "app" as const };
+  const projectId = `test-${randomUUID()}`;
+  return { project: { id: projectId, path: join(isolatedHome, projectId) }, owner: { projectId, packageId: `test-${randomUUID()}`, kind: "app" as const } };
 }
 
 test("newly completed work becomes unread and stays read after refresh", () => {
-  const extension = owner();
+  const { project, owner: extension } = owner();
   const id = `work-${randomUUID()}`;
-  const running = updatePlatformActivity(extension, { id, title: "Sync", status: "running" });
+  const running = updatePlatformActivity(project.path, extension, { id, title: "Sync", status: "running" });
   assert.equal(running.unread, false);
 
-  const completed = updatePlatformActivity(extension, { id, title: "Sync", status: "completed" });
+  const completed = updatePlatformActivity(project.path, extension, { id, title: "Sync", status: "completed" });
   assert.equal(completed.unread, true);
 
-  assert.equal(markPlatformActivityRead(completed.key, extension).unread, false);
-  assert.equal(updatePlatformActivity(extension, { id, title: "Sync", status: "completed" }).unread, false);
+  assert.equal(markPlatformActivityRead(project.path, completed.key, extension).unread, false);
+  assert.equal(updatePlatformActivity(project.path, extension, { id, title: "Sync", status: "completed" }).unread, false);
+  assert.equal(listPlatformActivity([project]).length, 1);
+  assert.equal(listPlatformActivity([{ ...project, path: join(isolatedHome, "other") }]).length, 0);
 });
 
 test("muted owners and explicit unread preferences override the default reminder", () => {
-  const muted = owner();
-  setPlatformReminders(muted, false);
-  const mutedResult = updatePlatformActivity(muted, { id: "muted", title: "Muted", status: "completed" });
+  const { project, owner: muted } = owner();
+  setPlatformReminders(project.path, muted, false);
+  const mutedResult = updatePlatformActivity(project.path, muted, { id: "muted", title: "Muted", status: "completed" });
   assert.equal(mutedResult.unread, false);
 
-  const explicit = updatePlatformActivity(owner(), { id: "quiet", title: "Quiet", status: "completed", unread: false });
+  const other = owner();
+  const explicit = updatePlatformActivity(other.project.path, other.owner, { id: "quiet", title: "Quiet", status: "completed", unread: false });
   assert.equal(explicit.unread, false);
 });

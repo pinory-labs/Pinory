@@ -351,6 +351,9 @@ function resolveReviewPath(projectDir: string, requestedPath: string): string {
 }
 
 function isSafeReviewPath(projectDir: string, path: string): boolean {
+  const segments = normalizeGitPath(path).split("/").map(segment => segment.toLowerCase());
+  const piIndex = segments.indexOf(".pi");
+  if (piIndex >= 0 && ["pinory", "sessions", "sessions-trash", "session-index"].includes(segments[piIndex + 1] ?? "")) return false;
   try {
     resolveReviewPath(projectDir, path);
     return true;
@@ -405,8 +408,7 @@ async function runGitThroughSecurity(projectDir: string, args: string[]): Promis
       cwd,
       roots: [cwd],
       timeoutMs: gitCommandTimeoutMs,
-      maxOutputBytes: gitCommandMaxBytes,
-      network: "deny"
+      maxOutputBytes: gitCommandMaxBytes
     }
   });
   const result = await new ExecutionRunner(getSecurityRuntime(cwd).broker).run({

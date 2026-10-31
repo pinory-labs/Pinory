@@ -13,7 +13,7 @@ const { readAppManifest } = await import("./manifest.ts");
 const { parseExtensionManifest } = await import("../plugin-manifest.ts");
 const { createMcpConnection } = await import("../mcp-client.ts");
 const { modelVisibleMcpTool } = await import("../../shared/mcp-policy.ts");
-const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, invalidateAppConnections } = await import("./service.ts");
+const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, appDiagnostics, setAppMcpOperation, invalidateAppConnections } = await import("./service.ts");
 after(() => { invalidateAppConnections(); rmSync(directory, { recursive: true, force: true }); });
 function install(id: string, patch: Record<string, unknown> = {}) {
   const path = join(directory, ".pi/apps", id); mkdirSync(path, { recursive: true }); writeFileSync(join(path, "ui.html"), "<html></html>");
@@ -106,6 +106,20 @@ test("UI calls bind project and instance, await execution receipts, and disappea
   assert.throws(() => callAppUi(directory, opened.instanceId, "select", {}), /unavailable/);
   const expired = openAppConnection(directory, "p", "view:main"); getAppConnection(expired.token).expiresAt = 0;
   assert.throws(() => getAppConnection(expired.token), /失效/);
+});
+
+test("App MCP diagnostics retain the current operation stage without request payloads", () => {
+  install("diagnostics"); const opened = openAppConnection(directory, "p", "diagnostics:main");
+  try {
+    setAppMcpOperation(opened.token, "tools/list", "pending");
+    assert.equal(appDiagnostics(directory, opened.instanceId).mcp.operation?.status, "pending");
+    setAppMcpOperation(opened.token, "tools/list", "failed", new Error("private request body"));
+    const diagnostic = appDiagnostics(directory, opened.instanceId).mcp.operation;
+    assert.equal(diagnostic?.method, "tools/list");
+    assert.equal(diagnostic?.status, "failed");
+    assert.equal(diagnostic?.errorName, "Error");
+    assert.equal("error" in (diagnostic ?? {}), false);
+  } finally { closeAppConnection(opened.token); }
 });
 
 test("live streams survive delayed expiry checks; detached views receive bounded reconnect grace", (t) => {
@@ -240,7 +254,7 @@ test("Apps share MCP, avoid periodic keepalive, release it after five idle minut
   // Keep periodic maintenance deterministic while real HTTP runs below. A
   // loaded test machine must not consume the injected failure in another probe.
   t.mock.timers.enable({ apis: ["setInterval"] });
-  writeProjectRuntimeSettings(directory, { approvalMode: "trusted" });
+  writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted", approvalMode: "trusted" });
   const methods: string[] = [];
   let failProbe = false, failTool = false;
   let toolGate: Promise<void> | undefined;
@@ -280,6 +294,8 @@ test("Apps share MCP, avoid periodic keepalive, release it after five idle minut
   t.after(() => { detach(); closeAppConnection(first.token); closeAppConnection(second.token); });
   const request = new AbortController();
   const client = await appMcp(first.token, request.signal);
+  assert.equal(appDiagnostics(directory, first.instanceId).mcp.runtime?.stage, "ready");
+  assert.equal(appDiagnostics(directory, first.instanceId).mcp.runtime?.status, "ready");
   request.abort(); // Completing/aborting this request must not own the runtime lifetime.
   const initialRequests = methods.length;
   assert.equal(methods.filter(method => method === "server/discover").length, 1);

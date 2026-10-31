@@ -61,6 +61,11 @@ export function createExtensionHostHttp(options: {
       case "ai.generate": return api.ai.generate({ ...value, signal, onText: text });
       case "ai.fork": return api.ai.fork({ ...value, signal });
       case "browser.call": return api.browser.call(value.name, value.args, { ...value.options, signal });
+      case "browser.panel": return api.browser.panel(value.action, value.viewerId, value.payload, { signal });
+      case "browser.openDisplay": return api.browser.openDisplay(value.ticket);
+      case "browser.readDisplay": return api.browser.readDisplay(value.id);
+      case "browser.writeDisplay": return api.browser.writeDisplay(value.id, value.data);
+      case "browser.closeDisplay": return api.browser.closeDisplay(value.id);
       case "interaction.request": return api.interaction.request({ ...value, signal });
       case "secrets.unlock": return api.secrets.unlock({ ...value, signal });
       case "command.run": return api.security.runCommand({ ...value, projectDir: api.cwd, signal });

@@ -67,7 +67,7 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
       if (stopped) throw new Error("Backend runtime is stopping");
       child = spawn(plan.executable, plan.args, { cwd: plan.cwd, env: { ...plan.env,
         PINORY_HOST_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
-        PINORY_HOST_TOKEN: token, PINORY_DATA_DIR: api.data.default ?? "", PINORY_DATA_DIRS: JSON.stringify(api.data),
+        PINORY_HOST_TOKEN: token,
         PINORY_PACKAGE_DIR: plan.packageDir, PINORY_PORT: "0" }, windowsHide: true, detached: process.platform !== "win32", stdio: "pipe" });
       // Output is bounded and drained; it is never allowed into the control channel.
       let stderr = "";

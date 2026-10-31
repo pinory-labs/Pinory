@@ -30,7 +30,7 @@ async function instance(entry) {
   return { rpc, calls, inspect, async close() { await worker.terminate(); rpc.close(); } };
 }
 try {
-  for (const [layout, entry] of [['source', 'app/core/security/worker-entry.ts'], ['compiled', 'build/server/security-worker.js']]) {
+  for (const [layout, entry] of [['source', 'app/core/security/worker-entry.ts'], ['compiled', 'build/server/security-worker.mjs']]) {
     const network = await instance(entry);
     try {
       await assert.rejects(network.rpc.call('loading.ready'), /unavailable/);

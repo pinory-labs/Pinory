@@ -11,6 +11,7 @@ const { agentDir, resourcesDir } = await import("../core/paths.ts");
 const { callExtensionServerApi, callExtensionHttpApi } = await import("./extension-server-api.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
 const { getRunnerCapabilities } = await import("../core/security/runner.ts");
+const { beginProjectTransition } = await import("../core/project-execution-gate.ts");
 const { withSecurityContext } = await import("../core/security/context.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
 after(async () => { await (await import("../core/extension-module-host.ts")).disposeExtensionModules(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
@@ -39,6 +40,10 @@ function fixture(name: string, kind: "app" | "plugin") {
         constraints: body.roots ? {roots: body.roots} : undefined});
       return {ok: true};
     }
+    export async function delayed({body}) {
+      await new Promise(resolve => setTimeout(resolve, body.milliseconds));
+      return {done: true};
+    }
     export async function media({context}) {
       const {request, response} = context;
       const file = join(context.projectDir, "binary.dat");
@@ -56,11 +61,12 @@ function fixture(name: string, kind: "app" | "plugin") {
   writeFileSync(join(directory, `${kind}.json`), JSON.stringify({ id: "sample", name: `Sample ${kind}`,
     ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: "Sample", entry: "ui.html", server: "main", resourceUri: "ui://fixture/main.html",  instanceScope: "project" }] } : {}),
     serverApis: { echo: { entry: "api.mjs", handler: "echo" }, managed: { entry: "api.mjs", handler: "managed" },
+      delayed: { entry: "api.mjs", handler: "delayed" },
       media: { entry: "api.mjs", handler: "media", transport: "http" } } }));
   writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({
     [kind === "app" ? "apps" : "plugins"]: { entries: { sample: { enabled: true } } }
   }));
-  writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
+  writeProjectRuntimeSettings(projectDir, { executionMode: "host-unrestricted", approvalMode: "manual" });
   const call = (apiId: string, body: Record<string, unknown> = {}) => callExtensionServerApi({ projectDir, extensionId: "sample", extensionKind: kind, apiId, body });
   return { projectDir, call };
 }
@@ -75,6 +81,23 @@ async function httpServer(t: test.TestContext, projectDir: string, kind: "app" |
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
   return `http://127.0.0.1:${(server.address() as { port: number }).port}/media`;
+}
+
+for (const kind of ["app", "plugin"] as const) {
+  test(`${kind} RPC waits at the project boundary until the submitted handler finishes`, async () => {
+    const { projectDir, call } = fixture(`${kind}-task-boundary`, kind);
+    const running = call("delayed", { milliseconds: 60 });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const transition = beginProjectTransition(projectDir);
+    try {
+      let ready = false;
+      void transition.ready.then(() => { ready = true; });
+      await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(ready, false, "the boundary cannot replace a container during a submitted RPC");
+      assert.deepEqual(await running, { done: true });
+      await transition.ready;
+    } finally { transition.release(); }
+  });
 }
 
 for (const kind of ["app", "plugin"] as const) {
@@ -127,7 +150,7 @@ for (const kind of ["app", "plugin"] as const) {
   test(`${kind} strict execution uses a managed Runner or fails closed before importing`, async t => {
     const { projectDir, call } = fixture(`${kind}-strict`, kind);
     await assert.rejects(withSecurityContext({ projectDir, constraints: { runner: "windows-sandbox" } }, () => call("echo")), /isolation policy/);
-    writeProjectRuntimeSettings(projectDir, { executionProfile: "isolated-strict", approvalMode: "trusted" });
+    writeProjectRuntimeSettings(projectDir, { executionMode: "project-isolated", approvalMode: "trusted" });
     const strictAvailable = getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available);
     const strictCall = () => withSecurityContext({ projectDir, constraints: { runner: "restricted-local" } }, () => call("echo", { markLoaded: true }));
     if (strictAvailable) {

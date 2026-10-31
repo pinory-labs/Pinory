@@ -32,7 +32,7 @@ for (const kind of ["plugin", "app"] as const) {
     failRefresh = true;
     await assert.rejects(install(2), /refresh failed/);
     assert.equal(JSON.parse(readFileSync(join(installed.preview.targetPath, `${kind}.json`), "utf8")).version, "1");
-    assert.deepEqual(events, [`stop:${kind}`, `refresh:${kind}`, `stop:${kind}`, `refresh:${kind}`, `restore:${kind}`]);
+    assert.deepEqual(events, [`stop:${kind}`, `refresh:${kind}`, `stop:${kind}`, `refresh:${kind}`, `stop:${kind}`, `restore:${kind}`]);
   });
 }
 
@@ -67,4 +67,22 @@ test("upstream static manifest conversion remains part of ordinary import", asyn
   assert.equal(manifest.id, "sample");
   assert.deepEqual(manifest.runtimeEntries, ["index.ts"]);
   assert.equal(existsSync(join(installed.preview.targetPath, "openclaw.plugin.json")), false);
+});
+
+test("changed package identity cannot redirect an authorized installation or activate under the old directory", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-import-identity-")), projectDir = join(root, "project"), sourcePath = join(projectDir, "source");
+  mkdirSync(sourcePath, { recursive: true });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const manifest = join(sourcePath, "plugin.json");
+  writeFileSync(manifest, JSON.stringify({ id: "original" }));
+  const options = { projectDir, sourcePath, kind: "plugin" as const, scope: "project" as const, overwrite: true };
+  let scans = 0, stopped = false;
+  await assert.rejects(applyResourceImport({ ...options,
+    validateSource() { if (++scans === 2) writeFileSync(manifest, JSON.stringify({ id: "changed" })); },
+    stopResources() { stopped = true; }
+  }), /身份/);
+  assert.equal(stopped, false);
+  assert.equal(existsSync(join(projectDir, ".pi/extensions/original")), false);
+  await assert.rejects(applyResourceImport({ ...options, expectedTargetPath: join(projectDir, ".pi/extensions/original") }), /身份/);
+  assert.equal(existsSync(join(projectDir, ".pi/extensions/changed")), false);
 });

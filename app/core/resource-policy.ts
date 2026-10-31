@@ -19,8 +19,8 @@ import {
 } from "./paths.ts";
 import { prepareMcpToolMetadata } from "./mcp-cache.ts";
 import { enabledCapabilityKinds } from "./model-config.ts";
-import { collectMcpServerPlans, defaultMcpPlanPath, writeMcpRuntimePlan } from "./mcp-plan.ts";
-import { buildDirectoryRestrictionPrompt, readProjectRuntimeSettings } from "./project-settings.ts";
+import { collectMcpServerPlans, writeMcpRuntimePlan } from "./mcp-plan.ts";
+import { buildExecutionBoundaryPrompt, readProjectRuntimeSettings } from "./project-settings.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { governedCodemodeExtension } from "./governed-codemode.ts";
 import { findProjectNameByPath } from "./project-store.ts";
@@ -76,7 +76,6 @@ export async function createPinoryResourceOptions(options: {
 
   const { servers: mcpServerPlans, diagnostics } = await prepareMcpToolMetadata(await collectMcpServerPlans(options));
   const enabledModelCapabilityKinds = enabledCapabilityKinds(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"], options.cwd);
-  process.env.PINORY_MCP_PLAN_DIR = defaultMcpPlanPath();
   writeMcpRuntimePlan(options.cwd, mcpServerPlans, diagnostics);
   const systemPrompt = buildSystemPrompt(options.cwd, options.agentDir);
   const appendSystemPrompt = buildAppendSystemPrompt(options.cwd, options.agentDir);
@@ -85,6 +84,7 @@ export async function createPinoryResourceOptions(options: {
     { name: "pinory-agent-tool-policy", factory: agentToolPolicy },
     { name: "pinory-collaboration", factory: (await import("./pi-extensions/collaboration/index.ts")).default },
     { name: "pinory-app-interaction", factory: (await import("./pi-extensions/app-interaction/index.ts")).default },
+    { name: "pinory-resource-management", factory: (await import("./pi-extensions/resource-management/index.ts")).default },
     { name: "pinory-compaction", factory: (await import("./pi-extensions/compaction/index.ts")).default },
     { name: "pinory-media-references", factory: (await import("./pi-extensions/media-references/index.ts")).default },
     { name: "pinory-turn-plan", factory: (await import("./pi-extensions/turn-plan/index.ts")).default }
@@ -133,14 +133,14 @@ async function collectEnabledExtensionPaths(
 ): Promise<string[]> {
   const settings = readProjectRuntimeSettings(cwd);
   const runner = getSecurityRuntime(cwd, settings).broker.getPolicy().runner?.defaultBackend;
-  const managedExecutionRequired = settings.executionProfile === "isolated-strict"
+  const managedExecutionRequired = settings.executionMode === "project-isolated"
     || Boolean(runner && !["local", "restricted-local"].includes(runner));
   return dedupePaths(discoverExtensionResources({ cwd, agentDir }).flatMap(resource => {
     // Project/global Pi extension factories execute inside the Core process.
     // When an OS-managed backend is required they cannot be handed to Pi's in-process loader. System
     // packages are installation-trusted; package handlers still use Runner.
     if (managedExecutionRequired && resource.scope !== "system" && resource.manifest.runtimeEntries.length > 0) {
-      console.warn(`[Pinory] Skipping ${resource.scope} extension ${resource.kind}:${resource.manifest.id} runtimeEntries because an isolated Runner is required; use a package MCP/JSON/HTTP handler or trusted-local mode.`);
+      console.warn(`[Pinory] Skipping ${resource.scope} extension ${resource.kind}:${resource.manifest.id} runtimeEntries because an isolated Runner is required; use a package MCP/JSON/HTTP handler or host-unrestricted mode.`);
       return [];
     }
     return resource.manifest.runtimeEntries.map(entry => resolveExtensionRuntimeEntry(resource.path, entry).entryPath);
@@ -164,13 +164,13 @@ function buildAppendSystemPrompt(cwd: string, agentDir: string): string[] {
   const docsReadmePrompt = buildDocsReadmePrompt();
   const agentSections = buildAgentsPromptSections(cwd, agentDir);
   const assistantIdentity = buildAssistantIdentity(cwd);
-  const directoryRestrictionPrompt = buildDirectoryRestrictionPrompt(cwd);
+  const executionBoundaryPrompt = buildExecutionBoundaryPrompt(cwd);
   return [
     ...appendSections,
     ...(docsReadmePrompt ? [docsReadmePrompt] : []),
     ...(assistantIdentity ? [assistantIdentity] : []),
     ...agentSections,
-    ...(directoryRestrictionPrompt ? [directoryRestrictionPrompt] : [])
+    ...(executionBoundaryPrompt ? [executionBoundaryPrompt] : [])
   ];
 }
 

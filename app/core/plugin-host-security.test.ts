@@ -1,3 +1,4 @@
+import { flushSecurityAuditLogs } from "./security/audit.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -22,7 +23,7 @@ test("plugin host approvals keep plugin identity and the inherited caller chain"
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-identity-"));
   try {
     install(projectDir, "example-plugin");
-    writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
+    writeProjectRuntimeSettings(projectDir, { executionMode: "host-unrestricted", approvalMode: "manual" });
     const host = createExtensionHostApi({ extensionId: "example-plugin", cwd: projectDir });
     const runtime = getSecurityRuntime(projectDir);
     const pending = withSecurityContext({ projectDir, chain: [{ kind: "runtime", id: "parent-runtime" }] },
@@ -31,7 +32,7 @@ test("plugin host approvals keep plugin identity and the inherited caller chain"
     assert.deepEqual(approval.request.principal.chain, [{ kind: "runtime", id: "parent-runtime" }, { kind: "plugin", id: "example-plugin", label: "example-plugin" }]);
     runtime.approvals.approve(approval.id);
     await pending;
-  } finally { clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true }); }
+  } finally { clearSecurityRuntime(projectDir); await flushSecurityAuditLogs(); await rm(projectDir, { recursive: true, force: true }); }
 });
 
 for (const kind of ["plugin", "app"] as const) {
@@ -48,13 +49,13 @@ for (const kind of ["plugin", "app"] as const) {
           capability: "file-read", resourceKind: "path", resource: join(projectDir, ".pi/data", `${kind}.permission-owner`, "allowed.json") }), /禁止/);
       }
       assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0);
-    } finally { clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true }); }
+    } finally { clearSecurityRuntime(projectDir); await flushSecurityAuditLogs(); await rm(projectDir, { recursive: true, force: true }); }
   });
 
   test(`${kind} commands always require execution permission even when labeled as Agent work`, async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "pinory-managed-task-"));
     try {
-      install(projectDir, "task-extension", kind);
+      install(projectDir, "task-extension", kind); writeProjectRuntimeSettings(projectDir, { executionMode: "host-unrestricted" });
       const host = createExtensionHostApi({ extensionId: "task-extension", cwd: projectDir, extensionKind: kind });
       const runtime = getSecurityRuntime(projectDir);
       const command = (id: string) => host.security.runCommand({
@@ -75,7 +76,7 @@ for (const kind of ["plugin", "app"] as const) {
       const secondResult = await command("second");
       assert.equal(secondResult.code, 0); assert.equal(secondResult.stdout, "second");
       assert.equal(runtime.approvals.list().length, 0);
-    } finally { clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+    } finally { clearSecurityRuntime(projectDir); await flushSecurityAuditLogs(); await rm(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
   });
 
   test(`${kind} MCP connection and later tool calls keep the extension principal`, async () => {
@@ -83,7 +84,7 @@ for (const kind of ["plugin", "app"] as const) {
     let connection: Awaited<ReturnType<ReturnType<typeof createExtensionHostApi>["security"]["connectMcp"]>> | undefined;
     try {
       install(projectDir, "mcp-owner", kind);
-      writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
+      writeProjectRuntimeSettings(projectDir, { executionMode: "host-unrestricted", approvalMode: "manual" });
       const host = createExtensionHostApi({ extensionId: "mcp-owner", cwd: projectDir, extensionKind: kind });
       const config = { transport: "streamable-http" as const, url: "http://127.0.0.1:1/mcp", ...(kind === "app" ? { protocolVersion: "2026-07-28" as const } : {}) };
       await assert.rejects(host.security.connectMcp(config, { projectDir: tmpdir() }), /bound to its project/);
@@ -104,14 +105,14 @@ for (const kind of ["plugin", "app"] as const) {
       await callRejected;
       writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ [kind === "app" ? "apps" : "plugins"]: { entries: { "mcp-owner": { enabled: false } } } }));
       await assert.rejects(connection.callTool({ name: "inspect" }), /stopped or replaced/);
-    } finally { await connection?.close(); clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true }); }
+    } finally { await connection?.close(); clearSecurityRuntime(projectDir); await flushSecurityAuditLogs(); await rm(projectDir, { recursive: true, force: true }); }
   });
 
   test(`${kind} host API cannot claim the supervisor service-start exemption`, async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "pinory-plugin-start-"));
     try {
       install(projectDir, "example-extension", kind);
-      writeProjectRuntimeSettings(projectDir, { approvalMode: "smart" });
+      writeProjectRuntimeSettings(projectDir, { executionMode: "host-unrestricted", approvalMode: "smart" });
       const host = createExtensionHostApi({ extensionId: "example-extension", cwd: projectDir, extensionKind: kind });
       const runtime = getSecurityRuntime(projectDir);
       const start=()=>host.security.enforceExecution({ capability: kind === "app" ? "app-run" : "plugin-run", source: kind, operation: "service.start",
@@ -125,6 +126,6 @@ for (const kind of ["plugin", "app"] as const) {
       assert.match(approval.decisionReason, /后台任务/);
       runtime.approvals.approve(approval.id,"project");
       await start();
-    } finally { clearSecurityRuntime(projectDir); await rm(projectDir, { recursive: true, force: true }); }
+    } finally { clearSecurityRuntime(projectDir); await flushSecurityAuditLogs(); await rm(projectDir, { recursive: true, force: true }); }
   });
 }

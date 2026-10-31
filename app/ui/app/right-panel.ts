@@ -9,7 +9,7 @@ export type RightExtensionPanel = PluginPanel & {
   key: string;
 };
 
-export type RightPanelTab = "chat" | "review" | "browser" | `${ExtensionKind}:${string}:${string}`;
+export type RightPanelTab = "chat" | "review" | `${ExtensionKind}:${string}:${string}`;
 
 export function collectRightExtensionPanels(resources: ResourceItem[], apps: Pick<AppDefinition, "enabled" | "available" | "packageId" | "packageName" | "uiPanels">[] = []): RightExtensionPanel[] {
   const packages = resources
@@ -35,7 +35,7 @@ export function extensionPanelKey(kind: ExtensionKind, extensionId: string, pane
 }
 
 export function activeRightPanelTab(tab: string, panels: RightExtensionPanel[]): RightPanelTab {
-  if (tab === "chat" || tab === "review" || tab === "browser") return tab;
+  if (tab === "chat" || tab === "review") return tab;
   return panels.some((panel) => panel.key === tab) ? tab as RightPanelTab : "review";
 }
 

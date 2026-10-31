@@ -1,13 +1,15 @@
+import { flushSecurityAuditLogs } from "../../app/core/security/audit.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { consumeFileHandoff, createFileHandoff, fileHandoffMaxBytes, fileHandoffTargets, openFileHandoff, releaseFileHandoff } from "../../app/core/apps/file-handoffs.ts";
+import { clearFileHandoffs, consumeFileHandoff, createFileHandoff, fileHandoffMaxBytes, fileHandoffTargets, openFileHandoff, releaseFileHandoff } from "../../app/core/apps/file-handoffs.ts";
 import { readAppDeclarations } from "../../app/core/apps/manifest.ts";
 import { discoverApps } from "../../app/core/apps/registry.ts";
 import { createExtensionAuthorizer } from "../../app/core/extension-authorization.ts";
 import { writeProjectRuntimeSettings } from "../../app/core/project-settings.ts";
+import { agentDir, resourcesDir } from "../../app/core/paths.ts";
 
 type View = { id: string; acceptsFiles?: boolean };
 
@@ -37,17 +39,17 @@ function fixture() {
   }));
   const settingsDir = join(projectDir, ".pi");
   writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({ apps: { entries: { [packageId]: { enabled: true } } } }));
-  writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted", directoryRestriction: "project", executionProfile: "trusted-local" });
+  writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted", executionMode: "project-isolated" });
   const apps = discoverApps(projectDir);
   const get = (id: string) => {
     const app = apps.find(item => item.key === `${packageId}:${id}`);
     assert.ok(app, `fixture App ${id} is discovered`);
     return app;
   };
-  return { projectDir, packageId, views, get, cleanup: () => rmSync(projectDir, { recursive: true, force: true }) };
+  return { projectDir, packageId, views, get, cleanup: async () => { await flushSecurityAuditLogs(); rmSync(projectDir, { recursive: true, force: true }); } };
 }
 
-test("App file sharing uses host authorization and exposes no self-declared directory permissions", () => {
+test("App file sharing uses host authorization and exposes no self-declared directory permissions", async () => {
   const state = fixture();
   try {
     const targets = fileHandoffTargets({ projectDir: state.projectDir, source: state.get("source-project"),
@@ -62,17 +64,17 @@ test("App file sharing uses host authorization and exposes no self-declared dire
     assert.equal(targets.some(target => target.key === `${state.packageId}:source-project`), false, "the source App is not offered as its own target");
     assert.ok(fileHandoffTargets({ projectDir: state.projectDir, source: state.get("target-data"),
       origin: "outside" }).length > 0);
-  } finally { state.cleanup(); }
+  } finally { await state.cleanup(); }
 });
 
-test("App file receiving declaration must be boolean", () => {
+test("App file receiving declaration must be boolean", async () => {
   assert.throws(() => readAppDeclarations([{
     id: "notes", label: "Notes", entry: "ui.html", server: "main", resourceUri: "ui://notes/main.html",
     instanceScope: "project", acceptsFiles: "yes"
   }]), /acceptsFiles must be a boolean/);
 });
 
-test("reference file viewers opt in explicitly; invalid modes are rejected", () => {
+test("reference file viewers opt in explicitly; invalid modes are rejected", async () => {
   const view = { id: "viewer", label: "Viewer", entry: "ui.html", connection: "page", instanceScope: "project", acceptsFiles: true };
   assert.equal(readAppDeclarations([{ ...view, fileOpenMode: "reference" }])[0]!.fileOpenMode, "reference");
   assert.throws(() => readAppDeclarations([{ ...view, fileOpenMode: "execute" }]), /fileOpenMode/);
@@ -88,7 +90,7 @@ test("Apps use host authorization for project file reads and can forward browser
       extensionKind: "app", extensionId: source.packageId });
     const authorization = await authorize({ projectDir: state.projectDir, source: "app", capability: "file-read",
       resourceKind: "path", resource: join(state.projectDir, "secret.txt") });
-    assert.deepEqual(authorization.result.snapshot.effectiveConstraints.roots, [state.projectDir]);
+    assert.deepEqual(authorization.result.snapshot.effectiveConstraints.roots, [state.projectDir, agentDir, resourcesDir]);
     const projectFile = await createFileHandoff({ projectDir: state.projectDir, source, sourceInstanceId: "s", targetKey: target.key,
       origin: "project", path: "secret.txt", name: "secret.txt" });
     assert.equal(Buffer.from(consumeFileHandoff(projectFile.id, target, state.projectDir).contentBase64, "base64").toString(), "project file");
@@ -97,7 +99,7 @@ test("Apps use host authorization for project file reads and can forward browser
       origin: "outside", name: "picked.txt", contentBase64: Buffer.from("user bytes").toString("base64") });
     assert.equal(Buffer.from(consumeFileHandoff(created.id, target, state.projectDir).contentBase64, "base64").toString(), "user bytes");
     releaseFileHandoff(created.id, "s", state.projectDir);
-  } finally { state.cleanup(); }
+  } finally { await state.cleanup(); }
 });
 
 test("project file handoff validates source, target and project, then releases contents after acknowledgment", async () => {
@@ -121,7 +123,18 @@ test("project file handoff validates source, target and project, then releases c
     assert.throws(() => releaseFileHandoff(created.id, "another", state.projectDir), /unavailable/i);
     releaseFileHandoff(created.id, "source-instance", state.projectDir);
     assert.throws(() => consumeFileHandoff(created.id, target, state.projectDir), /expired/i);
-  } finally { state.cleanup(); }
+  } finally { await state.cleanup(); }
+});
+
+test("mode-boundary cleanup revokes pending file handoffs for only that project", async () => {
+  const state = fixture();
+  try {
+    writeFileSync(join(state.projectDir, "pending.txt"), "pending");
+    const created = await createFileHandoff({ projectDir: state.projectDir, source: state.get("source-project"), sourceInstanceId: "s",
+      targetKey: state.get("target-project").key, origin: "project", path: "pending.txt", name: "pending.txt" });
+    clearFileHandoffs(state.projectDir);
+    assert.throws(() => consumeFileHandoff(created.id, state.get("target-project"), state.projectDir), /expired|unavailable/i);
+  } finally { await state.cleanup(); }
 });
 
 test("zero-byte files can be handed off as valid files", async () => {
@@ -135,7 +148,7 @@ test("zero-byte files can be handed off as valid files", async () => {
     assert.equal(created.size, 0);
     assert.equal(received.size, 0);
     assert.equal(received.contentBase64, "");
-  } finally { state.cleanup(); }
+  } finally { await state.cleanup(); }
 });
 
 test("15 MB files survive validation and malformed or oversized bytes are rejected", async () => {
@@ -156,7 +169,7 @@ test("15 MB files survive validation and malformed or oversized bytes are reject
     assert.equal(inferred.mimeType, "text/plain");
     releaseFileHandoff(inferred.id, "s", state.projectDir);
     assert.throws(() => consumeFileHandoff(created.id, { ...state.get("target-data"), enabled: false }, state.projectDir), /expired|unavailable/i);
-  } finally { state.cleanup(); }
+  } finally { await state.cleanup(); }
 });
 
 test("outside server copies obey host scope, and device payloads require explicit bytes", async () => {
@@ -170,7 +183,7 @@ test("outside server copies obey host scope, and device payloads require explici
     await assert.rejects(createFileHandoff({ projectDir: state.projectDir, source: state.get("source-wide"), sourceInstanceId: "source-instance",
       targetKey: state.get("target-wide").key, origin: "outside", name: "outside.txt", mimeType: "text/plain" }), /outside|permission/i);
 
-    writeProjectRuntimeSettings(state.projectDir, { directoryRestriction: "unrestricted", executionProfile: "trusted-local" });
+    writeProjectRuntimeSettings(state.projectDir, { executionMode: "host-unrestricted" });
     const serverCopy = await createFileHandoff({ projectDir: state.projectDir, source, sourceInstanceId: "source-instance", targetKey: target.key, origin: "project", path: file, name: "outside.txt" });
     assert.equal(Buffer.from(consumeFileHandoff(serverCopy.id, target, state.projectDir).contentBase64, "base64").toString(), "server original");
     releaseFileHandoff(serverCopy.id, "source-instance", state.projectDir);
@@ -180,5 +193,5 @@ test("outside server copies obey host scope, and device payloads require explici
     const content = consumeFileHandoff(outside.id, state.get("target-wide"), state.projectDir);
     assert.equal(Buffer.from(content.contentBase64, "base64").toString(), "picked bytes");
     assert.equal("path" in content, false);
-  } finally { state.cleanup(); rmSync(outsideDir, { recursive: true, force: true }); }
+  } finally { await state.cleanup(); rmSync(outsideDir, { recursive: true, force: true }); }
 });

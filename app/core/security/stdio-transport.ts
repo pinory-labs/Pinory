@@ -136,6 +136,7 @@ async function startRunnerStdio(options: RunnerStdioOptions): Promise<ManagedExe
     writableMounts: options.writableMounts,
     authorization,
     signal: options.signal,
+    persistentService: true,
     constraints: authorization.result.snapshot.effectiveConstraints
   });
   const stderr = managed.child.stderr;

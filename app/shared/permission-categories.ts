@@ -9,6 +9,8 @@ export function permissionOwnerFromChain(chain: ReadonlyArray<{ kind: string; id
 }
 
 // Capability names describe execution; categories describe what a user authorizes.
+// "browser" is retained for persisted grants and SDK compatibility. Its public
+// setting is the same App/tool permission used by MCP, not a separate feature.
 export const permissionCategories = {
   "fs.read": "files-read", "fs.write": "files-write",
   "process.exec": "execution", "process.shell": "execution", "process.spawn": "execution", "process.signal": "execution", "codemode.run": "execution",
@@ -26,8 +28,8 @@ export function permissionCategory(capability: string): PermissionCategory | und
 export function permissionCategoryLabel(category: string): string {
   const labels: Record<PermissionCategory, string> = {
     "files-read": "读取文件", "files-write": "修改文件", execution: "运行命令与代码",
-    network: "调用在线服务", "network-listen": "提供网络服务", credentials: "使用受保护的凭据", browser: "操作浏览器", "agent-cooperation": "Agent 合作",
-    "external-tools": "使用外部工具", extensions: "运行应用与插件",
+    network: "调用在线服务", "network-listen": "提供网络服务", credentials: "使用受保护的凭据", browser: "调用应用与工具", "agent-cooperation": "Agent 合作",
+    "external-tools": "调用应用与工具", extensions: "运行应用与插件",
     "agent-use": "使用 Agent 与模型", system: "修改系统"
   };
   return labels[category as PermissionCategory] ?? category;
@@ -43,10 +45,10 @@ export const permissionDescriptions: Record<PermissionCategory,string> = {
   "files-read":"在文件范围内读取业务资料；扩展自有数据仍可正常使用。",
   "files-write":"在文件范围内修改业务文件；不扩大目录范围。",
   execution:"通过宿主运行命令、代码和外部程序。",
-  network:"允许 Pinory 代应用请求在线接口，例如发送外部消息。应用自身的联网由运行环境控制。",
+  network:"允许 Pinory 代此来源请求在线接口；严格隔离中的命令也只有获准后才接入配置网络。本机进程直接联网不受此开关拦截。",
   "network-listen":"通过宿主启动对外提供服务的网络端口。",
   credentials:"通过宿主使用已接入凭据服务中的秘密；不管理账号、不自动解锁保险库。",
-  browser:"通过宿主操作浏览器；账号与凭据使用单独判断。",
+  browser:"调用应用提供的工具；账号与凭据使用单独判断。",
   "agent-cooperation":"邀请其他项目的 Agent 处理任务，交付必要资料并接收结果，会产生模型用量。参与者和用途由任务或计划确定。",
   "external-tools":"通过宿主连接和调用 MCP 等外部工具。",
   extensions:"通过宿主运行其他应用与插件。",

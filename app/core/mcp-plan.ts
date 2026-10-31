@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { hostStateDir } from "./paths.ts";
+import { projectMcpPlanDir } from "./paths.ts";
 import { readCachedMcpTools } from "./mcp-cache.ts";
 import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
 import { resolvePluginSecrets } from "./plugin-manifest.ts";
@@ -39,8 +39,6 @@ export type McpRuntimePlan = {
   servers: McpServerPlan[];
   diagnostics: McpServerDiagnostic[];
 };
-
-export const mcpPlanDir = join(hostStateDir, "mcp-plans");
 
 export async function collectMcpServerPlans(options: {
   cwd: string;
@@ -143,13 +141,9 @@ function sanitizeToolSegment(value: string): string {
   return value.trim().replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "server";
 }
 
-export function defaultMcpPlanPath(): string {
-  return mcpPlanDir;
-}
-
 export function mcpPlanFileForCwd(cwd: string): string {
   const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
-  return join(mcpPlanDir, `${hash}.json`);
+  return join(projectMcpPlanDir(cwd), `${hash}.json`);
 }
 
 export function readMcpRuntimePlan(cwd: string): McpRuntimePlan | undefined {

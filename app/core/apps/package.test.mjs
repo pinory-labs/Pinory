@@ -14,6 +14,7 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 process.env.PINORY_HOME = join(sandbox, "home");
 process.env.PINORY_RUNTIME_HOME = join(sandbox, "runtime");
 process.env.PINORY_CACHE_DIR = join(sandbox, "cache");
+const { writeProjectRuntimeSettings } = await import("../project-settings.ts");
 const { discoverAppResources, discoverApps } = await import("./registry.ts");
 const { createExtensionHostApi } = await import("../extension-host-api.ts");
 const nativeRegistry = globalThis.__pinoryExtensionHostApi;
@@ -181,6 +182,7 @@ test("both real App packages discover and execute independently in global and pr
 test("the documented example packages, serves standard MCP resources and preserves data on uninstall", async () => {
   const source = join(sandbox, "notes-source"), project = join(sandbox, "notes-project"), id = "pinory-notes-example";
   cpSync(join(root, "docs/examples/notes-app"), source, { recursive: true }); mkdirSync(project);
+  writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
   symlinkSync(join(root, "node_modules"), join(source, "node_modules"), "junction");
   const { build } = await import("esbuild");
   await build({ entryPoints: [join(root, "docs/examples/notes-app/ui/client.mjs")], outfile: join(source, "ui/client.js"), bundle: true, format: "esm", platform: "browser" });

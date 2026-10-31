@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { after, test } from 'node:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
-import { BrowserManager } from '../../resources/extensions/pinory-browser/lib/browser-manager.mjs';
-import { CdpConnection } from '../../resources/extensions/pinory-browser/lib/cdp.mjs';
+
+const storageRoot = mkdtempSync(join(tmpdir(), 'pinory-browser-page-close-'));
+process.env.PINORY_PROJECT_DIR = join(storageRoot, 'project');
+process.env.PINORY_AGENT_DIR = join(storageRoot, 'agent');
+process.env.PINORY_RUNTIME_DIR = join(storageRoot, 'runtime');
+const { BrowserManager } = await import('../../resources/apps/pinory-browser/lib/browser-manager.mjs');
+const { CdpConnection } = await import('../../resources/apps/pinory-browser/lib/cdp.mjs');
+after(() => rmSync(storageRoot, { recursive: true, force: true }));
 
 async function fixture({ refuse = false, singlePage = false, beforeSend } = {}) {
   const commands = [];
@@ -43,7 +52,7 @@ async function fixture({ refuse = false, singlePage = false, beforeSend } = {}) 
   targets.forEach(target => target.webSocketDebuggerUrl = `${base}/devtools/page/${target.id}`);
   const connection = new CdpConnection(targets[0].webSocketDebuggerUrl, { beforeSend });
   await connection.connect();
-  const runtime = { session: 'close-page', cdpUrl, target: targets[0], connection };
+  const runtime = { session: 'close-page', cdpUrl, target: targets[0], connection, ownedTargets: new Set(targets.map(target => target.id)) };
   const manager = Object.create(BrowserManager.prototype);
   manager.sessions = new Map([[runtime.session, runtime]]);
   manager.syncManualHandoff = async () => null;

@@ -1,3 +1,4 @@
+import { flushSecurityAuditLogs } from "../../app/core/security/audit.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,13 +20,13 @@ const { createFileAccess, searchFilesAuthorized } = await import("../../resource
 const { readFilePreview, saveProjectTextFile } = await import("../../resources/apps/pinory-files/runtime/file-api.ts");
 const { agentDir } = await import("../../app/core/paths.ts");
 const { createExtensionHostApi }=await import("../../app/core/extension-host-api.ts");
-after(() => { clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
+after(async () => { clearSecurityRuntime(); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); });
 function fixture() {
   const project = mkdtempSync(join(root, "project-")), appDir = join(project, ".pi/apps/document-test");
   mkdirSync(appDir, { recursive: true }); writeFileSync(join(appDir, "ui.html"), "<html></html>");
   writeFileSync(join(appDir, "app.json"), JSON.stringify({ id: "document-test", name: "Document test", apps: [{ id: "view", label: "Document test", connection: "page", entry: "ui.html", instanceScope: "project", acceptsFiles: true, fileOpenMode: "reference", fileTypes: [".md", ".txt"] }] }));
   writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({ apps: { entries: { "document-test": { enabled: true } } } }));
-  writeProjectRuntimeSettings(project, { approvalMode: "trusted", directoryRestriction: "project", executionProfile: "trusted-local" });
+  writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
   const definition = discoverApps(project).find(app => app.packageId === "document-test")!;
   assert.ok(definition);
   return { project, definition };
@@ -53,7 +54,11 @@ test("third-party and built-in Apps obey project scope; unrestricted allows the 
   const outside = join(root, "original.md"); writeFileSync(outside, "original");
   const builtin = discoverApps(project).find(app => app.key === "pinory-files:files")!;
   for (const app of [definition, builtin]) await assert.rejects(appProjectFiles({ projectDir: project, definition: app, action: "read", path: outside }), /超出|权限|denied|根目录/i);
-  writeProjectRuntimeSettings(project, { directoryRestriction: "unrestricted" });
+  const projectFiles = await appProjectFiles({ projectDir: project, definition, action: "list" }) as { entries: Array<{ name: string }> };
+  assert.equal(projectFiles.entries.some(entry => entry.name === ".pi"), true);
+  writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
+  const followingFiles = await appProjectFiles({ projectDir: project, definition, action: "list" }) as { entries: Array<{ name: string }> };
+  assert.equal(followingFiles.entries.some(entry => entry.name === ".pi"), true);
   const opened = await appProjectFiles({ projectDir: project, definition, action: "read", path: outside });
   assert.ok("file" in opened && opened.file);
   assert.equal(opened.file.mimeType, "text/markdown");
@@ -62,7 +67,7 @@ test("third-party and built-in Apps obey project scope; unrestricted allows the 
   await assert.rejects(appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: "YWJj", expectedVersion: opened.file.version }), /已被修改/);
   assert.equal(readFileSync(outside, "utf8"), "changed original");
   assert.equal(readdirSync(project).includes("Attachments"), false);
-  writeProjectRuntimeSettings(project, { directoryRestriction: "project" });
+  writeProjectRuntimeSettings(project, { executionMode: "project-isolated" });
   await assert.rejects(appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: "YWJj", expectedVersion: "version" in saved ? saved.version : undefined }), /超出|权限|denied|根目录/i);
 });
 test("atomic saves reject stale versions and exclusive creation leaves both original and staged files intact on failure", () => {
@@ -87,7 +92,7 @@ test("Files HTTP/MCP access adapter uses the host App identity and checks outsid
   const authorize = createExtensionAuthorizer({ cwd: project, agentDir, extensionId: definition.packageId, extensionKind: "app" });
   const access = createFileAccess(project, async request => { await authorize({ ...request, projectDir: project }); });
   await assert.rejects(access(outside), /超出|权限|denied|根目录/i);
-  writeProjectRuntimeSettings(project, { directoryRestriction: "unrestricted" });
+  writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
   await access(outside, true);
   const preview = await readFilePreview(project, outside) as { revision: string };
   const files=createExtensionHostApi({cwd:project,extensionId:definition.packageId,extensionKind:"app"}).files;

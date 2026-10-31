@@ -8,6 +8,7 @@ import { SessionManager, SettingsManager, type AgentSessionEvent } from "@earend
 import type { MediaTaskRegistry } from "./media-task-registry.ts";
 import { AgentSessionWrapper, destroyAllRpcSessions, estimateToolSchemaTokens, invalidateRpcSessions, invalidateRpcSessionsForCwd, startRpcSession } from "./rpc-manager.ts";
 import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
+import { extensionDataSegments } from "../../resources/extension-runtime/extension-data.ts";
 
 test("clearing a conversation permanently removes all branches while preserving its identity and settings", async t => {
   const dir = mkdtempSync(join(tmpdir(), "pinory-clear-context-"));
@@ -485,7 +486,7 @@ test("activates explicit capabilities and expands multiple Skills immediately be
     thinkingLevel: "off",
     model: undefined,
     modelRuntime: { getModel() { return undefined; } },
-    sessionManager: { getLeafId() { return "leaf-1"; } },
+    sessionManager: { getLeafId() { return "leaf-1"; }, getCwd() { return root; } },
     settingsManager: {},
     resourceLoader: { getSkills() { return { skills: [sampleSkill, auditSkill] }; } },
     agent: {},
@@ -529,7 +530,7 @@ test("activates explicit capabilities and expands multiple Skills immediately be
     });
     assert.deepEqual(calls, [
       "tools:read,mcp__sample__main__lookup",
-      `prompt:<skill name="sample-skill" location="${sampleSkill.filePath}">\nReferences are relative to ${sampleSkill.baseDir}.\n\nSample instructions\n</skill>\n\n<skill name="淘宝零食店利润统计" location="${auditSkill.filePath}">\nReferences are relative to ${auditSkill.baseDir}.\n\nAudit instructions\n</skill>\n\ndo the task`
+      `prompt:<skill name="sample-skill" location="${sampleSkill.filePath}" data-directory=".pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")}">\nReferences are relative to ${sampleSkill.baseDir}. Skill-owned persistent data, when needed, belongs in .pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")} relative to the project root.\n\nSample instructions\n</skill>\n\n<skill name="淘宝零食店利润统计" location="${auditSkill.filePath}" data-directory=".pi/data/${extensionDataSegments(auditSkill.name, "skill").join("/")}">\nReferences are relative to ${auditSkill.baseDir}. Skill-owned persistent data, when needed, belongs in .pi/data/${extensionDataSegments(auditSkill.name, "skill").join("/")} relative to the project root.\n\nAudit instructions\n</skill>\n\ndo the task`
     ]);
   } finally {
     await session.destroy();
@@ -552,7 +553,7 @@ test("matches a Skill-only expanded message to its client ids", async () => {
     thinkingLevel: "off",
     model: undefined,
     modelRuntime: { getModel() { return undefined; } },
-    sessionManager: { getLeafId() { return "leaf-1"; } },
+    sessionManager: { getLeafId() { return "leaf-1"; }, getCwd() { return root; } },
     settingsManager: {},
     resourceLoader: { getSkills() { return { skills: [sampleSkill] }; } },
     agent: {},
@@ -563,7 +564,8 @@ test("matches a Skill-only expanded message to its client ids", async () => {
     setActiveToolsByName() {},
     setThinkingLevel() {},
     async prompt(message: string) {
-      assert.equal(message, `<skill name="sample-skill" location="${sampleSkill.filePath}">\nReferences are relative to ${sampleSkill.baseDir}.\n\nInstructions\n</skill>`);
+      const dataPath = `.pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")}`;
+      assert.equal(message, `<skill name="sample-skill" location="${sampleSkill.filePath}" data-directory="${dataPath}">\nReferences are relative to ${sampleSkill.baseDir}. Skill-owned persistent data, when needed, belongs in ${dataPath} relative to the project root.\n\nInstructions\n</skill>`);
       persistedMessage = {
         role: "user",
         content: [{ type: "text", text: message }]
@@ -704,18 +706,19 @@ test("idle cleanup waits for an active tool turn to finish", async (t) => {
 
 test("idle cleanup keeps a detached media task session alive", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const previousRegistry = globalThis.__pinoryMediaTaskRegistry;
+  const previousRegistry = globalThis.__pinoryMediaTaskRegistries;
   let mediaTaskActive = true;
   let disposeCount = 0;
-  globalThis.__pinoryMediaTaskRegistry = {
+  globalThis.__pinoryMediaTaskRegistries = new Map([[process.platform === "win32" ? process.cwd().toLowerCase() : process.cwd(), {
     hasActiveForSession(sessionId: string) {
       assert.equal(sessionId, "media-session");
       return mediaTaskActive;
     }
-  } as unknown as MediaTaskRegistry;
+  } as unknown as MediaTaskRegistry]]);
   const inner = {
     sessionId: "media-session",
     sessionFile: "",
+    sessionManager: { getCwd: () => process.cwd() },
     isStreaming: false,
     isCompacting: false,
     messages: [],
@@ -738,7 +741,7 @@ test("idle cleanup keeps a detached media task session alive", async (t) => {
     assert.equal(session.isAlive(), false);
     assert.equal(disposeCount, 1);
   } finally {
-    globalThis.__pinoryMediaTaskRegistry = previousRegistry;
+    globalThis.__pinoryMediaTaskRegistries = previousRegistry;
     await session.destroy();
     t.mock.timers.reset();
   }

@@ -1,19 +1,18 @@
+import { flushSecurityAuditLogs } from "./security/audit.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 import { agentResources, agentResourceReadPath, markAgentResourceRead, sessionArtifactResource } from "./agent-resources.ts";
-import { findCommandDirectoryGuardViolation } from "./directory-guard.ts";
 import { authorizeExecutionAsync, evaluateExecutionRequest, resolveExecutionContext } from "./execution-policy.ts";
 import { docsReadmeFile } from "./paths.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
 import { canonicalPath } from "./security/resources.ts";
 import { withSecurityContext } from "./security/context.ts";
-import { mapCommandResourcePaths } from "./command-paths.ts";
+import { agentCommandResourcePaths, mapCommandResourcePaths } from "./command-paths.ts";
 import { writeSourcePermission } from "./security/source-permissions.ts";
 
 function fixture(t: { after(fn: () => void): void }) {
@@ -23,12 +22,21 @@ function fixture(t: { after(fn: () => void): void }) {
   const entry = join(skill, "SKILL.md");
   writeFileSync(entry, "---\nname: search-skill\ndescription: Search fixture\n---\n");
   for (const file of [join(skill, "references", "usage.md"), join(skill, "references", "secrets.md"), join(skill, "scripts", "search.mjs"), join(skill, ".env"), join(skill, "auth.json"), join(global, "auth.json"), join(global, "AGENTS.md")]) writeFileSync(file, "fixture");
-  writeProjectRuntimeSettings(project, { directoryRestriction: "project", approvalMode: "smart" });
-  t.after(() => { clearSecurityRuntime(project); rmSync(home, { recursive: true, force: true }); });
+  writeProjectRuntimeSettings(project, { executionMode: "project-isolated", approvalMode: "smart" });
+  t.after(async () => { clearSecurityRuntime(project); await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); });
   const resources = agentResources([entry], { agentDir: global, projectDir: project });
   const request = (resource: string) => markAgentResourceRead({ projectDir: project, source: "pi" as const, capability: "file-read" as const, operation: "read", resource }, resources);
   return { home, project, global, skill, entry, resources, request };
 }
+
+test("heredoc JavaScript URLs do not create resource mounts", t => {
+  const f = fixture(t);
+  const command = `node --input-type=module <<'NODE'
+const request = new Request('http://127.0.0.1/mcp', {});
+const url = new URL(\`http://127.0.0.1:\${server.address().port}/mcp\`);
+NODE`;
+  assert.deepEqual(agentCommandResourcePaths(command, f.project, f.resources), []);
+});
 
 test("native Skill resources and host instructions are readable through both authorization layers", async t => {
   const f = fixture(t);
@@ -85,33 +93,11 @@ test("resource reads keep a parent's read-only ceiling without expanding subsequ
   });
 });
 
-test("network URLs are not disk paths, while local paths around them remain checked", t => {
-  const f = fixture(t);
-  for (const command of [
-    'curl "https://api.github.com/search/repositories?q=created:%3E2026-06-14&sort=stars&order=desc&per_page=15"',
-    "Invoke-RestMethod -Uri 'https://api.github.com/search/repositories?q=created:%3E2026-06-14&sort=stars'",
-    'node -e "fetch(\'https://example.test/a\')"',
-    'curl "wss://example.test/socket?q=/tmp/file&drive=C:/example"'
-  ]) assert.equal(findCommandDirectoryGuardViolation(f.project, command), undefined, command);
-  const outside = join(f.home, "private.txt");
-  for (const command of [
-    `curl "https://example.test" -o "${outside}"`,
-    `curl https://example.test; Get-Content "${outside}"`,
-    `curl https://example.test;cat\${IFS}${outside}`,
-    `Get-Content "${pathToFileURL(outside)}"`
-  ]) assert.ok(findCommandDirectoryGuardViolation(f.project, command), command);
-});
-
-test("external Skill code is accepted only as a program operand; reads cannot authorize later writes", t => {
+test("resource operands are discovered only for runtime mounts", t => {
   const f = fixture(t), script = join(f.skill, "scripts", "search.mjs");
-  for (const command of [`node "${script}" search github`, `Get-Content '${f.entry}'`, `rg '权限' "${docsReadmeFile}"`])
-    assert.equal(findCommandDirectoryGuardViolation(f.project, command, f.resources), undefined, command);
-  for (const command of [
-    `Remove-Item "${script}"`, `node "${script}" --output "${script}"`,
-    `Get-Content "${f.entry}"; Remove-Item "${f.entry}"`,
-    `Get-Content "${f.entry}" > "${f.entry}"`, `Get-Content "${join(f.skill, ".env")}"`,
-    `rg --hidden . "${f.skill}"`, `node -e "0" "${script}"`
-  ]) assert.ok(findCommandDirectoryGuardViolation(f.project, command, f.resources), command);
+  assert.deepEqual(agentCommandResourcePaths(`node "${script}" search github`, f.project, f.resources), [{ path: script, start: 5 }]);
+  assert.deepEqual(agentCommandResourcePaths(`Get-Content '${f.entry}'`, f.project, f.resources), [{ path: f.entry, start: 12 }]);
+  assert.deepEqual(agentCommandResourcePaths(`node -e "0" "${script}"`, f.project, f.resources), []);
 });
 
 test("virtual Runner path mapping changes only resource operands and preserves quoting", t => {
@@ -119,6 +105,9 @@ test("virtual Runner path mapping changes only resource operands and preserves q
   const mapped = mapCommandResourcePaths(`node "${script}" query https://example.test`, [{ source: f.skill, target: "/pinory/agent-resources/search" }]);
   assert.equal(mapped, 'node "/pinory/agent-resources/search/scripts/search.mjs" query https://example.test');
   assert.equal(mapCommandResourcePaths('node "relative.mjs"', [{ source: resolve(f.skill), target: "/pinory/skill" }]), 'node "relative.mjs"');
+  assert.equal(agentCommandResourcePaths(`node https://example.test/${script}`, f.project, f.resources).length, 0);
+  assert.equal(mapCommandResourcePaths(`node "file:///${script.replaceAll("\\", "/")}?v=1"`, [{ source: f.skill, target: "/pinory/skill" }]),
+    `node "file:///pinory/skill/scripts/search.mjs?v=1"`);
 });
 
 test("project rule files and tool artifacts are readable without exposing private directories", async t => {
@@ -148,9 +137,9 @@ test("project rule files and tool artifacts are readable without exposing privat
 });
 
 test("native temporary output is only readable by the session that produced it", async t => {
-  const f = fixture(t), file = join(tmpdir(), `pi-powershell-${randomBytes(8).toString("hex")}.log`);
+  const f = fixture(t), file = join(tmpdir(), `pi-bash-${randomBytes(8).toString("hex")}.log`);
   writeFileSync(file, "native output"); t.after(() => rmSync(file, { force: true }));
-  const branch = () => [{ type: "message", message: { role: "toolResult", toolName: "powershell", details: { fullOutputPath: file } } }];
+  const branch = () => [{ type: "message", message: { role: "toolResult", toolName: "bash", details: { fullOutputPath: file } } }];
   const resources = sessionArtifactResource(file, f.project, branch);
   assert.equal(resources.length, 1);
   assert.equal(sessionArtifactResource(file, f.project, () => [{ message: { role: "bashExecution", fullOutputPath: file } }]).length, 1);

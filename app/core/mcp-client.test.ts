@@ -8,6 +8,8 @@ import { createServer, type ServerResponse } from "node:http";
 import { createMcpConnection, isMcpTimeout } from "./mcp-client.ts";
 import { CapabilityBroker, createSystemPrincipal } from "./security/broker.ts";
 import { createDefaultSecurityPolicy } from "./security/policy.ts";
+import { flushSecurityAuditLogs } from "./security/audit.ts";
+import { writeProjectRuntimeSettings } from "./project-settings.ts";
 // @ts-expect-error The fixture is deliberately runnable by a plain Node worker.
 import { respond } from "./test-fixtures/mcp-server.mjs";
 
@@ -16,10 +18,11 @@ for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-1
   const label = modern ? "SDK2 pinned" : `Pi ${protocolVersion ?? "default"}`;
   test(`MCP ${label} starts one worker, paginates, preserves metadata and cancels`, async () => {
     const home = mkdtempSync(join(tmpdir(), "pinory-mcp-"));
+    writeProjectRuntimeSettings(home, { executionMode: "host-unrestricted", approvalMode: "off" });
     const log = join(home, "workers.log");
     const client = await createMcpConnection({ transport: "stdio", command: process.execPath,
       args: [fileURLToPath(new URL("./test-fixtures/mcp-server.mjs", import.meta.url)), modern ? "modern" : "legacy", log],
-      protocolVersion });
+      protocolVersion }, undefined, { projectDir: home });
     try {
       assert.equal(client.backend, modern ? "sdk2" : "pi");
       assert.equal(client.pid, undefined);
@@ -42,11 +45,13 @@ for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-1
       assert.equal(readFileSync(log, "utf8").split("\n").filter(line => line === "input").length, modern ? 1 : 0);
       await assert.rejects(client.callTool({ name: "disconnect" }));
       assert.equal(readFileSync(log, "utf8").split("\n").filter(line => line === "disconnect").length, 1);
-    } finally { await client.close(); rmSync(home, { recursive: true, force: true }); }
+    } finally { await client.close(); await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
     assert.equal(client.pid, undefined);
   });
 
   test(`MCP ${label} Streamable HTTP works without submitting discovery tool calls`, async () => {
+    const home = mkdtempSync(join(tmpdir(), "pinory-mcp-http-"));
+    writeProjectRuntimeSettings(home, { executionMode: "host-unrestricted", approvalMode: "off" });
     let calls = 0;
     const offeredVersions: string[] = [];
     const server = createServer(async (request, response) => {
@@ -61,7 +66,7 @@ for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-1
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const port = (server.address() as { port: number }).port;
     const client = await createMcpConnection({ transport: "streamable-http", url: `http://127.0.0.1:${port}/mcp`,
-      protocolVersion });
+      protocolVersion }, undefined, { projectDir: home });
     try {
       await client.connect();
       assert.deepEqual(offeredVersions, modern ? [] : [protocolVersion ?? "2025-11-25"]);
@@ -69,12 +74,13 @@ for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-1
       assert.equal(calls, 0);
       assert.equal((await client.callTool({ name: "first" })).isError, undefined);
       assert.equal(calls, 1);
-    } finally { await client.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+    } finally { await client.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
   });
 }
 
 test("App stdio rejects a legacy-only service despite its modern manifest declaration", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-old-app-"));
+  writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "off" });
   const log = join(root, "methods.jsonl");
   // This process really implements the old handshake, and would accept it if
   // the host fell back after server/discover failed.
@@ -88,10 +94,12 @@ test("App stdio rejects a legacy-only service despite its modern manifest declar
   try {
     await assert.rejects(client.connect(), /version|negotiat|legacy|discover/i);
     assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["server/discover"]);
-  } finally { await client.close(); rmSync(root, { recursive: true, force: true }); }
+  } finally { await client.close(); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("legacy HTTP+SSE connects to a 2024 server with separate receive and POST endpoints", async () => {
+  const home = mkdtempSync(join(tmpdir(), "pinory-mcp-sse-"));
+  writeProjectRuntimeSettings(home, { executionMode: "host-unrestricted", approvalMode: "off" });
   let stream: ServerResponse | undefined;
   let calls = 0;
   const server = createServer(async (request, response) => {
@@ -112,7 +120,7 @@ test("legacy HTTP+SSE connects to a 2024 server with separate receive and POST e
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as { port: number }).port;
-  const client = await createMcpConnection({ transport: "sse", url: `http://127.0.0.1:${port}/events`, headers: { Authorization: "Bearer fixture" } });
+  const client = await createMcpConnection({ transport: "sse", url: `http://127.0.0.1:${port}/events`, headers: { Authorization: "Bearer fixture" } }, undefined, { projectDir: home });
   try {
     assert.equal(client.backend, "legacy-sse");
     await client.connect();
@@ -120,7 +128,7 @@ test("legacy HTTP+SSE connects to a 2024 server with separate receive and POST e
     assert.equal(calls, 0);
     assert.deepEqual((await client.callTool({ name: "first" })).content, [{ type: "text", text: "ok" }]);
     assert.equal(calls, 1);
-  } finally { await client.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  } finally { await client.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
 });
 
 test("strict MCP HTTP refuses a host-side network transport before connecting", async () => {

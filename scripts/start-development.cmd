@@ -2,12 +2,9 @@
 setlocal
 set "ROOT=%~dp0.."
 for %%I in ("%ROOT%") do set "ROOT=%%~fI"
-set "NODE_DIR=%PINORY_NODE_DIR%"
-set "COREPACK_CMD=%NODE_DIR%\corepack.cmd"
-if not exist "%COREPACK_CMD%" (
-  echo Corepack is required for source development. Use a full Node distribution.
-  exit /b 1
-)
+if not defined PINORY_HOME set "PINORY_HOME=%ROOT%\userdata"
+if not defined PNPM_STORE_DIR set "PNPM_STORE_DIR=%PINORY_HOME%\.pi\cache\pnpm-store"
+set "COREPACK_HOME=%PINORY_HOME%\.pi\cache\corepack"
 set "USERDATA=%PINORY_HOME%"
 set "LOG_DIR=%PINORY_HOME%\logs"
 set "SERVER_OUT_LOG=%LOG_DIR%\server-current.out.log"
@@ -23,9 +20,12 @@ if errorlevel 1 (
 if errorlevel 1 (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\prepare-root-dependencies.ps1" -Root "%ROOT%"
   if errorlevel 1 exit /b 1
-  call "%COREPACK_CMD%" pnpm install --frozen-lockfile --ignore-scripts --store-dir "%PNPM_STORE_DIR%"
+  "%PINORY_NODE%" "%ROOT%\scripts\pnpm.mjs" install --frozen-lockfile --ignore-scripts --store-dir "%PNPM_STORE_DIR%"
   if errorlevel 1 exit /b 1
 )
+
+"%PINORY_NODE%" "%ROOT%\scripts\build-security-worker.mjs"
+if errorlevel 1 exit /b 1
 
 if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 type NUL > "%SERVER_OUT_LOG%"

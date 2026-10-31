@@ -1,3 +1,4 @@
+import { flushSecurityAuditLogs } from "./audit.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,7 +40,7 @@ test("credentials use the project grant ledger, real App identity and mode chang
     assert.throws(request, /denied/);
     assert.equal(broker.listPending("p").length, 0);
     broker.revokeRuntime("app");
-  } finally { clearSecurityRuntime(project); rmSync(project, { recursive: true, force: true }); }
+  } finally { clearSecurityRuntime(project); await flushSecurityAuditLogs(); rmSync(project, { recursive: true, force: true }); }
 });
 
 test("revoking credential permission during resolution prevents delivery", async () => {
@@ -56,7 +57,7 @@ test("revoking credential permission during resolution prevents delivery", async
     finish("private-value");
     await assert.rejects(consuming, /no longer active/);
     broker.revokeRuntime("r");
-  } finally { clearSecurityRuntime(project); rmSync(project, { recursive: true, force: true }); }
+  } finally { clearSecurityRuntime(project); await flushSecurityAuditLogs(); rmSync(project, { recursive: true, force: true }); }
 });
 
 test('credential first-use switches share host preferences, preserve App identity and remember rejection',async()=>{
@@ -81,5 +82,5 @@ test('credential first-use switches share host preferences, preserve App identit
     const last=create();broker.setPermission('p',last.pending.id,false);
     assert.equal(readSourcePermissions(project)['app:demo']?.credentials,'deny');
     assert.throws(create,/denied/);
-  }finally{broker.revokeRuntime('r');clearSecurityRuntime(project);rmSync(project,{recursive:true,force:true});}
+  }finally{broker.revokeRuntime('r');clearSecurityRuntime(project);await flushSecurityAuditLogs(); rmSync(project,{recursive:true,force:true});}
 });

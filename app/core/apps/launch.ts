@@ -1,15 +1,14 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
 import { readFileSync } from "node:fs";
-import { hostStateDir } from "../paths.ts";
+import { projectAppLaunchesFile } from "../paths.ts";
 import { readJsonFile, writeJsonAtomic } from "../json-file.ts";
+import { listProjects } from "../project-store.ts";
 import { resolveApp } from "./registry.ts";
 import { resolveExtensionPanelAsset } from "../extension-assets.ts";
 import type { AppLaunch } from "../../../resources/extension-runtime/platform-contract.ts";
 import { reserveAppAgentSession } from "../extension-agent-sessions.ts";
 import { appLaunchUrl, readAppLaunchOptions } from "../../shared/app-launch.ts";
-const file = join(hostStateDir, "app-launches.json");
-const load = () => (readJsonFile(file) as Record<string, AppLaunch> | undefined) ?? {};
+const load = (projectDir: string) => (readJsonFile(projectAppLaunchesFile(projectDir)) as Record<string, AppLaunch> | undefined) ?? {};
 export function createAppLaunch(projectId: string, projectDir: string, key: string, target?: { sessionId: string; sessionPending: boolean }): AppLaunch {
   const { definition } = resolveApp(projectDir, key);
   const binding = target ? undefined : reserveAppAgentSession({ projectDir, extensionKind: "app", extensionId: definition.packageId }, "default");
@@ -17,11 +16,13 @@ export function createAppLaunch(projectId: string, projectDir: string, key: stri
   if (!/^[\w-]{1,128}$/.test(sessionId)) throw new Error("应用会话无效");
   const id = createHash("sha256").update(JSON.stringify([projectId, definition.packageId, definition.id, sessionId])).digest("hex").slice(0, 32);
   const launch = { id, projectId, packageId: definition.packageId, viewId: definition.id, name: definition.label, url: `/launch/${id}/`, sessionId, sessionPending: target?.sessionPending ?? !binding!.initialized };
-  const launches = load(); launches[id] = launch; writeJsonAtomic(file, launches); return launch;
+  const launches = load(projectDir); launches[id] = launch; writeJsonAtomic(projectAppLaunchesFile(projectDir), launches); return launch;
 }
-export function readAppLaunch(id: string) {
+export function readAppLaunch(id: string, projectDir?: string) {
   if (!/^[a-f0-9]{32}$/.test(id)) throw new Error("应用入口无效");
-  const launch = load()[id]; if (!launch) throw new Error("找不到这个应用入口"); return launch;
+  const candidates = projectDir ? [projectDir] : listProjects().map(project => project.path);
+  for (const candidate of candidates) { const launch = load(candidate)[id]; if (launch) return launch; }
+  throw new Error("找不到这个应用入口");
 }
 export function resolveAppLaunch(id: string, findProject: (id: string) => {id: string; path: string} | undefined) {
   const launch = readAppLaunch(id), project = findProject(launch.projectId);
@@ -37,10 +38,10 @@ export function appLaunchIcon(id: string, findProject: (id: string) => {id: stri
 }
 
 /** Used by production HTML and Vite, including the page shown before login. */
-export function decorateAppLaunchHtml(html: string, url: URL): string {
+export function decorateAppLaunchHtml(html: string, url: URL, projectDir?: string): string {
   const id = url.pathname.match(/^\/launch\/([a-f0-9]{32})\/$/)?.[1];
   if (!id) return html;
-  const launch = readAppLaunch(id);
+  const launch = readAppLaunch(id, projectDir);
   const escape = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]!));
   const start = new URL(appLaunchUrl(launch.url, readAppLaunchOptions(url)), url.origin);
   const manifest = `${launch.url}manifest.webmanifest${start.search}`;

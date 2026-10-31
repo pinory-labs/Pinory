@@ -25,7 +25,7 @@ export function assertNativePathInput(pathValue: string): void {
     return;
   }
 
-  if (/[A-Za-z]:[\\/]/.test(pathValue)) {
+  if (/(?:^|[\\/])[A-Za-z]:[\\/]/.test(pathValue)) {
     throw new Error(`Linux/Docker runtime cannot use Windows paths: ${pathValue}`);
   }
 }

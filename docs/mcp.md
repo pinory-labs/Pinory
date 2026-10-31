@@ -27,6 +27,8 @@ Pinory 销毁会话时会先发送 `session_shutdown`，再释放底层会话。
 
 MCP worker 由进程级共享 coordinator 按 `项目 cwd + 资源类型 + 扩展路径 + 包 ID + server name + 生效配置` 生成确定性 runtime ID。同名 App 与插件拥有独立连接。多个会话并发首次调用同一扩展的 server 时，共用一个启动 Promise、Client 和 transport；运行时注册表禁止覆盖仍活跃或 PID 仍存活的同 ID 记录。共享 runtime 按会话代次记录 owner，最后一个 owner 释放后才关闭；启动尚未完成时，也会等待启动收敛后关闭。扩展事务直接停止 worker 时，同步失效共享 runtime；会话后续调用会按需创建新连接。整个过程由事件驱动，不做后台轮询。
 
+项目执行环境边界变更时，MCP 工具调用按任务计入当前代际。配置保存后，旧连接不再接收新任务；已经提交的工具调用正常结束后，宿主关闭旧连接并释放旧环境，下一次调用按新配置连接。长挂连接本身不会阻塞边界切换，正在运行的工具调用会排空后再切换。
+
 工具清单刷新、连接启动和后续调用都携带真实扩展身份与父调用约束，复用宿主 SDK 的授权绑定。清单的目录范围、项目权限和隔离限制在这些入口同样生效；停用后的旧连接不能继续发起工具调用。
 
 stdio worker 只会通过 SDK transport 关闭 Pinory 自己启动并持有 PID 的子进程，不按命令行模糊匹配其他 Node 进程。registry 只有在确认对应 PID 已退出后才能注销 stopped runtime；关闭失败或 PID 仍存活时保留 crashed 记录并返回错误，不能让后续启动静默覆盖。
@@ -120,7 +122,7 @@ Pinory 只读取标准 `mcp.servers` 结构：
 
 ## 受管进程的数据目录
 
-属于 App 或插件的 stdio worker 启动时，由宿主按安装层和 `dataScopes` 准备私有目录，并注入 `PINORY_EXTENSION_ID`、`PINORY_EXTENSION_KIND`、`PINORY_PROJECT_DIR`、`PINORY_DATA_DIR` 及项目、全局、系统的 `PINORY_*_DATA_DIR`。配置中同名变量不能覆盖分配结果；未分配层为空，虚拟执行环境只暴露实际挂载后的路径。合法自有数据不受一般业务目录交集过滤，隔离执行挂载失败则拒绝启动。不声明数据层时默认项目数据；未指定 `cwd` 时使用项目目录。项目文件访问统一由宿主权限设置决定，显式 `cwd` 仍需符合宿主边界。可直接读取变量或使用共享 `getExtensionDataDirectories`，详见 [数据作用域](plugin-data-scopes.md)。
+属于 App 或插件的 stdio worker 启动时，由宿主按安装层和 `dataScopes` 准备私有目录，并注入 `PINORY_EXTENSION_ID`、`PINORY_EXTENSION_KIND`、`PINORY_PROJECT_DIR` 和 `PINORY_DATA_DIRS`。最后一个变量是与原生 `pinory.data` 相同的 JSON 映射；App 与插件共用，不再提供多个单层变量。配置中同名变量不能覆盖分配结果；未分配或未挂载的层从映射中省略，虚拟执行环境只暴露实际挂载后的路径。合法自有数据不受一般业务目录交集过滤，隔离执行挂载失败则拒绝启动。不声明数据层时默认项目数据；未指定 `cwd` 时使用项目目录。项目文件访问统一由宿主权限设置决定，显式 `cwd` 仍需符合宿主边界。Node 可用共享 `getExtensionDataDirectories`，其他语言直接解析 `PINORY_DATA_DIRS`，详见 [数据作用域](plugin-data-scopes.md)。
 
 包内 handler 使用 `context.pinory.data`。外部 HTTP/SSE 服务在远端运行，不获得本机的数据目录或本机文件访问权；其持久化由服务自身管理。
 
@@ -184,6 +186,14 @@ MCP tool failed：其他协议或上游错误，并保留脱敏后的原始错�
 
 worker 意外退出后不会后台无限重启，也不会重放可能有副作用的工具调用。下次真实调用才按 `restartMaxAttempts` 和 `restartBackoffMs` 做有限、指数退避的惰性重连；一次工具成功后清零该 server 在当前会话的失败计数。
 
+## 连接、调用与取消
+
+connectionTimeoutMs 只限制建立连接和协议握手，不作为工具调用或复用 Worker 的执行时限。每次工具调用按 toolTimeouts、requestTimeoutMs 的优先级取得自己的预算；当前调用者已经授予的更短执行时限、文件范围、网络和资源限制仍然生效，子调用不能扩大授权。
+
+连接可以复用，但项目、会话、任务、取消信号和父级执行限制必须在每次调用时重新绑定，不能沿用建立连接时的身份或时限。连接失败或调用超时不会自动重放业务操作。
+
+浏览器 Worker 收到取消后停止继续执行步骤，保存运行编号、已完成步骤数和当前步骤的终止状态；超时与上层取消分别记录。宿主最多等待 2 秒接收终止回执，未收到回执就明确返回状态未知。上层 MCP transport 也可能先结束等待；不能据此声称 Worker 已终止或页面动作已经回滚，应通过工作流运行记录核对已有写入，再决定后续操作。
+
 ## 敏感参数
 
 工具 input schema 可标记敏感字段：
@@ -241,11 +251,11 @@ mcp__<kind>__<extension-id>__<server-name>__<tool-name>
 
 这项限制保护的是尚未形成最终答复的当前活动轮次；它不改写已完成的历史，也不参与界面上的过程/结果分区。
 
-## 内置浏览器兼容入口
+## 浏览器 App 宿主接口
 
-浏览器工具由普通 `pinory-browser` 插件通过 MCP server 发布，工具限定名为 `mcp__plugin__pinory_browser__browser__*`，按 manifest 的 `toolLoading` 策略按需发现。Core Browser Platform 只提供 Provider、会话、CDP 连接和显示租约，不把页面操作工具注册到 Core MCP plan。
+浏览器工具由内置 `pinory-browser` App 通过 MCP server 发布，工具限定名为 `mcp__app__pinory_browser__browser__*`，按 manifest 的 `toolLoading` 策略按需发现。App MCP facade 与界面复用项目专属 Worker；Core 不注册页面操作工具。
 
-插件负责浏览器账号、Profile、指纹策略、页面操作和 Workflow；Core 负责浏览器运行时与会话边界。插件接入遵循与其它插件相同的 MCP、权限和生命周期规则。平台边界与 Provider/插件职责见 [browser.md](browser.md)，审批与执行位置见 [security.md](security.md)。
+浏览器 App 负责账号、Profile、指纹策略、页面操作和 Workflow；其宿主桥负责项目 Worker 与会话路由，通用 Runner 负责执行边界和环境复用。App 遵循统一的 MCP、权限和生命周期规则。代码职责见 [browser.md](browser.md)，审批与执行模式见 [security.md](security.md)。
 
 
 App 和插件的定时工作、持续监听、项目身份及资源回收统一遵循[后台工作](extension-background.md)。页面保活与 MCP 协作连接分别管理。

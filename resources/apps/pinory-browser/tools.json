@@ -1,0 +1,1868 @@
+[
+  {
+    "name": "browser_environment",
+    "description": "Inspect system Chrome, managed Chromium, fingerprint-chromium, plugin data paths, and active browser sessions.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  {
+    "name": "browser_identity_probe",
+    "description": "Inspect the active browser identity locally and compare CPU, memory, locale, timezone, Canvas, WebGL, screen, UA, and automation signals without contacting a detection website.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "fingerprint_seed_search",
+    "description": "Evaluate up to eight fingerprint seeds against an ephemeral 127.0.0.1 calibration page, rank host consistency locally, and remove every temporary account and profile afterward. Runs as a persistent background job by default.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 5
+        },
+        "startSeed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "timezone": {
+          "type": "string",
+          "default": "Asia/Shanghai"
+        },
+        "locale": {
+          "type": "string",
+          "default": "zh-CN"
+        },
+        "gpuMode": {
+          "type": "string",
+          "enum": [
+            "seed",
+            "real"
+          ],
+          "default": "real"
+        },
+        "background": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set false only when a synchronous result is required."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "canvas_consistency_probe",
+    "description": "Compare real and spoofed Canvas behavior only on an ephemeral 127.0.0.1 page across repeated draws, reloads, browser restarts, PNG APIs, iframe, OffscreenCanvas, and Worker contexts. Runs as a persistent background job by default.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fingerprintSeed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295,
+          "description": "Seed to test. Defaults to the saved default fingerprint identity."
+        },
+        "restarts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "default": 2
+        },
+        "timezone": {
+          "type": "string",
+          "default": "Asia/Shanghai"
+        },
+        "locale": {
+          "type": "string",
+          "default": "zh-CN"
+        },
+        "gpuMode": {
+          "type": "string",
+          "enum": [
+            "seed",
+            "real"
+          ],
+          "default": "real"
+        },
+        "background": {
+          "type": "boolean",
+          "default": true,
+          "description": "Set false only when a synchronous result is required."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "browser_job_status",
+    "description": "Inspect a persistent browser diagnostic job. Completed results are returned only when includeResult=true.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "includeResult": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "jobId"
+      ]
+    }
+  },
+  {
+    "name": "browser_job_list",
+    "description": "List recent persistent browser diagnostic jobs without including large results.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  {
+    "name": "browser_job_cancel",
+    "description": "Cancel a running browser diagnostic job. Temporary browser data is still cleaned up.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "type": "string"
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "jobId",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "account_list",
+    "description": "List browser account identities in one explicit scope without exposing credentials. Omit the scope for project accounts; use global explicitly when managing that layer.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountScope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "global"
+          ],
+          "description": "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict."
+        }
+      }
+    }
+  },
+  {
+    "name": "account_save",
+    "description": "Create or update a fixed browser identity, including its persistent default viewport. On fingerprint-chromium 148 for Windows, Canvas spoofing triggered Pixelscan masking detection; disableSpoofing=[canvas] avoids that signal but exposes the real host Canvas across accounts. Proxy credentials may only come from the uppercase environment variable named by proxyRef and are routed through a loopback gateway.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "accountScope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "global"
+          ],
+          "description": "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "chrome",
+            "fingerprint"
+          ]
+        },
+        "profileName": {
+          "type": "string"
+        },
+        "fingerprintSeed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "browserPath": {
+          "type": "string"
+        },
+        "proxyServer": {
+          "type": "string",
+          "description": "Credential-free HTTP, HTTPS, SOCKS4, or SOCKS5 proxy URL."
+        },
+        "proxyRef": {
+          "type": "string",
+          "description": "Uppercase environment variable containing an HTTP(S) authenticated proxy URL or a credential-free supported proxy URL. Missing references fail closed."
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "gpuMode": {
+          "type": "string",
+          "enum": [
+            "seed",
+            "real"
+          ]
+        },
+        "interactionMode": {
+          "type": "string",
+          "enum": [
+            "humanized",
+            "direct"
+          ],
+          "default": "humanized"
+        },
+        "viewport": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "固定浏览器窗口尺寸。账号中保存的是默认值，启动参数只覆盖当前浏览器会话。",
+          "required": [
+            "width",
+            "height"
+          ],
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 320,
+              "maximum": 7680
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 240,
+              "maximum": 4320
+            }
+          }
+        },
+        "disableSpoofing": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "font",
+              "audio",
+              "canvas",
+              "clientrects",
+              "gpu"
+            ]
+          },
+          "description": "Fingerprint surfaces to leave unmodified. For fingerprint-chromium 148 on Windows, [canvas] avoids observed Pixelscan masking detection but makes accounts on the same host more linkable."
+        },
+        "allowedDomains": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "Exact hostnames whose subdomains are also allowed. Empty or omitted means unrestricted; use a non-empty list for sensitive accounts. Wildcards, URLs, ports, and top-level suffixes are rejected."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "accountId",
+        "mode",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "account_delete",
+    "description": "Delete an account registry entry. Browser profile data is retained unless removed manually.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "accountScope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "global"
+          ],
+          "description": "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "accountId",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "fingerprint_install",
+    "description": "Install fingerprint-chromium 150.0.7871.186 into the shared runtime with pinned SHA-256 verification. Requires runtime directory write and download permission; confirm=true alone does not grant installation permission.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "browser_install",
+    "description": "Install managed Chromium into the shared runtime. Requires runtime directory write and download permission; launching an installed browser never installs or updates it.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "browser_launch",
+    "description": "Launch an already installed browser session without downloading or updating programs. The optional viewport overrides the saved account default only until this session stops. With no accountId or mode, use the fixed project default fingerprint identity. mode=chrome uses configured browserPath, then runtime/browsers/chromium, then system Chrome/Chromium. If missing, ask someone with runtime write access to run fingerprint_install or browser_install first. Use browser_connect with an explicit cdpUrl to attach to an existing browser.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "accountId": {
+          "type": "string"
+        },
+        "accountScope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "global"
+          ],
+          "description": "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "chrome",
+            "fingerprint"
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "headed": {
+          "type": "boolean",
+          "description": "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。Linux/Docker 显式设为 true 时启动会话独立的虚拟桌面，可通过右侧浏览器面板查看和接管。"
+        },
+        "interactionMode": {
+          "type": "string",
+          "enum": [
+            "humanized",
+            "direct"
+          ],
+          "description": "可省略：沿用账号保存的交互模式，没有账号设置时默认 humanized。显式指定只覆盖本次浏览器会话，不修改账号设置；与有头/无头模式相互独立。"
+        },
+        "viewport": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "固定浏览器窗口尺寸。账号中保存的是默认值，启动参数只覆盖当前浏览器会话。",
+          "required": [
+            "width",
+            "height"
+          ],
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 320,
+              "maximum": 7680
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 240,
+              "maximum": 4320
+            }
+          }
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "browser_disposable_launch",
+    "description": "Launch an unregistered disposable browser identity for public diagnostics or low-risk logged-out tasks. Its viewport defaults to 1920x1080 and lasts only for this browser session. A non-empty domain allowlist is required, sensitive actions are blocked, and the temporary Profile is removed after normal stop or stale-runtime cleanup.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "chrome",
+            "fingerprint"
+          ]
+        },
+        "fingerprintSeed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "browserPath": {
+          "type": "string"
+        },
+        "proxyServer": {
+          "type": "string",
+          "description": "Credential-free HTTP, HTTPS, SOCKS4, or SOCKS5 proxy URL."
+        },
+        "proxyRef": {
+          "type": "string",
+          "description": "Uppercase environment variable containing an authenticated HTTP(S) proxy URL."
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "gpuMode": {
+          "type": "string",
+          "enum": [
+            "seed",
+            "real"
+          ]
+        },
+        "disableSpoofing": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": [
+              "font",
+              "audio",
+              "canvas",
+              "clientrects",
+              "gpu"
+            ]
+          }
+        },
+        "allowedDomains": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          },
+          "description": "Required exact-host allowlist for this disposable session."
+        },
+        "url": {
+          "type": "string"
+        },
+        "headed": {
+          "type": "boolean",
+          "description": "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。Linux/Docker 显式设为 true 时启动会话独立的虚拟桌面，可通过右侧浏览器面板查看和接管。"
+        },
+        "interactionMode": {
+          "type": "string",
+          "enum": [
+            "humanized",
+            "direct"
+          ],
+          "description": "可省略，默认 humanized；与有头/无头模式相互独立。"
+        },
+        "viewport": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "固定浏览器窗口尺寸。账号中保存的是默认值，启动参数只覆盖当前浏览器会话。",
+          "required": [
+            "width",
+            "height"
+          ],
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 320,
+              "maximum": 7680
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 240,
+              "maximum": 4320
+            }
+          }
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "mode",
+        "allowedDomains",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "browser_connect",
+    "description": "Attach to an already running local Chrome CDP endpoint.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "cdpUrl": {
+          "type": "string"
+        },
+        "accountId": {
+          "type": "string"
+        },
+        "accountScope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "global"
+          ],
+          "description": "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict."
+        },
+        "interactionMode": {
+          "type": "string",
+          "enum": [
+            "humanized",
+            "direct"
+          ],
+          "default": "humanized"
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "cdpUrl",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "browser_stop",
+    "description": "Stop a managed browser session or detach from an attached session.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "browser_tabs",
+    "description": "List page tabs in a browser session.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "browser_switch_tab",
+    "description": "Switch the active CDP page target for a browser session.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "targetId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "targetId"
+      ]
+    }
+  },
+  {
+    "name": "browser_frames",
+    "description": "List same-process frames and cross-origin/out-of-process iframe targets for the active page. Frame URLs are sanitized before output.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "browser_switch_frame",
+    "description": "Select a same-process or attached cross-origin iframe as the interaction context, or omit targetId to return to the main document. The frame URL is checked against the account domain policy before selection.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "targetId": {
+          "type": "string",
+          "description": "Iframe target ID from browser_frames. Omit to select the main document."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "browser_open",
+    "description": "Navigate the active tab or open a new tab. Prefer visible in-page navigation for normal site workflows; use direct URLs for initial entry, explicit targets, public diagnostics, or recovery. Account domain allowlists are enforced.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "url": {
+          "type": "string"
+        },
+        "newTab": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "session",
+        "url"
+      ]
+    }
+  },
+  {
+    "name": "browser_state",
+    "description": "Return compact indexed interactive page state. Call this before click or type; refs expire after navigation.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "maxElements": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300,
+          "default": 120
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "browser_events",
+    "description": "Return the bounded session event buffer for dialogs and downloads. Events are drained by default.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "drain": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "browser_dialog",
+    "description": "Inspect, accept, or dismiss a native JavaScript dialog. Handling a dialog requires explicit confirmation; prompt text may only come from an uppercase environment variable.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "status",
+            "accept",
+            "dismiss"
+          ]
+        },
+        "promptTextRef": {
+          "type": "string",
+          "description": "Uppercase environment variable containing prompt text."
+        },
+        "recordAs": {
+          "type": "string",
+          "description": "Workflow parameter name used instead of recording prompt text."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "browser_upload",
+    "description": "Set one local file on an indexed file input through CDP. The absolute path must come from an uppercase environment variable and upload always requires explicit confirmation.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        },
+        "pathRef": {
+          "type": "string",
+          "description": "Uppercase environment variable containing the absolute local file path."
+        },
+        "recordAs": {
+          "type": "string",
+          "description": "Workflow parameter name used instead of recording the local path."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "ref",
+        "pathRef",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "browser_click",
+    "description": "Humanized click on an indexed element from browser_state.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "ref"
+      ]
+    }
+  },
+  {
+    "name": "browser_hover",
+    "description": "Humanized pointer movement to an indexed element without clicking.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session",
+        "ref"
+      ]
+    }
+  },
+  {
+    "name": "browser_double_click",
+    "description": "Humanized double click using native CDP click counts.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "ref"
+      ]
+    }
+  },
+  {
+    "name": "browser_right_click",
+    "description": "Humanized right click on an indexed element.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "ref"
+      ]
+    }
+  },
+  {
+    "name": "browser_press_key",
+    "description": "Press a bounded named key or modifier chord, optionally after focusing an indexed element.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        },
+        "key": {
+          "type": "string"
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "key"
+      ]
+    }
+  },
+  {
+    "name": "browser_select_option",
+    "description": "Select one native select option through focused keyboard interaction and verify the result.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        },
+        "value": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recordAs": {
+          "type": "string"
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "ref"
+      ]
+    }
+  },
+  {
+    "name": "browser_check",
+    "description": "Check a checkbox or radio only when its current state differs, then verify it.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "ref"
+      ]
+    }
+  },
+  {
+    "name": "browser_uncheck",
+    "description": "Uncheck a checkbox only when its current state differs, then verify it.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "ref"
+      ]
+    }
+  },
+  {
+    "name": "browser_drag_drop",
+    "description": "Humanized pointer drag from one indexed element to another with the left button held.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "sourceRef": {
+          "type": "integer"
+        },
+        "targetRef": {
+          "type": "integer"
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "sourceRef",
+        "targetRef"
+      ]
+    }
+  },
+  {
+    "name": "browser_scroll_into_view",
+    "description": "Bring an indexed element into view through bounded segmented wheel input.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session",
+        "ref"
+      ]
+    }
+  },
+  {
+    "name": "browser_download_wait",
+    "description": "Wait for a CDP download completion event and optional expected filename, then verify the managed download path.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "guid": {
+          "type": "string"
+        },
+        "fileName": {
+          "type": "string"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 300000,
+          "default": 30000
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "browser_popup_wait",
+    "description": "Wait for a non-active page target matching optional URL/title text and optionally switch to it.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "urlContains": {
+          "type": "string"
+        },
+        "titleContains": {
+          "type": "string"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 120000,
+          "default": 10000
+        },
+        "switchTo": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "browser_type",
+    "description": "Humanized per-key input into an indexed element. Sensitive values should use textRef or SecretRef; literal sensitive text requires explicit plaintext-risk acceptance and confirmation.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "ref": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string",
+          "description": "Literal non-sensitive text."
+        },
+        "textRef": {
+          "type": "string",
+          "description": "Uppercase environment variable containing sensitive text."
+        },
+        "secretRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Provider-backed SecretRef resolved only for this confirmed input action.",
+          "required": [
+            "source",
+            "provider",
+            "id"
+          ],
+          "properties": {
+            "source": {
+              "type": "string",
+              "const": "provider"
+            },
+            "provider": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            }
+          }
+        },
+        "field": {
+          "type": "string",
+          "enum": [
+            "secret",
+            "username"
+          ],
+          "description": "Field to resolve from SecretRef. Omit for secret."
+        },
+        "allowPlaintext": {
+          "type": "boolean",
+          "default": false,
+          "description": "Explicitly accept that literal sensitive text enters the chat/MCP request path. SecretRef is strongly recommended."
+        },
+        "clear": {
+          "type": "boolean",
+          "default": true
+        },
+        "typingStyle": {
+          "type": "string",
+          "enum": [
+            "natural",
+            "precise"
+          ],
+          "default": "natural"
+        },
+        "sensitive": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        },
+        "recordAs": {
+          "type": "string",
+          "description": "Workflow parameter name used instead of recording the value."
+        }
+      },
+      "required": [
+        "session",
+        "ref"
+      ]
+    }
+  },
+  {
+    "name": "browser_scroll",
+    "description": "Humanized segmented page scrolling.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "up",
+            "down"
+          ]
+        },
+        "amount": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 3000
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "browser_wait",
+    "description": "Wait for a bounded duration and record the wait when workflow recording is active.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "milliseconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "browser_screenshot",
+    "description": "Save a PNG screenshot under the plugin artifact directory.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "fileName": {
+          "type": "string"
+        },
+        "fullPage": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "workflow_record_start",
+    "description": "Start recording successful browser actions into a deterministic local workflow.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "workflow_record_stop",
+    "description": "Stop recording and persist the workflow.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "save": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "workflow_list",
+    "description": "List recorded deterministic browser workflows.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  {
+    "name": "workflow_get",
+    "description": "Read and schema-check a local Unified Workflow.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    }
+  },
+  {
+    "name": "workflow_validate",
+    "description": "Validate an inline workflow or a named local workflow without executing it.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "workflow": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  {
+    "name": "workflow_save",
+    "description": "Validate and save an inline Unified Workflow. Sensitive parameters may not contain defaults or literals.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workflow": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "overwrite": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "workflow",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "workflow_delete",
+    "description": "Delete a local Unified Workflow definition. Exported Skills are not deleted.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "name",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "workflow_dry_run",
+    "description": "Validate a workflow and report required parameters, sensitive steps, side effects, outputs, and bounded step count without browser execution.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "workflow": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    }
+  },
+  {
+    "name": "workflow_skill_inspect",
+    "description": "Read, parse, validate, and return the canonical sha256(stable-json-v1) hash for a Skill-bundled workflow. This is read-only and performs no browser action.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "skill": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,80}$",
+          "description": "Installed Skill name."
+        },
+        "skillScope": {
+          "type": "string",
+          "enum": [
+            "global",
+            "project"
+          ],
+          "default": "global",
+          "description": "Scope of the Skill-bundled workflow."
+        },
+        "workflowFile": {
+          "type": "string",
+          "pattern": "^references/[a-z0-9][a-z0-9._-]{0,80}\\.json$",
+          "default": "references/workflow.json",
+          "description": "Direct JSON file under the Skill references directory."
+        }
+      },
+      "required": [
+        "skill"
+      ]
+    }
+  },
+  {
+    "name": "workflow_locator_probe",
+    "description": "Read-only TargetPlan probe. Resolves a locator in the current browser session and reports main candidates, Anchor stages, visibility, uniqueness, and bounded element summaries. It never clicks, types, navigates, saves, records, or invokes business actions.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "locator": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": true
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Inline locator or TargetPlan. Use either locator or name plus targetRef."
+        },
+        "name": {
+          "type": "string",
+          "description": "Named local workflow containing targetRef. Use either name plus targetRef or locator."
+        },
+        "targetRef": {
+          "type": "string",
+          "description": "TargetPlan name inside the named local workflow."
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Only non-sensitive declared workflow parameters used by the TargetPlan may be supplied."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "workflow_trace",
+    "description": "Inspect the bounded privacy-aware successful-action trace for a browser session, or drain it after promotion.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "clear": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "workflow_promote_trace",
+    "description": "Convert a successful natural-language browser session trace into a validated Unified Workflow draft with typed parameters.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "overwrite": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session",
+        "name",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "workflow_replay",
+    "description": "Replay a local named workflow or a hash-pinned workflow bundled in an installed Skill, using inline parameters or a one-time parameter set.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "name": {
+          "type": "string",
+          "description": "Local workflow name. Use either name or skill."
+        },
+        "skill": {
+          "type": "string",
+          "description": "Installed Skill name. Use either skill or name."
+        },
+        "skillScope": {
+          "type": "string",
+          "enum": [
+            "global",
+            "project"
+          ],
+          "default": "global",
+          "description": "Scope of a Skill-bundled workflow. Project scope is resolved only under the current project's .pi/skills directory."
+        },
+        "workflowFile": {
+          "type": "string",
+          "pattern": "^references/[a-z0-9][a-z0-9._-]{0,80}\\.json$",
+          "description": "Fixed workflow file under the Skill references directory. Defaults to references/workflow.json."
+        },
+        "workflowHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Required canonical workflow hash: SHA-256 of the validated parsed workflow serialized with recursively sorted object keys (stable-json-v1). This is NOT the SHA-256 of raw file bytes. Obtain it from workflow_skill_inspect or workflow_export_skill."
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Sensitive values should use {env: VARIABLE_NAME} or {secretRef: {...}}. Runtime literals require allowPlaintextSensitive=true."
+        },
+        "parameterSetId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$",
+          "description": "One-time parameter set from the shared workflow-input spool. Mutually exclusive with parameters."
+        },
+        "allowPlaintextSensitive": {
+          "type": "boolean",
+          "default": false,
+          "description": "Explicitly accept plaintext sensitive runtime parameters entering the MCP request path. They are still excluded from workflow/run persistence."
+        },
+        "totalTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000,
+          "default": 300000
+        },
+        "confirmSensitive": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "session"
+      ]
+    }
+  },
+  {
+    "name": "workflow_resume",
+    "description": "Resume a workflow waiting for manual challenge handling. Explicitly retry the waiting step or continue after the user completed it.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$"
+        },
+        "session": {
+          "type": "string",
+          "description": "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "retry",
+            "continue"
+          ]
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Parameters must be supplied again; sensitive runtime literals require allowPlaintextSensitive=true."
+        },
+        "parameterSetId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$",
+          "description": "One-time parameter set retained while the run waits for manual challenge handling."
+        },
+        "allowPlaintextSensitive": {
+          "type": "boolean",
+          "default": false,
+          "description": "Explicitly accept plaintext sensitive runtime parameters entering the MCP request path."
+        },
+        "totalTimeoutMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000,
+          "default": 300000
+        },
+        "confirmSensitive": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "runId",
+        "action",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "workflow_import",
+    "description": "Import a validated self-contained browser-workflow-* Skill into local workflow storage using its SHA-256. No arbitrary paths are accepted.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "skill": {
+          "type": "string"
+        },
+        "workflowHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Required canonical workflow hash: SHA-256 of the validated parsed workflow serialized with recursively sorted object keys (stable-json-v1). This is NOT the SHA-256 of raw file bytes. Obtain it from workflow_skill_inspect or workflow_export_skill."
+        },
+        "overwrite": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "skill",
+        "workflowHash",
+        "confirm"
+      ]
+    }
+  },
+  {
+    "name": "workflow_run_list",
+    "description": "List recent persisted workflow runs without exposing parameter values.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  {
+    "name": "workflow_run_result",
+    "description": "Read a persisted workflow run, including step timing, attempts, status, errors, and redacted outputs.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runId": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$"
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    }
+  },
+  {
+    "name": "workflow_export_skill",
+    "description": "Export a self-contained workflow Skill with schema validation and a pinned SHA-256.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "overwrite": {
+          "type": "boolean",
+          "default": false
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
+        }
+      },
+      "required": [
+        "name",
+        "confirm"
+      ]
+    }
+  }
+]

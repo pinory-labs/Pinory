@@ -141,3 +141,22 @@ test("workspace files can be handed to an App and released without a source App"
   assert.throws(() => consumeFileHandoff(handoff.id, target, directory), /unavailable|expired/);
   assert.equal(readFileSync(join(directory, "handoff.txt"), "utf8"), "workspace original");
 });
+
+test("installed package source can be inspected/downloaded but private files stay blocked", async t => {
+  const origin = await serve(t), pkg = join(directory, ".pi/apps/code-fixture");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, "app.json"), JSON.stringify({ id: "code-fixture" }));
+  writeFileSync(join(pkg, "runtime.mjs"), "export const fixture = 42;");
+  writeFileSync(join(pkg, "auth.json"), '{"secret":"must-not-be-exposed"}');
+  for (const operation of ["inspect", "download"]) {
+    const query = `${origin}/api/attachments?operation=${operation}&projectId=p&path=`;
+    const response = await fetch(query + encodeURIComponent(".pi/apps/code-fixture/runtime.mjs"));
+    assert.equal(response.status, 200, await response.clone().text());
+    if (operation === "download") assert.equal(await response.text(), "export const fixture = 42;");
+    for (const path of [".pi/apps/code-fixture/auth.json", ".pi/settings.json"]) {
+      const denied = await fetch(query + encodeURIComponent(path));
+      assert.notEqual(denied.status, 200);
+      assert.doesNotMatch(await denied.text(), /must-not-be-exposed/);
+    }
+  }
+});

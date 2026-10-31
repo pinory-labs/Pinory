@@ -37,7 +37,7 @@ export async function handleMemory(request: ExtensionServerApiRequest): Promise<
     case "cancel": await cancel(host, String(body.id)); return { success: true };
     case "decide": await decide(host, String(body.id), body.approve === true); return { success: true };
     case "search": {
-      await indexHistory(root(host.data), join(host.agentDir, "sessions"), host.cwd, request.signal);
+      await indexHistory(root(host.data), join(host.cwd, ".pi", "sessions"), host.cwd, request.signal);
       return JSON.parse(JSON.stringify(await searchHistory(root(host.data), String(body.query ?? ""))));
     }
     default: throw new Error("Unknown memory operation");

@@ -45,7 +45,7 @@ export function listProjectDirectory(
   const offset = clampInteger(options.cursor, 0, Number.MAX_SAFE_INTEGER, 0);
   const limit = clampInteger(options.limit, 1, maximumDirectoryPageSize, defaultDirectoryPageSize);
   const entries = readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => !entry.isSymbolicLink() && ![".pi", ".git"].includes(entry.name.toLowerCase()) && (showHidden || !isHiddenEntry(entry.name)))
+    .filter((entry) => !entry.isSymbolicLink() && (showHidden || !isHiddenEntry(entry.name)))
     .sort(compareDirectoryEntries);
   const page = entries.slice(offset, offset + limit).map((entry) => projectFileFromEntry(projectDir, directory, entry));
   const nextOffset = offset + page.length;
@@ -87,7 +87,7 @@ export function searchProjectFiles(
     children.sort(compareDirectoryEntries);
     for (const entry of children) {
       scanned += 1;
-      if (!options.showHidden && isHiddenEntry(entry.name) && entry.name !== ".pi") continue;
+      if (!options.showHidden && isHiddenEntry(entry.name)) continue;
       const childPath = resolve(directory, entry.name);
       const item = projectFileFromEntry(projectDir, directory, entry);
       if (entry.name.toLocaleLowerCase().includes(normalizedQuery)) {
@@ -318,7 +318,7 @@ function compareDirectoryEntries(a: Dirent, b: Dirent): number {
 }
 
 function isHiddenEntry(name: string): boolean {
-  return name.startsWith(".");
+  return name !== ".pi" && name.startsWith(".");
 }
 
 function clampInteger(value: number | undefined, min: number, max: number, fallback: number): number {

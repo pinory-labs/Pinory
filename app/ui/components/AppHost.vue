@@ -37,6 +37,7 @@ import { measureAppLayout } from "../../shared/app-layout";
 import { observeHostKeyboard, readHostKeyboardState } from "../app/keyboard-state";
 import { AppEventUnavailable, watchAppEventChannel } from "../app/app-events";
 import { browserCapabilities, registerAppBack, appBackStates, launchDialog } from "../app/app-platform";
+import { createClientId } from "../app/client-id";
 import type { AppOpenTarget, PlatformCapabilities, PlatformFile } from "../../../resources/extension-runtime/platform-contract";
 const props = defineProps<{ connection: AppConnection; exclusive?: boolean; agentPanel?: boolean; projectId: string; projectPath: string; sessionId?: string; sessionPending?: boolean; navigation?: Record<string, unknown>; dark?: boolean; active?: boolean; refreshKey?: number; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload"; platform?: "desktop" | "mobile"; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration; mobileImmersive?: boolean; overlayOpen?: boolean; menuOpen?: boolean; dirty?: boolean; fileDeliveries?: AppFileDelivery[]; openDocument?: (file: import("../../shared/apps").AppDocumentOpen, signal: AbortSignal) => Promise<unknown>; openTarget?: (target: AppOpenTarget) => Promise<void>; openAgent?: (sessionId?: string) => Promise<void>; openFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>; requestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen"> }>();
 const emit = defineEmits<{ ready: []; close: []; compose: [text: string]; dirty: [value: boolean]; invalidated: [message: string]; connectionRecovered: [previous: AppConnection, replacement: AppConnection]; details: [message?: string]; agentWork: [work: Record<string, unknown>]; shareFile: [prompt: AppSharePrompt]; shareFileCancel: [requestId: string]; chat: []; reload: []; refresh: []; clearSession: []; menuOpen: [value: boolean] }>();
@@ -551,7 +552,7 @@ async function mount() {
       await exitBrowserFullscreen();
       const signal = AbortSignal.any([controller.signal, extra.mcpReq.signal]);
       const targetsResult = await api("file-handoff", { action: "targets", origin }, signal);
-      const requestId = crypto.randomUUID();
+      const requestId = createClientId();
       const promptFile = {
         name: file.name,
         mimeType: typeof file.mimeType === "string" ? file.mimeType : "application/octet-stream",

@@ -8,11 +8,12 @@ try {
     options.env = { ...runtimeEnvironment(options.layout, options.env),
       // These paths are supplied by the host's scope allocator, not the installation layout.
       PINORY_AGENT_DIR: options.env.PINORY_AGENT_DIR, PINORY_PROJECT_DIR: options.env.PINORY_PROJECT_DIR };
-    ensureRuntimeLayout(options.layout);
+    ensureRuntimeLayout(options.layout, { commands: false });
   }
   const result = await prepareExtensionEnvironment({ ...options, run: executeProcess });
   process.stdout.write(JSON.stringify(result));
 } catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
+  console.error(JSON.stringify({ message: error instanceof Error ? error.message : String(error), code: error.code,
+    stage: error.stage, directory: error.directory, networkRequired: error.networkRequired }));
   process.exitCode = 1;
 }

@@ -43,7 +43,7 @@ test("queued work cancels before creating a session and freezes a copy of its co
   assert.equal(cancelled.status, "cancelled"); assert.deepEqual(cancelled.context, { draft: "original" });
   await new Promise(resolve => setTimeout(resolve, 100));
   const result = readExtensionWork(projectDir, work.id); assert.equal(result.status, "cancelled"); assert.equal(result.sessionId, work.sessionId); assert.ok(work.sessionId);
-  assert.equal(getRpcSession(work.sessionId), undefined); assert.equal(await resolveSessionPath(work.sessionId), null);
+  assert.equal(getRpcSession(work.sessionId), undefined); assert.equal(await resolveSessionPath(work.sessionId, projectDir), null);
   assert.throws(() => readExtensionWork(join(root, "other"), work.id), /unavailable/);
 });
 test("invalid and oversized requests fail before acceptance", () => {
@@ -58,7 +58,7 @@ test("capturing has no session side effects and cancelled replies consume the or
   const context = { selected: { path: "a.txt" } }, sessionId = randomUUID();
   const origin = captureExtensionOrigin({ ...owner, sessionId, createSession: true, context });
   context.selected.path = "b.txt";
-  assert.equal(getRpcSession(sessionId), undefined); assert.equal(await resolveSessionPath(sessionId), null);
+  assert.equal(getRpcSession(sessionId), undefined); assert.equal(await resolveSessionPath(sessionId, root), null);
   const work = startExtensionWork({ ...owner, originId: origin.id, text: "reply" });
   assert.equal(work.sessionId, sessionId); assert.equal(work.originId, origin.id); assert.deepEqual(work.context, { selected: { path: "a.txt" } });
   assert.throws(() => startExtensionWork({ ...owner, originId: origin.id, text: "again" }), /unavailable/);
@@ -117,7 +117,7 @@ test("an existing-session target that is missing fails without creating or choos
   const sessionId = randomUUID(), origin = captureExtensionOrigin({ ...owner, sessionId });
   const work = startExtensionWork({ ...owner, originId: origin.id, text: "must not recreate" });
   const final = await settled(root, work.id); assert.equal(final.status, "failed"); assert.match(final.error!, /目标会话不存在/);
-  assert.equal(final.sessionId, sessionId); assert.equal(getRpcSession(sessionId), undefined); assert.equal(await resolveSessionPath(sessionId), null);
+  assert.equal(final.sessionId, sessionId); assert.equal(getRpcSession(sessionId), undefined); assert.equal(await resolveSessionPath(sessionId, root), null);
 });
 
 test("real Agent creates the exact blank target, accepts a live unpersisted target and preserves delayed reply context", { timeout: 90000 }, async () => {
@@ -132,12 +132,12 @@ test("real Agent creates the exact blank target, accepts a live unpersisted targ
     const work = startExtensionWork(options); options.text = "mutated"; options.sessionId = randomUUID(); options.context.draft = "changed";
     assert.equal(work.sessionId, sessionId);
     const final = await settled(projectDir, work.id, 60_000); assert.equal(final.status, "completed", final.error);
-    assert.equal(getRpcSession(sessionId)?.sessionId, sessionId); assert.ok(existsSync((await resolveSessionPath(sessionId))!));
+    assert.equal(getRpcSession(sessionId)?.sessionId, sessionId); assert.ok(existsSync((await resolveSessionPath(sessionId, projectDir))!));
     const userMessages = JSON.stringify(provider.requests.at(-1)?.messages.filter(message => message.role === "user"));
     assert.match(userMessages, /first app message/); assert.doesNotMatch(userMessages, /mutated|changed/);
     const blankId = randomUUID();
     await startRpcSession(blankId, "", projectDir, [], { newSessionId: blankId });
-    assert.equal(await resolveSessionPath(blankId), null);
+    assert.equal(await resolveSessionPath(blankId, projectDir), null);
     const origin = captureExtensionOrigin({ ...own, sessionId: blankId, context: { file: "before.txt" } });
     const reply = withSecurityContext({ projectDir, sessionId }, () => startExtensionWork({ ...own, originId: origin.id, text: "delayed app reply" }));
     const finished = await settled(projectDir, reply.id); assert.equal(finished.status, "completed", finished.error); assert.equal(finished.sessionId, blankId);
@@ -169,7 +169,7 @@ test("Agent and model permission blocks all generation paths without changing al
     const work = startExtensionWork({ ...own, text: "must not reach a model" });
     assert.match((await settled(projectDir, work.id)).error!, /禁止/);
     assert.equal(getRpcSession(work.sessionId!), undefined);
-    assert.equal(await resolveSessionPath(work.sessionId!), null);
+    assert.equal(await resolveSessionPath(work.sessionId!, projectDir), null);
     await assert.rejects(host.ai.generate(input), /禁止/);
     await assert.rejects(host.channel.runTextReply({ cwd: root, channelId: "test", participantId: "one", prompt: "blocked", timeoutMs: 1000 }), /禁止/);
     assert.equal(provider.requests.length, 0, "denied work sends no model request and consumes no tokens");

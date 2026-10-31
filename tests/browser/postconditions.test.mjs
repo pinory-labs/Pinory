@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-const { createPostconditionError, waitForPostcondition } = await import(`../../resources/extensions/pinory-browser/lib/postconditions.mjs?postconditions=${Date.now()}`);
+const { createPostconditionError, waitForPostcondition } = await import(`../../resources/apps/pinory-browser/lib/postconditions.mjs?postconditions=${Date.now()}`);
 
 test("postconditions require a stable match and keep re-sampling current state", async () => {
   const values = [false, true, false, true, true, true, true];

@@ -67,7 +67,7 @@ test("archives ordinary results and missing MCP artifacts, preserving Unicode an
   const image = { type: "image", data: "fixture", mimeType: "image/png" } as const;
   const messages = [
     toolResult("read", text, {}),
-    toolResult("powershell", text, { fullOutputPath: "untrusted-metadata-path" }),
+    toolResult("bash", text, { fullOutputPath: "untrusted-metadata-path" }),
     toolResult("codemode", text, { calls: [] }),
     toolResult("mcp-medium", text, {}),
     toolResult("mcp-missing", text, { mcpResultArtifactPath: ".pi/tmp/mcp-results/mcp-result-00000000-0000-4000-8000-000000000001.json" }),

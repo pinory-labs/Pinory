@@ -32,8 +32,8 @@ for (const processBackend of [false, true]) test(`HTTP ${processBackend ? "proce
   const id = processBackend ? "process-work" : "module-work", projectDir = join(root, id), packagePath = join(processBackend ? process.env.PINORY_HOME! : projectDir, ".pi/apps", id);
   mkdirSync(join(projectDir, ".pi"), { recursive: true });
   mkdirSync(packagePath, { recursive: true }); projects.push({ id, path: projectDir });
-  writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted", directoryRestriction: "project" });
-  const settings = (enabled: boolean) => writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({ pinory: { approvalMode: "trusted", directoryRestriction: "project" },
+  writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted", executionMode: "host-unrestricted" });
+  const settings = (enabled: boolean) => writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({ pinory: { approvalMode: "trusted" },
     apps: { entries: { [id]: { enabled: true, backgroundEnabled: enabled } } } }));
   settings(true); writeFileSync(join(packagePath, "index.html"), "<html>fixture</html>");
   const manifest = { id, lifecycle: "project", apps: [{ id: "main", label: id, entry: "index.html", connection: "page", instanceScope: "project" }],
@@ -53,7 +53,7 @@ for (const processBackend of [false, true]) test(`HTTP ${processBackend ? "proce
       ${processBackend ? `const r=await fetch(process.env.PINORY_HOST_URL+'/v1/call/'+method,{method:'POST',headers:{authorization:'Bearer '+process.env.PINORY_HOST_TOKEN,'content-type':'application/json','x-pinory-context':req.headers['x-pinory-context']||''},body:JSON.stringify(params)});if(!r.ok)throw new Error(await r.text());return (await r.json()).result;`
         : `const api=host.getPinoryHostApi(${JSON.stringify(id)},${JSON.stringify(projectDir)},'app');if(method==='background.schedule')return api.background.schedule(params);`}
     }
-    const data=${processBackend ? "process.env.PINORY_DATA_DIR" : JSON.stringify(join(projectDir, ".pi/data/app." + id))}; mkdirSync(data,{recursive:true});
+    const data=${processBackend ? "JSON.parse(process.env.PINORY_DATA_DIRS).default" : JSON.stringify(join(projectDir, ".pi/data/app." + id))}; mkdirSync(data,{recursive:true});
     async function handle(req,res) {
       let text='';for await(const c of req)text+=c;const body=JSON.parse(text||'{}');
       let result={pid:process.pid,stamp,running};
@@ -89,8 +89,8 @@ for (const processBackend of [false, true]) test(`HTTP ${processBackend ? "proce
     const resultFile = join(projectDir, ".pi/data/app." + id, "result.json");
     try { await waitFor(() => existsSync(resultFile)); }
     catch (error) {
-      const { DatabaseSync } = await import("node:sqlite"), { hostStateDir } = await import("./paths.ts");
-      const db = new DatabaseSync(join(hostStateDir, "background.sqlite"), { readOnly: true });
+      const { DatabaseSync } = await import("node:sqlite"), { projectBackgroundDb } = await import("./paths.ts");
+      const db = new DatabaseSync(projectBackgroundDb(projectDir), { readOnly: true });
       try { throw new Error(String(error) + JSON.stringify(db.prepare("SELECT state,error FROM executions").all())); }
       finally { db.close(); }
     }
@@ -132,7 +132,7 @@ for (const processBackend of [false, true]) test(`HTTP ${processBackend ? "proce
     assert.equal(JSON.parse(String((await resumedIdentity)[0])).callId, resumedMeta.callId);
     if (processBackend) {
       const otherDir = join(root, "second-project"); mkdirSync(join(otherDir, ".pi"), { recursive: true });
-      writeProjectRuntimeSettings(otherDir, { approvalMode: "trusted", directoryRestriction: "project" });
+      writeProjectRuntimeSettings(otherDir, { approvalMode: "trusted", executionMode: "host-unrestricted" });
       const otherView = openAppConnection(otherDir, "second", id + ":main");
       const other = new WebSocket(address.replace(connection.instanceId, otherView.instanceId), "fixture", { origin: "null" });
       try {

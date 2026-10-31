@@ -3,6 +3,9 @@ dist/
 build/
 .vite/
 reports/
+!reports/
+reports/**
+!reports/2026-10-31-project-container-supervisor-proposal.md
 .tmp-*/
 __pycache__/
 *.py[cod]

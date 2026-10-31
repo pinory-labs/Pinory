@@ -100,6 +100,9 @@ test("MCP cache fingerprint changes with plugin, config, and schema changes", ()
   assert.notEqual(first, mcpServerPlanFingerprint({ ...base, projectPath: "C:/projects/other" }));
   assert.equal(mcpServerSchemaFingerprint(base), mcpServerSchemaFingerprint({ ...base, projectPath: "C:/projects/other" }));
   assert.notEqual(first, mcpServerPlanFingerprint({ ...base, pluginVersion: "1.0.1" }));
+  for (const patch of [{ entry: "./changed.ts" }, { handler: "otherHandler" }]) {
+    assert.notEqual(first, mcpServerPlanFingerprint({ ...base, config: { ...base.config, ...patch } }));
+  }
   assert.notEqual(first, mcpServerPlanFingerprint({ ...base, config: { ...base.config, requestTimeoutMs: 120000 } }));
   assert.notEqual(first, mcpServerPlanFingerprint({
     ...base,
@@ -115,6 +118,7 @@ test("MCP cache preserves an empty tool list and rejects a schema hash mismatch"
   mkdirSync(pluginPath, { recursive: true });
   writeFileSync(join(pluginPath, "plugin.json"), JSON.stringify({ id: pluginId, name: "Empty", version: "1.0.0" }));
   writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { [pluginId]: { enabled: true } } } }));
+  writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "off" });
   const plan: McpServerPlan = {
     projectPath: root,
     pluginId,
@@ -133,9 +137,15 @@ test("MCP cache preserves an empty tool list and rejects a schema hash mismatch"
       connectionTimeoutMs: 10_000
     }
   };
-  writeFileSync(serverFile, emptyMcpServerSource(), "utf8");
+  const starts = join(root, "starts.log");
+  writeFileSync(serverFile, `import {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(starts)},'started;');\n` + emptyMcpServerSource(), "utf8");
   try {
-    const [refresh] = await refreshMcpToolCaches([plan], { force: true });
+    const [[refresh], [concurrent]] = await Promise.all([
+      refreshMcpToolCaches([plan], { force: true }),
+      refreshMcpToolCaches([plan], { force: true })
+    ]);
+    assert.deepEqual(concurrent, refresh);
+    assert.equal(readFileSync(starts, "utf8"), "started;", "Concurrent metadata requests must share one refresh");
     assert.equal(refresh?.success, true, JSON.stringify(refresh));
     assert.equal(refresh?.toolCount, 0);
     assert.deepEqual(readCachedMcpTools(plan), []);
@@ -184,7 +194,7 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
     // This fixture explicitly starts its server in the global installation,
     // outside the project's business scope. Cache invalidation is tested here;
     // narrow-directory rejection has separate coverage.
-    writeProjectRuntimeSettings(project, { directoryRestriction: "unrestricted" });
+    writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
     writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
       plugins: { entries: { [pluginId]: { enabled: true } } }
     }), "utf8");
@@ -260,6 +270,7 @@ for (const brokenKind of ["app", "plugin"] as const) {
       writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({
         apps: { entries: { [id]: { enabled: true } } }, plugins: { entries: { [id]: { enabled: true } } }
       }));
+      writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted", approvalMode: "off" });
       const settingsManager = SettingsManager.create(project, agentDir, { projectTrusted: true });
       const plans = (await collectMcpServerPlans({ cwd: project, agentDir, settingsManager })).filter(plan => plan.pluginId === id);
       assert.equal(plans.length, 2);

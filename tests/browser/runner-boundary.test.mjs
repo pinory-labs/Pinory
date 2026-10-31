@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnWithinRunner, terminateWithinRunner } from "../../resources/extensions/pinory-browser/lib/runner-boundary.mjs";
+import { spawnWithinRunner, terminateWithinRunner } from "../../resources/apps/pinory-browser/lib/runner-boundary.mjs";
 
 test("browser child launch fails closed when the host requires Runner ownership", () => {
   const previousRequired = process.env.PINORY_REQUIRE_RUNNER;

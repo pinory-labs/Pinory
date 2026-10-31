@@ -4,6 +4,8 @@
 
 ## 使用 Pinory
 
+通用、权限、模型、扩展设置分别在中栏打开，侧栏设置菜单也分别提供通用、权限入口。顶部返回或关闭会回到原来的聊天或 App；Web App 也可用底栏“关闭”或系统返回关闭当前设置页。有未保存的修改时会先询问，原 App 保持打开。
+
 | 要做什么 | 阅读 |
 | --- | --- |
 | 安装、启动与部署 | [项目说明](../README.md)、[启动与运行](startup-runtime.md)、[Docker](docker.md) |
@@ -47,6 +49,7 @@
 | 范围 | 阅读 |
 | --- | --- |
 | 安装目录、数据目录和运行环境 | [目录](directories.md)、[运行环境](runtime-environments.md)、[启动](startup-runtime.md) |
+| 配置或接入沙箱 | [沙箱适配器](sandbox-adapters.md) |
 | Pi 原生能力与宿主责任 | [Pi 运行时](pi-runtime.md)、[外部资源接入边界](compatibility.md) |
 | 模型选择、路由和媒体能力 | [模型路由](model-routing.md)、[模型与媒体接口参考](models.md) |
 | 消息事件与上下文 | [聊天流程](chat-flow.md)、[会话](sessions.md)、[提示词缓存](prompt-caching.md) |

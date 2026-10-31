@@ -1,18 +1,18 @@
 ARG NODE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
-COPY package.json pnpm-lock.yaml .npmrc ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
-RUN corepack enable \
-    && pnpm install --frozen-lockfile --ignore-scripts
+COPY scripts/pnpm.mjs ./scripts/pnpm.mjs
+RUN node scripts/pnpm.mjs install --frozen-lockfile --ignore-scripts
 
 FROM deps AS build
 COPY . .
-RUN pnpm run check
-RUN pnpm run build
+RUN node scripts/pnpm.mjs run check
+RUN node scripts/pnpm.mjs run build
 
 FROM deps AS production-deps
-RUN pnpm prune --prod --ignore-scripts
+RUN node scripts/pnpm.mjs prune --prod --ignore-scripts
 
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app

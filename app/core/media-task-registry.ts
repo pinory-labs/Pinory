@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { hostStateDir } from "./paths.ts";
+import { dirname, resolve } from "node:path";
+import { projectMediaTaskFile } from "./paths.ts";
 import { readMediaUsage, type MediaUsage } from "./media-usage.ts";
 
 export type MediaTaskKind = "image" | "video";
@@ -88,7 +88,7 @@ type MediaTaskStore = {
 };
 
 type MediaTaskRegistryOptions = {
-  storeFile?: string;
+  storeFile: string;
   now?: () => Date;
   schedule?: (work: () => void) => void;
   retentionMs?: number;
@@ -96,13 +96,12 @@ type MediaTaskRegistryOptions = {
 };
 
 const mediaTaskCustomType = "pinory.media-task";
-const defaultMediaTaskStoreFile = join(hostStateDir, "media-tasks.json");
 const defaultRetentionMs = 14 * 24 * 60 * 60_000;
 const defaultMaxRecords = 200;
 const maxPersistedErrorLength = 4_000;
 
 declare global {
-  var __pinoryMediaTaskRegistry: MediaTaskRegistry | undefined;
+  var __pinoryMediaTaskRegistries: Map<string, MediaTaskRegistry> | undefined;
 }
 
 export class MediaTaskRegistry {
@@ -115,8 +114,8 @@ export class MediaTaskRegistry {
   private readonly active = new Map<string, ActiveMediaTask>();
   private readonly deliveries = new Map<string, MediaTaskDelivery>();
 
-  constructor(options: MediaTaskRegistryOptions = {}) {
-    this.storeFile = options.storeFile ?? defaultMediaTaskStoreFile;
+  constructor(options: MediaTaskRegistryOptions) {
+    this.storeFile = options.storeFile;
     this.now = options.now ?? (() => new Date());
     this.schedule = options.schedule ?? ((work) => setImmediate(work));
     this.retentionMs = options.retentionMs ?? defaultRetentionMs;
@@ -474,13 +473,19 @@ export class MediaTaskRegistry {
   }
 }
 
-export function getMediaTaskRegistry(): MediaTaskRegistry {
-  globalThis.__pinoryMediaTaskRegistry ??= new MediaTaskRegistry();
-  return globalThis.__pinoryMediaTaskRegistry;
+export function getMediaTaskRegistry(projectDir: string): MediaTaskRegistry {
+  const key = process.platform === "win32" ? resolve(projectDir).toLowerCase() : resolve(projectDir);
+  const registries = globalThis.__pinoryMediaTaskRegistries ??= new Map();
+  let registry = registries.get(key);
+  if (!registry) {
+    registry = new MediaTaskRegistry({ storeFile: projectMediaTaskFile(projectDir) });
+    registries.set(key, registry);
+  }
+  return registry;
 }
 
-export function hasActiveMediaTaskForSession(sessionId: string): boolean {
-  return getMediaTaskRegistry().hasActiveForSession(sessionId);
+export function hasActiveMediaTaskForSession(sessionId: string, projectDir: string): boolean {
+  return getMediaTaskRegistry(projectDir).hasActiveForSession(sessionId);
 }
 
 export function createMediaTaskRequestHash(value: unknown): string {

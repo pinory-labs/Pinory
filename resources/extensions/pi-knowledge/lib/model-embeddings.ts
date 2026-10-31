@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { JsonObject, LoadedKnowledgeConfig } from "./types.ts";
 
 type StoredProviderConfig = {
@@ -57,7 +58,9 @@ async function resolveEmbeddingEndpoint(config: LoadedKnowledgeConfig): Promise<
   if (!providerName || !modelId) {
     throw new Error("知识库 embedding 模型未配置");
   }
-  const modelsConfig = await readModelsConfig(join(config.agentDir, "models.json"));
+  const systemModelsPath = resolve(dirname(fileURLToPath(import.meta.url)), "../../../models.json");
+  const projectModelsPath = join(config.projectDir, ".pi", "models.json");
+  const modelsConfig = await readModelsConfig([systemModelsPath, join(config.agentDir, "models.json"), projectModelsPath]);
   const capabilityModel = modelsConfig.embeddingModels.find((item) => capabilityModelKey(item) === config.embeddingModel);
   if (capabilityModel) {
     return resolveCapabilityEmbeddingEndpoint(capabilityModel, modelsConfig.providers);
@@ -146,10 +149,13 @@ async function requestEmbeddingBatch(endpoint: EmbeddingEndpoint, texts: string[
   return rows.map((row) => normalizeVector(row.vector));
 }
 
-async function readModelsConfig(filePath: string): Promise<ModelsConfigData> {
-  const raw = await readFile(filePath, "utf8").catch(() => "");
-  if (!raw) return { providers: {}, embeddingModels: [] };
-  const parsed = parseJsonObject(stripJsonComments(raw));
+async function readModelsConfig(filePaths: string[]): Promise<ModelsConfigData> {
+  const parsed = {} as JsonObject;
+  for (const filePath of filePaths) {
+    const raw = await readFile(filePath, "utf8").catch(() => "");
+    if (!raw) continue;
+    mergeModelConfig(parsed, parseJsonObject(stripJsonComments(raw)));
+  }
   const providers = isRecord(parsed.providers) ? parsed.providers : {};
   const result: Record<string, StoredProviderConfig> = {};
   for (const [name, value] of Object.entries(providers)) {
@@ -169,6 +175,13 @@ async function readModelsConfig(filePath: string): Promise<ModelsConfigData> {
     providers: result,
     embeddingModels: readCapabilityEmbeddingModels(parsed)
   };
+}
+
+function mergeModelConfig(target: JsonObject, source: JsonObject): void {
+  for (const [key, value] of Object.entries(source)) {
+    if (isRecord(value) && isRecord(target[key])) mergeModelConfig(target[key] as JsonObject, value);
+    else target[key] = value;
+  }
 }
 
 function readStoredModel(value: JsonObject): StoredModelConfig {

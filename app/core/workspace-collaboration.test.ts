@@ -1,69 +1,110 @@
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, renameSync, existsSync, truncateSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, renameSync, existsSync, truncateSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceAccessStore, workspaceAccess } from "./workspace-access.ts";
 import { AgentWorkLimits } from "./agent-work-limits.ts";
 import { CollaborationManager } from "./collaboration.ts";
-import { addProject } from "./project-store.ts";
+import { addProject, deleteProject, listProjects } from "./project-store.ts";
 import { evaluateExecutionRequest, resolveExecutionContext } from "./execution-policy.ts";
 import { withSecurityContext } from "./security/context.ts";
 import { workspaceReadPage, assertCooperationFilePath } from "./pi-extensions/collaboration/index.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { workspaceFiles } from "./workspace-files.ts";
 import { fileVersion } from "../../resources/extension-runtime/server-files.ts";
-import { hostStateDir, appHomeDir } from "./paths.ts";
-import { sessionDir,sessionTrashDir } from './paths.ts';
+import { projectSessionDir, projectSessionTrashDir } from './paths.ts';
 import { archiveCooperationSession, archiveSessionFile } from './session-deletion.ts';
+import { flushSecurityAuditLogs } from "./security/audit.ts";
 
-// The runner supplies an isolated PINORY_HOME. Keep even fixtures beneath it.
-function fixture(){mkdirSync(appHomeDir,{recursive:true});const root=mkdtempSync(join(appHomeDir,"workspace-test-"));const a=join(root,"a"),b=join(root,"b"),shared=join(root,"shared");for(const path of [a,b,shared])mkdirSync(path,{recursive:true});return{root,a,b,shared};}
+const fixtureRoots: string[] = [];
+const fixtureProjects = new Set<string>();
+after(async () => {
+  await flushSecurityAuditLogs();
+  for (const id of fixtureProjects) if (listProjects().some(project => project.id === id)) deleteProject(id, "keepData");
+  for (const root of fixtureRoots) rmSync(root, { recursive: true, force: true });
+});
+
+function registerProject(path: string) {
+  const project = addProject(path);
+  fixtureProjects.add(project.id);
+  return project;
+}
+function fixture(){const root=mkdtempSync(join(tmpdir(),"pinory-workspace-test-"));fixtureRoots.push(root);const a=join(root,"a"),b=join(root,"b"),shared=join(root,"shared");for(const path of [a,b,shared])mkdirSync(path,{recursive:true});return{root,a,b,shared};}
+
+test("malformed sharing records are rejected",()=>{
+  const f=fixture(),file=join(f.root,"permissions.json");
+  for(const resources of [null,{},"invalid"]){
+    writeFileSync(file,JSON.stringify({resources}));
+    const store=new WorkspaceAccessStore(file);
+    assert.throws(()=>store.list(f.a),/共享设置无效/);
+  }
+});
+
 test("shares grant only the selected original and enforce latest purpose and own-data ceilings",async()=>{
-  mkdirSync(hostStateDir,{recursive:true});const f=fixture(),file=join(f.shared,"document.txt");writeFileSync(file,"base");
+  const f=fixture(),file=join(f.shared,"document.txt");writeFileSync(file,"base");
   const store=new WorkspaceAccessStore(join(f.root,"permissions.json"));
-  let resource=store.save({name:"one",path:file,participants:[{projectId:"a",projectPath:f.a,access:"read"}]});
+  let resource=store.save(f.a,{name:"one",path:file,participants:[{projectId:"a",projectPath:f.a,access:"read"}]});
   assert.equal(store.sharedAccess(f.a,file),"read");assert.equal(store.sharedAccess(f.b,file),undefined);assert.equal(store.sharedAccess(f.a,join(f.shared,"sibling.txt")),undefined);
-  assert.throws(()=>store.save({...resource,revision:0,name:"changed"}),/变化/);
-  store.remove(resource.id,resource.revision);assert.equal(store.sharedAccess(f.a,file),undefined);
-  const projectA=addProject(f.a),projectB=addProject(f.b);writeProjectRuntimeSettings(f.a,{directoryRestriction:"project",approvalMode:"trusted"});
-  resource=workspaceAccess.save({name:"shared",path:f.shared,participants:[{projectId:projectA.id,projectPath:f.a,access:"read"},{projectId:projectB.id,projectPath:f.b,access:"edit"}]});
+  assert.throws(()=>store.save(f.a,{...resource,revision:0,name:"changed"}),/变化/);
+  store.remove(f.a,resource.id,resource.revision);assert.equal(store.sharedAccess(f.a,file),undefined);
+  const projectA=registerProject(f.a),projectB=registerProject(f.b);writeProjectRuntimeSettings(f.a,{executionMode: "project-isolated",approvalMode:"trusted"});
+  resource=workspaceAccess.save(f.a,{name:"shared",path:f.shared,participants:[{projectId:projectA.id,projectPath:f.a,access:"read"},{projectId:projectB.id,projectPath:f.b,access:"edit"}]});
+  assert.ok(existsSync(join(f.a,".pi","pinory","workspace-access.json")));
+  assert.equal(existsSync(join(f.b,".pi","pinory","workspace-access.json")),false);
+  assert.equal(workspaceAccess.list(f.b).some(item=>item.id===resource.id),true);
+  assert.throws(()=>workspaceAccess.save(f.b,resource),/来源项目管理/);
   const request={projectDir:f.a,source:"pi" as const,capability:"file-read" as const,operation:"test",resource:file};
   assert.equal(evaluateExecutionRequest(request).effect,"allow");assert.equal(evaluateExecutionRequest({...request,capability:"file-write"}).effect,"deny");
+  const sharedPrivate=join(f.shared,".pi","secret.txt");mkdirSync(join(f.shared,".pi"),{recursive:true});writeFileSync(sharedPrivate,"private");
+  assert.equal(evaluateExecutionRequest({...request,resource:sharedPrivate}).effect,"deny");
   const readLocations=await workspaceFiles(f.a,{action:"locations"}) as {locations:Array<{path:string;access:string}>};assert.equal(readLocations.locations.find(l=>l.path===f.shared)?.access,"read");
   const constrainedLocations=await withSecurityContext({projectDir:f.a,constraints:{readOnly:true}},()=>workspaceFiles(f.a,{action:"locations"})) as {locations:Array<{access:string}>};assert.ok(constrainedLocations.locations.every(l=>l.access==='read'));
-  workspaceAccess.setFileMode(f.a,{kind:"plugin",id:"sample"},"own");
-  assert.equal(evaluateExecutionRequest({...request,source:"plugin",extensionId:"sample",extensionKind:"plugin"}).effect,"deny");
-  resource=workspaceAccess.save({...resource,participants:resource.participants.map(p=>({...p,access:"edit"}))});
+  assert.equal(evaluateExecutionRequest({...request,source:"plugin",extensionId:"sample",extensionKind:"plugin"}).effect,"allow");
+  resource=workspaceAccess.save(f.a,{...resource,participants:resource.participants.map(p=>({...p,access:"edit"}))});
   assert.equal(evaluateExecutionRequest({...request,capability:"file-write"}).effect,"allow");
-  workspaceAccess.remove(resource.id,resource.revision);assert.equal(evaluateExecutionRequest(request).effect,"deny");
+  workspaceAccess.remove(f.a,resource.id,resource.revision);assert.equal(evaluateExecutionRequest(request).effect,"deny");
+});
+test("isolated runners get stable shared mount targets with the widest current grant",()=>{
+  const f=fixture(),file=join(f.shared,"mount.txt");writeFileSync(file,"shared");
+  const store=new WorkspaceAccessStore(join(f.root,"mounts.json"));
+  const resource=store.save(f.a,{name:"mount",path:file,participants:[{projectId:"a",projectPath:f.a,access:"read"}]});
+  const first=store.mounts(f.a);
+  assert.equal(first.length,1);assert.equal(first[0]!.access,"read");assert.match(first[0]!.target,/^\/pinory\/shared\/[a-f0-9]{24}$/);
+  const updated=store.save(f.a,{...resource,participants:[{projectId:"a",projectPath:f.a,access:"edit"}]});
+  const second=store.mounts(f.a);
+  assert.deepEqual(second.map(({source,target,access})=>({source,target,access})),[{source:file,target:first[0]!.target,access:"write"}]);
+  assert.deepEqual(store.hostPathFromMount(f.a, `${first[0]!.target}/nested`), undefined);
+  assert.equal(updated.revision,2);
 });
 test("unavailable, replaced and linked share roots never expand access",()=>{
   const f=fixture(),store=new WorkspaceAccessStore(join(f.root,"permissions.json"));
-  store.save({name:"folder",path:f.shared,participants:[{projectId:"a",projectPath:f.a,access:"edit"}]});
+  store.save(f.a,{name:"folder",path:f.shared,participants:[{projectId:"a",projectPath:f.a,access:"edit"}]});
   renameSync(f.shared,f.shared+"-old");writeFileSync(f.shared,"now a file");assert.equal(store.sharedAccess(f.a,f.shared),undefined);
-  const linked=join(f.root,"linked");symlinkSync(f.b,linked,"junction");assert.throws(()=>store.save({name:"link",path:linked,participants:[{projectId:"a",projectPath:f.a,access:"edit"}]}));
-  const privateDir=join(f.a,".pi","data");mkdirSync(privateDir,{recursive:true});assert.throws(()=>store.save({name:"private",path:privateDir,participants:[{projectId:"a",projectPath:f.a,access:"read"}]}),/内部|私有/);
+  const linked=join(f.root,"linked");symlinkSync(f.b,linked,"junction");assert.throws(()=>store.save(f.a,{name:"link",path:linked,participants:[{projectId:"a",projectPath:f.a,access:"edit"}]}));
+  const privateDir=join(f.a,".pi","data");mkdirSync(privateDir,{recursive:true});assert.throws(()=>store.save(f.a,{name:"private",path:privateDir,participants:[{projectId:"a",projectPath:f.a,access:"read"}]}),/内部|私有/);
 });
 test("replacing a shared folder with another folder does not preserve its grant",()=>{
   const f=fixture(),store=new WorkspaceAccessStore(join(f.root,"permissions.json"));
-  store.save({name:"folder",path:f.shared,participants:[{projectId:"a",projectPath:f.a,access:"edit"}]});
+  store.save(f.a,{name:"folder",path:f.shared,participants:[{projectId:"a",projectPath:f.a,access:"edit"}]});
   renameSync(f.shared,f.shared+"-old");mkdirSync(f.shared);writeFileSync(join(f.shared,"new.txt"),"private");
   assert.equal(store.sharedAccess(f.a,join(f.shared,"new.txt")),undefined);
 });
 test("an own-data ancestor cannot borrow another extension's private data",()=>{
-  const f=fixture();writeProjectRuntimeSettings(f.a,{directoryRestriction:"project",approvalMode:"trusted"});
-  workspaceAccess.setFileMode(f.a,{kind:"plugin",id:"outer"},"own");
+  const f=fixture();writeProjectRuntimeSettings(f.a,{executionMode: "project-isolated",approvalMode:"trusted"});
   const root=join(f.a,".pi","data","plugin.inner");mkdirSync(root,{recursive:true});
   const request={projectDir:f.a,source:"plugin" as const,capability:"file-read" as const,resource:join(root,"one.txt"),extensionId:"inner",extensionKind:"plugin" as const,directoryRoot:root,chain:[{kind:"plugin" as const,id:"outer"},{kind:"plugin" as const,id:"inner"}]};
   assert.equal(evaluateExecutionRequest(request).effect,"deny");
   const inherited=withSecurityContext({projectDir:f.a,constraints:{readOnly:true},chain:[{kind:"project",id:f.a}]},()=>resolveExecutionContext({...request,capability:"file-write" as const}));
   assert.equal(evaluateExecutionRequest(inherited).effect,"deny");
 });
-test("recursive mutation preflights private children and never partially deletes a project",async()=>{
+test("recursive project mutation includes .pi while read-only tasks and project roots stay protected",async()=>{
   const f=fixture(),folder=join(f.a,"business"),privateDir=join(folder,".pi");mkdirSync(privateDir,{recursive:true});writeFileSync(join(folder,"keep.txt"),"original");writeFileSync(join(privateDir,"secret"),"private");writeProjectRuntimeSettings(f.a,{approvalMode:"trusted"});
-  await assert.rejects(workspaceFiles(f.a,{action:"delete",path:folder}),/私有|内部/);
+  await assert.rejects(withSecurityContext({ projectDir: f.a, constraints: { readOnly: true } }, () => workspaceFiles(f.a,{action:"delete",path:folder})),/只允许读取|只读/);
   assert.equal(readFileSync(join(folder,"keep.txt"),"utf8"),"original");
+  await workspaceFiles(f.a,{action:"delete",path:folder});
+  assert.equal(existsSync(folder),false);
   await assert.rejects(workspaceFiles(f.a,{action:"delete",path:f.a}),/根目录/);
 });
 test("large tool file reads page without dropping Unicode or returning the full document",()=>{
@@ -72,7 +113,7 @@ test("large tool file reads page without dropping Unicode or returning the full 
   assert.equal(restored,text);
 });
 test("host collaboration tickets bind installation and message; cancellation releases dependency waiters",async()=>{
-  const f=fixture(),a=addProject(f.a),b=addProject(f.b),caller={projectId:a.id,sessionId:"source",source:{kind:"agent" as const,id:"project-agent"}};
+  const f=fixture(),a=registerProject(f.a),b=registerProject(f.b),caller={projectId:a.id,sessionId:"source",source:{kind:"agent" as const,id:"project-agent"}};
   let firstStarted!:()=>void;const started=new Promise<void>(r=>firstStarted=r);
   const manager=new CollaborationManager(join(f.root,"tasks"),async(_task,branch,_prompt,signal)=>{firstStarted();await new Promise<void>((_r,reject)=>{signal.addEventListener('abort',()=>reject(signal.reason),{once:true});});return branch.key;});
   const selection={projects:[{projectId:b.id,purpose:"read" as const}]};const ticket=manager.prepare(caller,selection);
@@ -98,7 +139,7 @@ test("Agent slots skip a saturated project and release aborted waiters",async()=
   const limiter=new AgentWorkLimits(2,1),signal=new AbortController(),a=await limiter.acquire("a",signal.signal);const queued=new AbortController();const second=limiter.acquire("a",queued.signal);const rejected=assert.rejects(second);const b=await limiter.acquire("b",signal.signal);assert.deepEqual(limiter.status(),{running:2,queued:1});queued.abort();await rejected;b();a();a();assert.deepEqual(limiter.status(),{running:0,queued:0});
 });
 test("collaboration batches are idempotent, respect dependencies and paginate artifacts losslessly",async()=>{
-  const f=fixture(),a=addProject(f.a),b=addProject(f.b),calls:string[]=[];const full="abc你好🙂".repeat(6000);
+  const f=fixture(),a=registerProject(f.a),b=registerProject(f.b),calls:string[]=[];const full="abc你好🙂".repeat(6000);
   const manager=new CollaborationManager(join(f.root,"tasks"),async(_task,branch,prompt,_signal,usage)=>{calls.push(branch.key);if(branch.key==="second")assert.match(prompt,/前置结果/);usage({input:10,output:5,cacheRead:20,cacheWrite:0,cost:0,requests:1});return full;});
   const caller={projectId:a.id,sessionId:"source-session",source:{kind:"agent" as const,id:"project-agent"}},selection={projects:[{projectId:b.id,purpose:"read" as const}]};
   writeProjectRuntimeSettings(f.a,{approvalMode:"manual"});
@@ -111,7 +152,7 @@ test("collaboration batches are idempotent, respect dependencies and paginate ar
   assert.throws(()=>manager.assertCaller(saved,{...caller,sessionId:"another"}),/来源/);
 });
 test("stopping cooperation revokes execution and restart does not replay work",async()=>{
-  const f=fixture(),a=addProject(f.a),b=addProject(f.b),caller={projectId:a.id,sessionId:"session",source:{kind:"agent" as const,id:"project-agent"}};
+  const f=fixture(),a=registerProject(f.a),b=registerProject(f.b),caller={projectId:a.id,sessionId:"session",source:{kind:"agent" as const,id:"project-agent"}};
   const manager=new CollaborationManager(join(f.root,"tasks"),async(task,branch)=>{manager.checkExecution(task.id,branch.id,f.b);manager.cancel(task.id);assert.throws(()=>manager.checkExecution(task.id,branch.id,f.b),/停止|身份/);throw new Error("stopped");});
   const task=manager.create(caller,{projects:[{projectId:b.id,purpose:"read"}]},"message","work",true);await manager.dispatch(task.id,caller,[{key:"one",projectId:b.id,instruction:"read"}]);assert.equal(manager.read(task.id).status,"cancelled");
   const path=join(f.root,"tasks",task.id+".json"),interrupted=manager.read(task.id);interrupted.status="running";interrupted.branches[0]!.status="running";writeFileSync(path,JSON.stringify(interrupted));
@@ -119,7 +160,7 @@ test("stopping cooperation revokes execution and restart does not replay work",a
 });
 
 test("corrupt collaboration records do not prevent recovery of intact work",()=>{
-  const f=fixture(),a=addProject(f.a),b=addProject(f.b),directory=join(f.root,"tasks");
+  const f=fixture(),a=registerProject(f.a),b=registerProject(f.b),directory=join(f.root,"tasks");
   const manager=new CollaborationManager(directory,async()=>"unused"),caller={projectId:a.id,sessionId:"source",source:{kind:"agent" as const,id:"project-agent"}};
   const task=manager.create(caller,{projects:[{projectId:b.id,purpose:"read"}]},"valid","work",true);
   const corrupt=join(directory,randomUUID()+".json");writeFileSync(corrupt,"{broken");
@@ -128,7 +169,7 @@ test("corrupt collaboration records do not prevent recovery of intact work",()=>
 });
 
 test("history and artifact budgets evict finished records and retain unfinished work",async()=>{
-  const f=fixture(),a=addProject(f.a),b=addProject(f.b),directory=join(f.root,"tasks");
+  const f=fixture(),a=registerProject(f.a),b=registerProject(f.b),directory=join(f.root,"tasks");
   const manager=new CollaborationManager(directory,async()=>"result"),caller={projectId:a.id,sessionId:"source",source:{kind:"agent" as const,id:"project-agent"}},selection={projects:[{projectId:b.id,purpose:"read" as const}]};
   const old=manager.create(caller,selection,"old","old work",true);await manager.dispatch(old.id,caller,[{key:"old",projectId:b.id,instruction:"read"}]);
   const finished=manager.read(old.id),artifact=join(directory,finished.branches[0]!.id+".txt");
@@ -144,8 +185,8 @@ test("history and artifact budgets evict finished records and retain unfinished 
 });
 
 test('follow-ups reuse one participant session and dependency batches keep a shared original intact',async()=>{
-  const f=fixture(),c=join(f.root,'c');mkdirSync(c);const a=addProject(f.a),b=addProject(f.b),pc=addProject(c);
-  for(const path of [f.a,f.b,c])writeProjectRuntimeSettings(path,{approvalMode:'trusted',directoryRestriction:'project'});
+  const f=fixture(),c=join(f.root,'c');mkdirSync(c);const a=registerProject(f.a),b=registerProject(f.b),pc=registerProject(c);
+  for(const path of [f.a,f.b,c])writeProjectRuntimeSettings(path,{approvalMode:'trusted',executionMode: 'project-isolated'});
   const file=join(f.a,'new-essay.txt');writeFileSync(file,'Title\n');const caller={projectId:a.id,sessionId:'main',source:{kind:'agent' as const,id:'project-agent'}};
   const sessions:string[]=[],order:string[]=[];
   const manager=new CollaborationManager(join(f.root,'tasks'),async(task,branch,prompt)=>{
@@ -166,7 +207,7 @@ test('follow-ups reuse one participant session and dependency batches keep a sha
 });
 
 test('cooperation delivery never shares a directory, a private file or a source outside its scope',async()=>{
-  const f=fixture(),a=addProject(f.a),b=addProject(f.b);writeProjectRuntimeSettings(f.a,{approvalMode:'trusted',directoryRestriction:'project'});
+  const f=fixture(),a=registerProject(f.a),b=registerProject(f.b);writeProjectRuntimeSettings(f.a,{approvalMode:'trusted',executionMode: 'project-isolated'});
   const secret=join(f.a,'.pi','settings.json'),outside=join(f.shared,'outside.txt');writeFileSync(outside,'private');
   const manager=new CollaborationManager(join(f.root,'tasks'),async()=>{throw new Error('must not execute');}),caller={projectId:a.id,sessionId:'main',source:{kind:'agent' as const,id:'project-agent'}};
   const task=manager.create(caller,{projects:[{projectId:b.id,purpose:'edit'}]},'unsafe','inspect');
@@ -177,8 +218,8 @@ test('cooperation delivery never shares a directory, a private file or a source 
 });
 
 test('a rejected assignment batch cannot leave a new original delivered',async()=>{
-  const f=fixture(),a=addProject(f.a),b=addProject(f.b),file=join(f.a,'new.txt');writeFileSync(file,'original');
-  writeProjectRuntimeSettings(f.a,{approvalMode:'trusted',directoryRestriction:'project'});
+  const f=fixture(),a=registerProject(f.a),b=registerProject(f.b),file=join(f.a,'new.txt');writeFileSync(file,'original');
+  writeProjectRuntimeSettings(f.a,{approvalMode:'trusted',executionMode: 'project-isolated'});
   const calls:string[]=[],manager=new CollaborationManager(join(f.root,'tasks'),async(_task,branch)=>{calls.push(branch.key);return 'done';});
   const caller={projectId:a.id,sessionId:'main',source:{kind:'agent' as const,id:'project-agent'}},task=manager.create(caller,{projects:[{projectId:b.id,purpose:'edit'}]},'atomic','work');
   await manager.dispatch(task.id,caller,[{key:'existing',projectId:b.id,instruction:'original instruction'}]);
@@ -189,23 +230,23 @@ test('a rejected assignment batch cannot leave a new original delivered',async()
 test('delivery batches are atomic and deleting delivery preserves a permanent share',()=>{
   const f=fixture(),file=join(f.a,'one.txt'),secret=join(f.a,'.pi','private.txt');writeFileSync(file,'original');mkdirSync(join(f.a,'.pi'));writeFileSync(secret,'private');
   const store=new WorkspaceAccessStore(join(f.root,'permissions.json')),participants=[{projectId:'b',projectPath:f.b,access:'read' as const}];
-  store.save({name:'permanent',path:file,participants});const before=store.list();
-  assert.throws(()=>store.deliverFiles('task',[{path:file,participants:[{...participants[0]!,access:'edit'}]},{path:secret,participants}]),/内部|私有/);
+  store.save(f.a,{name:'permanent',path:file,participants});const before=store.list(f.a);
+  assert.throws(()=>store.deliverFiles('task',[{path:file,participants:[{...participants[0]!,access:'edit'}]},{path:secret,participants}],f.a),/内部|私有/);
   assert.deepEqual(store.list(),before);assert.equal(store.sharedAccess(f.b,file),'read');
-  store.deliverFiles('task',[{path:file,participants:[{...participants[0]!,access:'edit'}]}]);assert.equal(store.sharedAccess(f.b,file),'write');
-  store.removeDeliveries('task');assert.deepEqual(store.list(),before);assert.equal(store.sharedAccess(f.b,file),'read');assert.equal(readFileSync(file,'utf8'),'original');
+  store.deliverFiles('task',[{path:file,participants:[{...participants[0]!,access:'edit'}]}],f.a);assert.equal(store.sharedAccess(f.b,file),'write');
+  store.removeDeliveries('task',f.a);assert.deepEqual(store.list(f.a),before);assert.equal(store.sharedAccess(f.b,file),'read');assert.equal(readFileSync(file,'utf8'),'original');
 });
 
-test('session archival reparents children and tolerates unrelated damaged headers',async()=>{
-  mkdirSync(sessionDir,{recursive:true});const id=randomUUID(),file=join(sessionDir,`fixture_${id}.jsonl`),child=join(sessionDir,`fixture_${randomUUID()}.jsonl`),damaged=join(sessionDir,`fixture_${randomUUID()}.jsonl`),parent=join(sessionDir,`fixture_${randomUUID()}.jsonl`);
+test('session archival preserves child history and tolerates unrelated damaged headers',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pinory-session-archive-')),project=join(root,'project'),sessionDir=projectSessionDir(project);t.after(()=>rmSync(root,{recursive:true,force:true}));mkdirSync(sessionDir,{recursive:true});const id=randomUUID(),file=join(sessionDir,`fixture_${id}.jsonl`),child=join(sessionDir,`fixture_${randomUUID()}.jsonl`),damaged=join(sessionDir,`fixture_${randomUUID()}.jsonl`),parent=join(sessionDir,`fixture_${randomUUID()}.jsonl`);
   writeFileSync(file,JSON.stringify({type:'session',id,parentSession:parent})+'\n');
   writeFileSync(child,JSON.stringify({type:'session',id:randomUUID(),parentSession:file})+'\n');writeFileSync(damaged,'null\n');
   const archived=await archiveSessionFile(id,file);assert.ok(existsSync(archived));assert.equal(existsSync(file),false);
-  assert.equal(JSON.parse(readFileSync(child,'utf8').split('\n')[0]!).parentSession,parent);assert.equal(readFileSync(damaged,'utf8'),'null\n');
+  assert.equal(JSON.parse(readFileSync(child,'utf8').split('\n')[0]!).parentSession,file);assert.equal(readFileSync(damaged,'utf8'),'null\n');
 });
 
 test('delete waits for aborted work and cannot resurrect records or duplicate session deletion',async()=>{
-  const f=fixture(),a=addProject(f.a),b=addProject(f.b);let started!:()=>void,finished=false;const running=new Promise<void>(r=>started=r);
+  const f=fixture(),a=registerProject(f.a),b=registerProject(f.b);let started!:()=>void,finished=false;const running=new Promise<void>(r=>started=r);
   const manager=new CollaborationManager(join(f.root,'tasks'),async(_t,_b,_p,signal)=>{started();await new Promise<void>(resolve=>signal.addEventListener('abort',()=>{setTimeout(()=>{finished=true;resolve();},10);},{once:true}));return 'aborted result';});
   const caller={projectId:a.id,sessionId:'source',source:{kind:'agent' as const,id:'project-agent'}},task=manager.create(caller,{projects:[{projectId:b.id,purpose:'read'}]},'delete','work');
   const dispatch=manager.dispatch(task.id,caller,[{key:'one',projectId:b.id,instruction:'work'}]);await running;
@@ -214,13 +255,13 @@ test('delete waits for aborted work and cannot resurrect records or duplicate se
 });
 
 test('cooperation deletion archives only its own sessions and preserves main chat, originals and other shares',async()=>{
-  const f=fixture(),a=addProject(f.a),b=addProject(f.b),manager=new CollaborationManager(join(f.root,'tasks'),async()=> 'done');
+  const f=fixture(),a=registerProject(f.a),b=registerProject(f.b),manager=new CollaborationManager(join(f.root,'tasks'),async()=> 'done');
   const caller={projectId:a.id,sessionId:randomUUID(),source:{kind:'agent' as const,id:'project-agent'}},task=manager.create(caller,{projects:[{projectId:b.id,purpose:'read'}]},'archive','work');
   await manager.dispatch(task.id,caller,[{key:'one',projectId:b.id,instruction:'read'},{key:'two',projectId:b.id,instruction:'read'}]);
-  mkdirSync(sessionDir,{recursive:true});const branch=manager.read(task.id).branches[0]!,owned=join(sessionDir,`fixture_${branch.sessionId}.jsonl`),main=join(sessionDir,`fixture_${caller.sessionId}.jsonl`);
+  const targetSessions=projectSessionDir(f.b),mainSessions=projectSessionDir(f.a),branch=manager.read(task.id).branches[0]!;mkdirSync(targetSessions,{recursive:true});mkdirSync(mainSessions,{recursive:true});const owned=join(targetSessions,`fixture_${branch.sessionId}.jsonl`),main=join(mainSessions,`fixture_${caller.sessionId}.jsonl`);
   const header=(id:string)=>({type:'session',version:3,id,timestamp:new Date().toISOString(),cwd:f.b});
   writeFileSync(main,JSON.stringify(header(caller.sessionId))+'\n');
   writeFileSync(owned,[header(branch.sessionId),{type:'custom',id:'ownership',parentId:null,timestamp:new Date().toISOString(),customType:'pinory.collaboration',data:{taskId:task.id}}].map(x=>JSON.stringify(x)).join('\n')+'\n');
-  await assert.rejects(archiveCooperationSession(caller.sessionId,task.id),/不属于/);
-  await manager.remove(task.id,archiveCooperationSession);assert.equal(existsSync(owned),false);assert.equal(existsSync(join(sessionTrashDir,`fixture_${branch.sessionId}.jsonl`)),true);assert.ok(existsSync(main));
+  await assert.rejects(archiveCooperationSession(caller.sessionId,task.id,f.a),/不属于/);
+  await manager.remove(task.id,(sessionId,taskId,projectId)=>archiveCooperationSession(sessionId,taskId,projectId===b.id?f.b:f.a));assert.equal(existsSync(owned),false);assert.equal(existsSync(join(projectSessionTrashDir(f.b),`fixture_${branch.sessionId}.jsonl`)),true);assert.ok(existsSync(main));
 });

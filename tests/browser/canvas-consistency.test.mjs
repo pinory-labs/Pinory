@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { summarizeCanvasRuns } from "../../resources/extensions/pinory-browser/lib/canvas-consistency.mjs";
+import { summarizeCanvasRuns } from "../../resources/apps/pinory-browser/lib/canvas-consistency.mjs";
 
 function sample(hash = "same") {
   return {

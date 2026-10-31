@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { hostStateDir } from "./paths.ts";
+import { projectSecurityDir } from "./paths.ts";
 import type { ExecutionDecision, ExecutionRequest } from "./execution-policy.ts";
 import { redactSecurityText } from "./security/audit.ts";
 
@@ -10,11 +10,10 @@ export type ExecutionAuditEntry = {
   decision: ExecutionDecision;
 };
 
-const auditDir = join(hostStateDir, "audit");
-const auditFile = join(auditDir, "execution.jsonl");
-
 export function recordExecutionAudit(entry: ExecutionAuditEntry): void {
   try {
+    const auditDir = projectSecurityDir(entry.request.projectDir);
+    const auditFile = join(auditDir, "execution-audit.jsonl");
     mkdirSync(auditDir, { recursive: true });
     const request = entry.request;
     const safeEntry = {
@@ -23,6 +22,9 @@ export function recordExecutionAudit(entry: ExecutionAuditEntry): void {
       source: request.source,
       capability: request.capability,
       operation: request.operation,
+      extension: request.extensionId ? { kind: request.extensionKind, id: request.extensionId } : undefined,
+      cwd: request.constraints?.cwd ? redactSecurityText(request.constraints.cwd) : undefined,
+      allowedRoots: entry.decision.effect === "deny" ? request.constraints?.roots?.slice(0, 8).map(root => redactSecurityText(root)) : undefined,
       resource: request.resource ? redactSecurityText(request.resource) : undefined,
       networkHost: request.networkHost ? redactSecurityText(request.networkHost) : undefined,
       background: request.background === true,
@@ -38,6 +40,6 @@ export function recordExecutionAudit(entry: ExecutionAuditEntry): void {
   }
 }
 
-export function executionAuditPath(): string {
-  return auditFile;
+export function executionAuditPath(projectDir: string): string {
+  return join(projectSecurityDir(projectDir), "execution-audit.jsonl");
 }

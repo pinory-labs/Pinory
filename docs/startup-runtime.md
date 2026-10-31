@@ -44,6 +44,8 @@ http://127.0.0.1:30142
 
 开发模式的 Vite 不监视 `PINORY_HOME`（默认 `userdata`）。用户会话、项目文件和全局/项目插件都属于运行数据；把这些目录交给 Vite watcher 会在 Windows 持有大量目录句柄，并阻止插件事务把旧目录 rename 为 backup。排除运行数据不会影响前端源码 HMR。
 
+开发后端也不因源码或内置 App 文件变化自动重启。后端退出会结束它管理的项目 Worker 和浏览器任务，因此 `start.cmd` 与 `dev:server` 默认保持同一后端进程；修改后端代码后，先结束正在运行的任务，再手动重启服务。前端仍使用 Vite HMR。
+
 当前启动日志写入：
 
 ```text
@@ -53,19 +55,23 @@ http://127.0.0.1:30142
 
 ## 开发启动
 
-源码目录的 `start.cmd` 使用开发启动流程，发布包同名入口运行编译后的服务。`scripts/start-pinory.ps1` 先选择兼容 Node，必要时下载校验过的固定发行版，再由 `scripts/launch-pinory.mjs` 使用共享布局设置环境。启动前可设置 `PINORY_HOME`（默认 `userdata`）、`PINORY_RUNTIME_DIR`（默认 `runtime`）与 `PINORY_NODE`（显式解释器）；相对覆盖路径按安装目录解析。全局数据可以放在安装目录之外。
+源码目录的 `start.cmd` 使用开发启动流程，发布包同名入口运行编译后的服务。`scripts/start-pinory.ps1` 只负责找一个兼容 Node 启动 JavaScript；随后 `scripts/launch-pinory.mjs` 通过统一运行时解析器选最高兼容版本，并在需要时切换到该版本。启动前可设置 `PINORY_HOME`（默认 `userdata`）、`PINORY_RUNTIME_DIR`（默认 `runtime`）与 `PINORY_NODE`（显式解释器）；显式解释器优先。全局数据可以放在安装目录之外。
 
 ```cmd
-set PATH=%CD%\runtime\node;%PATH%
-runtime\node\corepack.cmd pnpm run server
-runtime\node\corepack.cmd pnpm run dev
+set PATH=%CD%\runtime\node\22.21.1\win32-x64;%PATH%
+if not defined PINORY_HOME set PINORY_HOME=%CD%\userdata
+set COREPACK_HOME=%PINORY_HOME%\.pi\cache\corepack
+runtime\node\22.21.1\win32-x64\node.exe scripts\pnpm.mjs run server
+runtime\node\22.21.1\win32-x64\node.exe scripts\pnpm.mjs run dev
 ```
 
 Linux 或系统 Node 环境：
 
 ```bash
-corepack pnpm run server
-corepack pnpm run dev
+export PINORY_HOME="${PINORY_HOME:-./userdata}"
+export COREPACK_HOME="$PINORY_HOME/.pi/cache/corepack"
+node scripts/pnpm.mjs run server
+node scripts/pnpm.mjs run dev
 ```
 
 默认端口：
@@ -79,7 +85,7 @@ corepack pnpm run dev
 
 启动器与 Core 使用同一运行环境解析器；运行时选择与私有依赖的完整规则见[多语言运行环境](runtime-environments.md)。Node 是宿主基础，Python 与其它工具按业务需要准备，不因启动 Pinory 就全部下载。
 
-`runtime/commands` 为 Agent 的 Python/pip、Go、Rust 等命令提供按需入口。只把选中的解释器和工具目录加入本次环境，不把所有版本或扩展私有环境加入公共 PATH。Git 和普通系统工具可使用系统 PATH；Windows Bash 的 GNU 工具只进入 Bash 环境，不覆盖 PowerShell/System32。
+`runtime/commands` 为 Agent 的 Python/pip、Go、Rust 等命令提供按需入口。只把选中的解释器和工具目录加入本次环境，不把所有版本或扩展私有环境加入公共 PATH。Agent 的统一命令入口是 Bash；Windows 使用 `runtime/bash/<版本>/win32-<架构>/usr/bin/bash.exe` 及其 MSYS 运行库，Linux/容器使用目标环境的 POSIX shell。
 
 Core 为后端、Agent、渠道和受管扩展补齐通用变量，如 `PI_CODING_AGENT_DIR`、`PI_CODING_AGENT_SESSION_DIR`、`PI_PACKAGE_DIR` 与 `PINORY_RESOURCES_DIR`。fd/rg 使用随包工具、便携 `runtime/tools` 或系统 PATH，缺少时受管下载。`PI_OFFLINE=1` 禁止上游另行生成 `.pi/bin`。扩展自己的依赖只属于本包，不能充当宿主公共解释器或公共 PATH。
 
@@ -143,15 +149,15 @@ docker compose up --build
 
 容器内 `/app` 是程序目录，`/data` 是用户数据目录。详见 `docker.md`。
 
-## Git Bash
+## Bash 与 Git
 
-需要 bash/git 时，存在的便携 Git 路径由 core 统一放到系统 PATH 前面：
+Windows 的 Agent 命令固定使用 Pinory 自带的 Bash runtime：
 
 ```text
-runtime\git
+runtime\bash\<版本>\win32-<架构>\usr\bin\bash.exe
 ```
 
-便携 Git 不存在时继续使用系统 PATH。启动脚本和 core 使用同一优先级，避免换启动方式后误选 `C:\Windows\System32\bash.exe`。
+该目录同时包含 Bash 所需的 MSYS runtime、DLL 和基础 Unix 命令。它不会加入宿主公共 PATH，因此不会覆盖 Windows 原生命令。Git 是独立的系统工具，Pinory 通过系统 PATH 使用它，不再携带便携 Git。
 
 ## 脚本边界
 

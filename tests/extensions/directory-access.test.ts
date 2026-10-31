@@ -5,12 +5,13 @@ import { join } from "node:path";
 import test from "node:test";
 import { authorizeExecutionAsync, evaluateExecutionRequest, resolveExecutionContext, type ExecutionRequest } from "../../app/core/execution-policy.ts";
 import { readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../../app/core/project-settings.ts";
-import { buildDir } from "../../app/core/paths.ts";
+import { agentDir, buildDir } from "../../app/core/paths.ts";
 import { withSecurityContext } from "../../app/core/security/context.ts";
 import { createSystemPrincipal } from "../../app/core/security/broker.ts";
-import { extensionStorageAccess, planExtensionDataAccess } from "../../app/core/security/directory-access.ts";
+import { canUseExecutionCwd, extensionStorageAccess, planExtensionDataAccess } from "../../app/core/security/directory-access.ts";
 import { createDefaultSecurityPolicy, evaluateCapabilityRequest } from "../../app/core/security/policy.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "../../app/core/security/runtime.ts";
+import { flushSecurityAuditLogs } from "../../app/core/security/audit.ts";
 import { planRunnerWorker } from "../../app/core/security/worker-client.ts";
 import { RunnerUnavailableError } from "../../app/core/security/runner.ts";
 import { prepareExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
@@ -24,7 +25,7 @@ test("own storage remains usable under manual, background, project and parent re
         extensionDataScopes: ["project", "global", "system"] as ExecutionRequest["extensionDataScopes"],
         extensionInstallationScope: "system" as const, extensionAgentDir: join(root, "userdata", ".pi") };
       for (const approvalMode of ["manual", "smart", "off", "trusted"] as const) {
-        writeProjectRuntimeSettings(projectDir, { approvalMode, directoryRestriction: "project", executionProfile: "isolated-strict" });
+        writeProjectRuntimeSettings(projectDir, { approvalMode, executionMode: "project-isolated" });
         const context = resolveExecutionContext({ ...base, capability: "file-read" as const });
         const data = context.constraints!.extensionStorage!.data;
         for (const layer of ["project", "global"] as const) for (const capability of ["file-read", "file-write"] as const) {
@@ -44,24 +45,50 @@ test("own storage remains usable under manual, background, project and parent re
         }
       }
     }
-  } finally { clearSecurityRuntime(projectDir); rmSync(root, { recursive: true, force: true }); }
+  } finally { clearSecurityRuntime(projectDir); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("ordinary project file approval never opens host state or another extension's data", async () => {
+test("global extension data can be used as a worker directory without granting the rest of the host state", () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-global-worker-cwd-"));
+  try {
+    const context = resolveExecutionContext({ projectDir: root, extensionId: "fixture", extensionKind: "plugin",
+      extensionDataScopes: ["global"], extensionInstallationScope: "global" }, {
+      ...readProjectRuntimeSettings(root), executionMode: "project-isolated"
+    });
+    const data = context.constraints!.extensionStorage!.data;
+    assert.equal(canUseExecutionCwd(context.constraints!, data.global!, root), true);
+    assert.equal(canUseExecutionCwd(context.constraints!, agentDir, root), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("project extensions can access all project files while manual approval and outer boundaries remain", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-other-storage-"));
   try {
-    writeProjectRuntimeSettings(root, { approvalMode: "manual", directoryRestriction: "project" });
+    writeProjectRuntimeSettings(root, { approvalMode: "manual", executionMode: "project-isolated" });
     const request = { projectDir: root, source: "app" as const, capability: "file-write" as const,
       extensionKind: "app" as const, extensionId: "fixture-files" };
     const runtime = getSecurityRuntime(root);
-    await assert.rejects(authorizeExecutionAsync({ ...request, resource: join(root, ".pi", "settings.json") }),/私有|授权/);
+    const settings = readProjectRuntimeSettings(root);
+    const projectPaths = [join(root, ".pi", "settings.json"), join(root, ".pi", "apps", "other", "main.mjs"),
+      join(root, ".pi", "extensions", "other", "index.ts"), join(root, ".pi", "sessions", "chat.jsonl")];
+    for (const resource of projectPaths) {
+      assert.equal(evaluateExecutionRequest(resolveExecutionContext({ ...request, resource }, settings), settings).effect, "ask");
+    }
     assert.equal(runtime.approvals.list().length, 0);
     for (const target of ["plugin.other", "app.other"]) {
-      await assert.rejects(authorizeExecutionAsync({ ...request, resource: join(root, ".pi", "data", target, "state.json") }),/私有/);
+      assert.equal(evaluateExecutionRequest(resolveExecutionContext({ ...request, resource: join(root, ".pi", "data", target, "state.json") }, settings), settings).effect, "ask");
       assert.equal(runtime.approvals.list().length, 0);
     }
     await assert.rejects(authorizeExecutionAsync({ ...request, resource: join(root, "..", "outside.txt") }), /资源路径/);
-  } finally { clearSecurityRuntime(root); rmSync(root, { recursive: true, force: true }); }
+    await assert.rejects(authorizeExecutionAsync({ ...request, resource: join(agentDir, "settings.json") }), /资源路径|文件范围/);
+    for (const executionMode of ["project-isolated", "host-unrestricted"] as const) {
+      writeProjectRuntimeSettings(root, { approvalMode: "off", executionMode });
+      for (const extensionKind of ["app", "plugin"] as const) for (const resource of projectPaths) {
+        const allowed = await authorizeExecutionAsync({ ...request, source: extensionKind, extensionKind, resource });
+        assert.equal(allowed.result.effect, "allow");
+      }
+    }
+  } finally { clearSecurityRuntime(root); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a different extension or kind cannot inherit another owner's automatic data access", () => {
@@ -101,13 +128,13 @@ test("linked children and replaced allocation roots cannot claim automatic data 
 test("strict worker planning mounts only host-approved project roots and owned data", () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-data-worker-plan-"));
   try {
-    writeProjectRuntimeSettings(root, { directoryRestriction: "project", executionProfile: "isolated-strict" });
+    writeProjectRuntimeSettings(root, { executionMode: "project-isolated" });
     const context = resolveExecutionContext({ projectDir: root, extensionId: "fixture", extensionKind: "plugin" }, readProjectRuntimeSettings(root));
     const constraints = { ...context.constraints!, runner: "container" as const };
     const request = { capability: "plugin.load" as const, operation: "service.start", constraints,
       principal: createSystemPrincipal({ projectPath: root, chain: [{ kind: "plugin", id: "fixture" }] }) };
     const result = evaluateCapabilityRequest(request, { policy: { ...createDefaultSecurityPolicy(), approvalMode: "trusted" } });
-    if (!existsSync(join(buildDir, "server", "security-worker.js"))) {
+    if (!existsSync(join(buildDir, "server", "security-worker.mjs"))) {
       assert.throws(() => planRunnerWorker(root, { request, result }),
         (error: unknown) => error instanceof RunnerUnavailableError && error.backend === "container");
       return;

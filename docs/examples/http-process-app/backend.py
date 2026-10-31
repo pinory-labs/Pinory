@@ -7,7 +7,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-data = Path(os.environ["PINORY_DATA_DIR"])
+data = Path(json.loads(os.environ["PINORY_DATA_DIRS"])["default"])
 data.mkdir(parents=True, exist_ok=True)
 counter = data / "starts.txt"
 counter.write_text(str(int(counter.read_text()) + 1 if counter.exists() else 1))

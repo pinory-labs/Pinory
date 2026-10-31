@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { acquireSecretLease, createTaskSecretResolver, normalizeSecretField, normalizeSecretRef, redactSensitiveError } from "../../resources/extensions/pinory-browser/lib/secret-broker-client.mjs";
+import { acquireSecretLease, createTaskSecretResolver, normalizeSecretField, normalizeSecretRef, redactSensitiveError } from "../../resources/apps/pinory-browser/lib/secret-broker-client.mjs";
 
 const secretRef = { source: "provider", provider: "1Password", id: "op://PiAgentUI/browser-test/password" };
 const env = {

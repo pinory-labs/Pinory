@@ -99,7 +99,7 @@ try {
   const navigationConfirm = page.locator('.model-navigation-confirm-dialog');
   const displayName = () => manager.getByLabel('显示名称（可选）', { exact: true });
   const newProvider = () => manager.getByRole('button', { name: '新增', exact: true });
-  const unsaved = () => manager.locator('.dialog-footer .dialog-status').filter({ hasText: '有未保存的修改' });
+  const unsaved = () => manager.locator('.settings-page-footer .dialog-status').filter({ hasText: '有未保存的修改' });
   const reopen = async () => {
     const loaded = page.waitForResponse(response => response.url().includes('/api/models-config') && response.request().method() === 'GET');
     await page.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
@@ -110,7 +110,7 @@ try {
   const initialSettings = readFileSync(join(root, '.pi', 'settings.json'), 'utf8');
   await displayName().fill('工作账号未保存');
   await modelNode('fixture-reasoner').click();
-  await manager.getByLabel('上下文窗口', { exact: true }).fill('128000');
+  await manager.getByLabel('单次输入预算（token）', { exact: true }).fill('128000');
   await manager.getByLabel('思考能力', { exact: true }).selectOption('unsupported');
   await modelNode('图片模型').click();
   await manager.locator('[data-default-field="quality"]').fill('high');
@@ -120,12 +120,13 @@ try {
   const initialImageTool = await imageTool.isChecked();
   await imageTool.setChecked(!initialImageTool);
   await unsaved().waitFor();
-  await manager.locator('.dialog-footer').getByRole('button', { name: '关闭', exact: true }).click();
+  await manager.locator('.settings-page-footer').getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('dialog', { name: '有未保存的设置', exact: true }).getByRole('button', { name: '放弃并离开', exact: true }).click();
   await reopen();
   assert.equal(await displayName().inputValue(), '工作账号');
   assert.equal(await navigationConfirm.count(), 0);
   await modelNode('fixture-reasoner').click();
-  assert.equal(await manager.getByLabel('上下文窗口', { exact: true }).inputValue(), '');
+  assert.equal(await manager.getByLabel('单次输入预算（token）', { exact: true }).inputValue(), '');
   assert.equal(await manager.getByLabel('思考能力', { exact: true }).inputValue(), 'auto');
   await modelNode('图片模型').click();
   assert.equal(await manager.locator('[data-default-field="quality"]').inputValue(), 'low');
@@ -134,12 +135,13 @@ try {
   assert.equal(await imageTool.isChecked(), initialImageTool);
   await supplier().click();
   for (const close of [
-    () => manager.locator('.dialog-close').click(),
+    () => manager.locator('.settings-page-close').click(),
     () => page.keyboard.press('Escape'),
-    () => page.locator('.dialog-backdrop').filter({ has: manager }).click({ position: { x: 3, y: 3 } })
+    () => manager.locator('.settings-page-back').click()
   ]) {
     await displayName().fill('工作账号未保存');
     await close();
+    await page.getByRole('dialog', { name: '有未保存的设置', exact: true }).getByRole('button', { name: '放弃并离开', exact: true }).click();
     await reopen();
     assert.equal(await displayName().inputValue(), '工作账号');
     assert.equal(await manager.getByRole('button', { name: '保存设置', exact: true }).isDisabled(), true);
@@ -150,6 +152,7 @@ try {
   await manager.getByRole('button', { name: '添加聊天模型', exact: true }).click();
   await manager.locator('.model-section input').first().fill('unsaved-new-model');
   await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: '有未保存的设置', exact: true }).getByRole('button', { name: '放弃并离开', exact: true }).click();
   await reopen();
   assert.equal(await manager.locator('.provider-node').filter({ hasText: '未保存的新供应商' }).count(), 0);
   assert.equal(await modelNode('unsaved-new-model').count(), 0);
@@ -178,10 +181,10 @@ try {
   await supplier().click();
   assert.equal(await displayName().inputValue(), '工作账号');
   await modelNode('fixture-reasoner').click();
-  await manager.getByLabel('上下文窗口', { exact: true }).fill('128000');
+  await manager.getByLabel('单次输入预算（token）', { exact: true }).fill('128000');
   await otherSupplier().click();
   await navigationConfirm.waitFor();
-  assert.equal(await manager.getByLabel('上下文窗口', { exact: true }).inputValue(), '128000');
+  assert.equal(await manager.getByLabel('单次输入预算（token）', { exact: true }).inputValue(), '128000');
   await navigationConfirm.getByRole('button', { name: '放弃修改并继续', exact: true }).click();
   assert.equal(await displayName().inputValue(), '备用账号');
   await supplier().click();
@@ -200,16 +203,18 @@ try {
   assert.match(await manager.locator('.provider-node.active').innerText(), /保存失败草稿/);
   await navigationConfirm.getByRole('button', { name: '继续编辑', exact: true }).click();
   await page.unroute('**/api/models-config/provider');
-  await manager.locator('.dialog-close').click();
+  await manager.locator('.settings-page-close').click();
+  await page.getByRole('dialog', { name: '有未保存的设置', exact: true }).getByRole('button', { name: '放弃并离开', exact: true }).click();
   await reopen();
   assert.equal(await displayName().inputValue(), '工作账号保存切换');
   await displayName().fill('工作账号');
   await save('provider');
-  await manager.locator('.dialog-footer .dialog-status').filter({ hasText: /已保存/ }).waitFor();
+  await manager.locator('.settings-page-footer .dialog-status').filter({ hasText: /已保存/ }).waitFor();
   await displayName().fill('工作账号再次修改');
   await unsaved().waitFor();
-  assert.doesNotMatch(await manager.locator('.dialog-footer .dialog-status').innerText(), /已保存/);
-  await manager.locator('.dialog-close').click();
+  assert.doesNotMatch(await manager.locator('.settings-page-footer .dialog-status').innerText(), /已保存/);
+  await manager.locator('.settings-page-close').click();
+  await page.getByRole('dialog', { name: '有未保存的设置', exact: true }).getByRole('button', { name: '放弃并离开', exact: true }).click();
   await reopen();
   assert.equal(await displayName().inputValue(), '工作账号');
   const assertAutomaticGpt = async () => {
@@ -243,7 +248,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.model-section input')?.value === 'fixture-reasoner');
   assert.equal(await manager.getByLabel('思考能力', { exact: true }).inputValue(), 'auto');
   assert.equal(await manager.getByLabel('图像输入', { exact: true }).inputValue(), 'auto');
-  assert.equal(await manager.getByLabel('上下文窗口', { exact: true }).getAttribute('placeholder'), '自动 · 64000');
+  assert.equal(await manager.getByLabel('单次输入预算（token）', { exact: true }).getAttribute('placeholder'), '留空使用默认策略');
   const thinkingText = await manager.locator('.settings-note').allTextContents();
   assert.ok(thinkingText.some(text => text.includes('思考等级') && text.includes('低 / 高') && !text.includes('关闭')));
   assert.equal(await manager.getByLabel('认证覆盖', { exact: true }).count(), 0);
@@ -328,16 +333,16 @@ try {
   assert.equal(await settingsNav.getByRole('button', { name: '上下文总结', exact: true }).count(), 0);
   await settingsNav.getByRole('button', { name: '权限', exact: true }).click();
   const permissions = page.locator('.permission-settings-dialog');
-  await permissions.getByRole('button', { name: '保存权限设置', exact: true }).waitFor();
+  await permissions.getByRole('button', { name: '保存设置', exact: true }).waitFor();
   assert.equal(await permissions.locator('.compaction-settings-section').count(), 0);
   await permissions.getByRole('button', { name: '关闭', exact: true }).first().click();
   await page.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
   await modelNode('fixture-reasoner').click();
-  await manager.getByLabel('上下文窗口', { exact: true }).waitFor();
+  await manager.getByLabel('单次输入预算（token）', { exact: true }).waitFor();
   await manager.getByLabel('单次回复输出上限（token）', { exact: true }).waitFor();
-  await manager.getByText('上下文窗口决定自动总结时机：快满时，Pi 会自动总结，无需另设阈值。单次回复输出上限控制一次回复的长度。这两项留空时使用模型资料中的默认值。', { exact: true }).waitFor();
+  await manager.getByText('输入预算包含系统提示、工具、历史、图片和缓存输入，也适用于总结请求。准确计数超过预算时会先缩减并重新检查。模型总容量还要留出回复空间。留空时使用默认总结策略，不额外计数。', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('PASS: unsaved provider/chat/capability/default/tool edits discarded on close, Escape and backdrop; new drafts discarded, failed saves stay unsaved, saved edits persist, further edits clear saved feedback; automatic proxy reasoning, navigation, model tests, defaults, cached fallback, model-based compaction settings; no page errors.');
+  console.log('PASS: unsaved provider/chat/capability/default/tool edits discarded after confirmation on close, Escape and return; new drafts discarded, failed saves stay unsaved, saved edits persist, further edits clear saved feedback; automatic proxy reasoning, navigation, model tests, defaults, cached fallback, model-based compaction settings; no page errors.');
 } catch (error) {
   if (page) console.error((await page.locator('.model-settings-dialog').innerText().catch(() => '')).slice(0, 4000));
   throw error;
