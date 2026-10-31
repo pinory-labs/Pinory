@@ -40,7 +40,7 @@ try {
   writeFileSync(join(home, ".pi/settings.json"), JSON.stringify({ plugins: { entries: plugins } }));
   writeFileSync(join(home, ".pi/web-auth.json"), JSON.stringify({ mode: "none" }));
   writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({ pinory: { approvalMode: "trusted" } }));
-  writeFileSync(join(home, "projects.json"), JSON.stringify({ projects: [{ id: "release-test", name: "Release verification", path: projectDir, summary: "Test" }] }));
+  writeFileSync(join(home, "projects.json"), JSON.stringify({ projects: [{ id: "release-test", name: "Release verification", path: projectDir, summary: "Test", executionMode: "host-unrestricted" }] }));
   const text = "Production preview 中文", filename = "release-preview.txt";
   writeFileSync(join(projectDir, filename), text);
   const socket = createServer(); socket.listen(0, "127.0.0.1"); await once(socket, "listening");
