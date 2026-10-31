@@ -27,6 +27,14 @@ function containerRuntime(language: "node" | "python") {
     executable: installed?.executable ?? runtimeExecutablePath({ runtime: runtimeDir }, language, version, "linux", process.arch),
     target: runtimeExecutableTarget(language, version, "linux", process.arch) };
 }
+function hostDockerSource(source: string): string {
+  const mappings: Array<[string, string | undefined]> = [["/app/runtime", process.env.PINORY_HOST_RUNTIME_DIR], ["/data", process.env.PINORY_HOST_DATA_DIR]];
+  for (const [containerPath, hostPath] of mappings) {
+    if (!hostPath || (source !== containerPath && !source.startsWith(containerPath + "/"))) continue;
+    return hostPath.replace(/[\\/]$/, "") + source.slice(containerPath.length);
+  }
+  return source;
+}
 export const containerNodeRuntime = () => containerRuntime("node");
 export const containerPythonRuntime = () => containerRuntime("python");
 
@@ -133,7 +141,7 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
   for (const [target, mount] of [...mounts].sort(([a], [b]) => a.localeCompare(b))) {
     const redundant = [...mounts].some(([parent, source]) => target.startsWith(parent + "/") && source.readonly === mount.readonly
       && resolve(source.source, target.slice(parent.length + 1)) === resolve(mount.source));
-    if (!redundant) args.push("--mount", "type=bind,source=" + mount.source + ",target=" + target + (mount.readonly ? ",readonly" : ""));
+    if (!redundant) args.push("--mount", "type=bind,source=" + hostDockerSource(mount.source) + ",target=" + target + (mount.readonly ? ",readonly" : ""));
   }
   if (constraints.network === "allow" && config.network.toLowerCase() !== "host") for (const server of config.dnsServers) args.push("--dns", server);
   if (constraints.maxMemoryBytes !== undefined) args.push("--memory", String(Math.max(1, Math.floor(constraints.maxMemoryBytes))));
