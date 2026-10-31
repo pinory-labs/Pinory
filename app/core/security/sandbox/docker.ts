@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ExecutionConstraints } from "../types.ts";
@@ -28,7 +29,15 @@ function containerRuntime(language: "node" | "python") {
     target: runtimeExecutableTarget(language, version, "linux", process.arch) };
 }
 function hostDockerSource(source: string): string {
-  const mappings: Array<[string, string | undefined]> = [["/app/runtime", process.env.PINORY_HOST_RUNTIME_DIR], ["/data", process.env.PINORY_HOST_DATA_DIR]];
+  let data = process.env.PINORY_HOST_DATA_DIR, runtime = process.env.PINORY_HOST_RUNTIME_DIR;
+  if ((!data || !runtime) && process.env.HOSTNAME) {
+    try {
+      const mounts = JSON.parse(execFileSync("docker", ["inspect", process.env.HOSTNAME], { encoding: "utf8", timeout: 5000 }))[0]?.Mounts ?? [];
+      data ||= mounts.find((item: { Destination?: string }) => item.Destination === "/data")?.Source;
+      runtime ||= mounts.find((item: { Destination?: string }) => item.Destination === "/app/runtime")?.Source;
+    } catch { /* The normal host process does not need path translation. */ }
+  }
+  const mappings: Array<[string, string | undefined]> = [["/app/runtime", runtime], ["/data", data]];
   for (const [containerPath, hostPath] of mappings) {
     if (!hostPath || (source !== containerPath && !source.startsWith(containerPath + "/"))) continue;
     return hostPath.replace(/[\\/]$/, "") + source.slice(containerPath.length);
