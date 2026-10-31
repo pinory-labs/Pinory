@@ -129,9 +129,22 @@ async function prepareContainerWorkerRuntime(): Promise<void> {
   const directory = runtimeInstallationDirectory(layout, "node", selected.version, "linux", arch);
   if (directory.includes(",")) throw new Error("runtime 路径包含逗号，Docker 无法安全挂载");
   const target = runtimeExecutableTarget("node", selected.version, "linux", arch);
+  // When Pinory itself runs in a container with the Docker socket mounted,
+  // Docker resolves bind sources on the host, not inside Pinory. Resolve the
+  // host-side source of our /app/runtime mount before starting the probe.
+  let bindDirectory = directory;
+  const containerId = process.env.HOSTNAME?.trim();
+  if (containerId) {
+    const mount = await runContainerCommand(runtime, ["inspect", containerId, "--format", "{{range .Mounts}}{{if eq .Destination \"/app/runtime\"}}{{.Source}}{{end}}{{end}}"], 15000);
+    if (mount.code === 0 && mount.stdout?.trim()) {
+      const runtimeSource = mount.stdout.trim();
+      const relativeDirectory = directory.startsWith("/app/runtime/") ? directory.slice("/app/runtime/".length) : undefined;
+      if (relativeDirectory) bindDirectory = runtimeSource.replace(/[\\/]$/, "") + "/" + relativeDirectory;
+    }
+  }
   preparationMessage("正在执行文件和网络隔离测试…");
   const result = await runContainerCommand(runtime, ["run", "--rm", "--pull=never", "--network=none", "--mount",
-    `type=bind,source=${directory},target=/pinory/runtime/node/${selected.version}/linux-${arch},readonly`,
+    `type=bind,source=${bindDirectory},target=/pinory/runtime/node/${selected.version}/linux-${arch},readonly`,
     "--entrypoint", target, config.image, "--version"], 30000);
   if (result.code !== 0 || !new RegExp(`^v?${selected.version.replaceAll(".", "\\.")}\\s*$`).test((result.stdout ?? "").trim()))
     throw new Error(result.stderr.trim() || `runtime 中的 Linux Node 无法在 ${config.image} 中启动（${(result.stdout ?? "").trim()}）`);
