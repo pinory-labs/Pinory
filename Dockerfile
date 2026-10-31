@@ -55,8 +55,16 @@ COPY --from=build /app/resources ./resources
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/docs ./docs
 COPY --from=production-deps /app/node_modules ./node_modules
-COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/README.md ./README.md
+# Keep the small sandbox image build recipe and its dependency inputs in the
+# release image.  This lets a NAS install prepare its isolated runner without
+# needing the source checkout mounted into the Pinory container.
+COPY --from=build /app/package.json ./package.json
+COPY --from=build /app/pnpm-lock.yaml ./pnpm-lock.yaml
+COPY --from=build /app/pnpm-workspace.yaml ./pnpm-workspace.yaml
+COPY --from=build /app/patches ./patches
+COPY --from=build /app/scripts/pnpm.mjs ./scripts/pnpm.mjs
+COPY --from=build /app/docker/security-runner.Dockerfile ./docker/security-runner.Dockerfile
 COPY docker/entrypoint.sh /usr/local/bin/pinory-entrypoint
 
 RUN --mount=type=bind,from=build,source=/app/tests/verification,target=/app/tests/verification \

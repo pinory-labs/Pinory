@@ -6,11 +6,12 @@ import { effectiveRunnerConfig } from "../runner-config.ts";
 import { normalizeEnvironmentKey } from "./environment.ts";
 import { RunnerUnavailableError, type SandboxAdapter, type SandboxStartContext } from "./types.ts";
 import { startManagedProcess, createProcessGroupControl, combineControls } from "./process.ts";
-import { containerInvocation, resolveContainerEngine, type ContainerEngine } from "./container-engine.ts";
+import { containerInvocation, resolveContainerEngine, pathInWsl, type ContainerEngine } from "./container-engine.ts";
 import { projectContainers, containerTaskSupervisor, containerTaskCleanup } from "./project-containers.ts";
 import { runtimeExecutableTarget, runtimeExecutablePath, runtimeVersions } from "../../../../resources/extension-runtime/runtime-manager.mjs";
 import { resolveRuntimeInstallation } from "../../../../resources/extension-runtime/runtime-environment.mjs";
 import { runtimeDir } from "../../paths.ts";
+import { projectRoot } from "../../paths.ts";
 import { assertContainerEngineReady, runContainerCommand } from "./container-command.ts";
 
 export const resolveContainerRuntime = resolveContainerEngine;
@@ -29,6 +30,25 @@ function containerRuntime(language: "node" | "python") {
 export const containerNodeRuntime = () => containerRuntime("node");
 export const containerPythonRuntime = () => containerRuntime("python");
 
+let imagePreparation: Promise<void> | undefined;
+
+/** Ensure the configured sandbox image exists before the first isolated task. */
+export function ensureContainerImage(runtime: ContainerEngine, image: string): Promise<void> {
+  return imagePreparation ??= (async () => {
+    const inspect = await runContainerCommand(runtime, ["image", "inspect", image], 15000);
+    if (inspect.code === 0) return;
+    if (inspect.timedOut) throw new RunnerUnavailableError("container", "检查隔离镜像超时");
+    const context = runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot;
+    const dockerfile = `${context}/docker/security-runner.Dockerfile`;
+    const pull = await runContainerCommand(runtime, ["pull", image], 600000);
+    if (pull.code !== 0 || pull.timedOut) {
+      const build = await runContainerCommand(runtime, ["build", "-f", dockerfile, "-t", image, context], 1200000);
+      if (build.code !== 0 || build.timedOut)
+        throw new RunnerUnavailableError("container", "隔离镜像拉取和自动构建都失败：" + (build.stderr || pull.stderr).trim());
+    }
+  })().finally(() => { imagePreparation = undefined; });
+}
+
 export const dockerAdapter: SandboxAdapter = {
   id: "container", label: process.platform === "win32" ? "WSL / Docker Engine" : "Docker / Podman",
   platforms: ["win32", "darwin", "linux"], isolation: "sandbox", priority: 10, requiresCwd: true,
@@ -46,9 +66,12 @@ export const dockerAdapter: SandboxAdapter = {
       : !image ? "请先配置容器镜像" : !existsSync(node.executable) ? "runtime 中缺少 Linux Node，请准备环境并检测" : undefined };
   },
   start: async context => {
-    if (!existsSync(containerNodeRuntime().executable)) throw new RunnerUnavailableError("container", "runtime 中缺少 Linux Node，请准备环境并检测");
     const engine = resolveContainerRuntime();
     if (!engine) throw new RunnerUnavailableError("container", "找不到可用的容器引擎，请准备环境");
+    const image = resolveContainerImage(context.constraints);
+    if (!image) throw new RunnerUnavailableError("container", "未配置容器镜像");
+    await ensureContainerImage(engine, image);
+    if (!existsSync(containerNodeRuntime().executable)) throw new RunnerUnavailableError("container", "runtime 中缺少 Linux Node，请先准备环境并检测");
     await assertContainerEngineReady(engine);
     context.signal?.throwIfAborted();
     const command = prepareContainerCommand(context, context.cwd, context.constraints);
