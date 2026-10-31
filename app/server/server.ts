@@ -277,6 +277,10 @@ server.listen(port, host, () => {
       try { await projectContainers.cleanupAbandoned(engine); }
       catch (error) { console.warn("Project environment cleanup unavailable", error); }
     }
+    if (runnerConfigStore.read().image) {
+      void checkSandboxRunner().then(result => console.log(`[Pinory] 隔离环境准备${result.ready ? "完成" : "失败"}：${result.message}`))
+        .catch(error => console.warn(`[Pinory] 隔离环境自动准备失败：${error instanceof Error ? error.message : String(error)}`));
+    }
     await (await import("../core/extension-background.ts")).startExtensionBackground();
     scheduleStartupProjectPluginServices();
   })().catch(error => console.warn("Background scheduling unavailable", error));

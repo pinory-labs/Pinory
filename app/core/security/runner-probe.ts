@@ -15,23 +15,37 @@ import { installRuntimeDistribution, runtimeExecutableTarget, runtimeInstallatio
 import { containerNodeRuntime } from "./sandbox/docker.ts";
 import { resolveRuntimeLayout } from "../../../resources/extension-runtime/runtime-environment.mjs";
 
+let preparation: { state: "idle" | "preparing" | "ready" | "failed"; message: string; updatedAt: number } =
+  { state: "idle", message: "尚未准备隔离环境", updatedAt: Date.now() };
+function preparationMessage(message: string): void {
+  preparation = { state: "preparing", message, updatedAt: Date.now() };
+}
+
 export function runnerConfigurationStatus() {
   const backends = getRunnerCapabilities();
   let backend: string | undefined, reason: string | undefined;
   try { backend = resolveBackend("isolated-strict", {}, projectRoot); }
   catch (error) { reason = error instanceof RunnerUnavailableError ? error.reason ?? error.message : error instanceof Error ? error.message : String(error); }
   return { config: runnerConfigStore.read(), effective: effectiveRunnerConfig(), strictConfigured: Boolean(backend), backend,
-    backends, reason, runtimeAvailable: Boolean(resolveContainerRuntime()), platform: process.platform, buildDirectory: projectRoot, wslDistributions: installedWslDistributions(), environments: projectContainers.status() };
+    backends, reason, runtimeAvailable: Boolean(resolveContainerRuntime()), preparation, platform: process.platform, buildDirectory: projectRoot, wslDistributions: installedWslDistributions(), environments: projectContainers.status() };
 }
 
 type ProbeResult = { ready: boolean; stage: string; message: string; backend?: string };
 let inFlight: Promise<ProbeResult> | undefined;
 export function checkSandboxRunner(): Promise<ProbeResult> {
-  return inFlight ??= probe().finally(() => { inFlight = undefined; });
+  if (inFlight) return inFlight;
+  preparation = { state: "preparing", message: "正在准备隔离环境…", updatedAt: Date.now() };
+  return inFlight = probe().then(result => {
+    preparation = { state: result.ready ? "ready" : "failed", message: result.message, updatedAt: Date.now() };
+    return result;
+  }, error => {
+    preparation = { state: "failed", message: error instanceof Error ? error.message : String(error), updatedAt: Date.now() };
+    throw error;
+  }).finally(() => { inFlight = undefined; });
 }
 
 async function probe(): Promise<ProbeResult> {
-  try { await prepareContainerWorkerRuntime(); }
+  try { preparationMessage("正在检查容器引擎和隔离镜像…"); await prepareContainerWorkerRuntime(); }
   catch (error) {
     return { ready: false, stage: "runtime", message: `Linux Runner 环境准备失败：${error instanceof Error ? error.message : String(error)}` };
   }
@@ -95,7 +109,8 @@ async function prepareContainerWorkerRuntime(): Promise<void> {
   if (image.code !== 0) {
     if (image.timedOut || !/no such (?:image|object)/i.test(image.stderr))
       throw new Error("无法检查隔离镜像：" + (image.timedOut ? "容器引擎响应超时" : image.stderr));
-    const build = await runContainerCommand(runtime, ["build", "-f", (runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot) + "/docker/security-runner.Dockerfile", "-t", config.image, runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot], 600000);
+    preparationMessage("正在自动构建隔离镜像，首次可能需要几分钟…");
+    const build = await runContainerCommand(runtime, ["build", "-f", (runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot) + "/docker/security-runner.Dockerfile", "-t", config.image, runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot], 1200000);
     if (build.code !== 0 || build.timedOut) throw new Error("隔离镜像构建失败：" + build.stderr);
   }
   const inspected = await runContainerCommand(runtime, ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", config.image], 15000);
@@ -105,6 +120,7 @@ async function prepareContainerWorkerRuntime(): Promise<void> {
   if (os !== "linux" || !arch) throw new Error(`容器镜像平台 ${(inspected.stdout ?? "").trim()} 不受支持`);
   if (arch !== process.arch) throw new Error(`容器镜像架构 ${imageArch} 与当前 runtime 目标 ${process.arch} 不一致`);
   const layout = resolveRuntimeLayout(projectRoot);
+  preparationMessage("正在准备隔离环境所需的 Linux Node runtime…");
   let selected = containerNodeRuntime();
   if (!existsSync(selected.executable)) {
     await installRuntimeDistribution({ language: "node", version: runtimeVersions.node, platform: "linux", arch, layout });
@@ -113,6 +129,7 @@ async function prepareContainerWorkerRuntime(): Promise<void> {
   const directory = runtimeInstallationDirectory(layout, "node", selected.version, "linux", arch);
   if (directory.includes(",")) throw new Error("runtime 路径包含逗号，Docker 无法安全挂载");
   const target = runtimeExecutableTarget("node", selected.version, "linux", arch);
+  preparationMessage("正在执行文件和网络隔离测试…");
   const result = await runContainerCommand(runtime, ["run", "--rm", "--pull=never", "--network=none", "--mount",
     `type=bind,source=${directory},target=/pinory/runtime/node/${selected.version}/linux-${arch},readonly`,
     "--entrypoint", target, config.image, "--version"], 30000);

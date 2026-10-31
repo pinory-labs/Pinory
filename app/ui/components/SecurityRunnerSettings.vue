@@ -30,6 +30,7 @@
         </details>
       </template>
       <p v-if="!message && status?.reason" class="runner-result error" role="status">{{ status.reason }}</p>
+      <p v-if="!message && status?.preparation" class="runner-result" :class="{ error: status.preparation.state === 'failed' }" role="status">{{ status.preparation.message }}</p>
       <button type="button" class="primary" :disabled="busy || !status" @click="void saveAndCheck()">{{ busy ? '正在准备并检测…' : '保存、准备并检测' }}</button>
       <p v-if="message" class="runner-result" :class="{ error: failed }" role="status">{{ message }}</p>
     </div>
@@ -41,7 +42,7 @@ import type { RunnerConfig } from "../../core/security/runner-config.ts";
 import type { ExecutionMode } from "../../shared/execution-mode.ts";
 defineProps<{ executionMode: ExecutionMode }>();
 type Adapter = { backend: string; label: string; selectable: boolean; platforms: string[]; setup: string; available: boolean; reason?: string };
-type Status = { config: RunnerConfig; effective: RunnerConfig & { overridden: { runtime: boolean; image: boolean; network: boolean; dnsServers: boolean; probeTarget: boolean } }; backend?: string; reason?: string; backends: Adapter[]; platform: string; buildDirectory: string; wslDistributions: string[] };
+type Status = { config: RunnerConfig; effective: RunnerConfig & { overridden: { runtime: boolean; image: boolean; network: boolean; dnsServers: boolean; probeTarget: boolean } }; backend?: string; reason?: string; preparation?: { state: string; message: string }; backends: Adapter[]; platform: string; buildDirectory: string; wslDistributions: string[] };
 const status = ref<Status | null>(null), runtime = ref<RunnerConfig["runtime"]>("auto"), image = ref("pinory-security-runner:local");
 const busy = ref(false), message = ref(""), failed = ref(false), backend = ref("auto");
 const network = ref("bridge"), dnsInput = ref(""), probeTarget = ref(""), wslDistribution = ref("");
@@ -50,6 +51,7 @@ const activeAdapter = computed(() => choices.value.find(adapter => adapter.backe
 const selectedAdapter = computed(() => backend.value === "auto" ? activeAdapter.value : choices.value.find(adapter => adapter.backend === backend.value));
 const showContainerSetup = computed(() => backend.value === "container" || backend.value === "auto" && (!activeAdapter.value || activeAdapter.value.backend === "container"));
 const controller = new AbortController();
+let statusPoll: ReturnType<typeof setInterval> | undefined;
 function apply(value: Status) {
   status.value = value;
   backend.value = value.config.backend ?? "auto";
@@ -68,6 +70,10 @@ async function json(url: string, options?: RequestInit) {
 }
 async function saveAndCheck() {
   busy.value = true; message.value = "正在准备环境并检查文件、网络隔离。首次安装或构建镜像可能需要数分钟…"; failed.value = false;
+  statusPoll = setInterval(async () => {
+    if (!busy.value) return;
+    try { apply(await json("/api/security/runner-status")); } catch { /* final request reports errors */ }
+  }, 1000);
   try {
     const previous = status.value!;
     apply(await json("/api/security/runner-config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ backend: backend.value,
@@ -82,10 +88,10 @@ async function saveAndCheck() {
     const latest = await json("/api/security/runner-status");
     apply(latest);
   } catch (error) { if (!controller.signal.aborted) { message.value = error instanceof Error ? error.message : String(error); failed.value = true; } }
-  finally { busy.value = false; }
+  finally { busy.value = false; if (statusPoll) { clearInterval(statusPoll); statusPoll = undefined; } }
 }
 onMounted(async () => { try { apply(await json("/api/security/runner-status")); } catch (error) { if (!controller.signal.aborted) { message.value = error instanceof Error ? error.message : String(error); failed.value = true; } } });
-onBeforeUnmount(() => controller.abort());
+onBeforeUnmount(() => { controller.abort(); if (statusPoll) clearInterval(statusPoll); });
 </script>
 <style scoped>
 .runner-setup { margin-top: 12px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 8px; padding: 10px 12px; }
