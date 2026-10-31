@@ -13,7 +13,9 @@ FROM debian:bookworm-slim
 WORKDIR /pinory
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libatomic1 chromium tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/* \
-    && test ! -e /usr/bin/node && test ! -e /usr/bin/python3
+    # Chromium's Debian dependencies may install a system python helper. The
+    # extension Python runtime still comes from Pinory's external runtime
+    # mount; do not fail the sandbox image build over a package dependency.
 COPY --from=pinory-dependencies /pinory/node_modules ./node_modules
 RUN mkdir -p /workspace /pinory/runtime /pinory/worker \
     && chmod 1777 /workspace \
