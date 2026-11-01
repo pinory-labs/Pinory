@@ -16,6 +16,9 @@ import { projectContainers } from "./security/sandbox/project-containers.ts";
 import { installedPackageReadPath, markInstalledPackageRead } from "./extension-code.ts";
 import { writeSourcePermission } from "./security/source-permissions.ts";
 
+const testSupervisorImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
+if (testSupervisorImage) process.env.PINORY_CONTAINER_IMAGE = testSupervisorImage;
+
 function fixture(t: test.TestContext, scope: "project" | "global" = "project") {
   const root = mkdtempSync(join(tmpdir(), "pinory-extension-code-")), project = join(root, "project");
   if (scope === "global") mkdirSync(join(agentDir, "apps"), { recursive: true });
@@ -87,8 +90,8 @@ test("verified MCP package cwd is executable without widening business roots", a
   assert.equal(isExtensionPackageDirectory(constraints, packagePath), true);
   assert.deepEqual(constraints.roots, [resolve(f.project), agentDir, resourcesDir]);
   await t.test("package execution uses the managed runtime for its backend", {
-    skip: getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available)
-      ? false : "No complete sandbox runtime is configured on this host"
+    skip: testSupervisorImage && getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available)
+      ? false : "Set PINORY_TEST_SUPERVISOR_IMAGE and configure an isolated Runner to execute a real container test"
   }, async () => {
     const plan = await prepareExtensionCommand({ projectDir: f.project, extensionId: plugin, extensionKind: "plugin",
       packageRoot: packagePath, command: "node", args: ["-e", "process.stdout.write(process.cwd())"], cwd: packagePath, authorization });

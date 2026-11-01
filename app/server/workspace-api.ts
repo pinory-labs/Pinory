@@ -20,6 +20,8 @@ import { evaluateCapabilityRequest } from "../core/security/policy.ts";
 import { createSystemPrincipal } from "../core/security/broker.ts";
 import { isBundledInstallation, markBuiltin } from "../core/builtin-trust.ts";
 import type { Capability } from "../core/security/types.ts";
+import { withExtensionExecutionPolicyChange } from "../core/extension-module-host.ts";
+import { stopProjectExtensionServices, scheduleProjectEntryServices } from "./plugin-supervisor.ts";
 
 /** Called only after host authentication and opaque-frame checks. No authority-setting
  * operation is exported through an extension's business or Host API. */
@@ -52,6 +54,15 @@ export async function handleWorkspaceApi(request: IncomingMessage,response: Serv
     }
     const resources=discoverExtensionResources({cwd:project.path,agentDir,includeDisabled:true,tolerateInvalid:true});
     const source=(value:unknown):WorkspaceSource=>{const s=value as WorkspaceSource;if(s?.kind==="agent"&&s.id==="project-agent")return s;if(!s||!["app","plugin"].includes(s.kind)||!resources.some(r=>r.kind===s.kind&&r.manifest.id===s.id))throw new Error("权限来源不存在");return {kind:s.kind,id:s.id};};
+    const changePermission = async (owner: WorkspaceSource, apply: () => void) => {
+      if (owner.kind !== "app" && owner.kind !== "plugin") { apply(); return; }
+      const extensionKind = owner.kind;
+      const installation = resources.find(item => item.kind === extensionKind && item.manifest.id === owner.id);
+      if (!installation) throw new Error("权限来源不存在");
+      await withExtensionExecutionPolicyChange(project.path, installation.path,
+        () => stopProjectExtensionServices(project.path, owner.id, extensionKind, "permission-change"), apply);
+      scheduleProjectEntryServices(project, "reload");
+    };
     if(request.method==="GET") {
       const runtime=getSecurityRuntime(project.path),policy=runtime.broker.getPolicy(),grants=runtime.broker.listGrants().filter(g=>!g.revokedAt&&(!g.expiresAt||Date.parse(g.expiresAt)>Date.now()));
       // Inspect installed metadata only: opening permissions must not start/unlock providers.
@@ -81,14 +92,16 @@ export async function handleWorkspaceApi(request: IncomingMessage,response: Serv
       case "backgroundRetry":await (await import("../core/extension-background.ts")).resumeExtensionPermissions(project.path,String(body.executionId),body.confirm!==true);break;
       case "permission":{
         if(typeof body.category!=='string'||!permissionSetting(body.category))throw new Error('权限选项无效');
-        setSourcePermission(project.path,source(body.source),body.category as PermissionCategory,body.choice as SourcePermissionChoice);
+        const owner = source(body.source);
+        await changePermission(owner, () => setSourcePermission(project.path,owner,body.category as PermissionCategory,body.choice as SourcePermissionChoice));
         if(body.category==='browser')invalidateBrowserViewers(project.path);
         break;
       }
       case "permissionSetting":{
         const s=source(body.source),setting=permissionSettings.find(item=>item.id===body.setting);
-        if(!setting||typeof body.allowed!=='boolean')throw new Error('权限设置无效');
-        setPermissionSetting(project.path,s,setting,body.allowed);
+        const allowed = body.allowed;
+        if(!setting||typeof allowed!=='boolean')throw new Error('权限设置无效');
+        await changePermission(s, () => setPermissionSetting(project.path,s,setting,allowed));
         if((setting.categories as readonly string[]).includes('browser'))invalidateBrowserViewers(project.path);
         break;
       }

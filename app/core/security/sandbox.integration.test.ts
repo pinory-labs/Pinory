@@ -9,6 +9,11 @@ import { ExecutionRunner, getRunnerCapabilities, resolveBackend } from "./runner
 import { projectContainers } from "./sandbox/project-containers.ts";
 
 const available = getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available);
+const selectedBackend = (() => {
+  try { return resolveBackend("isolated-strict", {}, process.cwd()); }
+  catch { return undefined; }
+})();
+const testImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
 
 async function runSandboxCase() {
   const parent = mkdtempSync(join(tmpdir(), "pinory-real-sandbox-")); const root = join(parent, "workspace");
@@ -24,7 +29,8 @@ async function runSandboxCase() {
     const principal = createSystemPrincipal({ projectId: root, projectPath: root, sessionId: "sandbox", chain: [{ kind: "user", id: "fixture" }] });
     const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([root]) });
     broker.addGrant({ scope: "session", sessionId: "sandbox", principalId: "fixture", capability: "process.exec", effect: "allow" });
-    const constraints = { runner: "isolated-strict" as const, cwd: root, roots: [root], network: "deny" as const, timeoutMs: 15_000 };
+    const constraints = { runner: "isolated-strict" as const, cwd: root, roots: [root], network: "deny" as const, timeoutMs: 15_000,
+      ...(testImage ? { containerImage: testImage } : {}) };
     const backend = resolveBackend("isolated-strict", constraints, root);
     const script = [
       "const fs=require('node:fs'),net=require('node:net');let hostRead=false,policyWrite=false,privateCreate=false,skillWrite=false,appCodeWrite=false,extensionCodeWrite=false,connected=false;",
@@ -49,7 +55,10 @@ async function runSandboxCase() {
   } finally { await projectContainers.closeProject(root); rmSync(parent, { recursive: true, force: true }); }
 }
 
-test("real sandbox allows the complete project while denying host files and network", { skip: available ? false : "No complete sandbox runtime is configured on this host" }, async () => {
+test("real sandbox allows the complete project while denying host files and network", {
+  skip: !available ? "No complete sandbox runtime is configured on this host"
+    : selectedBackend === "container" && !testImage ? "Set PINORY_TEST_SUPERVISOR_IMAGE to an isolated test image" : false
+}, async () => {
   const { backend, value, settings, skillExists, inside, secretExists } = await runSandboxCase();
   assert.equal(value.hostRead, false); assert.equal(value.policyWrite, true); assert.equal(value.privateCreate, true);
   assert.equal(value.skillWrite, true); assert.equal(value.appCodeWrite, true); assert.equal(value.extensionCodeWrite, true);

@@ -9,7 +9,8 @@ import { promisify } from "node:util";
 
 const root = mkdtempSync(join(tmpdir(), "pinory-module-reload-"));
 process.env.PINORY_HOME = join(root, "home");
-const { createExtensionModuleService, callExtensionModuleJson, fetchExtensionModule, disposeExtensionModules, extensionModuleStatus, withExtensionReloadLock } = await import("./extension-module-host.ts");
+const { createExtensionModuleService, callExtensionModuleJson, fetchExtensionModule, disposeExtensionModules, extensionModuleStatus, withExtensionReloadLock,
+  withExtensionExecutionPolicyChange } = await import("./extension-module-host.ts");
 const { writeProjectRuntimeSettings } = await import("./project-settings.ts");
 const { clearSecurityRuntime } = await import("./security/runtime.ts");
 const { openAppConnection, closeAppConnection, getAppConnection, getAppAssetCapability, invalidateAppConnections, reloadAppConnections, reloadAppInstance, beginAppOperation, subscribeApp } = await import("./apps/service.ts");
@@ -188,6 +189,26 @@ test("reload refuses active writes; new requests wait before dispatch and cancel
   controller.abort(new Error("cancelled before dispatch")); await rejected;
   release(); await locked;
   assert.deepEqual(await waiting, { ok: true, writes: 1 });
+  await disposeExtensionModules(f.packagePath);
+});
+
+test("permission changes drain active work, restart only that project's extension worker, and queue new calls", async () => {
+  const f = fixture("policy-change", "plugin"), gate = join(f.projectDir, "policy-gate"), entered = join(f.projectDir, "policy-entered");
+  writeFileSync(f.entry, `import {existsSync,writeFileSync} from 'node:fs';let calls=0;
+    export async function read({body}){if(body.wait){writeFileSync(${JSON.stringify(entered)},'yes');while(!existsSync(${JSON.stringify(gate)}))await new Promise(r=>setTimeout(r,10));}return {calls:++calls};}`);
+  const active = f.call({ wait: true });
+  const { existsSync } = await import("node:fs");
+  await waitUntil(async () => existsSync(entered));
+  let applied = false;
+  const transition = withExtensionExecutionPolicyChange(f.projectDir, f.packagePath, async () => {}, () => { applied = true; });
+  const queued = f.call();
+  await delay(25);
+  assert.equal(applied, false);
+  writeFileSync(gate, "continue");
+  assert.deepEqual(await active, { calls: 1 });
+  await transition;
+  assert.deepEqual(await queued, { calls: 1 }, "the next request uses a fresh Worker under the new policy");
+  assert.equal(applied, true);
   await disposeExtensionModules(f.packagePath);
 });
 

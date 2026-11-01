@@ -19,7 +19,7 @@
           <summary>高级设置</summary>
           <div class="runner-setup-body">
             <label v-if="status?.platform !== 'win32'" class="field-line wide-field">容器程序<select v-model="runtime" :disabled="busy || status?.effective.overridden.runtime"><option value="auto">自动选择</option><option value="docker">Docker</option><option value="podman">Podman</option></select></label>
-            <label class="field-line wide-field">镜像名称<input v-model="image" placeholder="pinory-security-runner:local" :disabled="busy || status?.effective.overridden.image" /></label>
+            <label class="field-line wide-field">镜像名称<input v-model="image" placeholder="pinory-security-runner:supervisor-v2" :disabled="busy || status?.effective.overridden.image" /></label>
             <label class="field-line wide-field">容器网络<input v-model="network" placeholder="bridge" :disabled="busy || status?.effective.overridden.network" /></label>
             <small>默认 bridge 为每个项目环境建立带内置 DNS 的独立桥接网络，随环境回收；自定义网络按管理员配置使用。禁止联网的任务始终使用禁网环境。</small>
             <label class="field-line wide-field">DNS 服务器<input v-model="dnsInput" placeholder="留空使用引擎默认值，或用逗号分隔 IP" :disabled="busy || status?.effective.overridden.dnsServers" /></label>
@@ -43,7 +43,7 @@ import type { ExecutionMode } from "../../shared/execution-mode.ts";
 defineProps<{ executionMode: ExecutionMode }>();
 type Adapter = { backend: string; label: string; selectable: boolean; platforms: string[]; setup: string; available: boolean; reason?: string };
 type Status = { config: RunnerConfig; effective: RunnerConfig & { overridden: { runtime: boolean; image: boolean; network: boolean; dnsServers: boolean; probeTarget: boolean } }; backend?: string; reason?: string; preparation?: { state: string; message: string }; backends: Adapter[]; platform: string; buildDirectory: string; wslDistributions: string[] };
-const status = ref<Status | null>(null), runtime = ref<RunnerConfig["runtime"]>("auto"), image = ref("pinory-security-runner:local");
+const status = ref<Status | null>(null), runtime = ref<RunnerConfig["runtime"]>("auto"), image = ref("pinory-security-runner:supervisor-v2");
 const busy = ref(false), message = ref(""), failed = ref(false), backend = ref("auto");
 const network = ref("bridge"), dnsInput = ref(""), probeTarget = ref(""), wslDistribution = ref("");
 const choices = computed(() => status.value?.backends.filter(adapter => adapter.selectable && adapter.platforms.includes(status.value!.platform)) ?? []);
@@ -56,7 +56,7 @@ function apply(value: Status) {
   status.value = value;
   backend.value = value.config.backend ?? "auto";
   runtime.value = value.effective.runtime;
-  image.value = value.effective.image || "pinory-security-runner:local";
+  image.value = value.effective.image || "pinory-security-runner:supervisor-v2";
   network.value = value.effective.network;
   dnsInput.value = value.effective.dnsServers.join(", ");
   probeTarget.value = value.effective.probeTarget;

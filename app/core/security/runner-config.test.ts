@@ -3,13 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { RunnerConfigStore, effectiveRunnerConfig, parseRunnerProbeTarget, validateRunnerConfig } from "./runner-config.ts";
+import { DEFAULT_SUPERVISOR_IMAGE, RunnerConfigStore, effectiveRunnerConfig, parseRunnerProbeTarget, validateRunnerConfig } from "./runner-config.ts";
 
 test("container configuration persists and rejects command injection or invalid runtime", () => {
   const directory = mkdtempSync(join(tmpdir(), "pinory-runner-config-"));
   try {
     const file = join(directory, "runner.json"), store = new RunnerConfigStore(file);
-    assert.deepEqual(store.read(), { runtime: "auto", image: "", network: "bridge", dnsServers: [], probeTarget: "" });
+    assert.deepEqual(store.read(), { runtime: "auto", image: DEFAULT_SUPERVISOR_IMAGE, network: "bridge", dnsServers: [], probeTarget: "" });
     store.save({ runtime: "podman", image: " registry.example/pinory:local " });
     assert.deepEqual(new RunnerConfigStore(file).read(), { runtime: "podman", image: "registry.example/pinory:local", network: "bridge", dnsServers: [], probeTarget: "" });
     const workerStore = new RunnerConfigStore(file);

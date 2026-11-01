@@ -11,7 +11,8 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
 const installation = digest(projectRoot);
 type Entry = {
   key: string; project: string; runtime: ContainerEngine; name: string; active: number; activeTasks: number; specificationHash: string; specification: string[]; network?: string;
-  ready: Promise<void>; checking?: Promise<boolean>; retiring?: Promise<void>; transition?: Promise<void>; idleWaiters: Array<() => void>;
+  ready: Promise<void>; checking?: Promise<boolean>; retiring?: Promise<void>; transition?: Promise<void>;
+  transitionTarget?: { specificationHash: string; runtimeHash: string }; idleWaiters: Array<() => void>;
   releaseEngine: () => void;
 };
 export type ContainerLease = { name: string; release(): void };
@@ -48,17 +49,21 @@ export class ProjectContainerPool {
       let entry = this.entries.get(key);
       if (entry?.retiring) { await entry.retiring; continue; }
       if (entry?.transition) {
-        if (entry.specificationHash === specificationHash && digest(JSON.stringify(entry.runtime)) === runtimeHash) {
-          // Existing-generation work may finish while the transition is queued.
-        } else {
-          const resume = suspendCurrentProjectTask(project);
-          try { await waitForQueue(entry.transition, signal); } finally { resume(); }
-          continue;
-        }
+        // Once an outer boundary replacement is queued, no new lease may
+        // enter the draining generation. Requests for that exact replacement
+        // wait behind it; stale or conflicting snapshots fail explicitly so
+        // they cannot trigger a reverse replacement when the queue drains.
+        if (!entry.transitionTarget || entry.transitionTarget.specificationHash !== specificationHash
+          || entry.transitionTarget.runtimeHash !== runtimeHash)
+          throw new RunnerUnavailableError("container", "项目隔离配置已更新，请使用最新配置重新提交任务");
+        const resume = suspendCurrentProjectTask(project);
+        try { await waitForQueue(entry.transition, signal); } finally { resume(); }
+        continue;
       }
       if (entry && (entry.specificationHash !== specificationHash || digest(JSON.stringify(entry.runtime)) !== runtimeHash)) {
         const changed = entry.specificationHash !== specificationHash ? boundaryChanges(entry.specification, specification) : "容器引擎";
         console.info("[Pinory] project environment boundary queued", { project: entry.project, container: entry.name, active: entry.active, changed });
+        entry.transitionTarget = { specificationHash, runtimeHash };
         const transition = this.transition(entry);
         entry.transition = transition;
         await waitForQueue(transition, signal);
@@ -188,7 +193,8 @@ export class ProjectContainerPool {
         await this.retire(entry);
       });
     } finally {
-      if (entry.transition) entry.transition = undefined;
+      entry.transition = undefined;
+      entry.transitionTarget = undefined;
     }
   }
 
@@ -275,21 +281,27 @@ function waitForQueue(previous: Promise<void>, signal?: AbortSignal): Promise<vo
   });
 }
 
-/** Executed by the managed Linux Node. Each task has its own process group. */
+/** Executed by the managed Linux Node. Each task gets a kernel-enforced view
+ * through bubblewrap; descendants inherit the same mount/network namespace. */
 export const containerTaskSupervisor = [
-  "const fs=require('node:fs'),cp=require('node:child_process');",
-  "const [id,exe,...args]=process.argv.slice(1);const dir='/tmp/pinory-tasks';fs.mkdirSync(dir,{recursive:true});",
-  "const file=dir+'/'+id+'.json',cancel=dir+'/'+id+'.cancel',done=dir+'/'+id+'.done';let child,ended=false;if(fs.existsSync(cancel)){fs.unlinkSync(cancel);process.exit(143)}",
+  "const fs=require('node:fs'),cp=require('node:child_process'),path=require('node:path').posix,net=require('node:net');",
+  "const [id]=process.argv.slice(1);if(!/^[a-f0-9-]{36}$/i.test(id))process.exit(126);const dir='/tmp/pinory-tasks';fs.mkdirSync(dir,{recursive:true});",
+  "let child,ended=false,policy,header=Buffer.alloc(0),expected,frame=Buffer.alloc(0),args=[],seccompFd,resolv,seccompFile,shmDir;const file=dir+'/'+id+'.json',cancel=dir+'/'+id+'.cancel',done=dir+'/'+id+'.done';",
   "const kill=()=>{if(child?.pid)try{process.kill(-child.pid,'SIGKILL')}catch{}};",
-  "const finish=code=>{if(ended)return;ended=true;kill();fs.writeFileSync(done,'');for(const f of [file,cancel])try{fs.unlinkSync(f)}catch{}process.exit(code)};",
+  "const finish=code=>{if(ended)return;ended=true;kill();try{fs.writeFileSync(done,'')}catch{}for(const f of [file,cancel,resolv,seccompFile])if(f)try{fs.unlinkSync(f)}catch{}if(shmDir)try{fs.rmSync(shmDir,{recursive:true,force:true})}catch{}process.exit(code)};",
   "process.on('SIGTERM',()=>finish(143));process.on('SIGINT',()=>finish(130));",
-  "try{child=cp.spawn(exe,args,{detached:true,stdio:'inherit'});fs.writeFileSync(file,JSON.stringify({pid:child.pid,supervisor:process.pid}));if(fs.existsSync(cancel))finish(143);",
-  "child.once('error',e=>{process.stderr.write(e.message+'\\n');finish(127)});child.once('exit',(code,signal)=>finish(code??(signal?128:1)))}catch(e){process.stderr.write(e.message+'\\n');finish(127)}"
-].join("");
+  "const safe=p=>typeof p==='string'&&p.startsWith('/')&&!p.includes('\\0')&&!p.split('/').some(x=>x==='..'||x==='.'),validEnv=env=>env&&typeof env==='object'&&!Array.isArray(env)&&Object.entries(env).every(([k,v])=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)&&typeof v==='string'&&!v.includes('\\0'));",
+  "function acceptPolicy(){try{policy=JSON.parse(frame.toString('utf8'));if(!policy||policy.version!==1||typeof policy.executable!=='string'||!Array.isArray(policy.arguments)||!Array.isArray(policy.mounts)||!Array.isArray(policy.hiddenPaths)||!validEnv(policy.env)||typeof policy.seccompProgram!=='string'||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(policy.seccompProgram)||!safe(policy.cwd)||!policy.mounts.every(m=>m&&safe(m.target)&&safe(m.source)&&(m.access==='read'||m.access==='write'))||!policy.hiddenPaths.every(safe)||!['allow','deny'].includes(policy.network)||!Array.isArray(policy.dnsServers)||!policy.dnsServers.every(net.isIP))throw Error()}catch{process.stderr.write('Invalid Supervisor policy\\n');process.exit(126)}}",
+  "function configure(){seccompFile=dir+'/'+id+'.seccomp';fs.writeFileSync(seccompFile,Buffer.from(policy.seccompProgram,'base64'),{mode:0o600});seccompFd=fs.openSync(seccompFile,'r');args=['--die-with-parent','--new-session','--unshare-all','--uid','65532','--gid','65532','--cap-drop','ALL','--seccomp','3','--ro-bind','/','/','--proc','/proc','--dev','/dev'];resolv=dir+'/'+id+'.resolv';if(policy.network==='allow'&&policy.dnsServers.length){fs.writeFileSync(resolv,policy.dnsServers.map(server=>'nameserver '+server).join('\\n')+'\\n',{mode:0o600});args.push('--ro-bind',resolv,'/etc/resolv.conf')}if(policy.network==='allow')args.push('--share-net');args.push('--tmpfs','/tmp');const mounts=policy.mounts,dynamicRoots=['/pinory/packages','/pinory/data','/pinory/shared'];for(const root of dynamicRoots)args.push('--tmpfs',root);const deferred=policy.hiddenPaths.filter(p=>mounts.some(m=>(m.target!==p&&(m.target.startsWith(p+'/')||p.startsWith(m.target+'/')))||m.source===p||m.source.startsWith(p+'/'))),top=policy.hiddenPaths.filter(p=>!deferred.includes(p));const bind=m=>{const parents=[];for(let p=path.dirname(m.target);p!=='/'&&!fs.existsSync(p);p=path.dirname(p))parents.push(p);for(const p of parents.reverse())args.push('--dir',p);if(fs.statSync(m.source).isDirectory())args.push('--dir',m.target);args.push(m.access==='write'?'--bind':'--ro-bind',m.source,m.target)};for(const m of mounts.filter(item=>item.target==='/workspace'))bind(m);for(const p of top){if(!fs.existsSync(p))args.push('--dir',p);args.push('--tmpfs',p)}for(const m of mounts.filter(item=>item.target!=='/workspace').sort((a,b)=>a.target.length-b.target.length))bind(m);for(const p of deferred){if(!fs.existsSync(p))args.push('--dir',p);args.push('--tmpfs',p)}for(const m of mounts.filter(item=>deferred.some(p=>item.target.startsWith(p+'/'))))bind(m);args.push('--chdir',policy.cwd);let executable=policy.executable,arguments_=policy.arguments;if(Number.isSafeInteger(policy.maxProcesses)&&policy.maxProcesses>0){executable='/bin/bash';arguments_=['-c','ulimit -u '+Math.max(1,Math.floor(policy.maxProcesses))+'; exec \\\"$@\\\"','pinory-task',policy.executable,...policy.arguments]}args.push('--',executable,...arguments_)}",
+  "function launch(initial){try{configure();child=cp.spawn('/usr/bin/bwrap',args,{detached:true,stdio:['pipe','inherit','inherit',seccompFd],env:policy.env});fs.closeSync(seccompFd);seccompFd=undefined;fs.writeFileSync(file,JSON.stringify({pid:child.pid,supervisor:process.pid}));if(fs.existsSync(cancel))return finish(143);child.once('error',e=>{process.stderr.write(e.message+'\\n');finish(127)});child.once('exit',(code,signal)=>finish(code??(signal?128:1)));if(initial.length)child.stdin.write(initial)}catch(e){if(seccompFd!==undefined)try{fs.closeSync(seccompFd)}catch{}process.stderr.write(String(e&&e.message||e)+'\\n');finish(127)}}",
+  "process.stdin.on('data',chunk=>{try{if(policy){if(child&&!child.stdin.destroyed)child.stdin.write(chunk);return}header=Buffer.concat([header,chunk]);if(expected===undefined){const split=header.indexOf(10);if(split<1){if(header.length>20)throw Error('Invalid Supervisor frame header');return}const text=header.subarray(0,split).toString('ascii');if(!/^[0-9]{1,8}$/.test(text))throw Error('Invalid Supervisor frame header');expected=Number(text);if(expected<2||expected>16777216)throw Error('Invalid Supervisor frame size');header=header.subarray(split+1)}if(header.length<expected)return;frame=header.subarray(0,expected);const rest=header.subarray(expected);header=Buffer.alloc(0);acceptPolicy();launch(rest)}catch(error){process.stderr.write(String(error&&error.message||error)+'\\n');finish(126)}});process.stdin.on('end',()=>{if(!policy){process.stderr.write('Incomplete Supervisor request frame\\n');return finish(126)}if(child&&!child.stdin.destroyed)child.stdin.end()});process.stdin.resume();"
+].join("") + "const configureBase=configure;configure=()=>{configureBase();const shmRoot='/dev/shm/pinory-tasks';fs.mkdirSync(shmRoot,{recursive:true,mode:0o1777});fs.chmodSync(shmRoot,0o1777);shmDir=shmRoot+'/'+id;fs.mkdirSync(shmDir,{mode:0o700});fs.chmodSync(shmDir,0o700);args.splice(args.indexOf('--dev')+2,0,'--bind',shmDir,'/dev/shm')};"
+  + "const configureHostRoot=configure;configure=()=>{configureHostRoot();if(process.getuid?.()===0){const next=[];for(let i=0;i<args.length;i++){const value=args[i];if(value==='--unshare-all'||value==='--share-net')continue;if(value==='--uid'||value==='--gid'){i++;continue}next.push(value)}args.splice(0,args.length,...next);args.splice(2,0,'--unshare-pid','--unshare-ipc','--unshare-uts',...(policy.network==='deny'?['--unshare-net']:[]));const separator=args.indexOf('--');args.splice(separator,0,'--cap-add','CAP_SETPCAP');args.splice(separator+3,0,'/usr/bin/setpriv','--bounding-set=-all','--inh-caps=-all','--ambient-caps=-all','--')}};";
 
 export const containerTaskCleanup = [
-  "const fs=require('node:fs');const dir='/tmp/pinory-tasks';fs.mkdirSync(dir,{recursive:true});const file=dir+'/'+process.argv[1]+'.json',cancel=dir+'/'+process.argv[1]+'.cancel',done=dir+'/'+process.argv[1]+'.done';if(fs.existsSync(done)){for(const f of [file,cancel,done])try{fs.unlinkSync(f)}catch(e){if(e.code!=='ENOENT')throw e}process.exit(0)}fs.writeFileSync(cancel,'');",
+  "const fs=require('node:fs'),id=process.argv[1],dir='/tmp/pinory-tasks',shm='/dev/shm/pinory-tasks/'+id;fs.mkdirSync(dir,{recursive:true});const file=dir+'/'+id+'.json',cancel=dir+'/'+id+'.cancel',done=dir+'/'+id+'.done';if(fs.existsSync(done)){for(const f of [file,cancel,done])try{fs.unlinkSync(f)}catch(e){if(e.code!=='ENOENT')throw e}try{fs.rmSync(shm,{recursive:true,force:true})}catch{}process.exit(0)}fs.writeFileSync(cancel,'');",
   "let p;try{p=JSON.parse(fs.readFileSync(file,'utf8'))}catch(e){if(e.code==='ENOENT')process.exit(0);throw e}",
-  "for(const pid of [-p.pid,p.supervisor]){if(!Number.isInteger(pid)||Math.abs(pid)<2)throw Error('Invalid task process');try{process.kill(pid,'SIGKILL')}catch(e){if(e.code!=='ESRCH')throw e}}",
-  "for(const f of [file,cancel])try{fs.unlinkSync(f)}catch(e){if(e.code!=='ENOENT')throw e}"
+  "if(!Number.isInteger(p.pid)||p.pid<2||!Number.isInteger(p.supervisor)||p.supervisor<2)throw Error('Invalid task process');try{process.kill(p.supervisor,'SIGTERM')}catch(e){if(e.code!=='ESRCH')throw e}",
+  "const wait=new Int32Array(new SharedArrayBuffer(4)),deadline=Date.now()+2000;while(!fs.existsSync(done)&&Date.now()<deadline)Atomics.wait(wait,0,0,20);if(!fs.existsSync(done)){try{process.kill(-p.pid,'SIGKILL')}catch(e){if(e.code!=='ESRCH')throw e}try{process.kill(p.supervisor,'SIGKILL')}catch(e){if(e.code!=='ESRCH')throw e}}",
+  "for(const f of [file,cancel,done])try{fs.unlinkSync(f)}catch(e){if(e.code!=='ENOENT')throw e}try{fs.rmSync(shm,{recursive:true,force:true})}catch{}"
 ].join("");

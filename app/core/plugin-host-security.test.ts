@@ -11,6 +11,15 @@ import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts"
 import { withSecurityContext } from "./security/context.ts";
 import { setSourcePermission } from "./security/permission-settings.ts";
 
+async function waitForApproval(runtime: ReturnType<typeof getSecurityRuntime>, operation: string) {
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    const approval = runtime.approvals.list().find(item => item.request.operation === operation);
+    if (approval) return approval;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
+
 function install(projectDir: string, id: string, kind: "plugin" | "app" = "plugin") {
   const dir = join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", id);
   mkdirSync(dir, { recursive: true });
@@ -96,7 +105,7 @@ for (const kind of ["plugin", "app"] as const) {
       connection = await pending;
       const call = connection.callTool({ name: "inspect" });
       const callRejected = assert.rejects(call);
-      const invoke = runtime.approvals.list().find(item => item.request.operation === "tools/call:inspect")!;
+      const invoke = await waitForApproval(runtime, "tools/call:inspect");
       assert.ok(invoke);
       assert.deepEqual(invoke.request.principal.chain, [{ kind: "runtime", id: "parent" }, { kind, id: "mcp-owner", label: "mcp-owner" }]);
       assert.equal(invoke.request.principal.chain.at(-1)?.kind, kind);

@@ -5,7 +5,8 @@ import { isIP } from "node:net";
 import { hostStateDir } from "../paths.ts";
 
 export type RunnerConfig = { runtime: "auto" | "docker" | "podman"; image: string; backend?: string; network: string; dnsServers: string[]; probeTarget: string; wslDistribution?: string };
-export const defaultRunnerConfig: RunnerConfig = { runtime: "auto", image: "", network: "bridge", dnsServers: [], probeTarget: "" };
+export const DEFAULT_SUPERVISOR_IMAGE = "pinory-security-runner:supervisor-v2";
+export const defaultRunnerConfig: RunnerConfig = { runtime: "auto", image: DEFAULT_SUPERVISOR_IMAGE, network: "bridge", dnsServers: [], probeTarget: "" };
 
 export function validateRunnerConfig(value: unknown): RunnerConfig {
   const input = value as Partial<RunnerConfig> | null;

@@ -149,7 +149,7 @@ try {
     await settings.getByText('Windows 使用 WSL 2 运行隔离环境。', { exact: false }).waitFor();
     await settings.getByRole('button', { name: '保存、准备并检测', exact: true }).click();
     await settings.getByText('WSL 环境尚未准备。', { exact: false }).waitFor();
-    assert.equal(counts.config, 1); assert.equal(counts.check, 1); assert.equal(config.image, 'pinory-security-runner:local');
+    assert.equal(counts.config, 1); assert.equal(counts.check, 1); assert.equal(config.image, 'pinory-security-runner:supervisor-v2');
     const setupLayout = await bounds(settings);
     assert.ok(setupLayout.scrollWidth <= setupLayout.clientWidth + 1, 'Setup must fit narrow screens');
     await settings.locator('.runner-setup > summary').click();

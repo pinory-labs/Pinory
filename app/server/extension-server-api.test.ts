@@ -11,6 +11,9 @@ const { agentDir, resourcesDir } = await import("../core/paths.ts");
 const { callExtensionServerApi, callExtensionHttpApi } = await import("./extension-server-api.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
 const { getRunnerCapabilities } = await import("../core/security/runner.ts");
+const testSupervisorImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
+if (testSupervisorImage) process.env.PINORY_CONTAINER_IMAGE = testSupervisorImage;
+const testSupervisorReady = Boolean(testSupervisorImage && getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available));
 const { beginProjectTransition } = await import("../core/project-execution-gate.ts");
 const { withSecurityContext } = await import("../core/security/context.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
@@ -147,11 +150,13 @@ for (const kind of ["app", "plugin"] as const) {
     assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0);
   });
 
-  test(`${kind} strict execution uses a managed Runner or fails closed before importing`, async t => {
+  test(`${kind} strict execution uses a managed Runner or fails closed before importing`, {
+    skip: testSupervisorReady ? false : "Set PINORY_TEST_SUPERVISOR_IMAGE and configure an isolated Runner to execute a real container test"
+  }, async t => {
     const { projectDir, call } = fixture(`${kind}-strict`, kind);
     await assert.rejects(withSecurityContext({ projectDir, constraints: { runner: "windows-sandbox" } }, () => call("echo")), /isolation policy/);
     writeProjectRuntimeSettings(projectDir, { executionMode: "project-isolated", approvalMode: "trusted" });
-    const strictAvailable = getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available);
+    const strictAvailable = testSupervisorReady;
     const strictCall = () => withSecurityContext({ projectDir, constraints: { runner: "restricted-local" } }, () => call("echo", { markLoaded: true }));
     if (strictAvailable) {
       const result = await strictCall() as Record<string, unknown>;

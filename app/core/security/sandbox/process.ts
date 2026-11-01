@@ -7,7 +7,7 @@ import type { ExecutionConstraints } from "../types.ts";
 import { RunnerUnavailableError, type SandboxProcess, type SandboxStartContext, type SandboxExecution } from "./types.ts";
 
 export type PlatformProcessControl = { cleanup(): Promise<void> };
-export type PreparedCommand = { executable: string; arguments: string[]; shell: boolean; stdin?: string; env?: NodeJS.ProcessEnv };
+export type PreparedCommand = { executable: string; arguments: string[]; shell: boolean; stdin?: string; keepStdinOpen?: boolean; env?: NodeJS.ProcessEnv };
 export const noopControl: PlatformProcessControl = { cleanup: async () => {} };
 
 export async function prepareShellCommand(request: SandboxStartContext): Promise<PreparedCommand> {
@@ -32,7 +32,11 @@ export async function startManagedProcess(context: SandboxStartContext, command:
   const { child, targetPid } = started;
   observeProcess(child);
   child.stdout.pause();
-  if (command.stdin !== undefined) { child.stdin.on("error", () => {}); child.stdin.end(command.stdin); }
+  if (command.stdin !== undefined) {
+    child.stdin.on("error", () => {});
+    if (command.keepStdinOpen) child.stdin.write(command.stdin);
+    else child.stdin.end(command.stdin);
+  }
   const abort = () => terminateProcessTree(child);
   context.signal?.addEventListener("abort", abort, { once: true });
   let control: PlatformProcessControl = noopControl;

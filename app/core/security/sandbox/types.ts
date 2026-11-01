@@ -1,6 +1,7 @@
 import type { EventEmitter } from "node:events";
 import type { Readable, Writable } from "node:stream";
 import type { ExecutionConstraints } from "../types.ts";
+import type { PrincipalContext } from "../types.ts";
 
 /** Open identifier: trusted host adapters do not require editing a backend union. */
 export type RunnerBackend = string;
@@ -39,6 +40,8 @@ export type SandboxStartContext = {
   env: NodeJS.ProcessEnv;
   constraints: ExecutionConstraints;
   requestId: string;
+  /** Host-issued identity used to derive the process policy. */
+  principal?: PrincipalContext;
   signal?: AbortSignal;
   /** Long-lived host-managed process whose lease must not block a boundary swap. */
   persistentService?: boolean;

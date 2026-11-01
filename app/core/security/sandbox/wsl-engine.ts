@@ -4,8 +4,20 @@ import { effectiveRunnerConfig } from "../runner-config.ts";
 import { RunnerUnavailableError } from "./types.ts";
 import { runContainerCommand } from "./container-command.ts";
 
+let preparation: Promise<ContainerEngine | undefined> | undefined;
+
 /** Engine state stays outside projects. Node/Python still come from installation runtime. */
-export async function prepareWslEngine(): Promise<ContainerEngine | undefined> {
+export function prepareWslEngine(): Promise<ContainerEngine | undefined> {
+  if (preparation) return preparation;
+  const current = prepareWslEngineOnce();
+  preparation = current;
+  void current.finally(() => {
+    if (preparation === current) preparation = undefined;
+  }).catch(() => {});
+  return current;
+}
+
+async function prepareWslEngineOnce(): Promise<ContainerEngine | undefined> {
   if (process.platform !== "win32") return resolveContainerEngine();
   let engine = resolveContainerEngine();
   if (!engine) {

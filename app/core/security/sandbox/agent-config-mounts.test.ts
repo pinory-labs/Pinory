@@ -3,11 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { agentDir, resourcesDir } from "../../paths.ts";
+import { agentDir, appHomeDir, resourcesDir } from "../../paths.ts";
 import { projectRoot } from "../../paths.ts";
 import { planAgentConfigMounts } from "./agent-config-mounts.ts";
 import { assertProjectDirectory } from "./project-directory.ts";
-import { DEFAULT_CONTAINER_SHARED_MEMORY_BYTES, isAllowedContainerMountTarget, prepareContainerCommand } from "./docker.ts";
+import { containerSourcePath, containerTaskEnvironment, DEFAULT_CONTAINER_SHARED_MEMORY_BYTES, dockerAdapter, isAllowedContainerMountTarget, prepareContainerCommand } from "./docker.ts";
+import { DEFAULT_SUPERVISOR_IMAGE } from "../runner-config.ts";
 import { buildMacSandboxProfile } from "./macos.ts";
 import { sandboxRuntimeMounts } from "./runtime-mounts.ts";
 
@@ -64,9 +65,9 @@ test("project containers and macOS allow all project files without private overl
     executable: "node", arguments: ["-e", "0"], cwd: project, env: {}, requestId: "test-request",
     constraints: { globalAccess: "read" }, readOnlyMounts: mounts.readOnlyMounts,
     writableMounts: mounts.writableMounts
-  }, project, { globalAccess: "read", containerImage: "pinory-security-runner:local" }).specification;
+  }, project, { globalAccess: "read", containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
   const dockerMounts = args.flatMap((value, index) => value === "--mount" ? [args[index + 1]] : []);
-  const imageIndex = args.indexOf("pinory-security-runner:local");
+  const imageIndex = args.indexOf(DEFAULT_SUPERVISOR_IMAGE);
   assert.equal(args[args.indexOf("--entrypoint") + 1], "/bin/sh");
   assert.equal(args[imageIndex + 1], "-c");
   const exactTarget = (mount: string, target: string) => new RegExp(`(?:^|,)target=${target.replaceAll(".", "\\.")}(?:,|$)`).test(mount);
@@ -79,8 +80,8 @@ test("project containers and macOS allow all project files without private overl
   assert.equal(args.some(value => value.includes(".pi:ro,noexec")), false);
   const shellArgs = prepareContainerCommand({ executable: "printf", arguments: ["hello world"], cwd: project, env: {}, requestId: "test-shell", shell: true,
     constraints: { globalAccess: "read" } },
-    project, { containerImage: "pinory-security-runner:local" }).specification;
-  const shellImageIndex = shellArgs.indexOf("pinory-security-runner:local");
+    project, { containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
+  const shellImageIndex = shellArgs.indexOf(DEFAULT_SUPERVISOR_IMAGE);
   assert.equal(shellArgs[shellArgs.indexOf("--entrypoint") + 1], "/bin/sh");
   assert.equal(shellArgs[shellImageIndex + 1], "-c");
   const profile = buildMacSandboxProfile(project, { globalAccess: "read" }, mounts.readOnlyMounts, mounts.writableMounts);
@@ -98,7 +99,7 @@ test("macOS uses the project root when an extension runs from a subdirectory", (
   assert.ok(outsideProfile.includes("(deny file-write*"));
 });
 
-test("container runner maps project root, workdir, network and DNS from the common execution config", t => {
+test("container runner keeps its configured outer network and applies task DNS separately", t => {
   const project = mkdtempSync(join(tmpdir(), "pinory-docker-network-"));
   t.after(() => rmSync(project, { recursive: true, force: true }));
   mkdirSync(join(project, "nested"), { recursive: true });
@@ -110,20 +111,18 @@ test("container runner maps project root, workdir, network and DNS from the comm
     assert.ok(sandboxRuntimeMounts("container").some(mount => mount.source.endsWith("runtime\\commands") && mount.target === "/pinory/runtime/commands"));
     const request = { executable: "node", arguments: ["-e", "0"], cwd: join(project, "nested"), projectDir: project, projectTarget: "/workspace",
       env: { PINORY_PROJECT_DIR: "/workspace" }, requestId: "test-network", constraints: { network: "allow" as const } };
-    const plan = prepareContainerCommand(request, request.cwd, { network: "allow", containerImage: "pinory-security-runner:local" });
+    const plan = prepareContainerCommand(request, request.cwd, { network: "allow", containerImage: DEFAULT_SUPERVISOR_IMAGE });
     const allowed = plan.specification;
     const valueAfter = (flag: string, args: string[]) => args[args.indexOf(flag) + 1];
     const mounts = allowed.flatMap((value, index) => value === "--mount" ? [allowed[index + 1]] : []);
     assert.ok(mounts.some(value => value.includes("source=" + project) && value.includes("target=/workspace")));
     assert.equal(plan.workdir, "/workspace/nested");
     assert.equal(valueAfter("--network", allowed), "pinory-agent-net");
-    assert.match(plan.environment.find(value => value.startsWith("PATH="))!, /^PATH=\/pinory\/runtime\/node\/.*\/bin:\/pinory\/runtime\/python\/.*\/bin:\/pinory\/runtime\/commands:/);
     assert.ok(sandboxRuntimeMounts("container").some(mount => mount.target.startsWith("/pinory/runtime/python/") && mount.source.includes("runtime\\python\\")));
-    assert.deepEqual(allowed.flatMap((value, index) => value === "--dns" ? [allowed[index + 1]] : []), ["100.64.0.1", "fd00::1"]);
-    assert.ok(plan.environment.includes("PINORY_PROJECT_DIR=/workspace"));
+    assert.equal(allowed.includes("--dns"), false, "task network changes do not alter project container DNS");
 
-    const denied = prepareContainerCommand(request, request.cwd, { network: "deny", containerImage: "pinory-security-runner:local" }).specification;
-    assert.equal(valueAfter("--network", denied), "none");
+    const denied = prepareContainerCommand(request, request.cwd, { network: "deny", containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
+    assert.equal(valueAfter("--network", denied), "pinory-agent-net");
     assert.equal(denied.includes("--dns"), false, "DNS overrides must not open a network for denied projects");
   } finally {
     for (const key of keys) {
@@ -137,16 +136,43 @@ test("container runner gives every project environment a usable shared-memory mo
   const project = mkdtempSync(join(tmpdir(), "pinory-docker-shm-"));
   try {
     const args = prepareContainerCommand({ executable: "node", arguments: ["-e", "0"], cwd: project, env: {}, requestId: "test-shm",
-      constraints: {} }, project, { containerImage: "pinory-security-runner:local" }).specification;
+      constraints: {} }, project, { containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
     assert.equal(args[args.indexOf("--shm-size") + 1], String(DEFAULT_CONTAINER_SHARED_MEMORY_BYTES));
+  } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
+test("root socket deployments grant namespace capabilities only to the Supervisor container", () => {
+  const project = mkdtempSync(join(tmpdir(), "pinory-docker-root-supervisor-"));
+  try {
+    const constraints = { containerImage: DEFAULT_SUPERVISOR_IMAGE, containerUser: "0:0" };
+    const args = prepareContainerCommand({ executable: "node", cwd: project, env: {}, requestId: "root-supervisor",
+      constraints }, project, constraints).specification;
+    assert.deepEqual(args.filter(value => value.startsWith("--cap-add=")), [
+      "--cap-add=SYS_ADMIN", "--cap-add=NET_ADMIN", "--cap-add=SETPCAP"
+    ]);
+    assert.equal(args.includes("--cap-drop=ALL"), true);
+    assert.equal(args.includes("--security-opt=no-new-privileges"), true);
+
+    const previous = process.env.PINORY_CONTAINER_USER;
+    process.env.PINORY_CONTAINER_USER = "0:0";
+    try { assert.equal(dockerAdapter.features().processes, false, "UID 0 cannot enforce RLIMIT_NPROC per task"); }
+    finally {
+      if (previous === undefined) delete process.env.PINORY_CONTAINER_USER;
+      else process.env.PINORY_CONTAINER_USER = previous;
+    }
+
+    const unprivileged = prepareContainerCommand({ executable: "node", cwd: project, env: {}, requestId: "unprivileged-supervisor",
+      constraints: {} }, project, { containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
+    assert.equal(unprivileged.some(value => value.startsWith("--cap-add=")), false);
   } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
 test("task cwd and package ownership cannot redefine the shared project workspace", t => {
   const project = mkdtempSync(join(tmpdir(), "pinory-docker-cwd-"));
-  const outside = mkdtempSync(join(tmpdir(), "pinory-docker-package-"));
-  t.after(() => { rmSync(project, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); });
-  const constraints = { containerImage: "pinory-security-runner:local" };
+  const outside = join(project, ".pi", "apps", "fixture");
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  mkdirSync(outside, { recursive: true });
+  const constraints = { containerImage: DEFAULT_SUPERVISOR_IMAGE };
   const request = { executable: "node", cwd: project, projectDir: project, env: {}, requestId: "cwd", constraints,
     readOnlyMounts: [{ source: outside, target: "/pinory/packages/fixture" }] };
   const first = prepareContainerCommand(request, project, constraints);
@@ -157,5 +183,26 @@ test("task cwd and package ownership cannot redefine the shared project workspac
   assert.equal(isAllowedContainerMountTarget("/workspace", outside, project), false);
   const ownsRoot = prepareContainerCommand(request, project, { ...constraints, extensionStorage: { id: "fixture", kind: "app", packagePath: project, data: {} } });
   assert.deepEqual(ownsRoot.specification, first.specification);
-  assert.throws(() => prepareContainerCommand({ ...request, readOnlyMounts: [] }, outside, constraints), /执行目录不在项目或已授权挂载内/);
+  assert.throws(() => prepareContainerCommand({ ...request, readOnlyMounts: [] }, join(tmpdir(), "unpooled-cwd"), constraints), /执行目录不在项目或已授权挂载内/);
+});
+
+test("container source paths use the fixed project resource pool", () => {
+  const project = mkdtempSync(join(tmpdir(), "pinory-container-source-"));
+  try {
+    assert.equal(containerSourcePath(join(project, ".pi", "data"), project), "/workspace/.pi/data");
+    assert.match(containerSourcePath(join(appHomeDir, "another-project", "assets"), project), /^\/pinory\/host-roots\//);
+    assert.equal(containerSourcePath(join(resourcesDir, "apps", "fixture"), project), "/pinory/resources/apps/fixture");
+    assert.match(containerSourcePath(join(tmpdir(), "unpooled-share"), project), /^\/pinory\/host-roots\//);
+  } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
+test("container task environment drops Windows paths and keeps versioned Pinory runtimes", () => {
+  const env = containerTaskEnvironment({ PATH: "C:\\Windows;D:\\tools", HOME: "F:\\Pinory\\userdata", TEMP: "C:\\Temp",
+    PINORY_RUNTIME_DIR: "F:\\Pinory\\runtime", PINORY_PROJECT_DIR: "/workspace", APPROVED_SECRET: "ok" });
+  assert.match(env.PATH ?? "", /^\/pinory\/runtime\/node\/.*\/bin:/);
+  assert.equal(env.HOME, "/tmp");
+  assert.equal(env.TEMP, "/tmp");
+  assert.equal(env.PINORY_RUNTIME_DIR, "/pinory/runtime");
+  assert.equal(env.PINORY_PROJECT_DIR, "/workspace");
+  assert.equal(env.APPROVED_SECRET, "ok");
 });

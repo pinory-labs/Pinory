@@ -18,9 +18,10 @@ const directory = build && join(runtimeDir, "browsers", "fingerprint-chromium", 
 const binary = directory && existsSync(directory)
   ? [join(directory, "chrome"), ...readdirSync(directory).map(name => join(directory, name, "chrome"))].find(existsSync) : undefined;
 const available = Boolean(binary && getRunnerCapabilities().some(item => item.backend === "container" && item.available));
+const testImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
 
 test("Linux Fingerprint Chromium recovers crashed pages through the common project Runner", {
-  skip: available ? false : "Requires a prepared container and Linux Fingerprint Chromium", timeout: 120000
+  skip: available && testImage ? false : "Requires PINORY_TEST_SUPERVISOR_IMAGE and Linux Fingerprint Chromium", timeout: 120000
 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-sandbox-"));
   const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([root]) });
@@ -31,6 +32,7 @@ test("Linux Fingerprint Chromium recovers crashed pages through the common proje
       executable: "node", arguments: ["--test", "/pinory/source/tests/browser/crash-recovery.integration.test.mjs"], cwd: root, principal,
       env: { PINORY_TEST_BROWSER_PATH: "/pinory/test-browser/" + relative(directory, binary).replaceAll("\\", "/"), PINORY_TEST_BROWSER_MODE: "fingerprint" },
       constraints: { runner: "isolated-strict", roots: [root], network: "deny", timeoutMs: 100000,
+        containerImage: testImage,
         allowedEnvironment: ["PINORY_TEST_BROWSER_PATH", "PINORY_TEST_BROWSER_MODE"] },
       readOnlyMounts: [
         { source: join(repo, "resources"), target: "/pinory/source/resources" },

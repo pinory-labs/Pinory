@@ -7,6 +7,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DEFAULT_SUPERVISOR_IMAGE } from "../core/security/runner-config.ts";
 
 async function isolatedServer(t: test.TestContext, web?: unknown) {
   const home = mkdtempSync(join(tmpdir(), "pinory-web-access-http-"));
@@ -103,7 +104,7 @@ test("strict web hosts preserve the authenticated private worker channel", { tim
   const host = "studio.pinory.example";
   const initialRunner = await api("/api/security/runner-status", host);
   assert.equal(initialRunner.status, 200);
-  assert.deepEqual(JSON.parse(initialRunner.body).config, { runtime: "auto", image: "", network: "bridge", dnsServers: [], probeTarget: "" });
+  assert.deepEqual(JSON.parse(initialRunner.body).config, { runtime: "auto", image: DEFAULT_SUPERVISOR_IMAGE, network: "bridge", dnsServers: [], probeTarget: "" });
   const invalidRunner = await api("/api/security/runner-config", host, {}, { runtime: "powershell", image: "--privileged" });
   assert.equal(invalidRunner.status, 400);
   const savedRunner = await api("/api/security/runner-config", host, {}, { runtime: "docker", image: "pinory-fixture:local" });

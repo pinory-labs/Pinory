@@ -15,7 +15,7 @@ import { pathKey } from "../core/path-utils.ts";
 import { extensionBackgroundEnabled, reconcileExtensionBackground, removeExtensionBackground, requestExtensionRegistration } from "../core/extension-background.ts";
 import { extensionRevision } from "../core/extension-diagnostics.ts";
 
-export type ProjectPluginServiceReason = "startup" | "reload" | "shutdown" | "project-delete";
+export type ProjectPluginServiceReason = "startup" | "reload" | "permission-change" | "shutdown" | "project-delete";
 
 type LoadedProjectService = {
   extensionKind: ExtensionKind;
@@ -117,7 +117,7 @@ export async function stopProjectPluginServicesForPlugin(
 export async function stopProjectExtensionServices(projectDir: string, id: string, kind: ExtensionKind, reason: ProjectPluginServiceReason): Promise<void> {
   clearScheduledInitializers(projectDir, id, kind);
   await stopExtensionProjectServices(projectDir, id, reason, true, kind);
-  if (reason !== "shutdown") await removeExtensionBackground({ projectDir, extensionId: id, extensionKind: kind });
+  if (reason !== "shutdown" && reason !== "permission-change") await removeExtensionBackground({ projectDir, extensionId: id, extensionKind: kind });
 }
 
 function clearScheduledInitializers(projectDir: string, id?: string, kind?: ExtensionKind) {
@@ -548,7 +548,7 @@ function normalizedProjectKey(projectDir: string): string {
 }
 
 function serviceStopReason(reason: ProjectPluginServiceReason): "reload" | "shutdown" {
-  return reason === "reload" ? "reload" : "shutdown";
+  return reason === "reload" || reason === "permission-change" ? "reload" : "shutdown";
 }
 
 function projectServiceScheduleDelay(reason: ProjectPluginServiceReason): number {

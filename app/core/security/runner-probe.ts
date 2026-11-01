@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installedWslDistributions, pathInWsl } from "./sandbox/container-engine.ts";
+import { installedWslDistributions } from "./sandbox/container-engine.ts";
 import { prepareWslEngine } from "./sandbox/wsl-engine.ts";
 import { runContainerCommand } from "./sandbox/container-command.ts";
 import { projectContainers } from "./sandbox/project-containers.ts";
@@ -12,7 +12,7 @@ import { getSandboxAdapter } from "./sandbox/registry.ts";
 import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
 import { createDefaultSecurityPolicy } from "./policy.ts";
 import { installRuntimeDistribution, runtimeExecutableTarget, runtimeInstallationDirectory, runtimeVersions } from "../../../resources/extension-runtime/runtime-manager.mjs";
-import { containerNodeRuntime } from "./sandbox/docker.ts";
+import { containerNodeRuntime, ensureContainerImage } from "./sandbox/docker.ts";
 import { resolveRuntimeLayout } from "../../../resources/extension-runtime/runtime-environment.mjs";
 
 let preparation: { state: "idle" | "preparing" | "ready" | "failed"; message: string; updatedAt: number } =
@@ -105,14 +105,8 @@ async function prepareContainerWorkerRuntime(): Promise<void> {
   if (process.platform === "win32") await prepareWslEngine();
   const runtime = resolveContainerRuntime();
   if (!runtime || !config.image) return;
-  const image = await runContainerCommand(runtime, ["image", "inspect", config.image], 15000);
-  if (image.code !== 0) {
-    if (image.timedOut || !/no such (?:image|object)/i.test(image.stderr))
-      throw new Error("无法检查隔离镜像：" + (image.timedOut ? "容器引擎响应超时" : image.stderr));
-    preparationMessage("正在自动构建隔离镜像，首次可能需要几分钟…");
-    const build = await runContainerCommand(runtime, ["build", "-f", (runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot) + "/docker/security-runner.Dockerfile", "-t", config.image, runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot], 1200000);
-    if (build.code !== 0 || build.timedOut) throw new Error("隔离镜像构建失败：" + build.stderr);
-  }
+  preparationMessage("正在检查隔离镜像版本；首次安装或升级可能需要几分钟…");
+  await ensureContainerImage(runtime, config.image);
   const inspected = await runContainerCommand(runtime, ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", config.image], 15000);
   if (inspected.code !== 0) throw new Error(inspected.stderr.trim() || `找不到容器镜像 ${config.image}`);
   const [os, imageArch] = (inspected.stdout ?? "").trim().split("/");

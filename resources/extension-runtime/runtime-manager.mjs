@@ -27,7 +27,8 @@ export function runtimeExecutableTarget(language, version, platform, arch) {
 }
 export async function executeProcess(executable, args, options = {}) {
   return new Promise((resolveResult, reject) => {
-    const child = spawn(executable, args, { cwd: options.cwd, env: options.env ?? process.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(executable, args, { cwd: options.cwd, env: options.env ?? process.env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.end();
     let stdout = "", stderr = "";
     child.stdout.on("data", value => { stdout = (stdout + value).slice(-1024 * 1024); });
     child.stderr.on("data", value => { stderr = (stderr + value).slice(-1024 * 1024); });

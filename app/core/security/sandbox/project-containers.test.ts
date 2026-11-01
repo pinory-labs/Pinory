@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { ProjectContainerPool } from "./project-containers.ts";
+import { containerTaskSupervisor, ProjectContainerPool } from "./project-containers.ts";
 import type { RunContainerCommand } from "./container-command.ts";
 import { runProjectTask } from "../../project-execution-gate.ts";
 
 const runtime = { name: "docker" as const, executable: "docker" };
+test("generated Supervisor entrypoint is a single syntactically valid streaming program", () => {
+  assert.doesNotThrow(() => new Function(containerTaskSupervisor));
+  assert.equal((containerTaskSupervisor.match(/function acceptPolicy\(/g) ?? []).length, 1);
+  assert.equal((containerTaskSupervisor.match(/seccompFile=/g) ?? []).length, 1);
+  assert.match(containerTaskSupervisor, /process\.getuid\?\.\(\)===0/);
+  assert.match(containerTaskSupervisor, /'--unshare-pid','--unshare-ipc','--unshare-uts'/);
+});
+
 function fixture() {
   const calls: string[][] = [];
   const run: RunContainerCommand = async (_engine, args) => { calls.push(args); return { code: 0, stderr: "", stdout: args[0] === "inspect" ? "true" : "container" }; };
@@ -154,6 +162,33 @@ test("a changed boundary waits for active work, then retires before creating its
   } finally { allowRemoval(); await pool.close(); }
 });
 
+test("new work cannot enter the old generation after replacement has been queued", async () => {
+  let removalStarted!: () => void, allowRemoval!: () => void;
+  const started = new Promise<void>(resolve => { removalStarted = resolve; });
+  const allowed = new Promise<void>(resolve => { allowRemoval = resolve; });
+  const calls: string[][] = [];
+  const pool = new ProjectContainerPool(async (_runtime, args) => {
+    calls.push(args);
+    if (args[0] === "rm") { removalStarted(); await allowed; }
+    return { code: 0, stderr: "", stdout: "true" };
+  });
+  try {
+    const original = await pool.acquire("project-queued-generation", runtime, ["old-image"]);
+    const replacementRequest = pool.acquire("project-queued-generation", runtime, ["new-image"]);
+    const laterOldRequest = pool.acquire("project-queued-generation", runtime, ["old-image"]);
+    const staleRequestRejection = assert.rejects(laterOldRequest, /隔离配置已更新/);
+    await delay(10);
+    await staleRequestRejection;
+    assert.equal(calls.some(args => args[0] === "rm"), false, "retirement waits for the active lease");
+    original.release();
+    await Promise.race([started, delay(1000).then(() => { throw Error("replacement did not start retiring"); })]);
+    allowRemoval();
+    const replacement = await replacementRequest;
+    assert.notEqual(replacement.name, original.name);
+    replacement.release();
+  } finally { allowRemoval(); await pool.close(); }
+});
+
 test("browser and ordinary project work share one persistent environment", async () => {
   const { calls, pool } = fixture();
   try {
@@ -197,6 +232,8 @@ test("overlapping tasks requesting different boundaries do not wait on each othe
       const lease = await pool.acquire(project, runtime, ["boundary-b"]);
       lease.release();
     });
-    await Promise.race([Promise.all([earlier, later]), delay(1000).then(() => { throw new Error("boundary requests deadlocked"); })]);
+    const results = await Promise.race([Promise.allSettled([earlier, later]), delay(1000).then(() => { throw new Error("boundary requests deadlocked"); })]);
+    assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+    assert.equal(results.filter(result => result.status === "rejected" && /隔离配置已更新/.test(String(result.reason))).length, 1);
   } finally { await pool.close(); }
 });

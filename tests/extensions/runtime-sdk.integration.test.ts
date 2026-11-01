@@ -15,8 +15,10 @@ import { getRunnerCapabilities } from "../../app/core/security/runner.ts";
 import { projectContainers } from "../../app/core/security/sandbox/project-containers.ts";
 
 const available = getRunnerCapabilities().some(item => item.backend === "container" && item.available);
+const testImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
+if (testImage) process.env.PINORY_CONTAINER_IMAGE = testImage;
 test("isolated MCP negotiation loads the shared SDK for packages and built-in Apps", {
-  skip: available ? false : "No container runtime configured", timeout: 120000
+  skip: available && testImage ? false : "Requires PINORY_TEST_SUPERVISOR_IMAGE and a container runtime", timeout: 120000
 }, async (t) => {
   const root = mkdtempSync(join(tmpdir(), "pinory-sdk-negotiation-"));
   const pkg = join(root, ".pi/extensions/sdk-fixture");

@@ -16,10 +16,12 @@ import { browserCall, stopBrowserServices } from "../builtin-apps/browser/servic
 import { flushSecurityAuditLogs } from "./security/audit.ts";
 import { projectContainers } from "./security/sandbox/project-containers.ts";
 
-const strictRunnerAvailable = getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available);
+const testSupervisorImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
+if (testSupervisorImage) process.env.PINORY_CONTAINER_IMAGE = testSupervisorImage;
+const strictRunnerAvailable = Boolean(testSupervisorImage && getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available));
 
 test("project scope uses installed Node and browser tools but cannot install shared components", {
-  timeout: 60000, skip: strictRunnerAvailable ? false : "No complete sandbox runtime is configured on this host"
+  timeout: 60000, skip: strictRunnerAvailable ? false : "Set PINORY_TEST_SUPERVISOR_IMAGE and configure an isolated Runner to execute a real container test"
 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-runtime-scope-"));
   try {
@@ -62,7 +64,7 @@ test("project scope uses installed Node and browser tools but cannot install sha
 });
 
 test("strict Skill execution keeps the prepared backend and writable data mount through the final child", {
-  timeout: 60000, skip: strictRunnerAvailable ? false : "No complete sandbox runtime is configured on this host"
+  timeout: 60000, skip: strictRunnerAvailable ? false : "Set PINORY_TEST_SUPERVISOR_IMAGE and configure an isolated Runner to execute a real container test"
 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-strict-extension-plan-"));
   try {

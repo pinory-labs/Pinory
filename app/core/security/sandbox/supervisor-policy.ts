@@ -1,0 +1,169 @@
+import type { PrincipalContext } from "../types.ts";
+import type { SandboxMount, SandboxStartContext } from "./types.ts";
+import { statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { packageMountTarget } from "./mount-identity.ts";
+import { createSupervisorSeccompProgram } from "./supervisor-seccomp.ts";
+
+/** Versioned host-to-worker contract. The worker never receives host paths. */
+export const SUPERVISOR_POLICY_VERSION = 1;
+
+export type SupervisorPolicyMount = {
+  source: string;
+  target: string;
+  access: "read" | "write";
+};
+
+export type SupervisorPolicy = {
+  version: typeof SUPERVISOR_POLICY_VERSION;
+  requestId: string;
+  principal: Pick<PrincipalContext, "root" | "chain" | "sessionId" | "taskId">;
+  cwd: string;
+  executable: string;
+  arguments: string[];
+  shell: boolean;
+  env: Record<string, string>;
+  mounts: SupervisorPolicyMount[];
+  hiddenPaths: string[];
+  network: "allow" | "deny";
+  dnsServers: string[];
+  seccompProgram: string;
+  maxProcesses?: number;
+};
+
+export type SupervisorPolicyOptions = {
+  /** Translate a host mount into the path visible inside the project container. */
+  mountSource?: (mount: SandboxMount) => string;
+  dnsServers?: string[];
+};
+
+const extensionKinds = new Set(["app", "plugin", "skill"]);
+
+/**
+ * Build the process policy after the host broker has made its decision.
+ * The policy is deliberately made from container paths only; an extension
+ * cannot submit or rewrite this object through the worker RPC.
+ */
+export function createSupervisorPolicy(context: SandboxStartContext, options: SupervisorPolicyOptions = {}): SupervisorPolicy {
+  if (!context.projectDir || !context.projectTarget) throw new Error("Supervisor requires a project boundary");
+  if (!context.executable || context.executable.includes("\0")) throw new Error("Supervisor requires an executable");
+  const projectTarget = context.projectTarget;
+  const source = options.mountSource ?? ((mount: SandboxMount) => mount.source);
+  const mounts = new Map<string, SupervisorPolicyMount>();
+  const hiddenSharedProjectState = new Set<string>();
+  // The broker's execution snapshot is authoritative for an extension task.
+  // Some preparation paths intentionally use the runtime principal, so use
+  // the allocated extension storage identity as the stable fallback instead
+  // of relying on a caller supplied chain entry.
+  const owner = [...(context.principal?.chain ?? [])].reverse().find(ref => extensionKinds.has(ref.kind))
+    ?? (context.constraints.extensionStorage?.kind && context.constraints.extensionStorage.id
+      ? { kind: context.constraints.extensionStorage.kind, id: context.constraints.extensionStorage.id } : undefined);
+  const ownPackageTarget = context.constraints.extensionStorage?.packagePath
+    ? packageMountTarget(context.constraints.extensionStorage.packagePath) : undefined;
+  const ownDataRoots = new Set(Object.values(context.constraints.extensionStorage?.data ?? {})
+    .filter((path): path is string => typeof path === "string").map(path => resolve(path)));
+  mounts.set(projectTarget, { source: projectTarget, target: projectTarget, access: "write" });
+  for (const [entries, access] of [[context.readOnlyMounts ?? [], "read"], [context.writableMounts ?? [], "write"]] as const) {
+    for (const mount of entries) {
+      if (owner) {
+        const ownPackage = ownPackageTarget && (mount.target === ownPackageTarget || mount.target.startsWith(ownPackageTarget + "/"));
+        const ownData = (mount.target.startsWith("/pinory/data/") || mount.target.startsWith("/workspace/.pi/data/"))
+          && [...ownDataRoots].some(root => resolve(mount.source) === root || resolve(mount.source).startsWith(root + "/"));
+        const hiddenByExtension = hiddenForExtension(mount.target);
+        if (hiddenByExtension && !ownPackage && !ownData) continue;
+        if (mount.target.startsWith("/pinory/packages/") && !ownPackage) continue;
+        if (mount.target.startsWith("/pinory/data/") && !ownData) continue;
+      } else if ((!context.constraints.globalAccess || context.constraints.globalAccess === "deny")
+        && (mount.target === "/pinory/global-agent" || mount.target.startsWith("/pinory/global-agent/"))) {
+        // A caller without project-outside access must not smuggle the global
+        // writable tree back in as an explicit task mount.
+        continue;
+      }
+      mounts.set(mount.target, { source: source(mount), target: mount.target, access });
+      if (mount.target.startsWith("/pinory/shared/")) {
+        // Sharing a project directory shares its business files, never the
+        // other project's control plane or repository metadata. Apply this to
+        // Agents as well as extensions; a higher Agent scope must not turn a
+        // project share into a cross-project settings channel.
+        for (const privateName of [".pi", ".git"]) {
+          try { if (statSync(join(mount.source, privateName)).isDirectory()) hiddenSharedProjectState.add(`${mount.target}/${privateName}`); }
+          catch { /* A shared folder without this private tree needs no mask. */ }
+        }
+      }
+    }
+  }
+  // The managed runtime is part of the fixed project image contract. It must
+  // remain visible and read-only so the task can execute the selected Node or
+  // Python binary; hiding it would make every isolated task fail at execve.
+  // Host userdata and raw host roots stay hidden and are rebound only when the
+  // broker grants a specific project/share/data mount.
+  const hiddenPaths = ["/pinory/userdata"];
+  if (!context.constraints.unrestrictedLocalAgent) hiddenPaths.push("/pinory/host-roots");
+  if (owner) hiddenPaths.push(
+    `${projectTarget.replace(/\/$/, "")}/.pi`,
+    "/pinory/global-agent", "/pinory/system", "/pinory/resources", "/pinory/docs",
+    "/pinory/global-skills", "/pinory/data", "/pinory/packages",
+    ...hiddenSharedProjectState
+  );
+  else if (!context.constraints.globalAccess || context.constraints.globalAccess === "deny") hiddenPaths.push("/pinory/global-agent");
+  return {
+    version: SUPERVISOR_POLICY_VERSION,
+    requestId: context.requestId,
+    principal: {
+      root: context.principal?.root ?? { kind: "runtime", id: "pinory-runtime" },
+      chain: context.principal?.chain ?? [], sessionId: context.principal?.sessionId,
+      taskId: context.principal?.taskId
+    },
+    cwd: context.cwd ?? projectTarget,
+    executable: context.executable,
+    arguments: context.arguments ?? [], shell: context.shell === true,
+    env: Object.fromEntries(Object.entries(context.env).filter(([, value]) => value !== undefined)) as Record<string, string>,
+    mounts: [...mounts.values()], hiddenPaths: [...new Set(hiddenPaths)],
+    network: context.constraints.network === "allow" ? "allow" : "deny",
+    dnsServers: options.dnsServers ?? [],
+    seccompProgram: createSupervisorSeccompProgram(process.arch).toString("base64"),
+    maxProcesses: context.constraints.maxProcesses
+  };
+}
+
+/** Frame the trusted policy ahead of the task's optional stdin payload. */
+export function encodeSupervisorInput(policy: SupervisorPolicy, stdin?: string): string {
+  const serialized = JSON.stringify(policy);
+  return `${Buffer.byteLength(serialized, "utf8")}\n${serialized}${stdin ?? ""}`;
+}
+
+function hiddenForExtension(target: string): boolean {
+  // These are the fixed project-pool roots that an App/Plugin/Skill never
+  // receives as a general mount. Its package and allocated data are handled
+  // separately above; runtime and SDK remain available as read-only inputs.
+  const hidden = ["/workspace/.pi", "/pinory/userdata", "/pinory/host-roots", "/pinory/system", "/pinory/resources", "/pinory/docs", "/pinory/global-skills", "/pinory/global-agent"];
+  if (hidden.some(root => target === root || target.startsWith(root + "/"))) return true;
+  if (target === "/pinory/data" || target === "/pinory/packages") return true;
+  return false;
+}
+
+function safePath(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith("/") && !value.includes("\0")
+    && !value.split("/").some(part => part === ".." || part === ".");
+}
+
+export function validateSupervisorPolicy(value: unknown): SupervisorPolicy {
+  if (!value || typeof value !== "object") throw new Error("Invalid Supervisor policy");
+  const policy = value as Partial<SupervisorPolicy>;
+  if (policy.version !== SUPERVISOR_POLICY_VERSION || typeof policy.requestId !== "string" || !policy.principal)
+    throw new Error("Unsupported Supervisor policy");
+  if (!safePath(policy.cwd) || typeof policy.executable !== "string" || policy.executable.includes("\0")
+    || !Array.isArray(policy.arguments) || policy.arguments.some(item => typeof item !== "string" || item.includes("\0"))
+    || !policy.env || typeof policy.env !== "object" || Array.isArray(policy.env)
+    || !Array.isArray(policy.mounts) || !Array.isArray(policy.hiddenPaths) || !Array.isArray(policy.dnsServers)
+    || typeof policy.seccompProgram !== "string" || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(policy.seccompProgram)
+    || policy.dnsServers.some(server => typeof server !== "string" || !/^[0-9a-fA-F:.]+$/.test(server))) throw new Error("Malformed Supervisor policy");
+  if (Object.values(policy.env).some(item => typeof item !== "string" || item.includes("\0"))) throw new Error("Malformed Supervisor environment");
+  if (policy.mounts.some(mount => !mount || !safePath(mount.source) || !safePath(mount.target)
+    || (mount.access !== "read" && mount.access !== "write"))) throw new Error("Malformed Supervisor mount");
+  if (policy.hiddenPaths.some(path => !safePath(path))) throw new Error("Malformed Supervisor hidden path");
+  if (policy.network !== "allow" && policy.network !== "deny") throw new Error("Malformed Supervisor network policy");
+  if (policy.maxProcesses !== undefined && (!Number.isSafeInteger(policy.maxProcesses) || policy.maxProcesses < 1))
+    throw new Error("Malformed Supervisor resource limit");
+  return policy as SupervisorPolicy;
+}
