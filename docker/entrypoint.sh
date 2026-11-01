@@ -16,6 +16,10 @@ rm -rf "$PINORY_IMAGE_MIRROR/build" "$PINORY_IMAGE_MIRROR/resources" "$PINORY_IM
 cp -a /app/build "$PINORY_IMAGE_MIRROR/build"
 cp -a /app/resources "$PINORY_IMAGE_MIRROR/resources"
 cp -a /app/docs "$PINORY_IMAGE_MIRROR/docs"
+# The managed Worker runs as UID 65532 inside the runner image. `cp -a`
+# preserves the image's private 0700 directories, so make the mirror
+# traversable/readable without making the mounted runtime writable.
+chmod -R a+rX "$PINORY_IMAGE_MIRROR"
 export PINORY_HOST_APP_DIR="${PINORY_HOST_RUNTIME_DIR:-$PINORY_RUNTIME_DIR}/.pinory-image"
 
 # When the Docker socket is exposed, nested containers are created by the
