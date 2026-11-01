@@ -37,9 +37,12 @@ function hostDockerSource(source: string): string {
       runtime ||= mounts.find((item: { Destination?: string }) => item.Destination === "/app/runtime")?.Source;
     } catch { /* The normal host process does not need path translation. */ }
   }
-  const mappings: Array<[string, string | undefined]> = [["/app/runtime", runtime], ["/app/", process.env.PINORY_HOST_APP_DIR], ["/data", data]];
+  const appMirror = process.env.PINORY_HOST_APP_DIR?.startsWith("/app/runtime") && runtime
+    ? runtime.replace(/[\\/]$/, "") + process.env.PINORY_HOST_APP_DIR.slice("/app/runtime".length)
+    : process.env.PINORY_HOST_APP_DIR;
+  const mappings: Array<[string, string | undefined]> = [["/app/runtime", runtime], ["/app", appMirror], ["/data", data]];
   for (const [containerPath, hostPath] of mappings) {
-    if (!hostPath || (source !== containerPath && !source.startsWith(containerPath + "/"))) continue;
+    if (!hostPath || (source !== containerPath && !source.startsWith(containerPath + (containerPath === "/app" ? "/" : "/")))) continue;
     return hostPath.replace(/[\\/]$/, "") + source.slice(containerPath.length);
   }
   return source;
