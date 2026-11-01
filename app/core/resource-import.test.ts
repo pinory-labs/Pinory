@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -26,6 +26,10 @@ for (const kind of ["plugin", "app"] as const) {
     const installed = await install(1);
     assert.ok(existsSync(installed.preview.targetPath));
     assert.equal(installed.preview.targetPath, join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", "sample"));
+    if (process.platform !== "win32") {
+      assert.equal(statSync(installed.preview.targetPath).mode & 0o777, 0o755);
+      assert.equal(statSync(join(installed.preview.targetPath, `${kind}.json`)).mode & 0o777, 0o644);
+    }
     const eventsBeforeValidation = events.length;
     await assert.rejects(install(2, ["global"]), /data scope/);
     assert.equal(events.length, eventsBeforeValidation);
@@ -51,6 +55,21 @@ test("Skill imports preserve references and scripts and require explicit overwri
   assert.equal(readFileSync(join(installed.preview.targetPath, "references", "guide.md"), "utf8"), "full guide");
   assert.equal(readFileSync(join(installed.preview.targetPath, "scripts", "run.mjs"), "utf8"), "console.log('sample');");
   await assert.rejects(applyResourceImport(options), /目标已存在/);
+});
+
+test("installed packages from a private NAS umask remain readable to isolated Workers", async t => {
+  if (process.platform === "win32") return;
+  const root = mkdtempSync(join(tmpdir(), "pinory-private-package-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const projectDir = join(root, "project"), sourcePath = join(root, "source");
+  mkdirSync(projectDir); mkdirSync(join(sourcePath, "runtime"), { recursive: true });
+  writeFileSync(join(sourcePath, "plugin.json"), JSON.stringify({ id: "private", name: "Private", dataScopes: ["project"] }));
+  writeFileSync(join(sourcePath, "runtime", "entry.mjs"), "export default 1;", { mode: 0o700 });
+  chmodSync(sourcePath, 0o700); chmodSync(join(sourcePath, "runtime"), 0o700);
+  const installed = await applyResourceImport({ projectDir, kind: "plugin", scope: "project", sourcePath, overwrite: false });
+  assert.equal(statSync(installed.preview.targetPath).mode & 0o777, 0o755);
+  assert.equal(statSync(join(installed.preview.targetPath, "runtime")).mode & 0o777, 0o755);
+  assert.equal(statSync(join(installed.preview.targetPath, "runtime", "entry.mjs")).mode & 0o777, 0o755);
 });
 
 test("upstream static manifest conversion remains part of ordinary import", async t => {

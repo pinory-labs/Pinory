@@ -1,5 +1,5 @@
 import { importedPluginManifest } from "./import-plugin-manifest.ts";
-import { cpSync, existsSync, lstatSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
 import { readAppManifest } from "./apps/manifest.ts";
@@ -131,6 +131,12 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
       if (preview.kind === "plugin" && preview.manifestFormat === "openclaw") {
         writeMigratedPluginManifest(stagePath, preview.sourcePath);
       }
+      // Installed package code is mounted read-only into isolated Workers. A
+      // user-provided package can arrive with a private 0700 umask (common on
+      // NAS), which the capability-dropped Worker cannot traverse even when
+      // it runs as root. Keep writes owned by the installing user, but make
+      // package directories traversable and code readable by the Worker.
+      if (preview.kind === "app" || preview.kind === "plugin") normalizeInstalledPackagePermissions(stagePath);
     },
     validate(stagePath) {
       if (preview.kind === "app" || preview.kind === "plugin") {
@@ -158,6 +164,20 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
     preview: { ...preview, exists: true },
     transaction
   };
+}
+
+function normalizeInstalledPackagePermissions(root: string): void {
+  const visit = (path: string): void => {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink()) throw new Error(`安装包不能包含符号链接：${path}`);
+    if (stat.isDirectory()) {
+      chmodSync(path, 0o755);
+      for (const name of readdirSync(path)) visit(join(path, name));
+      return;
+    }
+    if (stat.isFile()) chmodSync(path, (stat.mode & 0o111) !== 0 ? 0o755 : 0o644);
+  };
+  visit(root);
 }
 
 function assertImportTarget(target: string, owner: string): void {
