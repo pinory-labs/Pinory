@@ -3,6 +3,7 @@ import { authorizeExecutionAsync, resolveExecutionContext } from "./execution-po
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { runtimeDir } from "./paths.ts";
 import type { AuthorizedExecution } from "./security/runner.ts";
+import { markManagedRuntimeInstallation } from "./security/managed-resources.ts";
 
 /** Installation is an ordinary directory write, never an entitlement of execution. */
 export async function authorizeRuntimeInstallation(projectDir: string, directories: readonly string[],
@@ -27,12 +28,12 @@ export async function authorizeRuntimeInstallation(projectDir: string, directori
     let installation: AuthorizedExecution | undefined;
     const matchedRuleIds = new Set(execution?.result.matchedRuleIds ?? []);
     for (const directory of directories) {
-      installation = await authorizeExecutionAsync({
+      installation = await authorizeExecutionAsync(markManagedRuntimeInstallation({
         projectDir, source: "system", capability: "file-write", operation: "runtime.install",
         resourceKind: "path", resource: join(runtimeDir, directory), chain: principal.chain,
         sessionId: principal.sessionId, taskId: principal.taskId, signal,
         summary: "安装或更新共享运行组件，需要目标目录的写入权限"
-      });
+      }));
       for (const id of installation.result.matchedRuleIds) matchedRuleIds.add(id);
     }
     if (context.constraints?.network === "deny" || context.constraints?.network === "proxy")

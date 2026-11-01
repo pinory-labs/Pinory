@@ -9,6 +9,7 @@ import { isBuiltin } from "../builtin-trust.ts";
 import { agentResourceReadPath } from "../agent-resources.ts";
 import { installedPackageReadPath } from "../extension-code.ts";
 import { resourcesDir } from "../paths.ts";
+import { isManagedRuntimeInstallation } from "./managed-resources.ts";
 import type {
   AuthorizationResult,
   Capability,
@@ -83,6 +84,7 @@ export function evaluateCapabilityRequest(
   const category=permissionCategory(request.capability);
   const preference=category?policy.sourcePermissions?.[permissionSourceKey(permissionOwner(request))]?.[category]:undefined;
   const pathResource = request.resource?.kind === "path" ? request.resource : undefined;
+  const managedRuntimeInstallation = isManagedRuntimeInstallation(request);
   const unrestrictedLocalAgent = request.constraints?.unrestrictedLocalAgent === true;
   const storageAccess = pathResource && ["fs.read", "fs.write"].includes(request.capability)
     ? extensionStorageAccess(request.constraints, pathResource.path, request.principal.projectPath) : undefined;
@@ -98,7 +100,7 @@ export function evaluateCapabilityRequest(
   } else if (!unrestrictedLocalAgent && request.resource?.kind === "command" && request.resource.cwd
     && pathInside(resourcesDir, request.resource.cwd, request.principal.projectPath)) {
     reason = "System resources cannot be used as a writable command directory";
-  } else if (pathResource && request.constraints?.roots && !storageAccess && !request.constraints.roots.some(root => pathInside(root, pathResource.path, request.principal.projectPath))) {
+  } else if (!managedRuntimeInstallation && pathResource && request.constraints?.roots && !storageAccess && !request.constraints.roots.some(root => pathInside(root, pathResource.path, request.principal.projectPath))) {
     reason = "资源路径超出本次调用的文件范围";
   } else if (matchesAnyCapability(policy.hardDeny, request.capability)) {
     reason = "此能力属于安装级硬性禁止项";
@@ -107,7 +109,7 @@ export function evaluateCapabilityRequest(
   } else if (storageAccess) {
     effect = "allow";
     reason = "扩展自有数据目录";
-  } else if (pathResource && !agentResourceReadPath(request) && !installedPackageReadPath(request) && policy.projectRoots?.length
+  } else if (!managedRuntimeInstallation && pathResource && !agentResourceReadPath(request) && !installedPackageReadPath(request) && policy.projectRoots?.length
     && !policy.projectRoots.some((root) => pathInside(root, pathResource.path, request.principal.projectPath))) {
     reason = "资源路径超出项目授权根目录";
   } else if (preference) {

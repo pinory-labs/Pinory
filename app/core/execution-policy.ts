@@ -19,6 +19,7 @@ import { checkCollaborationContext } from "./collaboration-context.ts";
 import { agentResourceReadPath, copyAgentResourceRead } from "./agent-resources.ts";
 import { markInstalledPackageRead, installedPackageReadPath, installedExtensionPackagePath, copyInstalledPackageRead, verifiedExtensionPackage } from "./extension-code.ts";
 import { isStrictSandbox } from "./security/sandbox/registry.ts";
+import { isManagedRuntimeInstallation, markManagedRuntimeInstallation } from "./security/managed-resources.ts";
 
 export type { ApprovalMode } from "../shared/permission-categories.ts";
 export { EXECUTION_CAPABILITIES, isExecutionCapability } from "../shared/execution-capabilities.ts";
@@ -107,6 +108,7 @@ export function evaluateExecutionRequest(
 
   if (request.resource && isPathResource(request)) {
     const resolved = resolve(request.projectDir, request.resource);
+    const managedRuntimeInstallation = isManagedRuntimeInstallation({ ...request, resource: resolved });
     const systemRoot = extensionDataRoot(resourcesDir, request.extensionId ?? principalExtensionId(request), request.extensionKind);
     if (request.capability === "file-write" && request.constraints?.unrestrictedLocalAgent !== true
       && !pathInside(request.projectDir, resolved) && installedExtensionPackagePath(request.projectDir, resolved)) {
@@ -128,17 +130,17 @@ export function evaluateExecutionRequest(
     if (!agentResourceReadPath(request) && !installedPackageReadPath(request)
       && (globalDenied || globalWriteDenied))
       return { effect: "deny", reason: "资源路径超出当前文件范围" };
-    if (!canAccessExecutionDirectory(request.constraints ?? {}, resolved, request.projectDir)) {
+    if (!managedRuntimeInstallation && !canAccessExecutionDirectory(request.constraints ?? {}, resolved, request.projectDir)) {
       return { effect: "deny", reason: "资源路径超出当前项目及已加入共享的范围" };
     }
-    if (settings.executionMode === "project-isolated" && !pathInside(request.projectDir, resolved) && !globalPath
+    if (!managedRuntimeInstallation && settings.executionMode === "project-isolated" && !pathInside(request.projectDir, resolved) && !globalPath
       && !agentResourceReadPath(request) && !installedPackageReadPath(request)) {
       const sharedAccess = workspaceAccess.sharedAccess(request.projectDir, resolved);
       if (!sharedAccess || request.capability === "file-write" && sharedAccess !== "write") {
         return { effect: "deny", reason: "资源路径超出当前项目及已加入共享的范围" };
       }
     }
-    if (settings.executionMode === "project-isolated" && request.capability === "file-write" && !pathInside(request.projectDir, resolved)
+    if (!managedRuntimeInstallation && settings.executionMode === "project-isolated" && request.capability === "file-write" && !pathInside(request.projectDir, resolved)
       && workspaceAccess.sharedAccess(request.projectDir, resolved) !== "write") return { effect: "deny", reason: "这个共享只允许查看，不能修改原件" };
   }
 
@@ -434,7 +436,10 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
     constraints: request.constraints,
     summary: request.summary
   };
-  const withResourceRead = copyInstalledPackageRead(request, copyAgentResourceRead(request, capabilityRequest));
+  const markedCapabilityRequest = isManagedRuntimeInstallation(request)
+    ? markManagedRuntimeInstallation(capabilityRequest) as CapabilityRequest
+    : capabilityRequest;
+  const withResourceRead = copyInstalledPackageRead(request, copyAgentResourceRead(request, markedCapabilityRequest));
   return isBuiltin(request) ? markBuiltin(withResourceRead) : withResourceRead;
 }
 
