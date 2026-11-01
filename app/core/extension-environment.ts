@@ -130,7 +130,11 @@ export async function prepareExtensionCommand(options: {
       executable: sandboxLayout(backend).nodeExecutable,
       arguments: [virtual ? "/pinory/sdk/runtime-worker.mjs" : join(resourcesDir, "extension-runtime", "runtime-worker.mjs")],
       cwd, env: workerEnv, authorization, signal: options.signal,
-      constraints: preparation.result.snapshot.effectiveConstraints,
+      // Use the authorization for this preparation attempt. The first
+      // attempt uses the normal execution authorization; after the host has
+      // approved runtime or dependency installation, that authorization also
+      // carries the short-lived network permission needed by the installer.
+      constraints: authorization.result.snapshot.effectiveConstraints,
       stdin: JSON.stringify({ environment: options.environment ? { ...options.environment, executable: options.environment.executable ? mapValue(options.environment.executable) : undefined } : undefined,
         command: mapValue(options.command), args, allowDependencyInstall,
         packageRoot: mappedPackage, dataRoot: mappedData, layout: mappedLayout, env: workerEnv, allowInstall: directories.length > 0 }),
@@ -150,7 +154,14 @@ export async function prepareExtensionCommand(options: {
       && /^[a-z][a-z0-9-]{0,31}(?:\/[A-Za-z0-9_.-]+)*$/.test(failure.directory ?? "")) {
       const installation = await authorizeRuntimeInstallation(options.projectDir, [failure.directory!], activeAuthorization, options.signal);
       activeAuthorization = { ...installation, result: { ...installation.result, snapshot: { ...installation.result.snapshot,
-        effectiveConstraints: preparation.result.snapshot.effectiveConstraints } } };
+        // Runtime installation is a host-managed preparation step. Keep the
+        // original execution boundary, but carry only the separately approved
+        // transient download access into this preparation Worker. The command
+        // returned below still uses baseAuthorization and therefore does not
+        // retain the installer's network grant.
+        effectiveConstraints: { ...preparation.result.snapshot.effectiveConstraints,
+          ...(installation.result.snapshot.effectiveConstraints.network
+            ? { network: installation.result.snapshot.effectiveConstraints.network } : {}) } } } };
       runtimeDirectories.add(failure.directory!);
       result = await prepare(activeAuthorization, [...runtimeDirectories], dependencyAuthorized);
       continue;

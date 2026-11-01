@@ -38,10 +38,19 @@ export async function authorizeRuntimeInstallation(projectDir: string, directori
     }
     if (context.constraints?.network === "deny" || context.constraints?.network === "proxy")
       throw new Error("当前运行环境禁止直接联网下载 runtime 组件");
+    // The download runs in the preparation Worker after this authorization is
+    // returned. Carry the approved network mode into that short-lived
+    // preparation authorization; otherwise the host may approve the download
+    // while the isolated Worker still starts with its original network
+    // restriction and fails before the runtime can be installed.
     const download = await authorizeExecutionAsync({ projectDir, source: "system", capability: "network-access",
-      operation: "runtime.download", chain: principal.chain, sessionId: principal.sessionId, taskId: principal.taskId, signal });
+      operation: "runtime.download", constraints: { network: "allow" },
+      chain: principal.chain, sessionId: principal.sessionId, taskId: principal.taskId, signal });
     for (const id of download.result.matchedRuleIds) matchedRuleIds.add(id);
-    return { ...installation!, result: { ...installation!.result, matchedRuleIds: [...matchedRuleIds] } };
+    const network = download.result.snapshot.effectiveConstraints.network;
+    return { ...installation!, result: { ...installation!.result, matchedRuleIds: [...matchedRuleIds],
+      snapshot: { ...installation!.result.snapshot,
+        effectiveConstraints: { ...installation!.result.snapshot.effectiveConstraints, ...(network ? { network } : {}) } } } };
   });
 }
 

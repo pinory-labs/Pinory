@@ -96,11 +96,14 @@ test("runtime installation respects project-external access, parent roots, sourc
     const allowed = await authorizeRuntimeInstallation(root, ["python"], authorization);
     assert.equal(allowed.request.resource?.kind === "path" && allowed.request.resource.path, join(runtimeDir, "python"));
     assert.equal(allowed.request.capability, "fs.write");
+    assert.equal(allowed.result.snapshot.effectiveConstraints.network, "allow",
+      "the transient runtime preparation must receive the approved download network");
     const isolatedAuthorization = await authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "command-execute",
       command: "node --version", constraints: { cwd: root, roots: [root], runner: "isolated-strict" } });
     const isolatedInstall = await authorizeRuntimeInstallation(root, ["browsers"], isolatedAuthorization);
     assert.equal(isolatedInstall.request.resource?.kind === "path" && isolatedInstall.request.resource.path, join(runtimeDir, "browsers"),
       "the strict process mount must not constrain the host runtime installer");
+    assert.equal(isolatedInstall.result.snapshot.effectiveConstraints.network, "allow");
     const appChain = [{ kind: "project" as const, id: root },
       { kind: "app" as const, id: "pinory-browser", version: "0.22.4", fingerprint: "f".repeat(64) }];
     const appAuthorization = await authorizeExecutionAsync({ projectDir: root, source: "app", capability: "browser-control",
