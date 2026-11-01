@@ -192,7 +192,8 @@ function resolveContainerUser(constraints: ExecutionConstraints): string {
   // project directories may be 0700 root-owned, which UID 65532 cannot even
   // traverse. The container still receives only the explicitly authorized
   // mounts, so use container root for this host-socket transport only.
-  const defaultUser = process.env.PINORY_HOST_DATA_DIR ? "0:0" : "65532:65532";
+  const hostSocketDeployment = Boolean(process.env.PINORY_HOST_DATA_DIR) || hostDockerSource("/data") !== "/data";
+  const defaultUser = hostSocketDeployment ? "0:0" : "65532:65532";
   const user = (constraints.containerUser ?? process.env.PINORY_CONTAINER_USER ?? defaultUser).trim();
   return /^\d+(?::\d+)?$/.test(user) ? user : "65532:65532";
 }
