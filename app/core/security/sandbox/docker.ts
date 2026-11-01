@@ -37,7 +37,7 @@ function hostDockerSource(source: string): string {
       runtime ||= mounts.find((item: { Destination?: string }) => item.Destination === "/app/runtime")?.Source;
     } catch { /* The normal host process does not need path translation. */ }
   }
-  const mappings: Array<[string, string | undefined]> = [["/app/runtime", runtime], ["/data", data]];
+  const mappings: Array<[string, string | undefined]> = [["/app/runtime", runtime], ["/app/", process.env.PINORY_HOST_APP_DIR], ["/data", data]];
   for (const [containerPath, hostPath] of mappings) {
     if (!hostPath || (source !== containerPath && !source.startsWith(containerPath + "/"))) continue;
     return hostPath.replace(/[\\/]$/, "") + source.slice(containerPath.length);
@@ -148,11 +148,6 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
   const cwdRelative = relative(workingMount[1].source, executionCwd).replaceAll("\\", "/");
   const workdir = workingMount[0] + (cwdRelative ? "/" + cwdRelative : "");
   for (const [target, mount] of [...mounts].sort(([a], [b]) => a.localeCompare(b))) {
-    // The server image's own /app tree is not a host bind mount. When the
-    // server uses the host Docker socket, those image-only paths cannot be
-    // mounted by the host daemon; the runner image already contains its
-    // system files, so omit these optional image resource mounts.
-    if (process.env.HOSTNAME && mount.source.startsWith("/app/") && !hostDockerSource(mount.source).startsWith("/" + "vol")) continue;
     const redundant = [...mounts].some(([parent, source]) => target.startsWith(parent + "/") && source.readonly === mount.readonly
       && resolve(source.source, target.slice(parent.length + 1)) === resolve(mount.source));
     if (!redundant) args.push("--mount", "type=bind,source=" + hostDockerSource(mount.source) + ",target=" + target + (mount.readonly ? ",readonly" : ""));

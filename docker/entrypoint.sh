@@ -8,6 +8,16 @@ export PINORY_PORT="${PINORY_PORT:-30143}"
 export PI_OFFLINE="${PI_OFFLINE:-1}"
 export PI_SKIP_VERSION_CHECK="${PI_SKIP_VERSION_CHECK:-1}"
 
+# Nested Docker uses the NAS host daemon, so image-local /app files need a
+# host-visible copy for Worker bind mounts.
+PINORY_IMAGE_MIRROR="$PINORY_RUNTIME_DIR/.pinory-image"
+mkdir -p "$PINORY_IMAGE_MIRROR"
+rm -rf "$PINORY_IMAGE_MIRROR/build" "$PINORY_IMAGE_MIRROR/resources" "$PINORY_IMAGE_MIRROR/docs"
+cp -a /app/build "$PINORY_IMAGE_MIRROR/build"
+cp -a /app/resources "$PINORY_IMAGE_MIRROR/resources"
+cp -a /app/docs "$PINORY_IMAGE_MIRROR/docs"
+export PINORY_HOST_APP_DIR="${PINORY_HOST_RUNTIME_DIR:-$PINORY_RUNTIME_DIR}/.pinory-image"
+
 # When the Docker socket is exposed, nested containers are created by the
 # host daemon. Tell the server the host-side paths for the two bind mounts so
 # their sources are valid to that daemon.
