@@ -7,7 +7,7 @@ import { RunnerUnavailableError } from "./types.ts";
 
 export type ContainerEngine = { name: "docker" | "podman"; executable: string; distribution?: string };
 export type ContainerRuntime = ContainerEngine | string;
-export const wslDockerSocket = "unix:///run/pinory/docker.sock";
+export const wslDockerSocket = "unix:///var/run/docker.sock";
 
 export function parseWslDistributions(output: string): string[] {
   return output.replaceAll("\0", "").replace(/^\uFEFF/, "").split(/\r?\n/)

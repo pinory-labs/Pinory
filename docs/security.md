@@ -96,13 +96,13 @@ App、插件、Skill、浏览器和 Agent 统一遵循项目的执行模式。�
 
 打开「设置 → 权限 → 配置隔离环境」，点击**保存、准备并检测**。环境配置为机器级，多个项目共用，无需每个项目安装一次。
 
-- Windows：先启用 WSL 2，按 Windows 提示重启。Pinory 在所选普通 WSL 发行版中安装和管理独立 Docker Engine，不需要 Docker Desktop，也不使用其发行版或命名管道。可选发行版；自动优先 Pinory、Ubuntu，再选其他普通发行版。自动安装引擎支持 Ubuntu/Debian。
+- Windows：先启用 WSL 2，按 Windows 提示重启。Pinory 在所选普通 WSL 发行版中安装和管理一套 Docker Engine，不需要 Docker Desktop，也不使用其发行版或命名管道。可选发行版；自动优先 Pinory、Ubuntu，再选其他普通发行版。自动安装引擎支持 Ubuntu/Debian。
 - Linux：Docker Engine/Podman，或 bubblewrap；资源硬限制还需要可写 cgroup v2。
-- macOS：Docker/Podman，或系统可用的 sandbox-exec；具体能力以检测为准。
+- macOS：Docker/Podman；另有 sandbox-exec 适配器，但当前检测只确认系统程序存在，不能证明策略完整生效。未通过目标 macOS 版本上的文件、网络和子进程越权测试前，不应视为已验证的生产隔离后端。
 
 Pinory 准备镜像及 runtime 中的 Linux Node，再运行真实文件写入、项目外读取与禁网测试。Worker 源码开发启动时自动构建，发布包带齐编译产物。准备需要的下载无法联网时会显示真实错误，不把依赖问题伪装成业务失败。镜像仅提供系统库与 Pinory 执行代码依赖，Node/Python 扩展运行环境仍来自 runtime。
 
-Windows 私有服务名为 pinory-docker，socket 为 /run/pinory/docker.sock，引擎状态为 /var/lib/pinory/docker。固定连接系统 containerd 的 /run/containerd/containerd.sock，镜像使用 pinory 命名空间，内容存储属于该 containerd（通常在 /var/lib/containerd），避免启动顺序改变后切换存储。项目环境存续期间持有 WSL 连接，项目关闭或宿主退出后释放。不会把引擎 socket 挂入项目容器。Windows 功能启用、首次发行版初始化等确实需要操作系统处理的步骤会明确提示。
+Windows 复用所选 WSL 发行版的 Docker Engine（docker.service，socket 为 /var/run/docker.sock），缺失时由 Pinory 安装并启用。一个发行版只使用一套引擎，不另建竞争的 dockerd，避免多个引擎覆盖 Docker 网络规则而导致构建、依赖安装和任务联网失败。镜像和缓存由该引擎管理，不放进项目目录。项目环境存续期间持有 WSL 连接，项目关闭或宿主退出后释放。不会把引擎 socket 挂入项目容器。Windows 功能启用、首次发行版初始化等确实需要操作系统处理的步骤会明确提示。
 
 同一项目的 Agent、App、插件、Skill 和浏览器共用一个常驻项目执行容器，通过 `docker exec` 启动任务，再由容器内的 Supervisor/bubblewrap 为每次任务建立独立进程、文件、网络和系统调用视图。浏览器的 Profile、CDP 会话和数据仍由浏览器 App 自己管理，但不再额外创建浏览器容器。并发会话可以同时使用这个环境；结束或取消一个任务只停止它的进程树，不删除其他任务正在使用的容器。新增或撤销 App 文件授权、网络授权、项目共享和扩展数据视图只更新 Supervisor 策略，不重建项目容器；受影响的任务按其生命周期撤销或重启，其他 MCP、浏览器和会话继续运行。
 

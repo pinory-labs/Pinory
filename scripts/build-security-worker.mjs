@@ -1,11 +1,36 @@
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 process.chdir(root);
-mkdirSync("build/server", { recursive: true });
+const outputDir = resolve(root, "build/server");
+const manifestPath = resolve(outputDir, ".security-worker-build.json");
+const buildVersion = 1;
+const fixedInputs = ["scripts/build-security-worker.mjs", "package.json", "pnpm-lock.yaml"];
+
+const fileHash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
+const readManifest = () => {
+  try { return JSON.parse(readFileSync(manifestPath, "utf8")); } catch { return undefined; }
+};
+const isUpToDate = manifest => {
+  if (!manifest || manifest.version !== buildVersion || !Array.isArray(manifest.outputs) || !manifest.inputs ||
+      !manifest.outputs.every(file => existsSync(resolve(root, file)))) return false;
+  for (const [file, expected] of Object.entries(manifest.inputs)) {
+    const path = resolve(root, file);
+    if (!existsSync(path) || fileHash(path) !== expected) return false;
+  }
+  return true;
+};
+
+mkdirSync(outputDir, { recursive: true });
+if (isUpToDate(readManifest())) {
+  console.log("[pinory] security worker is up to date; skipping build.");
+  process.exit(0);
+}
+
 const result = await build({
   entryPoints: { "security-worker": "app/core/security/worker-entry.ts" },
   outdir: "build/server",
@@ -28,3 +53,16 @@ for (const file of readdirSync("build/server")) {
   const path = resolve(root, "build/server", file);
   if (!current.has(path)) rmSync(path);
 }
+
+const inputs = {};
+for (const file of fixedInputs) inputs[file] = fileHash(resolve(root, file));
+for (const file of Object.keys(result.metafile.inputs)) {
+  const relative = file.replaceAll("\\", "/");
+  const path = resolve(root, relative);
+  if (existsSync(path)) inputs[relative] = fileHash(path);
+}
+const outputs = [...current].map(file => file.slice(root.length + 1).replaceAll("\\", "/")).sort();
+const manifest = JSON.stringify({ version: buildVersion, inputs, outputs }, null, 2) + "\n";
+const temporaryManifest = `${manifestPath}.tmp-${process.pid}`;
+writeFileSync(temporaryManifest, manifest, "utf8");
+renameSync(temporaryManifest, manifestPath);

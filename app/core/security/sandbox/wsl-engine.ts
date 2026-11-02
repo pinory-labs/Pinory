@@ -6,7 +6,7 @@ import { runContainerCommand } from "./container-command.ts";
 
 let preparation: Promise<ContainerEngine | undefined> | undefined;
 
-/** Engine state stays outside projects. Node/Python still come from installation runtime. */
+/** Reuse the distribution's single Docker daemon; competing daemons overwrite bridge rules. */
 export function prepareWslEngine(): Promise<ContainerEngine | undefined> {
   if (preparation) return preparation;
   const current = prepareWslEngineOnce();
@@ -60,32 +60,8 @@ const setupScript = [
   "  apt-get install -y docker.io",
   "fi",
   "command -v systemctl >/dev/null 2>&1 && [ \"$(ps -p 1 -o comm=)\" = systemd ] || { echo 'Enable systemd in /etc/wsl.conf ([boot] systemd=true), restart this WSL distribution, and retry.' >&2; exit 1; }",
-  "install -d -m 0700 /var/lib/pinory/docker",
-  "cat > /etc/systemd/system/pinory-docker.service <<'PINORY_UNIT'",
-  "[Unit]",
-  "Description=Pinory project container engine",
-  "After=network-online.target containerd.service",
-  "Requires=containerd.service",
-  "Wants=network-online.target",
-  "[Service]",
-  "Type=notify",
-  "RuntimeDirectory=pinory",
-  "RuntimeDirectoryMode=0700",
-  "ExecStartPre=/bin/sh -c 'ip link show pinory0 >/dev/null 2>&1 || ip link add name pinory0 type bridge'",
-  "ExecStart=/usr/bin/dockerd --host=unix:///run/pinory/docker.sock --data-root=/var/lib/pinory/docker --exec-root=/run/pinory/exec --pidfile=/run/pinory/docker.pid --bridge=pinory0 --containerd=/run/containerd/containerd.sock --containerd-namespace=pinory --containerd-plugins-namespace=pinory-plugins --group=root",
-  "Restart=on-failure",
-  "TimeoutStartSec=120",
-  "TimeoutStopSec=30",
-  "Delegate=yes",
-  "KillMode=process",
-  "[Install]",
-  "WantedBy=multi-user.target",
-  "PINORY_UNIT",
-  "systemctl daemon-reload",
-  "systemctl reset-failed pinory-docker.service",
-  "systemctl enable pinory-docker.service",
-  "systemctl restart pinory-docker.service",
-  "docker --host unix:///run/pinory/docker.sock info --format '{{.ServerVersion}}'",
+  "systemctl enable --now docker.service",
+  "docker --host unix:///var/run/docker.sock info --format '{{.ServerVersion}}'",
   ""
 ].join("\n");
 

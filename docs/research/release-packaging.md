@@ -417,7 +417,7 @@ migrates historical runtime volumes into that directory, verifying the copy
 before switching mounts and removing only the migrated, unreferenced volume
 after success. Runtime tools survive image replacement. `/data` independently
 holds user data, extension dependencies and third-party configuration. See
-[runtime environments](runtime-environments.md).
+[runtime environments](../runtime-environments.md).
 
 ### Deployment diagnostics
 

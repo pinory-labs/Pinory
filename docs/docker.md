@@ -37,6 +37,14 @@ $env:PINORY_DOCKER_DEBIAN_SECURITY_MIRROR = "http://deb.debian.org/debian-securi
 docker compose up --build
 ```
 
+## 项目隔离 Runner 的镜像准备
+
+主服务镜像与项目隔离镜像是两个独立镜像。项目隔离默认使用 `pinory-security-runner:supervisor-v2`；本地已有符合 Supervisor 合同的镜像时直接复用，不访问镜像仓库。首次准备或镜像缺失时才构建。
+
+Runner 的 Node 和 Debian 基础镜像默认通过 `docker.m.daocloud.io/library/` 获取，Debian 软件包默认使用清华源。自动构建同样读取 `PINORY_DOCKER_NODE_IMAGE`、`PINORY_DOCKER_DEBIAN_MIRROR`、`PINORY_DOCKER_DEBIAN_SECURITY_MIRROR`，另可用 `PINORY_DOCKER_RUNNER_BASE_IMAGE` 指定 Debian 基础镜像。设置这些变量后重启 Pinory，使准备环境和任务启动使用相同配置；自定义完整 Runner 镜像仍通过隔离环境设置指定。
+
+基础镜像拉取失败与项目任务的网络权限无关：下载由容器引擎执行，任务禁网权限保持不变。Node/Python 等执行环境继续从安装级 `runtime` 挂载，扩展依赖继续存放在对应扩展的数据目录。
+
 ## WSL 内 Docker 权限
 
 如果出现 `permission denied while trying to connect to the docker API`，说明当前 WSL 用户不在 docker 组。可先用 root 验证：

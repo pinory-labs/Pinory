@@ -56,6 +56,21 @@ export const containerPythonRuntime = () => containerRuntime("python");
 
 const imagePreparations = new Map<string, Promise<void>>();
 
+/** Use the same source overrides for automatic Runner and release builds. */
+export function runnerImageBuildArguments(env: NodeJS.ProcessEnv = process.env): string[] {
+  const args: string[] = [];
+  for (const [argument, variable] of [
+    ["NODE_IMAGE", "PINORY_DOCKER_NODE_IMAGE"],
+    ["RUNNER_BASE_IMAGE", "PINORY_DOCKER_RUNNER_BASE_IMAGE"],
+    ["DEBIAN_MIRROR", "PINORY_DOCKER_DEBIAN_MIRROR"],
+    ["DEBIAN_SECURITY_MIRROR", "PINORY_DOCKER_DEBIAN_SECURITY_MIRROR"]
+  ]) {
+    const value = env[variable!]?.trim();
+    if (value) args.push("--build-arg", argument + "=" + value);
+  }
+  return args;
+}
+
 /** Ensure the configured sandbox image exists before the first isolated task. */
 export function ensureContainerImage(runtime: ContainerEngine, image: string, run: RunContainerCommand = runContainerCommand): Promise<void> {
   const key = JSON.stringify([runtime.name, runtime.executable, runtime.distribution ?? "", image]);
@@ -79,7 +94,7 @@ export function ensureContainerImage(runtime: ContainerEngine, image: string, ru
     if (needsPreparation && image === DEFAULT_SUPERVISOR_IMAGE) {
       const context = runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot;
       const dockerfile = `${context}/docker/security-runner.Dockerfile`;
-      const build = await run(runtime, ["build", "-f", dockerfile, "-t", image, context], 1200000);
+      const build = await run(runtime, ["build", ...runnerImageBuildArguments(), "-f", dockerfile, "-t", image, context], 1200000);
       if (build.code !== 0 || build.timedOut)
         throw new RunnerUnavailableError("container", "Pinory 隔离镜像自动构建失败：" + build.stderr.trim());
     } else if (needsPreparation) {

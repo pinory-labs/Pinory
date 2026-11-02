@@ -10,9 +10,11 @@
 | --- | --- | --- |
 | Windows | 受管本机进程及 Job Object | WSL 2 内 Pinory 管理的 Docker Engine，不需要 Docker Desktop |
 | Linux | 受管本机进程 | Docker/Podman 或 bubblewrap；硬资源限制需对应支持 |
-| macOS | 受管本机进程 | Docker/Podman 或系统 sandbox-exec；须在目标系统验证 |
+| macOS | 受管本机进程 | Docker/Podman；另有 sandbox-exec 适配器，尚需按 macOS 版本验收 |
 
-Windows Engine 由 container-engine.ts 和 wsl-engine.ts 统一发现、准备和调用；只使用普通 WSL 发行版。引擎有独立 socket、数据目录和 systemd 服务，不连接 Windows Docker 客户端。路径通过 wslpath 映射，仅转换 bind mount 的来源，不拼接 shell 命令。自动安装支持 Ubuntu/Debian，其他发行版需先准备引擎。WSL 功能启用与必要的 Windows 重启仍由操作系统完成。
+macOS 的 sandbox-exec 适配器目前只检测系统程序是否存在；该检测不能证明当前系统版本会按预期落实完整策略。未在目标 macOS 版本完成文件、网络和子进程越权测试前，不应把它视为已验证的生产隔离后端。
+
+Windows Engine 由 container-engine.ts 和 wsl-engine.ts 统一发现、准备和调用；只使用普通 WSL 发行版，并复用该发行版已有的唯一 docker.service（/var/run/docker.sock）。Pinory 不再创建第二个 dockerd、私有数据目录或私有 bridge，避免多个引擎互相覆盖网络规则。路径通过 wslpath 映射，仅转换 bind mount 的来源，不拼接 shell 命令。自动安装支持 Ubuntu/Debian，其他发行版需先准备引擎。WSL 功能启用与必要的 Windows 重启仍由操作系统完成。
 
 ## 项目环境复用
 

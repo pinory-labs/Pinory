@@ -1,6 +1,6 @@
 # Pinory 文档
 
-这里说明产品用法和 App、插件的公开接入约定。开发计划、审计过程与实测记录放在 `reports/`，不作为接入规范。
+这里说明产品用法和 App、插件的公开接入约定。研究资料是背景记录，不取代当前的产品与接口合同。
 
 ## 使用 Pinory
 
@@ -55,3 +55,14 @@
 | 消息事件与上下文 | [聊天流程](chat-flow.md)、[会话](sessions.md)、[提示词缓存](prompt-caching.md) |
 
 修改接口时同步更新对应规范、示例和 OpenAPI。运行 `node scripts/check-docs.mjs` 可检查本地文档链接、JSON 示例和 Host API 方法清单；行为正确性仍需相应测试。
+
+## 研究资料
+
+以下资料用于了解候选方案和历史决策；具体产品行为以本页列出的现行安全、部署和接入文档为准。
+
+| 范围 | 资料 |
+| --- | --- |
+| 隔离后端选型记录 | [沙箱方案比较](research/sandbox-comparison-2026-10-27.md) |
+| 已被当前项目隔离决策取代的方案 | [未来隔离架构规划](research/future-isolation-architecture.md) |
+| 路径和容器映射问题 | [沙箱路径研究](research/sandbox-paths.md) |
+| 内部商业决策参考 | [商业计划书](research/business-plan-2026.md) |

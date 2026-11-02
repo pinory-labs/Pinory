@@ -10,6 +10,7 @@ FROM deps AS build
 COPY . .
 RUN node scripts/pnpm.mjs run check
 RUN node scripts/pnpm.mjs run build
+RUN bash -o pipefail -c 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - build resources docs | sha256sum | cut -d " " -f1 > /app/.pinory-image-assets-id'
 
 FROM deps AS production-deps
 RUN node scripts/pnpm.mjs prune --prod --ignore-scripts
@@ -54,6 +55,7 @@ COPY --from=build /app/build ./build
 COPY --from=build /app/resources ./resources
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/docs ./docs
+COPY --from=build /app/.pinory-image-assets-id ./.pinory-image-assets-id
 COPY --from=production-deps /app/node_modules ./node_modules
 COPY --from=build /app/README.md ./README.md
 # Keep the small sandbox image build recipe and its dependency inputs in the

@@ -11,15 +11,44 @@ export PI_SKIP_VERSION_CHECK="${PI_SKIP_VERSION_CHECK:-1}"
 # Nested Docker uses the NAS host daemon, so image-local /app files need a
 # host-visible copy for Worker bind mounts.
 PINORY_IMAGE_MIRROR="$PINORY_RUNTIME_DIR/.pinory-image"
-mkdir -p "$PINORY_IMAGE_MIRROR"
-rm -rf "$PINORY_IMAGE_MIRROR/build" "$PINORY_IMAGE_MIRROR/resources" "$PINORY_IMAGE_MIRROR/docs"
-cp -a /app/build "$PINORY_IMAGE_MIRROR/build"
-cp -a /app/resources "$PINORY_IMAGE_MIRROR/resources"
-cp -a /app/docs "$PINORY_IMAGE_MIRROR/docs"
-# The managed Worker runs as UID 65532 inside the runner image. `cp -a`
-# preserves the image's private 0700 directories, so make the mirror
-# traversable/readable without making the mounted runtime writable.
-chmod -R a+rX "$PINORY_IMAGE_MIRROR"
+PINORY_IMAGE_MIRROR_STAGE="$PINORY_RUNTIME_DIR/.pinory-image.next"
+PINORY_IMAGE_MIRROR_PREVIOUS="$PINORY_RUNTIME_DIR/.pinory-image.previous"
+PINORY_IMAGE_ASSETS_ID="$(cat /app/.pinory-image-assets-id)"
+mkdir -p "$PINORY_RUNTIME_DIR"
+if [ ! -e "$PINORY_IMAGE_MIRROR" ] && [ -d "$PINORY_IMAGE_MIRROR_PREVIOUS" ]; then
+  mv "$PINORY_IMAGE_MIRROR_PREVIOUS" "$PINORY_IMAGE_MIRROR"
+fi
+PINORY_MIRROR_ASSETS_ID=""
+if [ -f "$PINORY_IMAGE_MIRROR/.assets-id" ]; then
+  PINORY_MIRROR_ASSETS_ID="$(cat "$PINORY_IMAGE_MIRROR/.assets-id")"
+fi
+if [ "$PINORY_MIRROR_ASSETS_ID" != "$PINORY_IMAGE_ASSETS_ID" ] \
+  || [ ! -d "$PINORY_IMAGE_MIRROR/build" ] \
+  || [ ! -d "$PINORY_IMAGE_MIRROR/resources" ] \
+  || [ ! -d "$PINORY_IMAGE_MIRROR/docs" ]; then
+  rm -rf "$PINORY_IMAGE_MIRROR_STAGE"
+  mkdir -p "$PINORY_IMAGE_MIRROR_STAGE"
+  cp -a /app/build "$PINORY_IMAGE_MIRROR_STAGE/build"
+  cp -a /app/resources "$PINORY_IMAGE_MIRROR_STAGE/resources"
+  cp -a /app/docs "$PINORY_IMAGE_MIRROR_STAGE/docs"
+  printf '%s\n' "$PINORY_IMAGE_ASSETS_ID" > "$PINORY_IMAGE_MIRROR_STAGE/.assets-id"
+  # cp -a preserves private 0700 directories; Workers run as UID 65532.
+  chmod -R a+rX "$PINORY_IMAGE_MIRROR_STAGE"
+  rm -rf "$PINORY_IMAGE_MIRROR_PREVIOUS"
+  if [ -e "$PINORY_IMAGE_MIRROR" ]; then
+    mv "$PINORY_IMAGE_MIRROR" "$PINORY_IMAGE_MIRROR_PREVIOUS"
+  fi
+  if mv "$PINORY_IMAGE_MIRROR_STAGE" "$PINORY_IMAGE_MIRROR"; then
+    rm -rf "$PINORY_IMAGE_MIRROR_PREVIOUS"
+  else
+    if [ ! -e "$PINORY_IMAGE_MIRROR" ] && [ -e "$PINORY_IMAGE_MIRROR_PREVIOUS" ]; then
+      mv "$PINORY_IMAGE_MIRROR_PREVIOUS" "$PINORY_IMAGE_MIRROR"
+    fi
+    exit 1
+  fi
+else
+  rm -rf "$PINORY_IMAGE_MIRROR_PREVIOUS"
+fi
 export PINORY_HOST_APP_DIR="${PINORY_HOST_RUNTIME_DIR:-$PINORY_RUNTIME_DIR}/.pinory-image"
 
 # When the Docker socket is exposed, nested containers are created by the

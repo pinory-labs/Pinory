@@ -185,6 +185,7 @@ export function upgradeBusiness({ context: { request, socket, head } }) {
 | `ai.capture` | `{sessionId,enabled}` |
 | `ai.generate/fork` | 同 Node API 的 JSON 参数，信号与回调由宿主提供；使用 SSE 接收增量 |
 | `browser.call` | `{name,args?,options?}` |
+| `browser.panel/openDisplay/readDisplay/writeDisplay/closeDisplay` | 浏览器 App 专用的面板及画面流操作；须由所属浏览器 App 连接调用，画面 ID 和票据不能跨 App 或项目复用 |
 | `interaction.request` | 用户输入表单参数，支持会话取消 |
 | `secrets.unlock` | Provider 解锁参数，仍须拥有对应 Provider |
 | `command.run` | Node `security.runCommand` 的 JSON 参数；经过统一授权与环境准备 |

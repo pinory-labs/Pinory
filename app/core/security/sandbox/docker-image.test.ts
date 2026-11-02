@@ -1,10 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunContainerCommand } from "./container-command.ts";
-import { DEFAULT_SUPERVISOR_IMAGE, ensureContainerImage } from "./docker.ts";
+import { DEFAULT_SUPERVISOR_IMAGE, ensureContainerImage, runnerImageBuildArguments } from "./docker.ts";
 import type { ContainerEngine } from "./container-engine.ts";
 
 const engine: ContainerEngine = { name: "docker", executable: "docker-fixture" };
+
+test("automatic Runner builds share release mirror overrides", () => {
+  assert.deepEqual(runnerImageBuildArguments({
+    PINORY_DOCKER_NODE_IMAGE: " registry.example.test/library/node:22 ",
+    PINORY_DOCKER_RUNNER_BASE_IMAGE: "registry.example.test/library/debian:bookworm-slim",
+    PINORY_DOCKER_DEBIAN_MIRROR: "https://packages.example.test/debian",
+    PINORY_DOCKER_DEBIAN_SECURITY_MIRROR: "https://packages.example.test/debian-security"
+  }), [
+    "--build-arg", "NODE_IMAGE=registry.example.test/library/node:22",
+    "--build-arg", "RUNNER_BASE_IMAGE=registry.example.test/library/debian:bookworm-slim",
+    "--build-arg", "DEBIAN_MIRROR=https://packages.example.test/debian",
+    "--build-arg", "DEBIAN_SECURITY_MIRROR=https://packages.example.test/debian-security"
+  ]);
+  assert.deepEqual(runnerImageBuildArguments({ PINORY_DOCKER_NODE_IMAGE: " " }), []);
+});
 
 function fakeRunner(handler: (args: string[]) => Promise<{ code: number | null; stderr: string; stdout?: string; timedOut?: boolean }> | { code: number | null; stderr: string; stdout?: string; timedOut?: boolean }) {
   const calls: string[][] = [];
@@ -14,6 +29,12 @@ function fakeRunner(handler: (args: string[]) => Promise<{ code: number | null; 
   };
   return { calls, run };
 }
+
+test("a cached Supervisor image is used without building or pulling", async () => {
+  const { calls, run } = fakeRunner(args => ({ code: 0, stdout: args[2] === "--format" ? "2" : "[]", stderr: "" }));
+  await ensureContainerImage({ ...engine, executable: "docker-fixture-cached" }, DEFAULT_SUPERVISOR_IMAGE, run);
+  assert.equal(calls.some(args => args[0] === "build" || args[0] === "pull"), false);
+});
 
 test("default Supervisor image is built locally and its contract is verified", async () => {
   const { calls, run } = fakeRunner(args => {
