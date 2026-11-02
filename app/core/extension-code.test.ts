@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
-import { authorizeExecutionAsync, evaluateExecutionRequest } from "./execution-policy.ts";
+import { authorizeExecutionAsync, evaluateExecutionRequest, resolveExecutionContext } from "./execution-policy.ts";
 import { agentDir, resourcesDir, resourceExtensionsDir } from "./paths.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
@@ -13,7 +13,7 @@ import { canAccessExecutionDirectory, canUseExecutionCwd, isExtensionPackageDire
 import { ExecutionRunner, getRunnerCapabilities } from "./security/runner.ts";
 import { prepareExtensionCommand, extensionExecutionRequest } from "./extension-environment.ts";
 import { projectContainers } from "./security/sandbox/project-containers.ts";
-import { installedPackageReadPath, markInstalledPackageRead } from "./extension-code.ts";
+import { installedPackageReadPath, markExtensionPackage, markInstalledPackageRead } from "./extension-code.ts";
 import { writeSourcePermission } from "./security/source-permissions.ts";
 
 const testSupervisorImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
@@ -89,6 +89,14 @@ test("verified MCP package cwd is executable without widening business roots", a
   assert.equal(canAccessExecutionDirectory(constraints, packagePath, f.project), true);
   assert.equal(isExtensionPackageDirectory(constraints, packagePath), true);
   assert.deepEqual(constraints.roots, [resolve(f.project), agentDir, resourcesDir]);
+  // Managed Workers derive their boundary a second time after authorization.
+  // That derivation must retain the host-issued package identity, otherwise a
+  // mapped Worker receives /pinory/packages/<id> in its init message without
+  // an allowed Supervisor mount for that package.
+  const rebound = resolveExecutionContext(markExtensionPackage({ projectDir: f.project, extensionId: plugin,
+    extensionKind: "plugin" as const, extensionDataScopes: ["project" as const], extensionInstallationScope: "project" as const,
+    constraints }, packagePath)).constraints;
+  assert.equal(rebound?.extensionStorage?.packagePath, packagePath);
   await t.test("package execution uses the managed runtime for its backend", {
     skip: testSupervisorImage && getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available)
       ? false : "Set PINORY_TEST_SUPERVISOR_IMAGE and configure an isolated Runner to execute a real container test"

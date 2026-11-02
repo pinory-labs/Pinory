@@ -28,6 +28,7 @@ import { canAccessExecutionDirectory } from "./security/directory-access.ts";
 import { extensionExecutionRequest, prepareExtensionCommand } from "./extension-environment.ts";
 import { readRuntimeEnvironment } from "./plugin-manifest.ts";
 import { withLifecycleDeadline } from "./extension-lifecycle-timeout.ts";
+import { markExtensionPackage } from "./extension-code.ts";
 
 export type ExtensionServiceWorker = { rpc: import("./security/worker-rpc.ts").WorkerRpc; pid: number | undefined; retain?: () => () => void; onclose?: () => void; start: () => Promise<{ idle?: boolean } | void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
 
@@ -48,9 +49,18 @@ export async function createExtensionServiceWorker(options: {
   const pluginManifest = resource.manifest;
   const installationScope = resource.scope;
   const effectiveDataScopes = options.boundary?.dataScopes ?? pluginManifest.dataScopes;
-  const constraints = resolveExecutionContext({ projectDir, extensionId: pluginId, extensionKind,
+  // The package path is a host-verified installation identity.  Preserve that
+  // identity while deriving the worker boundary so the mapped backend can
+  // retain the package mount in the Supervisor policy.  Without this marker,
+  // resolveExecutionContext deliberately clears packagePath (callers cannot
+  // forge it), which leaves the Worker importing /pinory/packages/<id> without
+  // the corresponding mount.
+  const constraints = resolveExecutionContext(markExtensionPackage({ projectDir, extensionId: pluginId, extensionKind,
     extensionDataScopes: effectiveDataScopes, extensionInstallationScope: installationScope,
-    constraints: { ...options.authorization?.result.snapshot.effectiveConstraints, cwd: undefined } }).constraints!;
+    constraints: { ...options.authorization?.result.snapshot.effectiveConstraints, cwd: undefined } }, options.pluginPath)).constraints!;
+  if (!constraints.extensionStorage?.packagePath || pathKey(constraints.extensionStorage.packagePath) !== pathKey(options.pluginPath)) {
+    throw new Error("Extension worker package boundary is unavailable");
+  }
   const principal = options.authorization?.request.principal ?? createSystemPrincipal({ projectId: projectDir, projectPath: projectDir });
   const chain = [...principal.chain, { kind: extensionKind, id: pluginId, label: pluginManifest.name }];
   const authorization = options.authorization ? { ...options.authorization,
