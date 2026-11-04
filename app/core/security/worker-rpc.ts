@@ -17,20 +17,28 @@ export class WorkerRpc {
   private readonly output: Writable;
   private readonly handler: RpcHandler;
   private readonly maxBytes: number;
-  onclose?: (error: Error) => void;
+  private readonly disconnectedError: () => Error | Promise<Error>;
+  private closeListener?: (error: Error) => void;
+  private terminalError?: Error;
+  get onclose(): ((error: Error) => void) | undefined { return this.closeListener; }
+  set onclose(listener: ((error: Error) => void) | undefined) {
+    this.closeListener = listener;
+    if (listener && this.terminalError) queueMicrotask(() => listener(this.terminalError!));
+  }
   onactivity?: (active: boolean) => void;
 
   private notifyActivity(): void { this.onactivity?.(this.pending.size + this.active.size > 0); }
 
-  constructor(input: Readable, output: Writable, handler: RpcHandler, maxBytes = 4 * 1024 * 1024) {
-    this.input = input; this.output = output; this.handler = handler; this.maxBytes = maxBytes;
+  constructor(input: Readable, output: Writable, handler: RpcHandler, maxBytes = 4 * 1024 * 1024,
+    disconnectedError: () => Error | Promise<Error> = () => new Error("Worker disconnected")) {
+    this.input = input; this.output = output; this.handler = handler; this.maxBytes = maxBytes; this.disconnectedError = disconnectedError;
     input.on("data", this.onData); input.once("end", this.onEnd); input.once("error", this.onError);
     output.on("error", this.onError);
     input.resume();
   }
 
   call<T = any>(method: string, params?: unknown, options?: { timeoutMs?: number | null; signal?: AbortSignal }): Promise<T> {
-    if (this.closed) return Promise.reject(new Error("Worker RPC is closed"));
+    if (this.closed) return Promise.reject(this.terminalError ?? new Error("Worker RPC is closed"));
     if (options?.signal?.aborted) return Promise.reject(new Error("Worker request aborted"));
     if (this.pending.size >= 128) return Promise.reject(new Error("Worker RPC has too many pending requests"));
     const id = ++this.sequence;
@@ -103,7 +111,10 @@ export class WorkerRpc {
     }
     if (Buffer.byteLength(this.buffer) > this.maxBytes) this.close(new Error("Worker buffer exceeds limit"));
   };
-  private readonly onEnd = () => this.close(new Error("Worker disconnected"));
+  private readonly onEnd = () => {
+    void Promise.resolve().then(() => this.disconnectedError())
+      .then(error => this.close(error), error => this.close(error instanceof Error ? error : new Error("Worker disconnected")));
+  };
   private readonly onError = (error: Error) => this.close(error);
   private send(frame: unknown): Promise<void> {
     if (this.closed) return Promise.reject(new Error("Worker RPC is closed"));
@@ -113,10 +124,11 @@ export class WorkerRpc {
   }
   close(error = new Error("Worker RPC closed")): void {
     if (this.closed) return; this.closed = true;
+    this.terminalError = error;
     this.input.off("data", this.onData); this.input.off("end", this.onEnd); this.input.off("error", this.onError);
     // Retain the output error listener until the owning process tears down the pipe.
     for (const pending of this.pending.values()) { pending.timer.dispose(); pending.abort?.(); pending.reject(error); }
     this.pending.clear(); for (const controller of this.active.values()) controller.abort(); this.active.clear(); this.notifyActivity();
-    this.onclose?.(error);
+    this.closeListener?.(error);
   }
 }

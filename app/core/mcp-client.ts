@@ -11,7 +11,7 @@ import { createNetworkMcpClient } from "./mcp-network-client.ts";
 import { createRunnerNetworkMcpConnection } from "./mcp-network-worker.ts";
 import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
 import { modernMcpClient, modernMcpConnection } from "./mcp-modern-client.ts";
-import { currentSecurityContext } from "./security/context.ts";
+import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { agentDir } from "./paths.ts";
 import { extensionExecutionRequest, prepareExtensionCommand } from "./extension-environment.ts";
@@ -39,7 +39,8 @@ export type HostMcpConnection = {
   listResources?: (options?: McpCallOptions) => Promise<import("@modelcontextprotocol/client").ListResourcesResult>;
   listen?: (uris: string[]) => Promise<() => Promise<void>>;
   onNotification?: (listener: (notification: { method: string; params?: Record<string, unknown> }) => void) => () => void;
-  onclose?: () => void;
+  /** Called when the transport closes. An error is supplied for unexpected closure. */
+  onclose?: (error?: Error) => void;
   onerror?: (error: Error) => void;
   onstderr?: (chunk: string) => void;
 };
@@ -64,11 +65,18 @@ export async function createMcpConnection(config: UiMcpServerConfig, extraEnv?: 
   const connection = await createRawMcpConnection(config, extraEnv, execution);
   const call = connection.callTool.bind(connection);
   connection.callTool = (params, options) => {
-    const projectDir = execution?.projectDir ?? currentSecurityContext()?.projectDir;
-    const signal = options?.signal ?? currentSecurityContext()?.signal;
+    const caller = currentSecurityContext();
+    const projectDir = execution?.projectDir ?? caller?.projectDir;
+    const signal = options?.signal ?? caller?.signal;
     const invoke = () => withExecutionDeadline(options?.maxTotalTimeout ?? options?.timeout ?? config.requestTimeoutMs ?? 60_000,
       signal, deadline => call(params, { ...options, signal: deadline, timeout: 2_147_483_647, maxTotalTimeout: 2_147_483_647 }));
-    return projectDir ? runProjectTask(projectDir, invoke, signal) : invoke();
+    const dispatch = () => projectDir ? runProjectTask(projectDir, invoke, signal) : invoke();
+    // The project gate creates its own request context. Bind a standalone
+    // connection's trusted origin first, or that new context would erase it.
+    // An explicit caller without a session must never inherit a stale origin.
+    return !caller && projectDir && (execution?.sessionId || execution?.taskId)
+      ? withSecurityContext({ projectDir, sessionId: execution.sessionId, taskId: execution.taskId, signal }, dispatch)
+      : dispatch();
   };
   return connection;
 }
@@ -173,7 +181,10 @@ async function createRawMcpConnection(config: UiMcpServerConfig, extraEnv?: Reco
       async close() { try { await client.close(); } finally { await transport.close(); } }
     };
     if (stdioOptions) stdioOptions.onStderr = (chunk) => connection.onstderr?.(chunk);
-    client.onClose(() => connection.onclose?.());
+    // Read the managed process' close reason directly. The protocol client's
+    // close callback has no exit metadata and can otherwise mask a Worker
+    // failure as the generic "disconnected" error.
+    transport.onClose(error => connection.onclose?.(error));
     client.onError((error) => connection.onerror?.(error));
     return connection;
   }
@@ -181,6 +192,8 @@ async function createRawMcpConnection(config: UiMcpServerConfig, extraEnv?: Reco
   if (config.protocolVersion === "2026-07-28") {
     const transport = createRunnerSdkStdioTransport(stdioOptions);
     const connection = modernMcpConnection(await modernMcpClient(config.connectionTimeoutMs), transport);
+    const transportClose = transport.onclose;
+    transport.onclose = error => { transportClose?.(error); connection.onclose?.(error); };
     const call = connection.callTool.bind(connection);
     connection.callTool = async (params, options) => { await authorizeToolCall(params.name, options); return call(params, options); };
     if ("stderr" in transport) transport.stderr?.on("data", (chunk: Buffer | string) => connection.onstderr?.(String(chunk)));

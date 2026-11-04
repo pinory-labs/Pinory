@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureRuntimeLayout, resolveRuntimeLayout, runtimeEnvironment } from "../resources/extension-runtime/runtime-environment.mjs";
 import { resolveLanguageRuntime } from "../resources/extension-runtime/runtime-manager.mjs";
+import { ensureFreePinoryPorts } from "./ensure-free-pinory-ports.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const layout = resolveRuntimeLayout(root);
@@ -33,8 +34,8 @@ if (process.argv.includes("--development")) {
   child.on("error", error => { console.error(error.message); process.exitCode = 1; });
   child.on("exit", code => { process.exitCode = code ?? 1; });
 } else {
-  const stopped = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(root, "scripts", "stop-pinory.ps1"), "-RequireFreePorts"], { env, stdio: "inherit", windowsHide: true });
-  if (stopped.status !== 0) process.exit(1);
+  try { await ensureFreePinoryPorts(root, env); }
+  catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); }
   const out = join(layout.logs, "server-current.out.log"), err = join(layout.logs, "server-current.err.log");
   const stdout = openSync(out, "w"), stderr = openSync(err, "w");
   let server;

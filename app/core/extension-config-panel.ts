@@ -1,6 +1,7 @@
 import { sandboxLayout } from "./security/sandbox/registry.ts";
 import { authorizeExecutionAsync, evaluateExecutionRequest, ExecutionPolicyError } from "./execution-policy.ts";
-import { extensionDataEnvironment, mapExtensionDataDirectories, prepareExtensionDataDirectories, requireExtensionDataDirectory, resolveExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
+import { extensionDataEnvironment, prepareExtensionDataDirectories, requireExtensionDataDirectory, resolveExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
+import { ExecutionPathMapper } from "../../resources/extension-runtime/execution-paths.mjs";
 import { dirname } from "node:path";
 import { planExtensionDataAccess } from "./extension-data-context.ts";
 import { agentDir, resourcesDir } from "./paths.ts";
@@ -37,14 +38,14 @@ export async function runExtensionConfigPanelProcess(options: {
     chain: [{ kind: "project", id: projectDir }, { kind: options.kind, id: options.id }],
     constraints });
   const backend = resolveBackend(authorization.result.snapshot.effectiveConstraints.runner ?? "restricted-local", authorization.result.snapshot.effectiveConstraints, dataDir);
-  const virtual = sandboxLayout(backend).filesystem === "mapped";
   const mounts = planExtensionCodeMounts(options.packageDir ?? dirname(entryPath), backend);
   const assignedData = prepareExtensionDataDirectories(dataOptions);
   const access = planExtensionDataAccess(assignedData, backend, projectDir);
   mounts.push(...access.readOnlyMounts);
   const pathMounts = [{ source: projectDir, target: executionProjectPath(projectDir, sandboxLayout(backend).filesystem)! }, ...mounts, ...access.writableMounts];
   const data = access.data;
-  const workerPath = (value: string) => virtual ? mapExtensionDataDirectories({ project: value }, pathMounts).project : value;
+  const pathMapper = new ExecutionPathMapper(sandboxLayout(backend).filesystem, pathMounts);
+  const workerPath = (value: string) => pathMapper.requirePath(value, "host", "execution");
   env = { ...env, PINORY_PROJECT_DIR: workerPath(projectDir) ?? "", ...extensionDataEnvironment(options.id, options.kind, data) };
   const input: Record<string, unknown> = { ...options.input, projectDir: workerPath(projectDir), dataDir: requireExtensionDataDirectory(data), data };
   for (const key of ["pluginDir", "appDir", "extensionDir", "agentDir"]) {

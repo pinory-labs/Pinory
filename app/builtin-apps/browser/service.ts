@@ -25,8 +25,10 @@ import { listProjects } from "../../core/project-store.ts";
 import { secretBroker, SecretBrokerError } from "../../core/secret-broker.ts";
 import { registerMcpRuntime } from "../../core/mcp-runtime-registry.ts";
 import { browserTools, browserRoot } from "./plan.ts";
+import { packageMountTarget } from "../../core/security/sandbox/mount-identity.ts";
 import { extensionDataPath, extensionDataEnvironment, requireExtensionDataDirectory, prepareExtensionDataDirectories } from "../../../resources/extension-runtime/extension-data.ts";
 import { planExtensionDataAccess } from "../../core/extension-data-context.ts";
+import { prepareExtensionPackageForLinuxWorker } from "../../core/extension-environment.ts";
 import { runProjectTask } from "../../core/project-execution-gate.ts";
 import type { HostMcpConnection, McpCallOptions } from "../../core/mcp-client.ts";
 import type { PrincipalRef } from "../../core/security/types.ts";
@@ -103,6 +105,24 @@ class BrowserWorker {
     const access = planExtensionDataAccess(allocated, backend, this.projectDir, projectPath);
     const data = access.data;
     const browserDataRoot = requireExtensionDataDirectory(data, "project");
+    // The browser Worker is the runtime of the verified browser App. In a
+    // mapped sandbox it must execute from the same package identity used by
+    // every other extension Worker; exposing the broad resources tree would
+    // make the Supervisor hide the App package and leave the Worker unable to
+    // resolve its own entrypoint.
+    let browserPackageRoot = browserRoot;
+    let browserDependencyModulesRoot: string | undefined;
+    if (mapped && sandboxLayout(backend).runtimePlatform === "linux") {
+      const packageAuthorization = { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot,
+        effectiveConstraints: { ...authorization.result.snapshot.effectiveConstraints, runner: backend,
+          extensionStorage: { id: "pinory-browser", kind: "app" as const, packagePath: browserRoot, data: allocated } } } } };
+      const preparedPackage = await prepareExtensionPackageForLinuxWorker({ projectDir: this.projectDir, extensionId: "pinory-browser",
+        extensionKind: "app", agentDir, packageRoot: browserRoot, authorization: packageAuthorization });
+      browserPackageRoot = preparedPackage.packageRoot;
+      browserDependencyModulesRoot = preparedPackage.dependencyModulesRoot;
+    }
+    const packageTarget = mapped ? packageMountTarget(browserRoot) : browserRoot;
+    const workerEntry = mapped ? posix.join(packageTarget, "mcp", "worker.mjs") : join(packageTarget, "mcp", "worker.mjs");
     const workerJoin = mapped ? posix.join : join;
     const workerAgentDir = sandboxed
       ? workerJoin(browserDataRoot, "worker-home", ".pi")
@@ -128,7 +148,11 @@ class BrowserWorker {
         PINORY_CACHE_DIR: workerJoin(workerHome, "cache"), XDG_CACHE_HOME: workerJoin(workerHome, "cache", "xdg"),
         XDG_CONFIG_HOME: workerJoin(workerHome, ".config"), XDG_DATA_HOME: workerJoin(workerHome, ".local", "share"),
         PI_CODING_AGENT_DIR: workerAgentDir, PI_CODING_AGENT_SESSION_DIR: workerJoin(workerAgentDir, "sessions"),
-        PINORY_RESOURCES_DIR: mapped ? "/pinory/resources" : resourcesDir });
+        PINORY_RESOURCES_DIR: mapped ? "/pinory/resources" : resourcesDir,
+        // Browser package code is mounted at a stable hashed package path.
+        // Resolve its shared Pinory dependencies through the image/runtime
+        // root instead of assuming a host-relative node_modules directory.
+        PINORY_NODE_MODULES_DIR: "/pinory/node_modules" });
       if (mapped) env.PATH = "/usr/local/bin:/usr/bin:/bin";
     }
     // Running uses read-only programs. Only a separately authorized, short-lived
@@ -138,13 +162,19 @@ class BrowserWorker {
     ] : [{ directory: "browsers", access: "read" }]) : undefined;
     this.managed = await new ExecutionRunner(getSecurityRuntime(this.projectDir).broker).start({
       executable: sandboxLayout(backend).nodeExecutable,
-      arguments: [mapped ? "/pinory/resources/apps/pinory-browser/mcp/worker.mjs" : join(browserRoot, "mcp", "worker.mjs")],
+      arguments: [workerEntry],
       cwd: this.projectDir, env,
       persistentService: true,
       // This is the receipt for the concrete browser operation, not a second MCP approval.
       authorization: { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot,
-        effectiveConstraints: { ...constraints, runner: backend, allowedEnvironment: Object.keys(env) } } } },
-      readOnlyMounts: sandboxed ? [{ source: resourcesDir, target: mapped ? "/pinory/resources" : resourcesDir }, ...access.readOnlyMounts, ...assets!.readOnlyMounts,
+        effectiveConstraints: { ...constraints, runner: backend, allowedEnvironment: Object.keys(env),
+          // The Runner performs the host-to-sandbox translation exactly once.
+          // Keep this verified storage contract in host form so its generic
+          // extension mount planner can map project/global data correctly.
+          extensionStorage: { id: "pinory-browser", kind: "app", packagePath: browserRoot, data: allocated } } } } },
+      readOnlyMounts: sandboxed ? [{ source: browserPackageRoot, target: packageTarget },
+        ...(browserDependencyModulesRoot ? [{ source: browserDependencyModulesRoot, target: `${packageTarget}/node_modules` }] : []),
+        { source: resourcesDir, target: mapped ? "/pinory/resources" : resourcesDir }, ...access.readOnlyMounts, ...assets!.readOnlyMounts,
         ...(existsSync(join(agentDir, "skills")) ? [{ source: join(agentDir, "skills"), target: mapped ? "/pinory/global-skills" : join(agentDir, "skills") }] : [])] : undefined,
       writableMounts: sandboxed ? [...access.writableMounts, ...assets!.writableMounts] : undefined
     });
@@ -295,8 +325,12 @@ export async function resolveBrowserWorkflowSource(projectDir: string, operation
   const pathsModule = await import(pathToFileURL(join(browserRoot, "lib", "paths.mjs")).href);
   const workflowModule = await import(pathToFileURL(join(browserRoot, "lib", "workflow.mjs")).href);
   const resolved = pathsModule.withBrowserContext({ projectDir, agentDir }, () => workflowModule.resolveWorkflowSkillSource(workflowArgs));
-  if (operation !== "workflow_skill_inspect" && (!resolved.valid || resolved.workflowHash !== workflowArgs.workflowHash)) {
-    throw new Error("Skill 工作流 hash 不匹配，未启动执行");
+  if (operation !== "workflow_skill_inspect" && !resolved.valid) {
+    throw new Error("Skill 工作流无效，未启动执行：" + (resolved.validationErrors ?? []).slice(0, 5).join("; "));
+  }
+  if (operation !== "workflow_skill_inspect" && resolved.workflowHash !== workflowArgs.workflowHash) {
+    throw workflowModule.workflowSkillHashMismatch({ suppliedHash: workflowArgs.workflowHash, actualHash: resolved.workflowHash,
+      skill: resolved.skill, skillScope: resolved.skillScope, workflowFile: resolved.workflowFile });
   }
   return {
     skill: resolved.skill,

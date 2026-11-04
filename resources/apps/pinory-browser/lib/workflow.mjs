@@ -368,11 +368,17 @@ function normalizeSkillWorkflowReference({ skill, skillScope, workflowFile } = {
   return { safeSkill, safeScope: normalizeSkillScope(skillScope), safeWorkflowFile };
 }
 
-function workflowSkillHashMismatch({ suppliedHash, actualHash, skill, skillScope, workflowFile }) {
-  const error = new Error("workflow Skill hash mismatch");
+export function workflowSkillHashMismatch({ suppliedHash, actualHash, skill, skillScope, workflowFile }) {
+  const supplied = String(suppliedHash ?? "");
+  const validFormat = /^[a-f0-9]{64}$/.test(supplied);
+  const currentHash = typeof actualHash === "string" ? " Current canonical value: " + actualHash + "." : "";
+  const error = new Error(validFormat ? "workflow Skill hash mismatch"
+    : "workflowHash must be a complete 64-character lowercase SHA-256 value; received " + supplied.length + " characters. Obtain the current value from workflow_skill_inspect and pass it unchanged." + currentHash);
   Object.assign(error, {
     code: "WORKFLOW_SKILL_HASH_MISMATCH",
-    suppliedHash: String(suppliedHash ?? ""),
+    suppliedHash: supplied,
+    suppliedHashLength: supplied.length,
+    suppliedHashFormatValid: validFormat,
     actualHash,
     hashAlgorithm: WORKFLOW_HASH_ALGORITHM,
     skill,

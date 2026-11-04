@@ -64,6 +64,9 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
     onNotification(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async close() { listeners.clear(); await Promise.allSettled([...subscriptions].map(stop => stop())); try { await client.close(); } finally { await transport.close(); } },
   };
+  // The SDK's close hook carries no error argument. Transport adapters that
+  // know an exit reason report it separately; keep this callback compatible
+  // with the SDK contract and let the host read the recorded Worker failure.
   client.onclose = () => connection.onclose?.(); client.onerror = error => connection.onerror?.(error);
   return connection;
 }

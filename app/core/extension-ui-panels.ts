@@ -1,7 +1,8 @@
 import { resolveExtensionPanelEntry } from "./extension-assets.ts";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
-import { discoverExtensionResources, type ExtensionResource } from "./extension-discovery.ts";
+import type { ExtensionResource } from "./extension-discovery.ts";
+import { findExtensionResource } from "./extension-index.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { extensionDataPath } from "../../resources/extension-runtime/extension-data.ts";
 import type { UiExtensionManifest, UiPluginPanel } from "./types.ts";
@@ -37,8 +38,7 @@ export function findEnabledExtensionUiPanel(options: {
   extensionKind: ExtensionKind;
   panelId: string;
 }): ResolvedExtensionUiPanel | undefined {
-  const resource = discoverExtensionResources({ cwd: options.projectDir, agentDir: options.agentDir })
-    .find(item => item.kind === options.extensionKind && item.manifest.id === options.extensionId);
+  const resource = findExtensionResource({ cwd: options.projectDir, agentDir: options.agentDir, kind: options.extensionKind, id: options.extensionId });
   if (!resource || resource.error) return undefined;
   const panel = resource.manifest.uiPanels.find(item => item.placement === "right" && item.id === options.panelId);
   if (!panel) return undefined;

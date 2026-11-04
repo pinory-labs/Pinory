@@ -1,4 +1,5 @@
-import { discoverExtensionResources, type ExtensionResource } from "./extension-discovery.ts";
+import type { ExtensionResource } from "./extension-discovery.ts";
+import { findExtensionResource } from "./extension-index.ts";
 import { agentDir } from "./paths.ts";
 import { resolveExtensionRuntimeEntry } from "./extension-assets.ts";
 import { fetchExtensionModule, prepareExtensionModuleRuntime, type ModuleOperation } from "./extension-module-host.ts";
@@ -13,7 +14,7 @@ export function extensionMcpFetch(config: UiMcpServerConfig, execution: McpExecu
   const projectDir = execution.projectDir!;
   const kind = execution.extensionKind ?? "plugin";
   const withContext = async <T>(signal: AbortSignal | undefined, run: (operation: ModuleOperation, resource: ExtensionResource, declared: UiMcpServerConfig) => Promise<T>): Promise<T> => {
-    const resource = discoverExtensionResources({ cwd: projectDir, agentDir, kind }).find(item => item.manifest.id === execution.extensionId);
+    const resource = execution.extensionId ? findExtensionResource({ cwd: projectDir, agentDir, kind, id: execution.extensionId }) : undefined;
     if (!resource || resource.error) throw new Error("MCP extension unavailable");
     const declared = Object.values(resource.manifest.mcp?.servers ?? {}).find(item => config.adapter
       ? item.adapter && JSON.stringify(item.adapter) === JSON.stringify(config.adapter)

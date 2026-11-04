@@ -138,6 +138,7 @@ test("container runner gives every project environment a usable shared-memory mo
     const args = prepareContainerCommand({ executable: "node", arguments: ["-e", "0"], cwd: project, env: {}, requestId: "test-shm",
       constraints: {} }, project, { containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
     assert.equal(args[args.indexOf("--shm-size") + 1], String(DEFAULT_CONTAINER_SHARED_MEMORY_BYTES));
+    assert.equal(args.includes("--cap-add=CHOWN"), true, "only the trusted outer supervisor gets cache ownership initialization capability");
   } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
@@ -148,7 +149,7 @@ test("root socket deployments grant namespace capabilities only to the Superviso
     const args = prepareContainerCommand({ executable: "node", cwd: project, env: {}, requestId: "root-supervisor",
       constraints }, project, constraints).specification;
     assert.deepEqual(args.filter(value => value.startsWith("--cap-add=")), [
-      "--cap-add=SYS_ADMIN", "--cap-add=NET_ADMIN", "--cap-add=SETPCAP"
+      "--cap-add=CHOWN", "--cap-add=SYS_ADMIN", "--cap-add=NET_ADMIN", "--cap-add=SETPCAP"
     ]);
     assert.equal(args.includes("--cap-drop=ALL"), true);
     assert.equal(args.includes("--security-opt=no-new-privileges"), true);
@@ -163,7 +164,7 @@ test("root socket deployments grant namespace capabilities only to the Superviso
 
     const unprivileged = prepareContainerCommand({ executable: "node", cwd: project, env: {}, requestId: "unprivileged-supervisor",
       constraints: {} }, project, { containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
-    assert.equal(unprivileged.some(value => value.startsWith("--cap-add=")), false);
+    assert.deepEqual(unprivileged.filter(value => value.startsWith("--cap-add=")), ["--cap-add=CHOWN"]);
   } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
@@ -194,6 +195,15 @@ test("container source paths use the fixed project resource pool", () => {
     assert.equal(containerSourcePath(join(resourcesDir, "apps", "fixture"), project), "/pinory/resources/apps/fixture");
     assert.match(containerSourcePath(join(tmpdir(), "unpooled-share"), project), /^\/pinory\/host-roots\//);
   } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
+test("container bind mounts reject project paths Docker cannot represent", t => {
+  const parent = mkdtempSync(join(tmpdir(), "pinory-docker-comma-"));
+  const project = join(parent, "project,with-comma");
+  mkdirSync(project);
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  assert.throws(() => prepareContainerCommand({ executable: "node", cwd: project, env: {}, requestId: "comma-path",
+    constraints: {} }, project, { containerImage: DEFAULT_SUPERVISOR_IMAGE }), /逗号/);
 });
 
 test("container task environment drops Windows paths and keeps versioned Pinory runtimes", () => {

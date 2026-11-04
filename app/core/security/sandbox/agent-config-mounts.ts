@@ -1,6 +1,7 @@
 import { existsSync, lstatSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import { agentDir, resourceAppsDir, resourceExtensionsDir, resourcesDir } from "../../paths.ts";
+import { ExecutionPathMapper } from "../../../../resources/extension-runtime/execution-paths.mjs";
 import { sandboxLayout } from "./registry.ts";
 import type { ExecutionConstraints } from "../types.ts";
 import type { RunnerBackend, SandboxMount } from "./types.ts";
@@ -12,13 +13,14 @@ export function planAgentConfigMounts(backend: RunnerBackend, constraints: Execu
   if (!constraints.globalAccess || constraints.globalAccess === "deny")
     return { readOnlyMounts, writableMounts };
   const mapped = sandboxLayout(backend).filesystem === "mapped";
+  const projectPaths = mapped && projectDir ? ExecutionPathMapper.forProject(projectDir, "mapped", projectTarget) : undefined;
   for (const [source, target, writable] of [[agentDir, "/pinory/global-agent", constraints.globalAccess === "write"],
     [resourcesDir, "/pinory/system", false]] as const) {
     if (!existsSync(source)) continue;
     (writable ? writableMounts : readOnlyMounts).push({ source, target: mapped ? target : source });
     if (mapped && projectDir && pathInside(resolve(projectDir), source)) {
-      const path = relative(resolve(projectDir), resolve(source)).replaceAll("\\", "/");
-      if (path) readOnlyMounts.push({ source, target: `${projectTarget}/${path}` });
+      const path = projectPaths?.mapPath(resolve(source), "host", "execution");
+      if (path && path !== projectTarget) readOnlyMounts.push({ source, target: path });
     }
   }
   for (const [source, target] of [
@@ -32,8 +34,8 @@ export function planAgentConfigMounts(backend: RunnerBackend, constraints: Execu
     if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`安装代码目录不能是链接或普通文件，隔离执行已阻止：${source}`);
     readOnlyMounts.push({ source, target: mapped ? target : source });
     if (constraints.globalAccess === "write" && projectDir && pathInside(resolve(projectDir), source)) {
-      const path = relative(resolve(projectDir), resolve(source)).replaceAll("\\", "/");
-      if (path) readOnlyMounts.push({ source, target: mapped ? `${projectTarget}/${path}` : source });
+      const path = projectPaths?.mapPath(resolve(source), "host", "execution");
+      if (path && path !== projectTarget) readOnlyMounts.push({ source, target: path });
     }
   }
   return { readOnlyMounts, writableMounts };

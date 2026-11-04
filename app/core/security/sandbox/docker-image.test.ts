@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RunContainerCommand } from "./container-command.ts";
-import { DEFAULT_SUPERVISOR_IMAGE, ensureContainerImage, runnerImageBuildArguments } from "./docker.ts";
+import { DEFAULT_SUPERVISOR_IMAGE, ensureContainerImage, isContainerImageUnavailable, runnerImageBuildArguments } from "./docker.ts";
 import type { ContainerEngine } from "./container-engine.ts";
 
 const engine: ContainerEngine = { name: "docker", executable: "docker-fixture" };
@@ -21,6 +21,12 @@ test("automatic Runner builds share release mirror overrides", () => {
   assert.deepEqual(runnerImageBuildArguments({ PINORY_DOCKER_NODE_IMAGE: " " }), []);
 });
 
+test("only a missing image invalidates a previously validated Runner image", () => {
+  assert.equal(isContainerImageUnavailable(new Error("Error response from daemon: No such image: pinory-runner")), true);
+  assert.equal(isContainerImageUnavailable(new Error("network timeout while resolving Docker Hub")), false);
+  assert.equal(isContainerImageUnavailable(new Error("task authorization denied")), false);
+});
+
 function fakeRunner(handler: (args: string[]) => Promise<{ code: number | null; stderr: string; stdout?: string; timedOut?: boolean }> | { code: number | null; stderr: string; stdout?: string; timedOut?: boolean }) {
   const calls: string[][] = [];
   const run: RunContainerCommand = async (_runtime, args) => {
@@ -31,9 +37,12 @@ function fakeRunner(handler: (args: string[]) => Promise<{ code: number | null; 
 }
 
 test("a cached Supervisor image is used without building or pulling", async () => {
-  const { calls, run } = fakeRunner(args => ({ code: 0, stdout: args[2] === "--format" ? "2" : "[]", stderr: "" }));
+  const { calls, run } = fakeRunner(args => ({ code: 0, stdout: args[2] === "--format" ? "4" : "[]", stderr: "" }));
   await ensureContainerImage({ ...engine, executable: "docker-fixture-cached" }, DEFAULT_SUPERVISOR_IMAGE, run);
   assert.equal(calls.some(args => args[0] === "build" || args[0] === "pull"), false);
+  const previousCalls = calls.length;
+  await ensureContainerImage({ ...engine, executable: "docker-fixture-cached" }, DEFAULT_SUPERVISOR_IMAGE, run);
+  assert.equal(calls.length, previousCalls, "a validated image is not inspected on every task start");
 });
 
 test("default Supervisor image is built locally and its contract is verified", async () => {
@@ -41,7 +50,7 @@ test("default Supervisor image is built locally and its contract is verified", a
     if (args[0] === "image" && args[1] === "inspect" && args[2] !== "--format")
       return { code: 1, stderr: `Error: No such image: ${DEFAULT_SUPERVISOR_IMAGE}` };
     if (args[0] === "build") return { code: 0, stderr: "" };
-    if (args[0] === "image" && args[2] === "--format") return { code: 0, stdout: "2", stderr: "" };
+    if (args[0] === "image" && args[2] === "--format") return { code: 0, stdout: "4", stderr: "" };
     throw new Error(`Unexpected container command: ${args.join(" ")}`);
   });
 
@@ -68,7 +77,7 @@ test("concurrent image preparations are isolated by engine and image", async () 
     if (args[0] === "image" && args[1] === "inspect" && args[2] !== "--format")
       return { code: 1, stderr: `Error: No such image: ${args.at(-1)}` };
     if (args[0] === "pull") return { code: 0, stderr: "" };
-    if (args[0] === "image" && args[2] === "--format") return { code: 0, stdout: "2", stderr: "" };
+    if (args[0] === "image" && args[2] === "--format") return { code: 0, stdout: "4", stderr: "" };
     throw new Error(`Unexpected container command: ${args.join(" ")}`);
   });
   const firstRuntime = { ...engine, executable: "docker-fixture-parallel" };

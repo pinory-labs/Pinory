@@ -10,6 +10,7 @@ import { agentResourceReadPath } from "../agent-resources.ts";
 import { installedPackageReadPath } from "../extension-code.ts";
 import { resourcesDir } from "../paths.ts";
 import { isManagedRuntimeInstallation } from "./managed-resources.ts";
+import { isHostControlPath, isProjectConfigPath, projectConfigAllowed } from "./project-config.ts";
 import type {
   AuthorizationResult,
   Capability,
@@ -25,6 +26,7 @@ import type {
 const defaultEffects: Record<Capability, PermissionEffect> = {
   "fs.read": "allow",
   "fs.write": "ask",
+  "project.config": "deny",
   "process.exec": "ask",
   "process.shell": "deny",
   "process.spawn": "ask",
@@ -88,11 +90,24 @@ export function evaluateCapabilityRequest(
   const unrestrictedLocalAgent = request.constraints?.unrestrictedLocalAgent === true;
   const storageAccess = pathResource && ["fs.read", "fs.write"].includes(request.capability)
     ? extensionStorageAccess(request.constraints, pathResource.path, request.principal.projectPath) : undefined;
+  const projectConfig = request.constraints?.projectConfig !== false
+    && projectConfigAllowed(request.principal.chain, policy.sourcePermissions);
   for (const rule of rules) matchedRuleIds.push(rule.id);
   for (const grant of applicableGrants) matchedRuleIds.push(grant.id);
 
   if (request.constraints?.readOnly && request.capability !== "fs.read") {
     reason = "本次任务仅允许读取资料";
+  } else if (matchesAnyCapability(policy.hardDeny, request.capability)) {
+    reason = "此能力属于安装级硬性禁止项";
+  } else if (request.principal.chain.some(ref => ref.kind === "app" || ref.kind === "plugin")
+    && pathResource && isHostControlPath(request.principal.projectPath, pathResource.path, request.capability === "fs.write", request.operation)) {
+    reason = "宿主授权与运行记录只能通过 Pinory 管理接口修改";
+  } else if (request.capability === "project.config") {
+    effect = projectConfig ? "allow" : "deny";
+    reason = projectConfig ? "已允许访问本项目配置" : "请先开启此扩展的“修改项目配置”权限";
+  } else if (pathResource && isProjectConfigPath(request.principal.projectPath, pathResource.path)
+    && !projectConfig && !storageAccess && !installedPackageReadPath(request) && !agentResourceReadPath(request)) {
+    reason = "请先开启此扩展的“修改项目配置”权限";
   } else if (!unrestrictedLocalAgent && pathResource && request.capability === "fs.write"
     && pathInside(resourcesDir, pathResource.path, request.principal.projectPath)) {
     // This boundary precedes permission rules, grants, trusted mode and roots.
@@ -102,8 +117,6 @@ export function evaluateCapabilityRequest(
     reason = "System resources cannot be used as a writable command directory";
   } else if (!managedRuntimeInstallation && pathResource && request.constraints?.roots && !storageAccess && !request.constraints.roots.some(root => pathInside(root, pathResource.path, request.principal.projectPath))) {
     reason = "资源路径超出本次调用的文件范围";
-  } else if (matchesAnyCapability(policy.hardDeny, request.capability)) {
-    reason = "此能力属于安装级硬性禁止项";
   } else if (!unrestrictedLocalAgent && storageAccess === "read" && request.capability === "fs.write") {
     reason = "System extension data is read-only";
   } else if (storageAccess) {
@@ -181,6 +194,7 @@ function resolveDecision(
 
 export function mergeConstraints(policy: SecurityPolicy, request: CapabilityRequest): ExecutionConstraints {
   const constraints = { ...(request.constraints ?? {}) };
+  constraints.projectConfig = constraints.projectConfig !== false && projectConfigAllowed(request.principal.chain, policy.sourcePermissions);
   const policyBackend = policy.runner?.defaultBackend;
   if (policyBackend && !constraints.runner) constraints.runner = policyBackend;
   if (policyBackend === "isolated-strict" && hasSandboxAdapter(constraints.runner ?? "") && !isStrictSandbox(constraints.runner ?? "")) {

@@ -16,7 +16,8 @@ test("relocated Pinory selects its bundled Bash from a different project cwd", {
   try {
     mkdirSync(cwd, { recursive: true });
     for (const file of ["app/core/paths.ts", "app/core/runtime-env.ts", "app/core/security/shell-config.ts",
-      "resources/extension-runtime/runtime-environment.mjs", "resources/extension-runtime/runtime-manager.mjs"]) {
+      "resources/extension-runtime/runtime-environment.mjs", "resources/extension-runtime/runtime-manager.mjs",
+      "resources/extension-runtime/package-fingerprint.mjs"]) {
       const target = join(relocated, file);
       mkdirSync(dirname(target), { recursive: true });
       copyFileSync(join(projectRoot, file), target);

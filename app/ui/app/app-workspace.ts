@@ -225,7 +225,7 @@ export function useAppWorkspace(options: {
     return opening;
   }
   async function releaseAppConnection(connection: AppConnection) {
-    await fetch("/api/apps/close", { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": connection.token }, body: "{}", keepalive: true, signal: AbortSignal.timeout(10_000) }).catch(() => {});
+    await fetch("/api/apps/close", { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": connection.token }, body: JSON.stringify({ keepWarm: true }), keepalive: true, signal: AbortSignal.timeout(10_000) }).catch(() => {});
   }
   async function closeApp(key: string, discard = false) {
     const tab = appTabs.value.find((item) => item.definition.key === key);

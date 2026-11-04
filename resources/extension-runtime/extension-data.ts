@@ -1,6 +1,7 @@
 /** Shared SDK path contract, also used by the host policy and persistence layers. */
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { ExecutionPathMapper } from "./execution-paths.mjs";
 import { effectiveExtensionDataScopes, extensionDataScopeError, extensionDataScopeOrder, type ExtensionDataScope, type ExtensionInstallationScope } from "./extension-scopes.ts";
 export type { ExtensionDataScope } from "./extension-scopes.ts";
 
@@ -12,11 +13,6 @@ export type ExtensionDataOptions = {
   id: string; kind?: ExtensionKind; projectDir: string; agentDir?: string; resourcesDir?: string;
   dataScopes?: readonly ExtensionDataScope[]; installationScope?: ExtensionInstallationScope;
 };
-
-function inside(parent: string, path: string): boolean {
-  const value = relative(resolve(parent), resolve(path));
-  return value === "" || value !== ".." && !value.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) && !isAbsolute(value);
-}
 
 /** Assign private storage independently of general working-directory restrictions. */
 export function resolveExtensionDataDirectories(options: ExtensionDataOptions): ExtensionDataDirectories {
@@ -51,9 +47,10 @@ export function prepareExtensionDataDirectories(options: ExtensionDataOptions): 
 /** Only mounted paths reach a worker. Use POSIX joining even when the host is Windows. */
 export function mapExtensionDataDirectories(data: ExtensionDataDirectories, mounts: readonly { source: string; target: string }[]): ExtensionDataDirectories {
   const result: Partial<Record<DataDirectoryKey, string>> = {};
+  const mapper = new ExecutionPathMapper("mapped", mounts);
   for (const [scope, path] of Object.entries(data)) {
-    const mount = [...mounts].sort((a, b) => b.source.length - a.source.length).find(item => inside(item.source, path));
-    if (mount) result[scope as keyof typeof result] = posix.join(mount.target, relative(mount.source, path).replaceAll("\\", "/"));
+    const mapped = mapper.mapPath(path, "host", "execution");
+    if (mapped !== undefined && mapped !== path) result[scope as keyof typeof result] = mapped;
   }
   return Object.freeze(result);
 }

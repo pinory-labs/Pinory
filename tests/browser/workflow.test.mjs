@@ -1017,6 +1017,27 @@ test("workflow Skill hash mismatch returns canonical hash metadata and recovery 
   );
 });
 
+test("a truncated workflow hash reports its length and the current canonical value", async () => {
+  const workflow = { version: 1, name: "Truncated Hash", parameters: {}, steps: [], outputs: {} };
+  const directory = join(root, "userdata", ".pi", "skills", "truncated-hash", "references");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "workflow.json"), JSON.stringify(workflow));
+  const inspected = workflowApi.inspectWorkflowSkill({ skill: "truncated-hash" });
+  const suppliedHash = inspected.workflowHash.slice(1);
+  assert.equal(suppliedHash.length, 63);
+  await assert.rejects(() => workflowApi.replayWorkflow({ get() { throw new Error("browser must not be reached"); } }, {
+    session: "unused", skill: "truncated-hash", workflowHash: suppliedHash
+  }), error => {
+    assert.equal(error.code, "WORKFLOW_SKILL_HASH_MISMATCH");
+    assert.equal(error.suppliedHashLength, 63);
+    assert.equal(error.suppliedHashFormatValid, false);
+    assert.equal(error.actualHash, inspected.workflowHash);
+    assert.match(error.message, /received 63 characters/);
+    assert.match(error.message, new RegExp(inspected.workflowHash));
+    return true;
+  });
+});
+
 test("exported Skill replays with an empty local workflows directory", async () => {
   workflowApi.workflowSave({
     workflow: { version: 1, name: "Portable Empty", parameters: {}, steps: [], outputs: {} }

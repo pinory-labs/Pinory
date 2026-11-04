@@ -21,7 +21,7 @@ App 仅接受核心协议 **2026-07-28**，必须声明版本和 stdio/Streamabl
 
 项目后台服务由 `lifecycle: "project"` 和 `projectServices` 单独声明、由宿主启动和停止，不靠 MCP 连接保活。任务计时等工作在 MCP 未连接或空闲断开时仍可运行；后台需要启动 Agent 时可直接调用 Host SDK。全局启用与各项目服务的关系、停用时的资源清理见 [后端 API 与项目服务](apps.md#后端-api-与项目服务)。
 
-静态 `uiSource: "entry"` 直接加载包内页面，打开和页面就绪不建立后台 MCP 连接；实际协作或显式 MCP 调用时才连接。页面与宿主的 MCP Apps 消息桥接不等于后台 MCP 连接。动态 `uiSource: "resource"` 需要通过 MCP 读取 UI HTML 及元数据，因此打开时仍建立资源连接。视图使用的 MCP 连接由同项目、同包和同 server 的打开视图共享，连续空闲 5 分钟回收；服务端声明 `resources.subscribe` 时才订阅业务资源，可读取资源不代表支持订阅。最后一个视图关闭后释放这条连接及订阅。Agent 工具连接仍遵循上面的按需流程，关闭视图不撤销业务工具或 App 的项目服务。
+静态 `uiSource: "entry"` 直接加载包内页面，打开和页面就绪不建立后台 MCP 连接；实际协作或显式 MCP 调用时才连接。页面与宿主的 MCP Apps 消息桥接不等于后台 MCP 连接。动态 `uiSource: "resource"` 需要通过 MCP 读取 UI HTML 及元数据，因此打开时仍建立资源连接。视图使用的 MCP 连接由同项目、同包和同 server 的打开视图共享，连续空闲 5 分钟回收，计时从最后一次业务调用结束开始；服务端声明 `resources.subscribe` 时才订阅业务资源，可读取资源不代表支持订阅。正常关闭最后一个视图不会立即断开已就绪连接及对应模块 Worker，而是保留到上述空闲期限；卸载、停用、重载、项目切换或权限变化仍立即释放。Agent 工具连接仍遵循上面的按需流程，关闭视图不撤销业务工具或 App 的项目服务。
 
 Pinory 销毁会话时会先发送 `session_shutdown`，再释放底层会话。这样 MCP bridge 不依赖前端切换状态，也不会在配置重载、删除会话或服务退出时继续占用已启动的 MCP 进程。`mcp.servers.<server>.idleTimeoutMs` 可覆盖默认空闲关闭时间。
 

@@ -8,6 +8,7 @@ export function createAppServer(options: {
   name: string; resourceUri: string; htmlPath: string; stateUri: string;
   readState: () => unknown | Promise<unknown>; configure: (server: McpServer, changed: () => void) => void;
   watchPaths?: string[];
+  watchIgnoredDirectories?: string[];
   notifyChanged?: () => void;
 }) {
   let changeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -31,7 +32,7 @@ export function createAppServer(options: {
       if (request.method === "POST") {
         const body = await request.clone().json().catch(() => ({})) as { method?: string };
         if (body.method === "subscriptions/listen") {
-          if (watchUsers++ === 0) stopWatching = watchAppFiles(options.watchPaths ?? [], resourceChanged);
+          if (watchUsers++ === 0) stopWatching = watchAppFiles(options.watchPaths ?? [], resourceChanged, { ignoredDirectories: options.watchIgnoredDirectories });
           let stopped = false;
           stop = () => {
             if (stopped) return;

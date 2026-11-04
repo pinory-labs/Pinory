@@ -12,14 +12,15 @@ import {
 import { readCustomTasks, dataDir } from "./task-domain.ts";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createTaskDraft } from "./task-draft.ts";
-import { runPiTask, synchronizePiTasksSchedule } from "../index.ts";
 
 export async function handleTaskServerApi(request: ExtensionServerApiRequest): Promise<JsonValue> {
   const result = await performTaskAction(request), action = readString(request.body, "action");
   let warning = "";
   if (["write-settings", "create-todo", "create-task", "update-task", "delete-task", "run-control", "run-task"].includes(action)) {
-    try { await synchronizePiTasksSchedule(request.context.projectDir); }
+    try {
+      const { synchronizePiTasksSchedule } = await import("../index.ts");
+      await synchronizePiTasksSchedule(request.context.projectDir);
+    }
     catch (error) {
       warning = "数据已保存，后台尚未同步。";
       try { await writeFile(join(dataDir(request.context.projectDir), "background-status.json"), JSON.stringify({ warning, error: String(error).slice(0, 2048), at: Date.now() })); }
@@ -42,8 +43,10 @@ async function performTaskAction(request: ExtensionServerApiRequest): Promise<Js
       const { action: _action, ...patch } = request.body;
       return writePiTasksSettings(projectDir, patch);
     }
-    case "create-draft":
+    case "create-draft": {
+      const { createTaskDraft } = await import("./task-draft.ts");
       return { draft: await createTaskDraft(readString(request.body, "text"), undefined, projectDir, request.signal) };
+    }
     case "create-todo":
       return createPiTodo(projectDir, request.body.text);
     case "create-task":
@@ -55,8 +58,10 @@ async function performTaskAction(request: ExtensionServerApiRequest): Promise<Js
       return deletePiTask(projectDir, readString(request.body, "taskId"));
     case "run-control":
       return controlPiTaskRun(projectDir, readString(request.body, "runId"), readString(request.body, "actionValue"));
-    case "run-task":
+    case "run-task": {
+      const { runPiTask } = await import("../index.ts");
       return { run: await runPiTask({ cwd: projectDir, taskId: readString(request.body, "taskId"), signal: request.signal }) };
+    }
     default:
       throw new Error("Invalid request");
   }

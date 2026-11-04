@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { resolveApp } from "./registry.ts";
 import { resolveExtensionRuntimeEntry } from "../extension-assets.ts";
@@ -9,12 +10,13 @@ import { agentDir } from "../paths.ts";
 import type { AppConnection, AppDefinition, AppHostEvent } from "../../shared/apps.ts";
 import { pathKey } from "../path-utils.ts";
 import { beginExtensionDiagnostic, extensionDiagnostics, extensionRevision } from "../extension-diagnostics.ts";
-import { extensionModuleStatus, retainExtensionModules, waitForExtensionReload } from "../extension-module-host.ts";
+import { APP_MODULE_IDLE_MS, extensionModuleStatus, retainExtensionModules, waitForExtensionReload } from "../extension-module-host.ts";
 import { reloadManagedExtension } from "../extension-lifecycle-coordinator.ts";
 import { hasActiveExtensionWork } from "../extension-ai.ts";
 import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../security/context.ts";
 import { onExtensionDataChanged } from "../extension-data-events.ts";
 import { runProjectTask, waitForProjectPreparation } from "../project-execution-gate.ts";
+import { platformCapabilities } from "../platform-capabilities.ts";
 export class AppUnavailable extends Error {}
 export class AppConnectionBusy extends Error {}
 type Connection = {
@@ -26,7 +28,6 @@ type Connection = {
   activeRequests: number;
   detachedAt?: number;
   revision: string;
-  releaseModules: () => void;
   mcpContext?: SecurityExecutionContext;
   mcpRuntimeDiagnostic?: AppMcpRuntimeDiagnostic;
   mcpOperationDiagnostic?: AppMcpOperationDiagnostic;
@@ -38,11 +39,12 @@ export type AppAssetCapability = {
 const connections = new Map<string, Connection>();
 const assetCapabilities = new Map<string, AppAssetCapability>();
 const assetRevisionCache = new Map<string, { revision: string; checkedAt: number }>();
-type AppMcpRuntimeDiagnostic = { stage: string; status: "starting" | "ready" | "failed"; startedAt: number; updatedAt: number; errorName?: string };
+type AppMcpRuntimeDiagnostic = { stage: string; status: "starting" | "ready" | "failed"; startedAt: number; updatedAt: number; errorName?: string; errorCode?: string; exitCode?: number; signal?: string; backend?: string; workerFailure?: ReturnType<typeof extensionModuleStatus>["lastFailure"] };
 type AppMcpOperationDiagnostic = { method: string; status: "pending" | "succeeded" | "failed" | "cancelled"; startedAt: number; durationMs?: number; errorName?: string };
 type AppRuntime = { owners: Set<string>; controller: AbortController; start: Promise<HostMcpConnection>; stops: (() => void)[]; listen?: () => Promise<void>; checkedAt: number; probe?: Promise<void>;
-  ready: boolean; activeRequests: number; lastUsedAt: number; diagnostic: AppMcpRuntimeDiagnostic };
+  ready: boolean; activeRequests: number; lastUsedAt: number; diagnostic: AppMcpRuntimeDiagnostic; lastTransportError?: Error; backend?: string; releaseModules?: (idleDelayMs?: number) => void };
 const runtimes = new Map<string, AppRuntime>();
+const maxIdleAppRuntimes = 8;
 function appMcpRuntimeKey(view: Connection): string | undefined {
   const { definition, resource } = view.view;
   if (definition.connection === "page") return;
@@ -51,7 +53,7 @@ function appMcpRuntimeKey(view: Connection): string | undefined {
 }
 let expiryTimer: ReturnType<typeof setInterval> | undefined;
 const idleGraceMs = 90_000;
-const mcpIdleMs = 5 * 60_000;
+const mcpIdleMs = APP_MODULE_IDLE_MS;
 // Business updates reach open views even after their idle MCP runtime is closed.
 onExtensionDataChanged(change => {
   if (change.extensionKind !== "app" && !change.sharedFiles) return;
@@ -81,7 +83,7 @@ const binding = (definition: AppDefinition) => {
     globalBackgroundEnabled: _gb, projectBackgroundEnabled: _pb, projectBackgroundConfigured: _pbc, ...value } = definition;
   return JSON.stringify(value);
 };
-export function openAppConnection(projectDir: string, projectId: string, key: string, resumeToken?: string): AppConnection {
+export function openAppConnection(projectDir: string, projectId: string, key: string, resumeToken?: string, options: { includeStartup?: boolean } = {}): AppConnection {
   if (connections.size >= 256) throw new Error("Too many App views");
   const view = resolveApp(projectDir, key), { definition, resource } = view;
   const token = randomBytes(32).toString("base64url");
@@ -93,25 +95,33 @@ export function openAppConnection(projectDir: string, projectId: string, key: st
   // Recovery rotates only an idle/invalid view, never an operation in progress.
   const previous = [...connections.values()].find(view => view.id === id);
   if (previous?.activeRequests || previous?.listeners.size) throw new AppConnectionBusy("应用连接仍在使用，请稍后重试");
-  if (previous) closeAppConnection(previous.token);
+  if (previous) closeAppConnection(previous.token, { keepWarm: true });
   const payload = Buffer.from(JSON.stringify([id, identity])).toString("base64url");
   const receipt = `${payload}.${signResume(payload).toString("base64url")}`;
   const asset = getOrCreateAssetCapability({ projectDir, projectId, key, packageId: definition.packageId, entry: definition.entry,
     installedPath: resource.path, definitionHash, revision });
   connections.set(token, { view, id, token, instanceId: id, projectDir, projectId, key, packageId: definition.packageId,
     installedPath: resource.path, definitionHash, controller: new AbortController(), expiresAt: Date.now() + idleGraceMs,
-    listeners: new Set(), uiTools: [], context: {}, calls: new Map(), activeRequests: 0, revision,
-    releaseModules: retainExtensionModules(projectDir, resource.path) });
+    listeners: new Set(), uiTools: [], context: {}, calls: new Map(), activeRequests: 0, revision });
   const runtimeKey = appMcpRuntimeKey(connections.get(token)!);
-  if (runtimeKey) runtimes.get(runtimeKey)?.owners.add(token);
+  if (runtimeKey) retainAppRuntime(runtimeKey, runtimes.get(runtimeKey), token);
   if (!expiryTimer) { expiryTimer = setInterval(() => {
     for (const item of connections.values()) {
-      if (expired(item)) closeAppConnection(item.token);
+      if (expired(item)) closeAppConnection(item.token, { keepWarm: true });
     }
     for (const [id, runtime] of runtimes) if (runtime.ready && !runtime.activeRequests && Date.now() - runtime.lastUsedAt >= mcpIdleMs) releaseAppRuntime(id, runtime);
+    const idle = [...runtimes].filter(([, runtime]) => runtime.ready && !runtime.activeRequests && !runtime.owners.size)
+      .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
+    for (const [id, runtime] of idle.slice(0, Math.max(0, idle.length - maxIdleAppRuntimes))) releaseAppRuntime(id, runtime);
   }, 30_000); expiryTimer.unref(); }
-  return { token, instanceId: id, revision, resumeToken: receipt, definition, sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}`,
-    assetUrl: `/api/apps/assets/${asset.token}/` };
+  const result: AppConnection = { token, instanceId: id, revision, resumeToken: receipt, definition,
+    sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}`, assetUrl: `/api/apps/assets/${asset.token}/` };
+  if (options.includeStartup) {
+    result.startup = { capabilities: platformCapabilities(true),
+      ...(definition.connection === "page" || definition.uiSource === "entry"
+        ? { html: readFileSync(view.entryPath, "utf8") } : {}) };
+  }
+  return result;
 }
 
 function getOrCreateAssetCapability(input: Omit<AppAssetCapability, "token" | "lastUsedAt">): AppAssetCapability {
@@ -168,22 +178,40 @@ export function getAppConnectionById(id: string): Connection {
 }
 export function appView(id: string) { return getAppConnectionById(id).view; }
 export function notifyApp(connection: Connection, event: AppHostEvent) { for (const listener of connection.listeners) listener(event); }
-export function closeAppConnection(token: string): void {
+export function closeAppConnection(token: string, options: { keepWarm?: boolean } = {}): void {
   const connection = connections.get(token); if (!connection) return;
   connections.delete(token); connection.controller.abort();
   releaseExtensionViewOrigins(connection.id);
   for (const call of connection.calls.values()) { clearTimeout(call.timer); call.reject(new AppUnavailable("App view closed")); }
   connection.calls.clear(); notifyApp(connection, { type: "invalidated" }); connection.listeners.clear();
-  connection.releaseModules();
-  for (const [id, runtime] of runtimes) if (runtime.owners.delete(token) && !runtime.owners.size) {
+  for (const [id, runtime] of runtimes) if (runtime.owners.delete(token) && !runtime.owners.size && (!options.keepWarm || !runtime.ready))
     releaseAppRuntime(id, runtime);
-  }
-  if (!connections.size && expiryTimer) { clearInterval(expiryTimer); expiryTimer = undefined; }
+  stopExpiryTimerIfUnused();
 }
 function releaseAppRuntime(id: string, runtime: AppRuntime): Promise<void> {
   if (runtimes.get(id) !== runtime) return Promise.resolve();
   runtimes.delete(id); runtime.controller.abort(); for (const stop of runtime.stops) stop();
-  return runtime.start.then(async client => { await runtime.listen?.(); await client.close(); }).catch(() => {});
+  return runtime.start.then(async client => { await runtime.listen?.(); await client.close(); }).catch(() => {}).finally(() => {
+    releaseAppModuleLease(runtime);
+    stopExpiryTimerIfUnused();
+  });
+}
+
+function stopExpiryTimerIfUnused(): void {
+  if (connections.size || runtimes.size || !expiryTimer) return;
+  clearInterval(expiryTimer); expiryTimer = undefined;
+}
+
+function retainAppRuntime(id: string, runtime: AppRuntime | undefined, token: string): void {
+  if (!runtime || runtimes.get(id) !== runtime) return;
+  runtime.owners.add(token);
+}
+
+function releaseAppModuleLease(runtime: AppRuntime): void {
+  if (!runtime.releaseModules) return;
+  const remainingIdleMs = Math.max(0, APP_MODULE_IDLE_MS - (Date.now() - runtime.lastUsedAt));
+  runtime.releaseModules(remainingIdleMs);
+  runtime.releaseModules = undefined;
 }
 
 /** A subscription or view heartbeat is not MCP business activity. */
@@ -195,7 +223,9 @@ function trackAppMcpActivity(runtime: AppRuntime, client: HostMcpConnection): Ho
     if (!calls.has(key)) calls.set(key, async (...args: any[]) => {
       runtime.activeRequests++; runtime.lastUsedAt = Date.now();
       try { return await value.apply(target, args); }
-      finally { runtime.activeRequests--; runtime.lastUsedAt = Date.now(); }
+      finally {
+        runtime.activeRequests--; runtime.lastUsedAt = Date.now();
+      }
     });
     return calls.get(key);
   } });
@@ -266,7 +296,8 @@ export function appDiagnostics(projectDir: string, instanceId: string) {
       runtime: view.mcpRuntimeDiagnostic ? { ...view.mcpRuntimeDiagnostic, elapsedMs: Math.max(0, view.mcpRuntimeDiagnostic.updatedAt - view.mcpRuntimeDiagnostic.startedAt) } : undefined,
       operation: view.mcpOperationDiagnostic ? { ...view.mcpOperationDiagnostic } : undefined
     },
-    runtimes: extensionModuleStatus(view.installedPath).instances,
+    runtimes: extensionModuleStatus(view.installedPath, view.projectDir).instances,
+    workerFailure: extensionModuleStatus(view.installedPath, view.projectDir).lastFailure,
     records: extensionDiagnostics(projectDir, view.installedPath) };
 }
 
@@ -283,9 +314,19 @@ export function setAppMcpOperation(token: string, method: string, status: AppMcp
     ...(status === "failed" && error instanceof Error ? { errorName: error.name.slice(0, 80) } : {}) };
 }
 
-function publishAppMcpRuntimeDiagnostic(slot: AppRuntime, stage: string, status: AppMcpRuntimeDiagnostic["status"], error?: unknown): void {
+function publishAppMcpRuntimeDiagnostic(slot: AppRuntime, stage: string, status: AppMcpRuntimeDiagnostic["status"], error?: unknown,
+  workerFailure?: ReturnType<typeof extensionModuleStatus>["lastFailure"]): void {
+  const failure = error instanceof Error ? error as Error & { code?: unknown; exitCode?: unknown; signal?: unknown; backend?: unknown } : undefined;
   slot.diagnostic = { stage, status, startedAt: slot.diagnostic.startedAt, updatedAt: Date.now(),
-    ...(status === "failed" && error instanceof Error ? { errorName: error.name.slice(0, 80) } : {}) };
+    ...(slot.backend ? { backend: slot.backend } : {}),
+    ...(failure ? {
+      errorName: failure.name.slice(0, 80),
+      ...(typeof failure.code === "string" ? { errorCode: failure.code.slice(0, 80) } : {}),
+      ...(Number.isInteger(failure.exitCode) ? { exitCode: failure.exitCode as number } : {}),
+      ...(typeof failure.signal === "string" ? { signal: failure.signal.slice(0, 40) } : {}),
+      ...(typeof failure.backend === "string" ? { backend: failure.backend.slice(0, 40) } : {}),
+      ...(workerFailure ? { workerFailure: { ...workerFailure } } : {})
+    } : {}) };
   for (const owner of slot.owners) {
     const view = connections.get(owner);
     if (view) view.mcpRuntimeDiagnostic = { ...slot.diagnostic };
@@ -338,7 +379,10 @@ export async function appMcp(token: string, signal?: AbortSignal, check = true):
     const owners = new Set([...connections.values()].filter(view => appMcpRuntimeKey(view) === id).map(view => view.token)), stops: (() => void)[] = [];
     const slot: AppRuntime = { owners, stops, controller: new AbortController(), start: Promise.resolve(undefined as unknown as HostMcpConnection), checkedAt: 0,
       ready: false, activeRequests: 0, lastUsedAt: Date.now(),
-      diagnostic: { stage: "creating-mcp-client", status: "starting", startedAt: diagnosticStartedAt, updatedAt: Date.now() } };
+      diagnostic: { stage: "creating-mcp-client", status: "starting", startedAt: diagnosticStartedAt, updatedAt: Date.now() },
+      // The MCP lease owns the module Worker while the connection is warm.
+      // Keep the transport and its worker graph on the same lifetime.
+      releaseModules: retainExtensionModules(connection.projectDir, connection.installedPath) };
     runtimes.set(id, slot);
     slot.start = withSecurityContext({ ...connection.mcpContext, signal: slot.controller.signal }, async () => {
       let client: HostMcpConnection | undefined;
@@ -346,6 +390,20 @@ export async function appMcp(token: string, signal?: AbortSignal, check = true):
         publishAppMcpRuntimeDiagnostic(slot, "creating-mcp-client", "starting");
         client = await createMcpConnection(config, undefined, { projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
           authorize: createExtensionAuthorizer({ cwd: connection.projectDir, agentDir, extensionKind: "app", extensionId: connection.packageId }) });
+        slot.backend = client.backend;
+        client.onerror = error => { slot.lastTransportError = error; };
+        // The package MCP prepare step starts the extension Worker. Register the
+        // close listener before it so an early Worker exit cannot be lost.
+        client.onclose = error => {
+          if (error) slot.lastTransportError = error;
+          if (runtimes.get(id) !== slot || slot.controller.signal.aborted) return;
+          const workerFailure = extensionModuleStatus(connection.installedPath, connection.projectDir).lastFailure;
+          const failure = workerFailure
+            ? Object.assign(new Error(workerFailure.message), workerFailure)
+            : error ?? slot.lastTransportError ?? Object.assign(new Error("MCP transport closed unexpectedly"), { code: "MCP_TRANSPORT_CLOSED" });
+          publishAppMcpRuntimeDiagnostic(slot, "worker-disconnected", "failed", failure, workerFailure);
+          void releaseAppRuntime(id, slot);
+        };
         if (client.prepare) {
           publishAppMcpRuntimeDiagnostic(slot, "preparing-extension-worker", "starting");
           await client.prepare();
@@ -355,7 +413,6 @@ export async function appMcp(token: string, signal?: AbortSignal, check = true):
         slot.controller.signal.addEventListener("abort", cancelStart, { once: true });
         try {
         slot.controller.signal.throwIfAborted();
-        client.onclose = () => { if (runtimes.get(id) === slot) runtimes.delete(id); slot.controller.abort(); for (const stop of stops) stop(); void slot.listen?.().catch(() => {}); };
         await client.connect();
         stops.push(client.onNotification!(notification => { for (const owner of owners) { const view = connections.get(owner); if (view) notifyApp(view, { type: "notification", notification }); } }));
         publishAppMcpRuntimeDiagnostic(slot, "listing-resources", "starting");
@@ -375,6 +432,8 @@ export async function appMcp(token: string, signal?: AbortSignal, check = true):
         if (runtimes.get(id) === slot) runtimes.delete(id);
         slot.controller.abort();
         await client?.close().catch(() => {});
+        for (const stop of stops.splice(0)) stop();
+        slot.releaseModules?.(); slot.releaseModules = undefined;
         throw error;
       }
     });
@@ -417,6 +476,7 @@ async function probeAppRuntime(slot: AppRuntime): Promise<void> {
       for (const [id, current] of runtimes) if (current === slot) runtimes.delete(id);
       slot.controller.abort(); for (const stop of slot.stops) stop();
       await slot.listen?.().catch(() => {}); await client.close().catch(() => {});
+      releaseAppModuleLease(slot);
       throw error;
     }
   })().finally(() => { slot.probe = undefined; });

@@ -13,9 +13,9 @@ FROM ${RUNNER_BASE_IMAGE}
 ARG DEBIAN_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian
 ARG DEBIAN_SECURITY_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian-security
 
-# Build as pinory-security-runner:supervisor-v2, then save the image in Settings > Permissions.
+# Build as pinory-security-runner:supervisor-v4, then save the image in Settings > Permissions.
 # Keep the image limited to system libraries and Pinory's own JavaScript dependencies.
-LABEL io.pinory.supervisor="2"
+LABEL io.pinory.supervisor="4"
 WORKDIR /pinory
 # Chromium's Debian dependencies may install a system Python helper. The
 # extension Python runtime still comes from Pinory's external runtime mount.

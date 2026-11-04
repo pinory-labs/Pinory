@@ -32,6 +32,8 @@ try {
     cwd: source, env: { ...env, ...(native ? { PINORY_GO: go } : {}) }, timeoutMs: 300000 });
   assert.equal(built.code, 0, built.stderr);
   await packageApp(source, distribution, { withDependencies: true });
+  assert.deepEqual(readFileSync(join(distribution, "package-lock.json")), readFileSync(join(source, "package-lock.json")),
+    "the distributable App retains its runtime dependency lock");
   // Keep the reproducible lock in the report; source example lock is maintained separately.
   cpSync(join(source, "package-lock.json"), verificationReport("polyglot-example-package-lock.json"));
 

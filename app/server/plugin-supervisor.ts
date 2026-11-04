@@ -6,6 +6,7 @@ import { authorizeExecutionAsync } from "../core/execution-policy.ts";
 import { readProjectRuntimeSettings } from "../core/project-settings.ts";
 import { RunnerUnavailableError } from "../core/security/runner.ts";
 import { discoverExtensionResources, extensionConfigState } from "../core/extension-discovery.ts";
+import { findExtensionResource } from "../core/extension-index.ts";
 import type { UiExtensionProjectService, UiProject } from "../core/types.ts";
 import { createExtensionServiceWorker, type ExtensionServiceWorker } from "./extension-service-worker.ts";
 import { getRunnerCapabilities } from "../core/security/runner.ts";
@@ -213,8 +214,7 @@ async function startProjectService(options: {
   const key = projectServiceKey(options.projectDir, options.pluginId, options.serviceId, options.extensionKind);
   const registry = projectServiceRegistry();
   const existing = registry.get(key);
-  const resource = discoverExtensionResources({ cwd: options.projectDir, agentDir, kind: options.extensionKind })
-    .find(item => item.manifest.id === options.pluginId);
+  const resource = findExtensionResource({ cwd: options.projectDir, agentDir, kind: options.extensionKind, id: options.pluginId });
   const fingerprint = JSON.stringify([options.pluginPath, extensionRevision(options.pluginPath),
     resource && extensionConfigState(options.projectDir, agentDir, resource).effective]);
   if (existing) {

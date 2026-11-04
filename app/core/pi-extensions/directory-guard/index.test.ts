@@ -83,7 +83,7 @@ test("mapped project paths resolve consistently for isolated file tools", async 
     const event = { type: "tool_call", toolName: "read", toolCallId: path, input: { path } };
     const result = await handlers.get("tool_call")!(event, ctx);
     assert.equal(result.block, true);
-    assert.match(result.reason, /不对应宿主挂载目录/);
+    assert.match(result.reason, /不在隔离环境当前项目或已授权共享目录的挂载范围内/);
   }
 });
 

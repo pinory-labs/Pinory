@@ -1,4 +1,4 @@
-import { projectEnvironmentMounts } from "./sandbox/project-environment.ts";
+import { mergeProjectEnvironmentMounts, projectEnvironmentMounts } from "./sandbox/project-environment.ts";
 import { projectMountTarget } from "./sandbox/mount-identity.ts";
 import { agentDir, resourcesDir, runtimeDir } from "../paths.ts";
 import { randomUUID } from "node:crypto";
@@ -41,7 +41,7 @@ export type CommandExecutionRequest = {
   authorization?: AuthorizedExecution;
   onData?: (data: Buffer) => void;
   /** Host-selected runtime/plugin code. Never accept mounts from worker RPC. */
-  readOnlyMounts?: Array<{ source: string; target: string }>;
+  readOnlyMounts?: import("./sandbox/types.ts").SandboxMount[];
   /** Host-selected program paths translated only inside a virtual filesystem. */
   mapReadOnlyPaths?: boolean;
   /** Host-selected writable data mounts. Never accept mounts from worker RPC. */
@@ -241,7 +241,7 @@ export class ExecutionRunner {
       request = { ...request, readOnlyMounts: (request.readOnlyMounts ?? []).filter(mount => !local.includes(mount)),
         writableMounts: [...(request.writableMounts ?? []), ...local] };
     }
-    if (constraints.extensionStorage) {
+    if (constraints.extensionStorage && (backend !== "container" || !projectDir)) {
       const data = planExtensionDataAccess(constraints.extensionStorage.data, backend, projectDir, projectTarget);
       const mergeMounts = (mounts: Array<{ source: string; target: string }>) => [...new Map(mounts.map(mount => [mount.target, mount])).values()];
       request = { ...request, readOnlyMounts: mergeMounts([...(request.readOnlyMounts ?? []), ...data.readOnlyMounts]),
@@ -275,11 +275,7 @@ export class ExecutionRunner {
     }
     if (backend === "container" && projectDir) {
       const shared = projectEnvironmentMounts(projectDir, constraints, projectTarget);
-      const merge = (entries: Array<{ source: string; target: string }>) => [...new Map(entries.map(entry => [entry.target, entry])).values()];
-      const writable = request.writableMounts ?? [];
-      request = { ...request,
-        readOnlyMounts: merge([...shared.readOnlyMounts.filter(mount => !writable.some(write => pathInside(write.target, mount.target))), ...(request.readOnlyMounts ?? [])]),
-        writableMounts: merge([...shared.writableMounts, ...writable]) };
+      request = { ...request, ...mergeProjectEnvironmentMounts(shared, request) };
     }
     const env = buildEnvironment(request.env, constraints.allowedEnvironment, backend, projectTarget);
     if (request.mapReadOnlyPaths && adapter.layout.filesystem === "mapped") {

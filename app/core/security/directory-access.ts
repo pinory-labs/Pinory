@@ -7,6 +7,7 @@ import { mapExtensionDataDirectories, type ExtensionDataDirectories } from "../.
 import { pathInside } from "./resources.ts";
 import type { ExecutionConstraints } from "./types.ts";
 import type { RunnerBackend } from "./runner.ts";
+import { isHostControlPath, isProjectConfigPath } from "./project-config.ts";
 
 /** Private storage is an automatic entitlement, not an expansion of business roots. */
 export function extensionStorageAccess(constraints: ExecutionConstraints | undefined, path: string, base?: string): "read" | "write" | undefined {
@@ -29,7 +30,9 @@ function storageRootWithoutLinks(path: string): boolean {
 }
 
 export function canAccessExecutionDirectory(constraints: ExecutionConstraints, path: string, base?: string): boolean {
+  if (constraints.extensionStorage && constraints.extensionStorage.kind !== "skill" && isHostControlPath(base, path)) return false;
   if (extensionStorageAccess(constraints, path, base)) return true;
+  if (constraints.projectConfig === false && isProjectConfigPath(base, path)) return false;
   return constraints.roots === undefined
     || constraints.roots.some(root => pathInside(root, path, base));
 }

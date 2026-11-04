@@ -13,6 +13,15 @@ test("pinory-browser Skill is owned by the App with the same id", () => {
   assert.equal(existsSync(new URL("../../resources/skills/browser-automation/", import.meta.url)), false);
 });
 
+test("browser tool catalog is valid JSON with unique registered names", () => {
+  const tools = JSON.parse(readFileSync(new URL("tools.json", pluginRoot), "utf8"));
+  assert.ok(Array.isArray(tools) && tools.length > 0);
+  const names = tools.map(tool => tool.name);
+  assert.ok(names.every(name => typeof name === "string" && name.length > 0));
+  assert.equal(new Set(names).size, names.length);
+  assert.ok(tools.some(tool => tool.name === "browser_launch"));
+});
+
 test("skill preserves Canvas audit priorities and authenticated-account safety", () => {
   const skill = readFileSync(new URL("SKILL.md", skillRoot), "utf8");
   const guide = readFileSync(new URL("references/canvas-audit.md", skillRoot), "utf8");

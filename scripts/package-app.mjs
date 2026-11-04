@@ -1,10 +1,11 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { builtinModules, createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as bundle } from "esbuild";
 import { build as buildUi, resolveConfig } from "vite";
 import { ensureRuntimeLayout, resolveRuntimeLayout } from "../resources/extension-runtime/runtime-environment.mjs";
+import { extensionPackageLockIssues } from "./check-bundled-extension-locks.mjs";
 
 const builtins = new Set(builtinModules.flatMap(name => [name, `node:${name}`]));
 
@@ -25,6 +26,8 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
   if (existsSync(output) && (lstatSync(output).isSymbolicLink() || !lstatSync(output).isDirectory() || readdirSync(output).length)) throw new Error("App output must be a new or empty directory");
   const manifest = JSON.parse(readFileSync(join(source, "app.json"), "utf8"));
   const packageJson = existsSync(join(source, "package.json")) ? JSON.parse(readFileSync(join(source, "package.json"), "utf8")) : {};
+  const lockIssues = extensionPackageLockIssues(source, "App package");
+  if (lockIssues.length) throw new Error("App dependency lock is invalid: " + lockIssues.join("; "));
   const layout = resolveRuntimeLayout(resolve(import.meta.dirname, ".."));
   ensureRuntimeLayout(layout);
   const uiStage = mkdtempSync(join(layout.runtimeHome, "Temp", "app-build-"));
@@ -119,6 +122,7 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
   writeFileSync(join(output, "app.json"), JSON.stringify(manifest, null, 2) + "\n");
   if (entries.size || Object.keys(packageJson).length) writeFileSync(join(output, "package.json"), JSON.stringify({ ...packageJson,
     ...(entries.size ? { type: "module" } : {}) }, null, 2) + "\n");
+  if (existsSync(join(source, "package-lock.json"))) copyFileSync(join(source, "package-lock.json"), join(output, "package-lock.json"));
   if (withDependencies) copyDependencies(source, output, packageJson);
   return output;
   } finally { rmSync(uiStage, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }

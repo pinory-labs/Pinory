@@ -24,7 +24,13 @@ const writeJson = (file, value) => {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(value));
 };
-const project = name => { const cwd = join(sandbox, name); mkdirSync(cwd); writeJson(join(cwd,".pi/settings.json"),{}); return cwd; };
+const project = name => {
+  const cwd = join(sandbox, name); mkdirSync(cwd); writeJson(join(cwd,".pi/settings.json"),{});
+  // These tests exercise task scheduling, approvals and fixture model traffic.
+  // Real project isolation is covered independently by runtime-reuse tests.
+  writeProjectRuntimeSettings(cwd, { executionMode: "host-unrestricted" });
+  return cwd;
+};
 const taskData = cwd => extensionDataPath(cwd, "pinory-tasks", "app");
 const nativeRegistry=globalThis.__pinoryExtensionHostApi;
 const wakes=new Map();
@@ -365,7 +371,7 @@ test("real Pi MCP entry binds each invocation even when two chats share the App 
   await direct.connect();
   const draft = title => ({ title, mode: "agent", prompt: "Reply", scheduleKind: "once", onceAt: "2030-01-01T00:00:00Z", delivery: "current-session" });
   const result = await direct.callTool({ name: "tasks.manage", arguments: { action: "create-task", draft: draft("Direct") } });
-  assert.equal(result.isError, undefined);
+  assert.equal(result.isError, undefined, JSON.stringify(result));
   assert.equal(ui.readPiTasksConfig(cwd).tasks.find(item => item.title === "Direct").sessionTarget.sessionId, "direct-session");
   const absent = await withSecurityContext({ projectDir: cwd }, () => direct.callTool({ name: "tasks.manage", arguments: { action: "create-task", draft: draft("No source") } }));
   assert.equal(absent.isError, true); // An ambient request cannot inherit a stale connection's address.

@@ -47,6 +47,7 @@ import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from './
 import type { UiModelCapabilityKind } from './model-config.ts';
 import { deferredMcpToolNames } from "./mcp-plan.ts";
 import { createPinoryBashOperations } from "./security/pi-bash.ts";
+import { skillInstructionRevision } from "./skill-runtime.ts";
 import { pathKey } from "./path-utils.ts";
 import { extensionDataSegments, isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
 import { DEFAULT_COMPACTION_SETTINGS } from "@earendil-works/pi-coding-agent";
@@ -300,9 +301,9 @@ export class AgentSessionWrapper {
           const { listProjects } = await import("./project-store.ts");
           const project = listProjects().find(p=>pathKey(p.path)===pathKey(this.inner.sessionManager.getCwd()));
           if (!project) throw new Error("协作来源项目不存在");
-          const task = collaborationManager.create({projectId:project.id,sessionId:this.sessionId,source:{kind:"agent",id:"project-agent"}},typedCommand.collaboration,typedCommand.clientMessageId??"",typedCommand.message,true);
+          const task = await collaborationManager.create({projectId:project.id,sessionId:this.sessionId,source:{kind:"agent",id:"project-agent"}},typedCommand.collaboration,typedCommand.clientMessageId??"",typedCommand.message,true);
           finishCollaboration=failed=>collaborationManager.finishPreparing(task.id,failed);
-          promptMessage += `\n\n<pinory_collaboration>\n${JSON.stringify({taskId:task.id,members:task.members})}\n你负责协调。用 collaborate.dispatch 安排分工；需要衔接的工作用 dependsOn，独立工作才并行。共同文件先在你有权访问的位置创建，再通过 assignments.files 交付给参与 Agent，宿主分享同一原件，无需用户先手动分享；不能只写同名相对路径让各项目分别建文件。只传必要资料，结果集中汇总。同一合作里的补充工作复用工作会话；新合作另建任务。\n</pinory_collaboration>`;
+          promptMessage += `\n\n<pinory_collaboration>\n${JSON.stringify({taskId:task.id,members:task.members})}\n你负责协调。用 collaborate.dispatch 安排分工；需要衔接的工作用 dependsOn，独立工作才并行。共同文件用 workspace_commit 创建，文件夹用 workspace_create_folder 创建，再通过 assignments.resources 交付给参与 Agent；宿主授权访问同一原件，无需用户预先共享。不能只写同名相对路径让各项目分别建资源。只传必要资料，结果集中汇总。同一合作里的补充工作复用工作会话；新合作另建任务。\n</pinory_collaboration>`;
         }
         this.queueClientMessage(typedCommand);
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
@@ -758,7 +759,9 @@ export async function startRpcSession(
     const initialTools = toolNames?.length === 0 ? [] : undefined;
     const loadedSkills = () => services.resourceLoader.getSkills().skills;
     const skillFiles = () => loadedSkills().map(skill => skill.filePath);
-    const skillPackages = () => loadedSkills().map(skill => ({ id: skill.name, filePath: skill.filePath }));
+    const loadedSkillRevisions = new Map(loadedSkills().map(skill => [pathKey(skill.filePath), skillInstructionRevision(skill.filePath)]));
+    const skillPackages = () => loadedSkills().map(skill => ({ id: skill.name, filePath: skill.filePath,
+      loadedInstructionRevision: loadedSkillRevisions.get(pathKey(skill.filePath)) }));
     const bashOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "pi", skillFiles, skillPackages });
     const { session: inner } = await createAgentSessionFromServices({
       services,

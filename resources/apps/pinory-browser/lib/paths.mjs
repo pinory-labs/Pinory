@@ -8,6 +8,7 @@ import { requireExtensionDataDirectory } from "../../../extension-runtime/extens
 import { fingerprintVersion } from "./fingerprint-build.mjs";
 
 const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const nodeModulesRoot = resolve(process.env.PINORY_NODE_MODULES_DIR ?? join(pluginRoot, "../../../node_modules"));
 const appId = "pinory-browser";
 const agentRoot = resolve(process.env.PINORY_AGENT_DIR ?? join(process.env.PINORY_HOME ?? homedir(), ".pi"));
 function configuredProjectRoot() {
@@ -62,7 +63,7 @@ function buildPaths(projectRoot, agentRoot) {
   };
 }
 function playwrightVersion() {
-  return JSON.parse(readFileSync(join(pluginRoot, "../../../node_modules/playwright-core/package.json"), "utf8")).version;
+  return JSON.parse(readFileSync(join(nodeModulesRoot, "playwright-core/package.json"), "utf8")).version;
 }
 let defaultPaths;
 

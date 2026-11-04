@@ -3,7 +3,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { indexedExtensionResources } from "./extension-index.ts";
+import { indexedExtensionResources, findExtensionResource } from "./extension-index.ts";
+import { findAppPackage } from "./apps/registry.ts";
 
 test("parsed extension index observes disabling, broken shadows, replacement and asset repair immediately", () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-index-")), agent = join(root, "agent"), a = join(root, "a"), b = join(root, "b");
@@ -29,5 +30,33 @@ test("parsed extension index observes disabling, broken shadows, replacement and
     mkdirSync(join(app, "ui")); writeFileSync(join(app, "ui/index.html"), "<html>OK</html>");
     assert.equal(getApp()?.error, undefined);
     rmSync(join(app, "ui/index.html")); assert.ok(getApp()?.error);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the live index reuses unchanged manifests and resolves renamed packages with current settings", () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-index-reuse-")), agent = join(root, "agent"), project = join(root, "project");
+  const apps = join(project, ".pi/apps");
+  const write = (folder: string, id: string, name: string) => {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "app.json"), JSON.stringify({ id, name, apps: [{ id: "main", label: name, connection: "page", entry: "index.html", instanceScope: "project" }] }));
+    writeFileSync(join(folder, "index.html"), "<html>OK</html>");
+  };
+  try {
+    write(join(agent, "apps/global-folder"), "stable-id", "Global");
+    const folder = join(apps, "renamed-folder");
+    write(folder, "stable-id", "Project");
+    write(join(apps, "other"), "other", "Other");
+    const get = () => findExtensionResource({ cwd: project, agentDir: agent, kind: "app", id: "stable-id", includeDisabled: true })!;
+    const first = get();
+    assert.equal(findAppPackage(project, "stable-id", agent).path, folder);
+    writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({ apps: { entries: { "stable-id": { enabled: false } } } }));
+    assert.equal(get().enabled, false);
+    assert.equal(get().manifest, first.manifest, "settings changes do not parse manifests again");
+    write(join(apps, "other"), "other", "Other changed");
+    assert.equal(get().manifest, first.manifest, "a sibling change only reparses the sibling");
+    writeFileSync(join(folder, "app.json"), JSON.stringify({ id: "stable-id", apps: [{ id: "broken" }] }));
+    assert.ok(findAppPackage(project, "stable-id", agent).error, "invalid higher layer must not fall back to global");
+    rmSync(folder, { recursive: true });
+    assert.equal(findAppPackage(project, "stable-id", agent).scope, "global");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

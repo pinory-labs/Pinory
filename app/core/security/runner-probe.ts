@@ -96,7 +96,7 @@ async function probe(): Promise<ProbeResult> {
       message: adapter.label + "检测通过：可以写入工作区，工作区外测试文件无法读取，测试网络连接未建立。" + networkMessage + "现在可以选择“项目隔离”。" };
   } catch (error) {
     return { ready: false, stage: "execution", backend, message: `${adapter.label}检测失败：${error instanceof Error ? error.message : String(error)}。${adapter.setup}` };
-  } finally { await projectContainers.closeProject(cwd); rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  } finally { await projectContainers.removeProject(cwd); rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
 async function prepareContainerWorkerRuntime(): Promise<void> {

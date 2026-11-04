@@ -4,6 +4,7 @@ import { currentSecurityContext, withSecurityContext } from "./security/context.
 import { pathKey } from "./path-utils.ts";
 
 type ProjectGate = {
+  projectDir: string;
   active: number;
   idleWaiters: Array<() => void>;
   transitionTail: Promise<void>;
@@ -20,17 +21,35 @@ const gates = new Map<string, ProjectGate>();
 const tasks = new Map<string, ProjectTaskContext>();
 const currentTask = new AsyncLocalStorage<ProjectTaskContext>();
 const resolved = Promise.resolve();
-type ProjectContainerTransitionHandler = (projectDir: string, apply: () => Promise<void>) => Promise<void>;
+export type ProjectContainerTransitionReason = "configuration" | "idle-stop";
+type ProjectContainerTransitionHandler = (projectDir: string, apply: () => Promise<void>, reason: ProjectContainerTransitionReason) => Promise<void>;
 const containerTransitionHandlers = new Map<string, ProjectContainerTransitionHandler>();
+const taskActivityListeners = new Set<(projectDir: string, active: boolean) => void>();
 
 function gateFor(projectDir: string): ProjectGate {
   const key = pathKey(projectDir);
   let gate = gates.get(key);
   if (!gate) {
-    gate = { active: 0, idleWaiters: [], transitionTail: resolved };
+    gate = { projectDir, active: 0, idleWaiters: [], transitionTail: resolved };
     gates.set(key, gate);
   }
   return gate;
+}
+
+export function registerProjectTaskActivityListener(listener: (projectDir: string, active: boolean) => void): () => void {
+  taskActivityListeners.add(listener);
+  return () => taskActivityListeners.delete(listener);
+}
+
+export function isProjectTaskActive(projectDir: string): boolean {
+  return (gates.get(pathKey(projectDir))?.active ?? 0) > 0;
+}
+
+function notifyTaskActivity(gate: ProjectGate, active: boolean): void {
+  for (const listener of taskActivityListeners) {
+    try { listener(gate.projectDir, active); }
+    catch (error) { console.warn("[Pinory] project activity observer failed", error); }
+  }
 }
 
 /** Admit one real project task. Idle MCP connections do not acquire this lease. */
@@ -49,9 +68,11 @@ export async function acquireProjectTask(projectDir: string, signal?: AbortSigna
     // A transition may have been queued while the barrier resolved. Recheck
     // before incrementing so no task slips between generations.
     if (gate.transitionTail !== barrier) continue;
+    const wasActive = gate.active > 0;
     gate.active++;
     const context = { id: randomUUID(), key, gate, references: 1, suspended: false };
     tasks.set(context.id, context);
+    if (!wasActive) notifyTaskActivity(gate, true);
     return lease(context);
   }
 }
@@ -139,18 +160,42 @@ export function registerProjectContainerTransitionHandler(handler: ProjectContai
 }
 
 /** Change one project's container only after already-submitted work has drained. */
-export async function transitionProjectContainer(projectDir: string, apply: () => Promise<void>): Promise<void> {
+export async function transitionProjectContainer(
+  projectDir: string,
+  apply: () => Promise<void>,
+  reason: ProjectContainerTransitionReason = "configuration"
+): Promise<void> {
   const key = pathKey(projectDir);
   const resume = suspendCurrentProjectTask(projectDir);
   const transition = beginProjectTransition(projectDir);
   try {
     await transition.ready;
     const handler = containerTransitionHandlers.get(key) ?? containerTransitionHandlers.get("*");
-    if (handler) await handler(projectDir, apply);
+    if (handler) await handler(projectDir, apply, reason);
     else await apply();
   } finally {
     resume?.();
     transition.release();
+  }
+}
+
+/** Drain every project that participates in one shared-access change. */
+export async function withProjectExecutionTransitions<T>(
+  projectDirs: string[],
+  apply: () => Promise<T>,
+  beforeApply: (projectDir: string) => Promise<void>
+): Promise<T> {
+  const projects = [...new Map(projectDirs.map(projectDir => [pathKey(projectDir), projectDir])).values()]
+    .sort((left, right) => pathKey(left).localeCompare(pathKey(right)));
+  const resumes = projects.map(suspendCurrentProjectTask);
+  const transitions = projects.map(beginProjectTransition);
+  try {
+    await Promise.all(transitions.map(transition => transition.ready));
+    await Promise.all(projects.map(beforeApply));
+    return await apply();
+  } finally {
+    for (const transition of transitions.reverse()) transition.release();
+    for (const resume of resumes.reverse()) resume();
   }
 }
 
@@ -180,13 +225,18 @@ function suspend(context: ProjectTaskContext): (() => void) | undefined {
   return () => {
     if (!context.suspended || context.references === 0) return;
     context.suspended = false;
+    const wasActive = context.gate.active > 0;
     context.gate.active++;
+    if (!wasActive) notifyTaskActivity(context.gate, true);
   };
 }
 
 function leaveGate(gate: ProjectGate): void {
   gate.active = Math.max(0, gate.active - 1);
-  if (gate.active === 0) for (const resolve of gate.idleWaiters.splice(0)) resolve();
+  if (gate.active === 0) {
+    notifyTaskActivity(gate, false);
+    for (const resolve of gate.idleWaiters.splice(0)) resolve();
+  }
 }
 
 function taskFromSecurityContext(): ProjectTaskContext | undefined {

@@ -7,6 +7,7 @@ import { PassThrough, Writable } from "node:stream";
 import * as background from "../background-service-host.ts";
 import { isSameOrInsideDirectory, pathKey } from "../path-utils.ts";
 import { discoverExtensionResources, extensionConfigState, type ExtensionResource } from "../extension-discovery.ts";
+import { findExtensionResource } from "../extension-index.ts";
 import { readPluginManifest } from "../plugin-manifest.ts";
 import { readAppManifest } from "../apps/manifest.ts";
 import type { UiExtensionConfigState } from "../types.ts";
@@ -180,7 +181,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
         : options.kind && options.kind !== context.resource.kind ? [] : [context.resource],
       readManifest: (path, kind = context.resource.kind) => { if (context.localModule) return kind === "app" ? readAppManifest(path) : readPluginManifest(path); if (pathKey(path) !== pathKey(context.pluginPath) || kind !== context.resource.kind) throw new Error("Extension path is outside worker code"); return context.resource.manifest; },
       readConfigState: (cwd, id, _manifest, kind = context.resource.kind) => {
-        if (context.localModule) { const resource = discoverExtensionResources({ cwd, agentDir: context.hostPaths!.agentDir, kind, includeDisabled: true }).find(item => item.manifest.id === id); if (!resource) throw new Error("Extension unavailable"); return extensionConfigState(cwd, context.hostPaths!.agentDir, resource); }
+        if (context.localModule) { const resource = findExtensionResource({ cwd, agentDir: context.hostPaths!.agentDir, kind, includeDisabled: true, id }); if (!resource) throw new Error("Extension unavailable"); return extensionConfigState(cwd, context.hostPaths!.agentDir, resource); }
         if (pathKey(cwd) !== pathKey(context.projectDir) || id !== context.pluginId || kind !== context.resource.kind) throw new Error("Extension configuration is outside worker identity"); return context.config;
       }
     },

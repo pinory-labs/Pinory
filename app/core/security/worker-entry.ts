@@ -8,6 +8,7 @@ import type { HostMcpConnection } from "../mcp-client.ts";
 import type { createExtensionModuleRuntime } from "./extension-module-runtime.ts";
 import { createMessagePortStreams } from "./worker-message-transport.ts";
 import { currentWorkerHostApi } from "./extension-worker-context.ts";
+const workerBootstrapMs = process.uptime() * 1000;
 
 if (process.env.PINORY_RUNNER_MANAGED !== "1") throw new Error("Security worker must be launched by ExecutionRunner");
 // Preserve a protocol-only writer before plugin console/stdout output is redirected.
@@ -90,14 +91,30 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
   }
   if (method === "extension.init") {
     return initialize(signal, async () => {
-      if (messageTransport && parentPort) {
-        const { trackExtensionChildProcesses } = await import("./extension-child-processes.ts");
-        trackExtensionChildProcesses(parentPort);
-      }
-      const { createWorkerExtensionApi } = await import("./extension-worker-api.ts");
+      const stages: Array<{ stage: string; durationMs: number }> = [{ stage: "worker-bootstrap", durationMs: workerBootstrapMs }];
+      const timed = async <T>(stage: string, load: () => Promise<T>): Promise<T> => {
+        const started = performance.now();
+        try { return await load(); } finally { stages.push({ stage, durationMs: performance.now() - started }); }
+      };
+      // Both modules are host implementation, independent of the App entry.
+      // Import them together after initialize() has reserved the principal;
+      // sequential imports otherwise pay mapped-filesystem latency twice.
+      const [{ createWorkerExtensionApi }, runtime] = await Promise.all([
+        timed("host-api-import", async () => {
+          if (messageTransport && parentPort) {
+            const { trackExtensionChildProcesses } = await import("./extension-child-processes.ts");
+            trackExtensionChildProcesses(parentPort);
+          }
+          return import("./extension-worker-api.ts");
+        }),
+        value.localModule || value.managedModule
+          ? timed("module-runtime-import", () => import("./extension-module-runtime.ts")) : undefined
+      ]);
       signal.throwIfAborted();
       if (closing) throw new Error("Worker is stopping");
+      let started = performance.now();
       plugin = createWorkerExtensionApi(rpc, value.moduleRuntime ? { ...value, requestBound: true } : value); pluginContext = value;
+      stages.push({ stage: "host-api-create", durationMs: performance.now() - started });
       const registry = { get(options: { extensionId: string; cwd?: string; extensionKind?: string }) {
         const api = currentWorkerHostApi() ?? plugin!.api;
         if (options.extensionId !== api.extensionId || options.extensionKind && options.extensionKind !== api.extensionKind || options.cwd && resolve(options.cwd) !== resolve(api.cwd)) throw new Error("Extension host API is bound to its worker principal");
@@ -106,7 +123,7 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
       globalThis.__pinoryExtensionHostApi = registry;
       // This import is reached only after the Runner boundary has been established.
       if (value.localModule || value.managedModule) {
-        const { createExtensionModuleRuntime } = await import("./extension-module-runtime.ts");
+        const { createExtensionModuleRuntime } = runtime!;
         signal.throwIfAborted();
         if (closing) throw new Error("Worker is stopping");
         moduleRuntime = createExtensionModuleRuntime(rpc, value, plugin.api, (id, binding) => {
@@ -114,9 +131,12 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
           const scoped = createWorkerExtensionApi(rpc, { ...binding, requestBound: true, localModule: true, scheduled: true });
           requestApis.set(id, scoped); return scoped.api;
         }, id => { requestApis.delete(id); });
-        return;
+        return { stages };
       }
+      started = performance.now();
       moduleValue = await import(pathToFileURL(value.entryPath).href);
+      stages.push({ stage: "service-module-import", durationMs: performance.now() - started });
+      return { stages };
     });
   }
   if (method === "extension.prepare") { if (!moduleRuntime) throw new Error("Module worker not initialized"); await moduleRuntime.prepare(value.id, value.operation, signal); return; }

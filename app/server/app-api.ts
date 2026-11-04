@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { handlePlatformApi } from "./platform-api.ts";
-import { platformCapabilities } from "../core/platform-capabilities.ts";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
@@ -16,7 +15,7 @@ import { appVisibleMcpTool } from "../shared/mcp-policy.ts";
 import { appDiagnostics, reloadAppInstance, setAppMcpOperation } from "../core/apps/service.ts";
 import { consumeFileHandoff, createFileHandoff, fileHandoffTargets, openFileHandoff, releaseFileHandoff } from "../core/apps/file-handoffs.ts";
 import { readAppLauncherPreferences, updateAppLauncherPreferences } from "../core/apps/launcher.ts";
-import { createRequestLifetime } from "./request-lifecycle.ts";
+import { createRequestLifetime, extensionPreparationTimeoutMs, resolveExtensionRequestTimeout } from "./request-lifecycle.ts";
 
 export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global"; backgroundOnly?: boolean };
 
@@ -211,16 +210,9 @@ export async function handleAppApi(options: {
       const project = options.findProject(String(body.projectId ?? ""));
       if (!project) { json(404, { error: "Project not found" }); return true; }
       if (url.pathname.endsWith("/open")) {
-        const opened = openAppConnection(project.path, project.id, String(body.key ?? ""), typeof body.resumeToken === "string" ? body.resumeToken : undefined);
+        const opened = openAppConnection(project.path, project.id, String(body.key ?? ""), typeof body.resumeToken === "string" ? body.resumeToken : undefined,
+          { includeStartup: body.includeStartup === true && !body.resumeToken });
         try {
-          // The newly validated view can carry its startup inputs in this response.
-          // Dynamic resource HTML and its CSP metadata still come through MCP.
-          if (body.includeStartup === true && !body.resumeToken) {
-            const view = getAppConnection(opened.token).view;
-            opened.startup = { capabilities: platformCapabilities(true),
-              ...(view.definition.connection === "page" || view.definition.uiSource === "entry"
-                ? { html: readFileSync(view.entryPath, "utf8") } : {}) };
-          }
           json(200, opened);
         } catch (error) { closeAppConnection(opened.token); throw error; }
       }
@@ -236,7 +228,11 @@ export async function handleAppApi(options: {
         await options.onAppsChanged?.(change);
         json(200, { apps: discoverApps(project.path) });
       }
-    } else if (url.pathname === "/api/apps/close") { closeAppConnection(token); json(200, { ok: true }); }
+    } else if (url.pathname === "/api/apps/close") {
+      // A normal UI close keeps a successfully-started MCP lease warm. The
+      // server-side default remains eager cleanup for invalidation and tests.
+      closeAppConnection(token, { keepWarm: body.keepWarm === true }); json(200, { ok: true });
+    }
     else if (url.pathname === "/api/apps/rpc") {
       const connection = getAppConnection(token);
       if (typeof body.apiId !== "string" || !isSettingsRecord(body.body)) throw new Error("Invalid App RPC request");
@@ -282,30 +278,36 @@ export async function handleAppApi(options: {
       const serverName = initial.view.definition.server;
       const serverConfig = serverName ? initial.view.resource.manifest.mcp?.servers[serverName] : undefined;
       const params = isSettingsRecord(body.params) ? body.params : {};
-      const toolTimeout = typeof params.name === "string" ? serverConfig?.toolTimeouts?.[params.name] ?? serverConfig?.requestTimeoutMs : undefined;
-      const timeout = body.method === "tools/call" ? toolTimeout ?? 120_000 : 30_000;
-      const lifetime = createRequestLifetime(request, response, timeout);
+      const toolTimeout = typeof params.name === "string" ? serverConfig?.toolTimeouts?.[params.name] : undefined;
+      // Isolated App startup and resource reads can include project-mount I/O.
+      // Share the configured request deadline instead of imposing a shorter
+      // host-only timeout that cancels and may retire a slow Worker.
+      const timeout = resolveExtensionRequestTimeout({ method: typeof body.method === "string" ? body.method : "",
+        requestTimeoutMs: serverConfig?.requestTimeoutMs, toolTimeoutMs: toolTimeout });
+      const lifetime = createRequestLifetime(request, response, extensionPreparationTimeoutMs);
+      let prepared = false;
       const method = typeof body.method === "string" ? body.method : "unknown";
       setAppMcpOperation(token, method, "pending");
       try {
         await runAppOperation(token, "mcp", lifetime.signal, async done => {
           try {
             const connection = getAppConnection(token), client = await appMcp(token, lifetime.signal);
+            // Installation and negotiation have their own bounded preparation
+            // phase. A small business deadline must not kill a healthy startup.
+            lifetime.resetTimeout(timeout); prepared = true;
             const signal = AbortSignal.any([connection.controller.signal, lifetime.signal]);
             if (!isSettingsRecord(body.params)) throw new Error("Invalid MCP params");
             const params = body.params;
             const progressToken = (params._meta as Record<string, unknown> | undefined)?.progressToken;
             if (progressToken !== undefined && typeof progressToken !== "string" && typeof progressToken !== "number") throw new Error("Invalid progress token");
             const onprogress = progressToken === undefined ? undefined : (progress: import("@modelcontextprotocol/sdk/types.js").Progress) => notifyApp(connection, { type: "notification", notification: { method: "notifications/progress", params: { ...progress, progressToken } } });
-            const current = connection.view, activeServer = current.resource.manifest.mcp!.servers[current.definition.server]!;
-            const configuredTimeout = typeof params.name === "string" ? activeServer.toolTimeouts?.[params.name] ?? activeServer.requestTimeoutMs : undefined;
-            const toolCallTimeout = configuredTimeout ?? 120_000;
+            const toolCallTimeout = timeout;
             if (body.method === "tools/call") { const tool = (await client.listTools({ signal, timeout: toolCallTimeout })).find(tool => tool.name === params.name); if (!tool || !appVisibleMcpTool(tool)) throw new Error("MCP tool is unavailable to this App UI"); }
-            const result = body.method === "tools/list" ? { tools: (await client.listTools({ signal })).filter(appVisibleMcpTool) }
+            const result = body.method === "tools/list" ? { tools: (await client.listTools({ signal, timeout })).filter(appVisibleMcpTool) }
               : body.method === "tools/call" && typeof params.name === "string" ? await client.callTool({ name: params.name, arguments: params.arguments as Record<string, unknown> | undefined }, {signal, onprogress, timeout: toolCallTimeout})
               : body.method === "ping" ? {}
-              : body.method === "resources/list" ? await client.listResources!({ signal })
-              : body.method === "resources/read" && typeof params.uri === "string" ? await client.readResource!({uri: params.uri}, {signal})
+              : body.method === "resources/list" ? await client.listResources!({ signal, timeout })
+              : body.method === "resources/read" && typeof params.uri === "string" ? await client.readResource!({uri: params.uri}, {signal, timeout})
               : undefined;
             if (result === undefined) throw new Error("Unsupported MCP operation"); getAppConnection(token);
             setAppMcpOperation(token, method, (result as { isError?: boolean }).isError ? "failed" : "succeeded");
@@ -316,7 +318,7 @@ export async function handleAppApi(options: {
       } catch (error) {
         setAppMcpOperation(token, method, lifetime.signal.aborted ? "cancelled" : "failed", error);
         if (!lifetime.timedOut) throw error;
-        if (!response.headersSent && !response.destroyed) json(504, { error: "App MCP request timed out" });
+        if (!response.headersSent && !response.destroyed) json(504, { error: prepared ? "App MCP request timed out" : "App MCP preparation timed out" });
         else if (!response.destroyed) response.destroy();
       } finally { lifetime.dispose(); }
     } else if (url.pathname === "/api/apps/ui") {

@@ -29,7 +29,7 @@ function fixture(t: test.TestContext, scope: "project" | "global" = "project") {
   mkdirSync(join(project, ".pi"), { recursive: true });
   writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({ apps: { entries: { [id]: { enabled: true } } } }));
   writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
-  t.after(async () => { await projectContainers.closeProject(project); await flushSecurityAuditLogs(); clearSecurityRuntime(project); rmSync(root, { recursive: true, force: true }); if (scope === "global") rmSync(pkg, { recursive: true, force: true }); });
+  t.after(async () => { await projectContainers.removeProject(project); await flushSecurityAuditLogs(); clearSecurityRuntime(project); rmSync(root, { recursive: true, force: true }); if (scope === "global") rmSync(pkg, { recursive: true, force: true }); });
   return { root, project, pkg, id };
 }
 

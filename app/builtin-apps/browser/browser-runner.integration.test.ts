@@ -60,11 +60,11 @@ test("project environment owns Worker, Chrome and display and survives browser s
     await stopBrowserServices(root);
     assert.equal((await command("inspect", "--format", "{{.State.Running}}", container.Id)).trim(), "true", "An idle project environment remains reusable");
     assert.equal(projectContainers.status().find(entry => entry.project === root)?.active, 0);
-    await projectContainers.closeProject(root);
+    await projectContainers.replaceProjectEnvironment(root);
     assert.equal((await command("ps", "-aq", "--filter", `id=${container.Id}`)).trim(), "");
   } finally {
     await stopBrowserServices(root);
-    await projectContainers.closeProject(root);
+    await projectContainers.removeProject(root);
     await flushSecurityAuditLogs();
     rmSync(root, { recursive: true, force: true });
   }

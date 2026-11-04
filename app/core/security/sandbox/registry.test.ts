@@ -73,6 +73,36 @@ test("an idle extension Worker is a persistent service, leaving actual requests 
   } finally { await worker?.close(); unregister(); f.dispose(); }
 });
 
+test("RunnerWorker preserves stderr and exit status when container stdout closes first", async () => {
+  const { adapter } = fixture("test-worker-exit-order", true);
+  adapter.start = async () => {
+    const process = new SdkProcess(); process.stdout.pause();
+    setImmediate(() => {
+      process.stderr.write("bwrap failed to mount worker\n");
+      process.stdout.end();
+      setTimeout(() => process.finish(127), 25);
+    });
+    return { process, terminate: async () => { process.finish(null, "SIGTERM"); }, cleanup: async () => {} };
+  };
+  const unregister = registerSandboxAdapter(adapter), f = runnerFixture();
+  let worker: RunnerWorker | undefined;
+  try {
+    const request = { capability: "process.exec" as const, operation: "execute", principal: f.principal,
+      resource: { kind: "command" as const, executable: "node", cwd: f.root } };
+    const decision = f.broker.assert(request);
+    const constraints = { ...decision.snapshot.effectiveConstraints, runner: adapter.id };
+    const authorization = { request, result: { ...decision, snapshot: { ...decision.snapshot, effectiveConstraints: constraints } } };
+    worker = await RunnerWorker.start(f.broker, authorization,
+      { executable: "node", args: [], cwd: f.root, mounts: [], projectDir: f.root, backend: adapter.id }, async () => {});
+    await assert.rejects(worker.rpc.call("probe"), error => {
+      if (!(error instanceof Error) || error.name !== "WorkerProcessExitedError") return false;
+      const details = error as Error & { exitCode?: number; stderr?: string; backend?: string };
+      return details.exitCode === 127 && /code=127/.test(error.message)
+        && !/bwrap failed/.test(error.message) && details.backend === adapter.id;
+    });
+  } finally { await worker?.close(); unregister(); f.dispose(); }
+});
+
 test("a newly registered SDK adapter runs without a local ChildProcess or PID and retains strict policy", async () => {
   const { adapter, calls } = fixture("test-sdk"); const unregister = registerSandboxAdapter(adapter), f = runnerFixture(true);
   const secretName = "PINORY_TEST_HOST_SECRET_TOKEN", previous = process.env[secretName]; process.env[secretName] = "must-not-inherit";

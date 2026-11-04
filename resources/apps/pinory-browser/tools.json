@@ -378,7 +378,7 @@
   },
   {
     "name": "browser_launch",
-    "description": "Launch an already installed browser session without downloading or updating programs. The optional viewport overrides the saved account default only until this session stops. With no accountId or mode, use the fixed project default fingerprint identity. mode=chrome uses configured browserPath, then runtime/browsers/chromium, then system Chrome/Chromium. If missing, ask someone with runtime write access to run fingerprint_install or browser_install first. Use browser_connect with an explicit cdpUrl to attach to an existing browser.",
+    "description": "Launch an already installed browser session without downloading or updating programs. Repeating the same launch for the same caller-owned session and settings returns that session's current state with reused=true; it never navigates an existing page. Use browser_open to navigate. A settings mismatch is reported explicitly. The optional viewport overrides the saved account default only until this session stops. With no accountId or mode, use the fixed project default fingerprint identity. mode=chrome uses configured browserPath, then runtime/browsers/chromium, then system Chrome/Chromium. If missing, ask someone with runtime write access to run fingerprint_install or browser_install first. Use browser_connect with an explicit cdpUrl to attach to an external browser.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1690,8 +1690,7 @@
         },
         "workflowHash": {
           "type": "string",
-          "pattern": "^[a-f0-9]{64}$",
-          "description": "Required canonical workflow hash: SHA-256 of the validated parsed workflow serialized with recursively sorted object keys (stable-json-v1). This is NOT the SHA-256 of raw file bytes. Obtain it from workflow_skill_inspect or workflow_export_skill."
+          "description": "Required canonical 64-character lowercase SHA-256 hash of the validated parsed workflow serialized with recursively sorted object keys (stable-json-v1). This is NOT the SHA-256 of raw file bytes. Obtain it from workflow_skill_inspect or workflow_export_skill and pass it unchanged."
         },
         "parameters": {
           "type": "object",
@@ -1795,8 +1794,7 @@
         },
         "workflowHash": {
           "type": "string",
-          "pattern": "^[a-f0-9]{64}$",
-          "description": "Required canonical workflow hash: SHA-256 of the validated parsed workflow serialized with recursively sorted object keys (stable-json-v1). This is NOT the SHA-256 of raw file bytes. Obtain it from workflow_skill_inspect or workflow_export_skill."
+          "description": "Required canonical 64-character lowercase SHA-256 hash of the validated parsed workflow serialized with recursively sorted object keys (stable-json-v1). This is NOT the SHA-256 of raw file bytes. Obtain it from workflow_skill_inspect or workflow_export_skill and pass it unchanged."
         },
         "overwrite": {
           "type": "boolean",

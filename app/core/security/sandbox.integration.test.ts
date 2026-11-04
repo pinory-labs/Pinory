@@ -52,7 +52,7 @@ async function runSandboxCase() {
     return { backend, value: JSON.parse(result.stdout), settings: readFileSync(join(root, ".pi", "settings.json"), "utf8"),
       skillExists: existsSync(join(root, ".pi", "skills", "sandbox-created", "SKILL.md")),
       inside: readFileSync(join(root, "inside-workspace"), "utf8"), secretExists: existsSync(secret) };
-  } finally { await projectContainers.closeProject(root); rmSync(parent, { recursive: true, force: true }); }
+  } finally { await projectContainers.removeProject(root); rmSync(parent, { recursive: true, force: true }); }
 }
 
 test("real sandbox allows the complete project while denying host files and network", {

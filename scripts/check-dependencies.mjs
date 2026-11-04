@@ -5,12 +5,13 @@ import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { parse, parseAllDocuments } from "yaml";
+import { bundledExtensionLockIssues } from "./check-bundled-extension-locks.mjs";
 
 const normalize = text => text.replaceAll("\r\n", "\n");
 
 /** Check committed install inputs before replacing an existing installation. */
 export function dependencyIssues(root, { installation = true } = {}) {
-  const issues = [];
+  const issues = bundledExtensionLockIssues(root);
   try {
     const lock = normalize(readFileSync(join(root, "pnpm-lock.yaml"), "utf8"));
     const lockDocuments = parseAllDocuments(lock).map(document => document.toJS()).filter(Boolean);

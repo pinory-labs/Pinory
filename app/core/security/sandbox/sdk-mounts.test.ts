@@ -5,6 +5,7 @@ import test from "node:test";
 import { resourcesDir } from "../../paths.ts";
 import { planExtensionCodeMounts } from "../worker-client.ts";
 import { extensionSdkMounts } from "./sdk-mounts.ts";
+import { packageMountTarget } from "./mount-identity.ts";
 
 test("relocated App and plugin entries retain their shared SDK imports", () => {
   for (const kind of ["apps", "extensions"]) {
@@ -26,4 +27,16 @@ test("host execution retains one physical SDK directory", () => {
   const sdk = join(resourcesDir, "extension-runtime");
   assert.deepEqual(extensionSdkMounts("host"), [{ source: sdk, target: sdk }]);
   assert.equal(new Set(extensionSdkMounts("mapped").map(mount => mount.target)).size, 3);
+});
+
+test("Linux extension Workers mount prepared dependencies at the package's own Node resolution root", () => {
+  const packageDir = join(resourcesDir, "extensions", "cache-fixture");
+  const packageTarget = packageMountTarget(packageDir);
+  const dependencies = "/host/project/.pi/data/extensions/cache-fixture/dependencies/node/hash/package/node_modules";
+  const mounts = planExtensionCodeMounts(packageDir, "container", packageDir, dependencies);
+  assert.deepEqual(mounts.slice(0, 2), [
+    { source: packageDir, target: packageTarget },
+    { source: dependencies, target: `${packageTarget}/node_modules` }
+  ]);
+  assert.equal(mounts.some(mount => mount.source === dependencies && mount.target.includes(".pi")), false);
 });

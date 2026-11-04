@@ -21,11 +21,13 @@ test("only a project mount path is translated for host file operations", () => {
   assert.equal(hostProjectPath(project, "/workspace/.pi/data/skill.fixture/run.json"), resolve(project, ".pi/data/skill.fixture/run.json"));
   for (const path of ["/workspace-other/run.json", "/tmp/run.json", "/etc/passwd", "relative.txt", project])
     assert.equal(hostProjectPath(project, path), undefined, path);
+  assert.equal(hostProjectPath(project, "relative.txt"), undefined);
   assert.deepEqual(resolveHostFilePath(project, "/workspace/.pi/data/run.json", "mapped"), {
     kind: "host", path: resolve(project, ".pi/data/run.json")
   });
   for (const path of ["/tmp/run.json", "/pinory/data/global/run.json", "/etc/passwd"])
     assert.deepEqual(resolveHostFilePath(project, path, "mapped"), { kind: "container-only", path });
+  assert.equal(resolveHostFilePath(project, resolve(project, "..", "outside.txt"), "mapped").kind, "container-only");
   assert.equal(hostProjectPath(project, "/workspace/../etc/passwd"), undefined);
   assert.equal(localPathFromFileUrl("https://example.test/project/a.txt"), undefined);
   assert.equal(resolveHostFilePath(project, "https://example.test/project/a.txt", "mapped").kind, "container-only");

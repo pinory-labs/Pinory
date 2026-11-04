@@ -2,8 +2,8 @@ import test from "node:test";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join, resolve, toNamespacedPath } from "node:path";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join, relative, resolve, toNamespacedPath } from "node:path";
 import { verificationTemp, isolatedEnvironment } from "../verification/context.mjs";
 import { ensureRuntimeLayout, resolveRuntimeCandidates, resolveRuntimeInstallation, resolveRuntimeLayout, resolveVersionedRuntimeDirectory, runtimeEnvironment } from "../../resources/extension-runtime/runtime-environment.mjs";
 import { executeProcess, installRuntimeDistribution, prepareExtensionEnvironment, resolveDependencyLockFile, resolveLanguageRuntime, resolveSearchRuntime, runtimeExecutablePath,
@@ -375,7 +375,7 @@ test("concurrent preparations share one operation and release their lock", async
   assert.deepEqual(readdirSync(join(temporary, "concurrent")), []);
 });
 
-test("two Node extensions execute conflicting private dependency versions without modifying their packages", async () => {
+test("Node dependencies stay under each extension's own data/dependencies directory", async () => {
   const env = isolatedEnvironment(join(temporary, "node-home"));
   const layout = resolveRuntimeLayout(installation, env);
   const execute = async version => {
@@ -389,17 +389,162 @@ test("two Node extensions execute conflicting private dependency versions withou
       "": { name: "fixture", version: "1.0.0", dependencies: { "isolation-value": "file:vendor" } },
       "node_modules/isolation-value": { resolved: "vendor", link: true }, "vendor": { name: "isolation-value", version }
     } }));
-    const options = { environment: { language: "node", version: ">=22.21.1", dependencies: { lockFiles: { default: "package-lock.json" } } }, command: "node", args: ["./main.mjs"], packageRoot: pkg, dataRoot: data, layout, env, allowDependencyInstall: true };
+    let installs = 0;
+    const run = async (executable, args, settings) => {
+      if (args.includes("ci")) {
+        installs++;
+        for (const flag of ["--no-audit", "--no-fund", "--prefer-offline"]) assert.ok(args.includes(flag));
+      }
+      return executeProcess(executable, args, settings);
+    };
+    const options = { environment: { language: "node", version: ">=22.21.1", dependencies: { lockFiles: { default: "package-lock.json" } } }, command: "node", args: ["./main.mjs"], packageRoot: pkg, dataRoot: data, dependencyRoot: join(data, "dependencies"), layout: { ...layout, root: "/pinory" }, env, run, allowDependencyInstall: true };
+    await assert.rejects(prepareExtensionEnvironment({ ...options, dependencyRoot: join(data, "elsewhere") }),
+      /must be stored under the extension's own data\/dependencies directory/);
+    assert.equal(existsSync(data), false, "invalid dependency roots are rejected before creating extension data");
     const prepared = await prepareExtensionEnvironment(options);
     const result = await executeProcess(prepared.executable, prepared.args, prepared);
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.stdout, version);
-    assert.ok(prepared.cwd.startsWith(data));
+    assert.ok(prepared.cwd.startsWith(join(data, "dependencies", "node")));
+    assert.ok(prepared.dependencyModulesRoot.startsWith(join(data, "dependencies")));
+    assert.ok(existsSync(prepared.dependencyModulesRoot));
+    assert.ok(existsSync(join(data, "dependencies")));
     assert.ok(!readdirSync(pkg).includes("node_modules"));
     assert.equal((await prepareExtensionEnvironment(options)).cwd, prepared.cwd);
+    assert.equal(installs, 1, "a prepared environment is reused without another npm invocation");
     return prepared.cwd;
   };
   assert.notEqual(await execute("1.0.0"), await execute("2.0.0"));
+});
+
+test("mapped preparation preserves host-assigned scope and temporary paths", () => {
+  const root = join(temporary, "worker-scope-paths"), pkg = join(root, "app");
+  mkdirSync(pkg, { recursive: true });
+  const layout = { ...resolveRuntimeLayout(root), root: "/pinory" };
+  const assigned = { PINORY_PROJECT_DIR: "/workspace", PINORY_AGENT_DIR: "/task/agent",
+    TEMP: join(root, "task-temp"), TMP: join(root, "task-temp"), TMPDIR: join(root, "task-temp") };
+  const result = JSON.parse(execFileSync(process.execPath, [resolve(installation, "resources/extension-runtime/runtime-worker.mjs")], {
+    input: JSON.stringify({ command: "node", packageRoot: pkg, layout, env: { ...process.env, ...assigned },
+      environment: { language: "node", executable: process.execPath } }), encoding: "utf8", timeout: 15000
+  }));
+  for (const [key, value] of Object.entries(assigned)) assert.equal(result.env[key], value, key);
+  assert.ok(result.preparationStages.some(item => item.stage === "runtime-layout"));
+});
+
+test("npm runs only after authorization, preserves its runtime path and keeps outputs private", async () => {
+  for (const success of [true, false]) {
+    const root = join(temporary, "installer-path-" + success), pkg = join(root, "app"), data = join(root, "data");
+    const layout = { runtime: join(root, "runtime") }, executable = runtimeExecutablePath(layout, "node", runtimeVersions.node);
+    const npm = join(dirname(executable), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js");
+    mkdirSync(pkg, { recursive: true }); mkdirSync(dirname(npm), { recursive: true });
+    writeFileSync(executable, "fixture-node"); writeFileSync(npm, "fixture-installer");
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "staging-fixture", dependencies: { value: "1.0.0" } }));
+    writeFileSync(join(pkg, "package-lock.json"), JSON.stringify({ lockfileVersion: 3 }));
+    let selectedInstaller, installCwd, installs = 0;
+    const options = { command: "node", packageRoot: pkg, dataRoot: data, layout,
+      environment: { language: "node", executable, dependencies: { lockFiles: { default: "package-lock.json" } } },
+      run: async (_executable, args, settings) => {
+        if (args.includes("--version")) return { code: 0, stdout: "v" + runtimeVersions.node, stderr: "" };
+        installs++; selectedInstaller = args[0]; installCwd = settings.cwd;
+        assert.equal(settings.env.NPM_CONFIG_CACHE, join(data, "dependencies/.cache/npm"));
+        assert.equal(selectedInstaller, npm); assert.equal(readFileSync(selectedInstaller, "utf8"), "fixture-installer");
+        return { code: success ? 0 : 1, stdout: "", stderr: success ? "" : "installer failed" };
+      } };
+    await assert.rejects(prepareExtensionEnvironment(options), { code: "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED" });
+    assert.equal(installs, 0);
+    if (success) {
+      const prepared = await prepareExtensionEnvironment({ ...options, allowDependencyInstall: true });
+      assert.notEqual(prepared.env.NPM_CONFIG_CACHE, join(data, "dependencies/.cache/npm"), "installer-only variables do not replace the business environment");
+      assert.ok(relative(data, prepared.dependencyModulesRoot).startsWith("dependencies"));
+      await prepareExtensionEnvironment(options);
+      assert.equal(installs, 1, "a ready tree never runs npm again");
+    } else await assert.rejects(prepareExtensionEnvironment({ ...options, allowDependencyInstall: true }), { code: "EXTENSION_DEPENDENCY_INSTALL_FAILED" });
+    assert.equal(existsSync(selectedInstaller), true, "installation never removes runtime tools");
+    assert.ok(relative(data, installCwd).startsWith("dependencies"));
+    assert.equal(readFileSync(npm, "utf8"), "fixture-installer");
+  }
+});
+
+test("Node source updates reuse installed dependencies without authorization or changing existing snapshots", async t => {
+  const root = join(temporary, "node-source-reuse");
+  const pkg = join(root, "app"), data = join(root, "data");
+  mkdirSync(join(pkg, "vendor"), { recursive: true });
+  const manifest = { name: "source-reuse", version: "1.0.0", type: "module", dependencies: { "local-value": "file:vendor" } };
+  const lock = { name: manifest.name, version: manifest.version, lockfileVersion: 3, packages: {
+    "": manifest, "node_modules/local-value": { resolved: "vendor", link: true },
+    vendor: { name: "local-value", version: "1.0.0" }
+  } };
+  writeFileSync(join(pkg, "package.json"), JSON.stringify(manifest));
+  writeFileSync(join(pkg, "package-lock.json"), JSON.stringify(lock));
+  writeFileSync(join(pkg, "vendor", "package.json"), JSON.stringify({ name: "local-value", version: "1.0.0", main: "index.cjs" }));
+  writeFileSync(join(pkg, "vendor", "index.cjs"), 'module.exports = "dependency-v1";');
+  const source = value => 'import value from "local-value"; import { createRequire } from "node:module"; '
+    + 'const require = createRequire(import.meta.url); process.stdout.write(JSON.stringify([value, require("local-value"), '
+    + JSON.stringify(value) + ']));';
+  writeFileSync(join(pkg, "main.mjs"), source("source-v1"));
+  const env = isolatedEnvironment(join(root, "home"));
+  const layout = resolveRuntimeLayout(installation, env);
+  let installs = 0, reportedVersion = process.versions.node;
+  const run = async (executable, args, settings) => {
+    if (args.length === 1 && args[0] === "--version") return { code: 0, stdout: "v" + reportedVersion, stderr: "" };
+    if (args.includes("ci")) installs++;
+    return executeProcess(executable, args, settings);
+  };
+  const options = { environment: { language: "node", version: ">=22.21.1", dependencies: { lockFiles: { default: "package-lock.json" } } },
+    command: "node", args: ["./main.mjs"], packageRoot: pkg, dataRoot: data, layout, env, run };
+  const execute = async (prepared, code, dependencyValue) => {
+    const result = await executeProcess(prepared.executable, prepared.args, prepared);
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), [dependencyValue, dependencyValue, code]);
+  };
+  const coldStart = performance.now();
+  const [first, concurrentFirst] = await Promise.all([
+    prepareExtensionEnvironment({ ...options, allowDependencyInstall: true }),
+    prepareExtensionEnvironment({ ...options, allowDependencyInstall: true })
+  ]);
+  assert.equal(concurrentFirst.cwd, first.cwd, "concurrent cold starts share one dependency installation");
+  const coldMs = performance.now() - coldStart;
+  await execute(first, "source-v1", "dependency-v1");
+  writeFileSync(join(pkg, "main.mjs"), source("source-v2"));
+  const updateStart = performance.now();
+  const updated = await Promise.all(Array.from({ length: 3 }, () => prepareExtensionEnvironment(options)));
+  const updateMs = performance.now() - updateStart;
+  for (const prepared of updated) {
+    assert.equal(prepared.dependencyModulesRoot, first.dependencyModulesRoot);
+    assert.notEqual(prepared.cwd, first.cwd);
+    assert.equal(prepared.cwd, updated[0].cwd, "concurrent preparations publish a single source snapshot");
+    await execute(prepared, "source-v2", "dependency-v1");
+  }
+  await execute(first, "source-v1", "dependency-v1");
+  assert.equal(installs, 1, "a code-only update never runs npm or requests dependency installation authorization");
+  const moduleCopy = await prepareExtensionEnvironment({ ...options, nodePackageMode: "module" });
+  assert.equal(moduleCopy.dependencyModulesRoot, first.dependencyModulesRoot);
+  assert.notEqual(moduleCopy.packageRoot, updated[0].packageRoot, "relocatable Worker snapshots are separate from in-place command snapshots");
+  assert.equal(lstatSync(join(moduleCopy.packageRoot, "node_modules")).isDirectory(), true);
+  assert.equal(lstatSync(join(moduleCopy.packageRoot, "node_modules")).isSymbolicLink(), false);
+  assert.equal(readFileSync(join(moduleCopy.packageRoot, "main.mjs"), "utf8"), source("source-v2"));
+  assert.equal(installs, 1, "preparing the Worker view reuses the same locked dependencies");
+  assert.equal((await prepareExtensionEnvironment(options)).cwd, updated[0].cwd);
+  t.diagnostic(JSON.stringify({ coldMs: Math.round(coldMs), sourceUpdateMs: Math.round(updateMs), npmInstallsAfterSourceUpdate: installs }));
+
+  writeFileSync(join(pkg, "package-lock.json"), JSON.stringify({ ...lock, version: "1.0.1" }));
+  await assert.rejects(prepareExtensionEnvironment(options), { code: "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED" });
+  const relocked = await prepareExtensionEnvironment({ ...options, allowDependencyInstall: true });
+  assert.notEqual(relocked.dependencyModulesRoot, first.dependencyModulesRoot);
+  assert.equal(installs, 2);
+
+  writeFileSync(join(pkg, "vendor", "index.cjs"), 'module.exports = "dependency-v2";');
+  const localChanged = await prepareExtensionEnvironment({ ...options, allowDependencyInstall: true });
+  assert.notEqual(localChanged.dependencyModulesRoot, relocked.dependencyModulesRoot);
+  await execute(localChanged, "source-v2", "dependency-v2");
+  await execute(updated[0], "source-v2", "dependency-v1");
+  assert.equal(installs, 3, "local dependencies invalidate installations even when the lock file is unchanged");
+
+  const parts = reportedVersion.split("."); reportedVersion = parts[0] + "." + parts[1] + "." + (Number(parts[2]) + 1);
+  const runtimeChanged = await prepareExtensionEnvironment({ ...options, allowDependencyInstall: true });
+  assert.notEqual(runtimeChanged.dependencyModulesRoot, localChanged.dependencyModulesRoot);
+  assert.equal(installs, 4, "a changed runtime does not reuse a potentially incompatible dependency tree");
+  assert.equal(existsSync(join(pkg, "node_modules")), false, "preparation never writes into the installed extension package");
 });
 
 test("two Python extensions install hash-locked wheels into separate environments", async () => {

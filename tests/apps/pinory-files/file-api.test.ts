@@ -12,6 +12,9 @@ import { workspaceAccess } from "../../../app/core/workspace-access.ts";
 import { enforceExecutionAsync } from "../../../app/core/execution-policy.ts";
 import { markExtensionPackage } from "../../../app/core/extension-code.ts";
 import { resourceAppsDir } from "../../../app/core/paths.ts";
+import { setSourcePermission } from "../../../app/core/security/permission-settings.ts";
+import { flushSecurityAuditLogs } from "../../../app/core/security/audit.ts";
+import { clearSecurityRuntime } from "../../../app/core/security/runtime.ts";
 import { createFileAccess } from "../../../resources/apps/pinory-files/runtime/file-access.ts";
 
 test("Files uploads leave shared chat attachments intact and the unused temporary upload route is absent", async () => {
@@ -49,7 +52,7 @@ test("Files uploads leave shared chat attachments intact and the unused temporar
   }
 });
 
-test("Files HTTP opens all project files while preserving outer boundaries and shared permissions", async()=>{
+test("Files HTTP gates project configuration while preserving outer boundaries and shared permissions", async()=>{
   const root=mkdtempSync(join(tmpdir(),"pinory-files-sharing-")),projectDir=join(root,"project"),shared=join(root,"shared");
   mkdirSync(projectDir);mkdirSync(shared);mkdirSync(join(projectDir,".pi"));writeFileSync(join(shared,"quote.md"),"base\n");
   writeFileSync(join(root, "projects.json"), '{"projects":[]}');
@@ -58,15 +61,27 @@ test("Files HTTP opens all project files while preserving outer boundaries and s
   writeFileSync(join(projectDir, ".pi", "apps", "example", "entry.mjs"), 'export default 1;\n');
   mkdirSync(join(projectDir, ".pi", "data", "plugin.example"), { recursive: true });
   writeFileSync(join(projectDir, ".pi", "data", "plugin.example", "fixture-state.json"), '{}\n');
-  const resource=workspaceAccess.save(projectDir,{name:"quote",path:shared,participants:[{projectId:"fixture",projectPath:projectDir,access:"read"}]});
+  const resource=await workspaceAccess.save(projectDir,{name:"quote",path:shared,participants:[{projectId:"fixture",projectPath:projectDir,access:"read"}]});
   const identity=markExtensionPackage({source:"app" as const,extensionId:"pinory-files",extensionKind:"app" as const,extensionInstallationScope:"system" as const},join(resourceAppsDir,"pinory-files"));
   const access=createFileAccess(projectDir,request=>enforceExecutionAsync({...request,...identity,projectDir}));
-  const server=createServer((request,response)=>{void handleFileApi({request,response,url:new URL(request.url!,"http://localhost"),project:{id:"fixture",path:projectDir},access,files:{...createFilePaths({projectDir,executionProjectDir:projectDir,mounts:[]}),request:input=>workspaceFiles(projectDir,input,undefined,identity)},onProjectFilesChanged:async()=>{}}).catch(e=>response.writeHead(400).end(JSON.stringify({error:String(e)})));});
+  const server=createServer((request,response)=>{void handleFileApi({request,response,url:new URL(request.url!,"http://localhost"),project:{id:"fixture",path:projectDir},access,files:{...createFilePaths({projectDir,executionProjectDir:projectDir,mounts:workspaceAccess.mounts(projectDir).map(mount=>({...mount,target:mount.source}))}),request:input=>workspaceFiles(projectDir,input,undefined,identity)},onProjectFilesChanged:async()=>{}}).catch(e=>response.writeHead(400).end(JSON.stringify({error:String(e)})));});
   server.listen(0,"127.0.0.1");await once(server,"listening");const origin=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
   const read=(operation:string,path:string)=>fetch(`${origin}/?operation=${operation}&path=${encodeURIComponent(path)}`);
   const save=(expectedRevision:string,content:string)=>fetch(origin+'/?operation=text',{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({path:join(shared,"quote.md"),expectedRevision,content})});
   try {
-    const project=await(await read("directory","")).json();assert.ok(project.entries.some((e:any)=>e.name===".pi"));
+    const owner = { kind: "app" as const, id: "pinory-files" };
+    let project=await(await read("directory","")).json();
+    assert.equal(project.canWrite, true, "project root still permits creating ordinary files");
+    assert.ok(!project.entries.some((e:any)=>e.name===".pi"), "configuration is hidden by default");
+    assert.equal((await read("preview", ".pi/settings.json")).status, 400);
+    setSourcePermission(projectDir, owner, "project-config", "allow");
+    project=await(await read("directory","")).json();
+    assert.ok(project.entries.some((e:any)=>e.name===".pi"));
+    assert.equal(project.entries.find((e:any)=>e.name===".pi").canDelete, false);
+    const config = await(await read("directory", ".pi")).json();
+    assert.equal(config.canWrite, true, "grant allows creating files inside .pi");
+    assert.ok(!config.entries.some((e:any)=>e.name==="pinory"), "authorization records remain private");
+    assert.equal((await read("preview", ".pi/pinory/source-permissions.json")).status, 400);
     for (const path of [".pi/settings.json", ".pi/apps/example/entry.mjs", ".pi/data/plugin.example/fixture-state.json"]) {
       const response = await read("preview", path);
       assert.equal(response.status, 200, await response.clone().text());
@@ -77,6 +92,10 @@ test("Files HTTP opens all project files while preserving outer boundaries and s
       assert.equal(updated.status, 200, await updated.text());
       assert.equal(readFileSync(join(projectDir, path), "utf8"), content);
     }
+    setSourcePermission(projectDir, owner, "project-config", "deny");
+    assert.equal((await read("preview", ".pi/settings.json")).status, 400);
+    assert.ok(!(await(await read("directory", "")).json()).entries.some((e:any)=>e.name===".pi"));
+    setSourcePermission(projectDir, owner, "project-config", "allow");
     const search = await (await fetch(origin + '/?operation=search&path=.pi%2Fdata&query=fixture-state')).json();
     assert.ok(search.entries.some((entry: { path: string }) => entry.path.replaceAll("\\", "/").endsWith(".pi/data/plugin.example/fixture-state.json")));
     assert.equal((await read("preview", join(root, "projects.json"))).status, 400);
@@ -89,9 +108,9 @@ test("Files HTTP opens all project files while preserving outer boundaries and s
     let directory=await(await read("directory",shared)).json();assert.equal(directory.canWrite,false,JSON.stringify(directory));assert.equal(directory.entries[0].canWrite,false,JSON.stringify(directory));assert.equal(directory.entries[0].canDelete,false,JSON.stringify(directory));
     const preview=await(await read("preview",join(shared,"quote.md"))).json();assert.equal(preview.canWrite,false);
     assert.equal((await save(preview.revision,"denied")).status,400);assert.equal(readFileSync(join(shared,"quote.md"),"utf8"),"base\n");
-    const edit=workspaceAccess.save(projectDir,{...resource,participants:[{projectId:"fixture",projectPath:projectDir,access:"edit"}]});
+    const edit=await workspaceAccess.save(projectDir,{...resource,participants:[{projectId:"fixture",projectPath:projectDir,access:"edit"}]});
     directory=await(await read("directory",shared)).json();assert.equal(directory.entries[0].canWrite,true);
     assert.equal((await save(preview.revision,"updated\n")).status,200);assert.equal((await save(preview.revision,"stale\n")).status,400);assert.equal(readFileSync(join(shared,"quote.md"),"utf8"),"updated\n");
-    workspaceAccess.remove(projectDir,edit.id,edit.revision);assert.equal((await read("preview",join(shared,"quote.md"))).status,400);
-  }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));rmSync(root,{recursive:true,force:true});}
+    await workspaceAccess.remove(projectDir,edit.id,edit.revision);assert.equal((await read("preview",join(shared,"quote.md"))).status,400);
+  }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await flushSecurityAuditLogs();clearSecurityRuntime(projectDir);rmSync(root,{recursive:true,force:true});}
 });

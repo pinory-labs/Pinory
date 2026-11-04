@@ -16,7 +16,12 @@ export interface SandboxProcess extends EventEmitter {
   signalCode: NodeJS.Signals | null;
 }
 
-export type SandboxMount = { source: string; target: string };
+export type SandboxMount = { source: string; target: string;
+  /** Host-issued preparation receipt, checked before any extension code starts. */
+  preparedArtifact?: { token: string; fingerprint?: string };
+  /** Trusted preparation only; Supervisor publishes a read-only native npm copy. */
+  installerCache?: { key: string };
+};
 export type SandboxLayout = {
   filesystem: "host" | "mapped";
   dependencies: "host" | "environment";

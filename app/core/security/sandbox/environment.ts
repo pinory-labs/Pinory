@@ -1,23 +1,15 @@
-import { isAbsolute, relative, resolve } from "node:path";
 import type { RunnerBackend } from "./types.ts";
+import { resolve } from "node:path";
+import { ExecutionPathMapper } from "../../../../resources/extension-runtime/execution-paths.mjs";
 
 export function executionProjectPath(projectDir: string | undefined, filesystem: "host" | "mapped"): string | undefined {
-  if (!projectDir) return;
-  if (filesystem === "host") return resolve(projectDir);
-  return "/workspace";
+  return projectDir ? ExecutionPathMapper.forProject(projectDir, filesystem).mapPath(resolve(projectDir), "host", "execution") : undefined;
 }
 
 /** Translate an execution path before a host file operation; this grants no access. */
 export function hostProjectPath(projectDir: string, path: string): string | undefined {
-  const root = executionProjectPath(projectDir, "mapped")!;
-  if (path === root) return resolve(projectDir);
-  if (!path.startsWith(root + "/") || path.includes("\0")) return;
-  const segments = path.slice(root.length + 1).split("/").filter(Boolean);
-  if (segments.some(part => part === "." || part === "..")) return;
-  const hostPath = resolve(projectDir, ...segments);
-  const rest = relative(resolve(projectDir), hostPath);
-  if (rest === ".." || rest.startsWith("..\\") || rest.startsWith("../") || isAbsolute(rest)) return;
-  return hostPath;
+  if (path.includes("\0") || !isAbsoluteExecutionPath(path)) return;
+  return ExecutionPathMapper.forProject(projectDir, "mapped").mapPath(path, "execution", "host");
 }
 
 /** Convert a local file URL to a path without interpreting web URLs as files. */
@@ -43,10 +35,15 @@ export function resolveHostFilePath(projectDir: string, path: string, filesystem
   const local = localPathFromFileUrl(path);
   if (!local) return { kind: "container-only", path };
   if (filesystem === "host") return { kind: "host", path: local };
-  const projectPath = hostProjectPath(projectDir, local);
+  if (!isAbsoluteExecutionPath(local)) return { kind: "host", path: local };
+  const mapper = ExecutionPathMapper.forProject(projectDir, filesystem);
+  const projectPath = mapper.mapPath(local, "either", "host");
   if (projectPath) return { kind: "host", path: projectPath };
-  if (local.startsWith("/")) return { kind: "container-only", path: local };
-  return { kind: "host", path: local };
+  return { kind: "container-only", path: local };
+}
+
+function isAbsoluteExecutionPath(path: string): boolean {
+  return /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(path);
 }
 
 export function buildEnvironment(requested: Record<string, string> | undefined, allowed: string[] | undefined, backend: RunnerBackend, projectDir?: string): NodeJS.ProcessEnv {

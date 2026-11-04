@@ -20,6 +20,8 @@ const { createFileAccess, searchFilesAuthorized } = await import("../../resource
 const { readFilePreview, saveProjectTextFile } = await import("../../resources/apps/pinory-files/runtime/file-api.ts");
 const { agentDir } = await import("../../app/core/paths.ts");
 const { createExtensionHostApi }=await import("../../app/core/extension-host-api.ts");
+const { workspaceAccess } = await import("../../app/core/workspace-access.ts");
+const { workspaceFiles } = await import("../../app/core/workspace-files.ts");
 after(async () => { clearSecurityRuntime(); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); });
 function fixture() {
   const project = mkdtempSync(join(root, "project-")), appDir = join(project, ".pi/apps/document-test");
@@ -53,7 +55,7 @@ test("third-party and built-in Apps obey project scope; unrestricted allows the 
   const { project, definition } = fixture();
   const outside = join(root, "original.md"); writeFileSync(outside, "original");
   const builtin = discoverApps(project).find(app => app.key === "pinory-files:files")!;
-  for (const app of [definition, builtin]) await assert.rejects(appProjectFiles({ projectDir: project, definition: app, action: "read", path: outside }), /超出|权限|denied|根目录/i);
+  for (const app of [definition, builtin]) await assert.rejects(appProjectFiles({ projectDir: project, definition: app, action: "read", path: outside }), /超出|权限|denied|根目录|当前项目/i);
   const projectFiles = await appProjectFiles({ projectDir: project, definition, action: "list" }) as { entries: Array<{ name: string }> };
   assert.equal(projectFiles.entries.some(entry => entry.name === ".pi"), true);
   writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
@@ -104,4 +106,31 @@ test("Files HTTP/MCP access adapter uses the host App identity and checks outsid
   writeFileSync(join(project, "public.md"), "public");
   const results = await searchFilesAuthorized(project, ".md", {}, async path => { if (path === "private") throw new Error("denied"); });
   assert.deepEqual(results.entries.map(file => file.path), ["public.md"]);
+});
+
+test("Files locations include only shared roots granted to this project and reflect read or edit access", async () => {
+  const { project, definition } = fixture();
+  const shared = join(root, "shared-documents"); mkdirSync(shared, { recursive: true });
+  writeFileSync(join(shared, "quote.md"), "shared quote");
+  const identity = { source: "app" as const, extensionId: definition.packageId, extensionKind: "app" as const,
+    extensionAgentDir: agentDir, extensionInstallationScope: "project" as const, chain: [{ kind: "app" as const, id: definition.packageId }] };
+  const authorize = async () => {};
+  const listLocations = async () => (await workspaceFiles(project, { action: "locations" }, authorize, identity) as {
+    locations: Array<{ id: string; name: string; access: string }>;
+  }).locations;
+  const resource = await workspaceAccess.save(project, { name: "Shared quotes", path: shared,
+    participants: [{ projectId: "fixture", projectPath: project, access: "read" }] });
+
+  let locations = await listLocations();
+  let location = locations.find(item => item.id === resource.id);
+  assert.ok(location); assert.equal(location.name, "Shared quotes"); assert.equal(location.access, "read");
+
+  const editable = await workspaceAccess.save(project, { ...resource,
+    participants: [{ projectId: "fixture", projectPath: project, access: "edit" }] });
+  locations = await listLocations();
+  location = locations.find(item => item.id === editable.id);
+  assert.ok(location); assert.equal(location.name, "Shared quotes"); assert.equal(location.access, "edit");
+
+  await workspaceAccess.remove(project, editable.id, editable.revision);
+  assert.equal((await listLocations()).some(location => location.id === editable.id), false);
 });

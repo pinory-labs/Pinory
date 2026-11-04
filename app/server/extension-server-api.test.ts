@@ -44,6 +44,7 @@ function fixture(name: string, kind: "app" | "plugin") {
       return {ok: true};
     }
     export async function delayed({body}) {
+      if (body.startedPath) writeFileSync(body.startedPath, "started");
       await new Promise(resolve => setTimeout(resolve, body.milliseconds));
       return {done: true};
     }
@@ -89,8 +90,11 @@ async function httpServer(t: test.TestContext, projectDir: string, kind: "app" |
 for (const kind of ["app", "plugin"] as const) {
   test(`${kind} RPC waits at the project boundary until the submitted handler finishes`, async () => {
     const { projectDir, call } = fixture(`${kind}-task-boundary`, kind);
-    const running = call("delayed", { milliseconds: 60 });
-    await new Promise(resolve => setTimeout(resolve, 5));
+    const startedPath = join(projectDir, "delayed-started");
+    const running = call("delayed", { milliseconds: 60, startedPath });
+    for (let attempt = 0; attempt < 100 && !existsSync(startedPath); attempt++)
+      await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(existsSync(startedPath), true, "the submitted RPC entered its handler");
     const transition = beginProjectTransition(projectDir);
     try {
       let ready = false;

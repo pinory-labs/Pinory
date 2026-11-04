@@ -1,25 +1,30 @@
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import type { ExecutionConstraints } from "../types.ts";
 import { DEFAULT_SUPERVISOR_IMAGE, effectiveRunnerConfig } from "../runner-config.ts";
 export { DEFAULT_SUPERVISOR_IMAGE } from "../runner-config.ts";
 import { RunnerUnavailableError, type SandboxAdapter, type SandboxStartContext } from "./types.ts";
 import { startManagedProcess, createProcessGroupControl, combineControls } from "./process.ts";
-import { containerInvocation, resolveContainerEngine, pathInWsl, type ContainerEngine } from "./container-engine.ts";
-import { projectContainers, containerTaskSupervisor, containerTaskCleanup } from "./project-containers.ts";
+import { containerInvocation, isContainerEngineUnavailable, resolveContainerEngine, pathInWsl, type ContainerEngine } from "./container-engine.ts";
+import { projectContainers, projectExtensionDataVolumeName } from "./project-containers.ts";
+import { containerTaskSupervisor, containerTaskCleanup } from "./task-supervisor.ts";
+import { extensionDataVolumeRoot } from "./extension-data-storage.ts";
+import { extensionDependencyStorage } from "./filesystem-capabilities.ts";
+import { ExecutionPathMapper } from "../../../../resources/extension-runtime/execution-paths.mjs";
 import { runtimeExecutableTarget, runtimeExecutablePath, runtimeVersions } from "../../../../resources/extension-runtime/runtime-manager.mjs";
 import { resolveRuntimeInstallation } from "../../../../resources/extension-runtime/runtime-environment.mjs";
 import { agentDir, buildDir, docsDir, projectRoot, resourcesDir, runtimeDir } from "../../paths.ts";
 import { assertContainerEngineReady, runContainerCommand } from "./container-command.ts";
 import type { RunContainerCommand } from "./container-command.ts";
 import { createSupervisorPolicy, encodeSupervisorInput } from "./supervisor-policy.ts";
+import { invalidateWslEngine } from "./wsl-engine.ts";
 
 export const resolveContainerRuntime = resolveContainerEngine;
 /** Image contract required by the in-container Supervisor architecture. */
 export const SUPERVISOR_IMAGE_LABEL = "io.pinory.supervisor";
-export const SUPERVISOR_IMAGE_VERSION = "2";
+export const SUPERVISOR_IMAGE_VERSION = "4";
 // Chromium and other browser workloads use shared memory for renderer
 // processes. Docker's 64 MiB default can exhaust independently of the
 // container's overall memory budget. Increase the demand-allocated limit as a
@@ -41,15 +46,24 @@ function hostDockerSource(source: string): string {
       runtime ||= mounts.find((item: { Destination?: string }) => item.Destination === "/app/runtime")?.Source;
     } catch { /* The normal host process does not need path translation. */ }
   }
-  const appMirror = process.env.PINORY_HOST_APP_DIR?.startsWith("/app/runtime") && runtime
-    ? runtime.replace(/[\\/]$/, "") + process.env.PINORY_HOST_APP_DIR.slice("/app/runtime".length)
-    : process.env.PINORY_HOST_APP_DIR;
-  const mappings: Array<[string, string | undefined]> = [["/app/runtime", runtime], ["/app", appMirror], ["/data", data]];
-  for (const [containerPath, hostPath] of mappings) {
-    if (!hostPath || (source !== containerPath && !source.startsWith(containerPath + (containerPath === "/app" ? "/" : "/")))) continue;
-    return hostPath.replace(/[\\/]$/, "") + source.slice(containerPath.length);
-  }
-  return source;
+  const appRoot = process.env.PINORY_HOST_APP_DIR;
+  const appMirror = appRoot && runtime
+    ? new ExecutionPathMapper("mapped", [{ source: "/app/runtime", target: runtime }]).mapPath(appRoot, "host", "execution") ?? appRoot
+    : appRoot;
+  const mappings = [
+    ...(runtime ? [{ source: "/app/runtime", target: runtime }] : []),
+    ...(appMirror ? [{ source: "/app", target: appMirror }] : []),
+    ...(data ? [{ source: "/data", target: data }] : [])
+  ];
+  return new ExecutionPathMapper("mapped", mappings).mapPath(source, "host", "execution") ?? source;
+}
+
+function assertDockerMountSource(source: string): void {
+  // Docker's --mount key/value grammar uses commas as field separators and
+  // has no portable escaping for a comma inside source=. Reject it before the
+  // source reaches either the native engine or the WSL path mapper.
+  if (source.includes(",") || /[\r\n\0]/.test(source))
+    throw new RunnerUnavailableError("container", "容器挂载路径不能包含逗号、换行或空字符：" + source);
 }
 export const containerNodeRuntime = () => containerRuntime("node");
 export const containerPythonRuntime = () => containerRuntime("python");
@@ -92,7 +106,7 @@ export function ensureContainerImage(runtime: ContainerEngine, image: string, ru
     }
 
     if (needsPreparation && image === DEFAULT_SUPERVISOR_IMAGE) {
-      const context = runtime.distribution ? pathInWsl(projectRoot, runtime.distribution) : projectRoot;
+      const context = runtime.distribution ? await pathInWsl(projectRoot, runtime.distribution) : projectRoot;
       const dockerfile = `${context}/docker/security-runner.Dockerfile`;
       const build = await run(runtime, ["build", ...runnerImageBuildArguments(), "-f", dockerfile, "-t", image, context], 1200000);
       if (build.code !== 0 || build.timedOut)
@@ -108,10 +122,12 @@ export function ensureContainerImage(runtime: ContainerEngine, image: string, ru
       throw new RunnerUnavailableError("container", `准备后的隔离镜像未提供 Pinory Supervisor v${SUPERVISOR_IMAGE_VERSION} 合同`);
   })();
   imagePreparations.set(key, preparation);
-  void preparation.finally(() => {
-    if (imagePreparations.get(key) === preparation) imagePreparations.delete(key);
-  }).catch(() => {});
+  void preparation.catch(() => { if (imagePreparations.get(key) === preparation) imagePreparations.delete(key); });
   return preparation;
+}
+
+export function invalidateContainerImage(runtime: ContainerEngine, image: string): void {
+  imagePreparations.delete(JSON.stringify([runtime.name, runtime.executable, runtime.distribution ?? "", image]));
 }
 
 async function inspectSupervisorLabel(runtime: ContainerEngine, image: string, run: RunContainerCommand): Promise<string | undefined> {
@@ -144,19 +160,23 @@ export const dockerAdapter: SandboxAdapter = {
       : !image ? "请先配置容器镜像" : !existsSync(node.executable) ? "runtime 中缺少 Linux Node，请准备环境并检测" : undefined };
   },
   start: async context => {
-    const engine = process.platform === "win32"
+    let engine: ContainerEngine | undefined, image: string | undefined;
+    try {
+    engine = process.platform === "win32"
       ? await (await import("./wsl-engine.ts")).prepareWslEngine()
       : resolveContainerRuntime();
     if (!engine) throw new RunnerUnavailableError("container", "找不到可用的容器引擎，请准备环境");
     if (resolveContainerUser(context.constraints).split(":", 1)[0] === "0" && context.constraints.maxProcesses !== undefined)
       throw new RunnerUnavailableError("container", "当前宿主 socket 部署支持项目级进程总上限，不支持单任务进程上限");
-    const image = resolveContainerImage(context.constraints);
+    image = resolveContainerImage(context.constraints);
     if (!image) throw new RunnerUnavailableError("container", "未配置容器镜像");
     await ensureContainerImage(engine, image);
     if (!existsSync(containerNodeRuntime().executable)) throw new RunnerUnavailableError("container", "runtime 中缺少 Linux Node，请先准备环境并检测");
-    await assertContainerEngineReady(engine);
+    // prepareWslEngine already verifies the WSL Docker socket. Avoid a second
+    // daemon round-trip for each isolated task on Windows.
+    if (process.platform !== "win32") await assertContainerEngineReady(engine);
     context.signal?.throwIfAborted();
-    const command = prepareContainerCommand(context, context.cwd, context.constraints);
+    const command = prepareContainerCommand(context, context.cwd, context.constraints, engine);
     // The project container is the stable outer boundary. Every workload gets
     // a fresh Supervisor policy inside it, so changing an App's files/network
     // view does not rebuild the project container or affect other tasks.
@@ -169,7 +189,7 @@ export const dockerAdapter: SandboxAdapter = {
     const lease = await projectContainers.acquire(command.project, command.runtime, command.specification, context.signal,
       context.persistentService ? "service" : "task");
     const task = randomUUID();
-    const invocation = containerInvocation(command.runtime, ["exec", "--interactive", "--workdir", "/workspace",
+    const invocation = await containerInvocation(command.runtime, ["exec", "--interactive", "--workdir", "/workspace",
       "--user", command.user, lease.name, containerNodeRuntime().target,
       "-e", containerTaskSupervisor, task]);
     const cleanup = async () => {
@@ -183,14 +203,26 @@ export const dockerAdapter: SandboxAdapter = {
       lease.release();
     };
     try {
-      return await startManagedProcess(context, { ...invocation, shell: false, stdin: encodeSupervisorInput(policy, context.stdin), keepStdinOpen: context.stdin === undefined }, { control: child =>
+      // The task cwd may exist only in a container volume. Docker/WSL itself
+      // must start from the real host project; policy.cwd controls the child.
+      return await startManagedProcess({ ...context, cwd: command.project }, { ...invocation, shell: false, stdin: encodeSupervisorInput(policy, context.stdin), keepStdinOpen: context.stdin === undefined }, { control: child =>
         process.platform !== "win32" && child.pid ? combineControls({ cleanup }, createProcessGroupControl(child.pid)) : { cleanup } });
     } catch (error) { await cleanup().catch(() => {}); throw error; }
+    } catch (error) {
+      if (engine && image && isContainerImageUnavailable(error)) invalidateContainerImage(engine, image);
+      if (process.platform === "win32" && engine && isContainerEngineUnavailable(error)) invalidateWslEngine(engine);
+      throw error;
+    }
   }
 };
 
-export function prepareContainerCommand(request: SandboxStartContext, cwd: string | undefined, constraints: ExecutionConstraints): { runtime: ContainerEngine; project: string; specification: string[]; workdir: string; user: string; task: string[] } {
-  const runtime = resolveContainerRuntime(), image = resolveContainerImage(constraints);
+export function isContainerImageUnavailable(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /no such image|image .*(?:not found|does not exist)|unable to find image .* locally/i.test(message);
+}
+
+export function prepareContainerCommand(request: SandboxStartContext, cwd: string | undefined, constraints: ExecutionConstraints, runtimeOverride?: ContainerEngine): { runtime: ContainerEngine; project: string; specification: string[]; workdir: string; user: string; task: string[] } {
+  const runtime = runtimeOverride ?? resolveContainerRuntime(), image = resolveContainerImage(constraints);
   if (!runtime) throw new RunnerUnavailableError("container", "找不到可用的容器引擎，请准备环境");
   if (!image) throw new RunnerUnavailableError("container", "未配置容器镜像");
   if (!cwd) throw new RunnerUnavailableError("container", "container Runner 要求显式 cwd 和工作区挂载");
@@ -203,13 +235,14 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
   if (config.network.toLowerCase() === "none" && constraints.network === "allow")
     throw new RunnerUnavailableError("container", "容器网络设为 none，无法为联网任务提供网络");
   const rootSupervisor = user.split(":", 1)[0] === "0";
-  const args = ["--init", "--pull=never", "--read-only", "--cap-drop=ALL",
+  // CHOWN is used by the trusted host-side Supervisor to initialize the
+  // persistent project cache volume for UID 65532. Inner tasks drop it.
+  const args = ["--init", "--pull=never", "--read-only", "--cap-drop=ALL", "--cap-add=CHOWN",
     ...(rootSupervisor ? ["--cap-add=SYS_ADMIN", "--cap-add=NET_ADMIN", "--cap-add=SETPCAP"] : []), "--security-opt=no-new-privileges",
     // Bubblewrap is the trusted in-container Supervisor. Docker's default
     // seccomp profile blocks the namespace syscalls it must use; the outer
-    // container has no capabilities and no-new-privileges in the normal
-    // deployment. Host-socket deployments run the trusted Supervisor as root
-    // with only the namespace capabilities it needs; the task drops them.
+    // container has no capabilities in the normal deployment. Host-socket
+    // deployments give the trusted Supervisor namespace capabilities; tasks drop them.
     "--security-opt=seccomp=unconfined",
     // Project ceilings stay fixed for the lifetime of the environment. Per
     // task limits belong to the Supervisor policy and do not rebuild Docker.
@@ -227,6 +260,7 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
     for (const mount of entries) {
       if (mount.source.includes(",") || mount.target.includes(",") || !isAllowedContainerMountTarget(mount.target, mount.source, projectDir ?? workspaceRoot))
         throw new RunnerUnavailableError("container", "无效的容器挂载");
+      assertDockerMountSource(mount.source);
       containerSourcePath(mount.source, projectDir ?? workspaceRoot);
     }
   }
@@ -235,30 +269,30 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
   // Host-root mounts are only Supervisor source material. They must never
   // make an arbitrary host cwd executable; cwd remains project or explicitly
   // authorized package/data/share only.
-  const workingMount = [["/workspace", { source: workspaceRoot } ] as const, ...taskMounts]
-    .filter(([, mount]) => isPathInside(mount.source, executionCwd))
-    .sort(([, a], [, b]) => b.source.length - a.source.length)[0];
-  if (!workingMount) throw new RunnerUnavailableError("container", "执行目录不在项目或已授权挂载内");
-  const cwdRelative = relative(workingMount[1].source, executionCwd).replaceAll("\\", "/");
-  const workdir = workingMount[0] + (cwdRelative ? "/" + cwdRelative : "");
+  const cwdMapper = new ExecutionPathMapper("mapped", [
+    { source: workspaceRoot, target: "/workspace" },
+    ...taskMounts.map(([target, mount]) => ({ source: mount.source, target }))
+  ]);
+  const workdir = cwdMapper.mapPath(executionCwd, "either", "execution");
+  if (!workdir) throw new RunnerUnavailableError("container", "执行目录不在项目或已授权挂载内");
   // Only fixed project resources become Docker binds. Per-task mounts are
   // re-exposed by Supervisor from the host-root pool, so adding or removing a
   // share never changes the long-lived project's Docker specification.
   for (const [target, mount] of [...mounts].sort(([a], [b]) => a.localeCompare(b))) {
+    const dockerSource = hostDockerSource(mount.source);
+    assertDockerMountSource(dockerSource);
     const redundant = [...mounts].some(([parent, source]) => target.startsWith(parent + "/") && source.readonly === mount.readonly
       && resolve(source.source, target.slice(parent.length + 1)) === resolve(mount.source));
-    if (!redundant) args.push("--mount", "type=bind,source=" + hostDockerSource(mount.source) + ",target=" + target + (mount.readonly ? ",readonly" : ""));
+    if (!redundant) args.push("--mount", "type=bind,source=" + dockerSource + ",target=" + target + (mount.readonly ? ",readonly" : ""));
   }
+  const extensionDataRoots = [projectDir ?? workspaceRoot, join(agentDir, "data"), runtimeDir].filter(existsSync);
+  if (extensionDataRoots.some(root => extensionDependencyStorage(root) === "private-linux-volume"))
+    args.push("--mount", `type=volume,source=${projectExtensionDataVolumeName(projectDir ?? workspaceRoot)},target=${extensionDataVolumeRoot}`);
   args.push("--entrypoint", "/bin/sh", image, "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done");
   const task = request.shell ? ["/bin/sh", "-c", [request.executable, ...(request.arguments ?? []).map(shellQuote)].join(" ")] : [request.executable, ...(request.arguments ?? [])];
   return { runtime, project: projectDir ?? workspaceRoot, specification: args, workdir, user, task };
 }
 
-
-function isPathInside(root: string, path: string): boolean {
-  const rel = relative(resolve(root), resolve(path));
-  return rel === "" || rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
-}
 
 /**
  * Build the stable resource pool for a project generation. It deliberately
@@ -308,7 +342,10 @@ function hostRootMounts(): Array<[string, string]> {
 
 /** Convert an approved host path to the equivalent path in the project pool. */
 export function containerSourcePath(source: string, project: string): string {
-  const normalized = resolve(source);
+  if (source === extensionDataVolumeRoot || source.startsWith(extensionDataVolumeRoot + "/")) {
+    if (source.split("/").some(part => part === "." || part === "..")) throw new RunnerUnavailableError("container", "无效的项目扩展缓存路径");
+    return source;
+  }
   const roots: Array<[string, string]> = [
     [resolve(project), "/workspace"], [resolve(join(agentDir, "skills")), "/pinory/global-skills"],
     [resolve(join(resourcesDir, "extension-runtime")), "/pinory/sdk"], [resolve(agentDir), "/pinory/global-agent"],
@@ -319,12 +356,10 @@ export function containerSourcePath(source: string, project: string): string {
     // broad /pinory/userdata bind in the outer container.
     ...hostRootMounts()
   ];
-  for (const [root, target] of roots) {
-    const rest = relative(root, normalized);
-    if (rest === "" || rest !== ".." && !rest.startsWith(".." + sep) && !isAbsolute(rest))
-      return target + (rest ? "/" + rest.replaceAll("\\", "/") : "");
-  }
-  throw new RunnerUnavailableError("container", "目录尚未进入项目资源池");
+  const mapped = new ExecutionPathMapper("mapped", roots.map(([source, target]) => ({ source, target })))
+    .mapPath(source, "host", "execution");
+  if (!mapped) throw new RunnerUnavailableError("container", "目录尚未进入项目资源池");
+  return mapped;
 }
 
 /** Keep host-specific environment paths out of the Linux task namespace. */
@@ -354,16 +389,17 @@ export function containerTaskEnvironment(source: NodeJS.ProcessEnv): NodeJS.Proc
   return env;
 }
 export function isAllowedContainerMountTarget(target: string, source?: string, cwd?: string): boolean {
-  if (target === "/workspace") return Boolean(source && cwd && relative(resolve(cwd), resolve(source)) === "");
+  if (target === "/workspace") return Boolean(source && cwd
+    && new ExecutionPathMapper("mapped", [{ source: resolve(cwd), target: "/workspace" }])
+      .mapPath(resolve(source), "host", "execution") === "/workspace");
   if (target.startsWith("/pinory/")) return !target.split("/").some(part => part === "." || part === "..");
   if (target === "/workspace/.pi" || target.startsWith("/workspace/.pi/") || target === "/workspace/resources" || target.startsWith("/workspace/resources/"))
     return !target.split("/").some(part => part === "." || part === "..");
   if (!source || !cwd || !target.startsWith("/workspace/")) return false;
   const targetRelative = target.slice("/workspace/".length);
   if (!targetRelative || targetRelative.split("/").some(part => !part || part === "." || part === "..")) return false;
-  const sourceRelative = relative(resolve(cwd), resolve(source));
-  return Boolean(sourceRelative) && !isAbsolute(sourceRelative) && sourceRelative !== ".." && !sourceRelative.startsWith(".." + sep)
-    && target === "/workspace/" + sourceRelative.split(sep).join("/");
+  return new ExecutionPathMapper("mapped", [{ source: resolve(cwd), target: "/workspace" }])
+    .mapPath(resolve(source), "host", "execution") === target;
 }
 export function resolveContainerImage(constraints: ExecutionConstraints): string | undefined {
   const image = (constraints.containerImage ?? effectiveRunnerConfig().image)?.trim();

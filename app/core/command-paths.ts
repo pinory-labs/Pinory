@@ -1,8 +1,8 @@
 import { statSync } from "node:fs";
-import { basename, relative, resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { findAgentResource, type AgentResource } from "./agent-resources.ts";
-import { isSameOrInsideDirectory } from "./path-utils.ts";
 import { hostProjectPath } from "./security/sandbox/environment.ts";
+import { ExecutionPathMapper } from "../../resources/extension-runtime/execution-paths.mjs";
 
 type ShellToken = { value: string; start: number; end: number; quote: string; operator?: boolean };
 
@@ -86,14 +86,13 @@ export function agentCommandResourcePaths(command: string, cwd: string, resource
 
 export function mapCommandResourcePaths(command: string, mounts: Array<{ source: string; target: string }>): string {
   let mapped = command;
+  const paths = new ExecutionPathMapper("mapped", mounts);
   for (const token of commandTokens(command).reverse()) {
     if (token.operator) continue;
     const local = commandPathValue(token.value);
     if (!local || !/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(local)) continue;
-    const mount = [...mounts].sort((a, b) => b.source.length - a.source.length || a.target.localeCompare(b.target))
-      .find(item => isSameOrInsideDirectory(item.source, local));
-    if (!mount) continue;
-    const path = `${mount.target}/${relative(mount.source, local).replaceAll("\\", "/")}`.replace(/\/$/, "");
+    const path = paths.mapPath(local, "host", "execution");
+    if (!path || path === local) continue;
     const replacement = /^file:\/\//i.test(token.value) ? mappedFileUrl(path, token.value) : path;
     mapped = mapped.slice(0, token.start) + token.quote + replacement + token.quote + mapped.slice(token.end);
   }

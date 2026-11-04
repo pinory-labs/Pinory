@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { agentDir, projectBackgroundDb, projectBackgroundRepairsDir } from "./paths.ts";
 import { pathKey } from "./path-utils.ts";
 import { listProjects } from "./project-store.ts";
-import { discoverExtensionResources } from "./extension-discovery.ts";
+import { findExtensionResource } from "./extension-index.ts";
 import { readExtensionBackgroundState } from "./extension-settings.ts";
 import { extensionRevision } from "./extension-diagnostics.ts";
 import { ExtensionBackgroundScheduler } from "./extension-background-scheduler.ts";
@@ -75,7 +75,7 @@ export function extensionBackgroundEnabled(owner: Owner): boolean {
   return readExtensionBackgroundState(owner.projectDir, agentDir, namespace, owner.extensionId).projectBackgroundEnabled;
 }
 function resourceFor(owner: Owner) {
-  return discoverExtensionResources({ cwd: owner.projectDir, agentDir, kind: owner.extensionKind, includeDisabled: true }).find(resource => resource.manifest.id === owner.extensionId);
+  return findExtensionResource({ cwd: owner.projectDir, agentDir, kind: owner.extensionKind, id: owner.extensionId, includeDisabled: true });
 }
 async function valid(plan: StoredBackgroundPlan): Promise<boolean> {
   try {

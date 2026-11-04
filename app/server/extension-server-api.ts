@@ -8,7 +8,8 @@ import { currentSecurityContext, withSecurityContext, type SecurityExecutionCont
 import { runProjectTask } from "../core/project-execution-gate.ts";
 import type { ExtensionDataScope } from "../shared/extension-scope.ts";
 import { callExtensionModuleJson, forwardExtensionHttp, forwardExtensionWebSocket, disposeExtensionModules } from "../core/extension-module-host.ts";
-import { discoverExtensionResources, extensionUnavailableError } from "../core/extension-discovery.ts";
+import { extensionUnavailableError } from "../core/extension-discovery.ts";
+import { findExtensionResource } from "../core/extension-index.ts";
 import type { JsonValue } from "../core/types.ts";
 
 export async function callExtensionServerApi(options: {
@@ -112,7 +113,7 @@ function serverApiExecutionContext(options: {
 }
 
 function findExtensionServerApi(projectDir: string, id: string, apiId: string, kind: "app" | "plugin") {
-  const resource = discoverExtensionResources({ cwd: projectDir, agentDir, kind, includeDisabled: true, tolerateInvalid: true }).find(item => item.manifest.id === id);
+  const resource = findExtensionResource({ cwd: projectDir, agentDir, kind, id, includeDisabled: true });
   if (!resource || !resource.enabled || resource.error) throw extensionUnavailableError(kind, id, resource);
   const manifest = resource.manifest;
   const api = manifest.serverApis[apiId];

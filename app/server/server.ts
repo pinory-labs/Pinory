@@ -131,7 +131,7 @@ import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./web-host-
 import { getSecurityRuntime } from "../core/security/runtime.ts";
 import { decideExtensionPermission } from "../core/security/permission-settings.ts";
 import { authorizeExecutionAsync } from "../core/execution-policy.ts";
-import { ExecutionRunner, resolveContainerRuntime, stopManagedExecutions } from "../core/security/runner.ts";
+import { ExecutionRunner, stopManagedExecutions } from "../core/security/runner.ts";
 import { runnerConfigStore, validateRunnerConfig } from "../core/security/runner-config.ts";
 import { projectContainers } from "../core/security/sandbox/project-containers.ts";
 import { runnerConfigurationStatus, checkSandboxRunner } from "../core/security/runner-probe.ts";
@@ -272,15 +272,7 @@ server.on("upgrade", (request, socket, head) => {
 server.listen(port, host, () => {
   console.log(`Pinory server listening on http://${host}:${port}`);
   void (async () => {
-    const engine = resolveContainerRuntime();
-    if (engine) {
-      try { await projectContainers.cleanupAbandoned(engine); }
-      catch (error) { console.warn("Project environment cleanup unavailable", error); }
-    }
-    if (runnerConfigStore.read().image) {
-      void checkSandboxRunner().then(result => console.log(`[Pinory] 隔离环境准备${result.ready ? "完成" : "失败"}：${result.message}`))
-        .catch(error => console.warn(`[Pinory] 隔离环境自动准备失败：${error instanceof Error ? error.message : String(error)}`));
-    }
+    scheduleWslEnginePrewarm();
     await (await import("../core/extension-background.ts")).startExtensionBackground();
     scheduleStartupProjectPluginServices();
   })().catch(error => console.warn("Background scheduling unavailable", error));
@@ -288,6 +280,17 @@ server.listen(port, host, () => {
 
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
+
+function scheduleWslEnginePrewarm(): void {
+  if (process.platform !== "win32" || !listProjects().some(project => project.executionMode === "project-isolated")) return;
+  const timer = setTimeout(() => {
+    void import("../core/security/sandbox/wsl-engine.ts")
+      .then(module => module.prewarmWslEngine())
+      .then(warmed => { if (warmed) console.info("[Pinory] WSL Docker engine is warm for isolated projects"); })
+      .catch(error => console.info(`[Pinory] WSL Docker prewarm skipped: ${error instanceof Error ? error.message : String(error)}`));
+  }, 0);
+  timer.unref();
+}
 
 function scheduleRuntimePreload(delayMs = runtimePreloadDelayMs): void {
   if (runtimePreloadScheduled) return;
@@ -332,10 +335,10 @@ async function stopProjectExecutionServices(projectDir: string): Promise<void> {
 /** Stop idle project services only after submitted work has drained at the gate. */
 async function quiesceProjectExecutionServices(projectDir: string, options: {
   closing?: boolean;
-  closeContainer?: boolean;
+  replaceContainer?: boolean;
   preservePendingStarts?: boolean;
 } = {}): Promise<void> {
-  const { closing = false, closeContainer = true, preservePendingStarts = false } = options;
+  const { closing = false, replaceContainer = false, preservePendingStarts = false } = options;
   if (closing) clearFileHandoffs(projectDir);
   if (preservePendingStarts) await suspendProjectAppRuntimes(projectDir);
   else invalidateAppConnections(undefined, projectDir);
@@ -345,13 +348,20 @@ async function quiesceProjectExecutionServices(projectDir: string, options: {
   await disposeExtensionModules(undefined, projectDir, { preservePendingStarts });
   await invalidateRpcSessionsForProject(projectDir);
   await stopManagedExecutions(projectDir, { preservePendingStarts });
-  if (closeContainer) await projectContainers.closeProject(projectDir);
+  if (replaceContainer) await projectContainers.replaceProjectEnvironment(projectDir);
 }
 
-registerProjectContainerTransitionHandler(async (projectDir, apply) => {
-  // Drain active calls at the project gate, then let long-lived workers release
-  // browser profiles and MCP transports before the old container is removed.
-  await quiesceProjectExecutionServices(projectDir, { closeContainer: false, preservePendingStarts: true });
+registerProjectContainerTransitionHandler(async (projectDir, apply, reason) => {
+  if (reason === "idle-stop") {
+    // Idle stop is admitted only after project work and container leases drain.
+    // Keep host-side sessions and extension registrations intact; the retained
+    // container can be started in place when the next task needs it.
+    await apply();
+    return;
+  }
+  // Configuration changes must drain long-lived workers before the old
+  // boundary is removed.
+  await quiesceProjectExecutionServices(projectDir, { replaceContainer: false, preservePendingStarts: true });
   await apply();
   const project = listProjects().find(item => pathKey(item.path) === pathKey(projectDir));
   if (project) scheduleProjectPluginServicesReconcile([project], "reload");
@@ -660,6 +670,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     if (!target) throw new HttpError(404, "项目不存在。");
     assertProjectManagementAllowed(readOptionalString(body, "permissionProjectId"));
     await stopProjectExecutionServices(target.path);
+    await projectContainers.removeProject(target.path);
     await destroyAllRpcSessions();
     await flushSecurityAuditLogs();
     const projects = deleteProject(projectId, mode);
@@ -1255,9 +1266,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       if (transition) {
         await transition.ready;
         await quiesceProjectExecutionServices(project.path);
+        if (previous.executionMode === "project-isolated") await projectContainers.stopProject(project.path);
       }
       const settings = writeProjectRuntimeSettings(project.path, { executionMode, approvalMode, approvalTimeoutMs });
       getSecurityRuntime(project.path, settings);
+      if (settings.executionMode === "project-isolated") scheduleWslEnginePrewarm();
       if (previous.executionMode !== settings.executionMode) {
         scheduleProjectPluginServicesReconcile([project], "reload");
         reloaded = true;
@@ -1408,19 +1421,24 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       const config = validateRunnerConfig(await readJsonBody(request));
       const previous = runnerConfigStore.read();
       if (JSON.stringify(previous) !== JSON.stringify(config)) {
-        const projects = listProjects();
+        const projectBoundaryChanged = previous.runtime !== config.runtime || previous.image !== config.image
+          || previous.network !== config.network || previous.wslDistribution !== config.wslDistribution;
+        const workerPolicyChanged = projectBoundaryChanged || previous.backend !== config.backend
+          || JSON.stringify(previous.dnsServers) !== JSON.stringify(config.dnsServers);
+        const projects = workerPolicyChanged ? listProjects() : [];
         const transitions = projects.map(project => ({ project, transition: beginProjectTransition(project.path) }));
         try {
           await Promise.all(transitions.map(item => item.transition.ready));
-          await Promise.all(projects.map(project => quiesceProjectExecutionServices(project.path)));
+          await Promise.all(projects.map(project => quiesceProjectExecutionServices(project.path, { replaceContainer: projectBoundaryChanged })));
           runnerConfigStore.save(config);
         } finally {
-          scheduleProjectPluginServicesReconcile(projects, "reload");
+          if (workerPolicyChanged) scheduleProjectPluginServicesReconcile(projects, "reload");
           for (const item of transitions) item.transition.release();
         }
       } else {
         runnerConfigStore.save(config);
       }
+      scheduleWslEnginePrewarm();
       sendJson(response, 200, runnerConfigurationStatus(), noStoreHeaders());
     } catch (error) { sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) }); }
     return;
@@ -3777,6 +3795,10 @@ async function shutdown(): Promise<void> {
   await destroyAllRpcSessions();
   await flushSecurityAuditLogs();
   await stopManagedExecutions();
-  await projectContainers.close();
+  // Keep project containers and their volumes across a normal backend restart.
+  // A later acquire() starts the stopped container in place; explicit project
+  // deletion and boundary replacement still remove their old resources.
+  await projectContainers.stopAll();
+  await (await import("../core/security/sandbox/wsl-engine.ts")).releaseWslEngine();
   server.close(() => process.exit(0));
 }

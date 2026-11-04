@@ -41,6 +41,7 @@ import { getChannelTurnContext } from "./channel/context.ts";
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import { agentDir, globalModelsFile } from "./paths.ts";
 import { discoverExtensionResources, extensionConfigState, type ExtensionResource } from "./extension-discovery.ts";
+import { findExtensionResource, indexedExtensionResources } from "./extension-index.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import type { JsonValue, UiMcpServerConfig, UiExtensionConfigState, UiExtensionManifest } from "./types.ts";
 import type { ExecutionRequest } from "./execution-policy.ts";
@@ -117,7 +118,7 @@ export type PinoryHostApi = {
   collaboration: {
     start: (input: { messageId: string; instruction: string; projects: import("../shared/collaboration.ts").CollaborationSelection["projects"]; grantId?: string }) => Promise<import("../shared/collaboration.ts").CollaborationTask>;
     read: (taskId: string) => Promise<import("../shared/collaboration.ts").CollaborationTask>;
-    dispatch: (taskId: string, assignments: Array<{ key: string; projectId: string; instruction: string; dependsOn?: string[]; continueBranchId?: string; files?: string[] }>) => Promise<unknown>;
+    dispatch: (taskId: string, assignments: Array<{ key: string; projectId: string; instruction: string; dependsOn?: string[]; continueBranchId?: string; resources?: string[] }>) => Promise<unknown>;
     cancel: (taskId: string, branchId?: string) => Promise<import("../shared/collaboration.ts").CollaborationTask>;
   };
   capabilities: () => Promise<PlatformCapabilities>;
@@ -269,8 +270,9 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
   const extensionKind = options.extensionKind ?? "plugin";
   const authorizeExtensionExecution = createExtensionAuthorizer({ cwd, agentDir, extensionId: options.extensionId, extensionKind });
   const available = () => {
-    const resource = discoverExtensionResources({ cwd, agentDir, kind: extensionKind }).find(item => item.manifest.id === options.extensionId);
+    const resource = findExtensionResource({ cwd, agentDir, kind: extensionKind, id: options.extensionId });
     if (!resource || resource.error) throw new Error("Extension unavailable");
+    return resource;
   };
   const ownWork = async (id: string) => {
     available(); let work: import("./extension-ai.ts").ExtensionWork;
@@ -285,8 +287,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     return {projectId:project.id,packageId:options.extensionId,kind:extensionKind};
   };
   async function ownCollaboration() {
-    available();const owner=activityOwner();
-    const resource=discoverExtensionResources({cwd,agentDir,kind:extensionKind}).find(r=>r.manifest.id===options.extensionId)!;
+    const resource=available(),owner=activityOwner();
     return {manager:(await import("./collaboration.ts")).collaborationManager,caller:{projectId:owner.projectId,sessionId:`extension:${options.extensionId}`,source:{kind:extensionKind as "app"|"plugin",id:options.extensionId},installation:resource.path}};
   }
   function assertBackgroundTaskContext(task: import("../shared/collaboration.ts").CollaborationTask) {
@@ -297,11 +298,11 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
   const api: PinoryHostApi = {
     files: { ...createFilePaths({ projectDir: cwd, executionProjectDir: cwd, mounts: [] }), request: async input => {
       void api.data;
-      available();const resource=discoverExtensionResources({cwd,agentDir,kind:extensionKind}).find(r=>r.manifest.id===options.extensionId)!;
+      const resource=available();
       return (await import("./workspace-files.ts")).workspaceFiles(cwd,input,authorizeExtensionExecution,{source:extensionKind,extensionId:options.extensionId,extensionKind,extensionAgentDir:agentDir,extensionInstallationScope:resource.scope,extensionDataScopes:resource.manifest.dataScopes??["project"],chain:[...(currentSecurityContext()?.chain??[{kind:"project" as const,id:cwd}]),{kind:extensionKind,id:options.extensionId}]});
     } },
     collaboration: {
-      start: async input => {const {manager,caller}=await ownCollaboration();const task=input.grantId?manager.createPrepared(caller,input.grantId,input.messageId,input.instruction):manager.create(caller,{projects:input.projects},input.messageId,input.instruction);assertBackgroundTaskContext(task);return task;},
+      start: async input => {const {manager,caller}=await ownCollaboration();const task=input.grantId?await manager.createPrepared(caller,input.grantId,input.messageId,input.instruction):await manager.create(caller,{projects:input.projects},input.messageId,input.instruction);assertBackgroundTaskContext(task);return task;},
       read: async id => {const {manager,caller}=await ownCollaboration();const task=manager.read(id);manager.assertCaller(task,caller);return task;},
       dispatch: async (id,assignments) => {const {manager,caller}=await ownCollaboration();const task=manager.read(id);manager.assertCaller(task,caller);assertBackgroundTaskContext(task);return manager.dispatch(id,caller,assignments,currentSecurityContext()?.signal);},
       cancel: async (id,branchId) => {const {manager,caller}=await ownCollaboration();manager.assertCaller(manager.read(id),caller);return manager.cancel(id,branchId);}
@@ -331,9 +332,8 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       return userInputs.request({ projectId: project.id, projectDir: cwd, extensionId: options.extensionId, extensionKind, sessionId: context?.sessionId ?? value.sessionId }, value, { signal: value.signal ?? context?.signal });
     } },
     secrets: { unlock: async value => {
-      available();
+      const resource = available();
       if (!/^[a-z][a-z0-9-]{0,63}$/.test(value.scope)) throw new Error("Invalid Secret Provider unlock scope");
-      const resource = discoverExtensionResources({ cwd, agentDir, kind: extensionKind }).find(item => item.manifest.id === options.extensionId);
       if (resource?.manifest.secretProvider?.provider !== value.provider) throw new Error("Extension does not own this Secret Provider");
       const project = listProjects().find(item => pathKey(item.path) === pathKey(cwd));
       if (!project) throw new Error("Secret unlock project is unavailable");
@@ -544,12 +544,12 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       async notifyDataChanged(change) { notifyExtensionDataChanged({ projectDir: cwd, extensionId: options.extensionId, extensionKind, sharedFiles: change?.sharedFiles === true }); },
       discoverResources: ({ cwd: resourceCwd, agentDir: resourceAgentDir, kind, includeDisabled }) => discoverExtensionResources({ cwd: resourceCwd, agentDir: resourceAgentDir, kind, includeDisabled }),
       readManifest: (extensionPath, kind = extensionKind) => {
-        const item = discoverExtensionResources({ cwd, agentDir, kind, includeDisabled: true, tolerateInvalid: true }).find(resource => pathKey(resource.path) === pathKey(extensionPath));
+        const item = [...indexedExtensionResources(cwd, agentDir, kind).values()].find(resource => pathKey(resource.path) === pathKey(extensionPath));
         if (!item) throw new Error("Extension manifest not found");
         return item.manifest;
       },
       readConfigState: (projectDir, extensionId, _manifest, kind = extensionKind) => {
-        const target = discoverExtensionResources({ cwd: projectDir, agentDir, kind, includeDisabled: true }).find(item => item.manifest.id === extensionId);
+        const target = findExtensionResource({ cwd: projectDir, agentDir, kind, includeDisabled: true, id: extensionId });
         if (!target || target.error) throw new Error("Extension configuration unavailable");
         return extensionConfigState(projectDir, agentDir, target);
       }

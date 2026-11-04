@@ -36,6 +36,9 @@ test("App Worker replays a local workflow and resumes manual handoff without dup
     await call("account_save", { accountId: "default", mode: "chrome", allowedDomains: ["127.0.0.1"], interactionMode: "direct", confirm: true });
     const launched = await call("browser_launch", { session: "local-fixture", accountId: "default", headed: false, url: `${base}/fixture`, confirm: true });
     assert.equal(launched.mode, "chrome");
+    const reused = await call("browser_launch", { session: "local-fixture", accountId: "default", headed: false, url: `${base}/fixture`, confirm: true });
+    assert.equal(reused.reused, true);
+    assert.equal(reused.target.id, launched.target.id);
     const connection = browserMcpConnection(root); await connection.connect(); assert.equal((await connection.listTools()).length, 59); await connection.close();
     assert.equal(listMcpRuntimes({ cwd: root }).filter(r => r.pluginId === "pinory-browser").length, 1);
     const view = await browserPanelCall(root, "fixture-viewer", "bootstrap"); assert.ok(view.view.image.startsWith("data:image/jpeg"));
@@ -114,7 +117,7 @@ test("strict Browser Worker inspects a Skill inside the shared project boundary"
   process.env.PINORY_HOME = join(root, "home");
   process.env.PINORY_RUNTIME_DIR = join(process.cwd(), "runtime");
   process.env.PINORY_CONTAINER_RUNTIME = "docker";
-  process.env.PINORY_CONTAINER_IMAGE = "pinory-security-runner:supervisor-v2";
+  process.env.PINORY_CONTAINER_IMAGE = "pinory-security-runner:supervisor-v4";
   const { browserCall, stopBrowserServices } = await import("./service.ts");
   const { writeProjectRuntimeSettings } = await import("../../core/project-settings.ts");
   try {

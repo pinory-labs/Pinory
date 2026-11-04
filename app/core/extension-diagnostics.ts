@@ -29,5 +29,6 @@ export function extensionRevision(packagePath: string): string {
       else hash.update(`${key}:${info.size}:${info.mtimeMs}\n`);
     }
   };
-  walk(packagePath, ""); return hash.digest("hex").slice(0, 16);
+  walk(packagePath, "");
+  return hash.digest("hex").slice(0, 16);
 }

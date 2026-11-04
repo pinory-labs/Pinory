@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { isAbsolute, relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import { agentDir, docsDir, resourcesDir } from "../../paths.ts";
+import { ExecutionPathMapper } from "../../../../resources/extension-runtime/execution-paths.mjs";
 
 /** Stable aliases let multiple installed packages coexist in one project environment. */
 export function mountIdentity(source: string): string {
@@ -14,9 +15,7 @@ export function sharedMountTarget(source: string): string { return "/pinory/shar
 
 export function projectMountTarget(source: string, project?: string, target = "/workspace"): string | undefined {
   if (!project) return;
-  const path = relative(resolve(project), resolve(source)).replaceAll("\\", "/");
-  if (path === ".." || path.startsWith("../") || isAbsolute(path)) return;
-  return target + (path ? "/" + path : "");
+  return ExecutionPathMapper.forProject(resolve(project), "mapped", target).mapPath(resolve(source), "host", "execution");
 }
 
 /** Ordinary files use the fixed project/installation view, without per-command aliases. */

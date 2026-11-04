@@ -7,6 +7,7 @@ export type GrantScope = "once" | "session" | "task" | "project" | "installation
 export type Capability =
   | "fs.read"
   | "fs.write"
+  | "project.config"
   | "process.exec"
   | "process.shell"
   | "process.spawn"
@@ -80,6 +81,8 @@ export type ExecutionConstraints = {
   globalAccess?: "deny" | "read" | "write";
   /** Host-issued full filesystem access for the project Agent in unrestricted local mode. */
   unrestrictedLocalAgent?: boolean;
+  /** Host-derived access to .pi; nested callers may only narrow it. */
+  projectConfig?: boolean;
   /** Host-issued task ceiling. It cannot be widened by nested tools. */
   readOnly?: boolean;
   /** Host-assigned private storage; independent of business roots. Never accept from worker RPC. */

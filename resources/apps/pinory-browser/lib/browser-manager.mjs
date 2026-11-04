@@ -30,7 +30,7 @@ export class BrowserManager {
     ensureDataDirs();
     this.sessions = new Map();
     this.profiles = new Map();
-    this.launchingSessions = new Set();
+    this.launchingSessions = new Map();
     pruneStaleRuntimes();
     this.restorePersistedRuntimes();
   }
@@ -152,7 +152,6 @@ export class BrowserManager {
     const { session, accountId, accountScope, transientAccount, signal } = options;
     assertSessionName(session);
     throwIfAborted(signal);
-    if (this.sessions.has(session) || this.launchingSessions.has(session)) throw new Error(`session already exists: ${session}`);
     const account = transientAccount ?? (accountId ? findAccount(accountId, accountScope) : null);
     if (accountId && !account) throw new Error(`unknown browser account: ${accountId}`);
     if (account?.browserPath && !existsSync(account.browserPath)) throw new Error(`configured browserPath does not exist: ${account.browserPath}`);
@@ -163,29 +162,51 @@ export class BrowserManager {
       headed: process.platform === "linux" && options.headed === true ? true : resolveHeaded(options.headed),
       viewport: normalizeViewport(options.viewport ?? account?.viewport)
     });
-    this.launchingSessions.add(session);
+    const sessionName = options.sessionName ?? session;
+    const existing = this.sessions.get(session);
+    if (existing) return this.reuseSession(existing, signature, sessionName);
+    const starting = this.launchingSessions.get(session);
+    if (starting) {
+      if (starting.signature !== signature) throw sessionConfigurationConflict(sessionName);
+      const result = await withAbort(starting.promise, signal);
+      return { ...result, reused: true };
+    }
+
+    const promise = this.launchFresh(options, account, key, signature);
+    const pendingSession = { signature, promise };
+    this.launchingSessions.set(session, pendingSession);
     try {
-      let pending = this.profiles.get(key);
-      if (!pending) {
-        pending = this.launchOwned(options).then(() => {
-          const runtime = this.get(session);
-          runtime.browser.key = key;
-          runtime.browser.signature = signature;
-          runtime.browser.promise = pending;
-          persistRuntime(runtime);
-          return runtime.browser;
-        });
-        this.profiles.set(key, pending);
-        try { await pending; }
-        catch (error) { if (this.profiles.get(key) === pending) this.profiles.delete(key); throw error; }
-        return runtimeSummary(this.get(session));
-      }
-      const browser = await withAbort(pending, signal);
-      throwIfAborted(signal);
-      if (browser.stopping || browser.closed) throw new Error("browser Profile is closing; wait for the previous sessions to finish");
-      if (browser.signature !== signature) throw new Error("browser Profile is already running with different launch settings; use the same settings or another Profile");
-      return await this.joinBrowser(browser, options, account);
-    } finally { this.launchingSessions.delete(session); }
+      return await promise;
+    } finally { if (this.launchingSessions.get(session) === pendingSession) this.launchingSessions.delete(session); }
+  }
+
+  reuseSession(runtime, signature, sessionName) {
+    if (runtime.browser?.signature !== signature) throw sessionConfigurationConflict(sessionName);
+    return { ...runtimeSummary(runtime), reused: true };
+  }
+
+  async launchFresh(options, account, key, signature) {
+    const { session, signal } = options;
+    let pending = this.profiles.get(key);
+    if (!pending) {
+      pending = this.launchOwned(options).then(() => {
+        const runtime = this.get(session);
+        runtime.browser.key = key;
+        runtime.browser.signature = signature;
+        runtime.browser.promise = pending;
+        persistRuntime(runtime);
+        return runtime.browser;
+      });
+      this.profiles.set(key, pending);
+      try { await pending; }
+      catch (error) { if (this.profiles.get(key) === pending) this.profiles.delete(key); throw error; }
+      return runtimeSummary(this.get(session));
+    }
+    const browser = await withAbort(pending, signal);
+    throwIfAborted(signal);
+    if (browser.stopping || browser.closed) throw new Error("browser Profile is closing; wait for the previous sessions to finish");
+    if (browser.signature !== signature) throw new Error("browser Profile is already running with different launch settings; use the same settings or another Profile");
+    return await this.joinBrowser(browser, options, account);
   }
 
   async joinBrowser(browser, { session, sessionName, sessionOwner, url = "about:blank", interactionMode, signal }, account) {
@@ -246,7 +267,7 @@ export class BrowserManager {
   async launchOwned({ session, sessionName, sessionOwner, accountId, accountScope, mode, url = "about:blank", headed, interactionMode, viewport, signal, transientAccount, disposable = false }) {
     assertSessionName(session);
     throwIfAborted(signal);
-    if (this.sessions.has(session)) throw new Error(`session already exists: ${session}`);
+    if (this.sessions.has(session)) throw sessionExists(sessionName ?? session);
     const account = transientAccount ?? (accountId ? findAccount(accountId, accountScope) : null);
     if (accountId && !account) throw new Error(`unknown browser account: ${accountId} (searched ${accountScope ?? "project, global"})`);
     const selectedMode = mode === "chrome" ? "chrome" : mode === "fingerprint" ? "fingerprint" : account?.mode ?? "chrome";
@@ -386,7 +407,7 @@ export class BrowserManager {
 
   async connect({ session, sessionName, sessionOwner, cdpUrl, accountId, accountScope, interactionMode = "humanized" }) {
     assertSessionName(session);
-    if (this.sessions.has(session)) throw new Error(`session already exists: ${session}`);
+    if (this.sessions.has(session)) throw sessionExists(sessionName ?? session);
     const normalized = normalizeCdpUrl(cdpUrl);
     await waitForCdp(normalized, 10000);
     const runtime = {
@@ -1690,6 +1711,20 @@ function runtimeSummary(runtime) {
     recording: runtime.recording ? { name: runtime.recording.name, actionCount: runtime.recording.actions.length } : undefined,
     startedAt: runtime.startedAt
   };
+}
+
+function sessionExists(session) {
+  const error = new Error(`browser session already exists: ${session}`);
+  error.code = "BROWSER_SESSION_EXISTS";
+  error.session = session;
+  return error;
+}
+
+function sessionConfigurationConflict(session) {
+  const error = new Error(`browser session ${session} is already running with different launch settings`);
+  error.code = "BROWSER_SESSION_CONFIGURATION_MISMATCH";
+  error.session = session;
+  return error;
 }
 
 function readRuntimeRegistry() {

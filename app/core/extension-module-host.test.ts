@@ -10,10 +10,11 @@ import { promisify } from "node:util";
 const root = mkdtempSync(join(tmpdir(), "pinory-module-reload-"));
 process.env.PINORY_HOME = join(root, "home");
 const { createExtensionModuleService, callExtensionModuleJson, fetchExtensionModule, disposeExtensionModules, extensionModuleStatus, withExtensionReloadLock,
-  withExtensionExecutionPolicyChange } = await import("./extension-module-host.ts");
+  withExtensionExecutionPolicyChange, retainExtensionModules } = await import("./extension-module-host.ts");
+const { APP_MODULE_IDLE_MS } = await import("./extension-module-host.ts");
 const { writeProjectRuntimeSettings } = await import("./project-settings.ts");
 const { clearSecurityRuntime } = await import("./security/runtime.ts");
-const { openAppConnection, closeAppConnection, getAppConnection, getAppAssetCapability, invalidateAppConnections, reloadAppConnections, reloadAppInstance, beginAppOperation, subscribeApp } = await import("./apps/service.ts");
+const { openAppConnection, closeAppConnection, getAppConnection, getAppAssetCapability, invalidateAppConnections, reloadAppConnections, reloadAppInstance, beginAppOperation, subscribeApp, appDiagnostics } = await import("./apps/service.ts");
 const { setExtensionLifecycleCoordinator } = await import("./extension-lifecycle-coordinator.ts");
 const { beginExtensionDiagnostic, extensionDiagnostics } = await import("./extension-diagnostics.ts");
 after(async () => { invalidateAppConnections(); await disposeExtensionModules(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
@@ -62,7 +63,9 @@ test("an abandoned handler ignoring abort is terminated and the project can open
   const old = extensionModuleStatus(f.packagePath).instances[0]!.id;
   closeAppConnection(opened.token); controller.abort(); await rejected;
   await waitUntil(async () => extensionModuleStatus(f.packagePath).instances.length === 0, 15_000);
+  assert.equal(extensionModuleStatus(f.packagePath, f.projectDir).lastFailure?.code, "EXTENSION_CANCELLATION_TIMEOUT");
   assert.deepEqual(await f.call(), { ok: true });
+  assert.equal(extensionModuleStatus(f.packagePath, f.projectDir).lastFailure, undefined, "a healthy explicit call clears the old failure");
   assert.notEqual(extensionModuleStatus(f.packagePath).instances[0]!.id, old);
   await disposeExtensionModules(f.packagePath);
 });
@@ -93,6 +96,27 @@ test("scheduled work shares one global package graph while keeping concurrent pr
 });
 
 for (const kind of ["app", "plugin"] as const) {
+  test(`${kind}: inspecting denied configuration does not reject readable directory entries`, async () => {
+    const f = fixture(kind + "-inspect-boundary", kind);
+    writeFileSync(join(f.projectDir, "notes.txt"), "readable");
+    writeFileSync(f.entry, `export async function read({body,context:{pinory}}) {
+      if(body.read) return pinory.files.request({action:'read',path:body.read});
+      return pinory.files.request({action:'inspect',paths:['','notes.txt','.pi','.pi/pinory']});
+    }`);
+    try {
+      const result = await f.call();
+      assert.deepEqual(result.entries.map((entry: any) => [entry.path, entry.canRead]),
+        [["", true], ["notes.txt", true], [".pi", false], [".pi/pinory", false]]);
+      assert.equal((await f.call({ read: "notes.txt" })).text, "readable");
+      await assert.rejects(f.call({ read: ".pi" }), /authorized directory roots|项目配置/);
+      const { writeSourcePermission } = await import("./security/source-permissions.ts");
+      writeSourcePermission(f.projectDir, { kind, id: "fixture" }, "project-config", "allow");
+      const allowed = await f.call();
+      assert.equal(allowed.entries[2].canRead, true);
+      assert.equal(allowed.entries[3].canRead, false, "Core authorization records stay protected");
+    } finally { await disposeExtensionModules(f.packagePath); }
+  });
+
   test(`${kind}: project-scoped disposal preserves another project's worker for a shared installation`, async () => {
     const a = fixture(kind + "-scope-a", kind), b = fixture(kind + "-scope-b", kind);
     const packagePath = join(root, "home/.pi", kind === "app" ? "apps" : "extensions", "fixture");
@@ -212,7 +236,7 @@ test("permission changes drain active work, restart only that project's extensio
   await disposeExtensionModules(f.packagePath);
 });
 
-test("unchanged package reload preserves peer views and assets while restarting their shared business worker", async () => {
+test("unchanged package reload preserves peer views and assets while restarting their shared worker", async () => {
   const f = fixture("peer-reload", "app");
   writeFileSync(f.entry, "let calls=0;export function read(){return {calls:++calls};}");
   setExtensionLifecycleCoordinator({
@@ -231,7 +255,7 @@ test("unchanged package reload preserves peer views and assets while restarting 
     assert.deepEqual(events, [{ type: "notification", notification: { method: "pinory/notifications/data-changed", params: {} } }]);
     assert.deepEqual(await f.call(), { calls: 1 });
     assert.notEqual(extensionModuleStatus(f.packagePath).instances[0]!.id, oldWorker);
-    assert.equal(extensionModuleStatus(f.packagePath).instances[0]!.views, 2);
+    assert.equal(extensionModuleStatus(f.packagePath).instances[0]!.leases, 0, "App pages do not own a Worker lease");
     await reloadAppInstance(f.projectDir, pc.instanceId);
     assert.equal(getAppConnection(phone.token).id, phone.instanceId);
     assert.deepEqual(await f.call(), { calls: 1 });
@@ -286,7 +310,7 @@ test("diagnostics retain bounded metadata and return independent snapshots", () 
   records[0]!.status = "failed"; assert.equal(extensionDiagnostics(root, root)[0]!.status, "succeeded");
 });
 
-test("only the last view releases its project's module; another project's view stays usable", async () => {
+test("closing App views keeps the bounded module cache and project disposal stays isolated", async () => {
   const a = fixture("view-release-a", "app"), b = fixture("view-release-b", "app");
   for (const f of [a, b]) writeFileSync(f.entry, "let calls=0;export function read(){return {calls:++calls};}");
   const one = openAppConnection(a.projectDir, "a", "fixture:main"), two = openAppConnection(a.projectDir, "a", "fixture:main");
@@ -295,18 +319,21 @@ test("only the last view releases its project's module; another project's view s
     await a.call(); await b.call();
     closeAppConnection(one.token); await delay(30);
     assert.equal((await a.call()).calls, 2);
-    assert.equal(extensionModuleStatus(a.packagePath).instances[0]!.views, 1);
+    assert.equal(extensionModuleStatus(a.packagePath).instances[0]!.leases, 0);
     closeAppConnection(two.token);
-    await waitUntil(async () => extensionModuleStatus(a.packagePath).instances.length === 0);
+    assert.equal(extensionModuleStatus(a.packagePath).instances.length, 1, "closing a view preserves its warm Worker");
     assert.equal((await b.call()).calls, 2);
-    assert.equal(extensionModuleStatus(b.packagePath).instances[0]!.views, 1);
-    // Reopen waits for old cleanup, then gets a fresh module graph.
+    assert.equal(extensionModuleStatus(b.packagePath).instances[0]!.leases, 0);
+    await disposeExtensionModules(a.packagePath);
+    assert.equal(extensionModuleStatus(a.packagePath).instances.length, 0);
+    assert.equal(extensionModuleStatus(b.packagePath).instances.length, 1, "disposing one project leaves the other project's Worker intact");
+    // Reopen after explicit disposal gets a fresh module graph.
     const reopened = openAppConnection(a.projectDir, "a", "fixture:main");
     try { assert.equal((await a.call()).calls, 1); } finally { closeAppConnection(reopened.token); }
   } finally { closeAppConnection(one.token); closeAppConnection(two.token); closeAppConnection(other.token); await disposeExtensionModules(); }
 });
 
-test("closing a view waits for a running request and for its response body to drain", async () => {
+test("closing a view keeps its Worker warm and drains an in-flight response before disposal", async () => {
   const f = fixture("close-stream", "app");
   writeFileSync(f.entry, `export function read(){return new Response(new ReadableStream({async start(c){c.enqueue(new TextEncoder().encode('first'));await new Promise(r=>setTimeout(r,100));c.enqueue(new TextEncoder().encode('last'));c.close();}}));}`);
   const view = openAppConnection(f.projectDir, "a", "fixture:main");
@@ -315,11 +342,12 @@ test("closing a view waits for a running request and for its response body to dr
   await delay(150); // The handler has ended, but the consumer has not drained the body.
   assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1);
   assert.equal(await response.text(), "firstlast");
-  await waitUntil(async () => extensionModuleStatus(f.packagePath).instances.length === 0);
+  assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1, "a completed response remains reusable during the App warm window");
   await disposeExtensionModules(f.packagePath);
+  await waitUntil(async () => extensionModuleStatus(f.packagePath).instances.length === 0);
 });
 
-test("background services keep a closed App running only until their stop completes", async () => {
+test("background services stop with their App and leave only the bounded module cache", async () => {
   const f = fixture("close-service", "app");
   writeFileSync(f.entry, "let active=false;export function start(){active=true;}export function stop(){active=false;}export function read(){return {active};}");
   const view = openAppConnection(f.projectDir, "a", "fixture:main"), service = await f.service();
@@ -327,8 +355,9 @@ test("background services keep a closed App running only until their stop comple
   assert.equal((await f.call()).active, true);
   assert.equal(extensionModuleStatus(f.packagePath).instances[0]!.backgroundContexts, 1);
   await service.stop("shutdown");
-  await waitUntil(async () => extensionModuleStatus(f.packagePath).instances.length === 0);
+  assert.equal(extensionModuleStatus(f.packagePath).instances[0]!.backgroundContexts, 0);
   await disposeExtensionModules(f.packagePath);
+  await waitUntil(async () => extensionModuleStatus(f.packagePath).instances.length === 0);
 });
 
 test("tool-only plugin modules expire after a bounded idle period", async context => {
@@ -342,8 +371,22 @@ test("tool-only plugin modules expire after a bounded idle period", async contex
   } finally { context.mock.timers.reset(); await disposeExtensionModules(f.packagePath); }
 });
 
+test("App module workers stay warm for the configured reuse window after the last call", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture("idle-app", "app");
+  writeFileSync(f.entry, "export function read(){return {ok:true};}");
+  try {
+    await f.call();
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1);
+    context.mock.timers.tick(APP_MODULE_IDLE_MS - 1);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1);
+    context.mock.timers.tick(2);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0);
+  } finally { context.mock.timers.reset(); await disposeExtensionModules(f.packagePath); }
+});
+
 for (const crash of [false, true]) test(`direct Node child and grandchild are reaped on ${crash ? "worker crash" : "extension disposal"}`, async () => {
-  const f = fixture(`external-children-${crash}`, "plugin");
+  const f = fixture(`external-children-${crash}`, crash ? "app" : "plugin");
   const entry = join(f.packagePath, "child.mjs");
   writeFileSync(entry, `import {spawn} from 'node:child_process';const grandchild=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});console.log(JSON.stringify({pid:process.pid,grandchild:grandchild.pid}));setInterval(()=>{},1000);`);
   writeFileSync(f.entry, `import {spawn} from 'node:child_process';import {once} from 'node:events';export async function read({body}){if(body.crash){setTimeout(()=>process.exit(2),30);return {};}const child=spawn(process.execPath,[${JSON.stringify(entry)}],{stdio:['ignore','pipe','ignore']});const [output]=await once(child.stdout,'data');child.stdout.resume();return JSON.parse(output.toString());}`);
@@ -353,10 +396,23 @@ for (const crash of [false, true]) test(`direct Node child and grandchild are re
     const result = await f.call(); pids.push(result.pid, result.grandchild);
     assert.ok(pids.every(alive));
     // A deliberate crash may close the transport before its final body drains.
-    if (crash) await f.call({ crash: true }).catch(error => { assert.match(String(error), /Worker RPC.*closed|Worker disconnected/); });
+    if (crash) await f.call({ crash: true }).catch(error => { assert.match(String(error), /Worker thread exited \(code=2\)/); });
     else await disposeExtensionModules(f.packagePath);
     await waitUntil(async () => pids.every(pid => !alive(pid)));
     assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0);
+    if (crash) {
+      await waitUntil(async () => extensionModuleStatus(f.packagePath).lastFailure?.code === "WORKER_THREAD_EXITED");
+      assert.equal(extensionModuleStatus(f.packagePath).lastFailure?.exitCode, 2);
+      assert.equal(extensionModuleStatus(f.packagePath).lastFailure?.backend, "local-thread");
+      assert.ok(extensionModuleStatus(f.packagePath).lastFailure?.threadId);
+      const view = openAppConnection(f.projectDir, "a", "fixture:main");
+      assert.equal(appDiagnostics(f.projectDir, view.instanceId).workerFailure?.code, "WORKER_THREAD_EXITED");
+      closeAppConnection(view.token);
+      const recovered = await f.call();
+      pids.push(recovered.pid, recovered.grandchild);
+      assert.ok(pids.slice(-2).every(alive), "a new explicit call starts a healthy Worker after a crash");
+      assert.equal(extensionModuleStatus(f.packagePath).lastFailure, undefined, "a healthy subsequent call clears the stale failure");
+    }
   } finally { await disposeExtensionModules(f.packagePath); for (const pid of pids) if (alive(pid)) try { process.kill(pid); } catch {} }
 });
 
@@ -375,4 +431,52 @@ test("finished commands release forgotten registrations in a long-lived plugin s
   const service = await f.service();
   try { await service.start(); assert.equal((await f.call()).completed, 34); }
   finally { await service.stop("shutdown"); await disposeExtensionModules(f.packagePath); }
+});
+
+test("releasing an App MCP module lease uses the remaining shared idle window", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture("mcp-module-idle", "app");
+  writeFileSync(f.entry, "export function read(){return {ok:true};}");
+  try {
+    await f.call();
+    const release = retainExtensionModules(f.projectDir, f.packagePath);
+    release(APP_MODULE_IDLE_MS - 1000);
+    context.mock.timers.tick(APP_MODULE_IDLE_MS - 1001);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1);
+    context.mock.timers.tick(2);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0, "MCP retention must not add a second full module-cache window");
+  } finally { context.mock.timers.reset(); await disposeExtensionModules(f.packagePath); }
+});
+
+test("an unexpected Worker exit blocks replacement until the old execution boundary is reaped", { timeout: 15_000 }, async t => {
+  const f = fixture("worker-exit-retirement", "app");
+  writeFileSync(f.entry, "let calls=0;export function read({body}){if(body.crash){setTimeout(()=>process.exit(2),30);return new Promise(()=>{});}return {calls:++calls};}");
+  const { LocalExtensionWorker } = await import("./extension-local-worker.ts");
+  const close = LocalExtensionWorker.prototype.close;
+  let releaseClose!: () => void, signalClosing!: () => void;
+  const closeGate = new Promise<void>(resolve => { releaseClose = resolve; });
+  const closing = new Promise<void>(resolve => { signalClosing = resolve; });
+  t.mock.method(LocalExtensionWorker.prototype, "close", function (this: object) {
+    signalClosing();
+    return closeGate.then(() => close.call(this as never));
+  });
+  let completed = false;
+  let replacement: Promise<unknown> | undefined;
+  try {
+    await assert.rejects(f.call({ crash: true }), /Worker thread exited \(code=2\)/);
+    await closing;
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0);
+    assert.equal(extensionModuleStatus(f.packagePath).retiring, 1);
+    replacement = f.call().then(value => { completed = true; return value; });
+    await delay(25);
+    assert.equal(completed, false, "the new Worker must wait for the previous Worker process tree to finish cleanup");
+    releaseClose();
+    assert.deepEqual(await replacement, { calls: 1 });
+    assert.equal(extensionModuleStatus(f.packagePath).retiring, 0);
+  } finally {
+    releaseClose();
+    t.mock.restoreAll();
+    await Promise.allSettled(replacement ? [replacement] : []);
+    await disposeExtensionModules(f.packagePath);
+  }
 });

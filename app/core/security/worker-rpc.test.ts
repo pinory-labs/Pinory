@@ -23,8 +23,41 @@ test("oversized worker input is rejected before host capabilities run", async ()
   try {
     const closed = new Promise<Error>(done => { host.onclose = done; });
     input.write("x".repeat(2048)); assert.match((await closed).message, /limit/); assert.equal(calls, 0);
-    await assert.rejects(host.call("anything"), /closed/);
+    await assert.rejects(host.call("anything"), /closed|limit/);
   } finally { host.close(); input.destroy(); output.destroy(); }
+});
+
+test("worker transport EOF preserves the owning process failure", async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  const worker = new WorkerRpc(input, output, () => {}, 1024, () => {
+    const error = new Error("Worker process exited (code=7, signal=none)");
+    error.name = "WorkerProcessExitedError";
+    return error;
+  });
+  try {
+    const request = worker.call("pending");
+    input.end();
+    await assert.rejects(request, error => error instanceof Error
+      && error.name === "WorkerProcessExitedError" && /code=7/.test(error.message));
+  } finally { worker.close(); input.destroy(); output.destroy(); }
+});
+
+test("worker transport EOF waits for the process exit result before closing the RPC", async () => {
+  const input = new PassThrough(), output = new PassThrough();
+  let reportExit!: (error: Error) => void;
+  let settled = false;
+  const exit = new Error("Worker process exited (code=9, signal=none)");
+  const exitResult = new Promise<Error>(resolve => { reportExit = resolve; });
+  const worker = new WorkerRpc(input, output, () => {}, 1024, () => exitResult);
+  try {
+    const request = worker.call("pending");
+    void request.then(() => { settled = true; }, () => { settled = true; });
+    input.end();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    reportExit(exit);
+    await assert.rejects(request, /code=9/);
+  } finally { worker.close(); input.destroy(); output.destroy(); }
 });
 
 test("waiting propagates through nested worker calls without spending either execution budget", async () => {

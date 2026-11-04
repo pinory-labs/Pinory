@@ -1,10 +1,10 @@
 import type { CollaborationPurpose, WorkspaceSource } from "./workspace-contract.ts";
 export type CollaborationSelection = { projects: Array<{ projectId: string; purpose: CollaborationPurpose }> };
-export type CollaborationAssignment = { key: string; projectId: string; instruction: string; dependsOn?: string[]; continueBranchId?: string; files?: string[] };
+export type CollaborationAssignment = { key: string; projectId: string; instruction: string; dependsOn?: string[]; continueBranchId?: string; resources?: string[] };
 export type CollaborationUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; requests: number };
 export type CollaborationBranch = {
   id: string; key: string; projectId: string; projectName: string; purpose: CollaborationPurpose; sessionId: string;
-  instruction: string; dependsOn: string[]; fingerprint: string; files?: string[];
+  instruction: string; dependsOn: string[]; fingerprint: string; resources?: string[];
   status: "queued" | "running" | "completed" | "failed" | "cancelled" | "needs_attention";
   result?: string; error?: string; usage: CollaborationUsage; updatedAt: number;
 };

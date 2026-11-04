@@ -21,7 +21,48 @@ $entrypointAlternatives = ($runtimeEntrypoints | ForEach-Object { [regex]::Escap
 # Entrypoints may be absolute, relative, or prefixed with .\; match whole arguments.
 $runtimePattern = $argumentStart + '(?:' + $rootPathPattern + '|\.\\)?(?:' + $entrypointAlternatives + ')' + $argumentEnd
 
-$processInventory = @(Get-CimInstance Win32_Process)
+# The development/release launcher asks only that its ports be free. Avoid a
+# full WMI process inventory on the normal cold-start path; inspect command
+# lines only when one of Pinory's ports is actually occupied.
+if ($RequireFreePorts) {
+  $apiPort = 30143
+  $configuredPort = 0
+  if ([int]::TryParse($env:PINORY_PORT, [ref]$configuredPort) -and $configuredPort -ge 1 -and $configuredPort -le 65535) {
+    $apiPort = $configuredPort
+  }
+  $initialBusyPorts = @([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
+    Where-Object { $_.Port -eq 30142 -or $_.Port -eq $apiPort } |
+    Select-Object -ExpandProperty Port -Unique)
+  if ($initialBusyPorts.Count -eq 0) { return }
+}
+
+$verifiedApiProcessIds = [System.Collections.Generic.HashSet[int]]::new()
+if ($RequireFreePorts -and $initialBusyPorts -contains $apiPort) {
+  $pinoryHomePath = if ([string]::IsNullOrWhiteSpace($env:PINORY_HOME)) { Join-Path $root 'userdata' }
+    elseif ([IO.Path]::IsPathRooted($env:PINORY_HOME)) { $env:PINORY_HOME }
+    else { Join-Path $root $env:PINORY_HOME }
+  $expectedAgentDir = [IO.Path]::GetFullPath((Join-Path $pinoryHomePath '.pi')).TrimEnd('\')
+  try {
+    $health = Invoke-RestMethod -Uri "http://127.0.0.1:$apiPort/api/health" -TimeoutSec 2
+    $reportedAgentDir = if ($health.agentDir) { [IO.Path]::GetFullPath([string]$health.agentDir).TrimEnd('\') } else { '' }
+    if ($health.status -eq 'ready' -and [string]::Equals($reportedAgentDir, $expectedAgentDir, [StringComparison]::OrdinalIgnoreCase)) {
+      foreach ($listener in @(Get-NetTCPConnection -State Listen -LocalPort $apiPort -ErrorAction SilentlyContinue)) {
+        [void]$verifiedApiProcessIds.Add([int]$listener.OwningProcess)
+      }
+    }
+  } catch { }
+}
+
+if ($RequireFreePorts) {
+  $listenerIds = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
+    Where-Object { $_.LocalPort -eq 30142 -or $_.LocalPort -eq $apiPort } |
+    Select-Object -ExpandProperty OwningProcess -Unique)
+  $processInventory = @($listenerIds | ForEach-Object {
+    Get-CimInstance Win32_Process -Filter ('ProcessId = ' + [int]$_) -ErrorAction SilentlyContinue
+  } | Where-Object { $_ })
+} else {
+  $processInventory = @(Get-CimInstance Win32_Process)
+}
 $processById = @{}
 foreach ($process in $processInventory) {
   $processById[[int]$process.ProcessId] = $process
@@ -41,6 +82,7 @@ $targets = @($processInventory | Where-Object {
   if ($_.Name -ne "node.exe" -and $_.Name -ne "cmd.exe") {
     return $false
   }
+  if ($verifiedApiProcessIds.Contains([int]$_.ProcessId)) { return $_.Name -eq 'node.exe' }
   $commandLineValue = $_.CommandLine
   if ($null -eq $commandLineValue) {
     $commandLineValue = ""
@@ -103,7 +145,7 @@ if ($RequireFreePorts) {
   $portDeadline = [DateTime]::UtcNow.AddSeconds(5)
   do {
     $busyPorts = @([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
-      Where-Object { $_.Port -eq 30142 -or $_.Port -eq 30143 } |
+      Where-Object { $_.Port -eq 30142 -or $_.Port -eq $apiPort } |
       Select-Object -ExpandProperty Port -Unique)
     if ($busyPorts.Count -eq 0 -or [DateTime]::UtcNow -ge $portDeadline) { break }
     Start-Sleep -Milliseconds 100

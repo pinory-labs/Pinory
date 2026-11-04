@@ -1,6 +1,8 @@
 import { packageMountTarget } from "./sandbox/mount-identity.ts";
 import { sandboxLayout } from "./sandbox/registry.ts";
 import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import type { SandboxMount } from "./sandbox/types.ts";
 import { dirname, join, resolve } from "node:path";
 import { appDir, buildDir } from "../paths.ts";
 import { extensionSdkMounts } from "./sandbox/sdk-mounts.ts";
@@ -10,19 +12,26 @@ import { WorkerRpc, type RpcHandler } from "./worker-rpc.ts";
 import { executionProjectPath } from "./sandbox/environment.ts";
 
 export type WorkerPlan = {
-  executable: string; args: string[]; cwd: string; mounts: Array<{ source: string; target: string }>;
+  executable: string; args: string[]; cwd: string; mounts: SandboxMount[];
   writableMounts?: Array<{ source: string; target: string }>;
   projectDir: string; pluginPath?: string; backend: import("./runner.ts").RunnerBackend;
 };
 
 /** Host-owned extension code and its shared dependencies; data mounts are allocated separately. */
-export function planExtensionCodeMounts(pluginPath: string, backend: import("./runner.ts").RunnerBackend): WorkerPlan["mounts"] {
+export function planExtensionCodeMounts(pluginPath: string, backend: import("./runner.ts").RunnerBackend,
+  packageIdentity = pluginPath, dependencyModulesPath?: string): WorkerPlan["mounts"] {
   const filesystem = sandboxLayout(backend).filesystem;
-  return [{ source: pluginPath, target: filesystem === "mapped" ? packageMountTarget(pluginPath) : pluginPath },
+  const packageTarget = filesystem === "mapped" ? packageMountTarget(packageIdentity) : pluginPath;
+  return [{ source: pluginPath, target: packageTarget },
+    ...(dependencyModulesPath ? [{ source: dependencyModulesPath,
+      // Prepared packages contain this mountpoint. Keeping dependencies under
+      // their package also preserves npm file:/workspace links to vendor files.
+      target: filesystem === "mapped" ? `${packageTarget}/node_modules` : join(packageTarget, "node_modules") }] : []),
     ...extensionSdkMounts(filesystem)];
 }
 
-export function planRunnerWorker(projectDir: string, authorization: AuthorizedExecution, pluginPath?: string): WorkerPlan {
+export function planRunnerWorker(projectDir: string, authorization: AuthorizedExecution, pluginPath?: string,
+  workerPackagePath?: string, dependencyModulesPath?: string, packageFingerprint?: string): WorkerPlan {
   const constraints = authorization.result.snapshot.effectiveConstraints;
   const backend = resolveBackend(constraints.runner ?? "restricted-local", constraints, projectDir);
   const virtual = sandboxLayout(backend).filesystem === "mapped";
@@ -31,10 +40,17 @@ export function planRunnerWorker(projectDir: string, authorization: AuthorizedEx
   if (sandboxLayout(backend).compiledWorker && !existsSync(compiled)) throw new RunnerUnavailableError(backend, "请先构建 security-worker 运行代码");
   const useCompiled = sandboxLayout(backend).compiledWorker || !existsSync(source);
   const entry = useCompiled ? compiled : source;
-  const mounts = [{ source: dirname(entry), target: "/pinory/worker" }];
+  const mounts: SandboxMount[] = [{ source: dirname(entry), target: "/pinory/worker" }];
   // Linux container dependencies belong to its image. Windows pnpm junctions
   // and native modules must never be treated as portable Linux dependencies.
-  if (pluginPath) mounts.push(...planExtensionCodeMounts(pluginPath, backend));
+  if (pluginPath) mounts.push(...planExtensionCodeMounts(workerPackagePath ?? pluginPath, backend, pluginPath, dependencyModulesPath));
+  if (backend === "container" && packageFingerprint) {
+    const token = randomUUID();
+    for (const mount of mounts) {
+      if (mount.source === workerPackagePath) mount.preparedArtifact = { token, fingerprint: packageFingerprint };
+      else if (mount.source === dependencyModulesPath) mount.preparedArtifact = { token };
+    }
+  }
   // Non-virtual platforms retain their host paths, read-only in the macOS profile.
   if (!virtual) for (const mount of mounts) mount.target = mount.source;
   return {
@@ -50,16 +66,87 @@ export function planRunnerWorker(projectDir: string, authorization: AuthorizedEx
 export class RunnerWorker {
   private readonly managed: ManagedExecutionProcess;
   readonly rpc: WorkerRpc;
-  onclose?: () => void;
+  private closeListener?: (error: Error) => void;
+  private closeError?: Error;
+  get onclose(): ((error: Error) => void) | undefined { return this.closeListener; }
+  set onclose(listener: ((error: Error) => void) | undefined) {
+    this.closeListener = listener;
+    if (listener && this.closeError) queueMicrotask(() => listener(this.closeError!));
+  }
   onstderr?: (chunk: string) => void;
   private closing?: Promise<void>;
-  private constructor(managed: ManagedExecutionProcess, handler: RpcHandler, limit: number) {
+  private intentionalClose = false;
+  private exit?: { code: number | null; signal: NodeJS.Signals | null };
+  private processClosed: Promise<void>;
+  private unavailableArtifact = false;
+  private artifactOutput = "";
+  private resolveProcessClosed!: () => void;
+  private constructor(managed: ManagedExecutionProcess, handler: RpcHandler, limit: number, artifactToken?: string) {
     this.managed = managed;
-    this.rpc = new WorkerRpc(managed.child.stdout, managed.child.stdin, handler, limit);
-    this.rpc.onclose = () => { this.onclose?.(); void this.close(); };
-    managed.child.stderr.on("data", chunk => this.onstderr?.(String(chunk)));
-    managed.child.once("close", () => this.rpc.close());
+    this.processClosed = new Promise(resolve => { this.resolveProcessClosed = resolve; });
+    managed.child.once("exit", (code, signal) => { this.exit = { code, signal }; });
+    if (managed.child.exitCode !== null || managed.child.signalCode !== null)
+      this.exit = { code: managed.child.exitCode, signal: managed.child.signalCode };
+    this.rpc = new WorkerRpc(managed.child.stdout, managed.child.stdin, handler, limit, () => this.waitForDisconnectError());
+    this.rpc.onclose = error => {
+      if (!this.intentionalClose) this.notifyClosed(this.withProcessContext(error));
+      void this.close();
+    };
+    managed.child.stderr.on("data", chunk => {
+      if (artifactToken && !this.unavailableArtifact) {
+        this.artifactOutput = (this.artifactOutput + String(chunk)).slice(-256);
+        this.unavailableArtifact = this.artifactOutput.includes("PINORY_ARTIFACT_UNAVAILABLE:" + artifactToken);
+      }
+      this.onstderr?.(String(chunk));
+    });
+    managed.child.once("close", (code, signal) => {
+      if (!this.exit) this.exit = { code, signal };
+      this.resolveProcessClosed();
+      this.rpc.close(this.disconnectedError());
+    });
     managed.child.once("error", error => this.rpc.close(error));
+  }
+  private notifyClosed(error: Error): void {
+    if (this.closeError) return;
+    this.closeError = error;
+    this.closeListener?.(error);
+  }
+  private disconnectedError(): Error {
+    if (this.intentionalClose) return new Error("Worker RPC closed");
+    if (this.unavailableArtifact) return Object.assign(new Error("Prepared extension artifact is no longer available"),
+      { code: "PREPARED_ARTIFACT_UNAVAILABLE" });
+    const exit = this.exit ?? (this.managed.child.exitCode !== null || this.managed.child.signalCode !== null
+      ? { code: this.managed.child.exitCode, signal: this.managed.child.signalCode } : undefined);
+    if (!exit) {
+      const error = new Error(`Worker output closed while its process was still running (backend=${this.managed.backend}, pid=${this.pid ?? "unknown"})`);
+      error.name = "WorkerTransportClosedError";
+      Object.assign(error, { code: "WORKER_OUTPUT_CLOSED", backend: this.managed.backend, pid: this.pid });
+      return error;
+    }
+    const error = new Error(`Worker process exited (code=${exit.code ?? "unknown"}, signal=${exit.signal ?? "none"})`);
+    error.name = "WorkerProcessExitedError";
+    Object.assign(error, { code: "WORKER_PROCESS_EXITED", exitCode: exit.code, signal: exit.signal,
+      backend: this.managed.backend, pid: this.pid });
+    return error;
+  }
+  private withProcessContext(error: Error): Error {
+    const details = error as Error & { code?: unknown; backend?: unknown; pid?: unknown };
+    if (details.backend && details.pid) return error;
+    const enriched = new Error(error.message, { cause: error });
+    enriched.name = error.name;
+    Object.assign(enriched, {
+      ...(typeof details.code === "string" ? { code: details.code } : { code: "WORKER_TRANSPORT_ERROR" }),
+      backend: this.managed.backend,
+      pid: this.pid
+    });
+    return enriched;
+  }
+  private async waitForDisconnectError(): Promise<Error> {
+    if (this.intentionalClose) return new Error("Worker RPC closed");
+    await Promise.race([this.processClosed, new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 1000); timer.unref();
+    })]);
+    return this.disconnectedError();
   }
   get pid(): number | undefined { return this.managed.processPid ?? this.managed.child.pid; }
   static async start(broker: CapabilityBroker, authorization: AuthorizedExecution, plan: WorkerPlan, handler: RpcHandler): Promise<RunnerWorker> {
@@ -70,9 +157,11 @@ export class RunnerWorker {
       executable: plan.executable, arguments: plan.args, cwd: plan.cwd, readOnlyMounts: plan.mounts, writableMounts: plan.writableMounts,
       authorization: pinnedAuthorization, constraints, persistentService: true
     });
-    return new RunnerWorker(managed, handler, Math.min(16 * 1024 * 1024, authorization.result.snapshot.effectiveConstraints.maxOutputBytes ?? 4 * 1024 * 1024));
+    return new RunnerWorker(managed, handler, Math.min(16 * 1024 * 1024, authorization.result.snapshot.effectiveConstraints.maxOutputBytes ?? 4 * 1024 * 1024),
+      plan.mounts.find(mount => mount.preparedArtifact)?.preparedArtifact?.token);
   }
   close(): Promise<void> {
+    this.intentionalClose = true;
     if (!this.closing) this.closing = this.managed.terminate().finally(() => this.rpc.close());
     return this.closing;
   }

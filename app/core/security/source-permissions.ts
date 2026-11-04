@@ -30,6 +30,7 @@ export function writeSourcePermission(projectDir:string,source:PermissionSource,
 export function writeSourcePermissions(projectDir:string,source:PermissionSource,changes:Partial<Record<PermissionCategory,SourcePermissionChoice>>) {
   if(!source||!["agent","app","plugin"].includes(source.kind)||!/^[\w.-]{1,180}$/.test(source.id)||source.kind==="agent"&&source.id!=="project-agent")throw new Error("权限来源无效");
   const entries=Object.entries(changes) as [PermissionCategory,SourcePermissionChoice][];
+  if(source.kind==='agent'&&entries.some(([category])=>category==='project-config'))throw new Error("项目配置权限仅适用于 App 和插件");
   for(const [category,choice] of entries)if(!Object.values(permissionCategories).includes(category)||!["default","allow","ask","deny"].includes(choice))throw new Error("权限选项无效");
   const data=structuredClone(readSourcePermissions(projectDir)),key=permissionSourceKey(permissionSourceOwner(source));
   for(const [category,choice] of entries){

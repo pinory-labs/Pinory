@@ -25,7 +25,7 @@ export function createRunnerNetworkMcpConnection(config: UiMcpServerConfig, proj
           else throw new Error("Network worker cannot call host capabilities");
         });
         if (closed) { await worker.close(); throw new Error("MCP connection closed while starting"); }
-        worker.onclose = () => { closed = true; connection.onclose?.(); };
+        worker.onclose = error => { closed = true; connection.onclose?.(error); };
         worker.onstderr = chunk => connection.onstderr?.(chunk);
         await worker.rpc.call("network.init", { config }, { timeoutMs: config.connectionTimeoutMs ?? 15_000 });
         await worker.rpc.call("network.connect", undefined, { timeoutMs: config.connectionTimeoutMs ?? 15_000 });

@@ -1,1 +1,1 @@
-export function watchAppFiles(paths: string[], changed: () => void): () => void;
+export function watchAppFiles(paths: string[], changed: () => void, options?: { ignoredDirectories?: string[] }): () => void;

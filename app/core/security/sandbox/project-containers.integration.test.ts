@@ -106,8 +106,13 @@ test("real project environment supports concurrent sessions, reuse and independe
     const appPrincipal = { ...b, chain: [...b.chain, { kind: "app" as const, id: "pinory-browser" }] };
     broker.addGrant({ scope: "session", sessionId: "b", principalId: "pinory-browser", capability: "process.exec", effect: "allow" });
     const appCapability = { ...capability, principal: appPrincipal, constraints: { ...constraints, extensionStorage: { id: "pinory-browser", kind: "app" as const, packagePath: packageRoot, data } } };
+    const appScript = [
+      "const fs=require('node:fs'),path=require('node:path'),dirs=JSON.parse(process.env.PINORY_DATA_DIRS);",
+      "fs.mkdirSync(dirs.project,{recursive:true});fs.writeFileSync(path.join(dirs.project,'supervisor-mount-proof.txt'),'written');",
+      "console.log(JSON.stringify({hostname:require('node:os').hostname(),project:process.env.PINORY_PROJECT_DIR,cwd:process.cwd(),projectSettingsVisible:fs.existsSync('/workspace/.pi/settings.json'),privateSourceDescriptorVisible:fs.readdirSync('/proc/self/fd').some(fd=>{try{const p=fs.readlinkSync('/proc/self/fd/'+fd);return ['/workspace/.pi','/pinory/resources','/pinory/extension-data','/pinory/host-roots'].some(root=>p===root||p.startsWith(root+'/'))}catch{return false}}),otherExtensionDataVisible:fs.existsSync('/workspace/.pi/data/skill.fixture-skill'),dataWrite:fs.readFileSync(path.join(dirs.project,'supervisor-mount-proof.txt'),'utf8')}));"
+    ].join("");
     const appPlan = await prepareExtensionCommand({ projectDir: root, extensionId: "pinory-browser", extensionKind: "app", packageRoot,
-      command: "node", args: ["-e", "const fs=require('node:fs');console.log(JSON.stringify({hostname:require('node:os').hostname(),project:process.env.PINORY_PROJECT_DIR,cwd:process.cwd(),projectSettingsVisible:fs.existsSync('/workspace/.pi/settings.json'),otherExtensionDataVisible:fs.existsSync('/workspace/.pi/data/skill.fixture-skill')}))"],
+      command: "node", args: ["-e", appScript],
       cwd: packageRoot, authorization: { request: appCapability, result: broker.assert(appCapability) } });
     const appResult = await runner.run(extensionExecutionRequest(appPlan));
     t.diagnostic("App isolation task completed");
@@ -115,8 +120,35 @@ test("real project environment supports concurrent sessions, reuse and independe
     assert.equal(JSON.parse(appResult.stdout).hostname, first.stdout.trim());
     assert.equal(JSON.parse(appResult.stdout).project, "/workspace");
     assert.equal(JSON.parse(appResult.stdout).projectSettingsVisible, false, "Apps cannot read the project's .pi settings");
+    assert.equal(JSON.parse(appResult.stdout).privateSourceDescriptorVisible, false, "Supervisor source descriptors must not survive in the App process");
     assert.equal(JSON.parse(appResult.stdout).otherExtensionDataVisible, false, "Apps cannot read another extension's allocated data");
+    assert.equal(JSON.parse(appResult.stdout).dataWrite, "written", "Apps can access their own data after the project .pi tree is hidden");
+    assert.equal(readFileSync(join(data.project!, "supervisor-mount-proof.txt"), "utf8"), "written");
     assert.match(JSON.parse(appResult.stdout).cwd, /^\/pinory\/packages\//);
+    mkdirSync(join(root, ".pi", "pinory"), { recursive: true });
+    writeFileSync(join(root, ".pi", "pinory", "authority.json"), "host-owned");
+    const configurationScript = [
+      "const fs=require('node:fs'),cp=require('node:child_process');",
+      "fs.writeFileSync('/workspace/.pi/config-proof.json','allowed');",
+      "const child=cp.spawnSync(process.execPath,['-e',`const fs=require('node:fs');try{fs.renameSync('/workspace/.pi','/workspace/.pi-moved');fs.renameSync('/workspace/.pi-moved','/workspace/.pi');console.log('renamed')}catch(e){console.log(e.code)}`],{encoding:'utf8'});",
+      "if(child.status!==0)throw Error(child.stderr);",
+      "console.log(JSON.stringify({settingsVisible:fs.existsSync('/workspace/.pi/settings.json'),authorityVisible:fs.existsSync('/workspace/.pi/pinory/authority.json'),rename:child.stdout.trim()}));"
+    ].join("");
+    broker.setPolicy({ ...broker.getPolicy(), sourcePermissions: { "app:pinory-browser": { "project-config": "allow" } } });
+    const configuredPlan = await prepareExtensionCommand({ projectDir: root, extensionId: "pinory-browser", extensionKind: "app", packageRoot,
+      command: "node", args: ["-e", configurationScript], cwd: packageRoot,
+      authorization: { request: appCapability, result: broker.assert(appCapability) } });
+    const configured = await runner.run(extensionExecutionRequest(configuredPlan));
+    assert.equal(configured.code, 0, configured.stderr);
+    const configuration = JSON.parse(configured.stdout);
+    assert.equal(configuration.settingsVisible, true, "the configuration grant exposes the project's .pi contents");
+    assert.equal(configuration.authorityVisible, false, "the configuration grant never exposes Core authority records");
+    assert.equal(configuration.rename, "EBUSY", "an App child process cannot replace the parent of Core authority records");
+    assert.equal(readFileSync(join(root, ".pi", "pinory", "authority.json"), "utf8"), "host-owned");
+    assert.equal(readFileSync(join(root, ".pi", "config-proof.json"), "utf8"), "allowed");
+    assert.equal(projectContainers.status().find(entry => entry.project === root)?.name, container.name,
+      "granting project configuration does not rebuild the project container");
+    broker.setPolicy({ ...broker.getPolicy(), sourcePermissions: {} });
     if (data.global) {
       const globalResult = await runner.run({ ...extensionExecutionRequest(appPlan), cwd: data.global });
       assert.equal(globalResult.code, 0, globalResult.stderr);
@@ -138,7 +170,14 @@ test("real project environment supports concurrent sessions, reuse and independe
       arguments: ["-e", "const fs=require('node:fs'),os=require('node:os');console.log(JSON.stringify({visible:fs.readFileSync(process.argv[1],'utf8'),private:fs.existsSync(process.argv[2]),userdataEntries:fs.readdirSync('/pinory/userdata').length,hostRootEntries:fs.readdirSync('/pinory/host-roots').length,interfaces:Object.keys(os.networkInterfaces())}))",
         shareTarget + "/visible.txt", shareTarget + "/.pi/private.txt"], readOnlyMounts: [{ source: sharedRoot, target: shareTarget }] });
     assert.equal(sharedRead.code, 0, sharedRead.stderr);
-    assert.deepEqual(JSON.parse(sharedRead.stdout), { visible: "visible", private: false, userdataEntries: 0, hostRootEntries: 0, interfaces: ["lo"] });
+    assert.deepEqual(JSON.parse(sharedRead.stdout), { visible: "visible", private: true, userdataEntries: 0, hostRootEntries: 0, interfaces: ["lo"] });
+    assert.equal(existsSync(join(sharedRoot, ".git")), false, "readonly sharing must not create a missing path in the original");
+    writeFileSync(join(sharedRoot, ".git"), "gitdir: /private/repository");
+    const sharedMetadata = await runner.run({ ...command("", b),
+      arguments: ["-e", "const fs=require('node:fs');let git;try{git=fs.readFileSync(process.argv[1]+'/.git','utf8')}catch(e){if(!['EACCES','EPERM'].includes(e.code))throw e;git=''}console.log(JSON.stringify({private:fs.existsSync(process.argv[1]+'/.pi/private.txt'),git}))", shareTarget],
+      readOnlyMounts: [{ source: sharedRoot, target: shareTarget }] });
+    assert.equal(sharedMetadata.code, 0, sharedMetadata.stderr);
+    assert.deepEqual(JSON.parse(sharedMetadata.stdout), { private: true, git: "gitdir: /private/repository" }, "the selected shared directory is exposed as-is to the receiving project");
     const nestedNamespace = await runner.run(command("const r=require('node:child_process').spawnSync('/usr/bin/unshare',['--user','--map-root-user','true']);if(r.error)throw r.error;console.log(r.status)", appPrincipal));
     assert.equal(nestedNamespace.code, 0, nestedNamespace.stderr);
     assert.notEqual(nestedNamespace.stdout.trim(), "0", "an App cannot create a nested user namespace");
@@ -146,7 +185,7 @@ test("real project environment supports concurrent sessions, reuse and independe
       arguments: ["-e", "const fs=require('node:fs');fs.writeFileSync(process.argv[1],'written-by-app');console.log(fs.existsSync(process.argv[2]))",
         shareTarget + "/visible.txt", shareTarget + "/.pi/private.txt"], writableMounts: [{ source: sharedRoot, target: shareTarget }] });
     assert.equal(sharedWrite.code, 0, sharedWrite.stderr);
-    assert.equal(sharedWrite.stdout.trim(), "false", "a writable business share still hides the shared project's .pi");
+    assert.equal(sharedWrite.stdout.trim(), "true", "a writable share exposes its complete selected directory");
     assert.equal(readFileSync(join(sharedRoot, "visible.txt"), "utf8"), "written-by-app", "authorized writes reach the original shared directory");
     writeFileSync(join(sharedRoot, "late.txt"), "arrived after container start");
     const sharedUpdate = await runner.run({ ...command("console.log(require('node:fs').readFileSync(process.argv[1],'utf8'))", b),
@@ -165,8 +204,58 @@ test("real project environment supports concurrent sessions, reuse and independe
     assert.equal(projectContainers.status().find(entry => entry.project === root)?.activeTasks, 1,
       "policy changes can run while a long-lived task remains connected");
   } finally {
-    await shmOwner?.terminate(); await long?.terminate(); await projectContainers.closeProject(root);
+    await shmOwner?.terminate(); await long?.terminate(); await projectContainers.removeProject(root);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("different projects run concurrently in separate persistent containers", {
+  skip: !available ? "No container runtime configured" : !testImage ? "Set PINORY_TEST_SUPERVISOR_IMAGE to an isolated test image" : false,
+  timeout: 90000
+}, async t => {
+  mkdirSync(dirname(globalSettingsFile), { recursive: true });
+  if (!existsSync(globalSettingsFile)) writeFileSync(globalSettingsFile, "{}");
+  const parent = mkdtempSync(join(tmpdir(), "pinory-parallel-projects-"));
+  const roots = [join(parent, "project-a"), join(parent, "project-b")];
+  const markers = roots.map(root => join(root, ".pi", "concurrent-ready"));
+  for (const [index, root] of roots.entries()) {
+    mkdirSync(join(root, ".pi"), { recursive: true });
+    writeFileSync(join(root, ".pi", "settings.json"), "{}");
+    writeFileSync(join(root, "project-id"), `project-${index + 1}`);
+  }
+  const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy(roots) });
+  const runner = new ExecutionRunner(broker);
+  const constraints = (root: string) => ({ runner: "isolated-strict" as const, roots: [root],
+    globalAccess: "read" as const, network: "deny" as const, containerImage: testImage!, timeoutMs: 30000 });
+  const principals = roots.map((root, index) => {
+    const sessionId = `project-${index + 1}`;
+    broker.addGrant({ scope: "session", sessionId, principalId: "fixture", capability: "process.exec", effect: "allow" });
+    return createSystemPrincipal({ projectId: root, projectPath: root, sessionId,
+      chain: [{ kind: "user", id: "fixture" }] });
+  });
+  const command = (index: number) => ({ executable: "node", arguments: ["-e",
+    "const fs=require('node:fs'),os=require('node:os');fs.writeFileSync('.pi/concurrent-ready',os.hostname()+':'+fs.readFileSync('project-id','utf8'));setInterval(()=>{},1000)"],
+    cwd: roots[index]!, principal: principals[index]!, constraints: constraints(roots[index]!) });
+  const tasks: Array<Awaited<ReturnType<ExecutionRunner["start"]>>> = [];
+  try {
+    await Promise.all(roots.map((_, index) => runner.start(command(index)).then(task => { tasks.push(task); })));
+    const deadline = Date.now() + 30000;
+    while (!markers.every(existsSync) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(markers.every(existsSync), "both project tasks should become active concurrently");
+    const identities = markers.map(marker => readFileSync(marker, "utf8"));
+    assert.match(identities[0]!, /:project-1$/);
+    assert.match(identities[1]!, /:project-2$/);
+    assert.notEqual(identities[0]!.split(":", 1)[0], identities[1]!.split(":", 1)[0],
+      "each project's command must run in a different container");
+    const environments = roots.map(root => projectContainers.status().find(entry => entry.project === root));
+    assert.ok(environments.every(Boolean));
+    assert.notEqual(environments[0]!.name, environments[1]!.name);
+    assert.ok(environments.every(entry => entry!.activeTasks === 1), "both project containers should have a live task lease");
+    t.diagnostic("two projects ran at the same time in separate persistent containers");
+  } finally {
+    await Promise.all(tasks.map(task => task.terminate()));
+    await Promise.all(roots.map(root => projectContainers.removeProject(root)));
+    rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -209,7 +298,7 @@ test("root socket deployment keeps the task inside its reduced Supervisor bounda
     assert.equal(readFileSync(join(root, ".pi", "settings.json"), "utf8"), "{}");
     assert.equal(readFileSync(join(root, "root-supervisor-proof"), "utf8"), "ok");
   } finally {
-    await projectContainers.closeProject(root);
+    await projectContainers.removeProject(root);
     rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

@@ -81,6 +81,35 @@ test("explicit source deny beats remembered grants, builtin and trusted bypass",
   assert.equal(fresh.authorize(markBuiltin(request(root))).effect, "ask");
 });
 
+test("project configuration requires explicit originating extension grants and preserves caller ceilings", () => {
+  const root = fixture(), policy = createDefaultSecurityPolicy([root]);
+  policy.approvalMode = "trusted";
+  const configRequest: CapabilityRequest = { ...request(root), capability: "fs.write",
+    resource: { kind: "path", path: join(root, ".pi/settings.json"), access: "write" } };
+  assert.equal(evaluateCapabilityRequest(markBuiltin(configRequest), { policy }).effect, "deny");
+  setSourcePermission(root, source, "project-config", "allow");
+  policy.sourcePermissions = readSourcePermissions(root);
+  assert.equal(evaluateCapabilityRequest(configRequest, { policy }).effect, "allow");
+  assert.equal(evaluateCapabilityRequest({ ...configRequest, constraints: { projectConfig: false } }, { policy }).effect, "deny");
+  assert.equal(evaluateCapabilityRequest({ ...configRequest, constraints: { readOnly: true } }, { policy }).effect, "deny");
+  const nested = { ...configRequest, principal: createSystemPrincipal({ projectId: root, projectPath: root,
+    chain: [{ kind: "app", id: "origin" }, { kind: "runtime", id: "pinory-runtime" }, source] }) };
+  assert.equal(evaluateCapabilityRequest(nested, { policy }).effect, "deny", "calling an Agent cannot shed the App origin");
+  setSourcePermission(root, { kind: "app", id: "origin" }, "project-config", "allow");
+  policy.sourcePermissions = readSourcePermissions(root);
+  assert.equal(evaluateCapabilityRequest(nested, { policy }).effect, "allow");
+  for (const path of [root, join(root, ".pi"), join(root, ".pi/pinory/source-permissions.json")]) {
+    assert.equal(evaluateCapabilityRequest({ ...nested, operation: "workspace.delete", resource: { kind: "path", path, access: "write" } }, { policy }).effect, "deny");
+  }
+  const agent = { ...configRequest, principal: createSystemPrincipal({ projectId: root, projectPath: root,
+    chain: [{ kind: "runtime", id: "pinory-runtime" }] }) };
+  assert.equal(evaluateCapabilityRequest(agent, { policy }).effect, "allow");
+  assert.throws(() => setSourcePermission(root, { kind: "agent", id: "project-agent" }, "project-config", "allow"), /仅适用于/);
+  setSourcePermission(root, source, "project-config", "deny");
+  policy.sourcePermissions = readSourcePermissions(root);
+  assert.equal(evaluateCapabilityRequest(configRequest, { policy }).effect, "deny");
+});
+
 test("allow never bypasses hard boundaries, readonly constraints, roots or dangerous commands", () => {
   const root = fixture(), policy = createDefaultSecurityPolicy([root]);
   policy.sourcePermissions = { "plugin:fixture": { system: "allow", "files-write": "allow", execution: "allow" } };
@@ -148,11 +177,11 @@ test("project-scoped sources can cooperate; denied cooperation still blocks acce
   setSourcePermission(a,app,"agent-cooperation","allow");
   let calls=0;
   const manager=new CollaborationManager(join(a,"tasks"),async(task,branch)=>{calls++;manager.checkExecution(task.id,branch.id,b);return "done";});
-  const task=manager.create(caller,{projects:[{projectId:pb.id,purpose:"read"}]},"project-files","read task");
+  const task=await manager.create(caller,{projects:[{projectId:pb.id,purpose:"read"}]},"project-files","read task");
   const result=await manager.dispatch(task.id,caller,[{key:"one",projectId:pb.id,instruction:"inspect"}]);
   assert.equal(result.status,"completed",JSON.stringify(result));assert.equal(calls,1);
   setSourcePermission(a,app,"agent-cooperation","deny");
-  assert.throws(()=>manager.create(caller,{projects:[{projectId:pb.id,purpose:"read"}]},"denied","read task",true),/禁止/);
+  await assert.rejects(manager.create(caller,{projects:[{projectId:pb.id,purpose:"read"}]},"denied","read task",true),/禁止/);
 });
 
 test("registered Agents cooperate in foreground and background without invitation approvals", async () => {
@@ -161,12 +190,12 @@ test("registered Agents cooperate in foreground and background without invitatio
   const selection={projects:[{projectId:pb.id,purpose:"read" as const}]};
   await withSecurityContext({projectDir:a,background:true,taskId:"background-execution"},async()=>{
     const runtime=getSecurityRuntime(a);assert.equal(runtime.approvals.list().length,0);
-    const task=manager.create(caller,selection,"background","read");
+    const task=await manager.create(caller,selection,"background","read");
     const result=await withSecurityContext({projectDir:b,taskId:"target-execution"},()=>manager.dispatch(task.id,caller,[{key:"one",projectId:pb.id,instruction:"read"}]));
     assert.equal(result.status,"completed");
   });
   setSourcePermission(a,caller.source,'agent-cooperation','deny');
-  assert.ok(manager.create(caller,selection,"other-work","read"));
+  assert.ok(await manager.create(caller,selection,"other-work","read"));
   assert.equal(getSecurityRuntime(a).approvals.deferred().length,0);
 });
 

@@ -355,9 +355,16 @@ test("Apps share MCP, avoid periodic keepalive, release it after five idle minut
   assert.equal(methods.filter(method => method === "server/discover").length, discoveries + 1);
   assert.equal((await reopened.callTool({ name: "write-once" })).isError, undefined);
   closed = false; reopened.onclose = () => { closed = true; };
-  closeAppConnection(third.token);
+  closeAppConnection(third.token, { keepWarm: true });
+  assert.equal(closed, false, "closing a view keeps its ready runtime warm");
+  const fourth = openAppConnection(directory, "p", "runtime-lease:main");
+  t.after(() => closeAppConnection(fourth.token));
+  assert.equal(await appMcp(fourth.token), reopened, "reopening during the warm window reuses the MCP Worker");
+  closeAppConnection(fourth.token, { keepWarm: true });
+  t.mock.method(Date, "now", () => now + 1_000_002);
+  t.mock.timers.tick(30_000);
   for (let i = 0; i < 500 && !closed; i++) await delay(10);
-  assert.equal(closed, true, "closing the last view closes its runtime");
+  assert.equal(closed, true, "the maintenance timer releases a warm runtime after the idle window");
 });
 
 test("business update notifications work without MCP and stay within their project and App identity", async t => {

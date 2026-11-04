@@ -8,7 +8,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 process.chdir(root);
 const outputDir = resolve(root, "build/server");
 const manifestPath = resolve(outputDir, ".security-worker-build.json");
-const buildVersion = 1;
+const buildVersion = 2;
 const fixedInputs = ["scripts/build-security-worker.mjs", "package.json", "pnpm-lock.yaml"];
 
 const fileHash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -16,8 +16,8 @@ const readManifest = () => {
   try { return JSON.parse(readFileSync(manifestPath, "utf8")); } catch { return undefined; }
 };
 const isUpToDate = manifest => {
-  if (!manifest || manifest.version !== buildVersion || !Array.isArray(manifest.outputs) || !manifest.inputs ||
-      !manifest.outputs.every(file => existsSync(resolve(root, file)))) return false;
+  if (!manifest || manifest.version !== buildVersion || !Array.isArray(manifest.outputs) || !manifest.inputs || !manifest.outputHashes ||
+      !manifest.outputs.every(file => existsSync(resolve(root, file)) && fileHash(resolve(root, file)) === manifest.outputHashes[file])) return false;
   for (const [file, expected] of Object.entries(manifest.inputs)) {
     const path = resolve(root, file);
     if (!existsSync(path) || fileHash(path) !== expected) return false;
@@ -62,7 +62,8 @@ for (const file of Object.keys(result.metafile.inputs)) {
   if (existsSync(path)) inputs[relative] = fileHash(path);
 }
 const outputs = [...current].map(file => file.slice(root.length + 1).replaceAll("\\", "/")).sort();
-const manifest = JSON.stringify({ version: buildVersion, inputs, outputs }, null, 2) + "\n";
+const outputHashes = Object.fromEntries(outputs.map(file => [file, fileHash(resolve(root, file))]));
+const manifest = JSON.stringify({ version: buildVersion, inputs, outputs, outputHashes }, null, 2) + "\n";
 const temporaryManifest = `${manifestPath}.tmp-${process.pid}`;
 writeFileSync(temporaryManifest, manifest, "utf8");
 renameSync(temporaryManifest, manifestPath);

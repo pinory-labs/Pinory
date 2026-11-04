@@ -6,32 +6,34 @@ export type ContainerCommandResult = { code: number | null; stderr: string; stdo
 export type RunContainerCommand = (runtime: ContainerRuntime, args: string[], timeoutMs: number) => Promise<ContainerCommandResult>;
 
 /** All lifecycle probes are bounded and consume no project commands. */
-export const runContainerCommand: RunContainerCommand = (runtime, args, timeoutMs) => new Promise((resolve, reject) => {
-  const command = containerInvocation(runtime, args);
-  const child = spawn(command.executable, command.arguments, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-  let stderr = "", stdout = "", settled = false;
-  const finish = (result: ContainerCommandResult) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    resolve({ ...result, stdout });
-  };
-  const timer = setTimeout(() => {
-    try { child.kill(); } catch { /* The client may already have exited. */ }
-    child.stderr.destroy();
-    child.stdout.destroy();
-    finish({ code: null, stderr, timedOut: true });
-  }, timeoutMs);
-  child.stderr.on("data", chunk => { stderr = (stderr + String(chunk)).slice(-8192); });
-  child.stdout.on("data", chunk => { stdout = (stdout + String(chunk)).slice(-1024 * 1024); });
-  child.once("error", error => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    reject(error);
+export const runContainerCommand: RunContainerCommand = async (runtime, args, timeoutMs) => {
+  const command = await containerInvocation(runtime, args);
+  return await new Promise((resolve, reject) => {
+    const child = spawn(command.executable, command.arguments, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "", stdout = "", settled = false;
+    const finish = (result: ContainerCommandResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ ...result, stdout });
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* The client may already have exited. */ }
+      child.stderr.destroy();
+      child.stdout.destroy();
+      finish({ code: null, stderr, timedOut: true });
+    }, timeoutMs);
+    child.stderr.on("data", chunk => { stderr = (stderr + String(chunk)).slice(-8192); });
+    child.stdout.on("data", chunk => { stdout = (stdout + String(chunk)).slice(-1024 * 1024); });
+    child.once("error", error => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("close", code => finish({ code, stderr }));
   });
-  child.once("close", code => finish({ code, stderr }));
-});
+};
 
 /** Do not launch a container when its engine cannot even answer a host probe. */
 export async function assertContainerEngineReady(runtime: ContainerRuntime, run: RunContainerCommand = runContainerCommand): Promise<void> {

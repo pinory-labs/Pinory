@@ -148,7 +148,7 @@ function ensureRuntimeCommands(layout) {
   const resources = join(layout.root, "resources", "extension-runtime");
   const source = existsSync(join(resources, "runtime-command.mjs")) ? resources : dirname(fileURLToPath(import.meta.url));
   const node = resolveRuntimeInstallation(layout.runtime, "node")?.executable ?? process.execPath;
-  for (const name of ["runtime-command.mjs", "runtime-manager.mjs", "runtime-environment.mjs", "toolchain-manager.mjs"])
+  for (const name of ["runtime-lock.mjs", "runtime-command.mjs", "runtime-manager.mjs", "runtime-environment.mjs", "toolchain-manager.mjs", "package-fingerprint.mjs", "execution-paths.mjs"])
     update(name, readFileSync(join(source, name), "utf8"));
   // The bootstrap node must remain the real executable, never a dispatcher calling itself.
   for (const name of ["python", "python3", "pip", "pip3", "go", "cargo", "rustc", "rustdoc", "pinory-runtime"]) {

@@ -680,9 +680,9 @@ function stopMcpServer(server: ActiveMcpServer): Promise<void> {
 function observeMcpServer(server: ActiveMcpServer, handlers: { onClosed: (error?: string) => void }): void {
   const previousClose = server.connection.onclose;
   const previousError = server.connection.onerror;
-  server.connection.onclose = () => {
-    previousClose?.();
-    handlers.onClosed();
+  server.connection.onclose = error => {
+    previousClose?.(error);
+    handlers.onClosed(error?.message);
   };
   server.connection.onerror = (error) => {
     previousError?.(error);

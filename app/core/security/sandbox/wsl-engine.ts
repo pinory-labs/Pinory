@@ -1,35 +1,179 @@
 import { spawn } from "node:child_process";
-import { installedWslDistributions, resolveContainerEngine, wslDistributionVersion, wslExecutable, type ContainerEngine } from "./container-engine.ts";
+import { containerEngineIsHeld, holdContainerEngine, resolveContainerEngine, resolveWslDockerEngine, wslDistributionVersionAsync, wslExecutable, type ContainerEngine } from "./container-engine.ts";
 import { effectiveRunnerConfig } from "../runner-config.ts";
 import { RunnerUnavailableError } from "./types.ts";
 import { runContainerCommand } from "./container-command.ts";
 
 let preparation: Promise<ContainerEngine | undefined> | undefined;
+let preparingConfiguration: string | undefined;
+let prewarming: Promise<ContainerEngine | undefined> | undefined;
+let prewarmingConfiguration: string | undefined;
+let readyEngine: ContainerEngine | undefined;
+let processEngineHold: { engine: ContainerEngine; release: () => void } | undefined;
+let prewarmEngineHold: { engine: ContainerEngine; release: () => void } | undefined;
+let shuttingDown = false;
 
 /** Reuse the distribution's single Docker daemon; competing daemons overwrite bridge rules. */
 export function prepareWslEngine(): Promise<ContainerEngine | undefined> {
-  if (preparation) return preparation;
-  const current = prepareWslEngineOnce();
+  if (prewarming) return prewarming.then(() => prepareWslEngine());
+  const config = effectiveRunnerConfig();
+  if (process.platform === "win32" && config.runtime === "podman")
+    return Promise.reject(new RunnerUnavailableError("container", "Windows 项目隔离使用 WSL Docker Engine，请选择 Docker 或自动选择"));
+  const configuration = JSON.stringify([config.runtime, config.wslDistribution ?? ""]);
+  if (preparation) {
+    const current = preparation;
+    const currentConfiguration = preparingConfiguration;
+    return current.then(engine => currentConfiguration === configuration ? engine : prepareWslEngine());
+  }
+  const current = (async () => {
+    const selected = await resolveWslDockerEngine(config);
+    if (readyEngine && sameEngine(readyEngine, selected) && containerEngineIsHeld(readyEngine)) return readyEngine;
+    if (processEngineHold && !sameEngine(processEngineHold.engine, selected)) {
+      processEngineHold.release();
+      processEngineHold = undefined;
+    }
+    readyEngine = undefined;
+    return prepareWslEngineOnce(selected, config);
+  })().then(engine => {
+    if (engine) {
+      readyEngine = engine;
+      if (!processEngineHold || !sameEngine(processEngineHold.engine, engine) || !containerEngineIsHeld(engine)) {
+        processEngineHold?.release();
+        processEngineHold = { engine, release: holdContainerEngine(engine) };
+      }
+    }
+    return engine;
+  });
   preparation = current;
+  preparingConfiguration = configuration;
   void current.finally(() => {
-    if (preparation === current) preparation = undefined;
+    if (preparation === current) {
+      preparation = undefined;
+      preparingConfiguration = undefined;
+    }
   }).catch(() => {});
   return current;
 }
 
-async function prepareWslEngineOnce(): Promise<ContainerEngine | undefined> {
-  if (process.platform !== "win32") return resolveContainerEngine();
-  let engine = resolveContainerEngine();
+/** Warm an already configured WSL Docker engine without installing or changing anything. */
+export function prewarmWslEngine(): Promise<boolean> {
+  if (process.platform !== "win32" || shuttingDown) return Promise.resolve(false);
+  if (preparation) return preparation.then(() => prewarmWslEngine());
+  let config: ReturnType<typeof effectiveRunnerConfig>;
+  try { config = effectiveRunnerConfig(); } catch { return Promise.resolve(false); }
+  const configuration = JSON.stringify([config.runtime, config.wslDistribution ?? ""]);
+  if (prewarming) return prewarmingConfiguration === configuration
+    ? prewarming.then(Boolean)
+    : prewarming.then(() => prewarmWslEngine());
+
+  const current = prewarmWslEngineOnce(config);
+  prewarming = current;
+  prewarmingConfiguration = configuration;
+  void current.finally(() => {
+    if (prewarming === current) {
+      prewarming = undefined;
+      prewarmingConfiguration = undefined;
+    }
+  }).catch(() => {});
+  return current.then(Boolean);
+}
+
+/** Release the WSL keepalive during backend shutdown, after project leases stop. */
+export function releaseWslEngine(): void {
+  shuttingDown = true;
+  readyEngine = undefined;
+  prewarmEngineHold?.release();
+  prewarmEngineHold = undefined;
+  processEngineHold?.release();
+  processEngineHold = undefined;
+}
+
+/** Called after a Docker command proves the previously healthy daemon stopped responding. */
+export function invalidateWslEngine(runtime?: ContainerEngine): void {
+  if (!runtime || !readyEngine || sameEngine(readyEngine, runtime)) readyEngine = undefined;
+}
+
+function sameEngine(left: ContainerEngine, right?: ContainerEngine): boolean {
+  return Boolean(right && left.name === right.name && left.executable === right.executable && left.distribution === right.distribution);
+}
+
+async function prewarmWslEngineOnce(config: ReturnType<typeof effectiveRunnerConfig>): Promise<ContainerEngine | undefined> {
+  let engine: ContainerEngine | undefined;
+  try { engine = await resolveWslDockerEngine(config); } catch { return; }
+  if (!engine?.distribution) {
+    readyEngine = undefined;
+    processEngineHold?.release();
+    processEngineHold = undefined;
+    return;
+  }
+  if (readyEngine && sameEngine(readyEngine, engine) && containerEngineIsHeld(engine)) return engine;
+  if (readyEngine && !sameEngine(readyEngine, engine)) readyEngine = undefined;
+  if (processEngineHold && !sameEngine(processEngineHold.engine, engine)) {
+    processEngineHold.release();
+    processEngineHold = undefined;
+  }
+  try { if (await wslDistributionVersionAsync(engine.distribution) !== 2) return; }
+  catch { return; }
+
+  const release = holdContainerEngine(engine);
+  prewarmEngineHold = { engine, release };
+  let retained = false;
+  try {
+    const ready = await waitForWslDockerAvailability(
+      timeoutMs => runContainerCommand(engine, ["info", "--format", "{{.ServerVersion}}"], timeoutMs),
+      { shouldStop: () => shuttingDown }
+    );
+    if (!ready || shuttingDown) return;
+
+    processEngineHold?.release();
+    processEngineHold = { engine, release };
+    prewarmEngineHold = undefined;
+    readyEngine = engine;
+    retained = true;
+    return engine;
+  } catch {
+    return;
+  } finally {
+    if (!retained) {
+      if (prewarmEngineHold?.release === release) prewarmEngineHold = undefined;
+      release();
+    }
+  }
+}
+
+type EngineProbeResult = { code: number | null; stderr: string; timedOut?: boolean };
+
+export async function waitForWslDockerAvailability(
+  probe: (timeoutMs: number) => Promise<EngineProbeResult>,
+  options: { timeoutMs?: number; intervalMs?: number; shouldStop?: () => boolean } = {}
+): Promise<boolean> {
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  const intervalMs = options.intervalMs ?? 250;
+  const shouldStop = options.shouldStop ?? (() => false);
+  const deadline = Date.now() + timeoutMs;
+  while (!shouldStop()) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    const result = await probe(Math.min(3000, remaining));
+    if (result.code === 0 && !result.timedOut) return true;
+    if (/docker(?:\.exe)?: (?:not found|command not found)|command not found|The program ['"]docker['"] is currently not installed/i.test(result.stderr)) return false;
+    const pause = Math.min(intervalMs, deadline - Date.now());
+    if (pause > 0) await new Promise(resolvePause => setTimeout(resolvePause, pause));
+  }
+  return false;
+}
+
+async function prepareWslEngineOnce(engine: ContainerEngine | undefined, config: ReturnType<typeof effectiveRunnerConfig>): Promise<ContainerEngine | undefined> {
+  if (process.platform !== "win32") return resolveContainerEngine(config);
   if (!engine) {
-    const configured = effectiveRunnerConfig().wslDistribution;
+    const configured = config.wslDistribution;
     if (configured) throw new RunnerUnavailableError("container", "所选 WSL 发行版不存在：" + configured);
     // WSL itself may require Windows administrator setup/reboot. Report that step clearly.
     await executeWsl(["--install", "--distribution", "Ubuntu", "--no-launch"], "", 300000);
-    installedWslDistributions(true);
-    engine = resolveContainerEngine();
+    engine = await resolveWslDockerEngine(config);
   }
   if (!engine?.distribution) throw new RunnerUnavailableError("container", "请先安装并启用 WSL 2（wsl --install），完成 Windows 要求的重启后再准备环境。");
-  if (wslDistributionVersion(engine.distribution) !== 2)
+  if (await wslDistributionVersionAsync(engine.distribution) !== 2)
     throw new RunnerUnavailableError("container", "项目隔离需要 WSL 2，请先运行 wsl --set-version \"" + engine.distribution + "\" 2，再准备环境");
   const running = await runContainerCommand(engine, ["info", "--format", "{{.Containerd.Address}}"], 15000);
   if (running.code === 0 && running.stdout?.trim() === "/run/containerd/containerd.sock") return engine;

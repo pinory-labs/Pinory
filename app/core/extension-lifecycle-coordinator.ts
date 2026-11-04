@@ -80,7 +80,7 @@ export async function importManagedResource(options: Pick<ResourceImportApplyOpt
 }
 
 /** Package and selected private data leave together and are restored together on failure. */
-export function removeManagedResource(options: {
+export async function removeManagedResource(options: {
   projectDir: string; kind: ManagedResourceKind; scope: ManagedResourceScope;
   resourceId: string; targetPath: string; dataPaths: string[]; validate: () => void;
 }): Promise<PluginTransactionResult> {
@@ -88,8 +88,8 @@ export function removeManagedResource(options: {
     extensionId: options.resourceId, extensionKind: options.kind === "app" ? "app" : "plugin", extensionPath: options.targetPath };
   const lifecycle = options.kind === "skill" ? undefined : requireCoordinator();
   return removePathTransaction({ targetPath: options.targetPath, additionalPaths: options.dataPaths, validate: options.validate,
-    stopResources: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
-    refresh: lifecycle ? async () => { await lifecycle.refresh(lifecycleOptions); } : undefined,
-    stopBeforeRollback: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
-    restoreAfterRollback: lifecycle ? () => lifecycle.restore(lifecycleOptions) : undefined });
+      stopResources: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
+      refresh: lifecycle ? async () => { await lifecycle.refresh(lifecycleOptions); } : undefined,
+      stopBeforeRollback: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
+      restoreAfterRollback: lifecycle ? () => lifecycle.restore(lifecycleOptions) : undefined });
 }

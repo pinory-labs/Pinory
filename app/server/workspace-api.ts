@@ -3,6 +3,7 @@ import { readJsonBody, sendJson } from "./http.ts";
 import { findProject, listProjects } from "../core/project-store.ts";
 import { workspaceAccess } from "../core/workspace-access.ts";
 import { discoverExtensionResources } from "../core/extension-discovery.ts";
+import { findExtensionResource } from "../core/extension-index.ts";
 import { agentDir } from "../core/paths.ts";
 import { readDefaultChatModel } from "../core/model-config.ts";
 import { readSettingsRecord } from "../core/extension-settings.ts";
@@ -52,18 +53,19 @@ export async function handleWorkspaceApi(request: IncomingMessage,response: Serv
       else throw new Error("不支持的协作操作");
       return;
     }
-    const resources=discoverExtensionResources({cwd:project.path,agentDir,includeDisabled:true,tolerateInvalid:true});
-    const source=(value:unknown):WorkspaceSource=>{const s=value as WorkspaceSource;if(s?.kind==="agent"&&s.id==="project-agent")return s;if(!s||!["app","plugin"].includes(s.kind)||!resources.some(r=>r.kind===s.kind&&r.manifest.id===s.id))throw new Error("权限来源不存在");return {kind:s.kind,id:s.id};};
+    const installationFor=(s:WorkspaceSource)=>s.kind==='agent'?undefined:findExtensionResource({cwd:project.path,agentDir,kind:s.kind,id:s.id,includeDisabled:true});
+    const source=(value:unknown):WorkspaceSource=>{const s=value as WorkspaceSource;if(s?.kind==="agent"&&s.id==="project-agent")return s;if(!s||!["app","plugin"].includes(s.kind)||!installationFor(s))throw new Error("权限来源不存在");return {kind:s.kind,id:s.id};};
     const changePermission = async (owner: WorkspaceSource, apply: () => void) => {
       if (owner.kind !== "app" && owner.kind !== "plugin") { apply(); return; }
       const extensionKind = owner.kind;
-      const installation = resources.find(item => item.kind === extensionKind && item.manifest.id === owner.id);
+      const installation = installationFor(owner);
       if (!installation) throw new Error("权限来源不存在");
       await withExtensionExecutionPolicyChange(project.path, installation.path,
         () => stopProjectExtensionServices(project.path, owner.id, extensionKind, "permission-change"), apply);
       scheduleProjectEntryServices(project, "reload");
     };
     if(request.method==="GET") {
+      const resources=discoverExtensionResources({cwd:project.path,agentDir,includeDisabled:true,tolerateInvalid:true});
       const runtime=getSecurityRuntime(project.path),policy=runtime.broker.getPolicy(),grants=runtime.broker.listGrants().filter(g=>!g.revokedAt&&(!g.expiresAt||Date.parse(g.expiresAt)>Date.now()));
       // Inspect installed metadata only: opening permissions must not start/unlock providers.
       const hasCredentials=resources.some(r=>r.scope==='system'&&r.enabled&&!r.error&&r.manifest.secretProvider);
@@ -72,7 +74,7 @@ export async function handleWorkspaceApi(request: IncomingMessage,response: Serv
         const key=permissionSourceKey(permissionSourceOwner(s)),saved=policy.sourcePermissions?.[key]??{};
         const owned=grants.filter(g=>g.owner&&permissionSourceKey(g.owner)===key);
         const installation=resources.find(r=>r.kind===s.kind&&r.manifest.id===s.id);
-        return categories.map(category=>{
+        return categories.filter(category=>s.kind!=='agent'||category!=='project-config').map(category=>{
           const entries=owned.filter(g=>(g.category??permissionCategory(g.capability))===category);
           const capabilities=Object.entries(permissionCategories).filter(([,c])=>c===category).map(([c])=>c as Capability);
           const allowed=capabilities.every(capability=>{
@@ -107,7 +109,7 @@ export async function handleWorkspaceApi(request: IncomingMessage,response: Serv
       }
       case "collaborationGrant":{
         const s=source(body.source);if(s.kind==="agent")throw new Error("聊天协作随消息一起提交");
-        const installation=resources.find(r=>r.kind===s.kind&&r.manifest.id===s.id)!.path;
+        const installation=installationFor(s)!.path;
         const manager=(await import("../core/collaboration.ts")).collaborationManager;
         sendJson(response,200,manager.prepare({projectId:project.id,sessionId:`extension:${s.id}`,source:s,installation},body.selection as import("../shared/collaboration.ts").CollaborationSelection));return;
       }
@@ -115,9 +117,9 @@ export async function handleWorkspaceApi(request: IncomingMessage,response: Serv
         if(!Array.isArray(body.participants))throw new Error("请选择参与项目");
         const participants=body.participants.map(v=>{const p=v as {projectId:string;access:"read"|"edit"};const target=findProject(p.projectId);if(!target)throw new Error("参与项目已不存在");return{projectId:target.id,projectPath:target.path,access:p.access};});
         if(!participants.some(p=>p.projectId===projectId))throw new Error("当前项目必须加入共享");
-        workspaceAccess.save(project.path,{id:typeof body.id==="string"?body.id:undefined,revision:body.revision as number|undefined,name:String(body.name??""),path:String(body.path??""),participants});break;
+        await workspaceAccess.save(project.path,{id:typeof body.id==="string"?body.id:undefined,revision:body.revision as number|undefined,name:String(body.name??""),path:String(body.path??""),participants});break;
       }
-      case "unshare":workspaceAccess.remove(project.path,String(body.id??""),Number(body.revision));break;
+      case "unshare":await workspaceAccess.remove(project.path,String(body.id??""),Number(body.revision));break;
       default:throw new Error("不支持的权限操作");
     }
     sendJson(response,200,{success:true});

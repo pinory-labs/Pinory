@@ -20,6 +20,8 @@ import { agentResourceReadPath, copyAgentResourceRead } from "./agent-resources.
 import { markInstalledPackageRead, installedPackageReadPath, installedExtensionPackagePath, copyInstalledPackageRead, verifiedExtensionPackage } from "./extension-code.ts";
 import { isStrictSandbox } from "./security/sandbox/registry.ts";
 import { isManagedRuntimeInstallation, markManagedRuntimeInstallation } from "./security/managed-resources.ts";
+import { isHostControlPath, isProjectConfigPath, projectConfigAllowed } from "./security/project-config.ts";
+import { readSourcePermissions } from "./security/source-permissions.ts";
 
 export type { ApprovalMode } from "../shared/permission-categories.ts";
 export { EXECUTION_CAPABILITIES, isExecutionCapability } from "../shared/execution-capabilities.ts";
@@ -123,7 +125,16 @@ export function evaluateExecutionRequest(
     if (request.capability === "file-write" && request.constraints?.unrestrictedLocalAgent !== true && pathInside(resourcesDir, resolved)) {
       return { effect: "deny", reason: "System resources are read-only" };
     }
+    if ((request.chain?.some(ref => ref.kind === "app" || ref.kind === "plugin")
+      || request.extensionKind === "app" || request.extensionKind === "plugin")
+      && isHostControlPath(request.projectDir, resolved, request.capability === "file-write", request.operation)) {
+      return { effect: "deny", reason: "宿主授权与运行记录只能通过 Pinory 管理接口修改" };
+    }
     if (isOwnDataOperation(request)) return { effect: "allow" };
+    if (isProjectConfigPath(request.projectDir, resolved) && request.constraints?.projectConfig === false
+      && !installedPackageReadPath(request) && !agentResourceReadPath(request)) {
+      return { effect: "deny", reason: "请先开启此扩展的“修改项目配置”权限" };
+    }
     const globalPath = pathInside(agentDir, resolved) || pathInside(resourcesDir, resolved);
     const globalDenied = globalPath && request.constraints?.globalAccess === "deny";
     const globalWriteDenied = globalPath && request.capability === "file-write" && request.constraints?.globalAccess !== "write";
@@ -266,6 +277,8 @@ function bindExecutionContext<T extends ExecutionContextRequest>(request: T): T 
     constraints = { ...inherited, ...desired, cwd: desired.cwd,
       runner: inherited.runner ?? desired.runner,
       readOnly: inherited.readOnly || desired.readOnly,
+      projectConfig: inherited.projectConfig === false || desired.projectConfig === false
+        ? false : desired.projectConfig ?? inherited.projectConfig,
       roots,
       network: inherited.network === "deny" ? "deny" : inherited.network === "proxy" ? "proxy" : desired.network ?? inherited.network,
       timeoutMs: minimum(inherited.timeoutMs, desired.timeoutMs), maxOutputBytes: minimum(inherited.maxOutputBytes, desired.maxOutputBytes),
@@ -295,6 +308,8 @@ export function applyExtensionStorageBoundary<T extends ExecutionContextRequest>
     && !(request.chain ?? []).some(item => ["app", "plugin", "skill"].includes(item.kind));
   const unrestrictedLocalAgent = isProjectAgentRequest
     && settings.executionMode === "host-unrestricted";
+  const projectConfig = request.constraints?.projectConfig !== false
+    && projectConfigAllowed(extensionPrincipals, extensionPrincipals.length ? readSourcePermissions(request.projectDir) : undefined);
   // All project code shares the project execution boundary.
   const globalAccess = request.constraints?.globalAccess === "deny" ? "deny"
     : request.constraints?.globalAccess === "read" ? "read"
@@ -340,7 +355,7 @@ export function applyExtensionStorageBoundary<T extends ExecutionContextRequest>
     }
   }
   // Always replace caller/parent storage, including on non-extension requests.
-  return { ...request, constraints: { ...request.constraints, roots, globalAccess, unrestrictedLocalAgent,
+  return { ...request, constraints: { ...request.constraints, roots, globalAccess, unrestrictedLocalAgent, projectConfig,
     ...(resourceReadPath ? { readOnly: true } : {}),
     extensionStorage: extensionId ? { id: extensionId, kind, data: storageData, packagePath: verifiedExtensionPackage(request) } : undefined } };
 }

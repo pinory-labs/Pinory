@@ -24,7 +24,7 @@ Pinory 将安装文件、便携运行环境和用户状态分开。这里的“�
 
 正常运行不向安装目录写入状态、日志、临时脚本、截图或扩展依赖。`runtime` 是唯一受管运行组件的可变例外；源码修改、宿主依赖安装、构建和发布是明确的开发/维护动作。诊断与验证报告、截图默认写入 `PINORY_HOME/runtime-home/Temp/pinory-verification-<随机值>`，验证进程结束时删除，包括检查失败的情况。需要保留时由维护人员通过脚本的输出路径参数明确指定位置；不是正式用户数据，也不由程序启动创建 `PINORY_HOME/reports`。其他临时工作目录同样放在 `PINORY_HOME/runtime-home/Temp`。不使用根目录 `.tmp-*`、`.codex-*` 或独立 `experiments` 堆放运行产物。
 
-Core 单元测试可与源码同目录，其余测试按 `tests/apps`、`tests/browser`、`tests/extensions` 等模块组织。发布包只携带运行所需文件，不携带测试、基准、报告和原生源码。Windows 发布保留启动器实际使用的 `start-pinory.ps1`、`launch-pinory.mjs`、`stop-pinory.ps1`，就绪检查使用 `build/server/readiness-check.js`；完整清单见 [发布规则](research/release-packaging.md)。
+Core 单元测试可与源码同目录，其余测试按 `tests/apps`、`tests/browser`、`tests/extensions` 等模块组织。发布包只携带运行所需文件，不携带测试、基准、报告和原生源码。Windows 发布保留启动器实际使用的 `start-pinory.ps1`、`launch-pinory.mjs`、`ensure-free-pinory-ports.mjs`、`stop-pinory.ps1`，就绪检查使用 `build/server/readiness-check.js`；完整清单见 [发布规则](research/release-packaging.md)。
 
 Windows 进程隔离组件源码属于 `app/core/security/windows-job`，构建产物属于 `build/security/windows-job`。不另设根目录 `native`。
 
@@ -59,7 +59,7 @@ Windows 进程隔离组件源码属于 `app/core/security/windows-job`，构建�
 | 路径 | 内容与保留要求 |
 | --- | --- |
 | `.pi/settings.json`、`models.json`、`auth.json` | 持久用户级资产，应备份 |
-| `.pi/data` | 扩展数据库、账号/Profile、附件及其私有依赖；按扩展卸载选项清理 |
+| `.pi/data` | 扩展数据库、账号/Profile、附件及扩展依赖；按扩展卸载选项清理。Windows/WSL 等权限语义不可靠时，隔离容器可用项目私有卷承载某个扩展的 `dependencies` 子目录，扩展看到的路径仍属于自己的数据目录 |
 | `.pi/cache/mcp-tools` | MCP 工具 schema 缓存 |
 | `.pi/cache/model-catalog-cache.json` | 供应商目录缓存，不是模型配置 |
 | `.pi/cache/{npm-cache,pnpm-store,pip-cache,corepack,xdg}` | 下载与第三方缓存 |
@@ -98,7 +98,9 @@ Windows 进程隔离组件源码属于 `app/core/security/windows-job`，构建�
 
 普通业务文档与生成结果放在用户项目目录。聊天上传默认放 `<project>/Attachments`；压缩引用图及大 MCP 结果属于项目 `.pi/tmp`，由各自保留规则清理。项目规则写在 `.pi/AGENTS.md`，Pinory 忽略项目根目录同名文件。
 
-文件 App 不把 `.pi`、`.git`、宿主状态及其他扩展私有数据作为普通业务位置展示。逐层目录读取、分页与显式搜索不自动加入模型上下文。宿主分配给文件 App 自己的数据仍按身份可用；这不授予整个 `.pi`。业务共享与范围见[权限](security.md)及[共享与协作](collaboration.md)。
+隔离执行的 `/tmp` 是 Runner 为当前任务提供的临时 tmpfs；任务结束后丢弃，不会在项目里创建 `tmp` 目录，也不用于跨调用传递文件。项目 `.pi/tmp` 只放宿主明确管理、需要在后续调用中继续处理的临时产物，并按各自保留规则清理；扩展自己的运行数据和依赖放在该扩展的数据目录。扩展代码应保存项目相对路径或稳定文件引用，不能保存本机或容器的执行路径；规则见[跨语言 Host API](extension-backends.md#文件路径与稳定引用)。
+
+文件 App 默认不把 `.pi`、`.git`、宿主状态及其他扩展私有数据作为普通业务位置展示。为文件 App 开启通用“修改项目配置”权限后，可以展示和修改项目 `.pi`；其中 `.pi/pinory` 的授权及宿主控制记录仍不可访问，`.git` 的原有过滤规则不变。逐层目录读取、分页与显式搜索不自动加入模型上下文。宿主分配给文件 App 自己的数据仍按身份可用；这不授予整个 `.pi`。业务共享与范围见[权限](security.md)及[共享与协作](collaboration.md)。
 
 ## 内置资源与运行组件
 

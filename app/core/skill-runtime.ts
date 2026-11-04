@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, relative, resolve, sep } from "node:path";
 import { findAgentResource, type AgentResource } from "./agent-resources.ts";
@@ -6,7 +7,7 @@ import { readRuntimeEnvironment } from "./plugin-manifest.ts";
 import { packagePath } from "../../resources/extension-runtime/runtime-manager.mjs";
 import type { RuntimeEnvironmentDeclaration } from "../../resources/extension-runtime/runtime-manager.mjs";
 
-export type LoadedSkillPackage = { id: string; filePath: string };
+export type LoadedSkillPackage = { id: string; filePath: string; loadedInstructionRevision?: string };
 export type SkillScriptInvocation = {
   skillId: string;
   skillRoot: string;
@@ -17,6 +18,10 @@ export type SkillScriptInvocation = {
 };
 
 const runtimeManifestFile = "pinory.runtime.json";
+
+export function skillInstructionRevision(filePath: string): string {
+  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+}
 
 export function readSkillScriptEnvironments(skillRoot: string): Map<string, RuntimeEnvironmentDeclaration> {
   const candidate = resolve(skillRoot, runtimeManifestFile);
@@ -55,6 +60,10 @@ export function findSkillScriptInvocations(command: string, cwd: string, skills:
       if (!existsSync(scriptPath) || !new RegExp(`\\.(?:${language === "python" ? "py" : "[cm]?js"})$`, "i").test(scriptPath)) continue;
       const owner = skillResources.find(({ root }) => findAgentResource([{ path: root, directory: true, executable: true } satisfies AgentResource], scriptPath, cwd));
       if (!owner) continue;
+      if (owner.skill.loadedInstructionRevision
+        && skillInstructionRevision(owner.skill.filePath) !== owner.skill.loadedInstructionRevision) {
+        throw new Error(`Skill ${owner.skill.id} changed after this Agent loaded it; command was not started. Read the current Skill instructions and rebuild the command from that version.`);
+      }
       const scriptRelativePath = relative(owner.root, scriptPath).split(sep).join("/");
       const environment = readSkillScriptEnvironments(owner.root).get(scriptRelativePath);
       if (!environment) continue;

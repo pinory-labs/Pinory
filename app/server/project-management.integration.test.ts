@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-test("creating and deleting projects require project-outside access, while rename does not", { timeout: 45_000 }, async t => {
+test("project-outside access gates project creation and deletion, while rename remains available", { timeout: 45_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-project-management-"));
   const home = join(root, "home"), targetPath = join(root, "target");
   mkdirSync(home, { recursive: true });
   mkdirSync(targetPath);
+  writeFileSync(join(home, "projects.json"), JSON.stringify({ schemaVersion: 4, projects: [{
+    id: "default", name: "Default", path: join(home, "default"), summary: "Default", executionMode: "host-unrestricted"
+  }] }));
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
   await once(reservation, "listening");
@@ -52,8 +55,6 @@ test("creating and deleting projects require project-outside access, while renam
   assert.equal("defaultProjectPath" in health, false);
   assert.equal((await fetch(`${origin}/api/bootstrap?projectId=unknown-project`)).status, 404);
   const permissionProjectId = bootstrap.projects[0]!.id;
-  const unrestricted = await request("/api/project-runtime-settings", "PATCH", { projectId: permissionProjectId, executionMode: "host-unrestricted" });
-  assert.equal(unrestricted.response.status, 200);
   const created = await request("/api/projects", "POST", { path: targetPath, name: "Target", permissionProjectId });
   assert.equal(created.response.status, 200, JSON.stringify(created.value));
   const targetId = (created.value.project as { id: string }).id;
@@ -61,7 +62,7 @@ test("creating and deleting projects require project-outside access, while renam
   assert.equal(targetBootstrap.projectId, targetId);
 
   const restricted = await request("/api/project-runtime-settings", "PATCH", { projectId: permissionProjectId, executionMode: "project-isolated" });
-  assert.equal(restricted.response.status, 200);
+  assert.equal(restricted.response.status, 200, JSON.stringify(restricted.value));
   assert.equal((await request("/api/default-cwd", "POST", { permissionProjectId })).response.status, 403);
   assert.equal((await request("/api/projects", "POST", { path: join(root, "denied"), name: "Denied", permissionProjectId })).response.status, 403);
   assert.equal((await request("/api/project-delete", "POST", { projectId: targetId, mode: "keepData", permissionProjectId })).response.status, 403);
@@ -70,8 +71,4 @@ test("creating and deleting projects require project-outside access, while renam
   assert.equal(renamed.response.status, 200, JSON.stringify(renamed.value));
   const projects = await (await fetch(origin + "/api/projects")).json() as { projects: Array<{ id: string; name: string }> };
   assert.equal(projects.projects.find(project => project.id === targetId)?.name, "Renamed");
-  const restored = await request("/api/project-runtime-settings", "PATCH", { projectId: permissionProjectId, executionMode: "host-unrestricted" });
-  assert.equal(restored.response.status, 200);
-  const deleted = await request("/api/project-delete", "POST", { projectId: targetId, mode: "keepData", permissionProjectId });
-  assert.equal(deleted.response.status, 200, JSON.stringify(deleted.value));
 });

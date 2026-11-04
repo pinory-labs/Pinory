@@ -8,6 +8,10 @@ import { enforceExecutionAsync } from "../../execution-policy.ts";
 import { agentResources, agentResourceReadPath, markAgentResourceRead, sessionArtifactResource } from "../../agent-resources.ts";
 import { workspaceAccess } from "../../workspace-access.ts";
 
+function unmappedContainerPath(operation: string, path: string): Error {
+  return new Error(`${operation} 路径 ${path} 不在隔离环境当前项目或已授权共享目录的挂载范围内；请在隔离环境命令中访问该路径。`);
+}
+
 export default function pinoryDirectoryGuard(pi: ExtensionAPI, options: { agentDir?: string } = {}) {
   pi.on("tool_call", async (event, ctx) => {
     try {
@@ -23,7 +27,7 @@ export default function pinoryDirectoryGuard(pi: ExtensionAPI, options: { agentD
         if (enabled && resolution?.access === "read") {
           // The shared grant is also checked by the execution policy below.
         } else if (enabled && !agentResourceReadPath(request)) {
-          if (hostResolution.kind === "container-only") throw new Error(`${operation} 路径 ${hostResolution.path} 不对应宿主挂载目录；请在隔离环境命令中访问。`);
+          if (hostResolution.kind === "container-only") throw unmappedContainerPath(operation, hostResolution.path);
           assertPathInsideProjectDirectory(ctx.cwd, path, `${operation} 路径`);
         }
         await enforceExecutionAsync(request);
@@ -38,7 +42,7 @@ export default function pinoryDirectoryGuard(pi: ExtensionAPI, options: { agentD
         const shared = enabled ? workspaceAccess.hostPathFromMount(ctx.cwd, event.input.path) : undefined;
         if (shared?.access === "read") throw new Error("共享位置当前只允许读取");
         const resolution = shared ? { kind: "host" as const, path: shared.path } : resolveHostFilePath(ctx.cwd, event.input.path, enabled ? "mapped" : "host");
-        if (resolution.kind === "container-only") throw new Error(`write 路径 ${resolution.path} 不对应宿主挂载目录；请在隔离环境命令中访问。`);
+        if (resolution.kind === "container-only") throw unmappedContainerPath("write", resolution.path);
         const path = resolveToCwd(resolution.path, ctx.cwd);
         if (enabled) assertPathInsideProjectDirectory(ctx.cwd, path, "write 路径");
         if (enabled) event.input.path = path;
@@ -49,7 +53,7 @@ export default function pinoryDirectoryGuard(pi: ExtensionAPI, options: { agentD
         const shared = enabled ? workspaceAccess.hostPathFromMount(ctx.cwd, event.input.path) : undefined;
         if (shared?.access === "read") throw new Error("共享位置当前只允许读取");
         const resolution = shared ? { kind: "host" as const, path: shared.path } : resolveHostFilePath(ctx.cwd, event.input.path, enabled ? "mapped" : "host");
-        if (resolution.kind === "container-only") throw new Error(`edit 路径 ${resolution.path} 不对应宿主挂载目录；请在隔离环境命令中访问。`);
+        if (resolution.kind === "container-only") throw unmappedContainerPath("edit", resolution.path);
         const path = resolveToCwd(resolution.path, ctx.cwd);
         if (enabled) assertPathInsideProjectDirectory(ctx.cwd, path, "edit 路径");
         if (enabled) event.input.path = path;

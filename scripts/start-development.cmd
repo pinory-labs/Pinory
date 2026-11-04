@@ -10,7 +10,7 @@ set "LOG_DIR=%PINORY_HOME%\logs"
 set "SERVER_OUT_LOG=%LOG_DIR%\server-current.out.log"
 set "SERVER_ERR_LOG=%LOG_DIR%\server-current.err.log"
 cd /d "%ROOT%"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-pinory.ps1" -RequireFreePorts
+"%PINORY_NODE%" "%ROOT%\scripts\ensure-free-pinory-ports.mjs" "%ROOT%"
 if errorlevel 1 (
   echo Pinory could not clean up the previous runtime or free its ports.
   exit /b 1

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { findSkillScriptInvocations, readSkillScriptEnvironments } from "./skill-runtime.ts";
+import { findSkillScriptInvocations, readSkillScriptEnvironments, skillInstructionRevision } from "./skill-runtime.ts";
 
 test("loaded Skills can declare platform dependencies for package-local Python and Node scripts", t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-skill-runtime-"));
@@ -52,4 +52,23 @@ test("Skill runtime manifests reject paths that could escape the package", t => 
     "../outside.py": { language: "python" }
   } }));
   assert.throws(() => readSkillScriptEnvironments(root), /package-relative/);
+});
+
+test("changed Skill instructions stop the script before execution and identify the fresh-read action", t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-skill-revision-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const skill = join(root, "skills", "order-updater");
+  const scripts = join(skill, "scripts");
+  mkdirSync(scripts, { recursive: true });
+  const skillFile = join(skill, "SKILL.md"), script = join(scripts, "run.py");
+  writeFileSync(skillFile, "---\nname: order-updater\ndescription: old\n---\n");
+  writeFileSync(script, "print('must not run')\n");
+  writeFileSync(join(skill, "pinory.runtime.json"), JSON.stringify({ version: 1, scripts: {
+    "scripts/run.py": { language: "python" }
+  } }));
+  const loaded = [{ id: "order-updater", filePath: skillFile, loadedInstructionRevision: skillInstructionRevision(skillFile) }];
+  writeFileSync(skillFile, "---\nname: order-updater\ndescription: new\n---\n");
+  assert.throws(() => findSkillScriptInvocations(`python "${script}"`, root, loaded), {
+    message: /changed after this Agent loaded it; command was not started.*Read the current Skill instructions/
+  });
 });

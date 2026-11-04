@@ -28,6 +28,21 @@ test("a failed initialization cannot be reused under a different identity", asyn
   } finally { await worker.close(); }
 });
 
+test("Worker close listeners receive the exit reason, including late listeners", async () => {
+  const worker = await LocalExtensionWorker.start(async () => {});
+  const failure = Object.assign(new Error("Worker thread exited (code=17)"), { code: "WORKER_THREAD_EXITED", exitCode: 17 });
+  try {
+    const observed = new Promise<Error>(resolve => { worker.onclose = resolve; });
+    worker.rpc.close(failure);
+    assert.strictEqual(await observed, failure);
+
+    let late: Error | undefined;
+    worker.onclose = error => { late = error; };
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.strictEqual(late, failure);
+  } finally { await worker.close(); }
+});
+
 test("shutdown during a deferred role import prevents initialization and releases the worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-init-stop-")), gate = join(root, "gate"), entered = join(root, "entered");
   const entry = join(root, "entry.mjs");

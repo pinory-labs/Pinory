@@ -2,13 +2,36 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import test from "node:test";
-import { createRequestLifetime } from "./request-lifecycle.ts";
+import { createRequestLifetime, extensionHttpTimeoutMs, resolveExtensionRequestTimeout } from "./request-lifecycle.ts";
 
 function fixture() {
   const request = Object.assign(new EventEmitter(), { aborted: false }) as unknown as IncomingMessage;
   const response = Object.assign(new EventEmitter(), { destroyed: false, writableFinished: false }) as unknown as ServerResponse;
   return { request, response };
 }
+
+test("App MCP reads use configured request deadlines and tools may override them", () => {
+  assert.equal(resolveExtensionRequestTimeout({ method: "resources/read" }), extensionHttpTimeoutMs);
+  assert.equal(resolveExtensionRequestTimeout({ method: "resources/read", requestTimeoutMs: 45_000, toolTimeoutMs: 5_000 }), 45_000);
+  assert.equal(resolveExtensionRequestTimeout({ method: "tools/call", requestTimeoutMs: 45_000, toolTimeoutMs: 90_000 }), 90_000);
+  assert.equal(resolveExtensionRequestTimeout({ method: "tools/call", requestTimeoutMs: 45_000 }), 45_000);
+});
+
+test("environment preparation does not consume the later business request deadline", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { request, response } = fixture();
+  const lifetime = createRequestLifetime(request, response, 600_000);
+  t.mock.timers.tick(599_999);
+  assert.equal(lifetime.signal.aborted, false);
+  lifetime.resetTimeout(45_000);
+  t.mock.timers.tick(44_999);
+  assert.equal(lifetime.signal.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(lifetime.timedOut, true);
+  lifetime.resetTimeout(45_000);
+  assert.equal(lifetime.signal.aborted, true, "reset cannot revive a cancelled request");
+  lifetime.dispose();
+});
 
 test("an extension request releases its task signal when the client disconnects", async () => {
   const { request, response } = fixture();

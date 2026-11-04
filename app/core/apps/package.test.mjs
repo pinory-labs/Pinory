@@ -15,7 +15,7 @@ process.env.PINORY_HOME = join(sandbox, "home");
 process.env.PINORY_RUNTIME_HOME = join(sandbox, "runtime");
 process.env.PINORY_CACHE_DIR = join(sandbox, "cache");
 const { writeProjectRuntimeSettings } = await import("../project-settings.ts");
-const { discoverAppResources, discoverApps } = await import("./registry.ts");
+const { discoverAppResources, discoverApps, resolveApp } = await import("./registry.ts");
 const { createExtensionHostApi } = await import("../extension-host-api.ts");
 const nativeRegistry = globalThis.__pinoryExtensionHostApi;
 globalThis.__pinoryExtensionHostApi = { get(options) { const api=nativeRegistry.get(options); return {...api,background:{...api.background,schedule:async()=>{},cancel:async()=>{}}}; } };
@@ -27,6 +27,17 @@ test("generic packaging supports root HTML, Node builtins, import-only dependenc
   const source = join(sandbox, "fixture"), output = join(sandbox, "fixture-built");
   json(join(source, "package.json"), { name: "package-fixture", version: "1.0.0", type: "module",
     dependencies: { parent: "1", base: "1", child: "1", "import-only": "1" } });
+  json(join(source, "package-lock.json"), { name: "package-fixture", version: "1.0.0", lockfileVersion: 3, requires: true,
+    packages: {
+      "": { name: "package-fixture", version: "1.0.0", dependencies: { parent: "1", base: "1", child: "1", "import-only": "1" } },
+      "node_modules/base": { version: "1.0.0" },
+      "node_modules/child": { version: "1.0.0" },
+      "node_modules/import-only": { version: "1.0.0" },
+      "node_modules/parent": { version: "1.0.0", dependencies: { base: "2", child: "2" } },
+      "node_modules/parent/node_modules/base": { version: "2.0.0" },
+      "node_modules/parent/node_modules/child": { version: "2.0.0", dependencies: { base: "1" } },
+      "node_modules/parent/node_modules/child/node_modules/base": { version: "1.0.0" }
+    } });
   json(join(source, "app.json"), { id: "package-fixture", runtimeEntries: ["runtime.mjs"],
     apps: [{ id: "main", entry: "index.html" }] });
   write(join(source, "index.html"), '<link rel="stylesheet" href="style.css">');
@@ -178,6 +189,22 @@ test("both real App packages discover and execute independently in global and pr
     } finally {  globalThis.__pinoryExtensionHostApi = registry; }
     await rpc({action:"delete-task",taskId:dueTask.id}); await client.close();
   }
+});
+
+test("known App resolution and catalog discovery share installation identity and invalid-package reporting", () => {
+  const project = join(sandbox, "targeted-project");
+  const apps = join(project, ".pi/apps");
+  mkdirSync(join(apps, "renamed-package"), { recursive: true });
+  json(join(apps, "renamed-package/app.json"), { id: "known", apps: [{ id: "main", label: "Known", entry: "index.html", instanceScope: "project", connection: "page", uiSource: "entry" }] });
+  write(join(apps, "renamed-package/index.html"), "<html>known</html>");
+  mkdirSync(join(apps, "unrelated"), { recursive: true });
+  write(join(apps, "unrelated/app.json"), "{ this is deliberately invalid }");
+
+  const resolved = resolveApp(project, "known:main");
+  assert.equal(resolved.definition.packageId, "known");
+  assert.equal(resolved.resource.path, join(apps, "renamed-package"));
+  assert.equal(discoverAppResources(project).some(item => item.manifest.id === "unrelated" && item.error), true,
+    "the full catalog path still reports broken unrelated packages");
 });
 test("the documented example packages, serves standard MCP resources and preserves data on uninstall", async () => {
   const source = join(sandbox, "notes-source"), project = join(sandbox, "notes-project"), id = "pinory-notes-example";

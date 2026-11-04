@@ -28,20 +28,25 @@ function latestModification(files) {
   }, 0);
 }
 
-function sourceLatestModification(appRoot) {
+function sharedSourceLatestModification() {
   return latestModification([
-    ...listFiles(join(appRoot, "ui"), new Set(["dist"])),
     ...listFiles(join(root, "resources/extension-runtime")),
-    join(appRoot, "package.json"),
     join(root, "package.json"),
     join(root, "pnpm-lock.yaml"),
   ]);
 }
 
-function hasCurrentBuild(appRoot) {
+function sourceLatestModification(appRoot, sharedLatest) {
+  return Math.max(sharedLatest, latestModification([
+    ...listFiles(join(appRoot, "ui"), new Set(["dist"])),
+    join(appRoot, "package.json"),
+  ]));
+}
+
+function hasCurrentBuild(appRoot, sharedLatest) {
   const outputFile = join(appRoot, "ui/dist/index.html");
   try {
-    return statSync(outputFile).mtimeMs >= sourceLatestModification(appRoot);
+    return statSync(outputFile).mtimeMs >= sourceLatestModification(appRoot, sharedLatest);
   } catch {
     return false;
   }
@@ -51,16 +56,15 @@ function hasCurrentBuild(appRoot) {
 export async function buildAppUis() {
   const nodeEnv = process.env.NODE_ENV;
   let built = 0;
-  let skipped = 0;
   try {
+    const sharedLatest = sharedSourceLatestModification();
     const appsRoot = join(root, "resources/apps");
     for (const entry of readdirSync(appsRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
       const configFile = join(appsRoot, entry.name, "ui/vite.config.ts");
       if (!existsSync(configFile)) continue;
       const appRoot = join(appsRoot, entry.name);
-      if (process.env.PINORY_FORCE_APP_UI_BUILD !== "1" && hasCurrentBuild(appRoot)) {
-        skipped++;
+      if (process.env.PINORY_FORCE_APP_UI_BUILD !== "1" && hasCurrentBuild(appRoot, sharedLatest)) {
         continue;
       }
       await build({ configFile });
@@ -71,7 +75,7 @@ export async function buildAppUis() {
     if (nodeEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = nodeEnv;
   }
-  if (built || skipped) console.log(`[pinory] App UI builds: ${built} built, ${skipped} unchanged.`);
+  if (built) console.log(`[pinory] Built ${built} changed App UI${built === 1 ? "" : "s"}.`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await buildAppUis();

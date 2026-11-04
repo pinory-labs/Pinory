@@ -129,7 +129,7 @@ test("extension file access follows the host project directory boundary", async 
       extensionId: "demo", extensionKind: "plugin"
     }, { ...baseSettings, executionMode: "project-isolated" });
     assert.equal(privateDecision.effect, "allow");
-    assert.equal(siblingDecision.effect, "allow");
+    assert.equal(siblingDecision.effect, "deny");
     assert.equal(outsideDecision.effect, "deny");
   } finally { await flushSecurityAuditLogs(); rmSync(projectDir, { recursive: true, force: true }); }
 });
@@ -138,9 +138,9 @@ test("project-scoped extensions can use explicitly shared roots with their grant
   const root = mkdtempSync(join(tmpdir(), "pinory-shared-roots-"));
   const projectDir = join(root, "project"), sharedDir = join(root, "shared");
   mkdirSync(projectDir); mkdirSync(sharedDir); writeFileSync(join(sharedDir, "shared.txt"), "shared");
-  let resource: ReturnType<typeof workspaceAccess.save> | undefined;
+  let resource: Awaited<ReturnType<typeof workspaceAccess.save>> | undefined;
   try {
-    resource = workspaceAccess.save(projectDir, { name: "Shared", path: sharedDir,
+    resource = await workspaceAccess.save(projectDir, { name: "Shared", path: sharedDir,
       participants: [{ projectId: `test-${Date.now()}`, projectPath: projectDir, access: "read" }] });
     const request = markExtensionPackage({ projectDir, source: "app" as const, extensionId: "pinory-files", extensionKind: "app" as const,
       extensionInstallationScope: "system" as const, resource: join(sharedDir, "shared.txt"), resourceKind: "path" as const },
@@ -150,7 +150,7 @@ test("project-scoped extensions can use explicitly shared roots with their grant
     assert.equal(evaluateExecutionRequest({ ...request, capability: "file-write" },
       { ...baseSettings, executionMode: "project-isolated" }).effect, "deny");
   } finally {
-    if (resource) workspaceAccess.remove(projectDir, resource.id, resource.revision);
+    if (resource) await workspaceAccess.remove(projectDir, resource.id, resource.revision);
     await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true });
   }
 });
@@ -224,10 +224,10 @@ test("App file access follows the project execution mode", async () => {
       resource, extensionId: "scope-test", extensionKind: "plugin" as const });
     const projectSettings = { ...baseSettings, executionMode: "project-isolated" as const };
     assert.equal(evaluateExecutionRequest(request(projectFile), projectSettings).effect, "allow");
-    assert.equal(evaluateExecutionRequest(request(privateFile), projectSettings).effect, "allow");
+    assert.equal(evaluateExecutionRequest(request(privateFile), projectSettings).effect, "deny");
     assert.equal(evaluateExecutionRequest(request(appDataFile), projectSettings).effect, "allow");
 
-    assert.equal(evaluateExecutionRequest(request(privateFile), projectSettings).effect, "allow");
+    assert.equal(evaluateExecutionRequest(request(privateFile), projectSettings).effect, "deny");
     assert.equal(evaluateExecutionRequest(request(appDataFile), projectSettings).effect, "allow");
     assert.equal(evaluateExecutionRequest(request(globalSettingsFile), projectSettings).effect, "allow");
     assert.equal(evaluateExecutionRequest({ ...request(globalSettingsFile), capability: "file-write" }, projectSettings).effect, "deny");
@@ -241,7 +241,7 @@ test("App file access follows the project execution mode", async () => {
     assert.equal(evaluateExecutionRequest(request(appDataFile), unrestrictedSettings).effect, "allow");
     assert.equal(evaluateExecutionRequest({ ...request(globalSettingsFile), capability: "file-write" }, unrestrictedSettings).effect, "allow");
     assert.equal(evaluateExecutionRequest({ ...request(systemModelsFile), capability: "file-write" }, unrestrictedSettings).effect, "deny");
-    assert.equal(evaluateExecutionRequest(request(privateFile), unrestrictedSettings).effect, "allow");
+    assert.equal(evaluateExecutionRequest(request(privateFile), unrestrictedSettings).effect, "deny");
   } finally { await flushSecurityAuditLogs(); rmSync(projectDir, { recursive: true, force: true }); }
 });
 

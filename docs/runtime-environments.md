@@ -9,7 +9,8 @@ Pinory 将语言环境、编译工具、扩展依赖和用户数据分开管理�
 | 共享解释器、编译器/工具链、Bash、搜索工具和浏览器 | `<installation>/runtime` | 整个安装共享 |
 | 宿主自身的 Node 依赖 | `<installation>/node_modules` | Pinory 构建/发布 |
 | 包内代码、UI、预先打包的依赖 | 扩展安装包 | 扩展作者 |
-| 自动准备的扩展私有依赖 | `<extensionData>/dependencies/<language>/<hash>` | 单个扩展及数据层 |
+| 本机模式自动准备的扩展依赖 | `<extensionData>/dependencies/<language>/<hash>` | 单个扩展及数据层 |
+| 权限语义不可靠时扩展 `dependencies` 的底层存储 | 项目专属容器卷，仍呈现在扩展数据目录下 | 单个项目，由扩展数据生命周期管理 |
 | 下载缓存 | `PINORY_HOME/.pi/cache` | 用户，可重建 |
 | 第三方 HOME/AppData/配置/临时文件 | `PINORY_HOME/runtime-home` | 用户 |
 
@@ -17,11 +18,13 @@ Pinory 将语言环境、编译工具、扩展依赖和用户数据分开管理�
 
 ## Docker 运行环境
 
+在线准备 Node 依赖使用锁定的 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund --prefer-offline`，优先复用已有下载缓存；不在打开应用的关键路径额外请求 npm 审计或募捐信息。冷启动诊断分别记录依赖准备、进程启动和 Worker 初始化耗时，不能把首次下载依赖的时间当成容器重建时间。
+
 Docker/Podman 的 Runner 镜像只包含系统库、浏览器和 Pinory 自身的 JavaScript 依赖，不提供 Node、Python 等扩展运行环境。Runner 启动所需的 Linux Node 也从安装级 `runtime` 挂载；保存隔离环境并检测时，Pinory 按镜像的 Linux 架构下载校验对应版本，并在该镜像中实际启动检查。镜像不再把自带解释器注册成共享运行环境。
 
-运行环境和扩展依赖分开：Node、Python、Go、Rust 等解释器或编译工具放在 `runtime`；扩展锁文件安装出来的包放在对应 App、插件或 Skill 的数据目录。相同运行环境可由整个安装复用，不同扩展的依赖版本互不覆盖。Windows 运行环境不能作为 Linux 容器的环境使用；同一安装可同时保存多套操作系统和架构的环境。
+运行环境和扩展依赖分开：Node、Python、Go、Rust 等解释器或编译工具放在 `runtime`。所有模式下，依赖的逻辑位置都是扩展自己的 `.pi/data/<kind>.<id>/dependencies`。Linux 原生文件系统权限可靠时，包管理器直接写入项目目录；Windows/WSL 的 DrvFS/9p 等权限语义不可靠时，Pinory 只把这个 `dependencies` 子目录的底层存储放进项目专属 Docker 卷，并挂回扩展原有数据路径。卷只是存储介质，扩展仍通过 `PINORY_DATA_DIRS` 中的同一路径访问，其它业务数据继续保存在原来的项目 `.pi/data`。项目隔离使用 Linux runtime，不能把 Windows `node_modules` 当成 Linux 依赖。Node 有锁文件依赖时，Pinory 在该扩展自己的 `dependencies` 目录准备运行副本，使 ESM 能按相邻 `node_modules` 解析依赖；安装包本体保持只读，不被改写。Supervisor 只把当前扩展的数据及依赖路径交给它自己的 Worker。卷根不直接暴露给扩展，也不跨项目共享；删除项目时随项目资源回收，卸载扩展时由扩展数据清理流程处理。首次准备仍遵循锁文件和网络授权，后续命中不重复安装。相同运行环境可由整个安装复用，不同扩展依赖按扩展和平台隔离。Windows 运行环境不能作为 Linux 容器的环境使用；同一安装可同时保存多套操作系统和架构的环境。
 
-`/app/runtime` 挂载宿主机上与 `userdata` 同级的 `runtime` 目录，保存所有平台的解释器、浏览器和工具。更新镜像保留这些组件；`userdata` 仍挂载到 `/data`。扩展私有依赖、配置和用户数据继续放在各自的数据目录，不混入共享解释器目录。
+`/app/runtime` 挂载宿主机上与 `userdata` 同级的 `runtime` 目录，保存所有平台的解释器、浏览器和工具。更新镜像保留这些组件；`userdata` 仍挂载到 `/data`。扩展配置和用户数据仍按各自的数据目录管理；扩展依赖也属于各自的数据目录，权限语义不可靠时由项目卷承载其 `dependencies` 子目录，不混入共享解释器目录。
 
 更新镜像应保留上述两个持久目录。数据挂载与启动命令见[Docker 部署](docker.md)。
 
@@ -41,13 +44,13 @@ runtime/
   python/3.12.15/linux-x64/bin/python3
   go/<version>/linux-x64/...
   rust/<version>/linux-x64/...
-  git/2.54.0.windows.1/win32-x64/cmd/git.exe
+  bash/5.3.20/win32-x64/usr/bin/bash.exe
   tools/rg/15.2.0/win32-x64/rg.exe
   tools/fd/10.5.0/win32-x64/fd.exe
   browsers/fingerprint-chromium/150.0.7871.186/win32-x64/chrome.exe
 ```
 
-所有随 Pinory 管理的运行程序使用同一目录格式：`runtime/<名称>/<版本>/<系统>-<架构>/`。例如 Node 为 `runtime/node/22.21.1/win32-x64/`，Python 为 `runtime/python/3.12.10/win32-x64/`，Bash 为 `runtime/bash/5.3.20/win32-x64/`；搜索工具和浏览器也按此方式放置，不同系统、架构或版本互不覆盖。每个程序目录包含 `.pinory-runtime.json`，写明名称、版本和目标平台。`runtime/commands` 是稳定的命令入口，不是某个语言版本；`runtime/Temp` 是运行数据目录，也不放在版本目录中。Git 不随 Pinory runtime 提供，Git 功能使用系统 PATH 中的 Git。
+所有随 Pinory 管理的运行程序使用同一目录格式：`runtime/<名称>/<版本>/<系统>-<架构>/`。例如 Node 为 `runtime/node/22.21.1/win32-x64/`，Python 为 `runtime/python/3.12.15/win32-x64/`，Bash 为 `runtime/bash/5.3.20/win32-x64/`；搜索工具和浏览器也按此方式放置，不同系统、架构或版本互不覆盖。每个程序目录包含 `.pinory-runtime.json`，写明名称、版本和目标平台。`runtime/commands` 是稳定的命令入口，不是某个语言版本。宿主临时工作放在 `PINORY_HOME/runtime-home/Temp`，不放进解释器目录；扩展仍使用自己获分配的临时目录。Git 不随 Pinory runtime 提供，Git 功能使用系统 PATH 中的 Git。
 
 启动器、Core、Agent、App、插件、Skill 与容器 Worker 共用运行时清单和选择器。Windows 启动脚本在 JavaScript 可运行前只找一个兼容 Node 来引导；启动后由同一解析器选择并切换到实际使用的最高兼容版本。显式 `PINORY_NODE` 覆盖仍优先。Agent shell 的 `node` 使用启动 Pinory 的 Node；沙箱使用为该沙箱选择并挂载的 Node。App、插件与 Skill 的 Node/Python 命令通过同一解析器选择最高兼容版本。缺少时按权限下载到对应版本目录；已安装程序以只读方式供项目使用。不会从未版本化的 `runtime/node`、`runtime/python` 或 `runtime/bash` 根目录回退查找。
 
@@ -105,21 +108,21 @@ Python 后端示例（其 SDK 必须真实支持声明的协议）：
 }
 ```
 
-Node 服务使用 `command: "node"`、`language: "node"`，依赖锁为包内 `package-lock.json`。相对入口按包目录解析。`version` 支持单一版本、`=`、`>=`、`^` 或 `~` 前缀，不支持组合范围。不声明 `environment` 的简单 `node`、`python`、`python3` 命令也使用统一解释器选择；自动准备私有依赖需要显式声明。
+Node 服务使用 `command: "node"`、`language: "node"`，依赖锁为包内 `package-lock.json`。声明运行依赖的内置 App、插件也必须随包带锁文件；启动和构建预检会校验清单与锁文件一致。相对入口按包目录解析。`version` 支持单一版本、`=`、`>=`、`^` 或 `~` 前缀，不支持组合范围。不声明 `environment` 的简单 `node`、`python`、`python3` 命令也使用统一解释器选择；自动准备私有依赖需要显式声明。
 
 原生程序声明 `command: "./bin/server-win32-x64.exe"`，省略 `environment`。扩展自己选择平台入口，不使用开发机绝对路径。远端 HTTP MCP 的运行环境由服务部署方管理。
 
 ## 私有依赖
 
-依赖锁文件可按平台分别提供。Pinory 根据实际执行环境选择精确的 platform-arch 锁文件，没有精确项时才使用 default；两者都没有时，会在启动扩展进程前报告缺少的平台依赖。锁文件和平台资产由扩展包提供，Pinory 负责在该扩展自己的数据目录准备依赖。严格隔离时，准备过程走同一个 Runner 并遵守项目网络权限；需要离线运行的包应把可离线安装的资产放进扩展包。
+依赖锁文件可按平台分别提供。Pinory 根据实际执行环境选择精确的 platform-arch 锁文件，没有精确项时才使用 default；两者都没有时，会在启动扩展进程前报告缺少的平台依赖。锁文件和平台资产由扩展包提供。依赖始终存于该扩展的数据目录；Linux 本地文件系统直接使用这个目录，Windows 项目的 Docker 隔离会将其中的 `dependencies` 子目录放入项目专属卷并挂回原路径。由此 npm/pip 在 Linux 文件系统执行权限操作，扩展仍只看到统一的 `PINORY_DATA_DIRS` 路径。依赖按扩展身份、目标平台、锁文件和 runtime 指纹隔开。准备过程仍走同一个 Runner 并遵守项目网络权限；需要离线运行的包应把可离线安装的资产放进扩展包。
 
-Node 根据 lockfile、包内容和解释器生成依赖标识，在自己的数据目录准备包副本，运行 `npm ci --omit=dev --ignore-scripts`。入口从该副本执行，使 ESM 正确解析私有 `node_modules`。不修改原安装包、不使用 `NODE_PATH`，不借用宿主或其它扩展的依赖。需要 native addon 或安装脚本的包应预构建并随包发布。
+Node 的依赖标识只由安装输入决定：锁文件、`package.json`、包内 `.npmrc`、本地 `file:` 依赖/工作区内容、实际解释器版本、操作系统、架构和安装选项。首次准备运行 `npm ci --omit=dev --ignore-scripts --no-audit --no-fund --prefer-offline`，后续只改业务源码不会重装依赖，也不会重新申请安装联网权限。源码另外按内容保存运行副本；新版本连接到同一份已安装的 `node_modules`，不覆盖正在使用的旧源码副本。Windows 使用目录联接，Linux/macOS 使用相对符号链接，所有目标仍位于该扩展自己的 `dependencies` 中。源码版本和依赖版本平级保存，避免叠加长指纹导致 Windows 工作目录超长。入口从副本执行，使 ESM/CommonJS 正确解析私有依赖；包内容和依赖指纹在宿主统一计算，隔离 Runner 使用同一规则。隔离存储的内部源路径只供 Supervisor 建立挂载；宿主工作目录授权和扩展环境变量使用逻辑项目路径，不能把容器卷路径当成宿主路径。不修改原安装包、不使用 `NODE_PATH`，不借用宿主或其它扩展的依赖。需要 native addon 或安装脚本的包应预构建并随包发布。
 
-Python 在自己的数据目录建立 venv，以 `pip --require-hashes` 安装锁文件。所有依赖，包括间接依赖，需固定版本并带发行文件的真实 SHA-256 哈希。扩展可把当前平台所需的所有 wheel 放在 `vendor/<platform>-<arch>/`；存在该 wheelhouse 时，Pinory 禁用包索引并只从包内安装，因此不需要网络授权。wheel 缺失或哈希不符会直接失败，不会退回联网。没有 wheelhouse 时才按原有联网授权流程从包索引安装。准备结果含完成标记，中断安装不会被当作可用环境。锁文件和资源必须位于包内，越界路径或指向包外的符号链接会被拒绝。
+Python 在自己的执行环境缓存目录建立 venv，以 `pip --require-hashes` 安装锁文件。所有依赖，包括间接依赖，需固定版本并带发行文件的真实 SHA-256 哈希。扩展可把当前平台所需的所有 wheel 放在 `vendor/<platform>-<arch>/`；存在该 wheelhouse 时，Pinory 禁用包索引并只从包内安装，因此不需要网络授权。wheel 缺失或哈希不符会直接失败，不会退回联网。没有 wheelhouse 时才按原有联网授权流程从包索引安装。准备结果含完成标记，中断安装不会被当作可用环境。锁文件和资源必须位于包内，越界路径或指向包外的符号链接会被拒绝。
 
 Windows 的 Python 私有环境使用扩展长度路径，数据仍在原分配目录，不要求修改系统注册表或搬迁项目。宿主先创建 venv，再用该环境的解释器独立初始化 pip 和安装锁定依赖；这样保留长路径，并能报告真实安装错误。完成标记只在所有步骤成功后写入。
 
-升级后内容变化使用新依赖目录；旧目录不在执行期间自动删除。卸载保留数据时保留依赖，选择删除相应数据层时一并删除；下载缓存可独立清理。默认项目数据意味着全局安装包也可为各项目建立独立环境；跨项目共享自己的依赖需具备并选择全局数据层，见 [数据作用域](plugin-data-scopes.md)。
+升级后安装输入变化才使用新依赖目录；仅源码变化只创建新的源码副本。并发准备同一套依赖或源码时合并处理，完成标记在成功后写入；旧目录不在执行期间自动删除。卸载保留数据时保留依赖，选择删除相应数据层时一并删除；下载缓存可独立清理。默认项目数据意味着全局安装包也可为各项目建立独立环境；跨项目共享自己的依赖需具备并选择全局数据层，见 [数据作用域](plugin-data-scopes.md)。
 
 预先打包的 `node_modules`、vendor、平台二进制仍然支持，它们属于扩展。Node handler 使用随包携带的依赖，不能在宿主根目录执行安装来解决某个扩展的依赖。
 
@@ -146,7 +149,7 @@ Skill 仍是 Agent 加载的指令和资源，不会单独启动 Worker。若 Sk
 }
 ```
 
-Agent 通过已加载 Skill 的 `python <skill-script>` 或 `node <skill-script>` 调用时，Pinory 按当前 Runner 的操作系统和架构选择安装级 `runtime` 中的解释器与扩展锁文件，再把依赖准备到该 Skill 的 `.pi/data/skill.<id>/dependencies/`。离线 Python 依赖按 `vendor/<platform>-<arch>/` 随 Skill 发布；容器镜像不为扩展提供系统 Python 或 Node。Python 锁文件须包含完整依赖和哈希；Node 使用 `package-lock.json`。没有声明的脚本不会触发安装，未加载 Skill 的包路径也不会取得 Skill 运行授权。
+Agent 通过已加载 Skill 的 `python <skill-script>` 或 `node <skill-script>` 调用时，Pinory 按当前 Runner 的操作系统和架构选择安装级 `runtime` 中的解释器与扩展锁文件。所有模式下，依赖都属于该扩展自己的 `.pi/data/<kind>.<id>/dependencies/`，并通过 `PINORY_DATA_DIRS` 对扩展呈现。Linux 容器直接把依赖写入这个项目目录；Windows 项目经 WSL/9p 映射、或无法确认 Linux 权限语义时，Pinory 仅把 `dependencies` 子目录的底层存储放入项目专属 Docker 卷，并仍挂载回扩展自己的数据路径。这个卷不是另一套扩展缓存目录，扩展无需感知其存在。宿主原生 Linux 文件系统能可靠支持权限时不会创建或初始化该卷。离线 Python 依赖按 `vendor/<platform>-<arch>/` 随 Skill 发布；容器镜像不为扩展提供系统 Python 或 Node。Python 锁文件须包含完整依赖和哈希；Node 使用 `package-lock.json`。没有声明的脚本不会触发安装，未加载的扩展不会取得运行授权。
 
 脚本声明的运行环境可进一步列出它会启动的子进程环境。Pinory 使用同一解析器准备每个子环境，并注入 `PINORY_<名称>`，名称转成大写；例如 `python` 对应 `PINORY_PYTHON`。启动器应把该路径传给子进程，不要自行从 `PATH` 猜 Python 版本：
 
@@ -183,7 +186,15 @@ Worker 是 Node 模块的可选执行优化；独立进程是各语言共用的�
 
 App 和插件的包内 JSON/HTTP/MCP handler、项目服务由同一套扩展运行层托管。可信本机模式使用当前 Node 进程中的 Worker 线程；严格隔离使用受管 Runner。Worker 有自己的模块缓存和生命周期，但不是为每个业务请求安装或启动一套 Node 环境。相同项目、安装包和执行约束复用模块；不同执行边界不合并。模块函数形式的纯后台服务不预先监听 HTTP 端口；`projectServices.api` 使用已有业务 HTTP 适配器，后台回调到来时准备后端。
 
+容器中托管的 Node App/插件把依赖准备产物与业务 Worker 生命周期分开管理。宿主只保留至多 128 项产物位置和就绪凭据，按项目、扩展身份、包路径、源码与依赖输入指纹、目标架构和解释器文件身份区分；源码、锁文件或解释器变化会重新准备。业务 Worker 回收后重开，不再为同一产物单独启动准备进程，授权、环境与挂载仍按本次请求生成。Supervisor 在启动业务代码前核验包凭据和依赖目录，产物消失或凭据不符时只允许在这个前置阶段重新准备一次；业务代码已开始后不自动重放。此优化不保留业务进程，也不把某次安装的临时网络权限带到后续执行。其它 Runner 保持原有准备与授权流程。
+
+启动诊断分别记录包指纹、准备 Runner、解释器探测、依赖安装、Node 启动和 Worker 内模块加载；准备 Runner 包含进入执行环境及退出清理的时间，不能把它全部算成包管理器耗时。Worker 的初始化总时间也包含进入目标环境和通信；各模块导入可并行，分段耗时不应直接相加。Skill 命令使用同一个依赖安装与源码分代实现，已有依赖不会因脚本源码更新而重新安装；一次性命令不使用上述 Worker 产物注册表。
+
 宿主依入口按需加载能力；扩展也应把可选大型依赖和耗时初始化放到实际业务函数，缓存成功的初始化，失败时允许后续显式重试，并在停止时释放资源。Pi `runtimeEntries` 和外部 stdio MCP 各自保留原加载方式。Pinory 的发布包必须包含完整 `build/server/` 和同级 Worker 分块，隔离运行挂载整个运行目录；不能只复制 Worker 入口文件。具体合同见 [开发、重载与诊断](apps.md#开发重载与诊断)。
+
+跨系统挂载的 runtime 还有安装器模块读取成本。容器中需要安装 Node 依赖、且 runtime 所在文件系统不适合 Linux 高频小文件读取时，宿主为所选受管 Node 发行版规划 npm 安装器缓存。Supervisor 在业务进程之外，将 npm 原子发布到项目已有持久卷的私有安装器区，再只读挂回原来的 runtime/npm 路径。相同运行时身份的 App、插件和 Skill 共用一份，不因安装结束、扩展退出、容器停止或重建而删除；并发首次准备只复制一次，失败的未完成副本可清理重建。版本及源文件身份变化使用新的缓存，缓存命中只检查完成标记和必要入口，不递归扫描目录。该区由 Supervisor 管理，扩展无法直接访问原始缓存或取得写权限，容器配置不随扩展安装改变。Linux 原生文件系统直接读取 runtime，不额外复制；包内自带或显式指定的自定义解释器保持原有路径，不套用受管 runtime 缓存。
+
+安装器缓存属于 Pinory 的运行工具，不是扩展依赖。Node 版本、锁文件、安装参数和最终 `data/dependencies` 位置不变。npm/pip 的下载缓存仍位于本扩展 `data/dependencies/.cache`，不与其它扩展共享；没有依赖安装需求时不会准备 npm 缓存。准备进程保留宿主分配的临时目录，不能重算为映射盘上的 `runtime-home/Temp`。这些规则由 App、插件和 Skill 共用，不依赖某个扩展名称。
 
 ## 包内 handler 调用其它语言
 
@@ -205,13 +216,13 @@ const value = JSON.parse(result.stdout);
 
 该入口与插件共用，不是 App 特例，也不要求所有进程必须使用它。输入输出和业务错误由包处理。受管执行和隔离边界见 [安全规则](security.md)。
 
-准备与实际执行使用同一授权和 Runner。强制隔离时包和通用运行组件只读挂载，自有数据按合法数据层挂载；只有宿主准备阶段可以写共享运行时。运行时、浏览器、搜索工具和其它受管组件都走这条宿主准备路径，Skill 或 App 不会因为声明了某个语言、命令或目录就获得共享运行时写入权。准备阶段需要的临时联网权限只绑定这次安装，最终扩展进程仍使用原来的网络和文件范围。失败不退回宿主执行，不通过换目录规避隔离。下载、依赖安装仍受执行环境网络与目录限制。
+准备与实际执行使用同一授权和 Runner。强制隔离时包和通用运行组件只读挂载，自有数据按合法数据层挂载；只有宿主准备阶段可以写共享运行时。运行时、浏览器、搜索工具和其它受管组件都走这条宿主准备路径，Skill 或 App 不会因为声明了某个语言、命令或目录就获得共享运行时写入权。依赖准备写入扩展自己的 `data/dependencies`；仅在项目文件系统权限语义不可靠时，将这个子目录映射到项目固定卷，并且只把当前扩展身份对应的目录交给任务。准备阶段需要的临时联网权限只绑定这次安装，最终扩展进程仍使用原来的网络和文件范围。失败不退回宿主执行，不通过换目录规避隔离。下载、依赖安装仍受执行环境网络与目录限制。
 
 ## 统一准备与启动
 
-Agent 调用 Skill 脚本、App/插件启动受管命令、MCP stdio 和进程后端均使用宿主的扩展命令准备器。它生成一份不可变执行计划，固定本次选中的 Runner、授权快照、目标系统与架构、解释器、环境变量及只读/可写挂载。最终启动必须通过 `extensionExecutionRequest` 从这份计划生成 Runner 请求；不能在调用点重新挑 Runner、重新拼挂载或丢掉可写数据目录。运行时和依赖准备、最终进程因此使用同一目标环境和路径映射。
+Agent 调用 Skill 脚本、App/插件启动受管命令、MCP stdio 和进程后端均使用宿主的扩展命令准备器。它生成一份不可变执行计划，固定本次选中的 Runner、授权快照、目标系统与架构、解释器、环境变量及只读/可写挂载。`ExecutionPathMapper` 是唯一的本机/执行环境路径转换器：本机模式保留宿主路径；隔离模式按该计划的挂载表在宿主路径与 `/workspace` 等执行路径间双向转换。调用方必须标明路径来自宿主还是执行环境；混合输入仅在挂载关系可唯一判断时解析，两侧挂载发生冲突就报错。未挂载的绝对路径会在转换处失败，不会被静默当作另一侧路径；路径转换只说明映射关系，不授予文件访问权。最终启动必须通过 `extensionExecutionRequest` 从这份计划生成 Runner 请求；不能在调用点重新挑 Runner、重新拼挂载或丢掉可写数据目录。运行时和依赖准备、最终进程因此使用同一目标环境和路径映射。
 
-依赖按 Runner 实际运行的平台选择锁文件与 wheelhouse。严格隔离下，Linux 容器使用安装级 Linux runtime，并把扩展依赖写到扩展自己的数据目录；Windows 宿主环境不会被拿来充当 Linux 依赖。网络安装仍受项目网络授权和容器网络/DNS配置控制；离线资产可直接使用。准备失败会报告所处阶段（运行时安装、依赖环境创建、pip 引导或依赖安装）；检测到 DNS 解析或连接错误时会指出容器网络/DNS检查方向，不会把它伪装成扩展代码错误，也不会换到宿主机重试。
+依赖按 Runner 实际运行的平台选择锁文件与 wheelhouse。严格隔离下，Linux 容器使用安装级 Linux runtime，依赖写入扩展自己的 `data/dependencies`；Windows/WSL 项目仅将这段路径的底层存储放到项目卷并挂回原路径，Linux 原生权限可靠时直接写项目目录。Windows 宿主环境不会被拿来充当 Linux 依赖，也不会让包管理器改写 Windows 项目挂载。网络安装仍受项目网络授权和容器网络/DNS配置控制；离线资产可直接使用。准备失败会报告所处阶段（运行时安装、依赖环境创建、pip 引导或依赖安装）；检测到 DNS 解析或连接错误时会指出容器网络/DNS检查方向，不会把它伪装成扩展代码错误，也不会换到宿主机重试。
 
 ## 协议与语言
 

@@ -29,28 +29,44 @@ export type RunnerStdioProcess = ManagedExecutionProcess;
 export class RunnerPiStdioTransport {
   readonly options: Readonly<RunnerStdioOptions>;
   private managed?: ManagedExecutionProcess;
+  private starting?: Promise<void>;
+  private closing?: Promise<void>;
   private started = false;
   private closed = false;
   private closeEmitted = false;
   private readonly messageListeners = new Set<(message: JsonRpcMessage) => void>();
   private readonly errorListeners = new Set<(error: Error) => void>();
-  private readonly closeListeners = new Set<() => void>();
+  private readonly closeListeners = new Set<(error?: Error) => void>();
 
   constructor(options: RunnerStdioOptions) { this.options = options; }
-  get pid(): number | undefined { return this.managed?.processPid ?? this.managed?.child.pid; }
+  get pid(): number | undefined { return this.closed ? undefined : this.managed?.processPid ?? this.managed?.child.pid; }
 
   async start(): Promise<void> {
-    if (this.started) return;
+    if (this.starting) return this.starting;
     if (this.closed) throw new Error("MCP stdio transport is closed");
+    if (this.started) return;
     this.started = true;
-    try {
-      this.managed = await startRunnerStdio(this.options);
-      wireRunnerOutput(this.managed, this.options, (message) => this.emitMessage(message), (error) => this.emitError(error), () => this.emitClose());
-    } catch (error) {
-      this.started = false;
-      this.emitError(toError(error));
-      throw error;
-    }
+    this.starting = (async () => {
+      try {
+        const managed = await startRunnerStdio(this.options);
+        this.managed = managed;
+        if (this.closed) {
+          await managed.terminate();
+          this.managed = undefined;
+          throw new Error("MCP stdio transport closed during startup");
+        }
+        wireRunnerOutput(managed, this.options, (message) => this.emitMessage(message), (error) => this.emitError(error),
+          error => {
+            this.emitClose(error);
+            void this.close().catch(error => this.emitError(toError(error)));
+          }, () => this.closed);
+      } catch (error) {
+        this.started = false;
+        this.emitError(toError(error));
+        throw error;
+      }
+    })().finally(() => { this.starting = undefined; });
+    return this.starting;
   }
 
   async send(message: JsonRpcMessage): Promise<void> {
@@ -62,24 +78,32 @@ export class RunnerPiStdioTransport {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.closing) return this.closing;
     this.closed = true;
-    const managed = this.managed;
-    await managed?.terminate();
-    this.managed = undefined;
-    this.emitClose();
+    // A close event only ends the protocol. Cleanup must still finish, even
+    // after an unexpected exit or while startup is returning a late process.
+    const closing = (async () => {
+      await this.starting?.catch(() => {});
+      await this.managed?.terminate();
+      this.managed = undefined;
+      this.emitClose();
+    })();
+    this.closing = closing;
+    try { await closing; }
+    catch (error) { if (this.closing === closing) this.closing = undefined; throw error; }
   }
 
   onMessage(listener: (message: JsonRpcMessage) => void): () => void { this.messageListeners.add(listener); return () => this.messageListeners.delete(listener); }
   onError(listener: (error: Error) => void): () => void { this.errorListeners.add(listener); return () => this.errorListeners.delete(listener); }
-  onClose(listener: () => void): () => void { this.closeListeners.add(listener); return () => this.closeListeners.delete(listener); }
+  onClose(listener: (error?: Error) => void): () => void { this.closeListeners.add(listener); return () => this.closeListeners.delete(listener); }
 
   private emitMessage(message: JsonRpcMessage): void { for (const listener of this.messageListeners) listener(message); }
   private emitError(error: Error): void { for (const listener of this.errorListeners) listener(error); }
-  private emitClose(): void {
+  private emitClose(error?: Error): void {
     if (this.closeEmitted) return;
     this.closeEmitted = true;
-    for (const listener of this.closeListeners) listener();
+    this.closed = true;
+    for (const listener of this.closeListeners) listener(error);
   }
 }
 
@@ -90,7 +114,7 @@ export function createRunnerSdkStdioTransport(options: RunnerStdioOptions): {
   close: () => Promise<void>;
   stderr: PassThrough;
   get pid(): number | undefined;
-  onclose?: () => void;
+  onclose?: (error?: Error) => void;
   onerror?: (error: Error) => void;
   onmessage?: (message: unknown) => void;
 } {
@@ -98,14 +122,14 @@ export function createRunnerSdkStdioTransport(options: RunnerStdioOptions): {
   const pi = new RunnerPiStdioTransport({ ...options, onStderr: (chunk) => { stderr.write(chunk); options.onStderr?.(chunk); } });
   pi.onMessage((message) => transport.onmessage?.(message));
   pi.onError((error) => transport.onerror?.(error));
-  pi.onClose(() => transport.onclose?.());
+  pi.onClose(error => transport.onclose?.(error));
   const transport = {
     start: () => pi.start(),
     send: (message: unknown) => pi.send(message as JsonRpcMessage),
     close: () => pi.close(),
     stderr,
     get pid() { return pi.pid; },
-    onclose: undefined as (() => void) | undefined,
+    onclose: undefined as ((error?: Error) => void) | undefined,
     onerror: undefined as ((error: Error) => void) | undefined,
     onmessage: undefined as ((message: unknown) => void) | undefined
   };
@@ -149,24 +173,27 @@ function wireRunnerOutput(
   options: RunnerStdioOptions,
   onMessage: (message: JsonRpcMessage) => void,
   onError: (error: Error) => void,
-  onClose: () => void
+  onClose: (error?: Error) => void,
+  isIntentionalClose: () => boolean
 ): void {
   const max = options.maxMessageBytes ?? 10 * 1024 * 1024;
   let buffer = "";
+  const fail = (error: Error) => { onError(error); onClose(error); };
   managed.child.stdout.on("data", (chunk: Buffer | string) => {
+    if (isIntentionalClose()) return;
     const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
     buffer += text;
-    if (Buffer.byteLength(buffer) > max * 2) { onError(new Error("MCP stdio buffer exceeds the configured limit")); void managed.terminate(); return; }
+    if (Buffer.byteLength(buffer) > max * 2) { fail(new Error("MCP stdio buffer exceeds the configured limit")); return; }
     const lines = buffer.split(/\r?\n/);
     buffer = lines.pop() ?? "";
     for (const line of lines) {
       if (!line.trim()) continue;
       try { onMessage(JSON.parse(line) as JsonRpcMessage); }
-      catch (error) { onError(toError(error)); void managed.terminate(); return; }
+      catch (error) { fail(toError(error)); return; }
     }
   });
-  managed.child.on("error", onError);
-  managed.child.on("close", onClose);
+  managed.child.on("error", fail);
+  managed.child.on("close", (code, signal) => onClose(isIntentionalClose() ? undefined : processExitError(managed, code, signal)));
 }
 
 function writeStdin(stdin: NodeJS.WritableStream, text: string): Promise<void> {
@@ -178,3 +205,11 @@ function writeStdin(stdin: NodeJS.WritableStream, text: string): Promise<void> {
 }
 
 function toError(error: unknown): Error { return error instanceof Error ? error : new Error(String(error)); }
+
+function processExitError(managed: ManagedExecutionProcess, code: number | null, signal: NodeJS.Signals | null): Error {
+  const error = new Error(`MCP worker process exited (code=${code ?? "unknown"}, signal=${signal ?? "none"})`);
+  error.name = "WorkerProcessExitedError";
+  Object.assign(error, { code: "WORKER_PROCESS_EXITED", exitCode: code, signal, backend: managed.backend,
+    pid: managed.processPid ?? managed.child.pid });
+  return error;
+}

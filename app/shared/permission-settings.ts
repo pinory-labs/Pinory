@@ -2,6 +2,7 @@ import { permissionCategory, permissionOwnerFromChain, type PermissionCategory }
 
 /** User-facing permissions. Execution capabilities remain in the security engine. */
 export const permissionSettings = [
+  { id: "project-config", label: "修改项目配置", categories: ["project-config"], description: "允许读取和修改本项目的 .pi 配置、扩展和数据。扩展默认关闭；自有数据无需开启。" },
   { id: "agent-use", label: "使用 Agent 与模型", categories: ["agent-use"], description: "让当前项目的 Agent 处理工作，或使用 Pinory 配置的模型，会产生模型用量。" },
   { id: "agent-cooperation", label: "Agent 合作", categories: ["agent-cooperation"], description: "邀请其他 Agent 处理任务并接收结果，会产生模型用量。" },
   { id: "network", label: "调用在线服务", categories: ["network"], description: "允许 Pinory 代应用请求在线接口，例如发送外部消息。应用自身的联网由运行环境控制。" },

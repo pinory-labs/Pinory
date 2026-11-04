@@ -60,7 +60,7 @@ test("project scope uses installed Node and browser tools but cannot install sha
         "ordinary commands and Skills share the live browser's project container");
     }
     assert.equal((await browserCall(root, "browser_environment")).isError, false, "browser Worker remains usable");
-  } finally { await stopBrowserServices(root); await projectContainers.closeProject(root); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  } finally { await stopBrowserServices(root); await projectContainers.removeProject(root); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("strict Skill execution keeps the prepared backend and writable data mount through the final child", {
@@ -87,7 +87,7 @@ test("strict Skill execution keeps the prepared backend and writable data mount 
     const dataSuffix = output.data.slice(dataMount.target.length).split("/").filter(Boolean);
     assert.equal(readFileSync(join(dataMount.source, ...dataSuffix, "execution-plan.txt"), "utf8"), "mounted");
     assert.equal(plan.authorization.result.snapshot.effectiveConstraints.runner, plan.backend);
-  } finally { await projectContainers.closeProject(root); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  } finally { await projectContainers.removeProject(root); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("runtime installation respects project-external access, parent roots, source writes and networking", async () => {
