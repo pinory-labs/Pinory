@@ -1,5 +1,6 @@
 import { statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { assertNoChallenge, detectChallenge, focusPage, taskAwarePause, waitForPageSettled } from "./behavior.mjs";
 import { evaluate, listPageTargets } from "./cdp.mjs";
 import { capturePageState, resolveElement, resolveNodeExpression } from "./page-state.mjs";
@@ -48,7 +49,7 @@ export async function rightClick(manager, options) {
   return await pointerClick(manager, { ...options, actionType: "rightClick", button: "right", clickCount: 1 });
 }
 
-async function pointerClick(manager, { session, ref, sensitive = false, confirm = false, record = true, actionType, button, clickCount }) {
+async function pointerClick(manager, { session, ref, sensitive = false, confirm = false, record = true, actionType, button, clickCount, waitForReadiness = true }) {
   if (sensitive && !confirm) throw new Error(`sensitive ${actionType} requires confirm=true`);
   const runtime = await manager.ensureInteraction(session);
   await assertNoChallenge(runtime.connection);
@@ -71,11 +72,17 @@ async function pointerClick(manager, { session, ref, sensitive = false, confirm 
       if (humanized) await sleep(randomInt(70, 180));
     }
   }
-  const releaseOrDialog = await Promise.race([
-    releasePromise.then(() => "released"),
-    waitForDialog(runtime, 750).then((opened) => opened ? "dialog" : "released")
-  ]);
-  const dialogOpened = releaseOrDialog === "dialog" || (releaseOrDialog === "released" && await waitForDialog(runtime, 750));
+  const dialogProbe = new AbortController();
+  let releaseOrDialog;
+  try {
+    releaseOrDialog = await Promise.race([
+      releasePromise.then(() => "released"),
+      waitForDialog(runtime, 750, dialogProbe.signal).then((opened) => opened ? "dialog" : "released")
+    ]);
+  } finally {
+    dialogProbe.abort();
+  }
+  const dialogOpened = releaseOrDialog === "dialog" || (waitForReadiness && releaseOrDialog === "released" && await waitForDialog(runtime, 750));
   runtime.mouse = target;
   if (record) manager.record(session, { type: actionType, selector: element.selector, locator: locatorForElement(element), sensitive: Boolean(sensitive), frame: runtime.activeFrameLocator ?? null });
   if (dialogOpened || runtime.dialog) {
@@ -83,6 +90,12 @@ async function pointerClick(manager, { session, ref, sensitive = false, confirm 
     return { clicked: true, action: actionType, ref: Number(ref), selector: element.selector, dialog: runtime.dialog, interactionMode: runtime.interactionMode ?? "humanized", pointerMoves };
   }
   await releasePromise;
+  // A workflow's next explicit wait owns readiness and challenge detection.
+  // Waiting here first can consume the entire lifetime of a success toast.
+  if (!waitForReadiness) {
+    return { clicked: true, action: actionType, ref: Number(ref), selector: element.selector,
+      interactionMode: runtime.interactionMode ?? "humanized", pointerMoves, pauseMs: 0 };
+  }
   const outcome = await settleAfterPointerAction(runtime, beforeClick);
   if (outcome.sameTarget && outcome.connectionUsable) {
     // A challenge check is still part of every browser action, but it must not
@@ -561,12 +574,12 @@ export async function screenshot(manager, { session, fileName, fullPage = false 
   return { path: outputPath, fullPage: Boolean(fullPage) };
 }
 
-export async function clickSelector(manager, session, selector, sensitive = false, confirm = false) {
+export async function clickSelector(manager, session, selector, sensitive = false, confirm = false, options = {}) {
   const runtime = await manager.ensureInteraction(session);
   const temporaryRef = 1000000;
   runtime.refs.set(temporaryRef, { selector });
   try {
-    return await click(manager, { session, ref: temporaryRef, sensitive, confirm });
+    return await click(manager, { ...options, session, ref: temporaryRef, sensitive, confirm });
   } finally {
     runtime.refs.delete(temporaryRef);
   }
@@ -593,12 +606,12 @@ export async function setCheckedSelector(manager, session, selector, checked, op
   return await withTemporaryRef(manager, session, selector, 1000005, (ref) => setChecked(manager, { session, ref, checked, ...options }));
 }
 
-export async function doubleClickSelector(manager, session, selector, sensitive = false, confirm = false) {
-  return await withTemporaryRef(manager, session, selector, 1000006, (ref) => doubleClick(manager, { session, ref, sensitive, confirm }));
+export async function doubleClickSelector(manager, session, selector, sensitive = false, confirm = false, options = {}) {
+  return await withTemporaryRef(manager, session, selector, 1000006, (ref) => doubleClick(manager, { ...options, session, ref, sensitive, confirm }));
 }
 
-export async function rightClickSelector(manager, session, selector, sensitive = false, confirm = false) {
-  return await withTemporaryRef(manager, session, selector, 1000007, (ref) => rightClick(manager, { session, ref, sensitive, confirm }));
+export async function rightClickSelector(manager, session, selector, sensitive = false, confirm = false, options = {}) {
+  return await withTemporaryRef(manager, session, selector, 1000007, (ref) => rightClick(manager, { ...options, session, ref, sensitive, confirm }));
 }
 
 export async function dragDropSelectors(manager, session, sourceSelector, targetSelector, options = {}) {
@@ -1039,11 +1052,16 @@ function easedWeights(count) {
   return raw.map((value) => value / total);
 }
 
-async function waitForDialog(runtime, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+async function waitForDialog(runtime, timeoutMs, signal) {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline && !signal?.aborted) {
     if (runtime.dialog) return true;
-    await sleep(10);
+    try {
+      await delay(Math.min(10, Math.max(1, deadline - performance.now())), undefined, { signal });
+    } catch (error) {
+      if (signal?.aborted) return false;
+      throw error;
+    }
   }
   return false;
 }

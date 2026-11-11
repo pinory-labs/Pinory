@@ -1,16 +1,38 @@
 import { join } from "node:path";
-import { authorizeExecutionAsync, resolveExecutionContext } from "./execution-policy.ts";
+import { authorizeExecutionAsync, previewExecution, resolveExecutionContext } from "./execution-policy.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { runtimeDir } from "./paths.ts";
 import type { AuthorizedExecution } from "./security/runner.ts";
 import { markManagedRuntimeInstallation } from "./security/managed-resources.ts";
+import { readProjectRuntimeSettings } from "./project-settings.ts";
 
-/** Installation is an ordinary directory write, never an entitlement of execution. */
+/** Destination selection is a non-consuming policy preview, only on a miss.
+ * An ask still goes through the normal approval; an explicit refusal is never
+ * caught and retried as a different installation after the user responds. */
+export function sharedRuntimeInstallationAvailable(projectDir: string, directories: readonly string[], execution: AuthorizedExecution): boolean {
+  const constraints = execution.result.snapshot.effectiveConstraints;
+  if (readProjectRuntimeSettings(projectDir).executionMode !== "host-unrestricted"
+    || constraints.runner === "container" || constraints.runner === "isolated-strict") return false;
+  const principal = execution.request.principal;
+  return withSecurityContext({ ...currentSecurityContext(), projectDir, chain: principal.chain,
+    constraints: { ...currentSecurityContext()?.constraints,
+      readOnly: currentSecurityContext()?.constraints?.readOnly || constraints.readOnly } }, () => directories.every(directory =>
+    previewExecution(markManagedRuntimeInstallation({ projectDir, source: "system", capability: "file-write", operation: "runtime.install",
+      resourceKind: "path", resource: join(runtimeDir, directory), chain: principal.chain,
+      sessionId: principal.sessionId, taskId: principal.taskId })).effect !== "deny"));
+}
+
+/** Host maintenance gets a target-specific receipt; it never widens script file access. */
 export async function authorizeRuntimeInstallation(projectDir: string, directories: readonly string[],
   execution?: AuthorizedExecution, signal?: AbortSignal): Promise<AuthorizedExecution> {
   if (!directories.length || directories.some(directory => !/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(directory)
     || directory.split("/").some(part => !part || part === "." || part === "..")))
     throw new Error("Invalid runtime installation directories");
+  const backend = execution?.result.snapshot.effectiveConstraints.runner ?? currentSecurityContext()?.constraints?.runner;
+  if (readProjectRuntimeSettings(projectDir).executionMode === "project-isolated" || backend === "isolated-strict" || backend === "container") {
+    throw Object.assign(new Error(`隔离项目不能修改宿主共享 runtime（${directories.join("、")}）；运行环境可准备到扩展自己的 data/dependencies/runtimes。业务脚本尚未启动。`),
+      { code: "RUNTIME_INSTALLATION_REQUIRED", stage: "runtime-install", runtimeDirectories: [...directories] });
+  }
   const principal = execution?.request.principal ?? { ...currentSecurityContext(), chain: currentSecurityContext()?.chain ?? [{ kind: "project" as const, id: projectDir }] };
   const callerConstraints = currentSecurityContext()?.constraints;
   const operationNetwork = execution?.result.snapshot.effectiveConstraints.network;
@@ -19,10 +41,12 @@ export async function authorizeRuntimeInstallation(projectDir: string, directori
       : operationNetwork ?? callerConstraints?.network;
   // The initiating process's roots describe its execution backend (often a
   // project-only container mount). Shared runtime installation is a separate
-  // host operation, so only ambient caller bounds and network restrictions
-  // carry across; the project's directory restriction is checked again below.
+  // host operation. Parent roots, read-only ceilings, source denials and
+  // network restrictions still apply; host provenance is not an entitlement.
   const context = resolveExecutionContext({ projectDir, chain: principal.chain,
-    constraints: { ...callerConstraints, ...(network ? { network } : {}) } });
+    constraints: { ...callerConstraints,
+      readOnly: callerConstraints?.readOnly || execution?.result.snapshot.effectiveConstraints.readOnly,
+      ...(network ? { network } : {}) } });
   return withSecurityContext({ ...currentSecurityContext(), ...context,
     chain: principal.chain, sessionId: principal.sessionId, taskId: principal.taskId }, async () => {
     let installation: AuthorizedExecution | undefined;
@@ -51,36 +75,57 @@ export async function authorizeRuntimeInstallation(projectDir: string, directori
     return { ...installation!, result: { ...installation!.result, matchedRuleIds: [...matchedRuleIds],
       snapshot: { ...installation!.result.snapshot,
         effectiveConstraints: { ...installation!.result.snapshot.effectiveConstraints, ...(network ? { network } : {}) } } } };
+  }).catch(error => {
+    if (error instanceof Error) {
+      // Preserve the original policy error/code while identifying the host
+      // preparation stage, including failures in the separate download grant.
+      Object.assign(error, { stage: "runtime-install", runtimeDirectories: [...directories] });
+      error.message = `运行组件准备失败（${directories.join("、")}）：${error.message}`;
+    }
+    throw error;
   });
+}
+
+/** Only fixed host preparation Workers may consume runtime maintenance approval.
+ * Keep their original operation/identity/business scope; a file receipt never
+ * becomes authority to launch a program or read outside the project. */
+export async function authorizeRuntimePreparation(projectDir: string, directories: readonly string[],
+  execution: AuthorizedExecution, signal?: AbortSignal): Promise<AuthorizedExecution> {
+  const installation = await authorizeRuntimeInstallation(projectDir, directories, execution, signal);
+  return { ...execution, result: { ...execution.result,
+    matchedRuleIds: [...new Set([...execution.result.matchedRuleIds, ...installation.result.matchedRuleIds])],
+    snapshot: { ...execution.result.snapshot, effectiveConstraints: {
+      ...execution.result.snapshot.effectiveConstraints,
+      network: installation.result.snapshot.effectiveConstraints.network } } } };
 }
 
 /** Dependency downloads write only the extension's assigned data, but still need network authorization. */
 export async function authorizeDependencyInstallation(projectDir: string, execution: AuthorizedExecution,
-  owner: { kind: "app" | "plugin" | "skill"; id: string }, signal?: AbortSignal): Promise<AuthorizedExecution> {
+  owner: { kind: "app" | "plugin" | "skill"; id: string; dataRoot?: string; networkRequired?: boolean }, signal?: AbortSignal): Promise<AuthorizedExecution> {
   const principal = execution.request.principal;
   const constraints = execution.result.snapshot.effectiveConstraints;
-  if (constraints.network === "deny" || constraints.network === "proxy")
+  if (constraints.readOnly) throw new Error("当前调用只允许读取，不能安装扩展运行环境或依赖");
+  if (owner.networkRequired !== false && (constraints.network === "deny" || constraints.network === "proxy"))
     throw new Error("当前运行环境禁止直接联网下载扩展依赖");
   const context = resolveExecutionContext({ projectDir, chain: principal.chain, constraints });
   return withSecurityContext({ ...currentSecurityContext(), ...context,
-    sessionId: principal.sessionId, taskId: principal.taskId }, async () => authorizeExecutionAsync({
-    projectDir,
-    source: "system",
-    capability: "network-access",
-    operation: "extension.dependencies.install",
-    constraints: { ...constraints, network: "allow" },
-    chain: principal.chain,
-    sessionId: principal.sessionId,
-    taskId: principal.taskId,
-    signal,
-    summary: `首次下载并安装 ${owner.kind}「${owner.id}」声明的锁定依赖`
-  }).then(networkAuthorization => {
-    const networkConstraints = networkAuthorization.result.snapshot.effectiveConstraints;
-    if (networkConstraints.network !== "allow") throw new Error("扩展依赖安装未获得联网权限");
+    sessionId: principal.sessionId, taskId: principal.taskId }, async () => {
+    const write = owner.dataRoot ? await authorizeExecutionAsync({ projectDir, source: "system", capability: "file-write",
+      operation: "extension.dependencies.prepare", resourceKind: "path", resource: join(owner.dataRoot, "dependencies"),
+      chain: principal.chain, sessionId: principal.sessionId, taskId: principal.taskId, signal }) : undefined;
+    const networkAuthorization = owner.networkRequired === false ? undefined : await authorizeExecutionAsync({
+      projectDir, source: "system", capability: "network-access", operation: "extension.dependencies.install",
+      constraints: { ...constraints, network: "allow" }, chain: principal.chain,
+      sessionId: principal.sessionId, taskId: principal.taskId, signal,
+      summary: `为 ${owner.kind}「${owner.id}」下载运行环境或锁定依赖，保存到扩展自己的依赖目录`
+    });
+    const network = networkAuthorization?.result.snapshot.effectiveConstraints.network ?? constraints.network;
+    if (networkAuthorization && network !== "allow") throw new Error("扩展依赖安装未获得联网权限");
     return { ...execution, result: { ...execution.result,
-      matchedRuleIds: [...new Set([...execution.result.matchedRuleIds, ...networkAuthorization.result.matchedRuleIds])],
+      matchedRuleIds: [...new Set([...execution.result.matchedRuleIds, ...(write?.result.matchedRuleIds ?? []),
+        ...(networkAuthorization?.result.matchedRuleIds ?? [])])],
       snapshot: { ...execution.result.snapshot,
-        effectiveConstraints: { ...constraints, network: networkConstraints.network } }
+        effectiveConstraints: { ...constraints, ...(network ? { network } : {}) } }
     } };
-  }));
+  });
 }

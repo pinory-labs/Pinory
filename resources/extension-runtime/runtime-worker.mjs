@@ -28,6 +28,6 @@ try {
   process.stdout.write(JSON.stringify({ ...result, preparationStages }));
 } catch (error) {
   console.error(JSON.stringify({ message: error instanceof Error ? error.message : String(error), code: error.code,
-    stage: error.stage, directory: error.directory, networkRequired: error.networkRequired }));
+    stage: error.stage, directory: error.directory, storage: error.storage, language: error.language, networkRequired: error.networkRequired }));
   process.exitCode = 1;
 }

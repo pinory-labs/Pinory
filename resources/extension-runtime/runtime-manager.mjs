@@ -144,12 +144,18 @@ export async function resolveLanguageRuntime({ language, version, executable, di
     throw error;
   }
   const installVersion = runtimeVersions[language];
-  if (!versionMatches(installVersion, version)) throw new Error(`No compatible ${language} found; automatic distribution is ${installVersion}, requested ${version}. Supply an explicit executable.`);
+  if (!versionMatches(installVersion, version)) throw Object.assign(new Error(`No compatible ${language} found; automatic distribution is ${installVersion}, requested ${version}. Supply an explicit executable.`),
+    { code: "RUNTIME_VERSION_UNAVAILABLE", stage: "runtime-resolution" });
   const installedExecutable = runtimeExecutablePath(layout, language, installVersion);
-  const installationScope = relative(layout.runtime, dirname(dirname(installedExecutable))).split(sep).join("/");
+  // Installers need a sibling lock and staging directory. Derive their scope
+  // from the installation directory, not the executable's OS-dependent depth.
+  const installationScope = relative(layout.runtime, dirname(runtimeInstallationDirectory(layout, language, installVersion))).split(sep).join("/");
   if (!allowInstall) throw new RuntimeInstallationRequiredError(installationScope);
   await installRuntimeDistribution({ language, version: installVersion, platform: process.platform, arch: process.arch, layout, env, run, download });
-  const valid = await probe(installedExecutable);
+  // The installed manifest resolver canonicalizes links (Python's python3 is
+  // often a link to python3.12). Return that same identity on the cold path so
+  // dependency fingerprints do not change at the next warm start.
+  const valid = await probe(realpathSync(installedExecutable));
   if (!valid) throw new Error("Downloaded runtime failed version/execution check: " + installedExecutable);
   return { ...valid, source: "download" };
 }
@@ -160,6 +166,7 @@ export async function installRuntimeDistribution({ language, version = runtimeVe
     throw new Error(`Unsupported runtime target: ${language}/${version}/${platform}-${arch}`);
   const managed = runtimeInstallationDirectory(layout, language, version, platform, arch);
   const executable = runtimeExecutablePath(layout, language, version, platform, arch);
+  const parentExisted = existsSync(dirname(managed));
   try {
     return await withRuntimeLock(managed, async () => {
       if (existsSync(managed)) {
@@ -194,7 +201,9 @@ export async function installRuntimeDistribution({ language, version = runtimeVe
       } finally { rmSync(stage, { recursive: true, force: true }); }
     });
   } finally {
-    try { rmdirSync(dirname(managed)); }
+    // A host-provided writable mount is not ours to remove. In particular,
+    // cleanup must not replace an installation error with EBUSY or EROFS.
+    try { if (!parentExisted) rmdirSync(dirname(managed)); }
     catch (error) { if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error?.code)) throw error; }
   }
 }
@@ -276,20 +285,53 @@ async function runtimeAsset(language, version, platform, arch, download) {
   return { name: asset.name, root: "python", url: asset.browser_download_url, sha256: asset.digest.slice(7) };
 }
 
-export async function prepareExtensionEnvironment({ environment, command, args = [], packageRoot, dataRoot, dependencyRoot, packageHash, dependencyInputsHash, nodePackageMode = "command", layout, env = process.env, run = executeProcess, download = fetchDistribution, allowInstall = false, allowDependencyInstall = false }) {
+export async function prepareExtensionEnvironment({ environment, command, args = [], packageRoot, dataRoot, dependencyRoot, packageHash, dependencyInputsHash, nodePackageMode = "command", runtimeStorage = "shared", layout, env = process.env, run = executeProcess, download = fetchDistribution, allowInstall = false, allowDependencyInstall = false }) {
   if (!["command", "module"].includes(nodePackageMode)) throw new Error("Invalid Node package execution mode");
+  if (!["shared", "extension"].includes(runtimeStorage)) throw new Error("Invalid runtime storage");
+  // Validate the host-assigned destination before any interpreter installer can
+  // write. Packages cannot choose another extension's dependency directory.
+  if ((dependencyRoot || runtimeStorage === "extension")
+    && (!dataRoot || dependencyRoot && resolve(dependencyRoot) !== resolve(dataRoot, "dependencies")))
+    throw new Error("Extension runtimes and dependencies must be stored under the extension's own data/dependencies directory");
   command = command.replaceAll("{platform}", process.platform).replaceAll("{arch}", process.arch).replaceAll("{exe}", process.platform === "win32" ? ".exe" : "");
   const language = environment?.language ?? (/^(node|python|python3|go|cargo|rustc|rustdoc)(\.exe)?$/.test(command) ? (/^node/.test(command) ? "node" : /^python/.test(command) ? "python" : command.replace(/\.exe$/, "") === "go" ? "go" : "rust") : undefined);
   if (!language) return { executable: command.startsWith(".") ? packagePath(packageRoot, command) : command, args, cwd: packageRoot, env };
   const explicit = environment?.executable ?? (!/^(node|python|python3|go|cargo|rustc|rustdoc)(\.exe)?$/.test(command) && (!environment || command !== environment.language) ? command : undefined);
   const executable = explicit?.startsWith(".") ? packagePath(packageRoot, explicit) : explicit;
-  const runtime = await resolveLanguageRuntime({ language, ...environment, executable, layout, env, run, download, allowInstall });
+  let runtime;
+  try {
+    runtime = await resolveLanguageRuntime({ language, ...environment, executable, layout, env, run, download,
+      allowInstall: runtimeStorage === "shared" && allowInstall });
+  } catch (error) {
+    if (!dataRoot || executable || !["RUNTIME_INSTALLATION_REQUIRED", "RUNTIME_VERSION_UNAVAILABLE"].includes(error.code)) throw error;
+    // Reuse shared programs when present. A genuinely missing program can be
+    // prepared in this extension's existing dependency storage, never by
+    // making the shared runtime writable or switching to host execution.
+    const privateLayout = { ...layout, runtime: join(dependencyRoot ?? join(dataRoot, "dependencies"), "runtimes") };
+    try {
+      runtime = await resolveLanguageRuntime({ language, ...environment, layout: privateLayout, env, run, download,
+        allowInstall: runtimeStorage === "extension" && allowDependencyInstall });
+    } catch (cause) {
+      if (cause.code === "RUNTIME_INSTALLATION_REQUIRED") {
+        // Native mode also reuses a previously prepared private environment.
+        // A missing private program still follows the original shared-install
+        // permission check; only the selected private installer can write here.
+        if (runtimeStorage === "shared") throw error;
+        const required = new DependencyInstallationRequiredError(language, true);
+        Object.assign(required, { stage: "runtime-install", storage: "extension", directory: cause.directory });
+        required.message = `Missing ${language} runtime; prepare it in the extension's own data/dependencies/runtimes directory`;
+        throw required;
+      }
+      if (!cause.stage) Object.assign(cause, { code: "EXTENSION_RUNTIME_INSTALL_FAILED", stage: "runtime-install", storage: "extension", language });
+      throw cause;
+    }
+  }
   env = { ...env, ...runtime.env };
   for (const [name, childEnvironment] of Object.entries(environment?.subprocesses ?? {})) {
     if (!/^[a-z][a-z0-9-]{0,31}$/.test(name) || childEnvironment.language !== name || childEnvironment.subprocesses)
       throw new Error("Invalid subprocess runtime declaration: " + name);
     const child = await prepareExtensionEnvironment({ environment: childEnvironment, command: name,
-      packageRoot, dataRoot, dependencyRoot, packageHash, layout, env, run, download, allowInstall, allowDependencyInstall });
+      packageRoot, dataRoot, dependencyRoot, packageHash, runtimeStorage, layout, env, run, download, allowInstall, allowDependencyInstall });
     env[`PINORY_${name.replaceAll("-", "_").toUpperCase()}`] = child.executable;
   }
   const selectedExecutable = runtime.tools?.[basename(command).replace(/\.exe$/, "")] ?? runtime.executable;

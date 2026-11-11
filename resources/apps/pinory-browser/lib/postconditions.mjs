@@ -1,14 +1,16 @@
 import { sleep } from "./timing.mjs";
+import { setTimeout as delay } from "node:timers/promises";
 
 export async function waitForPostcondition(sample, predicate, {
   timeoutMs = 3000,
   pollMs = 75,
-  stableMs = 150
+  stableMs = 150,
+  signal
 } = {}) {
   const timeout = clamp(timeoutMs, 100, 300000, 3000);
   const interval = clamp(pollMs, 25, 1000, 75);
   const requiredStableMs = clamp(stableMs, 0, timeout, 150);
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   const deadline = startedAt + timeout;
   let matchedAt = null;
   let last = null;
@@ -16,39 +18,43 @@ export async function waitForPostcondition(sample, predicate, {
   let missingSamples = 0;
 
   while (true) {
+    signal?.throwIfAborted();
     const current = await sample();
+    signal?.throwIfAborted();
     samples += 1;
     if (current === null || current === undefined) missingSamples += 1;
     else last = current;
 
     if (current !== null && current !== undefined && predicate(current)) {
-      matchedAt ??= Date.now();
-      if (Date.now() - matchedAt >= requiredStableMs) {
+      matchedAt ??= performance.now();
+      if (performance.now() - matchedAt >= requiredStableMs) {
         return {
           matched: true,
           value: current,
-          waitedMs: Date.now() - startedAt,
+          waitedMs: performance.now() - startedAt,
           samples,
           missingSamples,
-          stableMs: Date.now() - matchedAt
+          stableMs: performance.now() - matchedAt
         };
       }
     } else {
       matchedAt = null;
     }
 
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) break;
-    await sleep(Math.min(interval, remainingMs));
+    if (!signal) await sleep(Math.min(interval, remainingMs));
+    else try { await delay(Math.min(interval, remainingMs), undefined, { signal }); }
+    catch (error) { signal.throwIfAborted(); throw error; }
   }
 
   return {
     matched: false,
     value: last,
-    waitedMs: Date.now() - startedAt,
+    waitedMs: performance.now() - startedAt,
     samples,
     missingSamples,
-    stableMs: matchedAt === null ? 0 : Date.now() - matchedAt
+    stableMs: matchedAt === null ? 0 : performance.now() - matchedAt
   };
 }
 

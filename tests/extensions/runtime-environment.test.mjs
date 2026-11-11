@@ -387,6 +387,17 @@ test("checksum failure leaves no managed interpreter, lock, or staging directory
   assert.deepEqual(readdirSync(join(layout.runtime, "node")), []);
 });
 
+test("failed installation retains a pre-existing writable parent and its original error", async () => {
+  const layout = resolveRuntimeLayout(installation, { PINORY_RUNTIME_DIR: join(temporary, "mounted-download") });
+  const parent = join(layout.runtime, "python", runtimeVersions.python);
+  mkdirSync(parent, { recursive: true });
+  await assert.rejects(installRuntimeDistribution({ language: "python", platform: "linux", arch: "x64", layout,
+    download: async () => { throw new Error("fixture download unavailable"); }
+  }), /fixture download unavailable/);
+  assert.equal(existsSync(parent), true, "host-provided installation parents belong to the host");
+  assert.deepEqual(readdirSync(parent), [], "locks and staging directories must be removed");
+});
+
 test("missing runtimes fail without downloads, locks or runtime writes in use-only mode", async () => {
   for (const language of ["node", "python", "go", "rust", "custom-language"]) {
     const layout = { runtime: join(temporary, "read-only-" + language) };

@@ -1,0 +1,61 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resolveRuntimeInstallation, resolveRuntimeLayout } from "../../resources/extension-runtime/runtime-environment.mjs";
+
+test("isolated browser installers reuse project-private programs and never request shared runtime writes", {
+  timeout: 120000, skip: !process.env.PINORY_TEST_SUPERVISOR_IMAGE
+    ? "Set PINORY_TEST_SUPERVISOR_IMAGE to verify private browser program mounts" : false
+}, async () => {
+  const installation = resolveRuntimeLayout(join(import.meta.dirname, "../.."));
+  const node = resolveRuntimeInstallation(installation.runtime, "node", "linux", process.arch);
+  assert.ok(node);
+  const root = mkdtempSync(join(tmpdir(), "pinory-browser-private-"));
+  const runtime = join(root, "runtime"), project = join(root, "project");
+  const nodeTarget = join(runtime, "node", node.version, `linux-${process.arch}`);
+  mkdirSync(join(nodeTarget, "bin"), { recursive: true }); mkdirSync(project);
+  copyFileSync(node.executable, join(nodeTarget, "bin/node"));
+  copyFileSync(join(node.directory, ".pinory-runtime.json"), join(nodeTarget, ".pinory-runtime.json"));
+  const previousRuntime = process.env.PINORY_RUNTIME_DIR, previousImage = process.env.PINORY_CONTAINER_IMAGE;
+  process.env.PINORY_RUNTIME_DIR = runtime;
+  process.env.PINORY_CONTAINER_IMAGE = process.env.PINORY_TEST_SUPERVISOR_IMAGE;
+  const { browserCall, stopBrowserServices } = await import("../../app/builtin-apps/browser/service.ts");
+  const { writeProjectRuntimeSettings } = await import("../../app/core/project-settings.ts");
+  const { projectContainers } = await import("../../app/core/security/sandbox/project-containers.ts");
+  const { extensionDataStorageSource } = await import("../../app/core/security/sandbox/extension-data-storage.ts");
+  const { resolveContainerRuntime, resolveContainerUser } = await import("../../app/core/security/sandbox/docker.ts");
+  const { runContainerCommand } = await import("../../app/core/security/sandbox/container-command.ts");
+  const { flushSecurityAuditLogs } = await import("../../app/core/security/audit.ts");
+  try {
+    writeProjectRuntimeSettings(project, { executionMode: "project-isolated", approvalMode: "trusted" });
+    const environment = await browserCall(project, "browser_environment");
+    assert.equal(environment.isError, false);
+    const container = projectContainers.status().find(entry => entry.project === project);
+    assert.ok(container);
+    const version = JSON.parse(readFileSync(join(installation.root, "node_modules/playwright-core/package.json"), "utf8")).version;
+    const privateDirectory = `${extensionDataStorageSource("pinory-browser", "app")}/runtimes/browsers/chromium/${version}/linux-${process.arch}`;
+    // Seed only this disposable project's volume. This is a file-selection and
+    // installer-reuse fixture, not a claim that a fake executable can browse.
+    const script = `const fs=require('node:fs');const dir=${JSON.stringify(privateDirectory)};fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(dir+'/chrome','fixture',{mode:0o755})`;
+    const seeded = await runContainerCommand(resolveContainerRuntime(), ["exec", "--user", resolveContainerUser({}, project), container.name,
+      `/pinory/runtime/node/${node.version}/linux-${process.arch}/bin/node`, "-e", script], 15000);
+    assert.equal(seeded.code, 0, seeded.stderr);
+    const found = await browserCall(project, "browser_environment");
+    assert.equal(found.isError, false);
+    assert.match(JSON.stringify(found), /dependencies\/runtimes\/browsers\/chromium/);
+    const installed = await browserCall(project, "browser_install", { confirm: true });
+    assert.equal(installed.isError, false, JSON.stringify(installed));
+    assert.match(installed.content.map(item => item.text ?? "").join("\n"), /"reused"\s*:\s*true/);
+    assert.equal(existsSync(join(runtime, "browsers")), false);
+    assert.equal(projectContainers.status().find(entry => entry.project === project)?.name, container.name);
+  } finally {
+    await stopBrowserServices(project);
+    await projectContainers.removeProject(project);
+    await flushSecurityAuditLogs();
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    if (previousRuntime === undefined) delete process.env.PINORY_RUNTIME_DIR; else process.env.PINORY_RUNTIME_DIR = previousRuntime;
+    if (previousImage === undefined) delete process.env.PINORY_CONTAINER_IMAGE; else process.env.PINORY_CONTAINER_IMAGE = previousImage;
+  }
+});

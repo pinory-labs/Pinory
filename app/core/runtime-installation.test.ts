@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { authorizeExecutionAsync } from "./execution-policy.ts";
-import { authorizeDependencyInstallation, authorizeRuntimeInstallation } from "./runtime-installation.ts";
+import { authorizeDependencyInstallation, authorizeRuntimeInstallation, authorizeRuntimePreparation, sharedRuntimeInstallationAvailable } from "./runtime-installation.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { withSecurityContext } from "./security/context.ts";
@@ -20,7 +20,26 @@ const testSupervisorImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
 if (testSupervisorImage) process.env.PINORY_CONTAINER_IMAGE = testSupervisorImage;
 const strictRunnerAvailable = Boolean(testSupervisorImage && getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available));
 
-test("project scope uses installed Node and browser tools but cannot install shared components", {
+test("isolated preparation identifies the missing component without requesting host runtime writes", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-runtime-maintenance-"));
+  try {
+    writeProjectRuntimeSettings(root, { approvalMode: "trusted", executionMode: "project-isolated" });
+    const execution = await authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "command-execute",
+      operation: "bash", command: "node .pi/skills/fixture/run.mjs", constraints: { cwd: root, roots: [root] } });
+    const original = structuredClone(execution.result.snapshot.effectiveConstraints);
+    await assert.rejects(withSecurityContext({ projectDir: root, constraints: { roots: [root] } },
+      () => authorizeRuntimePreparation(root, ["python/3.12.15"], execution)), error => {
+      assert.equal((error as any).code, "RUNTIME_INSTALLATION_REQUIRED");
+      assert.equal((error as any).stage, "runtime-install");
+      assert.deepEqual((error as any).runtimeDirectories, ["python/3.12.15"]);
+      assert.match((error as Error).message, /隔离项目不能修改.*python\/3\.12\.15.*data\/dependencies\/runtimes.*业务脚本尚未启动/);
+      return true;
+    });
+    assert.deepEqual(execution.result.snapshot.effectiveConstraints, original);
+  } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("project scope uses installed tools and separates runtime maintenance from business files", {
   timeout: 60000, skip: strictRunnerAvailable ? false : "Set PINORY_TEST_SUPERVISOR_IMAGE and configure an isolated Runner to execute a real container test"
 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-runtime-scope-"));
@@ -39,10 +58,12 @@ test("project scope uses installed Node and browser tools but cannot install sha
     assert.deepEqual(launch.writableMounts, prepared.writableMounts);
     assert.equal(Object.isFrozen(prepared), true);
     for (const directory of ["node", "python", "browsers", "tools"]) {
-      await assert.rejects(authorizeRuntimeInstallation(root, [directory], authorization), /范围/);
+      await assert.rejects(authorizeRuntimeInstallation(root, [directory], authorization), /隔离项目不能修改/);
     }
-    await assert.rejects(browserCall(root, "fingerprint_install", { confirm: true }), /范围/);
-    await assert.rejects(browserCall(root, "browser_install", { confirm: true }), /范围/);
+    for (const tool of ["browser_install", "fingerprint_install"]) {
+      await assert.rejects(withSecurityContext({ projectDir: root, constraints: { network: "deny" } },
+        () => browserCall(root, tool, { confirm: true })), /禁止直接联网下载/);
+    }
     const environment = await browserCall(root, "browser_environment");
     assert.equal(environment.isError, false);
     const container = projectContainers.status().find(entry => entry.project === root);
@@ -90,22 +111,23 @@ test("strict Skill execution keeps the prepared backend and writable data mount 
   } finally { await projectContainers.removeProject(root); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
-test("runtime installation respects project-external access, parent roots, source writes and networking", async () => {
+test("runtime installation respects isolation, parent roots, read-only ceilings, source writes and networking", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-runtime-permissions-"));
   try {
     writeProjectRuntimeSettings(root, { approvalMode: "trusted", executionMode: "host-unrestricted" });
     const authorization = await authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "command-execute", command: "node --version" });
     const allowed = await authorizeRuntimeInstallation(root, ["python"], authorization);
+    assert.equal(sharedRuntimeInstallationAvailable(root, ["python"], authorization), true);
     assert.equal(allowed.request.resource?.kind === "path" && allowed.request.resource.path, join(runtimeDir, "python"));
     assert.equal(allowed.request.capability, "fs.write");
     assert.equal(allowed.result.snapshot.effectiveConstraints.network, "allow",
       "the transient runtime preparation must receive the approved download network");
     const isolatedAuthorization = await authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "command-execute",
       command: "node --version", constraints: { cwd: root, roots: [root], runner: "isolated-strict" } });
-    const isolatedInstall = await authorizeRuntimeInstallation(root, ["browsers"], isolatedAuthorization);
-    assert.equal(isolatedInstall.request.resource?.kind === "path" && isolatedInstall.request.resource.path, join(runtimeDir, "browsers"),
-      "the strict process mount must not constrain the host runtime installer");
-    assert.equal(isolatedInstall.result.snapshot.effectiveConstraints.network, "allow");
+    assert.equal(sharedRuntimeInstallationAvailable(root, ["python"], isolatedAuthorization), false);
+    assert.equal(withSecurityContext({ projectDir: root, constraints: { roots: [root] } },
+      () => sharedRuntimeInstallationAvailable(root, ["python"], authorization)), false);
+    await assert.rejects(authorizeRuntimeInstallation(root, ["browsers"], isolatedAuthorization), /隔离项目不能修改/);
     const appChain = [{ kind: "project" as const, id: root },
       { kind: "app" as const, id: "pinory-browser", version: "0.22.4", fingerprint: "f".repeat(64) }];
     const appAuthorization = await authorizeExecutionAsync({ projectDir: root, source: "app", capability: "browser-control",
@@ -116,8 +138,14 @@ test("runtime installation respects project-external access, parent roots, sourc
     assert.equal(appInstall.request.principal.chain.find(item => item.kind === "app")?.fingerprint, "f".repeat(64),
       "host installation authorization must preserve the checked extension fingerprint");
     await assert.rejects(withSecurityContext({ projectDir: root, constraints: { roots: [root] } }, () => authorizeRuntimeInstallation(root, ["python"])), /范围/);
-    await assert.rejects(withSecurityContext({ projectDir: root, constraints: { network: "deny" } }, () => authorizeRuntimeInstallation(root, ["python"])), /联网/);
     await assert.rejects(withSecurityContext({ projectDir: root, constraints: { roots: [root] } }, () => authorizeRuntimeInstallation(root, ["python"], authorization)), /范围/);
+    await assert.rejects(withSecurityContext({ projectDir: root, constraints: { network: "deny" } }, () => authorizeRuntimeInstallation(root, ["python"])), error => {
+      assert.match((error as Error).message, /运行组件准备失败（python）.*联网/);
+      assert.equal((error as any).stage, "runtime-install");
+      assert.deepEqual((error as any).runtimeDirectories, ["python"]);
+      return true;
+    });
+    await assert.rejects(withSecurityContext({ projectDir: root, constraints: { roots: [root], readOnly: true } }, () => authorizeRuntimeInstallation(root, ["python"], authorization)), /只允许读取|仅读取/);
     await assert.rejects(authorizeRuntimeInstallation(root, ["../escape"], authorization), /Invalid/);
     const chain = [{ kind: "project" as const, id: root }, { kind: "app" as const, id: "fixture" }];
     setSourcePermission(root, { kind: "app", id: "fixture" }, "files-write", "deny");
@@ -152,5 +180,23 @@ test("dependency installation carries approved network access only on the prepar
     assert.equal(preparation.result.snapshot.effectiveConstraints.runner, "isolated-strict");
     assert.deepEqual(preparation.result.snapshot.effectiveConstraints.roots, [root]);
     assert.equal(execution.result.snapshot.effectiveConstraints.network, undefined);
+  } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("private preparation respects read-only calls while offline assets retain network denial", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-private-install-ceilings-"));
+  try {
+    writeProjectRuntimeSettings(root, { approvalMode: "trusted", executionMode: "project-isolated" });
+    const owner = { kind: "skill" as const, id: "fixture", dataRoot: join(root, ".pi", "data", "skill.fixture"), networkRequired: false };
+    const execution = await authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "command-execute",
+      command: "python <offline-fixture>", constraints: { cwd: root, roots: [root], network: "deny" } });
+    const readOnly = { ...execution, result: { ...execution.result, snapshot: { ...execution.result.snapshot,
+      effectiveConstraints: { ...execution.result.snapshot.effectiveConstraints, readOnly: true } } } };
+    await assert.rejects(authorizeDependencyInstallation(root, readOnly, owner), /只允许读取/);
+    const offline = await authorizeDependencyInstallation(root, execution, owner);
+    assert.equal(offline.request.capability, "process.exec");
+    assert.equal(offline.result.snapshot.effectiveConstraints.network, "deny");
+    assert.deepEqual(offline.result.snapshot.effectiveConstraints.roots, [root]);
+    assert.equal(execution.result.snapshot.effectiveConstraints.readOnly, undefined);
   } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
 });

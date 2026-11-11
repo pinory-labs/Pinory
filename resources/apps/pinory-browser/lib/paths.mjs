@@ -21,14 +21,19 @@ function buildPaths(projectRoot, agentRoot) {
   const data = getExtensionDataDirectories(appId, projectRoot, "app", { agentDir: agentRoot, dataScopes: manifest.dataScopes, installationScope: "system" });
   const globalDataRoot = data.global;
   const projectDataRoot = requireExtensionDataDirectory(data, "project");
-  if (!process.env.PINORY_RUNTIME_DIR) throw new Error("PINORY_RUNTIME_DIR is required: browser programs belong to the installation runtime, not extension data");
-  const runtimeRoot = resolve(process.env.PINORY_RUNTIME_DIR);
+  if (!process.env.PINORY_RUNTIME_DIR) throw new Error("PINORY_RUNTIME_DIR is required for shared runtime lookup");
+  const sharedRuntimeRoot = resolve(process.env.PINORY_RUNTIME_DIR);
+  const privateRuntimeRoot = join(projectDataRoot, "dependencies", "runtimes");
+  const runtimeRoot = process.env.PINORY_BROWSER_RUNTIME_STORAGE === "extension" ? privateRuntimeRoot : sharedRuntimeRoot;
+  const runtimeRoots = [...new Set([runtimeRoot, sharedRuntimeRoot, privateRuntimeRoot])];
   const globalPath = (...parts) => globalDataRoot ? join(globalDataRoot, ...parts) : undefined;
   return {
     pluginRoot,
     agentRoot,
     projectRoot,
     runtimeRoot,
+    runtimeRoots,
+    privateRuntimeRoot,
     globalDataRoot,
     dataRoot: projectDataRoot,
     accountsFile: join(projectDataRoot, "accounts.json"),
@@ -56,8 +61,10 @@ function buildPaths(projectRoot, agentRoot) {
     browsersDir: join(runtimeRoot, "browsers"),
     chromiumDir: join(runtimeRoot, "browsers", "chromium", playwrightVersion(), `${process.platform}-${process.arch}`),
     fingerprintDir: join(runtimeRoot, "browsers", "fingerprint-chromium", fingerprintVersion, `${process.platform}-${process.arch}`),
-    fingerprintInstallLock: join(globalDataRoot ?? projectDataRoot, "locks", "fingerprint-install.lock"),
-    fingerprintUsersDir: join(globalDataRoot ?? projectDataRoot, "runtime-users", "fingerprint"),
+    chromiumDirs: runtimeRoots.map(root => join(root, "browsers", "chromium", playwrightVersion(), `${process.platform}-${process.arch}`)),
+    fingerprintDirs: runtimeRoots.map(root => join(root, "browsers", "fingerprint-chromium", fingerprintVersion, `${process.platform}-${process.arch}`)),
+    fingerprintInstallLock: join(runtimeRoot === privateRuntimeRoot ? projectDataRoot : globalDataRoot ?? projectDataRoot, "locks", "fingerprint-install.lock"),
+    fingerprintUsersDir: join(runtimeRoot === privateRuntimeRoot ? projectDataRoot : globalDataRoot ?? projectDataRoot, "runtime-users", "fingerprint"),
     globalSkillsDir: join(agentRoot, "skills"),
     projectSkillsDir: join(projectRoot, ".pi", "skills")
   };

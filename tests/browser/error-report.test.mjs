@@ -2,6 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { formatToolError, getToolErrorReport } from "../../resources/apps/pinory-browser/lib/error-report.mjs";
 
+test("workflow timeouts expose bounded wait observations and the page feedback captured at failure", () => {
+  const report = getToolErrorReport(Object.assign(new Error("save confirmation timed out"), {
+    code: "BROWSER_WAIT_TIMEOUT", waitDiagnostics: { type: "waitForText", samples: 6, waitedMs: 500, lastMatched: false },
+    workflowPage: { url: "https://example.test/save?token=private#secret", title: "Settings",
+      feedback: ["Validation failed", "x".repeat(1000), "third", "fourth"], body: "must not be included" }
+  }));
+  const text = formatToolError(report);
+  assert.match(text, /观察 6 次/);
+  assert.match(text, /Validation failed/);
+  assert.equal(report.page.feedback.length, 3);
+  assert.equal(report.page.feedback[1].length, 160);
+  assert.equal(report.page.url, "https://example.test/save");
+  assert.equal(report.page.body, undefined);
+  assert.equal(text.includes("private"), false);
+});
+
 test("renderer crashes are reported as browser runtime failures rather than workflow or timeout errors", () => {
   const error = Object.assign(new Error("Browser page renderer crashed: Runtime.evaluate"), {
     code: "BROWSER_PAGE_CRASHED", method: "Runtime.evaluate",

@@ -4,7 +4,7 @@ import { sandboxLayout } from "./security/sandbox/registry.ts";
 import { planRuntimeAssetMounts } from "./security/sandbox/runtime-mounts.ts";
 import { executionProjectPath } from "./security/sandbox/environment.ts";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { authorizeDependencyInstallation, authorizeRuntimeInstallation } from "./runtime-installation.ts";
+import { authorizeDependencyInstallation, authorizeRuntimePreparation, sharedRuntimeInstallationAvailable } from "./runtime-installation.ts";
 import { isAbsolute, join } from "node:path";
 import type { RuntimeEnvironmentDeclaration } from "../../resources/extension-runtime/runtime-manager.mjs";
 import { packagePath, resolveDependencyLockFile } from "../../resources/extension-runtime/runtime-manager.mjs";
@@ -259,6 +259,7 @@ export async function prepareExtensionCommand(options: {
   const preparation = { ...baseAuthorization, result: { ...baseAuthorization.result, snapshot: { ...baseAuthorization.result.snapshot,
     effectiveConstraints: { ...constraints, runner: backend, timeoutMs: constraints.timeoutMs ?? 300000, allowedEnvironment: Object.keys(workerEnv) } } } };
   let preparationAttempt = 0;
+  let runtimeStorage: "shared" | "extension" = virtual && options.extensionId ? "extension" : "shared";
   const runPreparation = async (authorization: AuthorizedExecution, directories: readonly string[] = [], allowDependencyInstall = false) => {
     const attempt = ++preparationAttempt, startedAt = performance.now();
     try { return await prepare(authorization, directories, allowDependencyInstall); }
@@ -282,7 +283,7 @@ export async function prepareExtensionCommand(options: {
       // carries the short-lived network permission needed by the installer.
       constraints: authorization.result.snapshot.effectiveConstraints,
       stdin: JSON.stringify({ environment: options.environment ? { ...options.environment, executable: options.environment.executable ? mapValue(options.environment.executable) : undefined } : undefined,
-        command: mapValue(options.command), args, allowDependencyInstall,
+        command: mapValue(options.command), args, allowDependencyInstall, runtimeStorage,
         packageRoot: mappedPackage, dataRoot: mappedData, dependencyRoot,
         packageHash, dependencyInputsHash, nodePackageMode: options.nodePackageMode,
         layout: mappedLayout, env: workerEnv, allowInstall: directories.length > 0 }),
@@ -296,30 +297,26 @@ export async function prepareExtensionCommand(options: {
   const runtimeDirectories = new Set<string>();
   let dependencyAuthorized = false;
   let result = await runPreparation(activeAuthorization);
-  for (let attempt = 0; attempt < 3 && result.code !== 0 && !result.timedOut; attempt++) {
+  const maxPreparationRetries = 3 + Object.keys(options.environment?.subprocesses ?? {}).length;
+  for (let attempt = 0; attempt < maxPreparationRetries && result.code !== 0 && !result.timedOut; attempt++) {
     let failure: { code?: string; directory?: string; networkRequired?: boolean; stage?: string; message?: string } = {};
     try { failure = JSON.parse(result.stderr.trim()); } catch { /* Ordinary errors are reported below. */ }
     if (failure.code === "RUNTIME_INSTALLATION_REQUIRED" && !runtimeDirectories.has(failure.directory ?? "")
       && /^[a-z][a-z0-9-]{0,31}(?:\/[A-Za-z0-9_.-]+)*$/.test(failure.directory ?? "")) {
-      const installation = await authorizeRuntimeInstallation(options.projectDir, [failure.directory!], activeAuthorization, options.signal);
-      activeAuthorization = { ...installation, result: { ...installation.result, snapshot: { ...installation.result.snapshot,
-        // Runtime installation is a host-managed preparation step. Keep the
-        // original execution boundary, but carry only the separately approved
-        // transient download access into this preparation Worker. The command
-        // returned below still uses baseAuthorization and therefore does not
-        // retain the installer's network grant.
-        effectiveConstraints: { ...preparation.result.snapshot.effectiveConstraints,
-          ...(installation.result.snapshot.effectiveConstraints.network
-            ? { network: installation.result.snapshot.effectiveConstraints.network } : {}) } } } };
+      if (options.extensionId && runtimeStorage === "shared"
+        && !sharedRuntimeInstallationAvailable(options.projectDir, [failure.directory!], activeAuthorization)) {
+        runtimeStorage = "extension";
+        result = await runPreparation(activeAuthorization, [], dependencyAuthorized);
+        continue;
+      }
+      activeAuthorization = await authorizeRuntimePreparation(options.projectDir, [failure.directory!], activeAuthorization, options.signal);
       runtimeDirectories.add(failure.directory!);
       result = await runPreparation(activeAuthorization, [...runtimeDirectories], dependencyAuthorized);
       continue;
     }
     if (failure.code === "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED" && !dependencyAuthorized && options.extensionId) {
-      if (failure.networkRequired !== false) {
-        activeAuthorization = await authorizeDependencyInstallation(options.projectDir, activeAuthorization,
-          { kind: extensionKind, id: options.extensionId }, options.signal);
-      }
+      activeAuthorization = await authorizeDependencyInstallation(options.projectDir, activeAuthorization,
+        { kind: extensionKind, id: options.extensionId, dataRoot: data.default, networkRequired: failure.networkRequired }, options.signal);
       dependencyAuthorized = true;
       result = await runPreparation(activeAuthorization, [...runtimeDirectories], true);
       continue;
@@ -376,12 +373,15 @@ function formatPreparationFailure(command: string, stderr: string, timedOut: boo
   let failure: { message?: string; stage?: string; code?: string } = {};
   try { failure = JSON.parse(stderr.trim()); } catch { /* Use raw process output for non-JSON errors. */ }
   const detail = failure.message ?? (stderr.trim() || "preparation timed out");
-  if (failure.code === "EXTENSION_DEPENDENCY_INSTALL_FAILED") {
+  const error = (message: string) => Object.assign(new Error(message),
+    { ...(failure.code ? { code: failure.code } : {}), stage: failure.stage ?? "runtime", ...(timedOut ? { timedOut: true } : {}) });
+  if (failure.code === "EXTENSION_DEPENDENCY_INSTALL_FAILED" || failure.code === "EXTENSION_RUNTIME_INSTALL_FAILED") {
+    const subject = failure.code === "EXTENSION_RUNTIME_INSTALL_FAILED" ? "扩展运行环境" : "扩展依赖";
     if (/Temporary failure in name resolution|Name or service not known|EAI_AGAIN|ENOTFOUND/i.test(detail))
-      return new Error(`扩展依赖准备失败（${command}）：沙箱内 DNS 无法解析依赖源。请检查隔离环境的 DNS/网络，或在扩展包中提供当前平台的离线依赖。原始错误：${detail}`);
+      return error(`${subject}准备失败（${command}）：沙箱内 DNS 无法解析下载源。请检查隔离环境的 DNS/网络，或提供当前平台的离线资产。原始错误：${detail}`);
     if (/ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|Network is unreachable/i.test(detail))
-      return new Error(`扩展依赖准备失败（${command}）：沙箱无法连接依赖源。请检查隔离环境网络和目标服务。原始错误：${detail}`);
-    return new Error(`扩展依赖准备失败（${failure.stage ?? "dependency-install"}，${command}）：${detail}`);
+      return error(`${subject}准备失败（${command}）：沙箱无法连接下载源。请检查隔离环境网络和目标服务。原始错误：${detail}`);
+    return error(`${subject}准备失败（${failure.stage ?? "dependency-install"}，${command}）：${detail}`);
   }
-  return new Error(`扩展运行环境准备失败（${failure.stage ?? "runtime"}，${command}）：${detail}${timedOut ? "（已超时）" : ""}`);
+  return error(`扩展运行环境准备失败（${failure.stage ?? "runtime"}，${command}）：${detail}${timedOut ? "（已超时）" : ""}`);
 }

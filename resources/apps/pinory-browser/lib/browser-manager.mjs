@@ -301,8 +301,10 @@ export class BrowserManager {
     let proxyGateway;
     let desktop;
     let installationLock;
+    const fingerprintStateRoot = isInside(paths.privateRuntimeRoot, executable) ? paths.dataRoot : paths.globalDataRoot ?? paths.dataRoot;
     try {
-      if (selectedMode === "fingerprint" && isInside(paths.fingerprintDir, executable)) installationLock = acquireDirectoryLock(paths.fingerprintInstallLock, { label: "fingerprint-chromium launch", timeoutMs: 1000 });
+      if (selectedMode === "fingerprint" && paths.fingerprintDirs.some(directory => isInside(directory, executable)))
+        installationLock = acquireDirectoryLock(join(fingerprintStateRoot, "locks", "fingerprint-install.lock"), { label: "fingerprint-chromium launch", timeoutMs: 1000 });
       const proxy = await resolveAccountProxy(account);
       proxyGateway = proxy.gateway;
       mkdirSync(profileDir, { recursive: true });
@@ -355,7 +357,7 @@ export class BrowserManager {
       };
       runtime.browser = { owner: runtime, members: new Set([runtime]), stopping: false, closed: false };
       if (installationLock) {
-        const usersDir = paths.fingerprintUsersDir; mkdirSync(usersDir, { recursive: true });
+        const usersDir = join(fingerprintStateRoot, "runtime-users", "fingerprint"); mkdirSync(usersDir, { recursive: true });
         runtime.installUsagePath = join(usersDir, `${child.pid}.json`);
         writeFileSync(runtime.installUsagePath, JSON.stringify({ pid: child.pid, session, projectDir: paths.projectRoot }));
       }
@@ -1482,8 +1484,12 @@ export function discoverSystemChrome() {
 export function discoverFingerprint() {
   const build = fingerprintBuild();
   if (!build) return null;
-  return listRuntimeInstallations(paths.runtimeRoot, "browsers/fingerprint-chromium", process.platform, process.arch)
-    .find(installation => installation.version === build.version)?.executable ?? null;
+  for (const root of paths.runtimeRoots) {
+    const installed = listRuntimeInstallations(root, "browsers/fingerprint-chromium", process.platform, process.arch)
+      .find(installation => installation.version === build.version);
+    if (installed) return installed.executable;
+  }
+  return null;
 }
 
 export function resolveHeaded(value, env = process.env) {

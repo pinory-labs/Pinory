@@ -44,6 +44,11 @@ export function formatToolError(report) {
     lines.push(`步骤：${step.id} (${step.type})，路径 ${step.path}${step.attempt ? `，第 ${step.attempt} 次尝试` : ""}`);
   }
   if (report.page?.url) lines.push(`页面：${report.page.url}${report.page.title ? `，标题：${report.page.title}` : ""}`);
+  if (report.waitDiagnostics) {
+    const wait = report.waitDiagnostics;
+    lines.push(`等待诊断：${wait.type}，观察 ${wait.samples} 次，耗时 ${wait.waitedMs}ms，最后条件${wait.lastMatched ? "成立但未稳定" : "未成立"}`);
+  }
+  if (report.page?.feedback?.length) lines.push(`页面提示：${report.page.feedback.join("；")}`);
   if (report.locatorDiagnostics?.length) {
     lines.push("定位器诊断：");
     for (const [index, item] of report.locatorDiagnostics.slice(0, 6).entries()) {
@@ -69,7 +74,7 @@ export function formatToolError(report) {
 
 async function buildToolErrorReport(error, { tool, args = {}, manager } = {}) {
   const report = buildToolErrorReportSync(error, { tool, args });
-  const page = await readPageContext(manager, args?.session);
+  const page = report.page ?? await readPageContext(manager, args?.session);
   if (page) report.page = page;
   return report;
 }
@@ -97,6 +102,7 @@ function buildToolErrorReportSync(error, { tool, args = {} } = {}) {
     ...(["timeout", "upstream", "revocation", "shutdown"].includes(error?.cancellationSource) ? { cancellationSource: error.cancellationSource } : {}),
     ...(workflowHashMismatch ?? {}),
     ...(error?.workflowStep ? { workflowStep: sanitizeWorkflowStep(error.workflowStep) } : {}),
+    ...(error?.workflowPage ? { page: sanitizeFailurePage(error.workflowPage) } : {}),
     ...(Array.isArray(error?.locatorDiagnostics) ? { locatorDiagnostics: sanitizeLocatorDiagnostics(error.locatorDiagnostics) } : {}),
     ...(error?.diagnostics ? { actionabilityDiagnostics: sanitizeActionability(error.diagnostics) } : {}),
     ...(error?.postconditionDiagnostics ? { postconditionDiagnostics: sanitizePostcondition(error.postconditionDiagnostics) } : {}),
@@ -104,6 +110,12 @@ function buildToolErrorReportSync(error, { tool, args = {} } = {}) {
   };
   report.suggestion = failureSuggestion(report);
   return report;
+}
+
+function sanitizeFailurePage(page) {
+  if (!page || typeof page !== "object") return undefined;
+  return { url: safeUrl(page.url), title: cleanText(page.title, 200),
+    ...(Array.isArray(page.feedback) ? { feedback: page.feedback.slice(0, 3).map(text => cleanText(text, 160)) } : {}) };
 }
 
 function sanitizeWorkflowHashMismatch(error, code) {

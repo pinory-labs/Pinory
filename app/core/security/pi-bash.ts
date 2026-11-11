@@ -34,6 +34,7 @@ export function createPinoryBashOperations(options: {
         source: options.source,
         operation: "bash",
         command,
+        constraints: { cwd },
         sessionId: options.sessionId,
         signal: execution.signal
       });

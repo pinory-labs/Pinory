@@ -5,7 +5,71 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ExecutionPathMapper } from "../../resources/extension-runtime/execution-paths.mjs";
 import { runtimeEnvironment } from "../../resources/extension-runtime/runtime-environment.mjs";
-import { createMappedExtensionEnvironment, prepareExtensionPackageForLinuxWorker } from "./extension-environment.ts";
+import { createMappedExtensionEnvironment, prepareExtensionPackageForLinuxWorker, prepareExtensionCommand } from "./extension-environment.ts";
+import { authorizeExecutionAsync } from "./execution-policy.ts";
+import { writeProjectRuntimeSettings } from "./project-settings.ts";
+import { ExecutionRunner } from "./security/runner.ts";
+import { withSecurityContext } from "./security/context.ts";
+import { flushSecurityAuditLogs } from "./security/audit.ts";
+
+test("cold runtime and dependency preparation keep the command receipt and return no installer privileges", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-cold-preparation-"));
+  try {
+    writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "trusted" });
+    const execution = await authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "command-execute",
+      operation: "bash", command: "node run.mjs", constraints: { cwd: root, roots: [root] } });
+    const original = structuredClone(execution.result.snapshot.effectiveConstraints);
+    let attempts = 0;
+    t.mock.method(ExecutionRunner.prototype, "run", async (request: Parameters<ExecutionRunner["run"]>[0]) => {
+      attempts++;
+      assert.ok(request.authorization);
+      assert.equal(request.authorization.request.capability, "process.exec", "a filesystem grant must never launch preparation code");
+      assert.equal(request.authorization.request.operation, "bash");
+      assert.deepEqual(request.authorization.result.snapshot.effectiveConstraints.roots, [root]);
+      const input = JSON.parse(String(request.stdin));
+      if (attempts === 1) return { code: 1, stdout: "", stderr: JSON.stringify({ code: "RUNTIME_INSTALLATION_REQUIRED", directory: "python" }) };
+      assert.equal(input.allowInstall, true);
+      assert.equal(request.authorization.result.snapshot.effectiveConstraints.network, "allow");
+      if (attempts === 2) return { code: 1, stdout: "", stderr: JSON.stringify({ code: "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED" }) };
+      assert.equal(input.allowDependencyInstall, true);
+      return { code: 0, stderr: "", stdout: JSON.stringify({ executable: process.execPath, args: ["run.mjs"], env: {} }) };
+    });
+    const plan = await prepareExtensionCommand({ projectDir: root, extensionId: "fixture", extensionKind: "skill",
+      packageRoot: root, command: "node", args: ["run.mjs"], environment: { language: "node" }, authorization: execution });
+    assert.equal(attempts, 3);
+    assert.equal(plan.authorization.request, execution.request);
+    assert.deepEqual(plan.authorization.result.snapshot.effectiveConstraints, { ...original, runner: plan.backend });
+    assert.deepEqual(execution.result.snapshot.effectiveConstraints, original);
+    assert.equal(plan.writableMounts.some(mount => mount.target.includes("/runtime/python")), false);
+  } finally { t.mock.restoreAll(); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("local callers without shared runtime write access prepare programs only in extension storage", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-private-preparation-"));
+  try {
+    writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "trusted" });
+    const execution = await authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "command-execute",
+      operation: "bash", command: "python run.py", constraints: { cwd: root, roots: [root] } });
+    let attempts = 0;
+    t.mock.method(ExecutionRunner.prototype, "run", async (request: Parameters<ExecutionRunner["run"]>[0]) => {
+      const input = JSON.parse(String(request.stdin));
+      attempts++;
+      assert.equal(input.allowInstall, false, "no shared runtime installer may start");
+      if (attempts === 1) return { code: 1, stdout: "", stderr: JSON.stringify({ code: "RUNTIME_INSTALLATION_REQUIRED", directory: "python" }) };
+      assert.equal(input.runtimeStorage, "extension");
+      if (attempts === 2) return { code: 1, stdout: "", stderr: JSON.stringify({ code: "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED", stage: "runtime-install" }) };
+      assert.equal(input.allowDependencyInstall, true);
+      assert.equal(request.authorization?.request.capability, "process.exec");
+      return { code: 0, stderr: "", stdout: JSON.stringify({ executable: process.execPath, args: [], env: {} }) };
+    });
+    const plan = await withSecurityContext({ projectDir: root, constraints: { roots: [root] } },
+      () => prepareExtensionCommand({ projectDir: root, extensionId: "fixture", extensionKind: "skill", packageRoot: root,
+        command: "python", environment: { language: "python" }, authorization: execution }));
+    assert.equal(attempts, 3);
+    assert.deepEqual(plan.authorization.result.snapshot.effectiveConstraints.roots, [root]);
+    assert.equal(plan.authorization.result.snapshot.effectiveConstraints.network, execution.result.snapshot.effectiveConstraints.network);
+  } finally { t.mock.restoreAll(); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
 
 test("isolated extension environments use container paths and map only caller variables", () => {
   const windows = process.platform === "win32";

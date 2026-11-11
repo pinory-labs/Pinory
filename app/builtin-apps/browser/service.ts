@@ -12,7 +12,9 @@ import { observeUserWait } from "../../core/user-wait.ts";
 import { BrowserWorkerRequests } from "./worker-requests.ts";
 import { browserSessionNamespace, publicBrowserResult } from "./session-routing.ts";
 import { authorizeExecutionAsync } from "../../core/execution-policy.ts";
-import { authorizeRuntimeInstallation } from "../../core/runtime-installation.ts";
+import { authorizeDependencyInstallation, authorizeRuntimePreparation, sharedRuntimeInstallationAvailable } from "../../core/runtime-installation.ts";
+import { extensionDependencyStorage } from "../../core/security/sandbox/filesystem-capabilities.ts";
+import { extensionDataStorageSource } from "../../core/security/sandbox/extension-data-storage.ts";
 import { createExtensionAuthorizer } from "../../core/extension-authorization.ts";
 import { currentSecurityContext, withSecurityContext } from "../../core/security/context.ts";
 import { getSecurityRuntime } from "../../core/security/runtime.ts";
@@ -57,8 +59,8 @@ class BrowserWorker {
   private activeTasks = 0;
   private registration?: ReturnType<typeof registerMcpRuntime>;
   readonly projectDir: string;
-  private readonly installation: boolean;
-  constructor(projectDir: string, installation = false) { this.projectDir = projectDir; this.installation = installation; }
+  private readonly installation?: "shared" | "extension";
+  constructor(projectDir: string, installation?: "shared" | "extension") { this.projectDir = projectDir; this.installation = installation; }
   async acquire(authorization: AuthorizedExecution, signal?: AbortSignal): Promise<{ release(): void }> {
     const operation = this.startQueue.then(async () => {
       await this.ensureStarted(authorization, signal);
@@ -138,6 +140,7 @@ class BrowserWorker {
       PINORY_SECRET_BROKER_TRANSPORT: "stdio"
     });
     env.PINORY_RUNTIME_INSTALL_ALLOWED = this.installation ? "1" : "0";
+    env.PINORY_BROWSER_RUNTIME_STORAGE = this.installation ?? "shared";
     delete env.PINORY_BROWSER_STAGING_DIR;
     if (sandboxed) {
       const workerHome = workerJoin(browserDataRoot, "worker-home");
@@ -157,9 +160,15 @@ class BrowserWorker {
     }
     // Running uses read-only programs. Only a separately authorized, short-lived
     // preparation process receives write access to this component's directories.
-    const assets = sandboxed ? planRuntimeAssetMounts(runtimeDir, backend, this.installation ? [
+    const assets = sandboxed ? planRuntimeAssetMounts(runtimeDir, backend, this.installation === "shared" ? [
       { directory: "browsers", access: "write" }, { directory: "downloads/pinory-browser", access: "write" }
     ] : [{ directory: "browsers", access: "read" }]) : undefined;
+    // The App owns its private program layout; Core only assigns/mounts the
+    // existing extension dependency storage. Ordinary Workers receive it RO.
+    const dependencyMount = mapped && extensionDependencyStorage(allocated.project!) === "private-linux-volume"
+      ? { source: extensionDataStorageSource("pinory-browser", "app"), target: workerJoin(browserDataRoot, "dependencies") }
+      : existsSync(join(allocated.project!, "dependencies"))
+        ? { source: join(allocated.project!, "dependencies"), target: workerJoin(browserDataRoot, "dependencies") } : undefined;
     this.managed = await new ExecutionRunner(getSecurityRuntime(this.projectDir).broker).start({
       executable: sandboxLayout(backend).nodeExecutable,
       arguments: [workerEntry],
@@ -175,8 +184,10 @@ class BrowserWorker {
       readOnlyMounts: sandboxed ? [{ source: browserPackageRoot, target: packageTarget },
         ...(browserDependencyModulesRoot ? [{ source: browserDependencyModulesRoot, target: `${packageTarget}/node_modules` }] : []),
         { source: resourcesDir, target: mapped ? "/pinory/resources" : resourcesDir }, ...access.readOnlyMounts, ...assets!.readOnlyMounts,
+        ...(dependencyMount && this.installation !== "extension" ? [dependencyMount] : []),
         ...(existsSync(join(agentDir, "skills")) ? [{ source: join(agentDir, "skills"), target: mapped ? "/pinory/global-skills" : join(agentDir, "skills") }] : [])] : undefined,
-      writableMounts: sandboxed ? [...access.writableMounts, ...assets!.writableMounts] : undefined
+      writableMounts: sandboxed ? [...access.writableMounts, ...assets!.writableMounts,
+        ...(dependencyMount && this.installation === "extension" ? [dependencyMount] : [])] : undefined
     });
     this.settingsFingerprint = fingerprint;
     const managed = this.managed;
@@ -368,8 +379,13 @@ async function callBrowser(projectDir: string, name: string, args: Record<string
     const authorizedWorkflowSource = workflowSource ?? await resolveBrowserWorkflowSource(projectDir, name, args);
     if (name === "fingerprint_install" || name === "browser_install") {
       if (args.confirm !== true) throw new Error("安装浏览器需要 confirm=true");
-      authorization = await authorizeRuntimeInstallation(projectDir, ["browsers", "downloads/pinory-browser"], authorization, signal);
-      installer = new BrowserWorker(projectDir, true);
+      const directories = ["browsers", "downloads/pinory-browser"];
+      const storage = sharedRuntimeInstallationAvailable(projectDir, directories, authorization) ? "shared" : "extension";
+      authorization = storage === "shared"
+        ? await authorizeRuntimePreparation(projectDir, directories, authorization, signal)
+        : await authorizeDependencyInstallation(projectDir, authorization,
+          { kind: "app", id: "pinory-browser", dataRoot: extensionDataPath(projectDir, "pinory-browser", "app") }, signal);
+      installer = new BrowserWorker(projectDir, storage);
       args = { confirm: true };
     }
     receipts.set(controller, authorization);

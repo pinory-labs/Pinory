@@ -42,6 +42,8 @@ export async function resolveToolchain({ language, version, executable, distribu
       return complete(candidate.executable, actual, "portable", candidate.directory);
     }
   }
+  if (candidates.length) throw Object.assign(new Error(`Installed ${language} runtime failed execution/version check`),
+    { code: "RUNTIME_PROBE_FAILED", stage: "runtime-probe" });
   if (!allowInstall) throw new RuntimeInstallationRequiredError(language);
   const asset = distribution ? customDistribution(distribution) : language === "go" ? await goAsset(version, download) : language === "rust" ? await rustAsset(version, download) : undefined;
   if (!asset) throw new Error(`No managed distribution for ${language}; supply an executable or a pinned distribution for ${platformKey}`);

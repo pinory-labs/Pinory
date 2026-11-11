@@ -39,3 +39,23 @@ test("postcondition failures expose one bounded diagnostic contract", async () =
   assert.deepEqual(error.postconditionDiagnostics.last, { selectedIndex: 0 });
   assert.ok(error.postconditionDiagnostics.samples >= 2);
 });
+
+test("aborted postconditions stop polling immediately and retain the owner's timeout reason", async () => {
+  const controller = new AbortController();
+  const reason = Object.assign(new Error("owner deadline"), { code: "BROWSER_WAIT_TIMEOUT" });
+  let samples = 0;
+  const waiting = waitForPostcondition(async () => { samples++; return false; }, Boolean,
+    { timeoutMs: 5000, pollMs: 1000, signal: controller.signal });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  controller.abort(reason);
+  await assert.rejects(waiting, error => error === reason);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(samples, 1);
+});
+
+test("postcondition durations use a monotonic clock when the wall clock jumps", async t => {
+  let wallTime = Date.now();
+  t.mock.method(Date, "now", () => { wallTime -= 10000; return wallTime; });
+  const result = await waitForPostcondition(async () => false, Boolean, { timeoutMs: 100, pollMs: 25 });
+  assert.ok(result.waitedMs >= 90 && result.waitedMs < 1000);
+});

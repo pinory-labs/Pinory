@@ -8,7 +8,7 @@ import type { ProjectRuntimeSettings } from "./project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
 import { flushSecurityAuditLogs } from "./security/audit.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
-import { agentDir, globalSettingsFile, resourcesDir } from "./paths.ts";
+import { agentDir, globalSettingsFile, resourcesDir, runtimeDir } from "./paths.ts";
 import { workspaceAccess } from "./workspace-access.ts";
 import { markExtensionPackage } from "./extension-code.ts";
 import { writeSourcePermission } from "./security/source-permissions.ts";
@@ -22,6 +22,28 @@ const baseSettings: ProjectRuntimeSettings = {
   approvalMode: "smart",
   approvalTimeoutMs: 60_000
 };
+
+test("file denials identify the operation and effective scope without exposing host paths or commands", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-denial-context-"));
+  try {
+    writeProjectRuntimeSettings(root, { executionMode: "project-isolated", approvalMode: "trusted" });
+    await assert.rejects(authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "file-write",
+      operation: "runtime.install", resource: join(runtimeDir, "python"), constraints: { roots: [root], cwd: root } }), error => {
+      assert.ok(error instanceof ExecutionPolicyError);
+      assert.equal(error.code, "PINORY_EXECUTION_POLICY_DENIED");
+      assert.equal(error.details.operation, "runtime.install");
+      assert.equal(error.details.target, "Pinory 运行组件/python");
+      assert.deepEqual(error.details.allowedRoots, ["."]);
+      assert.equal(error.details.cwd, ".");
+      assert.equal(error.message.includes(root), false);
+      assert.equal(error.message.includes(runtimeDir), false);
+      return true;
+    });
+    const error = new ExecutionPolicyError({ effect: "deny", reason: "test" }, {
+      projectDir: root, source: "pi", capability: "command-execute", operation: "bash", command: "secret business command" });
+    assert.equal(error.message.includes("secret business command"), false);
+  } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
 
 test("caller roots cannot enlarge project scope and empty roots remain denied", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-root-intersection-"));

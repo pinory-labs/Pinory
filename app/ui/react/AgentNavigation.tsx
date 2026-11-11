@@ -86,7 +86,7 @@ export const AgentNavigation = observer(function AgentNavigation({ controller, m
               setPreview(controller.agents[next]?.id);
               requestAnimationFrame(() => rail.current?.querySelector<HTMLButtonElement>('[data-agent-index="' + next + '"]')?.focus({ preventScroll: true }));
             }} onClick={event => { if (event.detail === 0 || !suppressClick.current) void select(agent.id); }}>
-            <span className="agent-circle-avatar" aria-hidden="true">{Array.from(agent.name).slice(-1).join("")}</span>
+            <span className="agent-circle-avatar" aria-hidden="true">{Array.from(agent.name.trim())[0]?.toLocaleUpperCase()}</span>
             {!item.depth && <span className="agent-circle-copy"><strong>{agent.name}</strong><span>{agent.description || "通用助手"}</span></span>}
           </button>;
         })}

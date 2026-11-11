@@ -7,7 +7,9 @@ import { createProjectPrincipal } from "./security/project-principal.ts";
 import { evaluateCapabilityRequest, findDangerousCommandReason as findSecurityDangerousCommandReason } from "./security/policy.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
-import { agentDir, resourcesDir } from "./paths.ts";
+import { agentDir, resourcesDir, runtimeDir } from "./paths.ts";
+import { projectRelativeDisplayPath, scopedDisplayPath } from "./project-display-path.ts";
+import { redactSecurityText } from "./security/audit.ts";
 import type { Capability, CapabilityRequest, ResourceSelector, ExecutionConstraints } from "./security/types.ts";
 import type { AuthorizedExecution } from "./security/runner.ts";
 import { type ExtensionDataScope, type ExtensionInstallationScope } from "../shared/extension-scope.ts";
@@ -74,17 +76,40 @@ type ExecutionContextRequest = Pick<ExecutionRequest,
   { source?: ExecutionSource };
 
 export class ExecutionPolicyError extends Error {
+  readonly code = "PINORY_EXECUTION_POLICY_DENIED";
   readonly decision: ExecutionDecision;
   readonly request: ExecutionRequest;
+  readonly details: { operation: string; capability: string; target?: string; cwd?: string; allowedRoots?: string[] };
 
   constructor(decision: ExecutionDecision, request: ExecutionRequest) {
-    super(decision.effect === "ask"
+    const details = executionDenialDetails(request);
+    const context = [`操作：${details.operation}`, ...(details.target ? [`目标：${details.target}`] : []),
+      ...(details.cwd ? [`工作目录：${details.cwd}`] : []),
+      ...(details.allowedRoots ? [`文件范围：${details.allowedRoots.join("、") || "无"}`] : [])].join("；");
+    super((decision.effect === "ask"
       ? `此操作需要权限确认：${decision.reason ?? request.capability}`
-      : `此操作被 Pinory 安全策略阻止：${decision.reason ?? request.capability}`);
+      : `此操作被 Pinory 安全策略阻止：${decision.reason ?? request.capability}`) + `\n${context}`);
     this.name = "ExecutionPolicyError";
     this.decision = decision;
     this.request = request;
+    this.details = details;
   }
+}
+
+/** Failure-only, bounded context. Never echo commands, credentials or host-private paths. */
+function executionDenialDetails(request: ExecutionRequest) {
+  const location = (value: string) => {
+    const path = resolve(request.projectDir, value);
+    if (isHostPrivatePath(path)) return "宿主受保护数据";
+    const runtime = projectRelativeDisplayPath(path, runtimeDir);
+    const label = runtime !== undefined ? `Pinory 运行组件/${runtime}`
+      : scopedDisplayPath(path, request.projectDir, request.constraints?.unrestrictedLocalAgent !== true);
+    return redactSecurityText(label).replace(/[\r\n\x00-\x1f]/g, " ").slice(0, 300);
+  };
+  return { operation: String(request.operation ?? request.capability).slice(0, 100), capability: request.capability,
+    ...(request.resource && (!request.resourceKind || request.resourceKind === "path") ? { target: location(request.resource) } : {}),
+    ...(request.constraints?.cwd ? { cwd: location(request.constraints.cwd) } : {}),
+    ...(request.constraints?.roots ? { allowedRoots: request.constraints.roots.slice(0, 8).map(location) } : {}) };
 }
 
 export function evaluateExecutionRequest(

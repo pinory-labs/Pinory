@@ -50,7 +50,7 @@ export async function executeWorkflow(manager, workflow, { session, parameters =
     targetHandleScopes: new Map(),
     confirmSensitive,
     resolveSecret,
-    clock: { deadline: Date.now() + clamp(totalTimeoutMs, 1000, 3600000) },
+    clock: { deadline: performance.now() + clamp(totalTimeoutMs, 1000, 3600000) },
     transitions: 0,
     maxTransitions: Math.max(100, countSteps(workflow.steps) * 20),
     skipPaths,
@@ -226,7 +226,8 @@ async function executeSteps(context, steps, run, path, inheritedItems = {}) {
       }
       continue;
     }
-    await executeLeafWithPolicy(context, step, run, stepPath, inheritedItems);
+    const nextStep = context.skipPaths.has(`${path}[${index + 1}]`) ? undefined : steps[index + 1];
+    await executeLeafWithPolicy(context, step, run, stepPath, inheritedItems, nextStep);
   }
 }
 
@@ -328,16 +329,16 @@ async function releaseTargetHandleSet(connection, scope) {
   }
 }
 
-async function executeLeafWithPolicy(context, step, run, path, items) {
+async function executeLeafWithPolicy(context, step, run, path, items, nextStep) {
   const attempts = clamp(step.maxAttempts ?? 1, 1, 10);
   const timeoutMs = clamp(step.timeoutMs ?? defaultTimeout(step), 100, 300000);
-  const started = Date.now();
+  const started = performance.now();
   const record = {
     id: step.id,
     path,
     type: step.type,
     status: "running",
-    startedAt: new Date(started).toISOString(),
+    startedAt: new Date().toISOString(),
     endedAt: null,
     durationMs: null,
     attempts: []
@@ -347,18 +348,29 @@ async function executeLeafWithPolicy(context, step, run, path, items) {
   let lastError;
   let runtimeFailure = false;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const attemptStarted = Date.now();
+    const attemptStarted = performance.now();
+    const waitProgress = { stepId: step.id, type: step.type,
+      property: step.type === "waitForState" ? step.property : null, waitedMs: 0, samples: 0, lastMatched: false };
+    const timeoutError = () => {
+      const error = new Error(`${step.id} timed out after ${timeoutMs}ms`);
+      if (step.type.startsWith("waitFor")) {
+        error.code = "BROWSER_WAIT_TIMEOUT";
+        error.waitDiagnostics = { ...waitProgress, waitedMs: performance.now() - attemptStarted };
+      }
+      return error;
+    };
     try {
-      const result = await withTimeout(({ signal, pause }) => executeLeaf({ ...context, signal,
+      const result = await withTimeout(({ signal, pause }) => executeLeaf({ ...context, signal, waitProgress,
+        waitForReadiness: !nextStep?.type.startsWith("waitFor"),
         pauseExecution() {
-          const started = Date.now(), resume = pause();
-          return () => { context.clock.deadline += Date.now() - started; resume(); };
+          const started = performance.now(), resume = pause();
+          return () => { context.clock.deadline += performance.now() - started; resume(); };
         }
-      }, step, items), timeoutMs, `${step.id} timed out after ${timeoutMs}ms`, context.signal);
-      record.attempts.push({ attempt, status: "completed", durationMs: Date.now() - attemptStarted });
+      }, step, items), timeoutMs, timeoutError, context.signal);
+      record.attempts.push({ attempt, status: "completed", durationMs: performance.now() - attemptStarted });
       record.status = "completed";
       record.endedAt = new Date().toISOString();
-      record.durationMs = Date.now() - started;
+      record.durationMs = performance.now() - started;
       record.summary = summarizeResult(step, result);
       run.completedSteps += 1;
       persistRun(run, context);
@@ -367,11 +379,11 @@ async function executeLeafWithPolicy(context, step, run, path, items) {
       const failure = await decorateWorkflowError(context, step, path, attempt, error);
       lastError = failure;
       const challenge = ["BROWSER_CHALLENGE", "MANUAL_CONTROL_ACTIVE"].includes(failure?.code);
-      record.attempts.push({ attempt, status: challenge ? "waiting_for_user" : failure?.code === "WORKFLOW_CANCELLED" ? "cancelled" : "failed", durationMs: Date.now() - attemptStarted, error: safeError(failure) });
+      record.attempts.push({ attempt, status: challenge ? "waiting_for_user" : failure?.code === "WORKFLOW_CANCELLED" ? "cancelled" : "failed", durationMs: performance.now() - attemptStarted, error: safeError(failure) });
       if (challenge) {
         record.status = "waiting_for_user";
         record.endedAt = new Date().toISOString();
-        record.durationMs = Date.now() - started;
+        record.durationMs = performance.now() - started;
       }
       persistRun(run, context);
       if (challenge || failure?.code === "WORKFLOW_CANCELLED") throw failure;
@@ -387,7 +399,7 @@ async function executeLeafWithPolicy(context, step, run, path, items) {
   const continueOnError = step.onError === "continue" && !runtimeFailure;
   record.status = continueOnError ? "continued" : "failed";
   record.endedAt = new Date().toISOString();
-  record.durationMs = Date.now() - started;
+  record.durationMs = performance.now() - started;
   record.error = safeError(lastError);
   persistRun(run, context);
   if (continueOnError) return null;
@@ -401,7 +413,7 @@ async function executeLeaf(context, step, items) {
   if (step.type === "open") return await manager.open(session, String(resolveValue(step.url, context, items)), Boolean(step.newTab));
   if (step.type === "click") {
     const selector = await resolveUniqueSelector(manager, session, resolveStepLocator(context, step, items));
-    return await clickSelector(manager, session, selector, Boolean(step.sensitive), context.confirmSensitive);
+    return await clickSelector(manager, session, selector, Boolean(step.sensitive), context.confirmSensitive, { waitForReadiness: context.waitForReadiness });
   }
   if (step.type === "type") {
     const selector = await resolveUniqueSelector(manager, session, resolveStepLocator(context, step, items));
@@ -440,7 +452,7 @@ async function executeLeaf(context, step, items) {
   if (step.type === "doubleClick" || step.type === "rightClick") {
     const selector = await resolveUniqueSelector(manager, session, resolveStepLocator(context, step, items));
     const action = step.type === "doubleClick" ? doubleClickSelector : rightClickSelector;
-    return await action(manager, session, selector, Boolean(step.sensitive), context.confirmSensitive);
+    return await action(manager, session, selector, Boolean(step.sensitive), context.confirmSensitive, { waitForReadiness: context.waitForReadiness });
   }
   if (step.type === "pressKey") {
     const locator = resolveStepLocator(context, step, items, false);
@@ -507,7 +519,7 @@ async function executeLeaf(context, step, items) {
 
   const expected = step.expected === undefined ? undefined : resolveValue(step.expected, context, items);
   const locator = resolveStepLocator(context, step, items, false);
-  if (step.type.startsWith("waitFor")) return await waitForWorkflowState(manager, session, step, expected, locator);
+  if (step.type.startsWith("waitFor")) return await waitForWorkflowState(manager, session, step, expected, locator, context);
   if (step.type.startsWith("assert")) return await assertWorkflowState(manager, session, step, expected, locator);
   if (step.type.startsWith("extract")) {
     const value = await extractWorkflowValue(manager, session, step, locator);
@@ -518,18 +530,31 @@ async function executeLeaf(context, step, items) {
   throw new Error(`unsupported workflow step: ${step.type}`);
 }
 
-async function waitForWorkflowState(manager, session, step, expected, locator) {
+async function waitForWorkflowState(manager, session, step, expected, locator, context) {
   const timeout = clamp(step.waitTimeoutMs ?? step.timeoutMs ?? 10000, 100, 300000);
-  const verification = await waitForPostcondition(async () => {
+  const sample = async () => {
+    context.signal?.throwIfAborted();
+    const result = await sampleWorkflowState();
+    context.signal?.throwIfAborted();
+    Object.assign(context.waitProgress, { samples: context.waitProgress.samples + 1, lastMatched: Boolean(result.matched) });
+    return result;
+  };
+  const sampleWorkflowState = async () => {
+    context.signal?.throwIfAborted();
     const runtime = await manager.ensureInteraction(session);
+    context.signal?.throwIfAborted();
     await assertNoChallenge(runtime.connection);
+    context.signal?.throwIfAborted();
+    return await inspectState(runtime);
+  };
+  const inspectState = async runtime => {
     if (step.type === "waitForSelector" || step.type === "waitForHidden") {
       const inspected = await inspectLocator(runtime.connection, locator);
       return { matched: step.type === "waitForSelector" ? inspected.visibleCount > 0 : inspected.visibleCount === 0, result: inspected };
     }
     if (step.type === "waitForText") {
-      const snapshot = await pageSnapshot(runtime.connection);
-      return { matched: compareText(snapshot.text, expected, step.match), result: { matched: true } };
+      const matched = await pageTextMatches(runtime.connection, expected, step.match);
+      return { matched, result: { matched: true } };
     }
     if (step.type === "waitForUrl") {
       const root = await manager.ensurePage(session);
@@ -545,10 +570,12 @@ async function waitForWorkflowState(manager, session, step, expected, locator) {
       };
     }
     return { matched: false, result: null };
-  }, (sample) => sample.matched, {
+  };
+  const verification = await waitForPostcondition(sample, (sample) => sample.matched, {
     timeoutMs: timeout,
     pollMs: 100,
-    stableMs: step.stableMs ?? 150
+    stableMs: step.stableMs ?? 150,
+    signal: context.signal
   });
   if (verification.matched) return verification.value.result;
   const error = new Error(`${step.id} condition did not become true before timeout`);
@@ -823,8 +850,20 @@ function emptyInspectedState() {
   return { count: 0, visibleCount: 0, text: "", value: "", attribute: null, checked: null, selected: null, expanded: null, disabled: null };
 }
 
-async function pageSnapshot(connection) {
-  return await evaluate(connection, "({url:location.href,title:document.title,text:String(document.body?.innerText||'').replace(/\\s+/g,' ').trim().slice(0,50000)})");
+async function pageTextMatches(connection, expected, mode = "equals") {
+  // Match in the page so a long document neither hides a confirmation near its
+  // end nor sends the entire document over CDP on every polling sample.
+  return await evaluate(connection, `(() => {
+    const actual = String(document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
+    const expected = ${JSON.stringify(String(expected ?? ""))};
+    const mode = ${JSON.stringify(mode)};
+    if (mode === 'contains') return actual.includes(expected);
+    if (mode === 'matches') {
+      if (expected.length > 200 || actual.length > 50000) return false;
+      return new RegExp(expected).test(actual);
+    }
+    return actual === expected;
+  })()`);
 }
 
 function locatorSelectors(locator) {
@@ -997,7 +1036,7 @@ function checkRunBounds(context) {
     error.code = "WORKFLOW_CANCELLED";
     throw error;
   }
-  if (Date.now() > context.clock.deadline) throw new Error("workflow total timeout exceeded");
+  if (performance.now() > context.clock.deadline) throw new Error("workflow total timeout exceeded");
   if (context.transitions > context.maxTransitions) throw new Error("workflow transition limit exceeded");
 }
 
@@ -1010,11 +1049,11 @@ function defaultTimeout({ type, sensitive = false, milliseconds }) {
   return 10000;
 }
 
-function withTimeout(run, timeoutMs, message, signal) {
+function withTimeout(run, timeoutMs, timeoutError, signal) {
   const controller = new AbortController();
   const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   let timer, started, remaining = timeoutMs, ended = false, abort;
-  const schedule = () => { started = performance.now(); timer = setTimeout(() => controller.abort(new Error(message)), Math.max(0, remaining)); };
+  const schedule = () => { started = performance.now(); timer = setTimeout(() => controller.abort(timeoutError()), Math.max(0, remaining)); };
   const pause = () => {
     clearTimeout(timer); remaining -= performance.now() - started;
     let resumed = false;
@@ -1023,7 +1062,7 @@ function withTimeout(run, timeoutMs, message, signal) {
   const cancelled = new Promise((_, reject) => {
     abort = () => reject(signal?.aborted
       ? Object.assign(new Error("workflow execution was cancelled"), { code: "WORKFLOW_CANCELLED" })
-      : combined.reason instanceof Error ? combined.reason : new Error(message));
+      : combined.reason instanceof Error ? combined.reason : timeoutError());
     combined.addEventListener("abort", abort, { once: true });
     if (combined.aborted) abort();
   });
@@ -1034,7 +1073,7 @@ function withTimeout(run, timeoutMs, message, signal) {
 
 function summarizeResult(step, result) {
   if (step.type.startsWith("extract")) return { saveAs: step.saveAs, value: step.sensitive ? "[REDACTED]" : result?.value };
-  return { ok: true };
+  return { ok: true, ...(step.type === "click" ? { actionDispatched: result?.clicked === true } : {}) };
 }
 
 function persistRun(run, context) {
@@ -1055,6 +1094,12 @@ async function decorateWorkflowError(context, step, path, attempt, error) {
     ...(step.targetRef ? { targetRef: String(step.targetRef).slice(0, 120) } : {})
   };
   if (failure.code !== "MANUAL_CONTROL_ACTIVE") failure.workflowPage = await captureWorkflowPage(context);
+  for (const [name, definition] of Object.entries(context.workflow.parameters ?? {})) {
+    if (definition.sensitive && typeof context.parameters[name] === "string") redactSensitiveError(failure, context.parameters[name]);
+  }
+  for (const name of context.sensitiveVariables) {
+    if (typeof context.variables[name] === "string") redactSensitiveError(failure, context.variables[name]);
+  }
   return failure;
 }
 
@@ -1087,9 +1132,13 @@ async function captureWorkflowPage(context) {
   };
   if (runtime.connection && !runtime.connection.isCrashed?.()) {
     try {
-      const current = await evaluate(runtime.connection, "({ url: location.href, title: document.title })", { timeoutMs: 500 });
+      const current = await evaluate(runtime.connection, `({ url: location.href, title: document.title,
+        feedback: Array.from(document.querySelectorAll('[role="alert"],[role="status"],[aria-live="assertive"]'))
+          .filter(node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden')
+          .slice(0,3).map(node => String(node.innerText || '').replace(/\\s+/g,' ').trim().slice(0,160)).filter(Boolean) })`, { timeoutMs: 500 });
       if (current?.url) page.url = safePageUrl(current.url);
       if (current?.title !== undefined) page.title = String(current.title).slice(0, 200);
+      if (current?.feedback?.length) page.feedback = current.feedback;
     } catch {
       // The browser may have disconnected while the failure was being persisted.
     }
@@ -1163,7 +1212,8 @@ function sanitizeWorkflowPage(value) {
     ...(value.targetId ? { targetId: String(value.targetId).slice(0, 180) } : {}),
     ...(value.url ? { url: String(value.url).slice(0, 1000) } : {}),
     ...(value.title ? { title: String(value.title).replace(/[\r\n]+/g, " ").slice(0, 200) } : {}),
-    ...(value.frame ? { frame: typeof value.frame === "string" ? value.frame.slice(0, 300) : "selected" } : {})
+    ...(value.frame ? { frame: typeof value.frame === "string" ? value.frame.slice(0, 300) : "selected" } : {}),
+    ...(Array.isArray(value.feedback) ? { feedback: value.feedback.slice(0, 3).map(text => String(text).slice(0, 160)) } : {})
   };
 }
 

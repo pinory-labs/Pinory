@@ -8,9 +8,13 @@ import { spawnWithinRunner } from "./runner-boundary.mjs";
  * Find the Playwright-managed Chromium executable under the installation
  * runtime. This is deliberately separate from system Chrome discovery.
  */
-export function discoverManagedChromium(root = paths.chromiumDir) {
-  if (!existsSync(root)) return null;
-  return findExecutable(root);
+export function discoverManagedChromium(root) {
+  for (const directory of root ? [root] : paths.chromiumDirs) {
+    if (!existsSync(directory)) continue;
+    const found = findExecutable(directory);
+    if (found) return found;
+  }
+  return null;
 }
 
 export async function installManagedChromium() {
@@ -34,7 +38,7 @@ export async function installManagedChromium() {
     if (!existsSync(helperPath)) throw new Error("managed Chromium installer is unavailable");
 
     await runInstaller(helperPath);
-    const executable = discoverManagedChromium();
+    const executable = discoverManagedChromium(paths.chromiumDir);
     if (!executable) throw new Error(`Chromium download completed but no executable was found below ${paths.chromiumDir}`);
     writeFileSync(join(paths.chromiumDir, ".pinory-runtime.json"), JSON.stringify({ language: "playwright-chromium", version: playwrightVersion(),
       platform: process.platform, arch: process.arch, executable: relative(paths.chromiumDir, executable).split(/[\\/]/).join("/") }) + "\n");

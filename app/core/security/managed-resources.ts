@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { runtimeDir } from "../paths.ts";
-import { isSameOrInsideDirectory } from "../path-utils.ts";
+import { pathInside } from "./resources.ts";
 import type { ExecutionRequest } from "../execution-policy.ts";
 import type { CapabilityRequest } from "./types.ts";
 
@@ -20,15 +20,15 @@ export function markManagedRuntimeInstallation<T extends object>(request: T): T 
   return { ...request, [managedRuntimeProvenance]: true };
 }
 
-export function isManagedRuntimeInstallation(request: Pick<ExecutionRequest, "source" | "capability" | "operation" | "resource" | "resourceKind">
+export function isManagedRuntimeInstallation(request: Partial<Pick<ExecutionRequest, "source" | "capability" | "operation" | "resource" | "resourceKind">>
   | Pick<CapabilityRequest, "source" | "capability" | "operation" | "resource">): boolean {
   if ((request as Record<symbol, unknown>)[managedRuntimeProvenance] !== true) return false;
-  if (request.source !== "system" || !["file-write", "fs.write"].includes(request.capability) || request.operation !== "runtime.install") return false;
+  if (request.source !== "system" || !request.capability || !["file-write", "fs.write"].includes(request.capability) || request.operation !== "runtime.install") return false;
   const resource: unknown = request.resource;
   const path = typeof resource === "string"
     ? resource
     : resource && typeof resource === "object" && (resource as { kind?: unknown }).kind === "path"
       ? (resource as { path?: unknown }).path : undefined;
   if (!path) return false;
-  return typeof path === "string" && isSameOrInsideDirectory(resolve(runtimeDir), resolve(path));
+  return typeof path === "string" && pathInside(resolve(runtimeDir), resolve(path));
 }
