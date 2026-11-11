@@ -1,12 +1,18 @@
 import type { ProjectDirectoryPage, ProjectFile, ProjectSearchResult } from "./types";
-import { fileUrl } from "./client";
+import { fileUrl } from "./client.ts";
+import { normalizeProjectPath as projectReference, isNativeAbsolutePath, parseSharedFileReference, createSharedFileReference,
+  parseExtensionDataReference, createExtensionDataReference } from "../../../extension-runtime/file-references.mjs";
 
 const directoryRequests = new Map<string, Promise<ProjectDirectoryPage>>();
 const directoryCache = new Map<string, { expiresAt: number; value: ProjectDirectoryPage }>();
 const directoryCacheTtlMs = 750;
+const directoryCacheLimit = 64;
+let directoryRevision = 0;
 
 export function invalidateDirectoryCache() {
+  directoryRevision++;
   directoryCache.clear();
+  directoryRequests.clear();
 }
 
 export async function fetchProjectDirectory(options: {
@@ -18,7 +24,7 @@ export async function fetchProjectDirectory(options: {
 }): Promise<ProjectDirectoryPage> {
   const params = new URLSearchParams({
     projectId: options.projectId,
-    path: options.path ?? "",
+    path: normalizeProjectPath(options.path ?? "."),
     limit: String(options.limit ?? 200)
   });
   if (options.cursor) params.set("cursor", options.cursor);
@@ -31,9 +37,14 @@ export async function fetchProjectDirectory(options: {
   const existing = directoryRequests.get(url);
   if (existing) return existing;
   const request = requestJson<ProjectDirectoryPage>(url);
+  const revision = directoryRevision;
   directoryRequests.set(url, request);
   void request.then(value => {
-    directoryCache.set(url, { expiresAt: Date.now() + directoryCacheTtlMs, value });
+    if (revision === directoryRevision) {
+      directoryCache.delete(url);
+      directoryCache.set(url, { expiresAt: Date.now() + directoryCacheTtlMs, value });
+      if (directoryCache.size > directoryCacheLimit) directoryCache.delete(directoryCache.keys().next().value!);
+    }
     if (directoryRequests.get(url) === request) directoryRequests.delete(url);
   }, () => {
     if (directoryRequests.get(url) === request) directoryRequests.delete(url);
@@ -50,7 +61,7 @@ export async function searchProjectDirectory(options: {
   const params = new URLSearchParams({
     projectId: options.projectId,
     query: options.query,
-    path: options.path ?? ""
+    path: normalizeProjectPath(options.path ?? ".")
   });
   if (options.showHidden) params.set("showHidden", "1");
   params.set("operation", "search");
@@ -149,16 +160,30 @@ export async function uploadProjectFile(projectId: string, directory: string, fi
 }
 
 export function projectParentPath(path: string): string {
+  const share = parseSharedFileReference(path);
+  if (share) return createSharedFileReference(share.id, share.relativePath.split("/").slice(0, -1).join("/"));
+  const data = parseExtensionDataReference(path);
+  if (data) return createExtensionDataReference(data.kind, data.id, data.scope, data.relativePath.split("/").slice(0, -1).join("/"));
   const normalized = normalizeProjectPath(path), prefix = /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i.exec(normalized)?.[0] ?? "";
   const parts = normalized.slice(prefix.length).split("/").filter(Boolean); parts.pop();
-  return prefix + parts.join("/");
+  return prefix + parts.join("/") || ".";
 }
 
 export function projectJoinPath(parent: string, name: string): string {
-  return normalizeProjectPath(parent).replace(/\/$/, "") + (parent ? "/" : "") + name;
+  const share = parseSharedFileReference(parent);
+  if (share) return createSharedFileReference(share.id, [share.relativePath, name].filter(Boolean).join("/"));
+  const data = parseExtensionDataReference(parent);
+  if (data) return createExtensionDataReference(data.kind, data.id, data.scope, [data.relativePath, name].filter(Boolean).join("/"));
+  const path = normalizeProjectPath(parent);
+  return normalizeProjectPath((path === "." ? "" : path.replace(/\/$/, "") + "/") + name);
 }
 
 export function normalizeProjectPath(path: string): string {
+  const share = parseSharedFileReference(path);
+  if (share) return createSharedFileReference(share.id, share.relativePath);
+  const data = parseExtensionDataReference(path);
+  if (data) return createExtensionDataReference(data.kind, data.id, data.scope, data.relativePath);
+  if (!isNativeAbsolutePath(path)) return projectReference(path);
   const value = path.replace(/\\/g, "/");
   return /^(?:\/|[a-z]:\/)$/i.test(value) ? value : value.replace(/\/+$/, "");
 }

@@ -1,5 +1,23 @@
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
+export const isNativeAbsolutePath = value => /^(?:[a-z]:[\\/]|\/|\\\\)/i.test(value);
+
+/** Portable project identity. Both ./a and a are accepted; output is a. */
+export function normalizeProjectPath(value) {
+  if (typeof value !== "string" || /[\0-\x1f]/.test(value) || /^[a-z]:/i.test(value)
+    || /^[a-z][a-z\d+.-]*:\/\//i.test(value) || isNativeAbsolutePath(value))
+    throw new Error("Expected a project-relative file path");
+  const parts = [];
+  for (const part of value.replaceAll("\\", "/").split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) throw new Error("Project path escapes the project root");
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.join("/") || ".";
+}
+
 export function sharedFileReferenceRoot(id) {
   if (typeof id !== "string" || !idPattern.test(id)) throw new Error("Invalid shared file identity");
   return `pinory-share://${id.toLowerCase()}/`;

@@ -1,8 +1,12 @@
+import { agentAllowsCapability } from "../shared/agents.ts";
 import { projectSecretAuthorization } from "../core/security/secret-authorization.ts";
+import { closeControlPlane } from "../core/control-plane/index.ts";
 import { findProjectOrDefault } from "../core/project-store.ts";
 import { HttpError, readJsonBody, readRequiredQueryString, sendJson, sendText, sendHtml, contentType, readIntegerQuery, readString, readOptionalString, readBoolean, readOptionalBoolean, readStringArray } from "./http.ts";
 import { PromptSettingsError, readPromptSettings, savePromptSettings } from "../core/prompt-settings.ts";
+import { listUiThemes, readUiThemeSelection, writeUiThemeSelection } from "../core/ui-themes.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
+import { extensionPackageDisplayPath } from "../core/extension-display-path.ts";
 import { readSettingsRecord, readExtensionBackgroundState, setExtensionEntry } from "../core/extension-settings.ts";
 import { writeJsonAtomic } from "../core/json-file.ts";
 import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
@@ -20,13 +24,13 @@ import { createRequestLifetime } from "./request-lifecycle.ts";
 import { handleLaunchMetadata } from "./platform-api.ts";
 import { decorateAppLaunchHtml } from "../core/apps/launch.ts";
 import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
-import { invalidateAppConnections, assertAppPackageReloadable, reloadAppConnections, suspendProjectAppRuntimes } from "../core/apps/service.ts";
+import { getAppConnectionById, invalidateAppConnections, assertAppPackageReloadable, reloadAppConnections, suspendProjectAppRuntimes } from "../core/apps/service.ts";
 import { hasActiveExtensionWork } from "../core/extension-ai.ts";
 import { currentSecurityContext } from "../core/security/context.ts";
 import { upgradeAppEvents } from "./app-event-bridge.ts";
 import { upgradeExtensionBusiness } from "./extension-websocket-bridge.ts";
 import { revokeBrowserPlugin, stopBrowserServices } from "../builtin-apps/browser/service.ts";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "node:path";
@@ -44,11 +48,13 @@ import {
   appHomeDir,
   globalModelsFile,
   globalSettingsFile,
+  hostStateDir,
   projectRoot,
   resourceExtensionsDir,
   resourcePromptsDir,
   resourcesDir,
   resourceSkillsDir,
+  resourceThemesDir,
   piCli,
   piPackageDir,
   projectSessionDir
@@ -82,10 +88,18 @@ import { previewResourceImport, type ResourceImportKind, type ResourceImportScop
 import { PluginTransactionError } from "../core/plugin-transaction.ts";
 import { importManagedResource, setExtensionLifecycleCoordinator } from "../core/extension-lifecycle-coordinator.ts";
 import { cleanupOrphanedMcpWorkers, listMcpRuntimes, stopMcpRuntimes } from "../core/mcp-runtime-registry.ts";
-import { readAppAuthSettings, verifyAppPassword, verifyAuthToken, type AppAuthSettings } from "../core/auth-settings.ts";
+import { controlPlane } from "../core/control-plane/index.ts";
+import { withRequestIdentity } from "../core/request-identity.ts";
+import { inProjectAgent, listProjectAgents, readProjectAgent, resolveProjectAgent } from "../core/project-agents.ts";
+import { workspaceShellPolicy } from "../core/workspace-policy.ts";
+import { handleProjectAgentsApi } from "./project-agents-api.ts";
+import { currentProjectAgent } from "../core/agent-context.ts";
+import { OwnerAuthentication } from "./owner-auth.ts";
 import { isSameOrInsideDirectory, normalizePathInput, pathKey } from "../core/path-utils.ts";
 import { pathInside } from "../core/security/resources.ts";
 import { createPinoryEnvironment, ensurePinoryRuntimeDirs } from "../core/runtime-env.ts";
+import { agentResources } from "../core/agent-resources.ts";
+import { ExecutionPathContext } from "../core/security/execution-path-context.ts";
 import { getSessionReplayEvents, sessionEventCursor, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
 import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiMessagePage, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
 import { projectSessionTreeForTransport } from "../core/history-images.ts";
@@ -104,6 +118,7 @@ import {
 import {
   reconcileProjectPluginServices,
   scheduleProjectEntryServices,
+  scheduleExtensionServices,
   scheduleProjectPluginServicesReconcile,
   stopAllProjectPluginServices,
   stopProjectExtensionServices,
@@ -117,7 +132,6 @@ import { findEnabledExtensionUiPanel, resolveExtensionUiPanelMedia } from "../co
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { isAppSandboxPath, requiresApiAuthentication } from "./api-auth-policy.ts";
-import { clearAuthCookie, createAuthCookie, readAuthCookie } from "./auth-cookie.ts";
 import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
 import { emptyTurnReview, readLatestTurnReview, readLatestTurnReviewDiff } from "../core/turn-review.ts";
 import { SecretBroker, SecretBrokerError, configureSecretBroker, secretBroker } from "../core/secret-broker.ts";
@@ -125,6 +139,7 @@ import { SecretUnlockRequests, SecretUnlockError, configureSecretUnlocks, secret
 import { userInputs } from "../core/user-input.ts";
 import { UserWaitError } from "../core/user-wait.ts";
 import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
+import { setFileConnectionCredentialResolver, invalidateFileConnectionCredentials } from '../core/file-connections.ts';
 import { collectCapabilityCatalog, publicCapability, type CapabilityCatalogEntry } from "../core/capability-catalog.ts";
 import { readWebAccessSettings } from "../core/web-settings.ts";
 import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./web-host-policy.ts";
@@ -183,8 +198,14 @@ const modelAuthOperationTtlMs = 10 * 60 * 1000;
 const secretProviderRegistry = new SecretProviderRegistry(provider => {
   secretBroker().revokeProvider(provider);
   secretUnlocks().cancelProvider(provider);
+  void invalidateFileConnectionCredentials(provider).catch(error=>console.error('File connection credential revocation failed',error));
 });
 configureSecretUnlocks(new SecretUnlockRequests(secretProviderRegistry));
+setFileConnectionCredentialResolver(async(projectDir,reference,signal)=>{
+  signal?.throwIfAborted();
+  const [username,password]=await Promise.all([secretProviderRegistry.resolve(projectDir,reference,{field:'username'}),secretProviderRegistry.resolve(projectDir,reference,{field:'secret'})]);
+  signal?.throwIfAborted();return {username,password};
+});
 
 setExtensionLifecycleCoordinator({
   async assertReloadable(options) {
@@ -196,6 +217,16 @@ setExtensionLifecycleCoordinator({
   },
   stop: (options) => stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind, options.reason),
   async refresh(options) {
+    if (options.reason === "reload") {
+      // Reload retires code and metadata. The next real caller discovers tools
+      // under its own project identity; reloading is not a cross-project probe.
+      const { invalidateMcpToolCaches } = await loadMcpCache();
+      invalidateMcpToolCaches({ pluginPath: options.extensionPath, pluginId: options.extensionId,
+        extensionKind: options.extensionKind, projectPath: options.scope === "project" ? options.projectDir : undefined });
+      const projects = options.scope === "global" ? listProjects() : listProjects().filter(project => pathKey(project.path) === pathKey(options.projectDir));
+      for (const project of projects) scheduleExtensionServices(project, options.extensionId, options.extensionKind);
+      return;
+    }
     return refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
   },
   async restore(options) {
@@ -224,9 +255,29 @@ configureSecretBroker(new SecretBroker((projectPath, secretRef, options) => secr
   cancel: id => secretUnlocks().cancel(id)
 }));
 
+let backgroundStarted = false;
+const ownerAuth = new OwnerAuthentication(controlPlane().identity, join(hostStateDir, "owner-setup-code"), startOwnerServices, request => {
+  // An opaque App frame has no owner cookie. Its live capability remains bound
+  // to the owner session that opened it, including expiry and revocation.
+  const view = new URL(request.url ?? "/", "http://localhost").pathname.match(/^\/api\/apps\/view\/([^/]+)\//);
+  if (!view) return undefined;
+  try { return getAppConnectionById(view[1]!).ownerSessionId; } catch { return undefined; }
+});
+// Refuse unconverted host metadata before accepting any request or starting jobs.
+listProjects();
+let shuttingDown = false;
+let shutdownTask: Promise<void> | undefined;
+let ownerServicesStart: Promise<void> | undefined;
+let wslPrewarm: Promise<unknown> | undefined;
 const server = createServer(async (request, response) => {
+  if (shuttingDown) {
+    sendJson(response, 503, { error: "Pinory is shutting down" }, { Connection: "close" });
+    return;
+  }
   try {
-    await route(request, response);
+    const identity = ownerAuth.authenticate(request);
+    if (identity) await withRequestIdentity({ ...identity, ownerSessionId: identity.sessionId }, () => route(request, response));
+    else await route(request, response);
   } catch (error) {
     console.error("Unhandled request error", {
       method: request.method,
@@ -262,21 +313,32 @@ try {
 }
 
 server.on("upgrade", (request, socket, head) => {
+  if (shuttingDown) { socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n"); return; }
   rejectDisallowedWebUpgrade(request, socket, webAccess);
-  if (!socket.destroyed && !upgradeAppEvents(request, socket, head)
-    && !upgradeExtensionBusiness(request, socket, head, { findProject, authenticated: request => {
-      const settings = readAppAuthSettings();
-      return settings.mode === "none" || isLocalRequest(request) || isAuthCookieValid(request, settings);
-    } })) socket.destroy();
+  if (socket.destroyed) return;
+  const identity = ownerAuth.authenticate(request);
+  if (!identity) { socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n"); return; }
+  ownerAuth.track(identity, socket);
+  withRequestIdentity({ ...identity, ownerSessionId: identity.sessionId }, () => {
+    if (!upgradeAppEvents(request, socket, head)
+      && !upgradeExtensionBusiness(request, socket, head, { findProject, authenticated: request => Boolean(ownerAuth.authenticate(request)) })) socket.destroy();
+  });
 });
 server.listen(port, host, () => {
   console.log(`Pinory server listening on http://${host}:${port}`);
-  void (async () => {
+  if (!ownerAuth.identity.initialized) console.log(`[Pinory] 请设置本机所有者。远程初始化码保存在 ${join(hostStateDir, "owner-setup-code")}`);
+  else startOwnerServices();
+});
+
+function startOwnerServices(): void {
+  if (shuttingDown || backgroundStarted || !ownerAuth.identity.initialized) return;
+  backgroundStarted = true;
+  ownerServicesStart = withRequestIdentity(ownerAuth.identity.ownerIdentity(), async () => {
     scheduleWslEnginePrewarm();
     await (await import("../core/extension-background.ts")).startExtensionBackground();
-    scheduleStartupProjectPluginServices();
-  })().catch(error => console.warn("Background scheduling unavailable", error));
-});
+    if (!shuttingDown) scheduleStartupProjectPluginServices();
+  }).catch(error => { backgroundStarted = false; console.warn("Background scheduling unavailable", error); });
+}
 
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
@@ -284,8 +346,9 @@ process.on("SIGTERM", () => void shutdown());
 function scheduleWslEnginePrewarm(): void {
   if (process.platform !== "win32" || !listProjects().some(project => project.executionMode === "project-isolated")) return;
   const timer = setTimeout(() => {
-    void import("../core/security/sandbox/wsl-engine.ts")
-      .then(module => module.prewarmWslEngine())
+    if (shuttingDown) return;
+    wslPrewarm = import("../core/security/sandbox/wsl-engine.ts")
+      .then(module => shuttingDown ? false : module.prewarmWslEngine())
       .then(warmed => { if (warmed) console.info("[Pinory] WSL Docker engine is warm for isolated projects"); })
       .catch(error => console.info(`[Pinory] WSL Docker prewarm skipped: ${error instanceof Error ? error.message : String(error)}`));
   }, 0);
@@ -293,19 +356,20 @@ function scheduleWslEnginePrewarm(): void {
 }
 
 function scheduleRuntimePreload(delayMs = runtimePreloadDelayMs): void {
-  if (runtimePreloadScheduled) return;
+  if (shuttingDown || runtimePreloadScheduled) return;
   runtimePreloadScheduled = true;
   const timer = setTimeout(() => {
-    preloadRuntime();
+    if (!shuttingDown) preloadRuntime();
   }, delayMs);
   timer.unref();
 }
 
 function scheduleStartupProjectPluginServices(): void {
   const timer = setTimeout(() => {
+    if (shuttingDown) return;
     void preloadFoundationReady()
       .catch(() => {})
-      .then(() => scheduleProjectPluginServicesReconcile(listProjects(), "startup"));
+      .then(() => { if (!shuttingDown) scheduleProjectPluginServicesReconcile(listProjects(), "startup"); });
   }, projectPluginStartupDelayMs);
   timer.unref();
 }
@@ -324,21 +388,13 @@ async function invalidateRpcSessions(): Promise<void> {
   await invalidateSessions();
 }
 
-async function stopProjectExecutionServices(projectDir: string): Promise<void> {
-  const transition = beginProjectTransition(projectDir);
-  await transition.ready;
-  try {
-    await quiesceProjectExecutionServices(projectDir, { closing: true });
-  } finally { transition.release(); }
-}
-
 /** Stop idle project services only after submitted work has drained at the gate. */
 async function quiesceProjectExecutionServices(projectDir: string, options: {
   closing?: boolean;
-  replaceContainer?: boolean;
+  retireActiveContainer?: boolean;
   preservePendingStarts?: boolean;
 } = {}): Promise<void> {
-  const { closing = false, replaceContainer = false, preservePendingStarts = false } = options;
+  const { closing = false, retireActiveContainer = false, preservePendingStarts = false } = options;
   if (closing) clearFileHandoffs(projectDir);
   if (preservePendingStarts) await suspendProjectAppRuntimes(projectDir);
   else invalidateAppConnections(undefined, projectDir);
@@ -348,7 +404,10 @@ async function quiesceProjectExecutionServices(projectDir: string, options: {
   await disposeExtensionModules(undefined, projectDir, { preservePendingStarts });
   await invalidateRpcSessionsForProject(projectDir);
   await stopManagedExecutions(projectDir, { preservePendingStarts });
-  if (replaceContainer) await projectContainers.replaceProjectEnvironment(projectDir);
+  // Retire only this process's active generation. A retained container is
+  // checked against the new boundary when acquired; saving settings must not
+  // start an engine merely to inspect a project that has never used Docker.
+  if (retireActiveContainer) await projectContainers.closeProject(projectDir);
 }
 
 registerProjectContainerTransitionHandler(async (projectDir, apply, reason) => {
@@ -361,7 +420,7 @@ registerProjectContainerTransitionHandler(async (projectDir, apply, reason) => {
   }
   // Configuration changes must drain long-lived workers before the old
   // boundary is removed.
-  await quiesceProjectExecutionServices(projectDir, { replaceContainer: false, preservePendingStarts: true });
+  await quiesceProjectExecutionServices(projectDir, { preservePendingStarts: true });
   await apply();
   const project = listProjects().find(item => pathKey(item.path) === pathKey(projectDir));
   if (project) scheduleProjectPluginServicesReconcile([project], "reload");
@@ -398,6 +457,7 @@ async function getLoadedRpcSession(sessionId: string) {
 }
 
 function assertProjectManagementAllowed(permissionProjectId?: string): void {
+  if (workspaceShellPolicy().projectNavigation !== "local-picker") throw new HttpError(403, "项目由部署管理端分配。");
   const projectDir = currentSecurityContext()?.projectDir
     ?? (permissionProjectId ? findProject(permissionProjectId)?.path : undefined);
   if (!projectDir) throw new HttpError(400, "项目管理需要有效的当前权限项目。");
@@ -427,34 +487,30 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     sendJson(response, 403, { error: "App frames must use the host adapter" }); return;
   }
 
-  if (pathname === "/api/auth/status" && request.method === "GET") {
-    sendJson(response, 200, getAuthStatus(request, response));
-    return;
-  }
-
-  if (pathname === "/api/auth/login" && request.method === "POST") {
-    await handleAuthLogin(request, response);
-    return;
-  }
-
-  if (pathname === "/api/auth/logout" && request.method === "POST") {
-    sendJson(response, 200, { success: true }, {
-      "Set-Cookie": clearAuthCookie()
-    });
-    return;
-  }
-
-  if (requiresApiAuthentication(pathname) && !isRequestAuthenticated(request, response)) {
+  if (await ownerAuth.handle(request, response, pathname)) return;
+  const ownerSession = ownerAuth.authenticate(request);
+  if (requiresApiAuthentication(pathname) && !ownerSession) {
     sendJson(response, 401, { error: "Unauthorized", authRequired: true });
     return;
   }
+  if (ownerSession) ownerAuth.track(ownerSession, response);
+
+  const project = findProject(url.searchParams.get("projectId") ?? "");
+  if (project && /^\/api\/(?:sessions(?:\/|$)|agent\/)/.test(pathname)) {
+    await inProjectAgent(project.path, url.searchParams.get("agentId") ?? undefined, () => authenticatedRoute(request, response, url));
+  } else await authenticatedRoute(request, response, url);
+}
+
+async function authenticatedRoute(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+  const pathname = url.pathname;
+  if (await handleProjectAgentsApi(request, response, url, { readBody: readJsonBody, send: sendJson })) return;
 
   if (pathname === "/api/health" && request.method === "GET") {
     sendJson(response, 200, await getHealth());
     return;
   }
 
-  if (["/api/workspace", "/api/workspace/tasks", "/api/workspace/browse"].includes(pathname)) {
+  if (["/api/workspace", "/api/workspace/tasks"].includes(pathname)) {
     await (await import("./workspace-api.ts")).handleWorkspaceApi(request, response, url);
     return;
   }
@@ -470,12 +526,21 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       return;
     }
     const health = await getHealth();
-    const sessions = activeProject ? listSessions(activeProject.id) : [];
+    const agents = activeProject ? listProjectAgents(activeProject.path) : [];
+    const requestedAgentId = url.searchParams.get("agentId");
+    if (requestedAgentId && !agents.some(agent => agent.id === requestedAgentId)) throw new HttpError(404, "Agent 不存在或已删除");
+    const activeAgentId = agents.find(agent => agent.id === requestedAgentId)?.id ?? agents.find(agent => agent.isDefault)?.id;
+    const sessions = activeProject ? inProjectAgent(activeProject.path, activeAgentId, () => listSessions(activeProject.id)) : [];
     const files = activeProject ? listProjectFiles(activeProject.id) : [];
     if (activeProject) scheduleProjectEntryServices(activeProject, "startup");
     const messagePage = createMessagePage([], undefined, defaultMessageLimit, maxMessageLimit);
     const bootstrap: BootstrapResponse = { health, projects, projectId: activeProject?.id ?? "", sessions, files, messages: messagePage.messages, messagePage };
-    sendJson(response, 200, bootstrap);
+    const database = controlPlane().database;
+    if (!database.sql.prepare("SELECT 1 FROM metadata WHERE key='control_verified'").get()) {
+      database.checkIntegrity();
+      database.sql.exec("INSERT INTO metadata VALUES ('control_verified','1') ON CONFLICT(key) DO NOTHING");
+    }
+    sendJson(response, 200, { ...bootstrap, agents, agentId: activeAgentId, shellPolicy: workspaceShellPolicy() });
     scheduleRuntimePreload();
     return;
   }
@@ -565,6 +630,10 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 200, { success: true }, noStoreHeaders());
       return;
     }
+    const fields = body.fields;
+    if (fields !== undefined && (!Array.isArray(fields) || !fields.length || fields.length > 2 || fields.some(field => field !== "secret" && field !== "username"))) {
+      sendJson(response, 400, { error: "fields 必须是待批准的凭据字段" }); return;
+    }
     if (secretConfirmationMatch[2] === "confirm") {
       const pending = secretBroker().getPending(project.id, requestId);
       const scope = readOptionalString(body, "scope") ?? "once";
@@ -580,11 +649,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
           throw new HttpError(400, "保险库解锁失败，请检查主密码。");
         }
       }
-      sendJson(response, 200, { request: body.remember===true?secretBroker().setPermission(project.id,requestId,true):secretBroker().confirm(project.id, requestId, scope) }, noStoreHeaders());
+      sendJson(response, 200, { request: body.remember===true?secretBroker().setPermission(project.id,requestId,true):secretBroker().confirm(project.id, requestId, scope, fields as Array<"secret" | "username"> | undefined) }, noStoreHeaders());
       return;
     }
     if(body.remember===true)secretBroker().setPermission(project.id,requestId,false);
-    else secretBroker().deny(project.id, requestId);
+    else secretBroker().deny(project.id, requestId, fields as Array<"secret" | "username"> | undefined);
     sendJson(response, 200, { success: true }, noStoreHeaders());
     return;
   }
@@ -651,6 +720,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/project-name" && request.method === "POST") {
     const body = await readJsonBody(request);
+    assertProjectManagementAllowed(readOptionalString(body, "permissionProjectId"));
     const projectId = readString(body, "projectId");
     const projects = renameProject(projectId, readString(body, "name"));
     await invalidateRpcSessions();
@@ -669,13 +739,19 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const target = findProject(projectId);
     if (!target) throw new HttpError(404, "项目不存在。");
     assertProjectManagementAllowed(readOptionalString(body, "permissionProjectId"));
-    await stopProjectExecutionServices(target.path);
-    await projectContainers.removeProject(target.path);
-    await destroyAllRpcSessions();
-    await flushSecurityAuditLogs();
-    const projects = deleteProject(projectId, mode);
-    scheduleProjectPluginServicesReconcile(projects, "reload");
-    sendJson(response, 200, { projects });
+    const transition = beginProjectTransition(target.path);
+    try {
+      await transition.ready;
+      // Keep new work queued through resource removal and registry deletion.
+      // Quiescing alone is not the end of the project's teardown boundary.
+      await quiesceProjectExecutionServices(target.path, { closing: true });
+      await projectContainers.removeProject(target.path);
+      await destroyAllRpcSessions();
+      await flushSecurityAuditLogs();
+      const projects = deleteProject(projectId, mode);
+      scheduleProjectPluginServicesReconcile(projects, "reload");
+      sendJson(response, 200, { projects });
+    } finally { transition.release(); }
     return;
   }
 
@@ -896,12 +972,13 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
       sendJson(response, 404, { error: "Project not found" });
       return;
     }
+    const agentId = resolveProjectAgent(project.path, typeof body.agentId === "string" ? body.agentId : undefined).agentId;
     const capabilityIds = [...new Set(readStringArray(body, "capabilityIds"))];
     if (capabilityIds.length === 0 || capabilityIds.length > 8) {
       sendJson(response, 400, { error: "每次发送可选择 1 到 8 个 Skill 或能力" });
       return;
     }
-    let catalog = await listCapabilities(project.path);
+    let catalog = await listCapabilities(project.path, agentId);
     let selected = selectCapabilities(catalog, capabilityIds);
     if (!selected) {
       sendJson(response, 404, { error: "所选 Skill 或能力不存在" });
@@ -934,7 +1011,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     }
 
     if (enabledPluginPaths.size > 0) {
-      catalog = await listCapabilities(project.path);
+      catalog = await listCapabilities(project.path, agentId);
       selected = selectCapabilities(catalog, capabilityIds);
       if (!selected) {
         sendJson(response, 409, { error: "插件启用后无法重新解析所选能力" });
@@ -959,7 +1036,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         return;
       }
       refreshedMetadata = refreshResults.some((item) => item.success && !item.skipped);
-      catalog = await listCapabilities(project.path);
+      catalog = await listCapabilities(project.path, agentId);
       selected = selectCapabilities(catalog, capabilityIds);
       if (!selected) {
         sendJson(response, 409, { error: "MCP 工具元数据加载后无法重新解析所选能力" });
@@ -993,7 +1070,15 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
 
   if (pathname === "/api/skills" && request.method === "PATCH") {
     const body = await readJsonBody(request);
-    updateSkillModelInvocation(readString(body, "filePath"), readBoolean(body, "disableModelInvocation"));
+    const project = findProject(readString(body, "projectId"));
+    if (!project) {
+      sendJson(response, 404, { error: "Project not found" });
+      return;
+    }
+    const id = readString(body, "skillId");
+    const skill = (await loadProjectSkills(project.path)).find(item => skillUiId(item.filePath, item.name) === id);
+    if (!skill) throw new HttpError(404, "Skill not found");
+    updateSkillModelInvocation(skill.filePath, readBoolean(body, "disableModelInvocation"));
     sendJson(response, 200, { success: true });
     return;
   }
@@ -1232,6 +1317,37 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
 
+  if (pathname === "/api/ui-theme" && request.method === "GET") {
+    const project = findProject(readRequiredQueryString(url, "projectId"));
+    if (!project) throw new HttpError(404, "项目不存在。");
+    const directories = { builtin: resourceThemesDir, global: join(agentDir, "themes"), project: join(project.path, ".pi", "themes"), agentDir };
+    const selection = readUiThemeSelection(directories, project.path);
+    if (url.searchParams.get("catalog") === "1") {
+      sendJson(response, 200, { selection, catalog: listUiThemes(directories) });
+    } else sendJson(response, 200, { selection });
+    return;
+  }
+
+  if (pathname === "/api/ui-theme" && request.method === "PATCH") {
+    const body = await readJsonBody(request);
+    if (Object.keys(body).some(key => !["projectId", "scope", "themeId"].includes(key))) throw new HttpError(400, "主题设置包含未知字段");
+    const project = findProject(readString(body, "projectId"));
+    if (!project) throw new HttpError(404, "项目不存在。");
+    const scope = readString(body, "scope");
+    if (scope !== "global" && scope !== "project") throw new HttpError(400, "scope 必须是 global 或 project");
+    const themeId = body.themeId === null ? null : readString(body, "themeId");
+    const directories = { builtin: resourceThemesDir, global: join(agentDir, "themes"), project: join(project.path, ".pi", "themes"), agentDir };
+    const allowGlobal = readProjectRuntimeSettings(project.path).executionMode === "host-unrestricted";
+    if (scope === "global" && !allowGlobal) throw new HttpError(403, "隔离项目只能修改当前项目主题。");
+    try {
+      const selection = writeUiThemeSelection({ directories, projectDir: project.path, scope, themeId, allowGlobal });
+      sendJson(response, 200, { selection });
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : String(error));
+    }
+    return;
+  }
+
   if (pathname === "/api/project-runtime-settings" && request.method === "PATCH") {
     const body = await readJsonBody(request);
     if (Object.keys(body).some(key => !["projectId", "executionMode", "approvalMode", "approvalTimeoutMs"].includes(key))) {
@@ -1291,15 +1407,16 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const project = findProject(projectId);
     if (!project) throw new HttpError(404, "项目不存在。");
     const directories = { builtin: resourcePromptsDir, global: agentDir, project: join(project.path, ".pi") };
+    const allowGlobal = readProjectRuntimeSettings(project.path).executionMode === "host-unrestricted";
     try {
-      if (!body) sendJson(response, 200, { files: readPromptSettings(directories) });
+      if (!body) sendJson(response, 200, { files: displayPromptSettingPaths(project.path, readPromptSettings(directories)) });
       else {
-        const result = savePromptSettings(directories, body.changes);
+        const result = savePromptSettings(directories, body.changes, { allowGlobal });
         if (result.changed) {
           if (result.globalChanged) await invalidateRpcSessions();
           else await invalidateRpcSessionsForProject(project.path);
         }
-        sendJson(response, 200, { files: result.files });
+        sendJson(response, 200, { files: displayPromptSettingPaths(project.path, result.files) });
       }
     } catch (error) {
       if (error instanceof PromptSettingsError) throw new HttpError(error.statusCode, error.message);
@@ -1429,7 +1546,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
         const transitions = projects.map(project => ({ project, transition: beginProjectTransition(project.path) }));
         try {
           await Promise.all(transitions.map(item => item.transition.ready));
-          await Promise.all(projects.map(project => quiesceProjectExecutionServices(project.path, { replaceContainer: projectBoundaryChanged })));
+          await Promise.all(projects.map(project => quiesceProjectExecutionServices(project.path, { retireActiveContainer: projectBoundaryChanged })));
           runnerConfigStore.save(config);
         } finally {
           if (workerPolicyChanged) scheduleProjectPluginServicesReconcile(projects, "reload");
@@ -1778,95 +1895,6 @@ async function handleSecretBrokerWorkerRequest(
   }
 }
 
-function getAuthStatus(request: IncomingMessage, response: ServerResponse): JsonValue {
-  const settings = readAppAuthSettings();
-  const localBypass = isLocalRequest(request);
-  const authenticated = settings.mode === "none" || localBypass || isAuthCookieValid(request, settings);
-  if (authenticated && settings.mode !== "none" && !localBypass) renewAuthCookie(request, response);
-  const status: Record<string, JsonValue> = {
-    required: settings.mode !== "none" && !localBypass,
-    authenticated,
-    mode: settings.mode,
-    localBypass
-  };
-  return status;
-}
-
-async function handleAuthLogin(request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const settings = readAppAuthSettings();
-  const body = await readJsonBody(request);
-  if (settings.mode === "none" || isLocalRequest(request)) {
-    sendJson(response, 200, { success: true, mode: settings.mode });
-    return;
-  }
-
-  if (settings.mode === "token") {
-    const token = readOptionalString(body, "token") ?? "";
-    if (!verifyAuthToken(settings, token)) {
-      sendJson(response, 401, { error: "Invalid token" });
-      return;
-    }
-    sendJson(response, 200, { success: true, mode: settings.mode }, {
-      "Set-Cookie": createAuthCookie(createTokenCookieValue(token))
-    });
-    return;
-  }
-
-  const username = readOptionalString(body, "username") ?? "";
-  const password = readOptionalString(body, "password") ?? "";
-  if (!verifyAppPassword(settings, username, password)) {
-    sendJson(response, 401, { error: "账号或密码不正确" });
-    return;
-  }
-  sendJson(response, 200, { success: true, mode: settings.mode }, {
-    "Set-Cookie": createAuthCookie(createPasswordCookieValue(settings, username))
-  });
-}
-
-function isRequestAuthenticated(request: IncomingMessage, response: ServerResponse): boolean {
-  const settings = readAppAuthSettings();
-  if (settings.mode === "none" || isLocalRequest(request)) return true;
-  if (!isAuthCookieValid(request, settings)) return false;
-  renewAuthCookie(request, response);
-  return true;
-}
-
-function renewAuthCookie(request: IncomingMessage, response: ServerResponse): void {
-  const value = readAuthCookie(request.headers.cookie ?? "");
-  if (value) response.setHeader("Set-Cookie", createAuthCookie(value));
-}
-
-function isAuthCookieValid(request: IncomingMessage, settings: AppAuthSettings): boolean {
-  const cookie = readAuthCookie(request.headers.cookie ?? "");
-  if (!cookie) return false;
-  if (settings.mode === "token") {
-    return cookie.startsWith("token:") && verifyAuthToken(settings, cookie.slice("token:".length));
-  }
-  if (settings.mode === "password") {
-    const prefix = "password:";
-    if (!cookie.startsWith(prefix)) return false;
-    const [username, signature] = cookie.slice(prefix.length).split(":", 2);
-    return username === settings.username && signature === signSession(settings, username);
-  }
-  return true;
-}
-
-function createTokenCookieValue(token: string): string {
-  return `token:${token}`;
-}
-
-function createPasswordCookieValue(settings: AppAuthSettings, username: string): string {
-  return `password:${username}:${signSession(settings, username)}`;
-}
-
-function signSession(settings: AppAuthSettings, username: string): string {
-  return createHmac("sha256", settings.sessionSecret).update(username).digest("hex");
-}
-
-function isLocalRequest(request: IncomingMessage): boolean {
-  return isLocalAddress(clientAddress(request));
-}
-
 function isDirectLoopbackRequest(request: IncomingMessage): boolean {
   return isLocalAddress(request.socket.remoteAddress ?? "")
     && !Object.keys(request.headers).some(name => name === "forwarded" || name.startsWith("x-forwarded-"));
@@ -2019,17 +2047,6 @@ function noStoreHeaders(): OutgoingHttpHeaders {
   };
 }
 
-function clientAddress(request: IncomingMessage): string {
-  const forwardedFor = request.headers["x-forwarded-for"];
-  if (typeof forwardedFor === "string" && forwardedFor.trim()) {
-    return forwardedFor.split(",")[0]?.trim() ?? "";
-  }
-  if (Array.isArray(forwardedFor) && forwardedFor[0]) {
-    return forwardedFor[0].split(",")[0]?.trim() ?? "";
-  }
-  return request.socket.remoteAddress ?? "";
-}
-
 function isLocalAddress(address: string): boolean {
   const normalized = address.replace(/^::ffff:/, "");
   return normalized === "127.0.0.1" || normalized === "::1" || normalized === "localhost";
@@ -2158,6 +2175,8 @@ async function handleNewAgentSession(request: IncomingMessage, response: ServerR
     const { startRpcSession } = await loadRpcManager();
     const body = await readJsonBody(request);
     const cwd = readOptionalString(body, "cwd");
+    const owner = currentProjectAgent();
+    if (!owner || !cwd || pathKey(cwd) !== pathKey(owner.projectDir)) throw new HttpError(400, "新会话必须属于请求绑定的项目与 Agent");
     if (!cwd) {
       sendJson(response, 400, { error: "cwd is required" });
       return;
@@ -2510,8 +2529,7 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
       return;
     }
 
-    const { SessionManager } = await loadPiCodingAgent();
-    const cwd = SessionManager.open(filePath, dirname(filePath)).getHeader()?.cwd ?? process.cwd();
+    const cwd = project.path;
     const { session } = await startRpcSession(sessionId, filePath, cwd);
     sendJson(response, 200, { success: true, data: await dispatchAgentCommand(session, body) ?? null });
   } catch (error) {
@@ -2555,9 +2573,11 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
   const writer = new SseWriter(response);
   writer.send("retry: 1000\n\n");
   const cursor = sessionEventCursor(sessionId);
+  const eventOwner = currentProjectAgent();
 
   const unsubscribeEvents = onSequencedSessionEvent((event) => {
     if (event.sessionId !== sessionId) return;
+    if (eventOwner && (event.event.projectId !== eventOwner.projectId || event.event.agentId !== eventOwner.agentId)) return;
     writeSequencedSessionEvent(writer, event);
   });
   const eventUrl = new URL(request.url ?? "/", `http://${request.headers.host ?? "localhost"}`);
@@ -2709,6 +2729,7 @@ function serveStatic(request: IncomingMessage, pathname: string, response: Serve
 
 async function listResources(projectDir: string): Promise<UiResourceItem[]> {
   const plugins = discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true });
+  const isolated = readProjectRuntimeSettings(projectDir).executionMode === "project-isolated";
   const extensionEnabled = createResourceEnabledChecker(plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.path), projectDir);
 
   const resources = [
@@ -2725,10 +2746,10 @@ async function listResources(projectDir: string): Promise<UiResourceItem[]> {
   const discoveredPlugins = new Map(
     plugins.map((resource) => [pathKey(resource.path), resource.enabled])
   );
-  return resources.map((resource) => withExtensionEnableState(resource, projectDir, discoveredPlugins));
+  return resources.map((resource) => withExtensionEnableState(resource, projectDir, discoveredPlugins, isolated));
 }
 
-function withExtensionEnableState(resource: UiResourceItem, projectDir: string, discoveredPlugins: Map<string, boolean>): UiResourceItem {
+function withExtensionEnableState(resource: UiResourceItem, projectDir: string, discoveredPlugins: Map<string, boolean>, isolated: boolean): UiResourceItem {
   if (resource.type !== "extension") return resource;
   const manifest = readPluginManifest(resource.path);
   const pluginId = manifest.id || extensionPluginName(resource.path);
@@ -2738,6 +2759,7 @@ function withExtensionEnableState(resource: UiResourceItem, projectDir: string, 
   const pluginEnabled = discoveredPlugins.get(pathKey(resource.path)) ?? resource.enabled;
   return {
     ...resource,
+    displayPath: extensionPackageDisplayPath(extensionRootPath(resource.path), isolated, projectDir),
     enabled: pluginEnabled,
     name: manifest.name ?? resource.name,
     description: manifest.description ?? resource.description,
@@ -2772,6 +2794,19 @@ function extensionLevelForScope(scope: UiResourceItem["scope"]): "system" | "glo
 }
 
 async function listSkills(projectDir: string): Promise<UiSkillItem[]> {
+  const skills = await loadProjectSkills(projectDir);
+  const packages = (await import("../core/extension-discovery.ts")).discoverExtensionResources({ cwd: projectDir, agentDir });
+  const isolated = readProjectRuntimeSettings(projectDir).executionMode === "project-isolated";
+  const paths = new ExecutionPathContext(projectDir, {
+    isolated,
+    resources: agentResources(skills.map(skill => skill.filePath), { agentDir, projectDir })
+  });
+  return skills
+    .map((skill) => { const owner = packages.find(p => isUnderDirectory(skill.filePath, p.path)); return { ...toUiSkill(skill, paths), ...(owner ? { ownerExtensionId: `${owner.kind}:${owner.manifest.id}` } : {}) }; })
+    .sort((a, b) => skillScopeOrder(a) - skillScopeOrder(b) || a.name.localeCompare(b.name));
+}
+
+async function loadProjectSkills(projectDir: string): Promise<Skill[]> {
   const { DefaultResourceLoader, SettingsManager } = await loadPiCodingAgent();
   const { createPinoryResourceOptions } = await loadResourcePolicy();
   const settingsManager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
@@ -2788,16 +2823,13 @@ async function listSkills(projectDir: string): Promise<UiSkillItem[]> {
     ...resourceLoaderOptions
   });
   await loader.reload();
-  const { skills } = loader.getSkills();
-  return skills
-    .map((skill) => toUiSkill(skill))
-    .sort((a, b) => skillScopeOrder(a) - skillScopeOrder(b) || a.name.localeCompare(b.name));
+  return loader.getSkills().skills;
 }
 
-async function listCapabilities(projectDir: string): Promise<CapabilityCatalogEntry[]> {
+async function listCapabilities(projectDir: string, agentId?: string): Promise<CapabilityCatalogEntry[]> {
   const { SettingsManager } = await loadPiCodingAgent();
   const settingsManager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
-  return collectCapabilityCatalog({
+  const catalog = await collectCapabilityCatalog({
     cwd: projectDir,
     agentDir,
     settingsManager,
@@ -2807,6 +2839,8 @@ async function listCapabilities(projectDir: string): Promise<CapabilityCatalogEn
       join(projectDir, ".pi", "skills")
     ]
   });
+  const preference = agentId ? readProjectAgent(projectDir, agentId)?.extensions : undefined;
+  return catalog.filter(item => agentAllowsCapability(preference, item));
 }
 
 function selectCapabilities(catalog: CapabilityCatalogEntry[], ids: string[]): CapabilityCatalogEntry[] | undefined {
@@ -2815,19 +2849,25 @@ function selectCapabilities(catalog: CapabilityCatalogEntry[], ids: string[]): C
   return selected.every((item): item is CapabilityCatalogEntry => item !== undefined) ? selected : undefined;
 }
 
-function toUiSkill(skill: Skill): UiSkillItem {
+function toUiSkill(skill: Skill, paths: ExecutionPathContext): UiSkillItem {
   const isBuiltIn = isUnderDirectory(skill.filePath, resourcesDir);
   return {
+    id: skillUiId(skill.filePath, skill.name),
     name: skill.name,
     description: skill.description,
-    filePath: skill.filePath,
-    baseDir: skill.baseDir,
+    filePath: paths.displayPath(skill.filePath),
+    displayPath: paths.settingsPath(skill.filePath),
+    baseDir: paths.displayPath(skill.baseDir),
     disableModelInvocation: skill.disableModelInvocation,
     sourceInfo: {
       source: isBuiltIn ? "builtin" : skill.sourceInfo.source,
       scope: isBuiltIn ? "builtin" : skill.sourceInfo.scope
     }
   };
+}
+
+function skillUiId(filePath: string, name: string): string {
+  return createHash("sha256").update(`${pathKey(filePath)}\0${name}`).digest("hex").slice(0, 24);
 }
 
 function skillScopeOrder(skill: UiSkillItem): number {
@@ -3043,15 +3083,16 @@ function serializeInlineScriptJson(value: JsonValue): string {
 async function assertSessionBelongsToProject(project: UiProject, sessionId: string): Promise<void> {
   const now = Date.now();
   const expectedProjectPath = pathKey(project.path);
-  const cached = uiPanelSessionOwnershipCache.get(sessionId);
+  const cacheKey = `${project.id}\0${currentProjectAgent(project.path)?.agentId ?? "default"}\0${sessionId}`;
+  const cached = uiPanelSessionOwnershipCache.get(cacheKey);
   if (cached && cached.expiresAt > now && cached.projectPath === expectedProjectPath) return;
   const sessionPath = await resolveSessionPath(sessionId, project.path);
   const sessionInfo = sessionPath ? readSessionFileInfo(sessionPath) : undefined;
   if (!sessionInfo?.cwd || pathKey(sessionInfo.cwd) !== expectedProjectPath) {
     throw new HttpError(404, "Session not found for project");
   }
-  uiPanelSessionOwnershipCache.delete(sessionId);
-  uiPanelSessionOwnershipCache.set(sessionId, {
+  uiPanelSessionOwnershipCache.delete(cacheKey);
+  uiPanelSessionOwnershipCache.set(cacheKey, {
     projectPath: expectedProjectPath,
     expiresAt: now + uiPanelSessionOwnershipCacheTtlMs
   });
@@ -3083,9 +3124,10 @@ async function runExtensionConfigPanelRpc(options: {
     id: manifest.id, dataScopes: manifest.dataScopes, installationScope: resource.scope,
     input: {
     method: options.method,
+    scope: "project",
     projectDir: options.projectDir,
     pluginDir: rootPath,
-    agentDir: resource.scope === "project" ? undefined : agentDir,
+    config: readPluginConfigState(options.projectDir, manifest.id, manifest).effective,
     payload: options.payload
   } });
   return parsePluginConfigPanelOutput(output);
@@ -3408,8 +3450,14 @@ function withProjectCapabilityModelSettings(config: UiModelsConfig, projectDir: 
 
 function readPromptFiles(projectDir: string): UiPromptFile[] {
   const labels = { builtin: "内置", global: "全局", project: "项目" };
+  const paths = new ExecutionPathContext(projectDir);
   return readPromptSettings({ builtin: resourcePromptsDir, global: agentDir, project: join(projectDir, ".pi") })
-    .map(file => ({ ...file, label: `${labels[file.scope]} ${basename(file.path)}` }));
+    .map(file => ({ ...file, path: paths.settingsPath(file.path), label: `${labels[file.scope]} ${basename(file.path)}` }));
+}
+
+function displayPromptSettingPaths(projectDir: string, files: ReturnType<typeof readPromptSettings>) {
+  const paths = new ExecutionPathContext(projectDir);
+  return files.map(file => ({ ...file, path: paths.settingsPath(file.path) }));
 }
 
 async function refreshProjectMcpToolCaches(projectDir: string, extensionPaths?: string[], force = false) {
@@ -3784,21 +3832,47 @@ function readPiPackageVersion(): string | undefined {
   }
 }
 
-async function shutdown(): Promise<void> {
-  secretUnlocks().cancelProvider();
-  userInputs.cancelWhere(() => true);
-  await stopBrowserServices();
-  await stopAllProjectPluginServices(listProjects(), "shutdown");
-  await (await import("../core/extension-background.ts")).stopExtensionBackground();
-  await disposeExtensionModules();
-  await secretProviderRegistry.invalidate();
-  await destroyAllRpcSessions();
-  await flushSecurityAuditLogs();
-  await stopManagedExecutions();
+function shutdown(): Promise<void> {
+  return shutdownTask ??= performShutdown();
+}
+
+async function performShutdown(): Promise<void> {
+  shuttingDown = true;
+  // Stop admission before releasing owners. Repeated signals share this whole
+  // operation, so an old stop cannot race a second cleanup or start new work.
+  const serverClosed = new Promise<void>(resolve => server.close(() => resolve()));
+  server.closeAllConnections();
+  let failed = false;
+  const stop = async (label: string, operation: () => unknown | Promise<unknown>) => {
+    try { await operation(); }
+    catch (error) { failed = true; console.error(`[Pinory] Shutdown failed: ${label}`, error); }
+  };
+  await stop("pending user input", () => { secretUnlocks().cancelProvider(); userInputs.cancelWhere(() => true); });
+  // A startup already in progress must settle before stopping its scheduler.
+  await stop("background startup", () => ownerServicesStart);
+  // Stop accepting directory cursors immediately. These workers only read; a
+  // kernel-stalled read must not hold up the rest of host shutdown. Worker
+  // retirement retains physical accounting until exit and unrefs its handle.
+  await stop("directory readers", async () => {
+    void (await import('../core/security/native-filesystem.ts')).nativeFilesystem.close().catch(error => console.warn('[Pinory] Directory reader shutdown failed', error));
+  });
+  await stop("background scheduler", async () => (await import("../core/extension-background.ts")).stopExtensionBackground());
+  await stop("browser services", () => stopBrowserServices());
+  await stop("project services", () => stopAllProjectPluginServices(listProjects(), "shutdown"));
+  await stop("extension modules", () => disposeExtensionModules());
+  await stop("secret providers", () => secretProviderRegistry.invalidate());
+  await stop("Agent sessions", () => destroyAllRpcSessions());
+  await stop("security audit", () => flushSecurityAuditLogs());
+  await stop("managed executions", () => stopManagedExecutions());
   // Keep project containers and their volumes across a normal backend restart.
   // A later acquire() starts the stopped container in place; explicit project
   // deletion and boundary replacement still remove their old resources.
-  await projectContainers.stopAll();
-  await (await import("../core/security/sandbox/wsl-engine.ts")).releaseWslEngine();
-  server.close(() => process.exit(0));
+  await stop('native file services', async () => (await import('../core/system/docker-native-sources.ts')).closeNativeFileSources());
+  await stop("project containers", () => projectContainers.stopAll());
+  await stop("WSL prewarm", () => wslPrewarm);
+  await stop("WSL engine lease", async () => (await import("../core/security/sandbox/wsl-engine.ts")).releaseWslEngine());
+  await stop("authentication", () => ownerAuth.dispose());
+  await serverClosed;
+  await stop("control plane", () => closeControlPlane());
+  process.exit(failed ? 1 : 0);
 }

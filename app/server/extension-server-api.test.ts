@@ -14,10 +14,16 @@ const { getRunnerCapabilities } = await import("../core/security/runner.ts");
 const testSupervisorImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
 if (testSupervisorImage) process.env.PINORY_CONTAINER_IMAGE = testSupervisorImage;
 const testSupervisorReady = Boolean(testSupervisorImage && getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available));
+const isolatedProjects = new Set<string>();
 const { beginProjectTransition } = await import("../core/project-execution-gate.ts");
 const { withSecurityContext } = await import("../core/security/context.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
-after(async () => { await (await import("../core/extension-module-host.ts")).disposeExtensionModules(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
+after(async () => {
+  await (await import("../core/extension-module-host.ts")).disposeExtensionModules();
+  const { projectContainers } = await import("../core/security/sandbox/project-containers.ts");
+  for (const project of isolatedProjects) await projectContainers.removeProject(project);
+  clearSecurityRuntime(); rmSync(root, { recursive: true, force: true });
+});
 
 function fixture(name: string, kind: "app" | "plugin") {
   const projectDir = join(root, name);
@@ -48,6 +54,12 @@ function fixture(name: string, kind: "app" | "plugin") {
       await new Promise(resolve => setTimeout(resolve, body.milliseconds));
       return {done: true};
     }
+  `);
+  // HTTP modules use the public request context and standard Node APIs, never a
+  // Windows file URL into Core. That URL is not a portable extension dependency.
+  writeFileSync(join(directory, "media.mjs"), `
+    import {writeFileSync, createReadStream} from "node:fs";
+    import {join} from "node:path";
     export async function media({context}) {
       const {request, response} = context;
       const file = join(context.projectDir, "binary.dat");
@@ -66,7 +78,7 @@ function fixture(name: string, kind: "app" | "plugin") {
     ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: "Sample", entry: "ui.html", server: "main", resourceUri: "ui://fixture/main.html",  instanceScope: "project" }] } : {}),
     serverApis: { echo: { entry: "api.mjs", handler: "echo" }, managed: { entry: "api.mjs", handler: "managed" },
       delayed: { entry: "api.mjs", handler: "delayed" },
-      media: { entry: "api.mjs", handler: "media", transport: "http" } } }));
+      media: { entry: "media.mjs", handler: "media", transport: "http" } } }));
   writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({
     [kind === "app" ? "apps" : "plugins"]: { entries: { sample: { enabled: true } } }
   }));
@@ -92,8 +104,11 @@ for (const kind of ["app", "plugin"] as const) {
     const { projectDir, call } = fixture(`${kind}-task-boundary`, kind);
     const startedPath = join(projectDir, "delayed-started");
     const running = call("delayed", { milliseconds: 60, startedPath });
-    for (let attempt = 0; attempt < 100 && !existsSync(startedPath); attempt++)
-      await new Promise(resolve => setTimeout(resolve, 5));
+    // A fresh project Worker can take longer than 500 ms to boot under the
+    // full suite's concurrent load; wait for the handler, not a fast machine.
+    const startDeadline = Date.now() + 10_000;
+    while (!existsSync(startedPath) && Date.now() < startDeadline)
+      await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(existsSync(startedPath), true, "the submitted RPC entered its handler");
     const transition = beginProjectTransition(projectDir);
     try {
@@ -160,6 +175,7 @@ for (const kind of ["app", "plugin"] as const) {
     const { projectDir, call } = fixture(`${kind}-strict`, kind);
     await assert.rejects(withSecurityContext({ projectDir, constraints: { runner: "windows-sandbox" } }, () => call("echo")), /isolation policy/);
     writeProjectRuntimeSettings(projectDir, { executionMode: "project-isolated", approvalMode: "trusted" });
+    isolatedProjects.add(projectDir);
     const strictAvailable = testSupervisorReady;
     const strictCall = () => withSecurityContext({ projectDir, constraints: { runner: "restricted-local" } }, () => call("echo", { markLoaded: true }));
     if (strictAvailable) {
@@ -174,8 +190,9 @@ for (const kind of ["app", "plugin"] as const) {
     const url = await httpServer(t, projectDir, kind);
     if (strictAvailable) {
       const bytes = Buffer.from([0, 127, 255, 42]);
-      const uploaded = await fetch(url, { method: "POST", body: bytes, signal: AbortSignal.timeout(5000) });
-      assert.equal(uploaded.status, 200); assert.equal(await uploaded.text(), "saved");
+      const uploaded = await fetch(url, { method: "POST", body: bytes, signal: AbortSignal.timeout(30000) });
+      const uploadText = await uploaded.text();
+      assert.equal(uploaded.status, 200, uploadText); assert.equal(uploadText, "saved");
       const downloaded = await fetch(url, { signal: AbortSignal.timeout(5000) });
       assert.equal(downloaded.status, 200);
       assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), bytes);

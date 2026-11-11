@@ -28,7 +28,13 @@ export function decideExtensionPermission(projectDir:string,id:string,allowed:bo
   const runtime=getSecurityRuntime(projectDir);
   const pending=[...runtime.approvals.list(),...runtime.approvals.deferred()].find(row=>row.id===id);
   if(!pending)throw new Error('审批请求不存在或已过期');
+  runtime.approvals.assertCurrent(id);
   const permission=extensionPermission(pending.request);
   if(!permission)throw new Error('此请求不支持应用权限开关');
+  if (pending.request.capability === "secret.use") {
+    if (allowed) runtime.approvals.approve(id, "project");
+    else runtime.approvals.deny(id);
+    return;
+  }
   setPermissionSetting(projectDir,permission.source,permission.setting,allowed);
 }

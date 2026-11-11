@@ -1,25 +1,29 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { agentDir, appHomeDir, resourcesDir } from "../../paths.ts";
+import { agentDir, resourcesDir } from "../../paths.ts";
 import { projectRoot } from "../../paths.ts";
 import { planAgentConfigMounts } from "./agent-config-mounts.ts";
 import { assertProjectDirectory } from "./project-directory.ts";
-import { containerSourcePath, containerTaskEnvironment, DEFAULT_CONTAINER_SHARED_MEMORY_BYTES, dockerAdapter, isAllowedContainerMountTarget, prepareContainerCommand } from "./docker.ts";
+import { containerSourcePath, containerTaskEnvironment, DEFAULT_CONTAINER_SHARED_MEMORY_BYTES, dockerAdapter, isAllowedContainerMountTarget, prepareContainerCommand, resolveContainerUser } from "./docker.ts";
 import { DEFAULT_SUPERVISOR_IMAGE } from "../runner-config.ts";
 import { buildMacSandboxProfile } from "./macos.ts";
 import { sandboxRuntimeMounts } from "./runtime-mounts.ts";
 
 test("strict sandbox keeps system resources read-only while unrestricted scope can write global config", () => {
+  mkdirSync(agentDir, { recursive: true }); writeFileSync(join(agentDir, "AGENTS.md"), "test rules");
   const projectScope = planAgentConfigMounts("container", { globalAccess: "read" });
-  assert.ok(projectScope.readOnlyMounts.some(item => item.source === agentDir && item.target === "/pinory/global-agent"));
+  assert.ok(!projectScope.readOnlyMounts.some(item => item.source === agentDir));
+  assert.ok(projectScope.readOnlyMounts.some(item => item.target === "/pinory/global-agent/AGENTS.md"));
+  assert.ok(!projectScope.readOnlyMounts.some(item => /(?:auth\.json|control\.sqlite|models\.json|settings\.json)$/.test(item.source)));
   assert.ok(projectScope.readOnlyMounts.some(item => item.source === resourcesDir && item.target === "/pinory/system"));
   assert.deepEqual(projectScope.writableMounts, []);
 
   const unrestricted = planAgentConfigMounts("container", { globalAccess: "write" });
-  assert.ok(unrestricted.writableMounts.some(item => item.source === agentDir));
+  assert.ok(!unrestricted.writableMounts.some(item => item.source === agentDir));
+  assert.ok(unrestricted.writableMounts.some(item => item.target === "/pinory/global-agent/AGENTS.md"));
   assert.ok(!unrestricted.writableMounts.some(item => item.source === resourcesDir));
   assert.ok(unrestricted.readOnlyMounts.some(item => item.source === resourcesDir && item.target === "/pinory/system"));
   assert.ok(unrestricted.readOnlyMounts.some(item => item.target === "/pinory/system/apps"));
@@ -69,7 +73,7 @@ test("project containers and macOS allow all project files without private overl
   const dockerMounts = args.flatMap((value, index) => value === "--mount" ? [args[index + 1]] : []);
   const imageIndex = args.indexOf(DEFAULT_SUPERVISOR_IMAGE);
   assert.equal(args[args.indexOf("--entrypoint") + 1], "/bin/sh");
-  assert.equal(args[imageIndex + 1], "-c");
+  assert.equal(args[imageIndex + 1], "-ec");
   const exactTarget = (mount: string, target: string) => new RegExp(`(?:^|,)target=${target.replaceAll(".", "\\.")}(?:,|$)`).test(mount);
   const appsReadonly = dockerMounts.findIndex(value => exactTarget(value, "/workspace/.pi/apps") && value.endsWith(",readonly"));
   const extensionsReadonly = dockerMounts.findIndex(value => exactTarget(value, "/workspace/.pi/extensions") && value.endsWith(",readonly"));
@@ -83,7 +87,7 @@ test("project containers and macOS allow all project files without private overl
     project, { containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
   const shellImageIndex = shellArgs.indexOf(DEFAULT_SUPERVISOR_IMAGE);
   assert.equal(shellArgs[shellArgs.indexOf("--entrypoint") + 1], "/bin/sh");
-  assert.equal(shellArgs[shellImageIndex + 1], "-c");
+  assert.equal(shellArgs[shellImageIndex + 1], "-ec");
   const profile = buildMacSandboxProfile(project, { globalAccess: "read" }, mounts.readOnlyMounts, mounts.writableMounts);
   assert.equal(profile.includes('(deny file-write*'), false);
   assert.ok(!profile.includes(`(deny file-read* (subpath "${join(project, ".pi", "data")}")`));
@@ -164,8 +168,20 @@ test("root socket deployments grant namespace capabilities only to the Superviso
 
     const unprivileged = prepareContainerCommand({ executable: "node", cwd: project, env: {}, requestId: "unprivileged-supervisor",
       constraints: {} }, project, { containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
-    assert.deepEqual(unprivileged.filter(value => value.startsWith("--cap-add=")), ["--cap-add=CHOWN"]);
+    assert.deepEqual(unprivileged.filter(value => value.startsWith("--cap-add=")), ["--cap-add=CHOWN", '--cap-add=SYS_ADMIN']);
+    assert.equal(unprivileged.includes('--device=/dev/fuse'), true, 'Only the trusted outer manager sees FUSE; task /dev is replaced by bwrap');
   } finally { rmSync(project, { recursive: true, force: true }); }
+});
+
+test("Docker task identity follows native project filesystem ownership but preserves Windows mapping", () => {
+  const ownerStat = (path: string) => {
+    assert.equal(path, "/project");
+    return { uid: 1001, gid: 1002 };
+  };
+  assert.equal(resolveContainerUser({}, "/project", "linux", ownerStat), "1001:1002");
+  assert.equal(resolveContainerUser({}, "/project", "darwin", ownerStat), "1001:1002");
+  assert.equal(resolveContainerUser({}, "/project", "win32", ownerStat), "65532:65532");
+  assert.equal(resolveContainerUser({ containerUser: "2345:3456" }, "/project", "linux", ownerStat), "2345:3456");
 });
 
 test("task cwd and package ownership cannot redefine the shared project workspace", t => {
@@ -187,13 +203,12 @@ test("task cwd and package ownership cannot redefine the shared project workspac
   assert.throws(() => prepareContainerCommand({ ...request, readOnlyMounts: [] }, join(tmpdir(), "unpooled-cwd"), constraints), /执行目录不在项目或已授权挂载内/);
 });
 
-test("container source paths use the fixed project resource pool", () => {
+test("container source paths only resolve project and explicitly mounted system resources", () => {
   const project = mkdtempSync(join(tmpdir(), "pinory-container-source-"));
   try {
     assert.equal(containerSourcePath(join(project, ".pi", "data"), project), "/workspace/.pi/data");
-    assert.match(containerSourcePath(join(appHomeDir, "another-project", "assets"), project), /^\/pinory\/host-roots\//);
     assert.equal(containerSourcePath(join(resourcesDir, "apps", "fixture"), project), "/pinory/resources/apps/fixture");
-    assert.match(containerSourcePath(join(tmpdir(), "unpooled-share"), project), /^\/pinory\/host-roots\//);
+    assert.throws(() => containerSourcePath(join(tmpdir(), "unpooled-share"), project), /共享文件请通过 Pinory 文件接口访问/);
   } finally { rmSync(project, { recursive: true, force: true }); }
 });
 

@@ -1,10 +1,30 @@
-import { ref } from "vue";
 import type { AppLaunch, BadgeResult, PlatformCapabilities } from "../../../resources/extension-runtime/platform-contract";
+export type AppLaunchDialog = { launch: AppLaunch; action: "install" | "share" };
 const backHandlers = new Map<string, () => Promise<boolean>>();
-export const appBackStates = ref<Record<string, boolean>>({});
-export function registerAppBack(token: string, handler: () => Promise<boolean>) { backHandlers.set(token, handler); return () => { backHandlers.delete(token); delete appBackStates.value[token]; }; }
-export function requestAppBack(token?: string) { return token && appBackStates.value[token] ? backHandlers.get(token)?.() ?? Promise.resolve(false) : Promise.resolve(false); }
-export const launchDialog = ref<{ launch: AppLaunch; action: "install" | "share" }>();
+const backStates = new Map<string, boolean>();
+let launchDialog: AppLaunchDialog | undefined;
+const launchListeners = new Set<() => void>();
+export const getLaunchDialog = () => launchDialog;
+export function subscribeLaunchDialog(listener: () => void) {
+  launchListeners.add(listener);
+  return () => { launchListeners.delete(listener); };
+}
+export function setLaunchDialog(dialog: AppLaunchDialog | undefined) {
+  launchDialog = dialog;
+  for (const listener of launchListeners) listener();
+}
+export const getAppBackState = (token: string) => backStates.get(token);
+export const setAppBackState = (token: string, enabled: boolean) => { backStates.set(token, enabled); };
+export function registerAppBack(token: string, handler: () => Promise<boolean>) {
+  backHandlers.set(token, handler);
+  return () => {
+    // A stale connection must not unregister its replacement.
+    if (backHandlers.get(token) !== handler) return;
+    backHandlers.delete(token);
+    backStates.delete(token);
+  };
+}
+export function requestAppBack(token?: string) { return token && backStates.get(token) ? backHandlers.get(token)?.() ?? Promise.resolve(false) : Promise.resolve(false); }
 let installEvent: (Event & { prompt: () => Promise<void>; userChoice: Promise<{outcome:string}> }) | undefined;
 if (typeof window !== "undefined") window.addEventListener("beforeinstallprompt", event => { event.preventDefault(); installEvent = event as typeof installEvent; });
 export async function promptAppInstall(id: string) {

@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { CapabilityBroker } from "./broker.ts";
 import { redactSecurityResource, redactSecurityText } from "./audit.ts";
 import type { AuthorizationResult, CapabilityRequest, GrantScope, SecurityGrant } from "./types.ts";
-import { permissionOwner, principalFingerprint, resourceFingerprint } from "./resources.ts";
+import { permissionOwner, principalFingerprint, resourceFingerprint, securityFingerprint } from "./resources.ts";
 import { permissionCategory } from "../../shared/permission-categories.ts";
 import { beginUserWait, DEFAULT_USER_WAIT_MS, userWaitDeadline, userWaitTimeout } from "../user-wait.ts";
-import { readJsonFile, writeJsonAtomic } from "../json-file.ts";
-import { securityFingerprint } from "./resources.ts";
-type DeferredApproval = { id:string;request:CapabilityRequest;createdAt:string;expiresAt:null;decisionReason:string;deferred:true };
+export type DeferredApprovalSource = { kind: "app" | "plugin"; id: string; path: string; revision: string };
+export type DeferredApproval = { id:string;request:CapabilityRequest;sources:DeferredApprovalSource[];createdAt:string;expiresAt:null;decisionReason:string;deferred:true };
+export type DeferredApprovalStore = { load: () => DeferredApproval[]; save: (rows: DeferredApproval[]) => void };
+type DeferredApprovalLifecycle = { capture: (request: CapabilityRequest) => DeferredApprovalSource[]; validate: (row: DeferredApproval) => void };
 
 export function createApprovalGrant(request: CapabilityRequest, scope: GrantScope, reason = "用户批准"): Omit<SecurityGrant, "id" | "createdAt"> {
   if ((scope === "session" && !request.principal.sessionId)
@@ -24,9 +25,9 @@ export function createApprovalGrant(request: CapabilityRequest, scope: GrantScop
     projectId: ["once", "session", "task", "project"].includes(scope) ? request.principal.projectId : undefined,
     sessionId: scope === "session" ? request.principal.sessionId : undefined,
     taskId: scope === "task" ? request.principal.taskId : undefined,
-    operation: scope === "once" ? request.operation : undefined,
-    resourceFingerprint: scope === "once" ? resourceFingerprint(request) : undefined,
-    principalFingerprint: scope === "once" ? principalFingerprint(request) : undefined, reason
+    operation: scope === "once" || request.capability === "secret.use" ? request.operation : undefined,
+    resourceFingerprint: scope === "once" || request.capability === "secret.use" ? resourceFingerprint(request) : undefined,
+    principalFingerprint: scope === "once" || request.capability === "secret.use" ? principalFingerprint(request) : undefined, reason
   };
 }
 
@@ -46,15 +47,30 @@ export class ApprovalQueue {
   private readonly pending = new Map<string, ApprovalRequest>();
   private readonly broker: CapabilityBroker;
   private defaultTimeoutMs: number;
-  private deferredFile?: string;
+  private readonly deferredStore?: DeferredApprovalStore;
+  private deferredRows: DeferredApproval[];
+  private readonly deferredLifecycle?: DeferredApprovalLifecycle;
 
-  constructor(broker: CapabilityBroker, defaultTimeoutMs = DEFAULT_USER_WAIT_MS, deferredFile?: string) {
+  constructor(broker: CapabilityBroker, defaultTimeoutMs = DEFAULT_USER_WAIT_MS, deferredStore?: DeferredApprovalStore, deferredLifecycle?: DeferredApprovalLifecycle) {
     this.broker = broker;
     this.defaultTimeoutMs = defaultTimeoutMs;
-    this.deferredFile = deferredFile;
+    this.deferredStore = deferredStore;
+    this.deferredRows = deferredStore?.load() ?? [];
+    this.deferredLifecycle = deferredLifecycle;
   }
-  deferred(): DeferredApproval[] { return this.deferredFile ? (readJsonFile(this.deferredFile) as DeferredApproval[]|undefined)??[] : []; }
-  private saveDeferred(rows:DeferredApproval[]) { if(this.deferredFile)writeJsonAtomic(this.deferredFile,rows); }
+  deferred(): Array<Omit<DeferredApproval, "sources">> {
+    return this.deferredRows.map(({ sources: _sources, ...row }) => ({ ...row, request: structuredClone(sanitizeRequest(row.request)) }));
+  }
+  private saveDeferred(rows:DeferredApproval[]) { this.deferredStore?.save(rows); this.deferredRows = rows; }
+
+  assertCurrent(id: string): void {
+    const row = this.deferredRows.find(item => item.id === id);
+    if (row) this.deferredLifecycle?.validate(row);
+  }
+
+  dispose(): void {
+    for (const id of [...this.pending.keys()]) this.take(id).reject(new Error("权限审批已取消：项目运行已关闭"));
+  }
 
   setDefaultTimeout(timeoutMs: number): void {
     const normalized = userWaitTimeout(timeoutMs);
@@ -64,7 +80,7 @@ export class ApprovalQueue {
 
   list(): Array<Pick<ApprovalRequest, "id" | "request" | "createdAt" | "expiresAt" | "decisionReason">> {
     return [...this.pending.values()].map(({ id, request, createdAt, expiresAt, decisionReason }) => ({
-      id, request: sanitizeRequest(request), createdAt, expiresAt,
+      id, request: structuredClone(sanitizeRequest(request)), createdAt, expiresAt,
       decisionReason: redactSecurityText(decisionReason, request.sensitiveValues)
     }));
   }
@@ -73,8 +89,8 @@ export class ApprovalQueue {
     const initial = this.broker.authorize(request);
     if (initial.effect !== "ask") return Promise.resolve(initial);
     if (!promptAllowed) {
-      const deferred=request.interactive===false && Boolean(this.deferredFile);
-      if(deferred){const rows=this.deferred();const id="deferred-"+securityFingerprint([request.principal.chain,request.principal.taskId,request.capability,request.operation,request.resource]).slice(0,32);if(!rows.some(r=>r.id===id)){if(rows.length>=256)throw new Error("待准备权限已满，请在前台处理");rows.push({id,request:sanitizeRequest(request),createdAt:new Date().toISOString(),expiresAt:null,decisionReason:"后台任务已暂停，请在前台准备权限后继续。",deferred:true});this.saveDeferred(rows);}}
+      const deferred=request.interactive===false && Boolean(this.deferredStore);
+      if (deferred) this.defer(request);
       const reason = deferred?"PERMISSION_REQUIRED: 后台任务已暂停，请在权限与文件中准备权限。":"已设置不等待确认：此操作需要授权，但没有匹配的已保存授权";
       this.broker.record({ type: "denied", requestId: request.principal.requestId,
         parentRequestId: request.parentRequestId, principal: request.principal,
@@ -133,8 +149,16 @@ export class ApprovalQueue {
   }
 
   approve(id: string, scope: GrantScope = "once", reason = "用户批准"): AuthorizationResult {
-    const deferred=this.deferred().find(r=>r.id===id);
-    if(deferred){if(scope==='once'||scope==='session')throw new Error("后台续跑请选择任务或项目范围");const current=this.broker.authorize(deferred.request);if(current.effect==='deny')throw new Error(current.reason);if(current.effect==='ask')this.broker.addGrant(createApprovalGrant(deferred.request,scope,reason));this.saveDeferred(this.deferred().filter(r=>r.id!==id));return this.broker.authorize(deferred.request);}
+    const deferred=this.deferredRows.find(r=>r.id===id);
+    if (deferred) {
+      if (scope === "once" || scope === "session") throw new Error("后台续跑请选择任务或项目范围");
+      this.deferredLifecycle?.validate(deferred);
+      const current = this.broker.authorize(deferred.request);
+      if (current.effect === "deny") throw new Error(current.reason);
+      if (current.effect === "ask") this.broker.addGrant(createApprovalGrant(deferred.request, scope, reason));
+      this.saveDeferred(this.deferredRows.filter(row => row.id !== id));
+      return this.broker.authorize(deferred.request);
+    }
     const candidate = this.pending.get(id);
     if (!candidate) throw new Error("审批请求不存在或已过期");
     const grant = createApprovalGrant(candidate.request, scope, reason);
@@ -154,13 +178,13 @@ export class ApprovalQueue {
       if (result.effect !== "ask") this.take(pending.id).resolve(result);
       else if (!promptAllowed) this.deny(pending.id, "已设置不等待确认：此操作没有已保存授权");
     }
-    const deferred=this.deferred();
+    const deferred=this.deferredRows;
     const remaining=deferred.filter(row=>this.broker.authorize(row.request).effect==='ask');
     if(remaining.length!==deferred.length)this.saveDeferred(remaining);
   }
 
   deny(id: string, reason = "用户拒绝"): void {
-    if(this.deferred().some(r=>r.id===id)){this.saveDeferred(this.deferred().filter(r=>r.id!==id));return;}
+    if(this.deferredRows.some(r=>r.id===id)){this.saveDeferred(this.deferredRows.filter(r=>r.id!==id));return;}
     const pending = this.take(id);
     this.broker.record({
       type: "denied",
@@ -177,6 +201,18 @@ export class ApprovalQueue {
     pending.resolve({ ...result, effect: "deny", reason });
   }
 
+  private defer(request: CapabilityRequest): void {
+    const id = "deferred-" + securityFingerprint([request.principal.chain, request.principal.taskId, request.capability, request.operation, request.resource]).slice(0, 32);
+    if (this.deferredRows.some(row => row.id === id)) return;
+    if (this.deferredRows.length >= 256) throw new Error("待准备权限已满，请在前台处理");
+    const saved = sanitizeRequest(request);
+    // The host store needs the real binding; the UI/audit still receive redacted snapshots.
+    if (request.resource?.kind === "secret") saved.resource = { ...request.resource };
+    const sources = this.deferredLifecycle?.capture(request) ?? [];
+    this.saveDeferred([...this.deferredRows, { id, request: structuredClone(saved), sources,
+      createdAt: new Date().toISOString(), expiresAt: null, decisionReason: "后台任务已暂停，请在前台准备权限后继续。", deferred: true }]);
+  }
+
   private take(id: string): ApprovalRequest {
     const pending = this.pending.get(id);
     if (!pending) throw new Error("审批请求不存在或已过期");
@@ -187,7 +223,8 @@ export class ApprovalQueue {
   }
 
   cancelWhere(matches: (request: CapabilityRequest) => boolean): void {
-    this.saveDeferred(this.deferred().filter(r=>!matches(r.request)));
+    const remaining = this.deferredRows.filter(r=>!matches(r.request));
+    if (remaining.length !== this.deferredRows.length) this.saveDeferred(remaining);
     for (const pending of [...this.pending.values()]) if (matches(pending.request)) {
       this.take(pending.id).reject(new Error("调用来源已停用，审批已取消"));
     }

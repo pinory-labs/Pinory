@@ -231,6 +231,11 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
     ]);
     assert.equal(existsSync(oldRefresh!.cacheFile), false);
   } finally {
+    // Resource preparation may warm enabled system packages as well as this
+    // fixture. Release the whole temporary project's module ownership before
+    // removing its cwd (Windows keeps a running process's cwd open).
+    const { disposeExtensionModules } = await import("./extension-module-host.ts");
+    await disposeExtensionModules(undefined, project);
     if (oldPlan) invalidateMcpToolCaches({ pluginId, pluginPath: plugin });
     rmSync(mcpPlanFileForCwd(project), { force: true });
     rmSync(root, { recursive: true, force: true });
@@ -299,7 +304,7 @@ for (const brokenKind of ["app", "plugin"] as const) {
       assert.deepEqual(recovered.diagnostics.filter(item => item.pluginId === id), []);
     } finally {
       const { disposeExtensionModules } = await import("./extension-module-host.ts");
-      for (const pluginPath of packagePaths) await disposeExtensionModules(pluginPath);
+      await disposeExtensionModules(undefined, project);
       for (const pluginPath of packagePaths) invalidateMcpToolCaches({ pluginId: id, pluginPath });
       rmSync(mcpPlanFileForCwd(project), { force: true });
       rmSync(root, { recursive: true, force: true });

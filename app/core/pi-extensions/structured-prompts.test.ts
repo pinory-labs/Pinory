@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { createAgentSessionServices, createAgentSessionFromServices, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { projectSessionDir } from "../paths.ts";
+import { addProject, deleteProject } from "../project-store.ts";
+import { inProjectAgent } from "../project-agents.ts";
+import { closeAgentStates } from "../agent-state.ts";
 import turnPlan from "./turn-plan/index.ts";
 
 test("all host prompt contributors preserve old messages as tools and memory change, including after compaction", async () => {
@@ -19,6 +22,8 @@ test("all host prompt contributors preserve old messages as tools and memory cha
   const cwd = join(root, "project"), agentDir = join(root, ".pi"); mkdirSync(cwd); mkdirSync(agentDir, { recursive: true });
   mkdirSync(join(cwd, ".pi"), { recursive: true });
   writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "pinory-memory": { enabled: true, config: { autoLearn: false, dream: false } } } } }));
+  const project = addProject(cwd);
+  await inProjectAgent(cwd, undefined, async () => {
   const runtime = await ModelRuntime.create({ modelsPath: null, authPath: join(agentDir, "auth.json"), refreshOnCreate: false });
   const faux = fauxProvider({ provider: "fixture", tokensPerSecond: 1000000 }); runtime.registerNativeProvider(faux.provider);
   const snapshots: any[][] = [];
@@ -63,5 +68,6 @@ test("all host prompt contributors preserve old messages as tools and memory cha
     await session.prompt("After summary.");
     assert.ok(JSON.stringify(snapshots.at(-1)).includes("New durable fact"));
     assert.ok(!session.systemPrompt.includes("forceSystemPrompt"));
-  } finally { registry.get = originalGet; session.dispose(); rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  } finally { registry.get = originalGet; session.dispose(); closeAgentStates(); deleteProject(project.id, "keepData"); rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  });
 });

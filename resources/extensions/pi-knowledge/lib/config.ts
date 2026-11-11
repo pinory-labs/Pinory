@@ -21,14 +21,13 @@ export const DEFAULT_CONFIG: KnowledgeConfig = {
   searchTimeoutMs: 1200
 };
 
-export function loadConfig(projectDir: string, agentDirOverride?: string): LoadedKnowledgeConfig {
+export function loadConfig(projectDir: string, agentDirOverride?: string, effectiveConfig?: JsonObject): LoadedKnowledgeConfig {
   const agentDir = agentDirOverride ?? configuredAgentDir();
   const globalSettingsPath = join(agentDir, "settings.json");
   const projectSettingsPath = join(projectDir, ".pi", "settings.json");
-  const globalSettings = readJsonObject(globalSettingsPath);
-  const projectSettings = readJsonObject(projectSettingsPath);
-  const merged = deepMerge(DEFAULT_CONFIG as unknown as JsonObject, pluginConfig(globalSettings));
-  const effective = deepMerge(merged, pluginConfig(projectSettings));
+  const effective = effectiveConfig === undefined
+    ? deepMerge(deepMerge(DEFAULT_CONFIG as unknown as JsonObject, pluginConfig(readJsonObject(globalSettingsPath))), pluginConfig(readJsonObject(projectSettingsPath)))
+    : deepMerge(DEFAULT_CONFIG as unknown as JsonObject, effectiveConfig);
   const config = normalizeConfig(effective);
   return {
     ...config,

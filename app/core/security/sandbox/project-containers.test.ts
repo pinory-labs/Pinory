@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { builtinModules, createRequire } from "node:module";
 import { build } from "esbuild";
 import { projectContainerName, projectContainerNetworkName, projectExtensionDataLabels, projectExtensionDataVolumeName, ProjectContainerPool } from "./project-containers.ts";
+import type { ProjectResourceBudget, ProjectResourceBudgetProvider } from "./project-resource-budget.ts";
 import { containerTaskSupervisor, supervisorMountPlan, supervisorMountTargetParents } from "./task-supervisor.ts";
 import type { RunContainerCommand } from "./container-command.ts";
 import { runProjectTask } from "../../project-execution-gate.ts";
@@ -77,11 +79,67 @@ test("Supervisor restores exact hidden sources through consumed bind-fd descript
     "authorized sources must be opened before entering the namespace");
 });
 
+test("Supervisor masks visible resources without creating absent private roots", () => {
+  const filesystem = { existsSync: (path: string) => ["/host/project", "/host/project/.pi", "/workspace"].includes(path),
+    statSync: () => ({ isDirectory: () => true }), lstatSync };
+  const plan = supervisorMountPlan([{ source: "/host/project", target: "/workspace", access: "read" }],
+    ["/workspace/.pi", extensionDataVolumeRoot], filesystem);
+  assert.ok(plan.arguments.some((arg, index) => arg === "--tmpfs" && plan.arguments[index + 1] === "/workspace/.pi"),
+    "a private path visible through a projected mount is still hidden");
+  assert.ok(!plan.arguments.includes(extensionDataVolumeRoot),
+    "a missing optional volume does not require writes into the read-only root");
+});
+
+test("Supervisor pins writable mount ancestors even when project configuration is visible", () => {
+  const checked: string[] = [];
+  const filesystem = { existsSync: () => true, statSync: () => ({ isDirectory: () => true }),
+    lstatSync: (path: string) => { checked.push(path); return { isDirectory: () => true, isSymbolicLink: () => false }; } };
+  const mounts = [
+    { source: "/workspace", target: "/workspace", access: "write" as const },
+    { source: "/workspace/.pi/data/app.fixture", target: "/workspace/.pi/data/app.fixture", access: "write" as const },
+  ];
+  const plan = supervisorMountPlan(mounts, [], filesystem);
+  for (const target of ["/workspace/.pi", "/workspace/.pi/data"]) {
+    const offset = plan.arguments.indexOf(target);
+    assert.ok(offset >= 0, `${target} must remain a mountpoint`);
+    assert.ok(plan.arguments.some((arg, index) => arg === "--bind"
+      && plan.arguments[index + 1] === target && plan.arguments[index + 2] === target));
+  }
+  assert.equal(plan.arguments.some((arg, index) => arg === "--tmpfs" && plan.arguments[index + 1] === "/workspace/.pi"), false,
+    "the grant keeps project configuration visible and writable");
+  assert.deepEqual(checked.sort(), ["/workspace/.pi", "/workspace/.pi/data"]);
+  const hidden = supervisorMountPlan(mounts, ["/workspace/.pi"], filesystem);
+  assert.deepEqual(hidden.sourcePaths, ["/workspace/.pi/data/app.fixture"],
+    "mask restoration never opens the whole data directory or reveals sibling extensions");
+  assert.equal(hidden.arguments.some((arg, index) => ["--bind", "--bind-fd"].includes(arg)
+    && hidden.arguments[index + 2] === "/workspace/.pi/data"), false);
+  assert.throws(() => supervisorMountPlan(mounts, [], { ...filesystem,
+    lstatSync: () => ({ isDirectory: () => true, isSymbolicLink: () => true }) }), /Invalid protected directory ancestor/);
+});
+
+test("Supervisor gives repeated source aliases independent consumed descriptors", () => {
+  const source = "/pinory/global-agent/AGENTS.md";
+  const plan = supervisorMountPlan([
+    { source, target: source, access: "read" },
+    { source, target: "/workspace/home/.pi/AGENTS.md", access: "read" }
+  ], ["/pinory/global-agent", "/workspace/home/.pi"], {
+    existsSync: () => true, statSync: () => ({ isDirectory: () => false }), lstatSync
+  });
+  assert.deepEqual(plan.sourcePaths, [source, source]);
+  const descriptors = plan.arguments.flatMap((value, index) => value === "--ro-bind-fd" ? [plan.arguments[index + 1]] : []);
+  assert.deepEqual(descriptors.sort(), ["4", "5"]);
+});
+
 test("Supervisor configuration stays standalone after release bundling for root and ordinary users", async () => {
   const bundled = await build({ entryPoints: [fileURLToPath(new URL("./task-supervisor.ts", import.meta.url))],
     bundle: true, write: false, platform: "node", format: "cjs", target: "node22", packages: "external" });
   const module = { exports: {} as { containerTaskSupervisor: string } };
-  runInNewContext(bundled.outputFiles[0]!.text, { module, exports: module.exports });
+  const requireBuiltin = createRequire(import.meta.url);
+  runInNewContext(bundled.outputFiles[0]!.text, { module, exports: module.exports,
+    require: (name: string) => {
+      if (!name.startsWith("node:") || !builtinModules.includes(name.slice(5))) throw new Error(`Unexpected bundled dependency: ${name}`);
+      return requireBuiltin(name);
+    } });
   for (const program of [containerTaskSupervisor, module.exports.containerTaskSupervisor]) {
     for (const uid of [0, 65532]) for (const network of ["allow", "deny"]) {
       const writes = new Map<string, string>();
@@ -89,7 +147,7 @@ test("Supervisor configuration stays standalone after release bundling for root 
       const filesystem = { existsSync: () => true, statSync: () => ({ isDirectory: () => true }),
         mkdirSync() {}, chmodSync() {}, openSync: () => descriptor++,
         writeFileSync: (path: string, value: string) => { writes.set(path, String(value)); } };
-      const configure = runInNewContext(program + "\n(value => { policy = value; configure(); return { args, safe }; })", {
+      const configure = runInNewContext(program + "\n(async value => { policy = value; await configure(); return { args, safe }; })", {
         Buffer, require: (name: string) => {
           if (name === "node:fs") return filesystem;
           if (name === "node:net") return { isIP: () => 4 };
@@ -98,9 +156,9 @@ test("Supervisor configuration stays standalone after release bundling for root 
         }, process: { argv: ["node", "11111111-1111-1111-1111-111111111111"], getuid: () => uid,
           on() {}, stdin: { on() {}, resume() {} } }
       });
-      const plan = configure({ network, dnsServers: ["1.1.1.1"], cwd: "/workspace",
+      const plan = await configure({ network, dnsServers: ["1.1.1.1"], cwd: "/workspace",
         executable: "/runtime/node", arguments: ["a b", "中文"], seccompProgram: "AAAA", maxProcesses: 8,
-        hiddenPaths: ["/workspace/.pi"], mounts: [{ source: "/workspace/.pi/data/app.fixture",
+        hiddenPaths: ["/workspace/.pi"], mounts: [{ source: "/pinory/data/app.fixture",
           target: "/workspace/.pi/data/app.fixture", access: "write" }] });
       const args = Array.from(plan.args) as string[];
       assert.equal(args.includes("--bind-fd"), true);
@@ -117,27 +175,16 @@ test("Supervisor configuration stays standalone after release bundling for root 
   }
 });
 
-test("shared private masks resolve the actual source without creating metadata in readonly shares", t => {
+test("the in-container Supervisor rejects shared and host-root mounts", t => {
   const source = mkdtempSync(join(tmpdir(), "pinory-share-mask-"));
   t.after(() => rmSync(source, { recursive: true, force: true }));
-  mkdirSync(join(source, ".pi"));
-  const target = "/pinory/shared/fixture";
-  const mounts = [{ source: source.replaceAll("\\", "/"), target, access: "read" as const }];
-  const hidden = [target + "/.pi", target + "/.git"];
   const filesystem = { existsSync, statSync, lstatSync };
-  const first = supervisorMountPlan(mounts, hidden, filesystem).arguments;
-  assert.ok(first.includes(target + "/.pi"));
-  assert.ok(first.indexOf(source.replaceAll("\\", "/")) < first.lastIndexOf(target + "/.pi"),
-    "the shared root must be bound before its private state is masked");
-  assert.equal(first.includes(target + "/.git"), false);
-  assert.equal(existsSync(join(source, ".git")), false);
-  writeFileSync(join(source, ".git"), "gitdir: /private/repository");
-  const second = supervisorMountPlan(mounts, hidden, filesystem).arguments;
-  const index = second.indexOf(target + "/.git");
-  assert.deepEqual(second.slice(index - 2, index + 1), ["--ro-bind", "/dev/null", target + "/.git"]);
+  assert.throws(() => supervisorMountPlan([{ source: source.replaceAll("\\", "/"), target: "/pinory/shared/fixture", access: "read" }], [], filesystem), /Core file service/);
+  assert.throws(() => supervisorMountPlan([{ source: "/pinory/host-roots/c", target: "/pinory/shared/c", access: "read" }], [], filesystem), /Core file service/);
 });
 
-function fixture(options?: { idleStopMs?: number; runningCheckIntervalMs?: number; requiresPrivateDependencyStorage?: (project: string) => boolean }) {
+function fixture(options?: { idleStopMs?: number; runningCheckIntervalMs?: number; requiresPrivateDependencyStorage?: (project: string) => boolean;
+  resourceBudgetProvider?: ProjectResourceBudgetProvider }) {
   const calls: string[][] = [];
   const containers = new Map<string, { labels: Record<string, string>; running: boolean }>();
   const networks = new Map<string, { labels: Record<string, string>; options: Record<string, string>; attached: number }>();
@@ -193,6 +240,8 @@ function fixture(options?: { idleStopMs?: number; runningCheckIntervalMs?: numbe
       containers.set(name, { labels: parseLabels(args), running: false });
       return { code: 0, stderr: "", stdout: name };
     }
+    if (args[0] === "update") return { code: 0, stderr: "", stdout: args.at(-1)! };
+    if (args[0] === "info") return { code: 0, stderr: "", stdout: "4\n" };
     if (args[0] === "start" || args[0] === "stop") {
       const name = args.at(-1)!, container = containers.get(name);
       if (!container) return missing("container", name);
@@ -221,8 +270,72 @@ test("same project and boundary share one environment across concurrent and sequ
     assert.equal(calls.filter(args => args[0] === "rm").length, 0);
     assert.equal(calls.filter(args => args[0] === "volume" && args[1] === "create").length, 1);
     assert.ok(calls.some(args => args[0] === "create" && args.includes("type=volume,source=" + projectExtensionDataVolumeName("project-a") + ",target=/pinory/extension-data")));
-    assert.ok(calls.some(args => args[0] === "exec" && args.includes("chown 65532:65532 /pinory/extension-data")));
+    assert.equal(calls.filter(args => args[0] === "exec").length, 1, "concurrent startup shares one readiness handshake; warm leases do not repeat it");
     assert.equal(calls.filter(args => args[0] === "volume" && args[1] === "rm").length, 0);
+  } finally { await pool.close(); }
+});
+
+test("project CPU and memory budget changes update the same container without a boundary transition", async () => {
+  let budget: ProjectResourceBudget = {};
+  const { calls, pool } = fixture({ resourceBudgetProvider: () => budget });
+  const leases: Array<{ release(): void }> = [];
+  try {
+    const initial = await pool.acquire("project-budget", runtime, ["--network", "none", "image"]);
+    leases.push(initial);
+    const containerName = initial.name;
+    const create = calls.find(args => args[0] === "create")!;
+    assert.equal(create.includes("--cpus"), false, "the default project budget is unlimited");
+    assert.equal(create.includes("--memory"), false, "the default project budget is unlimited");
+
+    budget = { cpuCores: 1.5, memoryBytes: 512 * 1024 * 1024 };
+    const limited = await pool.acquire("project-budget", runtime, ["--network", "none", "image"]);
+    leases.push(limited);
+    assert.equal(limited.name, containerName);
+    assert.equal(pool.status()[0]!.active, 2, "a quota change does not drain an active project container");
+    const limitedUpdate = calls.find(args => args[0] === "update")!;
+    assert.deepEqual(limitedUpdate.slice(1, -1), ["--cpus", "1.5", "--memory", String(512 * 1024 * 1024),
+      "--memory-swap", String(1024 * 1024 * 1024)]);
+
+    budget = { cpuCores: 2, memoryBytes: 1024 * 1024 * 1024 };
+    const increased = await pool.acquire("project-budget", runtime, ["--network", "none", "image"]);
+    leases.push(increased);
+    assert.equal(increased.name, containerName);
+    const increasedUpdate = calls.filter(args => args[0] === "update")[1]!;
+    assert.deepEqual(increasedUpdate.slice(1, -1), ["--cpus", "2", "--memory", String(1024 * 1024 * 1024),
+      "--memory-swap", String(2 * 1024 * 1024 * 1024)]);
+
+    budget = {};
+    const unlimited = await pool.acquire("project-budget", runtime, ["--network", "none", "image"]);
+    leases.push(unlimited);
+    assert.equal(unlimited.name, containerName);
+    const updates = calls.filter(args => args[0] === "update");
+    assert.equal(updates.length, 3, "each changed budget is applied once");
+    assert.deepEqual(updates[2]!.slice(1, -1), ["--cpus", "4", "--memory", "4611686018427355136",
+      "--memory-swap", "9223372036854710272"]);
+    assert.equal(calls.filter(args => args[0] === "info").length, 1, "engine CPU capacity is fetched once when clearing CPU limits");
+    assert.equal(calls.filter(args => args[0] === "create").length, 1);
+    assert.equal(calls.filter(args => args[0] === "rm").length, 0);
+    assert.equal(pool.status()[0]!.budget.cpuCores, undefined);
+    assert.equal(pool.status()[0]!.budget.memoryBytes, undefined);
+  } finally { for (const lease of leases) lease.release(); await pool.close(); }
+});
+
+test("a budget present on first use is applied to the created project container before granting a lease", async () => {
+  const budget: ProjectResourceBudget = { cpuCores: 1.25, memoryBytes: 256 * 1024 * 1024 };
+  const { calls, pool } = fixture({ resourceBudgetProvider: () => budget });
+  try {
+    const lease = await pool.acquire("project-initial-budget", runtime, ["--network", "none", "image"]);
+    lease.release();
+    const create = calls.find(args => args[0] === "create")!;
+    const start = calls.findIndex(args => args[0] === "start");
+    const update = calls.findIndex(args => args[0] === "update");
+    assert.equal(create.includes("--cpus"), false, "the budget is not part of the fixed create specification");
+    assert.equal(create.includes("--memory"), false, "the budget is not part of the fixed create specification");
+    assert.ok(start >= 0 && update > start, "the idle container starts, receives its quota, then yields its lease");
+    assert.deepEqual(calls[update]!.slice(1, -1), ["--cpus", "1.25", "--memory", String(256 * 1024 * 1024),
+      "--memory-swap", String(512 * 1024 * 1024)]);
+    assert.equal(calls.filter(args => args[0] === "create").length, 1);
+    assert.equal(calls.filter(args => args[0] === "rm").length, 0);
   } finally { await pool.close(); }
 });
 
@@ -234,6 +347,15 @@ test("reliable Linux project filesystems do not allocate a private dependency vo
   await pool.close();
   assert.equal(calls.some(args => args[0] === "volume" && args[1] === "create"), false);
   assert.equal(calls.some(args => args[0] === "exec" && args.includes("chown 65532:65532 /pinory/extension-data")), false);
+});
+
+test("the pool waits for init without a second volume ownership mutation", async () => {
+  const { calls, pool } = fixture();
+  const lease = await pool.acquire("project-data-owner", runtime, ["--user", "0:0", "image"]);
+  lease.release();
+  await pool.close();
+  assert.equal(calls.filter(args => args[0] === "exec").length, 1);
+  assert.equal(calls.some(args => args.some(arg => arg.includes("chown "))), false);
 });
 
 test("replacing an environment keeps its project data volume, then project deletion removes it", async () => {
@@ -248,8 +370,10 @@ test("replacing an environment keeps its project data volume, then project delet
 });
 test("default bridge shares one installation network with inter-container traffic disabled", async () => {
   const { pool, calls } = fixture();
-  const a = await pool.acquire("project-network-a", runtime, ["--network", "bridge", "image"]);
-  const b = await pool.acquire("project-network-b", runtime, ["--network", "bridge", "image"]);
+  const [a, b] = await Promise.all([
+    pool.acquire("project-network-a", runtime, ["--network", "bridge", "image"]),
+    pool.acquire("project-network-b", runtime, ["--network", "bridge", "image"])
+  ]);
   assert.notEqual(a.name, b.name);
   const createdContainers = calls.filter(args => args[0] === "create");
   assert.equal(createdContainers.length, 2);
@@ -265,7 +389,7 @@ test("default bridge shares one installation network with inter-container traffi
     "the installation network remains available after an individual project is removed");
 });
 
-test("first shared-network startup reclaims only detached Pinory legacy project networks", async () => {
+test("shared-network startup does not enumerate or migrate existing networks", async () => {
   const { calls, networks, pool } = fixture();
   const oldProject = "project-old-network";
   const labels = projectExtensionDataLabels(oldProject);
@@ -275,14 +399,13 @@ test("first shared-network startup reclaims only detached Pinory legacy project 
   try {
     const lease = await pool.acquire("project-new-network", runtime, ["--network", "bridge", "image"]);
     lease.release();
-    const removedIndex = calls.findIndex(args => args[0] === "network" && args[1] === "rm" && args[2] === oldNetwork);
-    const createdIndex = calls.findIndex(args => args[0] === "network" && args[1] === "create");
-    assert.ok(removedIndex >= 0 && removedIndex < createdIndex, "empty legacy networks are removed before the replacement is allocated");
+    assert.equal(calls.some(args => args[0] === "network" && ["ls", "rm"].includes(args[1]!)), false);
+    assert.equal(networks.has(oldNetwork), true, "startup is not a migration/cleanup command");
     assert.equal(networks.has("unrelated-network"), true);
   } finally { await pool.close(); }
 });
 
-test("legacy project networks still attached to containers are not removed during migration", async () => {
+test("Docker project removal never probes an obsolete per-project network", async () => {
   const { calls, networks, pool } = fixture();
   const oldProject = "project-busy-old-network";
   const labels = projectExtensionDataLabels(oldProject);
@@ -291,6 +414,9 @@ test("legacy project networks still attached to containers are not removed durin
   try {
     const lease = await pool.acquire("project-new-network", runtime, ["--network", "bridge", "image"]);
     lease.release();
+    await pool.removeProject("project-new-network", runtime);
+    assert.equal(calls.some(args => args[0] === "network" && args[1] === "ls"), false);
+    assert.equal(calls.some(args => args[0] === "network" && args[1] === "inspect" && args.at(-1) !== projectContainerNetworkName), false);
     assert.equal(calls.some(args => args[0] === "network" && args[1] === "rm" && args[2] === oldNetwork), false);
   } finally { await pool.close(); }
 });
@@ -337,11 +463,10 @@ test("one project queues a different boundary until the current tasks finish", a
   } finally { await pool.close(); }
 });
 test("mount grants, image and resource changes wait for an active project's boundary", async () => {
-  const base = ["--network", "none", "--mount", "type=bind,source=/host/project,target=/workspace", "--memory", "1048576", "image-a"];
+  const base = ["--network", "none", "--mount", "type=bind,source=/host/project,target=/workspace", "image-a"];
   for (const [specification, label] of [
       [base.map(arg => arg === "none" ? "bridge" : arg), "网络"],
       [base.map(arg => arg.startsWith("type=bind") ? arg + ",readonly" : arg), "文件挂载"],
-      [base.map(arg => arg === "1048576" ? "2097152" : arg), "内存上限"],
       [base.map(arg => arg === "image-a" ? "image-b" : arg), "镜像及启动方式"]
   ] as const) {
     const { pool, calls } = fixture();
@@ -463,6 +588,55 @@ test("startup failure is retriable and never retains a usable lease", async () =
   const lease = await pool.acquire("project", runtime, ["image"]); lease.release();
   await pool.close();
   await assert.rejects(pool.acquire("project", runtime, ["image"]), /关闭/);
+});
+
+test("early init exit preserves diagnostics and never grants a lease on create or restart", async () => {
+  for (const generation of ["new", "saved", "retained"] as const) {
+    const state = fixture();
+    let fail = generation === "new";
+    const run: RunContainerCommand = async (engine, args, timeout) => {
+      if (args[0] === "exec" && fail) return { code: 1, stderr: "container is not running" };
+      if (args[0] === "inspect" && args[2]?.startsWith("exitCode="))
+        return { code: 0, stderr: "", stdout: "exitCode=1 OOMKilled=false" };
+      if (args[0] === "logs") return { code: 0, stderr: "chmod: Operation not permitted" };
+      return state.run(engine, args, timeout);
+    };
+    let pool = new ProjectContainerPool(run, { runningCheckIntervalMs: 0 });
+    const project = "project-init-exit-" + generation;
+    try {
+      if (generation !== "new") {
+        const initial = await pool.acquire(project, runtime, ["image"]); initial.release();
+        if (generation === "saved") {
+          await pool.stopAll();
+          pool = new ProjectContainerPool(run, { runningCheckIntervalMs: 0 });
+        } else state.containers.get(initial.name)!.running = false;
+        fail = true;
+      }
+      await assert.rejects(pool.acquire(project, runtime, ["image"]), /初始化失败.*exitCode=1.*chmod: Operation not permitted/);
+      assert.equal(state.containers.size, 0, "cleanup follows diagnosis without deleting project data");
+      assert.equal(pool.status().some(entry => entry.active > 0), false);
+      assert.equal(state.calls.some(args => args[0] === "volume" && args[1] === "rm"), false);
+      fail = false;
+      const lease = await pool.acquire(project, runtime, ["image"]); lease.release();
+    } finally { await pool.close(); await state.pool.close(); }
+  }
+});
+
+test("a stalled init is bounded, diagnosed and cleaned without handing out a lease", async () => {
+  const state = fixture();
+  let initTimeout = 0;
+  const pool = new ProjectContainerPool(async (engine, args, timeout) => {
+    if (args[0] === "exec") { initTimeout = timeout; return { code: null, timedOut: true, stderr: "" }; }
+    if (args[0] === "logs") throw new Error("diagnostic transport unavailable");
+    return state.run(engine, args, timeout);
+  });
+  try {
+    await assert.rejects(pool.acquire("project-stalled-init", runtime, ["image"]), /初始化失败：就绪确认超时/);
+    assert.equal(initTimeout, 10000);
+    assert.equal(state.containers.size, 0);
+    assert.deepEqual(pool.status(), []);
+    assert.equal(state.calls.some(args => args[0] === "volume" && args[1] === "rm"), false);
+  } finally { await pool.close(); await state.pool.close(); }
 });
 
 test("a stopped environment starts in place instead of being removed and recreated", async () => {

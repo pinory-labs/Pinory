@@ -1,8 +1,11 @@
+import { prepareProjectStorage } from '../project-storage-policy.ts';
 import { mergeProjectEnvironmentMounts, projectEnvironmentMounts } from "./sandbox/project-environment.ts";
 import { projectMountTarget } from "./sandbox/mount-identity.ts";
 import { agentDir, resourcesDir, runtimeDir } from "../paths.ts";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import type { ExecutionPathContext } from "./execution-path-context.ts";
+import { executionFileBinding } from "./execution-file-resource.ts";
 import { assertProjectDirectory } from "./sandbox/project-directory.ts";
 import { planAgentConfigMounts } from "./sandbox/agent-config-mounts.ts";
 import { sandboxRuntimeMounts } from "./sandbox/runtime-mounts.ts";
@@ -17,7 +20,6 @@ import { retryableCleanup } from "./sandbox/lifecycle.ts";
 import { getSandboxAdapter, assertSandboxConstraints } from "./sandbox/registry.ts";
 import { resolveBackend } from "./sandbox/registry.ts";
 import { RunnerUnavailableError, type RunnerBackend, type SandboxProcess } from "./sandbox/types.ts";
-import { workspaceAccess } from "../workspace-access.ts";
 import { runProjectTask } from "../project-execution-gate.ts";
 import { currentSecurityContext } from "./context.ts";
 export { getRunnerCapabilities, resolveBackend, registerSandboxAdapter, sandboxLayout } from "./sandbox/registry.ts";
@@ -71,6 +73,7 @@ export type ManagedExecutionProcess = {
   child: SandboxProcess;
   /** PID of the user command inside a supervisor, when applicable. */
   processPid?: number;
+  nativeSources?: import('../system/native-source-view.ts').NativeExecutionSources;
   requestId: string;
   backend: RunnerBackend;
   startedAt: number;
@@ -112,6 +115,7 @@ export async function stopManagedExecutions(projectDir?: string, options: { pres
 
 export class ExecutionRunner {
   private readonly broker: CapabilityBroker;
+  private readonly fileExecutions = new WeakSet<CommandExecutionRequest>();
 
   constructor(broker: CapabilityBroker) {
     this.broker = broker;
@@ -122,6 +126,30 @@ export class ExecutionRunner {
       ?? request.authorization?.result.snapshot.effectiveConstraints.cwd ?? request.constraints?.cwd ?? request.cwd;
     if (projectDir) return await runProjectTask(projectDir, () => this.runInTask(request), request.signal);
     return await this.runInTask(request);
+  }
+
+  /** A file grant starts only our fixed protocol worker, never caller code.
+   * Workspace binding and the worker's file scope are independent authorities. */
+  async startFilesystem(request: { authorization: AuthorizedExecution; paths: ExecutionPathContext; signal?: AbortSignal }): Promise<ManagedExecutionProcess> {
+    const { authorization } = request;
+    const grant = authorization.request;
+    if (!["fs.read", "fs.write"].includes(grant.capability) || !["path", "execution-path"].includes(grant.resource?.kind ?? "")
+      || authorization.result.effect !== "allow" || !grant.principal.projectPath)
+      throw new Error("Filesystem execution requires an authorized file resource");
+    const projectDir = grant.principal.projectPath;
+    if (resolve(projectDir) !== request.paths.projectDir) throw new Error("Filesystem context belongs to another project");
+    request.paths.assertCurrent();
+    const effective = authorization.result.snapshot.effectiveConstraints;
+    const native = executionFileBinding(grant);
+    if (grant.resource?.kind === "execution-path" && !native) throw new Error("Invalid execution file binding");
+    const roots = native ? [native.path] : (effective.roots ?? []).map(root => request.paths.executionPath(root));
+    if (!roots.length) throw new Error("Filesystem execution has no authorized roots");
+    const policy = Buffer.from(JSON.stringify({ roots, writable: grant.capability === "fs.write" && !effective.readOnly })).toString("base64url");
+      const launch: CommandExecutionRequest = { executable: "node",
+        arguments: ["/pinory/resources/extension-runtime/agent-filesystem-worker.mjs", policy],
+        cwd: projectDir, authorization, signal: request.signal };
+    this.fileExecutions.add(launch);
+    return await this.start(launch);
   }
 
   private async runInTask(request: CommandExecutionRequest): Promise<CommandExecutionResult> {
@@ -169,6 +197,7 @@ export class ExecutionRunner {
   private async startInTask(request: CommandExecutionRequest): Promise<ManagedExecutionProcess> {
     const projectDir = request.authorization?.request.principal.projectPath ?? request.principal?.projectPath
       ?? request.authorization?.result.snapshot.effectiveConstraints.cwd ?? request.constraints?.cwd ?? request.cwd;
+    if (projectDir) await prepareProjectStorage(projectDir);
     const project = projectDir ? projectIdentity(projectDir) : undefined;
     if (executionRevocations.has("*") || project && executionRevocations.has(project))
       throw new RunnerUnavailableError(request.constraints?.runner ?? "isolated-strict", "项目执行边界正在更新，请稍后重试");
@@ -179,7 +208,9 @@ export class ExecutionRunner {
     startingExecutions.add(entry);
     try {
       const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal;
-      return await this.startExecution({ ...request, signal });
+      const launch = { ...request, signal };
+      if (this.fileExecutions.has(request)) this.fileExecutions.add(launch);
+      return await this.startExecution(launch);
     } finally {
       startingExecutions.delete(entry);
       complete();
@@ -211,27 +242,16 @@ export class ExecutionRunner {
     const decision = request.authorization?.result ?? this.broker.assert(capability);
     if (decision.effect !== "allow") throw new RunnerUnavailableError(requestedBackend, "执行授权未生效");
     const constraints = decision.snapshot.effectiveConstraints;
+    const fileExecution = this.fileExecutions.has(request);
+    if (["fs.read", "fs.write"].includes(capability.capability) && !fileExecution)
+      throw new Error("File authorization cannot launch arbitrary programs");
     const backend = resolveBackend(constraints.runner ?? requestedBackend, constraints, request.cwd ?? constraints.cwd);
     const adapter = getSandboxAdapter(backend);
     assertSandboxConstraints(adapter, constraints);
 
     const projectDir = principal.projectPath ?? constraints.cwd ?? request.cwd;
-    const cwd = this.resolveCwd(request.cwd ?? constraints.cwd, constraints, projectDir);
+    const cwd = fileExecution ? resolve(projectDir!) : this.resolveCwd(request.cwd ?? constraints.cwd, constraints, projectDir);
     const projectTarget = executionProjectPath(projectDir, adapter.layout.filesystem);
-    if (projectDir && adapter.isolation === "sandbox") {
-      // Shared workspace grants are part of the project boundary for every
-      // strict backend. Keep one stable plan so Docker, bubblewrap and the
-      // macOS profile expose the same files and the same read/write ceiling.
-      const shared = workspaceAccess.mounts(projectDir);
-      const mergeMounts = (mounts: Array<{ source: string; target: string }>) => [...new Map(mounts.map(mount => [mount.target, mount])).values()];
-      const writable = request.writableMounts ?? [];
-      const writableTargets = new Set(writable.map(mount => mount.target));
-      const sharedWritable = shared.filter(mount => mount.access === "write").map(({ source, target }) => ({ source, target }));
-      request = { ...request,
-        readOnlyMounts: mergeMounts([...shared.filter(mount => mount.access === "read").map(({ source, target }) => ({ source, target })), ...(request.readOnlyMounts ?? [])])
-          .filter(mount => !writableTargets.has(mount.target) && !sharedWritable.some(write => write.target === mount.target)),
-        writableMounts: mergeMounts([...sharedWritable, ...writable]) };
-    }
     if (backend === "container" && projectDir) {
       // Project files already share one writable trust boundary. A task's
       // documentation/code alias must not create a second read-only boundary.
@@ -274,7 +294,7 @@ export class ExecutionRunner {
       }
     }
     if (backend === "container" && projectDir) {
-      const shared = projectEnvironmentMounts(projectDir, constraints, projectTarget);
+      const shared = projectEnvironmentMounts(projectDir, constraints, projectTarget, !fileExecution);
       request = { ...request, ...mergeProjectEnvironmentMounts(shared, request) };
     }
     const env = buildEnvironment(request.env, constraints.allowedEnvironment, backend, projectTarget);
@@ -304,7 +324,7 @@ export class ExecutionRunner {
       await cleanup();
     });
     const abort = () => { void terminate().catch(() => {}); };
-    managed = { child, processPid, requestId, backend, startedAt, cleanup, terminate };
+    managed = { child, processPid, nativeSources: execution.nativeSources, requestId, backend, startedAt, cleanup, terminate };
     managedExecutions.set(managed, projectDir ? projectIdentity(projectDir) : undefined);
     request.signal?.addEventListener("abort", abort, { once: true });
     if (request.signal?.aborted) { await terminate(); request.signal.throwIfAborted(); }

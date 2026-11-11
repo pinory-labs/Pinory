@@ -122,7 +122,7 @@ Pinory 只读取标准 `mcp.servers` 结构：
 
 ## 受管进程的数据目录
 
-属于 App 或插件的 stdio worker 启动时，由宿主按安装层和 `dataScopes` 准备私有目录，并注入 `PINORY_EXTENSION_ID`、`PINORY_EXTENSION_KIND`、`PINORY_PROJECT_DIR` 和 `PINORY_DATA_DIRS`。最后一个变量是与原生 `pinory.data` 相同的 JSON 映射；App 与插件共用，不再提供多个单层变量。配置中同名变量不能覆盖分配结果；未分配或未挂载的层从映射中省略，虚拟执行环境只暴露实际挂载后的路径。合法自有数据不受一般业务目录交集过滤，隔离执行挂载失败则拒绝启动。不声明数据层时默认项目数据；未指定 `cwd` 时使用项目目录。项目文件访问统一由宿主权限设置决定，显式 `cwd` 仍需符合宿主边界。Node 可用共享 `getExtensionDataDirectories`，其他语言直接解析 `PINORY_DATA_DIRS`，详见 [数据作用域](plugin-data-scopes.md)。
+属于 App 或插件的 stdio worker 启动时，由宿主按安装层和 `dataScopes` 准备私有目录，并注入 `PINORY_EXTENSION_ID`、`PINORY_EXTENSION_KIND`、`PINORY_PROJECT_DIR` 和 `PINORY_DATA_DIRS`。`PINORY_PROJECT_DIR` 是环境信息；普通项目文件应使用相对路径，扩展不必拼接该变量。`PINORY_DATA_DIRS` 是与原生 `pinory.data` 相同的 JSON 映射；App 与插件共用，不再提供多个单层变量。配置中同名变量不能覆盖分配结果；未分配或未挂载的层从映射中省略，虚拟执行环境只暴露实际挂载后的路径。合法自有数据不受一般业务目录交集过滤，隔离执行挂载失败则拒绝启动。不声明数据层时默认项目数据；未指定 `cwd` 时使用项目目录。项目文件访问统一由宿主权限设置决定，显式 `cwd` 仍需符合宿主边界。Node 可用共享 `getExtensionDataDirectories`，其他语言直接解析 `PINORY_DATA_DIRS`，详见 [数据作用域](plugin-data-scopes.md)。
 
 包内 handler 使用 `context.pinory.data`。外部 HTTP/SSE 服务在远端运行，不获得本机的数据目录或本机文件访问权；其持久化由服务自身管理。
 

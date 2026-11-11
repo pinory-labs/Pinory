@@ -53,44 +53,50 @@
             "schema": {
               "type": "string",
               "enum": [
-                "platform.capabilities",
-                "config.read",
-                "data.changed",
-                "files.request",
-                "collaboration.start",
-                "collaboration.read",
-                "collaboration.dispatch",
-                "collaboration.cancel",
-                "activity.update",
+                "activity.cancel",
                 "activity.list",
                 "activity.read",
-                "activity.cancel",
+                "activity.update",
+                "agent.cancel",
                 "agent.capture",
+                "agent.list",
+                "agent.read",
                 "agent.release",
                 "agent.start",
-                "agent.read",
-                "agent.cancel",
                 "ai.capture",
-                "ai.generate",
                 "ai.fork",
+                "ai.generate",
+                "background.bindAccount",
+                "background.cancel",
+                "background.schedule",
+                "background.unbindAccount",
                 "browser.call",
-                "browser.panel",
+                "browser.closeDisplay",
                 "browser.openDisplay",
+                "browser.panel",
                 "browser.readDisplay",
                 "browser.writeDisplay",
-                "browser.closeDisplay",
-                "interaction.request",
-                "secrets.unlock",
+                "collaboration.cancel",
+                "collaboration.dispatch",
+                "collaboration.read",
+                "collaboration.start",
                 "command.run",
                 "command.start",
-                "command.write",
                 "command.stop",
-                "background.schedule",
-                "background.cancel",
-                "background.bindAccount",
-                "background.unbindAccount",
+                "command.write",
+                "config.read",
+                "data.changed",
+                "files.path",
+                "files.request",
+                "files.sources",
+                "interaction.request",
                 "locks.acquire",
-                "locks.release"
+                "locks.release",
+                "platform.capabilities",
+                "runtime.context",
+                "secrets.unlock",
+                "sessions.list",
+                "sessions.read"
               ]
             }
           },
@@ -182,6 +188,51 @@
           },
           "401": {
             "description": "Invalid or revoked instance credential"
+          }
+        }
+      }
+    },
+    "/v1/files/upload": {
+      "post": {
+        "operationId": "uploadFileStream",
+        "description": "Bound extension identity, streaming binary create with backpressure. Never sends the file in JSON/base64. Optional trusted upload size policy returns 413.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/context"
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Stable project, extension-data or accepted-share file reference"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Created file path and byte count"
+          },
+          "400": {
+            "description": "Invalid path, conflict, authorization or execution failure"
+          },
+          "401": {
+            "description": "Invalid or expired instance token"
+          },
+          "413": {
+            "description": "Trusted upload policy exceeded"
           }
         }
       }
@@ -290,7 +341,7 @@
       },
       "Parameters": {
         "type": "object",
-        "description": "Method-specific JSON parameters. Request body limit is 4 MiB; callbacks, signals and host identity cannot be serialized by callers.",
+        "description": "Method-specific JSON parameters. files.path takes {direction: native|reference, paths: string[]} and returns same-order paths; conversion does not grant file access. Request body limit is 4 MiB; callbacks, signals and host identity cannot be serialized by callers.",
         "additionalProperties": true,
         "not": {
           "anyOf": [
@@ -329,54 +380,207 @@
       },
       "AgentStart": {
         "type": "object",
-        "required": ["text"],
+        "required": [
+          "text"
+        ],
         "properties": {
-          "text": { "type": "string" },
-          "sessionId": { "type": "string" },
-          "createSession": { "type": "boolean" },
-          "originId": { "type": "string" },
+          "text": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "createSession": {
+            "type": "boolean"
+          },
+          "originId": {
+            "type": "string"
+          },
           "session": {
             "oneOf": [
-              { "type": "object", "required": ["mode", "key"], "properties": { "mode": { "const": "app" }, "key": { "type": "string" }, "title": { "type": "string" } }, "additionalProperties": false },
-              { "type": "object", "required": ["mode", "id"], "properties": { "mode": { "const": "existing" }, "id": { "type": "string" } }, "additionalProperties": false },
-              { "type": "object", "required": ["mode"], "properties": { "mode": { "enum": ["current", "temporary"] } }, "additionalProperties": false }
+              {
+                "type": "object",
+                "required": [
+                  "mode",
+                  "key"
+                ],
+                "properties": {
+                  "mode": {
+                    "const": "app"
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "mode",
+                  "id"
+                ],
+                "properties": {
+                  "mode": {
+                    "const": "existing"
+                  },
+                  "id": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "current",
+                      "temporary"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
             ]
           },
-          "tools": { "oneOf": [{ "const": false }, { "type": "array", "items": { "type": "string" } }] },
-          "output": { "enum": ["full", "text", "final"] },
+          "tools": {
+            "oneOf": [
+              {
+                "const": false
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "output": {
+            "enum": [
+              "full",
+              "text",
+              "final"
+            ]
+          },
           "context": {},
           "background": {
-            "type": "object", "required": ["stepId"],
+            "type": "object",
+            "required": [
+              "stepId"
+            ],
             "properties": {
-              "stepId": { "type": "string", "minLength": 1, "maxLength": 160 },
-              "state": { "type": "object", "additionalProperties": true, "description": "Serializable business references, at most 16 KiB; no secrets or full messages." }
+              "stepId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "state": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Serializable business references, at most 16 KiB; no secrets or full messages."
+              }
             },
             "additionalProperties": false,
             "description": "Only a host-bound scheduled execution may accept a durable Agent step. Reusing its stepId returns the same accepted receipt; changing accepted inputs is rejected."
+          },
+          "agentId": {
+            "type": "string",
+            "description": "Registered Agent in this host-bound project. Omitted new business sessions use the project default. Current and captured origins preserve their original Agent."
           }
         },
         "additionalProperties": false
       },
       "AgentReceipt": {
-        "type": "object", "required": ["id", "status", "text", "temporary", "output", "context", "sequence"],
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "text",
+          "temporary",
+          "output",
+          "context",
+          "sequence",
+          "agentId"
+        ],
         "properties": {
-          "id": { "type": "string" }, "sessionId": { "type": "string" },
-          "status": { "enum": ["queued", "running", "cancelling", "cancelled", "completed", "failed"] },
-          "text": { "type": "string", "description": "Durable receipts retain at most 65536 characters. Use a persistent session when full conversation history is required; temporary sessions do not retain it." },
-          "temporary": { "type": "boolean" }, "output": { "enum": ["full", "text", "final"] },
-          "context": {}, "sequence": { "type": "integer" }, "result": {}, "error": { "type": "string" }
+          "id": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "cancelling",
+              "cancelled",
+              "completed",
+              "failed"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "description": "Durable receipts retain at most 65536 characters. Use a persistent session when full conversation history is required; temporary sessions do not retain it."
+          },
+          "temporary": {
+            "type": "boolean"
+          },
+          "output": {
+            "enum": [
+              "full",
+              "text",
+              "final"
+            ]
+          },
+          "context": {},
+          "sequence": {
+            "type": "integer"
+          },
+          "result": {},
+          "error": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string",
+            "description": "Immutable Agent owner, including queued and terminal work."
+          }
         },
         "additionalProperties": true
       },
       "BackgroundResult": {
         "type": "object",
         "properties": {
-          "nextRunAt": { "type": ["integer", "null"], "minimum": 0 },
+          "nextRunAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
           "waitFor": {
-            "type": "object", "required": ["requestId"],
+            "type": "object",
+            "required": [
+              "requestId"
+            ],
             "properties": {
-              "requestId": { "type": "string" },
-              "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 86400000, "default": 1800000 }
+              "requestId": {
+                "type": "string"
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "minimum": 1000,
+                "maximum": 86400000,
+                "default": 1800000
+              }
             },
             "additionalProperties": false
           }
@@ -385,11 +589,23 @@
         "description": "Return waitFor after agent.start with background to release the dispatch slot and allow Worker retirement. Completion resumes the same execution with BackgroundContinuation. A host restart interrupts unfinished local Agent streams without resubmitting them."
       },
       "BackgroundContinuation": {
-        "type": "object", "required": ["stepId", "state", "work"],
+        "type": "object",
+        "required": [
+          "stepId",
+          "state",
+          "work"
+        ],
         "properties": {
-          "stepId": { "type": "string" },
-          "state": { "type": "object", "additionalProperties": true },
-          "work": { "$ref": "#/components/schemas/AgentReceipt" }
+          "stepId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "work": {
+            "$ref": "#/components/schemas/AgentReceipt"
+          }
         },
         "additionalProperties": false
       },
@@ -524,6 +740,75 @@
         "properties": {
           "lease": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CollaborationSelection": {
+        "type": "object",
+        "required": [
+          "agents"
+        ],
+        "properties": {
+          "agents": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "required": [
+                "agentId",
+                "purpose"
+              ],
+              "properties": {
+                "agentId": {
+                  "type": "string"
+                },
+                "purpose": {
+                  "enum": [
+                    "read",
+                    "edit"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "CollaborationAssignment": {
+        "type": "object",
+        "required": [
+          "key",
+          "agentId",
+          "instruction"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "dependsOn": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "continueBranchId": {
+            "type": "string"
+          },
+          "resources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional same-project file references, never copied or recursively scanned as deliveries."
           }
         },
         "additionalProperties": false

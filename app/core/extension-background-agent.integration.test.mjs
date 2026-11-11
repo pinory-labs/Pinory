@@ -27,8 +27,7 @@ test('a real accepted Agent keeps running after its scheduled Worker naturally e
   settings.retry={enabled:false}; writeFileSync(settingsFile,JSON.stringify(settings));
   const pkg=join(process.env.PINORY_HOME,'.pi/extensions/scheduled-agent-example'), project=join(root,'project');
   cpSync(new URL('../../docs/examples/scheduled-agent-plugin/',import.meta.url),pkg,{recursive:true}); mkdirSync(join(project,'.pi'),{recursive:true});
-  writeFileSync(join(project,'.pi/settings.json'),JSON.stringify({pinory:{approvalMode:'trusted'}}));
-  writeProjectRuntimeSettings(project, { executionMode: 'host-unrestricted' });
+  writeProjectRuntimeSettings(project, { executionMode: 'host-unrestricted', approvalMode: 'trusted' });
   const bg=await import('./extension-background.ts'), modules=await import('./extension-module-host.ts');
   const {destroyAllRpcSessions}=await import('./rpc-manager.ts'), {projectBackgroundDb}=await import('./paths.ts');
   const until=async condition=>{const end=Date.now()+85000;while(!await condition()){t.signal.throwIfAborted();assert.ok(Date.now()<end,'scheduled Agent must make progress');await delay(30);}};
@@ -59,8 +58,7 @@ test('the bundled Tasks App suspends a scheduled Agent, frees its data lock, and
   settings.apps={entries:{'pinory-tasks':{enabled:true,backgroundEnabled:true},'durable-fixture':{enabled:false}}};
   settings.retry={enabled:false};writeFileSync(settingsFile,JSON.stringify(settings));
   const project=join(root,'tasks-project');mkdirSync(join(project,'.pi'),{recursive:true});
-  writeFileSync(join(project,'.pi/settings.json'),JSON.stringify({pinory:{approvalMode:'trusted'}}));
-  writeProjectRuntimeSettings(project, { executionMode: 'host-unrestricted' });
+  writeProjectRuntimeSettings(project, { executionMode: 'host-unrestricted', approvalMode: 'trusted' });
   const bg=await import('./extension-background.ts'), modules=await import('./extension-module-host.ts');
   const {createExtensionHostApi}=await import('./extension-host-api.ts'),{destroyAllRpcSessions}=await import('./rpc-manager.ts');
   const {createPiTask,readPiTasksConfig}=await import('../../resources/apps/pinory-tasks/runtime/lib/task-config.ts');

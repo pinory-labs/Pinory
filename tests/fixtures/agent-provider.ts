@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { disabledBuiltinExtensions } from "./extension-settings.ts";
 
 type Message = { role: string; content: string | { type: string; text?: string }[] };
 export async function createAgentProvider(home: string, beforeReply?: (text: string) => Promise<void>) {
@@ -24,8 +25,9 @@ export async function createAgentProvider(home: string, beforeReply?: (text: str
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const agent = join(home, ".pi"); mkdirSync(agent, { recursive: true });
+  const previous = ["models.json", "settings.json"].map(name => { const path = join(agent, name); return { path, bytes: existsSync(path) ? readFileSync(path) : undefined }; });
   writeFileSync(join(agent, "models.json"), JSON.stringify({ providers: { fixture: { api: "openai-completions", baseUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, apiKey: "fixture-only",
     models: [{ id: "fixture", reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 4000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } }));
-  writeFileSync(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "fixture" }));
-  return { requests, async close() { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); } };
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ ...disabledBuiltinExtensions(), defaultProvider: "fixture", defaultModel: "fixture" }));
+  return { requests, async close() { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); for (const item of previous) { if (item.bytes) writeFileSync(item.path, item.bytes); else rmSync(item.path, { force: true }); } } };
 }

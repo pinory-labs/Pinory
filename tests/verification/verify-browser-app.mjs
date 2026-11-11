@@ -1,3 +1,5 @@
+import { ownerClient } from "./control-plane.mjs";
+let fetch = globalThis.fetch;
 // Shipped UI smoke test, using only disposable local accounts and about:blank.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -15,7 +17,6 @@ const runtime = join(root, "runtime"); mkdirSync(runtime);
 for (const name of ["node", "python", "git", "browsers", "tools"]) if (existsSync(resolve("runtime", name)))
   symlinkSync(resolve("runtime", name), join(runtime, name), "junction");
 const env = isolatedEnvironment(root, { ...process.env, PINORY_RUNTIME_DIR: runtime });
-writeFileSync(join(root, "home/.pi/web-auth.json"), JSON.stringify({ mode: "none" }));
 let child, browser, logs = "", origin, control;
 let stage = "server startup";
 const errors = [];
@@ -36,9 +37,10 @@ try {
   child.stdout.on("data", data => { logs += data; }); child.stderr.on("data", data => { logs += data; });
   const deadline = Date.now() + 60000;
   for (;;) {
-    try { await api("/api/health"); break; }
+    try { await api("/api/auth/status"); break; }
     catch (error) { if (child.exitCode !== null || Date.now() > deadline) throw new Error(logs + "\n" + error); await delay(100); }
   }
+  fetch = await ownerClient(origin);
   const projects = await api("/api/projects"), project = (projects.projects ?? projects)[0];
   progress("configure disposable project");
   const settingsResponse = await fetch(origin + "/api/project-runtime-settings", { method: "PATCH", signal: AbortSignal.timeout(30000), headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: project.id, approvalMode: "off", executionMode: "project-isolated" }) });
@@ -61,6 +63,7 @@ try {
   await tool("browser_launch", { session: "ui-fixture", accountId: "default", headed: false, url: "about:blank", confirm: true });
   browser = await chromium.launch({ channel: "chrome", headless: true });
   const page = await browser.newPage({ viewport: { width: 1365, height: 900 } });
+  await fetch.addBrowserSession(page.context());
   page.on("pageerror", error => errors.push(error.message));
   await page.addInitScript(id => { if (window === window.top) localStorage.setItem("pinory.activeProjectId", id); }, project.id);
   progress("open main UI and Browser App");

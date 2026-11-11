@@ -1,0 +1,12 @@
+.extension-uninstall-dialog { position: relative; }
+.extension-uninstall-dialog .dialog-body { overflow: auto; align-content: start; }
+.extension-uninstall-dialog p { margin: 0; line-height: 1.6; }
+.extension-uninstall-dialog .uninstall-path { display: block; overflow-wrap: anywhere; color: var(--ui-text-muted); font-size: 12px; white-space: pre-wrap; }
+.extension-uninstall-dialog .uninstall-data-options { display: grid; min-width: 0; gap: 12px; margin: 0; padding: 12px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-control); }
+.extension-uninstall-dialog .uninstall-data-options label,
+.extension-uninstall-dialog .uninstall-directory { display: flex; align-items: start; gap: 8px; font-size: 13px; cursor: pointer; }
+.extension-uninstall-dialog input { flex: 0 0 auto; margin-top: 3px; accent-color: var(--ui-accent); }
+.extension-uninstall-dialog .uninstall-directories { display: grid; gap: 12px; }
+.extension-uninstall-dialog .uninstall-directory span { display: grid; min-width: 0; gap: 4px; }
+.extension-uninstall-dialog .uninstall-warning { color: var(--ui-danger, #b45309); font-size: 12px; white-space: pre-wrap; }
+.extension-uninstall-dialog .uninstall-confirm { color: var(--ui-danger, #b91c1c); background: var(--ui-surface-soft); }

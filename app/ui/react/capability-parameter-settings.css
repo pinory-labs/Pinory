@@ -1,0 +1,16 @@
+.capability-parameter-settings { margin-top: 16px; }
+.parameter-settings-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.parameter-settings-header button {
+  height: 28px;
+  padding: 0 8px;
+  color: #64748b;
+  background: #f8fafc;
+  border: 1px solid #dbe4ef;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+}
+.parameter-settings-header button:disabled { opacity: 0.5; }
+.parameter-more { margin-top: 10px; padding: 5px 10px; color: #475569; background: #f8fafc; border: 1px solid #dbe4ef; border-radius: 7px; font: inherit; font-size: 12px; cursor: pointer; }
+.app-shell.dark .parameter-more { color: #d1d5db; background: #18212d; border-color: #334155; }
+.app-shell.dark .parameter-settings-header button { color: #d1d5db; background: #18212d; border-color: #334155; }

@@ -29,7 +29,8 @@ const processEnvironment = { ...process.env };
 delete processEnvironment.PINORY_BOOTSTRAP_NODE;
 const env = { ...runtimeEnvironment(layout, processEnvironment, { executable: selectedNode.executable }), PINORY_NODE: selectedNode.executable, PINORY_NODE_DIR: dirname(selectedNode.executable),
   PINORY_HOST: process.env.PINORY_HOST || "0.0.0.0", PINORY_PORT: process.env.PINORY_PORT || "30143", NEXT_TELEMETRY_DISABLED: "1" };
-if (process.argv.includes("--development")) {
+const development = process.argv.includes("--development");
+if (development) {
   const child = spawn(process.env.ComSpec || "cmd.exe", ["/d", "/c", join(root, "scripts", "start-development.cmd")], { cwd: root, env, stdio: "inherit", windowsHide: true });
   child.on("error", error => { console.error(error.message); process.exitCode = 1; });
   child.on("exit", code => { process.exitCode = code ?? 1; });
@@ -44,7 +45,7 @@ if (process.argv.includes("--development")) {
     await new Promise((done, reject) => { server.once("spawn", done); server.once("error", reject); });
   } finally { closeSync(stdout); closeSync(stderr); }
   server.unref();
-  const health = spawnSync(process.execPath, [join(root, "build", "server", "readiness-check.js"), `http://127.0.0.1:${env.PINORY_PORT}/api/health`, "30000", out, err], { cwd: root, env, stdio: "inherit", windowsHide: true });
+  const health = spawnSync(process.execPath, [join(root, "build", "server", "readiness-check.js"), `http://127.0.0.1:${env.PINORY_PORT}/api/auth/status`, "30000", out, err], { cwd: root, env, stdio: "inherit", windowsHide: true });
   if (health.status !== 0) {
     if (server.pid) spawnSync("taskkill.exe", ["/pid", String(server.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" });
     process.exit(1);

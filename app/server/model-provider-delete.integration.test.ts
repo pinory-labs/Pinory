@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { ownerClient } from "../../tests/fixtures/owner-client.ts";
 
 test("HTTP deletion accepts provider 123 and removes its models and overrides from disk", { timeout: 30_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-provider-delete-http-"));
@@ -46,6 +47,7 @@ test("HTTP deletion accepts provider 123 and removes its models and overrides fr
   try {
     await ready;
     const base = `http://127.0.0.1:${port}`;
+    const fetch = await ownerClient(base);
     const originalProjectModels = readFileSync(modelsPath, "utf8");
     const systemRead = await fetch(base + "/api/models-config?scope=system");
     assert.equal(systemRead.status, 400);

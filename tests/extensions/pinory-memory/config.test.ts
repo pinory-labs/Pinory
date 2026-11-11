@@ -1,3 +1,4 @@
+import { identityFixture } from "./fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
@@ -20,7 +21,7 @@ async function fixture(t: any) {
   const cwd = join(base, "project"), agentDir = join(base, "agent");
   await mkdir(join(cwd, ".pi"), { recursive: true });
   await mkdir(agentDir);
-  const host = { cwd, agentDir, data: { project: join(base, "data"), global: join(base, "global") }, extensions: {
+  const host = { ...identityFixture, cwd, agentDir, data: { project: join(base, "data"), global: join(base, "global") }, extensions: {
     readConfigState: (projectDir: string, id: string) => readExtensionConfigState(projectDir, agentDir, "plugins", id, manifest.configSchema)
   } } as unknown as PinoryHostApi;
   return { host, cwd, agentDir };
@@ -84,6 +85,6 @@ test("memory content commits directly to its selected file without saving or rel
   await assert.rejects(call({ action: "save", scope: "project", content: "stale edit", revision: revision("") }), /变化/);
   await assert.rejects(call({ action: "save", scope: "user", content: "profile", revision: revision("") }), /scope/);
   const status = await call({ action: "status" }) as any;
-  assert.deepEqual(Object.keys(status.facts), ["global", "project"]);
+  assert.deepEqual(Object.keys(status.facts), ["global", "project", "agent"]);
   assert.equal(status.facts.project.revision, first.revision);
 });

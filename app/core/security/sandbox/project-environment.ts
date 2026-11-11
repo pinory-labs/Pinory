@@ -29,7 +29,7 @@ export function mergeProjectEnvironmentMounts(
 }
 
 /** Fixed runtime inputs plus the code/data assigned to this execution owner. */
-export function projectEnvironmentMounts(project: string, constraints: ExecutionConstraints = {}, projectTarget = "/workspace") {
+export function projectEnvironmentMounts(project: string, constraints: ExecutionConstraints = {}, projectTarget = "/workspace", includeInstalledPackages = true) {
   const readOnlyMounts: SandboxMount[] = [], writableMounts: SandboxMount[] = [];
   const configs = planAgentConfigMounts("container", constraints, project, projectTarget);
   readOnlyMounts.push(...configs.readOnlyMounts);
@@ -53,6 +53,7 @@ export function projectEnvironmentMounts(project: string, constraints: Execution
     readOnlyMounts.push(...access.readOnlyMounts); writableMounts.push(...access.writableMounts);
     return { readOnlyMounts, writableMounts };
   }
+  if (!includeInstalledPackages) return { readOnlyMounts, writableMounts };
   // Agent commands have no extension owner and may use installed packages.
   for (const kind of ["app", "plugin"] as const) {
     for (const resource of discoverExtensionResources({ cwd: project, agentDir, kind, tolerateInvalid: true })) {

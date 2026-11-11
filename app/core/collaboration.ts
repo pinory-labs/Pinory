@@ -1,33 +1,32 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { agentDir, projectCollaborationDir } from "./paths.ts";
+import { agentDir } from "./paths.ts";
 import { findExtensionResource } from "./extension-index.ts";
-import { currentSecurityContext } from "./security/context.ts";
-import { readJsonFile, writeJsonAtomic } from "./json-file.ts";
-import { findProject, listProjects } from "./project-store.ts";
+import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
+import { findProject } from "./project-store.ts";
 import { agentWorkLimits } from "./agent-work-limits.ts";
 import { emptyCollaborationUsage, type CollaborationTask, type CollaborationBranch, type CollaborationSelection, type CollaborationUsage } from "../shared/collaboration.ts";
-import type { SharedParticipant, WorkspaceSource } from "../shared/workspace-access.ts";
+import type { WorkspaceSource } from "../shared/workspace-access.ts";
 import { sourceKey } from "../shared/workspace-access.ts";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { installCollaborationGuard } from "./collaboration-context.ts";
-import { canonicalPath, pathInside } from "./security/resources.ts";
-import { createSystemPrincipal } from "./security/broker.ts";
+import { canonicalPath } from "./security/resources.ts";
+import { createProjectPrincipal } from "./security/project-principal.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { evaluateCapabilityRequest } from "./security/policy.ts";
 import type { CapabilityRequest } from "./security/types.ts";
 import type { CollaborationAssignment } from "../../resources/extension-runtime/collaboration-contract.ts";
 import { workspaceAccess } from "./workspace-access.ts";
-import { serverFilePath } from "../../resources/extension-runtime/server-files.ts";
 import { enforceExecutionAsync } from "./execution-policy.ts";
+import { currentProjectAgent } from "./agent-context.ts";
+import { defaultProjectAgentId, inProjectAgent, listProjectAgents, resolveProjectAgent } from "./project-agents.ts";
+import { agentStateAt, projectAgentState, writeAgentTask, indexAgentSession } from "./agent-state.ts";
 
-type Caller = { projectId: string; sessionId: string; source: WorkspaceSource; installation?: string };
+type Caller = { projectId: string; agentId?: string; sessionId: string; source: WorkspaceSource; installation?: string };
 function cooperationRequest(caller:Caller,taskId?:string):CapabilityRequest {
   const project=findProject(caller.projectId);if(!project)throw new Error("来源 Agent 不存在");
   const owner=caller.source.kind==='agent'?{kind:'runtime' as const,id:'pinory-runtime'}:{kind:caller.source.kind,id:caller.source.id};
   return {capability:'agent.collaborate',operation:'agent.cooperate',approvalRequired:true,
-    principal:createSystemPrincipal({projectId:project.path,projectPath:project.path,sessionId:caller.sessionId,taskId,chain:[{kind:'project',id:project.path},owner]}),
+    principal:createProjectPrincipal(project.path,{sessionId:caller.sessionId,taskId,chain:[owner]}),
     interactive:!currentSecurityContext()?.background,resource:{kind:'generic',value:'Agent 合作'},
     summary:'邀请其他 Agent 工作并交付任务资料，会产生模型用量。'};
 }
@@ -38,328 +37,287 @@ export function cooperationDecision(caller:Caller, taskId: string | null = curre
   const request=cooperationRequest(caller,taskId??undefined),runtime=getSecurityRuntime(request.principal.projectPath!);
   return evaluateCapabilityRequest(request,{policy:runtime.broker.getPolicy(),grants:runtime.broker.listGrants()});
 }
-type Assignment = CollaborationAssignment;
-type Executor = (task: CollaborationTask, branch: CollaborationBranch, prompt: string, signal: AbortSignal, usage: (value: CollaborationUsage) => void) => Promise<string>;
-const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)).digest("hex");
-const maxArtifactBytes = 1024 * 1024;
-const maxStoredBytes = 128 * 1024 * 1024;
-const terminal = (s: string) => ["completed", "failed", "cancelled"].includes(s);
 
-/** Durable task metadata; Agent sessions and provider requests remain native Pi. */
-export class CollaborationManager {
-  private active = new Map<string, { controller: AbortController; done: Promise<void> }>();
-  private readonly recoveredDirectories = new Set<string>();
-  private preparing=new Map<string,Caller>();
-  private deleting=new Set<string>();
-  private dispatches=new Map<string,Set<Promise<unknown>>>();
-  private dispatchControllers=new Map<string,Set<AbortController>>();
-  private readonly directoryFor: (projectId: string) => string;
-  private readonly sharedTestDirectory?: string;
-  private execute: Executor;
-  constructor(directory: string | ((projectId: string) => string), execute: Executor = executePiBranch) {
-    this.sharedTestDirectory = typeof directory === "string" ? directory : undefined;
-    this.directoryFor = typeof directory === "string" ? () => directory : directory;
-    this.execute=execute;
-  }
-  private directories(): string[] {
-    return this.sharedTestDirectory ? [this.sharedTestDirectory] : [...new Set(listProjects().map(project => this.directoryFor(project.id)))];
-  }
-  private taskDirectory(task: Pick<CollaborationTask, "sourceProjectId">) { return this.directoryFor(task.sourceProjectId); }
-  private findDirectory(id: string): string | undefined {
-    if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error("协作标识无效");
-    return this.directories().find(directory => existsSync(join(directory, id + ".json")));
-  }
-  private path(id: string, directory = this.findDirectory(id)) { if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error("协作标识无效"); return join(directory ?? this.directories()[0] ?? "", id + ".json"); }
-  private write(task: CollaborationTask) { task.revision++; task.updatedAt = Date.now(); writeJsonAtomic(this.path(task.id, this.taskDirectory(task)), task); }
-  private async removeRecord(task:CollaborationTask): Promise<void> {
-    const directory = this.taskDirectory(task);
-    const source = findProject(task.sourceProjectId);
-    if (source) await workspaceAccess.removeDeliveries(task.id, source.path);
-    unlinkSync(this.path(task.id, directory));
-    for(const branch of task.branches)try{unlinkSync(join(this.taskDirectory(task),branch.id+".txt"));}catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
-  }
-  private async reserveStorage(directory:string,bytes:number,keep:string): Promise<void> {
-    const used=()=>readdirSync(directory).filter(f=>/\.(json|txt)$/.test(f)).reduce((sum,file)=>sum+statSync(join(directory,file)).size,0);
-    let size=used();
-    if(size+bytes<=maxStoredBytes)return;
-    for(const task of this.list().reverse()) {
-      if((!this.sharedTestDirectory&&this.taskDirectory(task)!==directory)||task.id===keep||!terminal(task.status)||task.branches.some(b=>this.active.has(b.id)))continue;
-      await this.removeRecord(task);size=used();
-      if(size+bytes<=maxStoredBytes)return;
-    }
-    throw new Error("未完成的协作记录已占满 128 MiB，请先处理现有任务");
-  }
-  private recover() {
-    for (const directory of this.directories()) {
-    if (this.recoveredDirectories.has(directory)) continue;
-    if (!existsSync(directory)) continue;
-    this.recoveredDirectories.add(directory);
-    for (const file of readdirSync(directory).filter(f=>/^[a-f0-9-]{32,36}\.json$/.test(f))) {
-      let task:CollaborationTask|undefined;
-      try{task=readJsonFile(join(directory,file)) as CollaborationTask|undefined;}catch{continue;}
-      if (!task || !Array.isArray(task.branches) || !Array.isArray(task.members)) continue;
-      let changed = false;
-      for (const branch of task.branches) if (["running","queued"].includes(branch.status)) { branch.status = "needs_attention"; branch.error = "宿主重启中断了这项工作，请查看记录后决定是否继续；未自动重放操作。"; changed = true; }
-      if (changed) { task.status = "needs_attention"; this.write(task); }
-    }
-    }
-  }
-  read(id: string): CollaborationTask { this.recover(); const directory=this.findDirectory(id); const task = directory ? readJsonFile(this.path(id,directory)) as CollaborationTask | undefined : undefined; if (!task || !Array.isArray(task.branches) || !Array.isArray(task.members)) throw new Error("找不到这项协作或记录已损坏");if(task.status==='preparing'&&!task.branches.length&&Date.now()-task.updatedAt>15*60_000){task.status='cancelled';this.preparing.delete(id);this.write(task);} return task; }
-  finishPreparing(id:string,failed=false) { const task=this.read(id);this.preparing.delete(id);if(task.status==="preparing"&&!task.branches.length){task.status=failed?"needs_attention":"completed";this.write(task);} }
-  finishSessionPreparing(projectDir:string,sessionId:string,failed=false){for(const[id,caller]of this.preparing){const project=findProject(caller.projectId);if(caller.source.kind==='agent'&&caller.sessionId===sessionId&&project&&canonicalPath(project.path)===canonicalPath(projectDir))this.finishPreparing(id,failed);}}
-  list(projectId?: string): CollaborationTask[] {
-    this.recover();
-    return this.directories().filter(existsSync).flatMap(directory=>readdirSync(directory).filter(f=>/^[a-f0-9-]{32,36}\.json$/.test(f)).flatMap(f=>{try{return [this.read(f.slice(0,-5))];}catch{return [];}}))
-      .filter(t=>!projectId || t.sourceProjectId===projectId || t.members.some(m=>m.projectId===projectId)).sort((a,b)=>b.updatedAt-a.updatedAt);
-  }
-  assertCaller(task: CollaborationTask, caller: Caller) {
-    if (task.sourceProjectId !== caller.projectId || task.sourceSessionId !== caller.sessionId || sourceKey(task.source) !== sourceKey(caller.source) || task.installation !== caller.installation) throw new Error("不能操作其他来源的协作任务");
-  }
-  prepare(caller:Caller,selection:CollaborationSelection) {
-    // Only the authenticated host UI calls prepare. Extensions receive an opaque,
-    // single-task ticket, never a flag that could approve their own request.
-    if(!selection?.projects?.length||selection.projects.length>8)throw new Error("请选择合作 Agent");
-    if(cooperationDecision(caller).effect==='deny')throw new Error("此来源已被禁止使用 Agent 合作，请在权限设置中修改");
-    const directory=this.directoryFor(caller.projectId);mkdirSync(directory,{recursive:true});
-    const grants=readdirSync(directory).filter(f=>/^[a-f0-9-]{36}\.grant\.json$/.test(f));
-    for(const file of grants){const grant=readJsonFile(join(directory,file)) as {expiresAt:number};if(grant.expiresAt<Date.now())unlinkSync(join(directory,file));}
-    if(readdirSync(directory).filter(f=>f.endsWith(".grant.json")).length>=256)throw new Error("待提交的协作过多");
-    const id=randomUUID();writeJsonAtomic(join(directory,id+".grant.json"),{caller,selection,expiresAt:Date.now()+15*60_000});return{grantId:id};
-  }
-  async createPrepared(caller:Caller,grantId:string,messageId:string,instruction:string): Promise<CollaborationTask> {
-    if(!/^[a-f0-9-]{36}$/.test(grantId))throw new Error("协作确认无效");
-    const path=join(this.directoryFor(caller.projectId),grantId+".grant.json"),grant=readJsonFile(path) as {caller:Caller;selection:CollaborationSelection;expiresAt:number;messageId?:string};
-    if(!grant || fingerprint(grant.caller)!==fingerprint(caller) || grant.expiresAt<Date.now() || grant.messageId && grant.messageId!==messageId)throw new Error("协作确认已失效，请重新选择");
-    grant.messageId=messageId;writeJsonAtomic(path,grant);
-    return await this.create(caller,grant.selection,messageId,instruction,true);
-  }
-  async create(caller: Caller, selection: CollaborationSelection, messageId: string, instruction: string, trustedSelection = false): Promise<CollaborationTask> {
-    this.recover(); const source = findProject(caller.projectId); if (!source) throw new Error("来源项目不存在");
-    if (!messageId || messageId.length > 180 || typeof instruction !== "string" || !instruction.trim() || instruction.length > 100_000) throw new Error("协作消息无效");
-    if (!selection || !Array.isArray(selection.projects) || selection.projects.length < 1 || selection.projects.length > 8) throw new Error("一次请选择 1–8 个合作 Agent");
-    const ids = new Set<string>();
-    const members = selection.projects.map(p=>{ const target = findProject(p.projectId); if (!target || target.id===source.id || ids.has(target.id) || !["read","edit"].includes(p.purpose)) throw new Error("协作项目或用途无效"); ids.add(target.id); return { projectId:target.id, projectName:target.name, purpose:p.purpose }; });
-    const permission=cooperationDecision(caller);
-    if(permission.effect==='deny')throw new Error("此来源已被禁止使用 Agent 合作，请在权限设置中修改");
-    if(permission.effect!=='allow'&&!trustedSelection) {
-      if(currentSecurityContext()?.background){const request=cooperationRequest(caller,currentSecurityContext()?.taskId);void getSecurityRuntime(source.path).approvals.request({...request,interactive:false},undefined,undefined,false);}
-      throw new Error("PERMISSION_REQUIRED: 请在前台允许此来源使用 Agent 合作，再继续任务");
-    }
-    const id = fingerprint([caller,messageId]).slice(0,32), hash = fingerprint([selection,instruction]);
-    const taskFile=this.path(id,this.directoryFor(source.id));
-    if (existsSync(taskFile)) { const existing = this.read(id); this.assertCaller(existing,caller); if (existing.fingerprint!==hash) throw new Error("同一消息不能替换协作内容"); return existing; }
-    const all = this.list(source.id);
-    if (all.filter(t=>!terminal(t.status)).length>=64) throw new Error("正在进行的协作太多，请先处理现有任务");
-    // Keep bounded history; active and attention tasks are never silently discarded.
-    const removable = all.filter(t=>terminal(t.status)).reverse();
-    while (all.length>=256 && removable.length) { const old=removable.shift()!;await this.removeRecord(old);all.splice(all.indexOf(old),1); }
-    if (all.length>=256) throw new Error("协作记录已满，请先处理未完成任务");
-    const task: CollaborationTask={ id, sourceProjectId:source.id, sourceSessionId:caller.sessionId, source:caller.source, installation:caller.installation, messageId, title:instruction.trim().slice(0,80), instruction, fingerprint:hash, permissionConfirmed:trustedSelection, members, status:"preparing", branches:[], revision:0, updatedAt:Date.now(), createdAt:Date.now() };
-    task.background=currentSecurityContext()?.background===true;
-    task.permissionTaskId=currentSecurityContext()?.taskId;
-    const parent=currentSecurityContext()?.constraints;
-    if(parent){const {roots:_roots,cwd:_cwd,extensionStorage:_storage,...limits}=parent;task.executionConstraints=structuredClone(limits);if(parent.readOnly&&members.some(m=>m.purpose==='edit'))throw new Error("父任务只读，不能派发修改资料的协作");}
-    this.write(task);
-    if(caller.source.kind==='agent')this.preparing.set(task.id,caller);
-    return task;
-  }
-  private check(task: CollaborationTask, branch: Pick<CollaborationBranch,'projectId'|'purpose'>) {
-    const source = findProject(task.sourceProjectId), target = findProject(branch.projectId);
-    if (!source || !target) throw new Error("协作项目已删除");
-    if(task.source.kind!=="agent") {
-      const resource=findExtensionResource({cwd:source.path,agentDir,kind:task.source.kind,id:task.source.id});
-      if(!resource || resource.error || !task.installation || canonicalPath(resource.path)!==canonicalPath(task.installation))throw new Error("协作来源已停用或替换");
-    }
-    const member=task.members.find(m=>m.projectId===branch.projectId); if (!member || branch.purpose==="edit" && member.purpose!=="edit") throw new Error("本任务未允许此协作用途");
-    const permission=cooperationDecision({projectId:task.sourceProjectId,sessionId:task.sourceSessionId,source:task.source,installation:task.installation},task.permissionTaskId??null);
-    if(permission.effect==='deny'||!task.permissionConfirmed&&permission.effect!=='allow')throw new Error("Agent 合作权限已撤销或收紧，请在前台处理");
-    return target;
-  }
-  checkExecution(id:string,branchId:string,projectDir:string) { const task=this.read(id),branch=task.branches.find(b=>b.id===branchId);if(task.status==="cancelled"||!branch||branch.status!=="running"||canonicalPath(this.check(task,branch).path)!==canonicalPath(projectDir))throw new Error("协作已停止或执行身份无效"); }
-  async dispatch(id: string, caller: Caller, assignments: Assignment[], signal?: AbortSignal) {
-    if(this.deleting.has(id))throw new Error('合作正在删除');
-    const controller=new AbortController(),controllers=this.dispatchControllers.get(id)??new Set<AbortController>();controllers.add(controller);this.dispatchControllers.set(id,controllers);
-    const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
-    const pending=this.runDispatch(id,caller,assignments,combined),set=this.dispatches.get(id)??new Set<Promise<unknown>>();set.add(pending);this.dispatches.set(id,set);
-    try{return await pending;}finally{set.delete(pending);if(!set.size)this.dispatches.delete(id);controllers.delete(controller);if(!controllers.size)this.dispatchControllers.delete(id);}
-  }
-  private async runDispatch(id: string, caller: Caller, assignments: Assignment[], signal?: AbortSignal) {
-    let task=this.read(id); this.assertCaller(task,caller);
-    if (task.status==="cancelled") throw new Error("协作已停止");
-    if (!Array.isArray(assignments) || !assignments.length || assignments.length>8 || task.branches.length+assignments.filter(a=>!task.branches.some(b=>b.key===a.key)).length>24) throw new Error("每批最多 8 个分工，整项协作最多 24 个步骤");
-    const keys=new Set<string>();
-    for (const a of assignments) {
-      if (!/^[\w.-]{1,80}$/.test(a.key) || keys.has(a.key) || typeof a.instruction!=="string" || !a.instruction.trim() || a.instruction.length>24_000 || !task.members.some(m=>m.projectId===a.projectId)) throw new Error("分工内容或目标项目无效"); keys.add(a.key);
-      if (a.dependsOn && (!Array.isArray(a.dependsOn) || a.dependsOn.length>8 || a.dependsOn.some(k=>typeof k!=="string" || k===a.key))) throw new Error("分工依赖无效");
-      if(a.resources&&(!Array.isArray(a.resources)||a.resources.length>16||a.resources.some(p=>typeof p!=='string'||!p)))throw new Error('每个分工最多交付 16 个共享文件或文件夹');
-    }
-    const graph=new Map(assignments.map(a=>[a.key,a.dependsOn??[]]));
-    const order:string[]=[],visited=new Set<string>();
-    const visit=(key:string,path:Set<string>)=>{ if(path.has(key))throw new Error("协作依赖不能形成循环");if(visited.has(key))return; const next=new Set(path).add(key); for(const dependency of graph.get(key)??[]){ if(!graph.has(dependency)&&!task.branches.some(b=>b.key===dependency))throw new Error("依赖的分工不存在"); if(graph.has(dependency))visit(dependency,next); }visited.add(key);order.push(key); };
-    for (const key of graph.keys()) visit(key,new Set());
-    const resources=new Map<string,string[]>();
-    const validatedResources=new Set<string>();
-    const source=findProject(caller.projectId)!;
-    for(const a of assignments){
-      if(task.branches.some(b=>b.key===a.key))continue;
-      const member=task.members.find(m=>m.projectId===a.projectId)!;
-      this.check(task,{projectId:a.projectId,purpose:member.purpose});
-      const originals:string[]=[];
-      for(const value of a.resources??[]){
-        const path=serverFilePath(source.path,value);
-        if(!pathInside(source.path,path)||canonicalPath(source.path)===canonicalPath(path))throw new Error('合作资源必须位于发起项目内部，不能共享项目根目录');
-        await enforceExecutionAsync({projectDir:source.path,source:caller.source.kind==='agent'?'pi':caller.source.kind,extensionId:caller.source.kind==='agent'?undefined:caller.source.id,extensionKind:caller.source.kind==='agent'?undefined:caller.source.kind,capability:'file-read',resource:path,operation:'collaboration.deliver',sessionId:caller.sessionId,signal});
-        if(member.purpose==='edit')await enforceExecutionAsync({projectDir:source.path,source:caller.source.kind==='agent'?'pi':caller.source.kind,extensionId:caller.source.kind==='agent'?undefined:caller.source.id,extensionKind:caller.source.kind==='agent'?undefined:caller.source.kind,capability:'file-write',resource:path,operation:'collaboration.deliver',sessionId:caller.sessionId,signal});
-        const identity=canonicalPath(path);
-        if(!validatedResources.has(identity)){
-          const stat=statSync(path);
-          if(!stat.isFile()&&!stat.isDirectory())throw new Error('合作资源必须是普通文件或文件夹');
-          validateCollaborationResource(path,source.path);
-          validatedResources.add(identity);
-        }
-        originals.push(path);
-      }
-      resources.set(a.key,[...new Set(originals)]);
-    }
-    // Authorization can wait for a foreground decision. Do not overwrite work
-    // accepted by another dispatch while this request was awaiting it.
-    task=this.read(id);this.assertCaller(task,caller);if(task.status==='cancelled')throw new Error('协作已停止');
-    signal?.throwIfAborted();
-    if(task.branches.length+assignments.filter(a=>!task.branches.some(b=>b.key===a.key)).length>24)throw new Error('整项协作最多 24 个步骤');
-    const before=structuredClone(task),deliveries:Array<{path:string;participants:SharedParticipant[]}>=[];
-    for (const a of order.map(key=>assignments.find(a=>a.key===key)!)) {
-      const hash=fingerprint(a), existing=task.branches.find(b=>b.key===a.key);
-      if(existing){ if(existing.fingerprint!==hash)throw new Error("同一步骤已接受，不能用重连改写内容；补充工作请使用新的步骤标识"); continue; }
-      const previous=a.continueBranchId?task.branches.find(b=>b.id===a.continueBranchId&&b.projectId===a.projectId&&b.status==="completed"):task.branches.filter(b=>b.projectId===a.projectId).at(-1);
-      if(a.continueBranchId&&!previous)throw new Error("只能继续本任务中已完成的同项目分工");
-      const member=task.members.find(m=>m.projectId===a.projectId)!;
-      this.check(task,{projectId:a.projectId,purpose:member.purpose});
-      const target=findProject(a.projectId)!;
-      for(const path of resources.get(a.key)??[])deliveries.push({path,participants:[{projectId:source.id,projectPath:source.path,access:member.purpose},{projectId:target.id,projectPath:target.path,access:member.purpose}]});
-      task.branches.push({id:randomUUID(),key:a.key,projectId:a.projectId,projectName:member.projectName,purpose:member.purpose,sessionId:previous?.sessionId??randomUUID(),instruction:a.instruction,dependsOn:a.dependsOn??[],resources:resources.get(a.key)??[],fingerprint:hash,status:"queued",usage:emptyCollaborationUsage(),updatedAt:Date.now()});
-    }
-    // Persist accepted work before granting access. A failed validation or store
-    // write must never leave permissions for an unaccepted assignment.
-    task.status="running";this.write(task);
-    try{await workspaceAccess.deliverFiles(task.id,deliveries,source.path);}catch(error){this.write(before);throw error;}
-    this.preparing.delete(id);
-    const promises=new Map<string,Promise<void>>();
-    const run=(key:string):Promise<void>=>{
-      const existing=promises.get(key);if(existing)return existing;
-      const branch=task.branches.find(b=>b.key===key)!;
-      const active=this.active.get(branch.id);if(active)return active.done;
-      if(terminal(branch.status)||branch.status==="needs_attention")return Promise.resolve();
-      const controller=new AbortController();const aborted=()=>controller.abort(signal?.reason);signal?.addEventListener("abort",aborted,{once:true});if(signal?.aborted)aborted();
-      const done=Promise.resolve().then(async()=>{
-        let release:(()=>void)|undefined;
-        try {
-          await abortable(Promise.all(branch.dependsOn.map(dependency=>run(dependency))),controller.signal);
-          // One native session per participant. Serialize its follow-ups without
-          // inventing data dependencies (which could create graph cycles).
-          const prior=task.branches.slice(0,task.branches.findIndex(b=>b.id===branch.id)).filter(b=>b.sessionId===branch.sessionId);
-          await abortable(Promise.all(prior.map(b=>run(b.key))),controller.signal);
-          let fresh=this.read(id), work=fresh.branches.find(b=>b.id===branch.id)!;
-          if(fresh.status==="cancelled"||controller.signal.aborted){work.status="cancelled";this.write(fresh);return;}
-          if(work.dependsOn.some(k=>fresh.branches.find(b=>b.key===k)?.status!=="completed"))throw new Error("前置分工未完成，请先处理依赖");
-          const target=this.check(fresh,work);
-          release=await agentWorkLimits.acquire(target.path,controller.signal);
-          fresh=this.read(id);work=fresh.branches.find(b=>b.id===branch.id)!;this.check(fresh,work);
-          controller.signal.throwIfAborted(); if(fresh.status==="cancelled")throw new Error("协作已停止");
-          if(fresh.branches.reduce((sum,b)=>sum+b.usage.input+b.usage.cacheRead+b.usage.cacheWrite+b.usage.output,0)>500_000)throw new Error("协作累计用量已到上限，请查看结果后决定后续工作");
-          work.status="running";this.write(fresh);
-          const dependencies=work.dependsOn.map(k=>{const b=fresh.branches.find(b=>b.key===k)!;return `[${b.projectName}/${b.key}]\n${b.result??""}`;}).join("\n\n");
-          for(const path of work.resources??[]){const access=workspaceAccess.sharedAccess(target.path,path);if(!access||work.purpose==='edit'&&access!=='write')throw new Error('交付的共享原件权限已撤销，请保留结果并处理共享设置');}
-          const shared=workspaceAccess.list(target.path).map(r=>({name:r.name,path:r.path,type:r.type,access:workspaceAccess.sharedAccess(target.path,r.path)})).filter(r=>r.access);
-          const prompt=`${work.instruction}${dependencies?`\n\n[已完成的前置结果]\n${limitResult(dependencies,4000)}`:""}\n\n[共享资源位置]\n当前项目：${target.path}\n本次共同原件（绝对路径）：${JSON.stringify(work.resources??[])}\n${shared.length?`已加入共享：${JSON.stringify(shared).slice(0,8000)}\n`:""}各 Agent 的相对路径属于各自项目，同名不代表同一原件。共同文件和文件夹必须使用已获准的绝对路径；找不到或无权访问时报告阻碍，不要在本地新建同名替代品。\n\n[协作要求]\n只完成分工，按主任务要求交付正文或结果，不要附加无关报告。不要广播日志或转派。${work.purpose==="read"?"本次只读，不能修改资料或执行任意代码。":"共同原件先读最新完整内容，再保留其他人的内容提交，携带 expectedVersion；冲突时重读合并，不得用摘要覆盖正文。"}`;
-          const result=await this.execute(fresh,work,prompt,controller.signal,usage=>{ const current=this.read(id), b=current.branches.find(b=>b.id===work.id)!;b.usage=usage;this.write(current); });
-          const current=this.read(id), b=current.branches.find(b=>b.id===work.id)!;
-          const directory=this.taskDirectory(current);mkdirSync(directory,{recursive:true});
-          const artifact=Buffer.from(result), clipped=artifact.length>maxArtifactBytes?Buffer.from(artifact.subarray(0,maxArtifactBytes).toString('utf8').replace(/\uFFFD$/,"" )+"\n[产物超过 1 MiB，已截断]"):artifact;
-          await this.reserveStorage(directory,clipped.length,current.id);
-          writeFileSync(join(directory,b.id+".txt"),clipped,{mode:0o600});
-          b.result=limitResult(result,Math.floor(6000/assignments.length));b.status=controller.signal.aborted?"cancelled":"completed";b.updatedAt=Date.now();this.write(current);
-        } catch(error) {const current=this.read(id),b=current.branches.find(b=>b.id===branch.id)!;b.status=controller.signal.aborted?"cancelled":"needs_attention";b.error=error instanceof Error?error.message:String(error);this.write(current);}
-        finally {release?.();signal?.removeEventListener("abort",aborted);this.active.delete(branch.id);}
-      });
-      this.active.set(branch.id,{controller,done});promises.set(key,done);return done;
-    };
-    await Promise.all(assignments.map(a=>run(a.key)));
-    task=this.read(id);if(task.status!=="cancelled")task.status=task.branches.some(b=>b.status==="needs_attention"||b.status==="failed")?"needs_attention":task.branches.every(b=>terminal(b.status))?"completed":"running";this.write(task);
-    return {taskId:task.id,status:task.status,results:assignments.map(a=>{const b=task.branches.find(b=>b.key===a.key)!;return {branchId:b.id,project:b.projectName,status:b.status,result:b.result,error:b.error,artifact:b.id,usage:b.usage};})};
-  }
-  cancel(id:string,branchId?:string) {
-    const task=this.read(id);if(!branchId){task.status="cancelled";this.preparing.delete(id);}
-    if(!branchId)for(const controller of this.dispatchControllers.get(id)??[])controller.abort(new Error('用户停止合作'));
-    for(const branch of task.branches.filter(b=>!branchId||b.id===branchId))if(!terminal(branch.status)){this.active.get(branch.id)?.controller.abort(new Error("用户停止协作"));if(!this.active.has(branch.id))branch.status="cancelled";}
-    this.write(task);return task;
-  }
-  async remove(id:string,archive:(sessionId:string,taskId:string,projectId:string)=>Promise<void>) {
-    if(this.deleting.has(id))throw new Error('合作正在删除');
-    this.deleting.add(id);
-    try{
-      this.cancel(id);
-      await Promise.allSettled([...(this.dispatches.get(id)??[])]);
-      const task=this.read(id);
-      for(const branch of task.branches)await archive(branch.sessionId,task.id,branch.projectId);
-      await this.removeRecord(task);this.preparing.delete(id);
-    }finally{this.deleting.delete(id);}
-  }
-  artifact(id:string,branchId:string,offset=0) { const task=this.read(id),directory=this.taskDirectory(task);const branch=task.branches.find(b=>b.id===branchId);if(!branch||!existsSync(join(directory,branch.id+".txt")))throw new Error("产物尚未就绪");if(!Number.isSafeInteger(offset)||offset<0)throw new Error("产物位置无效");const full=readFileSync(join(directory,branch.id+".txt"),"utf8");const text=clipResult(full.slice(offset),2000);return{text,nextOffset:offset+text.length,complete:offset+text.length>=full.length}; }
-  summary(id:string,offset=0){if(!Number.isSafeInteger(offset)||offset<0)throw new Error("分工位置无效");const task=this.read(id);return{id:task.id,status:task.status,members:task.members,branches:task.branches.slice(offset,offset+4).map(b=>({id:b.id,key:b.key,projectId:b.projectId,status:b.status,result:b.result?limitResult(b.result,1300):undefined,error:b.error?.slice(0,1000),usage:b.usage})),nextOffset:offset+4<task.branches.length?offset+4:undefined};}
-}
-function validateCollaborationResource(root: string, projectRoot: string) {
-  const rootInfo = lstatSync(root);
-  if (rootInfo.isSymbolicLink() || !rootInfo.isFile() && !rootInfo.isDirectory() || rootInfo.isFile() && rootInfo.nlink !== 1)
-    throw new Error("合作资源不能是链接、硬链接或特殊文件");
-  if (relative(projectRoot, root).split(/[\\/]/).some(segment => [".pi", ".git"].includes(segment.toLowerCase())))
-    throw new Error("不能交付项目状态或 Git 内部目录");
-  if (!rootInfo.isDirectory()) return;
-  let count = 0;
-  const pending = [root];
-  while (pending.length) {
-    const directory = pending.pop()!;
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (++count > 50_000) throw new Error("合作文件夹超过 50,000 个项目，请分批交付更小的文件夹");
-      if ([".pi", ".git"].includes(entry.name.toLowerCase())) throw new Error("合作文件夹不能包含项目状态或 Git 内部目录");
-      const path = join(directory, entry.name), info = lstatSync(path);
-      if (info.isSymbolicLink() || !info.isFile() && !info.isDirectory() || info.isFile() && info.nlink !== 1)
-        throw new Error("合作文件夹不能包含链接、硬链接或特殊文件");
-      if (info.dev !== rootInfo.dev) throw new Error("合作文件夹不能跨入其他挂载卷");
-      if (info.isDirectory()) pending.push(path);
-    }
-  }
-}
 function clipResult(text:string,budget:number) {if(estimateTextTokens(text)<=budget)return text;let low=0,high=text.length;while(low<high){const middle=Math.ceil((low+high)/2);if(estimateTextTokens(text.slice(0,middle))<=budget)low=middle;else high=middle-1;}if(low>0 && /[\uD800-\uDBFF]/.test(text[low-1]!))low--;return text.slice(0,low);}
 function limitResult(text:string,budget:number) {const clipped=clipResult(text,Math.max(0,budget-40));return clipped.length===text.length?text:clipped+"\n[其余内容保存在本任务产物，按需读取]";}
 async function abortable<T>(promise:Promise<T>,signal:AbortSignal):Promise<T>{signal.throwIfAborted();let abort:(()=>void)|undefined;try{return await Promise.race([promise,new Promise<never>((_,reject)=>{abort=()=>reject(signal.reason);signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();})]);}finally{if(abort)signal.removeEventListener('abort',abort);}}
 
-async function executePiBranch(task:CollaborationTask,branch:CollaborationBranch,prompt:string,signal:AbortSignal,onUsage:(usage:CollaborationUsage)=>void):Promise<string> {
-  const project=findProject(branch.projectId);if(!project)throw new Error("目标项目不存在");
-  const {startRpcSession}=await import("./rpc-manager.ts"),{resolveSessionPath}=await import("./session-reader.ts");
-  const file=await resolveSessionPath(branch.sessionId,project.path);
-  const started=await startRpcSession(branch.sessionId,file??"",project.path,undefined,{newSessionId:branch.sessionId});
-  const session=started.session;let unsubscribe:(()=>void)|undefined;const usage=emptyCollaborationUsage();
-  const abort=()=>{void session.inner.abort();};signal.addEventListener("abort",abort,{once:true});
-  try {
-    signal.throwIfAborted();if(session.inner.isStreaming||session.inner.isCompacting)throw new Error("协作会话正在执行");
-    const tools=session.inner.getActiveToolNames().filter(name=>name!=="collaborate");
-    // Cross-project work uses narrow host interfaces. Arbitrary code and unknown
-    // MCP tools could bypass the read-only or version-checked original contract.
-    const permitted=["read","workspace_read",...(branch.purpose==='edit'?["workspace_commit","workspace_create_folder"]:[])];
-    session.inner.setActiveToolsByName(tools.filter(name=>permitted.includes(name)));
-    if(!file){session.inner.sessionManager.appendSessionInfo(`${branch.projectName} · 协作：${task.title.slice(0,50)}`);session.inner.sessionManager.appendCustomEntry("pinory.collaboration",{taskId:task.id,branchId:branch.id,sourceProjectId:task.sourceProjectId});}
-    const first=session.inner.messages.length;
-    unsubscribe=session.inner.subscribe(event=>{if(event.type!=="message_end"||event.message.role!=="assistant")return;const u=event.message.usage;usage.input+=u.input;usage.output+=u.output;usage.cacheRead+=u.cacheRead;usage.cacheWrite+=u.cacheWrite;usage.cost+=u.cost.total;usage.requests++;onUsage({...usage});if(usage.requests>=16||usage.input+usage.output+usage.cacheRead+usage.cacheWrite>=150_000)abort();});
-    const {withSecurityContext}=await import("./security/context.ts");
-    await withSecurityContext({projectDir:project.path,sessionId:branch.sessionId,taskId:task.id,background:true,signal,collaborationTaskId:task.id,collaborationBranchId:branch.id,agentToolNames:session.inner.getActiveToolNames(),chain:[{kind:"project",id:project.path},{kind:"session",id:branch.sessionId}],constraints:{...task.executionConstraints,readOnly:task.executionConstraints?.readOnly||branch.purpose==="read"}},()=>session.inner.prompt(prompt,{source:"extension",expandPromptTemplates:false}));
-    signal.throwIfAborted();const result=session.inner.messages.slice(first).filter(m=>m.role==="assistant").at(-1);
-    if(!result||result.stopReason==="error"||result.stopReason==="aborted")throw new Error(result?.errorMessage??"协作未完成，请查看目标工作记录");
-    return result.content.filter(c=>c.type==="text").map(c=>c.text).join("");
-  } finally {unsubscribe?.();signal.removeEventListener("abort",abort);await session.destroy();}
+
+type Executor = (task: CollaborationTask, branch: CollaborationBranch, prompt: string, signal: AbortSignal, usage: (value: CollaborationUsage) => void) => Promise<string>;
+const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)).digest("hex");
+const terminal = (status: string) => ["completed", "failed", "cancelled"].includes(status);
+const maxStoredBytes = 128 * 1024 * 1024;
+
+/** One project DB per request; no global project discovery or per-Agent service. */
+export class CollaborationManager {
+  private readonly directoryFor?: string | ((projectId: string) => string);
+  private readonly execute: Executor;
+  private readonly recovered = new WeakSet<object>();
+  private readonly owners = new Map<string, string>();
+  private readonly active = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  private readonly dispatches = new Map<string, Set<Promise<unknown>>>();
+  private readonly dispatchControllers = new Map<string, Set<AbortController>>();
+  private readonly deleting = new Set<string>();
+  private readonly retirements = new Map<string, Promise<void>>();
+  constructor(directory?: string | ((projectId: string) => string), execute: Executor = executePiBranch) { this.directoryFor = directory; this.execute = execute; }
+  private project(id?: string) {
+    const projectId = id ?? currentProjectAgent()?.projectId;
+    if (!projectId) throw new Error("协作请求缺少所属项目");
+    const project = findProject(projectId); if (!project) throw new Error("协作所属项目不存在");
+    return project;
+  }
+  private db(projectId?: string) {
+    const project = this.project(projectId);
+    const db = this.directoryFor ? agentStateAt(typeof this.directoryFor === "string" ? this.directoryFor : this.directoryFor(project.id)) : projectAgentState(project.path);
+    if (!this.recovered.has(db)) {
+      this.recovered.add(db);
+      // A live in-process branch is not interrupted merely because its idle DB handle reopened.
+      for (const row of db.prepare("SELECT payload FROM tasks WHERE status IN ('preparing','running')").all()) {
+        const task = JSON.parse(String(row.payload)) as CollaborationTask; let changed = false;
+        for (const branch of task.branches) if (["running", "queued"].includes(branch.status) && !this.active.has(branch.id)) { branch.status = "needs_attention"; branch.error = "宿主重启中断了工作，请核对后继续；未自动重放操作。"; changed = true; }
+        if (changed) { task.status = "needs_attention"; task.revision++; task.updatedAt = Date.now(); writeAgentTask(db, task); }
+      }
+    }
+    return db;
+  }
+  private owner(id: string, projectId?: string): string { return this.project(projectId ?? currentProjectAgent()?.projectId ?? this.owners.get(id)).id; }
+  private remember(id: string, project: string) { this.owners.delete(id); this.owners.set(id, project); while (this.owners.size > 2048) this.owners.delete(this.owners.keys().next().value!); }
+  private write(task: CollaborationTask) { task.revision++; task.updatedAt = Date.now(); writeAgentTask(this.db(task.sourceProjectId), task); this.remember(task.id, task.sourceProjectId); }
+  read(id: string, projectId?: string): CollaborationTask {
+    if (!id) throw new Error("缺少 taskId；请先使用 dispatch 的 assignments 派发任务，再使用返回的 taskId");
+    if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error("taskId 无效，请使用工具返回的 taskId");
+    const project = this.owner(id, projectId), row = this.db(project).prepare("SELECT payload FROM tasks WHERE id=?").get(id);
+    if (!row) throw new Error("找不到这项协作");
+    const task = JSON.parse(String(row.payload)) as CollaborationTask;
+    if (task.sourceProjectId !== project) throw new Error("协作不属于当前项目");
+    this.remember(id, project); return task;
+  }
+  list(projectId?: string, options: { agentId?: string; before?: number; limit?: number } = {}): CollaborationTask[] {
+    const project = this.project(projectId), limit = Math.min(256, Math.max(1, options.limit ?? 64));
+    const rows = options.agentId ? this.db(project.id).prepare("SELECT payload FROM tasks WHERE agent_id=? AND updated_at<? ORDER BY updated_at DESC,id LIMIT ?").all(options.agentId, options.before ?? Number.MAX_SAFE_INTEGER, limit)
+      : this.db(project.id).prepare("SELECT payload FROM tasks WHERE updated_at<? ORDER BY updated_at DESC,id LIMIT ?").all(options.before ?? Number.MAX_SAFE_INTEGER, limit);
+    return rows.map(row => JSON.parse(String(row.payload)) as CollaborationTask);
+  }
+  assertCaller(task: CollaborationTask, caller: Caller) {
+    const project = this.project(caller.projectId), agentId = resolveProjectAgent(project.path, caller.agentId ?? defaultProjectAgentId(project.path)).agentId;
+    if (task.sourceProjectId !== caller.projectId || task.sourceAgentId !== agentId || task.sourceSessionId !== caller.sessionId || sourceKey(task.source) !== sourceKey(caller.source) || task.installation !== caller.installation) throw new Error("不能操作其他来源的协作任务");
+  }
+  private members(caller: Caller, selection: CollaborationSelection) {
+    const project = this.project(caller.projectId);
+    resolveProjectAgent(project.path, caller.agentId ?? defaultProjectAgentId(project.path));
+    if (!selection || Object.keys(selection).some(key => key !== "agents") || !Array.isArray(selection.agents) || !selection.agents.length || selection.agents.length > 8) throw new Error("一次请选择 1–8 位同项目合作 Agent");
+    const agents = listProjectAgents(project.path), ids = new Set<string>();
+    return selection.agents.map(item => {
+      const agent = agents.find(agent => agent.id === item.agentId);
+      if (!agent || ids.has(agent.id)) throw new Error("合作 Agent 无效");
+      ids.add(agent.id); return { agentId: agent.id, agentName: agent.name };
+    });
+  }
+  async create(caller: Caller, selection: CollaborationSelection, messageId: string, instruction: string): Promise<CollaborationTask> {
+    if (currentSecurityContext()?.collaborationTaskId) throw new Error("合作分工不能嵌套派发任务");
+    const project = this.project(caller.projectId), members = this.members(caller, selection);
+    if (!messageId || messageId.length > 180 || typeof instruction !== "string" || !instruction.trim() || instruction.length > 100_000) throw new Error("协作消息无效");
+    const permission = cooperationDecision(caller);
+    if (permission.effect === "deny") throw new Error("Agent 合作权限已撤销");
+    if (permission.effect !== "allow") throw new Error("PERMISSION_REQUIRED: 请在前台允许此来源使用 Agent 合作");
+    const parent = currentSecurityContext(), limits = parent?.constraints;
+    const agentId = resolveProjectAgent(project.path, caller.agentId ?? defaultProjectAgentId(project.path)).agentId;
+    const id = fingerprint([caller.projectId, agentId, caller.source, caller.sessionId, caller.installation, messageId]).slice(0, 32), hash = fingerprint([selection, instruction]);
+    const row = this.db(project.id).prepare("SELECT payload FROM tasks WHERE id=?").get(id);
+    if (row) { const task = this.read(id, project.id); this.assertCaller(task, caller); if (task.fingerprint !== hash) throw new Error("同一消息不能替换协作内容"); return task; }
+    const db = this.db(project.id);
+    if (Number(db.prepare("SELECT count(*) n FROM tasks WHERE status NOT IN ('completed','cancelled')").get()!.n) >= 64) throw new Error("正在进行的协作太多");
+    if (Number(db.prepare("SELECT count(*) n FROM tasks").get()!.n) >= 256) {
+      await this.makeRoom(project.id);
+      // Re-enter the synchronous reservation after the await: another request
+      // may have used the free slot, or accepted this same idempotency key.
+      return this.create(caller, selection, messageId, instruction);
+    }
+    const task: CollaborationTask = { id, sourceProjectId: project.id, sourceAgentId: agentId, sourceSessionId: caller.sessionId, source: caller.source, installation: caller.installation,
+      messageId, title: instruction.trim().slice(0, 80), instruction, fingerprint: hash, members, branches: [], status: "preparing", revision: 0, updatedAt: Date.now(), createdAt: Date.now(), background: parent?.background, permissionTaskId: parent?.taskId };
+    if (parent?.chain) task.sourceChain = structuredClone(parent.chain);
+    if (limits) {
+      const { roots, globalAccess, projectConfig, unrestrictedLocalAgent, cwd: _cwd, extensionStorage: _storage, ...constraints } = limits;
+      task.executionConstraints = structuredClone(constraints);
+      task.fileConstraints = structuredClone({ roots, globalAccess, projectConfig, unrestrictedLocalAgent });
+    }
+    this.write(task); return task;
+  }
+  finishPreparing(id: string, failed = false) { const task = this.read(id); if (task.status === "preparing" && !task.branches.length) { task.status = failed ? "needs_attention" : "completed"; this.write(task); } }
+  finishSessionPreparing(projectDir: string, sessionId: string, failed = false) {
+    const projectId = resolveProjectAgent(projectDir).projectId;
+    const agentId = resolveProjectAgent(projectDir).agentId;
+    for (const task of this.list(projectId, { agentId, limit: 256 })) if (task.sourceSessionId === sessionId && task.source.kind === "agent" && task.status === "preparing") this.finishPreparing(task.id, failed);
+  }
+  private check(task: CollaborationTask, branch: Pick<CollaborationBranch, "agentId">) {
+    const project = this.project(task.sourceProjectId); resolveProjectAgent(project.path, branch.agentId);
+    if (task.source.kind !== "agent") { const resource = findExtensionResource({ cwd: project.path, agentDir, kind: task.source.kind, id: task.source.id }); if (!resource || resource.error || !task.installation || canonicalPath(resource.path) !== canonicalPath(task.installation)) throw new Error("协作来源已停用或替换"); }
+    const member = task.members.find(member => member.agentId === branch.agentId);
+    if (!member) throw new Error("目标 Agent 未加入当前任务");
+    const permission = cooperationDecision({ projectId: project.id, agentId: task.sourceAgentId, sessionId: task.sourceSessionId, source: task.source, installation: task.installation }, task.permissionTaskId ?? null);
+    if (permission.effect !== "allow") throw new Error("Agent 合作权限已撤销");
+    return project;
+  }
+  checkExecution(id: string, branchId: string, projectDir: string) {
+    const project = resolveProjectAgent(projectDir), task = this.read(id, project.projectId), branch = task.branches.find(branch => branch.id === branchId);
+    if (task.status === "cancelled" || !branch || branch.status !== "running" || branch.agentId !== project.agentId) throw new Error("协作已停止或执行身份无效"); this.check(task, branch);
+  }
+  async dispatch(id: string, caller: Caller, assignments: CollaborationAssignment[], signal?: AbortSignal) {
+    if (this.deleting.has(id)) throw new Error("合作正在删除");
+    const controller = new AbortController(), controllers = this.dispatchControllers.get(id) ?? new Set<AbortController>(); controllers.add(controller); this.dispatchControllers.set(id, controllers);
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const pending = agentWorkLimits.yieldWhile(() => this.runDispatch(id, caller, assignments, combined)), pendingSet = this.dispatches.get(id) ?? new Set<Promise<unknown>>(); pendingSet.add(pending); this.dispatches.set(id, pendingSet);
+    try { return await pending; } finally { pendingSet.delete(pending); if (!pendingSet.size) this.dispatches.delete(id); controllers.delete(controller); if (!controllers.size) this.dispatchControllers.delete(id); }
+  }
+  private async runDispatch(id: string, caller: Caller, assignments: CollaborationAssignment[], signal: AbortSignal) {
+    let task = this.read(id, caller.projectId); this.assertCaller(task, caller);
+    if (task.status === "cancelled") throw new Error("协作已停止");
+    if (!Array.isArray(assignments) || !assignments.length || assignments.length > 8 || task.branches.length + assignments.filter(a => !task.branches.some(b => b.key === a.key)).length > 24) throw new Error("每批最多 8 个分工，整项协作最多 24 个步骤");
+    const keys = new Set<string>(), project = this.project(caller.projectId);
+    for (const a of assignments) {
+      if (!/^[\w.-]{1,80}$/.test(a.key) || keys.has(a.key) || typeof a.instruction !== "string" || !a.instruction.trim() || a.instruction.length > 24000 || !task.members.some(member => member.agentId === a.agentId) || "projectId" in a) throw new Error("分工内容或目标 Agent 无效"); keys.add(a.key);
+      if (a.dependsOn && (!Array.isArray(a.dependsOn) || a.dependsOn.length > 8 || a.dependsOn.some(key => typeof key !== "string" || key === a.key))) throw new Error("分工依赖无效");
+      if (a.resources && (!Array.isArray(a.resources) || a.resources.length > 16 || a.resources.some(path => typeof path !== "string" || !path))) throw new Error("每个分工最多引用 16 个文件位置");
+      // References locate work. No recursive folder scan, no temporary sharing grants.
+      for (const reference of a.resources ?? []) { const path = workspaceAccess.resolveFileReference(project.path, reference); await enforceExecutionAsync({ projectDir: project.path, source: caller.source.kind === "agent" ? "pi" : caller.source.kind, extensionId: caller.source.kind === "agent" ? undefined : caller.source.id, extensionKind: caller.source.kind === "agent" ? undefined : caller.source.kind, capability: "file-read", resource: path, operation: "collaboration.reference", sessionId: caller.sessionId, signal }); }
+    }
+    const graph = new Map(assignments.map(a => [a.key, a.dependsOn ?? []])), order: string[] = [], visited = new Set<string>();
+    const visit = (key: string, ancestors: Set<string>) => { if (ancestors.has(key)) throw new Error("协作依赖不能形成循环"); if (visited.has(key)) return; const next = new Set(ancestors).add(key); for (const dependency of graph.get(key) ?? []) { if (!graph.has(dependency) && !task.branches.some(b => b.key === dependency)) throw new Error("依赖的分工不存在"); if (graph.has(dependency)) visit(dependency, next); } visited.add(key); order.push(key); };
+    for (const key of graph.keys()) visit(key, new Set());
+    task = this.read(id, caller.projectId); if (task.status === "cancelled") throw new Error("协作已停止"); signal.throwIfAborted();
+    if (task.branches.length + assignments.filter(a => !task.branches.some(b => b.key === a.key)).length > 24) throw new Error("整项协作最多 24 个步骤");
+    for (const key of order) {
+      const assignment = assignments.find(a => a.key === key)!, existing = task.branches.find(b => b.key === key), hash = fingerprint(assignment);
+      if (existing) { if (existing.fingerprint !== hash) throw new Error("已接受的分工不能改写，请使用新步骤标识"); continue; }
+      const member = task.members.find(member => member.agentId === assignment.agentId)!; this.check(task, member);
+      const previous = assignment.continueBranchId ? task.branches.find(b => b.id === assignment.continueBranchId && b.agentId === member.agentId && b.status === "completed") : task.branches.filter(b => b.agentId === member.agentId).at(-1);
+      if (assignment.continueBranchId && !previous) throw new Error("只能继续本任务中已完成的同 Agent 分工");
+      const sessionId = previous?.sessionId ?? randomUUID(); indexAgentSession(project.path, member.agentId, sessionId, "collaboration", id);
+      task.branches.push({ id: randomUUID(), key, agentId: member.agentId, agentName: member.agentName, sessionId, instruction: assignment.instruction, dependsOn: assignment.dependsOn ?? [], resources: assignment.resources ?? [], fingerprint: hash, status: "queued", usage: emptyCollaborationUsage(), updatedAt: Date.now() });
+    }
+    task.status = "running"; this.write(task);
+    const promises = new Map<string, Promise<void>>();
+    const run = (key: string, ancestors = new Set<string>()): Promise<void> => {
+      if (ancestors.has(key)) return Promise.reject(new Error("分工续接顺序与依赖冲突"));
+      const existing = promises.get(key); if (existing) return existing;
+      const branch = task.branches.find(b => b.key === key)!;
+      if (this.active.has(branch.id)) return this.active.get(branch.id)!.done;
+      if (terminal(branch.status) || branch.status === "needs_attention") return Promise.resolve();
+      const controller = new AbortController(), combined = AbortSignal.any([signal, controller.signal]);
+      const done = Promise.resolve().then(async () => {
+        let release: (() => void) | undefined;
+        try {
+          const next = new Set(ancestors).add(key);
+          const prior = task.branches.slice(0, task.branches.indexOf(branch)).filter(b => b.sessionId === branch.sessionId).map(b => b.key);
+          await abortable(Promise.all([...new Set([...branch.dependsOn, ...prior])].map(dependency => run(dependency, next))), combined);
+          let fresh = this.read(id, caller.projectId), work = fresh.branches.find(b => b.id === branch.id)!;
+          if (fresh.status === "cancelled") throw new Error("协作已停止");
+          if (work.dependsOn.some(key => fresh.branches.find(b => b.key === key)?.status !== "completed")) throw new Error("前置分工未完成");
+          this.check(fresh, work); release = await agentWorkLimits.acquire(project.path, combined); combined.throwIfAborted();
+          fresh = this.read(id, caller.projectId); work = fresh.branches.find(b => b.id === branch.id)!; this.check(fresh, work);
+          work.status = "running"; this.write(fresh);
+          const dependencies = work.dependsOn.map(key => { const b = fresh.branches.find(b => b.key === key)!; return `[${b.agentName}/${b.key}]\n${b.result ?? ""}`; }).join("\n\n");
+          const prompt = `${work.instruction}${dependencies ? `\n\n[前置结果]\n${limitResult(dependencies,4000)}` : ""}\n\n[项目内合作]\n所有参与 Agent 共用当前项目，工作目录为项目根。相关文件位置：${JSON.stringify(work.resources ?? [])}。这些是位置引用，无需复制文件或另建共享目录。只完成当前分工，不嵌套派发。修改共同原件前读取最新内容；workspace_commit 应携带 expectedVersion。原生文件写入仍须自行协调并发。`;
+          const result = await inProjectAgent(project.path, work.agentId, () => this.execute(fresh, work, prompt, combined, usage => { const current = this.read(id, caller.projectId); current.branches.find(b => b.id === branch.id)!.usage = usage; this.write(current); }));
+          const current = this.read(id, caller.projectId), saved = current.branches.find(b => b.id === branch.id)!;
+          const artifact = Buffer.from(result).subarray(0, 1024 * 1024).toString("utf8").replace(/\uFFFD$/, ""), db = this.db(project.id);
+          if (Number(db.prepare("SELECT coalesce(sum(length(CAST(text AS BLOB))),0) n FROM artifacts").get()!.n) + Buffer.byteLength(artifact) > maxStoredBytes) throw new Error("协作产物已占满 128 MiB，请清理已完成任务");
+          db.prepare("INSERT OR REPLACE INTO artifacts VALUES (?,?,?)").run(id, branch.id, artifact);
+          saved.result = limitResult(result, Math.floor(6000 / assignments.length)); saved.status = combined.aborted ? "cancelled" : "completed"; saved.updatedAt = Date.now(); this.write(current);
+        } catch (error) { const current = this.read(id, caller.projectId), saved = current.branches.find(b => b.id === branch.id)!; saved.status = combined.aborted ? "cancelled" : "needs_attention"; saved.error = error instanceof Error ? error.message : String(error); this.write(current); }
+        finally { release?.(); this.active.delete(branch.id); }
+      });
+      this.active.set(branch.id, { controller, done }); promises.set(key, done); return done;
+    };
+    await Promise.all(assignments.map(a => run(a.key)));
+    task = this.read(id, caller.projectId); if (task.status !== "cancelled") task.status = task.branches.some(b => ["needs_attention", "failed"].includes(b.status)) ? "needs_attention" : task.branches.every(b => terminal(b.status)) ? "completed" : "running"; this.write(task);
+    return { taskId: id, status: task.status, results: assignments.map(a => { const b = task.branches.find(b => b.key === a.key)!; return { branchId: b.id, agentId: b.agentId, agent: b.agentName, status: b.status, result: b.result, error: b.error, artifact: b.id, usage: b.usage }; }) };
+  }
+  cancel(id: string, branchId?: string, projectId?: string) {
+    const task = this.read(id, projectId); if (!branchId) { task.status = "cancelled"; for (const controller of this.dispatchControllers.get(id) ?? []) controller.abort(new Error("用户停止合作")); }
+    for (const branch of task.branches.filter(b => !branchId || b.id === branchId)) if (!terminal(branch.status)) { this.active.get(branch.id)?.controller.abort(new Error("用户停止合作")); if (!this.active.has(branch.id)) branch.status = "cancelled"; }
+    this.write(task); return task;
+  }
+  private archiveWorkSession = async (sessionId: string, taskId: string, projectId: string, agentId: string) => {
+    const project = this.project(projectId);
+    const { archiveCooperationSession } = await import("./session-deletion.ts");
+    await inProjectAgent(project.path, agentId, () => archiveCooperationSession(sessionId, taskId, project.path));
+  };
+  /** Retire only when capacity is reached; no timer or project-wide scan. */
+  private async makeRoom(projectId: string) {
+    while (Number(this.db(projectId).prepare("SELECT count(*) n FROM tasks").get()!.n) >= 256) {
+      let pending = this.retirements.get(projectId);
+      if (!pending) {
+        const oldest = this.db(projectId).prepare("SELECT id FROM tasks WHERE status IN ('completed','cancelled') ORDER BY updated_at,id LIMIT 1").get();
+        if (!oldest) throw new Error("协作记录已满，请先处理未完成任务");
+        pending = this.remove(String(oldest.id), undefined, projectId);
+        this.retirements.set(projectId, pending);
+      }
+      try { await pending; }
+      finally { if (this.retirements.get(projectId) === pending) this.retirements.delete(projectId); }
+    }
+  }
+  async remove(id: string, archive = this.archiveWorkSession, projectId?: string) {
+    if (this.deleting.has(id)) throw new Error("合作正在删除"); this.deleting.add(id);
+    try {
+      const original = this.read(id, projectId);
+      const task = terminal(original.status) ? original : this.cancel(id, undefined, projectId);
+      await Promise.allSettled([...(this.dispatches.get(id) ?? [])]);
+      for (const branch of new Map(task.branches.map(b => [b.sessionId, b])).values()) await archive(branch.sessionId, id, task.sourceProjectId, branch.agentId);
+      const db = this.db(task.sourceProjectId);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("DELETE FROM session_index WHERE kind='collaboration' AND owner=?").run(id);
+        db.prepare("DELETE FROM tasks WHERE id=?").run(id);
+        db.exec("COMMIT");
+      } catch (error) { db.exec("ROLLBACK"); throw error; }
+      this.owners.delete(id);
+    }
+    finally { this.deleting.delete(id); }
+  }
+  /** Explicit, project-local cleanup. Never scans other projects or deletes unfinished work. */
+  async cleanup(projectId: string, days: number, agentId?: string, archive = this.archiveWorkSession) {
+    if (!Number.isSafeInteger(days) || days < 1 || days > 36500) throw new Error("保留天数应为 1–36500 的整数");
+    if (agentId) resolveProjectAgent(this.project(projectId).path, agentId);
+    const cutoff = Date.now() - days * 86_400_000;
+    const rows = agentId
+      ? this.db(projectId).prepare("SELECT id FROM tasks WHERE agent_id=? AND status IN ('completed','cancelled','failed') AND updated_at<? ORDER BY updated_at,id LIMIT 256").all(agentId, cutoff)
+      : this.db(projectId).prepare("SELECT id FROM tasks WHERE status IN ('completed','cancelled','failed') AND updated_at<? ORDER BY updated_at,id LIMIT 256").all(cutoff);
+    const result = { deleted: 0, sessionIds: [] as string[], failed: [] as Array<{ id: string; error: string }> };
+    for (const row of rows) {
+      try {
+        // Earlier removals await I/O. Recheck records that may have been continued meanwhile.
+        const task = this.read(String(row.id), projectId);
+        if (!terminal(task.status) || task.updatedAt >= cutoff) continue;
+        await this.remove(task.id, archive, projectId);
+        result.deleted++; result.sessionIds.push(...new Set(task.branches.map(branch => branch.sessionId)));
+      } catch (error) { result.failed.push({ id: String(row.id), error: error instanceof Error ? error.message : String(error) }); }
+    }
+    return result;
+  }
+  artifact(id: string, branchId: string, offset = 0, projectId?: string) { const task = this.read(id, projectId); if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("产物位置无效"); const row = this.db(task.sourceProjectId).prepare("SELECT text FROM artifacts WHERE task_id=? AND branch_id=?").get(id, branchId); if (!row) throw new Error("产物尚未就绪"); const full = String(row.text), text = clipResult(full.slice(offset), 2000); return { text, nextOffset: offset + text.length, complete: offset + text.length >= full.length }; }
+  summary(id: string, offset = 0, projectId?: string) { if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("分工位置无效"); const task = this.read(id, projectId); return { id, status: task.status, members: task.members, branches: task.branches.slice(offset, offset + 4).map(b => ({ id: b.id, key: b.key, agentId: b.agentId, status: b.status, result: b.result ? limitResult(b.result, 1300) : undefined, error: b.error?.slice(0,1000), usage: b.usage })), nextOffset: offset + 4 < task.branches.length ? offset + 4 : undefined }; }
+  hasPendingAgent(projectId: string, agentId: string): boolean { return this.list(projectId, { limit: 256 }).some(task => !terminal(task.status) && (task.sourceAgentId === agentId || task.members.some(member => member.agentId === agentId))); }
 }
-export const collaborationManager=new CollaborationManager(projectId => {
-  const project=findProject(projectId);
-  if(!project)throw new Error("协作所属项目不存在");
-  return projectCollaborationDir(project.path);
-});
-installCollaborationGuard(context=>collaborationManager.checkExecution(context.collaborationTaskId!,context.collaborationBranchId!,context.projectDir));
+
+async function executePiBranch(task: CollaborationTask, branch: CollaborationBranch, prompt: string, signal: AbortSignal, onUsage: (usage: CollaborationUsage) => void): Promise<string> {
+  const project = findProject(task.sourceProjectId); if (!project) throw new Error("目标项目不存在");
+  const { startRpcSession } = await import("./rpc-manager.ts"), { resolveSessionPath } = await import("./session-reader.ts");
+  const file = await resolveSessionPath(branch.sessionId, project.path), started = await startRpcSession(branch.sessionId, file ?? "", project.path, undefined, { newSessionId: branch.sessionId, agentId: branch.agentId });
+  const session = started.session, usage = emptyCollaborationUsage(); let unsubscribe: (() => void) | undefined;
+  const abort = () => { void session.inner.abort(); }; signal.addEventListener("abort", abort, { once: true });
+  try {
+    signal.throwIfAborted(); if (session.inner.isStreaming || session.inner.isCompacting) throw new Error("协作会话正在执行");
+    const tools = session.inner.getActiveToolNames().filter(name => name !== "collaborate");
+    session.inner.setActiveToolsByName(tools);
+    if (!file) { session.inner.sessionManager.appendSessionInfo(`${branch.agentName} · 协作：${task.title.slice(0,50)}`); session.inner.sessionManager.appendCustomEntry("pinory.collaboration", { taskId: task.id, branchId: branch.id, sourceProjectId: task.sourceProjectId, agentId: branch.agentId }); }
+    const first = session.inner.messages.length;
+    unsubscribe = session.inner.subscribe(event => { if (event.type !== "message_end" || event.message.role !== "assistant") return; const u = event.message.usage; usage.input += u.input; usage.output += u.output; usage.cacheRead += u.cacheRead; usage.cacheWrite += u.cacheWrite; usage.cost += u.cost.total; usage.requests++; onUsage({ ...usage }); });
+    await withSecurityContext({ projectDir: project.path, agentId: branch.agentId, sessionId: branch.sessionId, taskId: task.id, background: true, signal, collaborationTaskId: task.id, collaborationBranchId: branch.id, agentToolNames: session.inner.getActiveToolNames(), chain: [...(task.sourceChain ?? []), { kind: "project", id: project.path }, { kind: "session", id: branch.sessionId }, ...(task.source.kind === "agent" ? [] : [{ kind: task.source.kind, id: task.source.id }])], constraints: { ...task.executionConstraints, ...task.fileConstraints, readOnly: task.executionConstraints?.readOnly } }, () => session.inner.prompt(prompt, { source: "extension", expandPromptTemplates: false }));
+    signal.throwIfAborted(); const result = session.inner.messages.slice(first).filter(message => message.role === "assistant").at(-1);
+    if (!result || result.stopReason === "error" || result.stopReason === "aborted") throw new Error(result?.errorMessage ?? "协作未完成，请查看工作记录");
+    return result.content.filter(content => content.type === "text").map(content => content.text).join("");
+  } finally { unsubscribe?.(); signal.removeEventListener("abort", abort); await session.destroy(); }
+}
+export const collaborationManager = new CollaborationManager();
+installCollaborationGuard(context => collaborationManager.checkExecution(context.collaborationTaskId!, context.collaborationBranchId!, context.projectDir));

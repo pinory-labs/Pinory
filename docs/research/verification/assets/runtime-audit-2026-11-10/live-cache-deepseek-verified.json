@@ -1,0 +1,154 @@
+{
+  "provider": "deepseek",
+  "model": "deepseek-v4-flash",
+  "hosts": [
+    "api.deepseek.com"
+  ],
+  "requestModels": [
+    "deepseek-v4-flash"
+  ],
+  "requests": 3,
+  "statuses": [
+    200,
+    200,
+    200
+  ],
+  "chunks": [
+    {
+      "count": 6,
+      "spanMs": 461
+    },
+    {
+      "count": 8,
+      "spanMs": 803
+    },
+    {
+      "count": 6,
+      "spanMs": 883
+    }
+  ],
+  "wireUsage": [
+    [
+      {
+        "prompt_tokens": 3558,
+        "completion_tokens": 11,
+        "total_tokens": 3569,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 9
+        },
+        "prompt_cache_hit_tokens": 0,
+        "prompt_cache_miss_tokens": 3558
+      }
+    ],
+    [
+      {
+        "prompt_tokens": 3571,
+        "completion_tokens": 15,
+        "total_tokens": 3586,
+        "prompt_tokens_details": {
+          "cached_tokens": 3328
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 13
+        },
+        "prompt_cache_hit_tokens": 3328,
+        "prompt_cache_miss_tokens": 243
+      }
+    ],
+    [
+      {
+        "prompt_tokens": 3586,
+        "completion_tokens": 11,
+        "total_tokens": 3597,
+        "prompt_tokens_details": {
+          "cached_tokens": 3328
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 9
+        },
+        "prompt_cache_hit_tokens": 3328,
+        "prompt_cache_miss_tokens": 258
+      }
+    ]
+  ],
+  "rows": [
+    {
+      "durationMs": 1113,
+      "usage": {
+        "input": 3558,
+        "output": 11,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 9,
+        "totalTokens": 3569,
+        "cost": {
+          "input": 0.00049812,
+          "output": 0.00000308,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0.0005012
+        },
+        "cacheStatus": "reported"
+      }
+    },
+    {
+      "durationMs": 932,
+      "usage": {
+        "input": 243,
+        "output": 15,
+        "cacheRead": 3328,
+        "cacheWrite": 0,
+        "reasoning": 13,
+        "totalTokens": 3586,
+        "cost": {
+          "input": 0.00003402,
+          "output": 0.0000042000000000000004,
+          "cacheRead": 0.000093184,
+          "cacheWrite": 0,
+          "total": 0.000131404
+        },
+        "cacheStatus": "reported"
+      }
+    },
+    {
+      "durationMs": 1058,
+      "usage": {
+        "input": 258,
+        "output": 11,
+        "cacheRead": 3328,
+        "cacheWrite": 0,
+        "reasoning": 9,
+        "totalTokens": 3597,
+        "cost": {
+          "input": 0.00003612,
+          "output": 0.00000308,
+          "cacheRead": 0.000093184,
+          "cacheWrite": 0,
+          "total": 0.00013238399999999998
+        },
+        "cacheStatus": "reported"
+      }
+    }
+  ],
+  "prefixes": [
+    {
+      "identicalPrefix": true,
+      "identicalTools": true,
+      "identicalCacheKey": true
+    },
+    {
+      "identicalPrefix": true,
+      "identicalTools": true,
+      "identicalCacheKey": true
+    }
+  ],
+  "total": {
+    "input": 4059,
+    "read": 6656,
+    "write": 0
+  },
+  "cacheReadRate": 0.6211852543163789
+}

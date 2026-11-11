@@ -21,6 +21,9 @@ const projects: { id: string; path: string }[] = [];
 after(async () => {
   invalidateAppConnections(); await stopAllProjectPluginServices(projects as any, "shutdown");
   await background.stopExtensionBackground(); await modules.disposeExtensionModules();
+  (await import("./security/runtime.ts")).clearSecurityRuntime();
+  await (await import("./security/audit.ts")).flushSecurityAuditLogs();
+  (await import("./control-plane/index.ts")).closeControlPlane();
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 async function waitFor(check: () => boolean | Promise<boolean>, timeout = 15_000) {
@@ -33,11 +36,11 @@ for (const processBackend of [false, true]) test(`HTTP ${processBackend ? "proce
   mkdirSync(join(projectDir, ".pi"), { recursive: true });
   mkdirSync(packagePath, { recursive: true }); projects.push({ id, path: projectDir });
   writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted", executionMode: "host-unrestricted" });
-  const settings = (enabled: boolean) => writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({ pinory: { approvalMode: "trusted" },
+  const settings = (enabled: boolean) => writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({
     apps: { entries: { [id]: { enabled: true, backgroundEnabled: enabled } } } }));
   settings(true); writeFileSync(join(packagePath, "index.html"), "<html>fixture</html>");
   const manifest = { id, lifecycle: "project", apps: [{ id: "main", label: id, entry: "index.html", connection: "page", instanceScope: "project" }],
-    serverApis: { business: processBackend ? { transport: "http", process: { command: process.execPath, args: ["./backend.mjs"] } }
+    serverApis: { business: processBackend ? { transport: "http", process: { command: process.execPath, entry: "./backend.mjs" } }
       : { entry: "./backend.mjs", handler: "http", transport: "http", websocket: "upgrade" } },
     projectServices: { scheduled: { api: "business", mode: "scheduled", start: "/register", run: "/run" },
       receiver: { api: "business", mode: "continuous", start: "/start", stop: "/stop" } } };

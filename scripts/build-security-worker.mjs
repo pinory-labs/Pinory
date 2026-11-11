@@ -32,7 +32,7 @@ if (isUpToDate(readManifest())) {
 }
 
 const result = await build({
-  entryPoints: { "security-worker": "app/core/security/worker-entry.ts" },
+  entryPoints: { "security-worker": "app/core/security/worker-entry.ts", "file-protocol-service": "app/core/system/file-protocol-service.ts" },
   outdir: "build/server",
   outExtension: { ".js": ".mjs" },
   chunkNames: "worker-[name]-[hash]",

@@ -1,18 +1,13 @@
 import type { ExtensionDataScope, ExtensionInstallationScope } from "./extension-scope.ts";
 import type { ExtensionConfigDeclaration, ExtensionConfigState } from "./extension-config.ts";
 import type { UiExtensionManifest } from "../core/types.ts";
+import type { AppRuntimeDeclaration } from "../../resources/extension-runtime/app-runtime-contract.ts";
+export type { AppRuntimeCapability, AppRuntimeCapabilityState, AppRuntimeDeclaration, AppRuntimeReasonCode, AppRuntimeSnapshot } from "../../resources/extension-runtime/app-runtime-contract.ts";
 export type AppPresentation = {
   layout?: "safe" | "immersive";
   mobile?: "workspace" | "mobile-immersive";
   preferredOrientation?: "any" | "portrait" | "landscape";
   browserFullscreen?: "never" | "optional";
-};
-export type AppRuntimeCapability = "viewport" | "pauseResume";
-export type AppRuntimeDeclaration = {
-  contractVersion: "1.0";
-  preferred: "web"[];
-  minimum: "web";
-  requiredCapabilities: AppRuntimeCapability[];
 };
 export type AppDeclaration = {
   /** Omit for existing MCP Apps. Page mode needs no MCP server. */
@@ -34,6 +29,7 @@ export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & {
 };
 export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
   key: string; packageId: string; packageName: string; packageVersion?: string; description?: string;
+  displayPath: string;
   skills: string[]; config: ExtensionConfigState; uiPanels: UiExtensionManifest["uiPanels"];
   installationScope: ExtensionInstallationScope; enabled: boolean; globalEnabled: boolean; projectEnabled: boolean;
   globalConfigured: boolean; projectConfigured: boolean; available: boolean; error?: string;

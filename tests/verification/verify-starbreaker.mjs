@@ -1,3 +1,5 @@
+import { provisionProjects, ownerClient } from "./control-plane.mjs";
+let fetch = globalThis.fetch;
 // Exercise the shipped game through the complete production shell and sandbox.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -15,8 +17,7 @@ const reportDir = resolve(process.env.PINORY_VERIFY_REPORT_DIR ?? verificationRe
 mkdirSync(project); mkdirSync(join(home, ".pi"), { recursive: true }); mkdirSync(reportDir, { recursive: true });
 const plugins = Object.fromEntries(readdirSync(join(workspace, "resources/extensions"), { withFileTypes: true }).filter(e => e.isDirectory()).map(e => [e.name, { enabled: false }]));
 writeFileSync(join(home, ".pi/settings.json"), JSON.stringify({ plugins: { entries: plugins } }));
-writeFileSync(join(home, ".pi/web-auth.json"), JSON.stringify({ mode: "none" }));
-writeFileSync(join(home, "projects.json"), JSON.stringify({ projects: [{ id: "game-test", name: "Game verification", path: project, summary: "" }] }));
+await provisionProjects(home, [{ id: "game-test", name: "Game verification", path: project, summary: "" }]);
 const socket = createServer(); await new Promise(done => socket.listen(0, "127.0.0.1", done));
 const port = socket.address().port; await new Promise(done => socket.close(done));
 const origin = `http://127.0.0.1:${port}`, checks = [], errors = [], failedResponses = [], external = [];
@@ -190,9 +191,11 @@ try {
     ...env, NODE_ENV: "production", PINORY_HOST: "127.0.0.1", PINORY_PORT: String(port), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1"
   } });
   child.stdout.on("data", chunk => { output += chunk; }); child.stderr.on("data", chunk => { output += chunk; });
-  await wait(async () => { try { return (await fetch(origin + "/api/health")).ok; } catch { return false; } }, "server health");
+  await wait(async () => { try { return (await fetch(origin + "/api/auth/status")).ok; } catch { return false; } }, "server health");
+  fetch = await ownerClient(origin);
   browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  await fetch.addBrowserSession(desktop);
   await openGame(desktop);
   assert.equal(await page.locator(".mobile-app-host-controls").count(), 0);
   assert.equal(await shell().evaluate(e => e.classList.contains("immersive")), false);
@@ -220,6 +223,7 @@ try {
   await desktop.close();
 
   const mobile = await browser.newContext({ ...devices["Pixel 7"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  await fetch.addBrowserSession(mobile);
   await openGame(mobile, { standalone: true });
   await page.locator(".standalone-bottom-bar").waitFor({ state: "attached" });
   assert.equal(await page.locator(".app-shell").evaluate(element => element.classList.contains("web-app-mode")), true);
@@ -312,6 +316,7 @@ try {
 
   safariBrowser = await webkit.launch({ headless: true });
   const safari = await safariBrowser.newContext({ ...devices["iPhone 13"], viewport: { width: 390, height: 844 } });
+  await fetch.addBrowserSession(safari);
   await openGame(safari, { standalone: true });
   assert.equal(await page.locator(".mobile-app-host-controls").count(), 1, "the mobile game starts immersive");
   let pixels = await canvasPixels();
@@ -353,6 +358,7 @@ try {
   safariBrowser = undefined;
 
   const installed = await browser.newContext({ ...devices["iPhone 13"], viewport: { width: 390, height: 844 } });
+  await fetch.addBrowserSession(installed);
   await installed.addInitScript(() => { Object.defineProperty(navigator, "standalone", { get: () => true }); });
   await openGame(installed);
   await page.locator(".mobile-app-host-controls").waitFor();

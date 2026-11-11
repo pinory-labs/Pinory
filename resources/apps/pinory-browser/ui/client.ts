@@ -1,6 +1,7 @@
 import type { createAppClient } from "../../../extension-runtime/app-client.ts";
 let client: ReturnType<typeof createAppClient>;
 export function installBrowserClient(value: typeof client) { client = value; }
+export function withBrowserLoading<T>(operation: () => Promise<T>) { return client.withLoading(operation); }
 function endpoint() { return client.httpUrl("browser"); }
 export function screenWsUrl(ticket: string): string {
   const url = new URL(endpoint(), window.location.href);

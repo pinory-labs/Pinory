@@ -38,7 +38,7 @@ test("plugin host approvals keep plugin identity and the inherited caller chain"
     const pending = withSecurityContext({ projectDir, chain: [{ kind: "runtime", id: "parent-runtime" }] },
       () => host.security.enforceExecution({ capability: "command-execute", source: "plugin", command: "node --version" }));
     const approval = runtime.approvals.list()[0];
-    assert.deepEqual(approval.request.principal.chain, [{ kind: "runtime", id: "parent-runtime" }, { kind: "plugin", id: "example-plugin", label: "example-plugin" }]);
+    assert.deepEqual(approval.request.principal.chain, [{ kind: "project", id: projectDir }, { kind: "runtime", id: "parent-runtime" }, { kind: "plugin", id: "example-plugin", label: "example-plugin" }]);
     runtime.approvals.approve(approval.id);
     await pending;
   } finally { clearSecurityRuntime(projectDir); await flushSecurityAuditLogs(); await rm(projectDir, { recursive: true, force: true }); }
@@ -100,14 +100,14 @@ for (const kind of ["plugin", "app"] as const) {
       const runtime = getSecurityRuntime(projectDir);
       const pending = withSecurityContext({ projectDir, chain: [{ kind: "runtime", id: "parent" }] }, () => host.security.connectMcp(config));
       const approval = runtime.approvals.list()[0];
-      assert.deepEqual(approval.request.principal.chain, [{ kind: "runtime", id: "parent" }, { kind, id: "mcp-owner", label: "mcp-owner" }]);
+      assert.deepEqual(approval.request.principal.chain, [{ kind: "project", id: projectDir }, { kind: "runtime", id: "parent" }, { kind, id: "mcp-owner", label: "mcp-owner" }]);
       runtime.approvals.approve(approval.id);
       connection = await pending;
       const call = connection.callTool({ name: "inspect" });
       const callRejected = assert.rejects(call);
       const invoke = await waitForApproval(runtime, "tools/call:inspect");
       assert.ok(invoke);
-      assert.deepEqual(invoke.request.principal.chain, [{ kind: "runtime", id: "parent" }, { kind, id: "mcp-owner", label: "mcp-owner" }]);
+      assert.deepEqual(invoke.request.principal.chain, [{ kind: "project", id: projectDir }, { kind: "runtime", id: "parent" }, { kind, id: "mcp-owner", label: "mcp-owner" }]);
       assert.equal(invoke.request.principal.chain.at(-1)?.kind, kind);
       assert.equal(invoke.request.principal.chain.at(-1)?.id, "mcp-owner");
       runtime.approvals.deny(invoke.id);

@@ -1,4 +1,5 @@
-import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
+import { CapabilityBroker } from "./broker.ts";
+import { createProjectPrincipal } from "./project-principal.ts";
 import { createApprovalGrant } from "./approval.ts";
 import { getSecurityRuntime } from "./runtime.ts";
 import { readProjectRuntimeSettings } from "../project-settings.ts";
@@ -12,10 +13,8 @@ function requestFor(runtime: SecretBrokerRuntime, pending: SecretBrokerPendingRe
     capability: "secret.use",
     operation: pending.action,
     approvalRequired: true,
-    resource: { kind: "secret", provider: pending.secretRef.provider, reference: pending.secretRef.id, field: pending.field },
-    principal: createSystemPrincipal({
-      projectId: runtime.projectPath,
-      projectPath: runtime.projectPath,
+    resource: { kind: "secret", provider: pending.secretRef.provider, reference: pending.secretRef.id, field: pending.field, origin: pending.origin },
+    principal: createProjectPrincipal(runtime.projectPath, {
       requestId: pending.id,
       sessionId: runtime.sessionId,
       taskId: pending.taskId,
@@ -24,7 +23,7 @@ function requestFor(runtime: SecretBrokerRuntime, pending: SecretBrokerPendingRe
   };
 }
 
-/** Secret leases use the same owner/category grants as every other host capability. */
+/** Credential grants bind the account, action, field and optional destination. */
 type SecretSecurity = { broker: CapabilityBroker; recheck?: () => void; promptAllowed?: boolean };
 
 function createSecretAuthorization(securityFor: (runtime: SecretBrokerRuntime) => SecretSecurity): SecretAuthorization {
@@ -70,5 +69,6 @@ export const projectSecretAuthorization: SecretAuthorization = {...createSecretA
 }),setPermission(runtime,pending,allowed){
   const permission=extensionPermission(requestFor(runtime,pending));
   if(!permission)throw new Error('此请求不支持应用权限开关');
-  setPermissionSetting(runtime.projectPath,permission.source,permission.setting,allowed);
+  if (!allowed) { setPermissionSetting(runtime.projectPath,permission.source,permission.setting,false); return; }
+  projectSecretAuthorization.approve(runtime,pending,"project");
 }};

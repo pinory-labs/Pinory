@@ -6,9 +6,9 @@ USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap util-linux \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /workspace /pinory/runtime /pinory/worker /pinory/data /pinory/packages /pinory/shared \
+    && mkdir -p /workspace /pinory/runtime /pinory/worker /pinory/data /pinory/packages \
         /pinory/global-agent /pinory/system /pinory/resources /pinory/docs /pinory/global-skills \
-        /pinory/extension-runtime /pinory/sdk /pinory/userdata /pinory/host-roots \
+        /pinory/extension-runtime /pinory/sdk /pinory/userdata \
     && chmod 1777 /workspace /tmp \
     && groupadd --gid 65532 pinory \
     && useradd --uid 65532 --gid 65532 --home-dir /tmp --no-create-home pinory

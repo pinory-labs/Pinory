@@ -1,21 +1,23 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { provisionProjects } from "../../tests/fixtures/control-plane.ts";
+import { ownerClient } from "../../tests/fixtures/owner-client.ts";
 
-test("project-outside access gates project creation and deletion, while rename remains available", { timeout: 45_000 }, async t => {
+test("host access gates project creation, rename and deletion; isolated projects remain readable", { timeout: 45_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-project-management-"));
   const home = join(root, "home"), targetPath = join(root, "target");
   mkdirSync(home, { recursive: true });
   mkdirSync(targetPath);
-  writeFileSync(join(home, "projects.json"), JSON.stringify({ schemaVersion: 4, projects: [{
+  provisionProjects(home, [{
     id: "default", name: "Default", path: join(home, "default"), summary: "Default", executionMode: "host-unrestricted"
-  }] }));
+  }]);
   const reservation = createServer();
   reservation.listen(0, "127.0.0.1");
   await once(reservation, "listening");
@@ -37,11 +39,12 @@ test("project-outside access gates project creation and deletion, while rename r
   const origin = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + 20_000;
   for (;;) {
-    try { if ((await fetch(origin + "/api/health")).ok) break; }
+    try { if ((await globalThis.fetch(origin + "/api/auth/status")).ok) break; }
     catch { /* Wait for the isolated server to listen. */ }
     assert.ok(Date.now() < deadline && child.exitCode === null, `Server startup failed: ${output}`);
     await new Promise(resolve => setTimeout(resolve, 50));
   }
+  const fetch = await ownerClient(origin);
   const request = async (path: string, method: string, body?: unknown) => {
     const response = await fetch(origin + path, { method, ...(body === undefined ? {} : {
       headers: { "content-type": "application/json" }, body: JSON.stringify(body)
@@ -67,8 +70,17 @@ test("project-outside access gates project creation and deletion, while rename r
   assert.equal((await request("/api/projects", "POST", { path: join(root, "denied"), name: "Denied", permissionProjectId })).response.status, 403);
   assert.equal((await request("/api/project-delete", "POST", { projectId: targetId, mode: "keepData", permissionProjectId })).response.status, 403);
 
-  const renamed = await request("/api/project-name", "POST", { projectId: targetId, name: "Renamed" });
+  assert.equal((await request("/api/project-name", "POST", { projectId: targetId, name: "Denied", permissionProjectId })).response.status, 403);
+  assert.equal((await request("/api/project-name", "POST", { projectId: targetId, name: "Denied" })).response.status, 400);
+  await request("/api/project-runtime-settings", "PATCH", { projectId: permissionProjectId, executionMode: "host-unrestricted" });
+  const renamed = await request("/api/project-name", "POST", { projectId: targetId, name: "Renamed", permissionProjectId });
   assert.equal(renamed.response.status, 200, JSON.stringify(renamed.value));
   const projects = await (await fetch(origin + "/api/projects")).json() as { projects: Array<{ id: string; name: string }> };
   assert.equal(projects.projects.find(project => project.id === targetId)?.name, "Renamed");
+
+  const deleted = await request("/api/project-delete", "POST", { projectId: targetId, mode: "keepData", permissionProjectId });
+  assert.equal(deleted.response.status, 200, JSON.stringify(deleted.value));
+  assert.equal((await fetch(`${origin}/api/bootstrap?projectId=${encodeURIComponent(targetId)}`)).status, 404);
+  const recreated = await request("/api/projects", "POST", { path: targetPath, name: "Recreated", permissionProjectId });
+  assert.equal(recreated.response.status, 200, JSON.stringify(recreated.value));
 });

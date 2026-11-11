@@ -1,5 +1,5 @@
 import type { ModelCapabilityKind } from "./types";
-import { capabilityProtocolOptions } from "../../shared/model-capability-protocols";
+import { capabilityProtocolOptions } from "../../shared/model-capability-protocols.ts";
 
 export type CapabilityTab = {
   id: ModelCapabilityKind;
@@ -24,10 +24,10 @@ export const capabilityKindLabels: Record<ModelCapabilityKind, string> = {
 
 export const capabilityKindDescriptions: Record<ModelCapabilityKind, string> = {
   embedding: "知识库、记忆等检索能力使用",
-  imageGeneration: "对话、Skill 或插件可通过图片生成工具使用",
-  videoGeneration: "对话、Skill 或插件可通过视频生成工具使用",
-  textToSpeech: "对话、Skill 或插件可通过朗读、配音工具使用",
-  speechToText: "对话、Skill 或插件可通过音频转写工具使用"
+  imageGeneration: "会话、Skill 或插件可通过图片生成工具使用",
+  videoGeneration: "会话、Skill 或插件可通过视频生成工具使用",
+  textToSpeech: "会话、Skill 或插件可通过朗读、配音工具使用",
+  speechToText: "会话、Skill 或插件可通过音频转写工具使用"
 };
 
 export const capabilityApiOptions: Record<ModelCapabilityKind, Array<{ id: string; label: string }>> = {

@@ -84,6 +84,18 @@ export function scheduleProjectEntryServices(project: UiProject, reason: Project
   timer.unref();
 }
 
+/** Resume only this package's explicitly enabled background services after reload. */
+export function scheduleExtensionServices(project: UiProject, id: string, kind: ExtensionKind): void {
+  const epoch = projectServiceEpoch(project.path);
+  const timer = setTimeout(() => {
+    if (projectServiceEpoch(project.path) !== epoch) return;
+    void reconcileProjectServices(project.path, "reload", { id, kind }).catch(error => {
+      console.warn(`[Pinory] extension services failed: ${id}: ${formatError(error)}`);
+    });
+  }, projectServiceScheduleDelay("reload"));
+  timer.unref();
+}
+
 export function reconcileProjectPluginServices(
   projects: UiProject[],
   reason: ProjectPluginServiceReason
@@ -154,7 +166,7 @@ async function runProjectPluginServicesReconcile(
   await reconcileExtensionBackground();
 }
 
-async function reconcileProjectServices(projectDir: string, reason: ProjectPluginServiceReason): Promise<void> {
+async function reconcileProjectServices(projectDir: string, reason: ProjectPluginServiceReason, target?: { id: string; kind: ExtensionKind }): Promise<void> {
   const epoch = projectServiceEpoch(projectDir);
   if (!existsSync(projectDir)) {
     await stopLoadedProjectPlugins(projectDir, reason);
@@ -162,7 +174,9 @@ async function reconcileProjectServices(projectDir: string, reason: ProjectPlugi
   }
 
   const expected = new Set<string>();
-  for (const resource of discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true })) {
+  const resources = target ? [findExtensionResource({ cwd: projectDir, agentDir, id: target.id, kind: target.kind, includeDisabled: true })].filter((resource): resource is NonNullable<typeof resource> => Boolean(resource))
+    : discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true });
+  for (const resource of resources) {
     if (projectServiceEpoch(projectDir) !== epoch) return;
     const manifest = resource.manifest;
     if (!resource.enabled || resource.error || manifest.lifecycle !== "project"
@@ -192,10 +206,11 @@ async function reconcileProjectServices(projectDir: string, reason: ProjectPlugi
 
   const registry = projectServiceRegistry();
   const projectKey = normalizedProjectKey(projectDir);
-  for (const key of scheduledInitializers.keys()) if (key.startsWith(`${projectKey}|`) && !expected.has(key)) scheduledInitializers.delete(key);
+  const prefix = target ? `${projectKey}|${target.kind}|${target.id}|` : `${projectKey}|`;
+  for (const key of scheduledInitializers.keys()) if (key.startsWith(prefix) && !expected.has(key)) scheduledInitializers.delete(key);
   await Promise.allSettled(
     [...registry.values()]
-      .filter((service) => normalizedProjectKey(service.cwd) === projectKey && !expected.has(serviceKey(service)))
+      .filter((service) => normalizedProjectKey(service.cwd) === projectKey && (!target || service.pluginId === target.id && service.extensionKind === target.kind) && !expected.has(serviceKey(service)))
       .map((service) => stopLoadedProjectService(service, reason))
   );
 }

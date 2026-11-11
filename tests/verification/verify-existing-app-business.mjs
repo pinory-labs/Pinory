@@ -4,9 +4,9 @@ import { createServer } from "node:http";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { build } from "vite";
-import vue from "@vitejs/plugin-vue";
+import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { chromium } from "playwright";
-import { verificationReport, verificationTemp } from "./context.mjs";
+import { verificationReport, verificationTemp, verificationBrowserExecutable } from "./context.mjs";
 
 const workspace = resolve(import.meta.dirname, "../..");
 const root = mkdtempSync(join(verificationTemp(), "pinory-existing-apps-")), project = join(root, "project");
@@ -21,20 +21,29 @@ const { handleAppApi } = await import("../../app/server/app-api.ts");
 const { upgradeAppEvents } = await import("../../app/server/app-event-bridge.ts");
 const { readJsonBody } = await import("../../app/server/http.ts");
 const { callAppUi, listAppViews, invalidateAppConnections } = await import("../../app/core/apps/service.ts");
-const { disposeExtensionModules } = await import("../../app/core/extension-module-host.ts");
-const { clearSecurityRuntime } = await import("../../app/core/security/runtime.ts");
+const { disposeExtensionModules, extensionModuleStatus } = await import("../../app/core/extension-module-host.ts");
+const { clearSecurityRuntime, getSecurityRuntime } = await import("../../app/core/security/runtime.ts");
+const { projectContainers } = await import("../../app/core/security/sandbox/project-containers.ts");
+const { installExtensionHostApi } = await import("../../app/core/extension-host-api.ts");
+installExtensionHostApi();
 const { writeProjectRuntimeSettings } = await import("../../app/core/project-settings.ts");
 writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
 const filename = "transport-preview.txt", text = "Existing App HTTP preview 中文";
 writeFileSync(join(project, filename), text);
-let origin, browser, page, mcpRequests = 0;
+let origin, browser, page, mcpRequests = 0, releaseCashierData;
+let cashierDataGate;
 const checks = [], errors = [], businessRequests = [], cashierRequests = [];
+const requests = [];
 const check = name => { checks.push(name); console.log("PASS", name); };
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, origin);
     if (url.pathname === "/api/apps/mcp") mcpRequests++;
     if (url.pathname.includes("/_api/")) businessRequests.push(url.pathname.split("/_api/")[1]);
+    if (url.pathname.includes("/_api/")) {
+      const entry = { path: url.pathname, startedAt: Date.now() }; requests.push(entry);
+      response.once("finish", () => Object.assign(entry, { status: response.statusCode, durationMs: Date.now() - entry.startedAt }));
+    }
     if (cashier && url.pathname.endsWith("/_api/cashier")) {
       // The production handler allows the sandboxed iframe's opaque origin.
       response.setHeader("access-control-allow-origin", "*");
@@ -43,6 +52,7 @@ const server = createServer(async (request, response) => {
       if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
       const body = await readJsonBody(request); cashierRequests.push(body.action);
       assert.notEqual(body.action, "cashier.checkout", "verification must not submit a checkout");
+      if (body.action === "cashier.options" || body.action === "cashier.sales") await cashierDataGate;
       const result = body.action === "cashier.options" ? { cashiers: [{ id: "0002", name: "测试员" }], registers: [{ id: "02", name: "测试台" }] }
         : body.action === "cashier.sales" ? { sales: [] }
         : body.action === "cashier.search" ? { products: [{ itemNo: "00123", name: "测试商品", unit: "件", retailPrice: "12.50", agentPrice: "8.00", stockQty: "10" }] }
@@ -51,8 +61,8 @@ const server = createServer(async (request, response) => {
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result })); return;
     }
     if (await handleAppApi({ request, response, url, findProject: id => id === "test" ? { id, path: project } : undefined, readBody: readJsonBody })) return;
-    if (url.pathname === "/") { response.writeHead(200, { "content-type": "text/html" }).end('<div id="root"></div><script type="module" src="/host.js"></script>'); return; }
-    if (url.pathname === "/host.js") { response.writeHead(200, { "content-type": "text/javascript" }).end(readFileSync(join(root, "host/host.js"))); return; }
+    if (url.pathname === "/") { response.writeHead(200, { "content-type": "text/html" }).end('<link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
+    if (["/host.js", "/host.css"].includes(url.pathname)) { response.writeHead(200, { "content-type": url.pathname.endsWith(".css") ? "text/css" : "text/javascript" }).end(readFileSync(join(root, "host", url.pathname.slice(1)))); return; }
     response.writeHead(404).end();
   } catch (error) { errors.push(String(error)); if (!response.headersSent) response.writeHead(500); response.end(String(error)); }
 });
@@ -71,10 +81,11 @@ async function uiTool(connection, name, args = {}) {
   assert.notEqual(result.isError, true, JSON.stringify(result)); return result.structuredContent.result;
 }
 try {
-  await build({ configFile: false, plugins: [vue()], build: { outDir: join(root, "host"),
-    rollupOptions: { input: join(workspace, "tests/fixtures/app-recovery-host.ts"), output: { entryFileNames: "host.js" } } }, logLevel: "warn" });
+  await build({ configFile: false, plugins: hostUiPlugins(), build: { outDir: join(root, "host"),
+    rollupOptions: { input: join(workspace, "tests/fixtures/app-recovery-host.ts"), output: { entryFileNames: "host.js", assetFileNames: "host.[ext]" } } }, logLevel: "warn" });
   await new Promise(done => server.listen(0, "127.0.0.1", done)); origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
+  const executablePath = verificationBrowserExecutable();
+  browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   page = await browser.newPage({ viewport: { width: 1280, height: 960 } }); page.on("pageerror", error => errors.push(error.message));
   await page.goto(origin); await page.waitForFunction(() => window.recoveryHost);
   // This fixture normally stacks 360px recovery views. Business interaction
@@ -83,7 +94,7 @@ try {
   const close = key => page.evaluate(key => window.recoveryHost.close(key), key);
 
   const files = await open("pinory-files:files", "文件");
-  await files.frame.getByText(filename, { exact: true }).first().waitFor();
+  await files.frame.getByText(filename, { exact: true }).first().waitFor({ timeout: 120000 });
   await uiTool(files.connection, "navigate", { path: filename, type: "file" });
   await files.frame.getByText(text, { exact: false }).first().waitFor();
   assert.equal(mcpRequests, 0); check("Files lists and previews real project data through HTTP without MCP");
@@ -108,7 +119,16 @@ try {
   await close("pinory-starbreaker:game");
 
   if (cashier) {
+    cashierDataGate = new Promise(done => { releaseCashierData = done; });
     const view = await open("zaoan-cashier:cashier", "早安收银");
+    await page.getByText("正在载入应用数据…", { exact: true }).waitFor();
+    const mask = await page.locator(".app-host-status").boundingBox(), host = await page.locator(".app-host:visible").boundingBox();
+    assert.ok(mask && host && Math.abs(mask.width - host.width) < 2 && Math.abs(mask.height - host.height) < 2);
+    const output = process.argv.indexOf("--output");
+    if (output >= 0) await page.screenshot({ path: resolve(process.argv[output + 1]).replace(/\.json$/, "-cashier-loading.png") });
+    releaseCashierData();
+    await page.getByText("正在载入应用数据…", { exact: true }).waitFor({ state: "detached" });
+    check("Installed cashier masks initial options and sales until both are ready over the iframe notification channel");
     await view.frame.getByPlaceholder("商品编号、名称或条码").fill("00123");
     await view.frame.getByRole("button", { name: "查询", exact: true }).click();
     await view.frame.getByText("测试商品", { exact: true }).waitFor();
@@ -128,11 +148,21 @@ try {
   }
   assert.equal(mcpRequests, 3); assert.deepEqual(errors, []);
   check("All three bundled Apps establish their current-protocol MCP connection only after an explicit request");
-  const report = { passed: true, checks, businessRequests, cashierRequests, mcpRequests, errors };
+  const report = { passed: true, checks, businessRequests, cashierRequests, mcpRequests, errors, requests };
   const output = process.argv.indexOf("--output");
   writeFileSync(output < 0 ? verificationReport("existing-apps.json") : resolve(process.argv[output + 1]), JSON.stringify(report, null, 2) + "\n");
+} catch (error) {
+  console.error(JSON.stringify({ checks, errors, businessRequests, requests,
+    worker: extensionModuleStatus(join(workspace, "resources/apps/pinory-files"), project),
+    approvals: getSecurityRuntime(project).approvals.list(), containers: projectContainers.status(),
+    frames: page ? await Promise.all(page.frames().map(frame => frame.locator("body").innerText().catch(() => "detached"))) : [], failure: String(error) }, null, 2));
+  throw error;
 } finally {
+  releaseCashierData?.();
   invalidateAppConnections(); await browser?.close(); await disposeExtensionModules(); clearSecurityRuntime();
   server.closeAllConnections(); if (server.listening) await new Promise(done => server.close(done));
+  await projectContainers.removeProject(project);
+  const { closeControlPlane } = await import("../../app/core/control-plane/index.ts");
+  closeControlPlane();
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

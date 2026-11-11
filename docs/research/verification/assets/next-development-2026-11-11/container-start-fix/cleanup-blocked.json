@@ -1,0 +1,10 @@
+{
+  "checkedAt": "2026-11-11T12:43:11.7719328Z",
+  "paths": [
+    "E:/pinory-next-validation/20261111/container-start-fix/runtime/Temp",
+    "E:/pinory-next-validation/20261111/container-start-fix/runtime",
+    "E:/pinory-next-validation/20261111/container-start-fix/restart-backend.mjs",
+    "E:/pinory-next-validation/20261111/container-start-fix/start-fixed-backend.mjs"
+  ],
+  "reason": "Automatic approval rejected the entire cleanup command before execution: blocked by policy"
+}

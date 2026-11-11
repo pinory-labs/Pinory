@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { authorizeExecutionAsync } from "./execution-policy.ts";
+import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { extensionExecutionRequest, prepareExtensionCommand, prepareExtensionPackageForLinuxWorker } from "./extension-environment.ts";
 import { containerNodeRuntime, containerSourcePath, resolveContainerRuntime } from "./security/sandbox/docker.ts";
 import { projectContainerName } from "./security/sandbox/project-containers.ts";
@@ -95,12 +96,37 @@ test("isolated Node Workers use prepared dependencies instead of a bundled host 
       const startup = extensionModuleStatus(packagePath, project).instances[0]?.startup;
       assert.ok(startup?.preparationStages?.some(item => item.stage === "prepared-artifact-reuse"), "cold Worker reuses preparation, not a running process");
       await disposeExtensionModules(packagePath, project);
-      const authorization = await authorizeExecutionAsync({ projectDir: project, source: kind, capability: "command-execute",
+      writeFileSync(join(packagePath, "child.cjs"), "process.stdout.write(JSON.stringify({platform:process.platform,value:'package-child'}));");
+      writeFileSync(entry, `import {join} from 'node:path';import value from 'local-value';
+        export async function read({context}){const child=await context.pinory.security.runCommand({executable:'node',
+          arguments:[join(context.packageDir,'child.cjs')],environment:{language:'node'},constraints:{timeoutMs:15000}});
+          if(child.code!==0)throw Error(child.stderr);return {value,child:JSON.parse(child.stdout)};}`);
+      assert.deepEqual(await call(), { value: "target-dependency", child: { platform: "linux", value: "package-child" } },
+        "prepared Node Workers launch their own package assets through the child command boundary");
+      await disposeExtensionModules(packagePath, project);
+      writeFileSync(entry, "import {unlinkSync} from 'node:fs';import {join} from 'node:path';import value from 'local-value';"
+        + "export function read(){return {value,revision:'updated'};}"
+        + "export function invalidateReceipt({context}){try{unlinkSync(join(context.packageDir,'.pinory-package-ready'));"
+        + "return {removed:true};}catch(error){return {removed:false,code:error.code};}}");
+      const protectedReceipt = await callExtensionModuleJson({ projectDir: project, packagePath,
+        extensionId: manifest.name, extensionKind: kind, entry, handler: "invalidateReceipt", mode: "json",
+        context: { projectDir: project } }, {}) as { removed: boolean; code?: string };
+      assert.equal(protectedReceipt.removed, false, "the actual extension Worker cannot invalidate its prepared package");
+      assert.ok(["EACCES", "EROFS", "EPERM"].includes(protectedReceipt.code ?? ""),
+        "the real package path must be protected, not missing");
+      await disposeExtensionModules(packagePath, project);
+      const authorizeExtension = createExtensionAuthorizer({ cwd: project, agentDir, extensionId: manifest.name,
+        extensionKind: kind, expectedPath: packagePath });
+      const authorization = await authorizeExtension({ projectDir: project, source: kind, capability: "command-execute",
         extensionId: manifest.name, extensionKind: kind, command: "node <prepared-fixture>", constraints: { cwd: project, network: "deny" } });
       const prepared = await prepareExtensionPackageForLinuxWorker({ projectDir: project, packageRoot: packagePath,
         extensionId: manifest.name, extensionKind: kind, authorization });
-      const removed = await runContainerCommand(resolveContainerRuntime()!, ["exec", projectContainerName(project),
-        "/bin/rm", "--", containerSourcePath(prepared.packageRoot, project) + "/.pinory-package-ready"], 10000);
+      const receipt = containerSourcePath(prepared.packageRoot, project) + "/.pinory-package-ready";
+      // Raw docker exec is trusted host-side fault injection outside the
+      // extension's private namespace. Use the preparation owner, not the
+      // Supervisor's default identity, and do not relax production permissions.
+      const removed = await runContainerCommand(resolveContainerRuntime()!, ["exec", "--user", "65532:65532", projectContainerName(project),
+        "/bin/rm", "--", receipt], 10000);
       assert.equal(removed.code, 0, removed.stderr);
       assert.deepEqual(await call(), { value: "target-dependency", revision: "updated" }, "missing receipts are repaired before business code executes");
       const recovered = extensionModuleStatus(packagePath, project).instances[0]?.startup;
@@ -159,9 +185,8 @@ test("Node dependencies survive source updates and switching host/isolated/host 
         assert.equal(value.value, "local-dependency"); assert.equal(value.source, expectedSource);
         assert.equal(value.platform, executionMode === "project-isolated" ? "linux" : process.platform);
         assert.equal(value.project, executionMode === "project-isolated" ? "/workspace" : root);
-        assert.equal(value.cwd, executionMode === "project-isolated"
-          ? "/workspace/" + relative(root, plan.cwd).split(sep).join("/") : plan.cwd,
-          "the transport's host directory must not replace the task's actual working directory");
+        assert.equal(value.cwd, executionMode === "project-isolated" ? "/workspace" : root,
+          "prepared dependencies must not change the project-relative file base");
       };
       const before = "before-" + index, after = "after-" + index++;
       writeFileSync(join(pkg, "run.mjs"), source(before));
@@ -180,7 +205,8 @@ test("Node dependencies survive source updates and switching host/isolated/host 
       t.diagnostic(executionMode + ": source-only preparation completed");
       const sourceUpdateMs = performance.now() - updateStart;
       assert.equal(updated.preparedDependencyModulesRoot, first.preparedDependencyModulesRoot);
-      assert.notEqual(updated.cwd, first.cwd);
+      assert.equal(updated.cwd, first.cwd);
+      assert.notEqual(updated.preparedPackageRoot, first.preparedPackageRoot);
       await execute(updated, after);
       await execute(first, before);
       t.diagnostic(JSON.stringify({ executionMode, preparationMs: Math.round(coldMs), sourceUpdateMs: Math.round(sourceUpdateMs) }));

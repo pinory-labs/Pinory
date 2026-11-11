@@ -9,7 +9,7 @@ const reportDir = resolve(process.argv[2] ?? verificationReport('project-verific
 mkdirSync(reportDir, { recursive: true });
 const summary = { completedAt: "", passed: false, checks: [], tests: {} };
 for (const [name, args] of [
-  ["typecheck", ["node_modules/vue-tsc/bin/vue-tsc.js", "--noEmit"]],
+  ["typecheck", ["node_modules/typescript/bin/tsc", "--noEmit"]],
   ["build-web", ["node_modules/vite/bin/vite.js", "build"]],
   ["build-server", ["esbuild.server.mjs"]],
   ["tests", ["tests/run.mjs"]]

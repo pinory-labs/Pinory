@@ -56,9 +56,9 @@ test("host execution keeps native paths unchanged", () => {
 test("mixed path inputs are rejected when host and execution mounts overlap", () => {
   const mapper = new ExecutionPathMapper("mapped", [
     { source: "/srv/pinory/project", target: "/workspace" },
-    { source: "/workspace/shared", target: "/pinory/shared" }
+    { source: "/workspace/nested", target: "/pinory/auxiliary" }
   ]);
-  assert.equal(mapper.mapPath("/workspace/shared/report.json", "host", "execution"), "/pinory/shared/report.json");
-  assert.equal(mapper.mapPath("/workspace/shared/report.json", "execution", "host"), "/srv/pinory/project/shared/report.json");
-  assert.throws(() => mapper.mapPath("/workspace/shared/report.json", "either", "host"), /belongs to both host and execution mounts/);
+  assert.equal(mapper.mapPath("/workspace/nested/report.json", "host", "execution"), "/pinory/auxiliary/report.json");
+  assert.equal(mapper.mapPath("/workspace/nested/report.json", "execution", "host"), "/srv/pinory/project/nested/report.json");
+  assert.throws(() => mapper.mapPath("/workspace/nested/report.json", "either", "host"), /belongs to both host and execution mounts/);
 });

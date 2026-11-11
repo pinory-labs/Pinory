@@ -103,8 +103,8 @@ test("RunnerWorker preserves stderr and exit status when container stdout closes
   } finally { await worker?.close(); unregister(); f.dispose(); }
 });
 
-test("a newly registered SDK adapter runs without a local ChildProcess or PID and retains strict policy", async () => {
-  const { adapter, calls } = fixture("test-sdk"); const unregister = registerSandboxAdapter(adapter), f = runnerFixture(true);
+test("a newly registered SDK sandbox adapter runs through the common Runner", async () => {
+  const { adapter, calls } = fixture("test-sdk"); const unregister = registerSandboxAdapter(adapter), f = runnerFixture();
   const secretName = "PINORY_TEST_HOST_SECRET_TOKEN", previous = process.env[secretName]; process.env[secretName] = "must-not-inherit";
   try {
     const result = await f.runner.run({ executable: "node", arguments: ["worker.js"], cwd: f.root, principal: f.principal,
@@ -238,54 +238,57 @@ test("a host adapter cannot satisfy strict policy or claim isolation without enf
   try {
     runnerConfigStore.read = () => ({ runtime: "auto", image: "", backend: adapter.id, network: "bridge", dnsServers: [], probeTarget: "" });
     assert.equal(mergeConstraints(f.policy, { capability: "process.exec", operation: "execute", principal: f.principal, constraints: { runner: adapter.id } }).runner, "isolated-strict");
+    assert.equal(mergeConstraints(f.policy, { capability: "process.exec", operation: "execute", principal: f.principal, constraints: { runner: "macos-sandbox" } }).runner, "isolated-strict");
     await assert.rejects(f.runner.run({ executable: "node", principal: f.principal, cwd: f.root, constraints: { runner: adapter.id, network: "deny" } }));
     assert.equal(calls.started, 0);
     assert.throws(() => registerSandboxAdapter(adapter), /duplicate/);
   } finally { runnerConfigStore.read = originalRead; unregister(); f.dispose(); }
 });
 
-test("a saved explicit adapter selection is honored and cannot fall back when unavailable", () => {
-  const f = runnerFixture(), { adapter } = fixture("test-sdk-selected"), unregister = registerSandboxAdapter(adapter);
+test("strict project isolation always uses the container and never falls back", () => {
+  const f = runnerFixture(), container = getSandboxAdapter("container"), linux = getSandboxAdapter("linux-sandbox");
   const store = new RunnerConfigStore(join(f.root, "runner.json"));
   const originalRead = runnerConfigStore.read;
+  const originalContainerDetect = container.detect, originalLinuxDetect = linux.detect;
   try {
-    store.save({ runtime: "auto", image: "", backend: adapter.id });
+    store.save({ runtime: "auto", image: "", backend: "auto" });
     runnerConfigStore.read = () => store.read();
-    assert.equal(resolveBackend("isolated-strict", {}, f.root), adapter.id);
-    adapter.detect = () => ({ available: false, reason: "offline" });
+    container.detect = () => ({ available: true });
+    linux.detect = () => ({ available: true });
+    assert.equal(resolveBackend("isolated-strict", {}, f.root), "container");
+    store.save({ runtime: "auto", image: "", backend: "linux-sandbox" });
+    assert.throws(() => resolveBackend("isolated-strict", {}, f.root), /三端项目隔离统一使用 Docker 容器/);
+    store.save({ runtime: "auto", image: "", backend: "container" });
+    container.detect = () => ({ available: false, reason: "offline" });
     assert.throws(() => resolveBackend("isolated-strict", {}, f.root), /offline/);
     assert.equal(getRunnerCapabilities().find(item => item.backend === "isolated-strict")?.available, false);
-  } finally { runnerConfigStore.read = originalRead; unregister(); f.dispose(); }
+  } finally {
+    container.detect = originalContainerDetect; linux.detect = originalLinuxDetect;
+    runnerConfigStore.read = originalRead; f.dispose();
+  }
 });
 
-test("automatic detection reports missing environments and the setup check keeps the cause readable", async () => {
-  const { adapter, calls } = fixture("test-sdk-unavailable");
-  adapter.label = "Test isolation";
-  adapter.detect = () => ({ available: false, reason: "service is offline" });
-  const unregister = registerSandboxAdapter(adapter), originalRead = runnerConfigStore.read;
-  const builtins = ["container", "linux-sandbox", "macos-sandbox"].map(getSandboxAdapter);
-  const detections = builtins.map(item => item.detect);
+test("missing Docker reports the container setup cause without trying another isolation backend", async () => {
+  const originalRead = runnerConfigStore.read, container = getSandboxAdapter("container"), originalDetect = container.detect;
   try {
     runnerConfigStore.read = () => ({ runtime: "auto", image: "", backend: "auto", network: "bridge", dnsServers: [], probeTarget: "" });
-    for (const item of builtins) item.detect = () => ({ available: false, reason: "not installed" });
+    container.detect = () => ({ available: false, reason: "Docker is offline" });
     assert.throws(() => resolveBackend("isolated-strict", {}, process.cwd()), error => {
       assert.ok(error instanceof RunnerUnavailableError);
-      assert.match(error.reason!, /Test isolation：service is offline/);
+      assert.match(error.reason!, /Docker is offline/);
       return true;
     });
     const status = runnerConfigurationStatus();
     assert.equal(status.strictConfigured, false);
-    assert.match(status.reason!, /Test isolation：service is offline/);
+    assert.match(status.reason!, /Docker is offline/);
     assert.doesNotMatch(status.reason!, /isolated-strict/);
-    runnerConfigStore.read = () => ({ runtime: "auto", image: "", backend: adapter.id, network: "bridge", dnsServers: [], probeTarget: "" });
     const result = await checkSandboxRunner();
     assert.equal(result.ready, false);
     assert.equal(result.stage, "configuration");
-    assert.match(result.message, /service is offline/);
+    assert.match(result.message, /Docker is offline/);
     assert.doesNotMatch(result.message, /isolated-strict/);
-    assert.equal(calls.started, 0, "A failed check must not start a workload or use the host");
   } finally {
-    builtins.forEach((item, index) => { item.detect = detections[index]; });
-    runnerConfigStore.read = originalRead; unregister();
+    container.detect = originalDetect;
+    runnerConfigStore.read = originalRead;
   }
 });

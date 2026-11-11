@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
+import { withProjectAgent } from "./agent-context.ts";
 import { captureOutbound, enableSnapshotCapture, forgetOutbound, inferFromSnapshot, preemptBackground, registerForegroundSession, wantsSnapshot, withBackgroundInference } from "./outbound-snapshot.ts";
 
 const model = { id: "fixture", provider: "fixture", api: "openai-completions", baseUrl: "http://fixture", contextWindow: 100000 } as Parameters<StreamFn>[0];
@@ -54,4 +55,28 @@ test("snapshot text review never executes returned tool calls", async t => {
   captureOutbound(id, { projectDir: "F:/project", model, context: { messages: [] } as unknown as Parameters<StreamFn>[1], options: {}, busy: () => false,
     stream: async () => { const stream = createAssistantMessageEventStream(); stream.push({ type: "done", reason: "stop", message: assistant([{ type: "toolCall", id: "call", name: "danger", arguments: {} }]) }); return stream; } });
   await assert.rejects(inferFromSnapshot("F:/project", { sessionId: id, prompt: "review" }, async () => {}), /未执行任何工具/);
+});
+
+test("same session ID cannot read, clear or preempt another Agent's snapshot", async () => {
+  const projectDir = "F:/same-project", id = "same-session";
+  const run = <T>(agentId: string, action: () => T) => withProjectAgent({ projectDir, projectId: "project", agentId }, action);
+  try {
+    await run("a", async () => {
+      enableSnapshotCapture(projectDir, id, true);
+      captureOutbound(id, { projectDir, model, context: { messages: [] } as unknown as Parameters<StreamFn>[1], options: {}, busy: () => false,
+        stream: async () => { const value = createAssistantMessageEventStream(); value.push({ type: "done", reason: "stop", message: assistant() }); return value; } });
+    });
+    await run("b", async () => {
+      assert.equal(wantsSnapshot(projectDir, id), false);
+      await assert.rejects(inferFromSnapshot(projectDir, { sessionId: id, prompt: "read other's context" }, async () => {}), /UNAVAILABLE/);
+      forgetOutbound(id);
+    });
+    await run("a", async () => {
+      assert.equal(wantsSnapshot(projectDir, id), true);
+      assert.equal((await inferFromSnapshot(projectDir, { sessionId: id, prompt: "review" }, async () => {})).sessionId, id);
+      const pending = withBackgroundInference(projectDir, id, undefined, signal => new Promise<void>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })));
+      run("b", () => preemptBackground(id));
+      preemptBackground(id); await assert.rejects(pending, /前台/);
+    });
+  } finally { for (const agentId of ["a", "b"]) run(agentId, () => forgetOutbound(id)); }
 });

@@ -6,7 +6,6 @@ import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import { discoverApps, setAppAvailable, findAppPackage, prepareAppSettings, applyAppSettings, type AppSettingsPatch } from "../core/apps/registry.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
-import { agentDir } from "../core/paths.ts";
 import { isSettingsRecord } from "../core/extension-settings.ts";
 import { AppConnectionBusy, AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppAssetCapability, getAppConnection, getAppConnectionById, invalidateAppConnections, openAppConnection, subscribeApp, runAppOperation } from "../core/apps/service.ts";
 import { startExtensionWork, readExtensionWork, cancelExtensionWork, captureExtensionOrigin, releaseExtensionOrigin } from "../core/extension-ai.ts";
@@ -200,7 +199,6 @@ export async function handleAppApi(options: {
         const output = await runExtensionConfigPanelProcess({ projectDir: project.path, entryPath, packageDir: resource.path, panel, kind: "app", id: resource.manifest.id,
           dataScopes: resource.manifest.dataScopes, installationScope: resource.scope,
           input: { method: body.method, payload: body.payload, scope, projectDir: project.path, appDir: resource.path, extensionDir: resource.path,
-            agentDir: resource.scope === "project" ? undefined : agentDir,
             config: discoverApps(project.path).find(app => app.packageId === resource.manifest.id)?.config[scope === "global" ? "globalEffective" : "effective"] } });
         json(200, output.trim() ? JSON.parse(output) : { status: "success" });
       }
@@ -334,7 +332,7 @@ export async function handleAppApi(options: {
     } else if (url.pathname === "/api/apps/agent") {
       const connection = getAppConnection(token);
       const owner = { projectDir: connection.projectDir, extensionKind: "app" as const, extensionId: connection.packageId, instanceId: connection.id };
-      const agentOptions = { session: body.session as import("../../resources/extension-runtime/agent-contract.ts").AgentSessionTarget | undefined,
+      const agentOptions = { agentId: body.agentId as string | undefined, session: body.session as import("../../resources/extension-runtime/agent-contract.ts").AgentSessionTarget | undefined,
         output: body.output as "full" | "text" | "final" | undefined, tools: body.tools as false | string[] | undefined };
       if (body.capture === true) {
         json(200, captureExtensionOrigin({ ...owner, ...agentOptions, sessionId: body.sessionId as string | undefined, createSession: body.createSession as boolean | undefined, context: body.context === undefined ? connection.context : body.context }));

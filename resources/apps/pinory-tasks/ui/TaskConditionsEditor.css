@@ -1,0 +1,9 @@
+.task-conditions { border: 1px solid var(--border); border-radius: 6px; }
+.task-conditions > summary { cursor: pointer; padding: 9px 12px; }
+.task-conditions > summary:focus-visible { outline: 2px solid var(--pinory-accent, #3b82f6); outline-offset: 2px; }
+.task-conditions-fields { display: grid; gap: 14px; padding: 0 12px 12px; }
+.task-condition-days { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 0; padding: 8px 0 0; border: 0; min-width: 0; }
+.task-condition-windows { display: grid; gap: 8px; }
+.task-condition-windows strong { font-size: inherit; font-weight: 500; }
+.task-condition-window { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+@media (max-width: 480px) { .task-conditions .settings-grid { grid-template-columns: minmax(0, 1fr); } }

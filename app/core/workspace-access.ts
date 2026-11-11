@@ -1,19 +1,18 @@
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
-import { agentDir, projectWorkspaceAccessFile, resourcesDir } from "./paths.ts";
-import { readJsonFile, writeJsonAtomic } from "./json-file.ts";
+import { agentDir, resourcesDir } from "./paths.ts";
+import { pathKey } from "./path-utils.ts";
+import { controlPlane } from "./control-plane/index.ts";
+import { readProjectSecuritySettings } from "./project-store.ts";
+import type { ShareRepository } from "./control-plane/shares.ts";
 import { canonicalPath } from "./security/resources.ts";
 import { fileReference as projectFileReference, serverFilePath } from "../../resources/extension-runtime/server-files.ts";
-import { createExtensionDataReference, createSharedFileReference, parseExtensionDataReference, parseSharedFileReference, sharedFileReferenceRoot } from "../../resources/extension-runtime/file-references.mjs";
+import { createExtensionDataReference, createSharedFileReference, parseExtensionDataReference, parseSharedFileReference } from "../../resources/extension-runtime/file-references.mjs";
 import { resolveExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
 import { type SharedParticipant, type SharedWorkspaceResource } from "../shared/workspace-access.ts";
-import { listProjects } from "./project-store.ts";
-import { sharedMountTarget } from "./security/sandbox/mount-identity.ts";
-import { ExecutionPathMapper } from "../../resources/extension-runtime/execution-paths.mjs";
 
-type Store = { resources: SharedWorkspaceResource[] };
-type SharedInput = { id?: string; revision?: number; name: string; path: string; participants: SharedParticipant[]; collaborationTaskId?: string };
+type SharedInput = { id?: string; revision?: number; name: string; path: string; participants: Array<Omit<SharedParticipant,'state'>>; collaborationTaskId?: string };
 type SharedGrant = { resource: SharedWorkspaceResource; root: string; access: "read" | "write" };
 export type WorkspaceFileIdentity = { extensionId?: string; extensionKind?: "app" | "plugin" | "skill"; extensionAgentDir?: string;
   extensionDataScopes?: readonly ("project" | "global" | "system")[]; extensionInstallationScope?: "system" | "global" | "project" };
@@ -21,57 +20,15 @@ export type WorkspaceFileReferenceContext = {
   reference(path: string): string;
   resolve(value: string, allowMissing?: boolean): string;
 };
-export type WorkspaceSharedMount = { source: string; target: string; access: "read" | "write"; referenceRoot: string };
-const empty = (): Store => ({ resources: [] });
 const projectKey = (path: string) => canonicalPath(path);
 const privateSegment = (path: string) => path.split(/[\\/]/).some(part => [".pi", ".git"].includes(part.toLowerCase()));
 
-/** Project-owned sharing records. Reads aggregate registered projects. */
+/** Project-owned grants queried through the host control plane, never project files. */
 export class WorkspaceAccessStore {
-  private readonly cache = new Map<string, { signature: string; store: Store }>();
   private readonly ownerWrites = new Map<string, Promise<void>>();
-  private readonly fileForProject: (projectDir: string) => string;
-  private readonly projectDirectories: () => string[];
-
-  constructor(fileForProject: string | ((projectDir: string) => string), projectDirectories: () => string[] = () => []) {
-    this.fileForProject = typeof fileForProject === "string" ? () => fileForProject : fileForProject;
-    this.fixedFile = typeof fileForProject === "string";
-    this.projectDirectories = projectDirectories;
-  }
-
-  private readonly fixedFile: boolean;
-
-  private directories(extra?: string): string[] {
-    if (this.fixedFile) return [extra ?? ""];
-    const values = [...this.projectDirectories(), ...(extra ? [extra] : [])];
-    const seen = new Set<string>();
-    return values.filter(value => {
-      const key = projectKey(value);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }
-
-  private read(projectDir: string): Store {
-    const file = this.fileForProject(projectDir);
-    const stat = existsSync(file) ? statSync(file) : undefined;
-    const signature = stat ? `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : "missing";
-    const cached = this.cache.get(file);
-    if (cached?.signature === signature) return cached.store;
-    const data = readJsonFile(file) as Store | undefined;
-    if (data && !Array.isArray(data.resources)) throw new Error("共享设置无效");
-    const store = data ? { resources: data.resources } : empty();
-    this.cache.set(file, { signature, store });
-    return store;
-  }
-
-  private change(projectDir: string, change: (data: Store) => void) {
-    const file = this.fileForProject(projectDir), data = structuredClone(this.read(projectDir));
-    change(data);
-    writeJsonAtomic(file, data);
-    this.cache.delete(file);
-  }
+  private get repository(): ShareRepository { return this.store ?? controlPlane().shares; }
+  private readonly store?: ShareRepository;
+  constructor(store?: ShareRepository) { this.store = store; }
 
   private async withOwnerWrite<T>(owner: string, operation: () => Promise<T>): Promise<T> {
     const key = projectKey(owner), previous = this.ownerWrites.get(key) ?? Promise.resolve();
@@ -86,23 +43,18 @@ export class WorkspaceAccessStore {
     }
   }
 
-  private findResource(id: string, extra?: string): { owner: string; resource: SharedWorkspaceResource } | undefined {
-    for (const owner of this.directories(extra)) {
-      const resource = this.read(owner).resources.find(item => item.id === id);
-      if (resource) return { owner, resource };
-    }
-    return undefined;
+  private findResource(id: string): { owner: string; resource: SharedWorkspaceResource } | undefined {
+    return this.repository.find(id);
   }
 
-  list(projectDir?: string): SharedWorkspaceResource[] {
-    return this.directories(projectDir).flatMap(owner => this.read(owner).resources
-      .filter(item => !projectDir || projectKey(owner) === projectKey(projectDir)
-        || item.participants.some(p => projectKey(p.projectPath) === projectKey(projectDir)))
-      .map(item => structuredClone(item)));
+  list(projectDir?: string, page?: { offset: number; limit: number }): SharedWorkspaceResource[] {
+    return this.repository.list(projectDir, page);
   }
 
-  private upsert(data: Store, input: SharedInput): SharedWorkspaceResource {
-    if (typeof input.name !== "string" || !input.name.trim() || input.name.length > 100 || !Array.isArray(input.participants) || !input.participants.length || input.participants.length > 64) throw new Error("请填写共享名称并选择参与项目");
+  owned(projectDir: string): SharedWorkspaceResource[] { return this.repository.owned(projectDir); }
+
+  private upsert(previous: SharedWorkspaceResource | undefined, input: SharedInput, owner: string): SharedWorkspaceResource {
+    if (typeof input.name !== "string" || !input.name.trim() || input.name.length > 100 || !Array.isArray(input.participants) || !input.participants.length || input.participants.length > 101) throw new Error("请填写共享名称并选择参与项目");
     const path = serverFilePath(process.cwd(), input.path);
     const stat = statSync(path); if (!stat.isFile() && !stat.isDirectory()) throw new Error("请选择普通文件或文件夹");
     const seen = new Set<string>();
@@ -110,80 +62,72 @@ export class WorkspaceAccessStore {
       if (!p || typeof p.projectId !== "string" || !p.projectId || typeof p.projectPath !== "string" || !["read", "edit"].includes(p.access) || seen.has(p.projectId)) throw new Error("共享参与项目无效");
       seen.add(p.projectId); serverFilePath(process.cwd(), p.projectPath);
     }
-    const previous = input.id ? data.resources.find(r => r.id === input.id) : undefined;
     if (input.id && !previous) throw new Error("共享已停止，请刷新列表");
     if (previous && (previous.revision !== input.revision || canonicalPath(previous.path) !== canonicalPath(path))) throw new Error("共享设置已变化，请刷新后重试");
-    if (!previous && data.resources.length >= 256) throw new Error("共享位置数量已满");
-    if (!previous && data.resources.some(r => canonicalPath(r.path) === canonicalPath(path) && r.collaborationTaskId === input.collaborationTaskId)) throw new Error("这个原件已经共享，请修改现有共享");
-    const saved: SharedWorkspaceResource = { id: previous?.id ?? randomUUID(), name: input.name.trim(), path, type: stat.isDirectory() ? "folder" : "file", rootIdentity: rootIdentity(path, stat.isDirectory()), participants: structuredClone(input.participants), revision: (previous?.revision ?? 0) + 1, updatedAt: Date.now(), collaborationTaskId: previous?.collaborationTaskId ?? input.collaborationTaskId };
-    data.resources = [...data.resources.filter(r => r.id !== saved.id), saved];
+    const saved: SharedWorkspaceResource = { id: previous?.id ?? randomUUID(), name: input.name.trim(), path, type: stat.isDirectory() ? "folder" : "file", rootIdentity: rootIdentity(path, stat.isDirectory()), participants: input.participants.map(member => {
+      const before = previous?.participants.find(p => p.projectId === member.projectId);
+      const state = projectKey(member.projectPath) === projectKey(owner) ? 'accepted' : before && before.access === member.access && before.recipientId === member.recipientId ? before.state : 'pending';
+      return { ...member, state };
+    }), revision: (previous?.revision ?? 0) + 1, updatedAt: Date.now(), collaborationTaskId: previous?.collaborationTaskId ?? input.collaborationTaskId };
     return saved;
   }
 
   async save(projectDir: string, input: SharedInput): Promise<SharedWorkspaceResource> {
-    const existing = input.id ? this.findResource(input.id, projectDir) : undefined;
+    const existing = input.id ? this.findResource(input.id) : undefined;
     if (input.id && !existing) throw new Error("共享已停止，请刷新列表");
     if (existing && projectKey(existing.owner) !== projectKey(projectDir)) throw new Error("共享由来源项目管理");
     const owner = existing?.owner ?? projectDir;
     return await this.withOwnerWrite(owner, async () => {
-      const current = input.id ? this.findResource(input.id, projectDir) : undefined;
+      const current = input.id ? this.findResource(input.id) : undefined;
       if (input.id && !current) throw new Error("共享已停止，请刷新列表");
       if (current && projectKey(current.owner) !== projectKey(owner)) throw new Error("共享由来源项目管理");
       let saved!: SharedWorkspaceResource;
-      this.change(owner, data => { saved = this.upsert(data, input); });
+      const id = input.id ?? randomUUID();
+      this.repository.mutate(owner, id, previous => { saved = this.upsert(previous, input, owner); saved.id = id; return saved; });
       return saved;
     });
   }
 
   async remove(projectDir: string, id: string, revision: number): Promise<void> {
-    const existing = this.findResource(id, projectDir);
+    const existing = this.findResource(id);
     if (!existing || projectKey(existing.owner) !== projectKey(projectDir)) throw new Error("共享由来源项目管理");
     await this.withOwnerWrite(existing.owner, async () => {
-      const current = this.findResource(id, projectDir);
+      const current = this.findResource(id);
       if (!current || projectKey(current.owner) !== projectKey(existing.owner)) throw new Error("共享由来源项目管理");
-      this.change(current.owner, data => {
-        const item = data.resources.find(r => r.id === id);
+      this.repository.mutate(current.owner, id, item => {
         if (!item || item.revision !== revision) throw new Error("共享设置已变化，请刷新后重试");
-        data.resources = data.resources.filter(r => r.id !== id);
+        return undefined;
       });
     });
   }
 
-  /** The caller must authorize the source file before invoking this host-only method. */
-  async deliverFile(taskId: string, path: string, participants: SharedParticipant[], sourceProjectDir: string) {
-    return (await this.deliverFiles(taskId, [{ path, participants }], sourceProjectDir))[0]!;
+  async respond(projectDir: string, id: string, revision: number, state: 'accepted' | 'declined'): Promise<void> {
+    const existing = this.findResource(id);
+    if (!existing || projectKey(existing.owner) === projectKey(projectDir)) throw new Error('共享邀请不存在');
+    await this.withOwnerWrite(existing.owner, async () => this.repository.mutate(existing.owner, id, resource => {
+      const member = resource?.participants.find(item => projectKey(item.projectPath) === projectKey(projectDir));
+      if (!resource || !member) throw new Error('共享邀请不存在');
+      if (member.state === state) return resource;
+      if (resource.revision !== revision) throw new Error('共享设置已变化，请刷新后重试');
+      member.state = state; resource.revision++; resource.updatedAt = Date.now();
+      return resource;
+    }));
   }
 
-  /** Validate the complete batch before persisting any delivery permission. */
-  async deliverFiles(taskId: string, deliveries: Array<{ path: string; participants: SharedParticipant[] }>, sourceProjectDir: string): Promise<SharedWorkspaceResource[]> {
-    const saved: SharedWorkspaceResource[] = [];
-    if (!deliveries.length) return saved;
-    for (const { path } of deliveries) {
-      if (privateSegment(path)) throw new Error("协作投递不能包含宿主状态、凭据或内部目录");
-    }
-    return await this.withOwnerWrite(sourceProjectDir, async () => {
-      this.change(sourceProjectDir, data => {
-        for (const { path, participants } of deliveries) {
-          const existing = data.resources.find(r => r.collaborationTaskId === taskId && canonicalPath(r.path) === canonicalPath(path));
-          const merged = new Map((existing?.participants ?? []).map(p => [p.projectId, p]));
-          for (const p of participants) { const old = merged.get(p.projectId); merged.set(p.projectId, { ...p, access: old?.access === "edit" ? "edit" : p.access }); }
-          saved.push(this.upsert(data, { id: existing?.id, revision: existing?.revision, name: basename(path), path, participants: [...merged.values()], collaborationTaskId: taskId }));
-        }
-      });
-      return saved;
-    });
-  }
-
-  async removeDeliveries(taskId: string, sourceProjectDir: string): Promise<void> {
-    await this.withOwnerWrite(sourceProjectDir, async () => {
-      if (!this.read(sourceProjectDir).resources.some(resource => resource.collaborationTaskId === taskId)) return;
-      this.change(sourceProjectDir, data => { data.resources = data.resources.filter(r => r.collaborationTaskId !== taskId); });
-    });
+  async reinvite(projectDir: string, id: string, revision: number, recipientId: string): Promise<void> {
+    await this.withOwnerWrite(projectDir, async () => this.repository.mutate(projectDir, id, resource => {
+      if (!resource || resource.revision !== revision) throw new Error('共享设置已变化，请刷新后重试');
+      const member = resource.participants.find(item => item.recipientId === recipientId);
+      if (!member) throw new Error('接收者不存在');
+      if (member.state === 'pending') return resource;
+      member.state = 'pending'; resource.revision++; resource.updatedAt = Date.now();
+      return resource;
+    }));
   }
 
   sharedAccess(projectDir: string, value: string): "read" | "write" | undefined {
     const path = canonicalPath(value, projectDir);
-    return sharedGrantAccess(this.grants(projectDir), path);
+    return sharedGrantAccess(this.grants(projectDir, path), path);
   }
 
   /**
@@ -193,7 +137,10 @@ export class WorkspaceAccessStore {
    */
   fileReferenceContext(projectDir: string, identity: WorkspaceFileIdentity = {}): WorkspaceFileReferenceContext {
     const projectRoot = resolve(projectDir);
-    const grants = this.grants(projectDir);
+    const hostUnrestricted = readProjectSecuritySettings(projectDir).executionMode === "host-unrestricted";
+    const grantViews = new Map<string, SharedGrant[]>();
+    let resources: SharedWorkspaceResource[] | undefined;
+    const grantsFor = (path: string) => { let grants = grantViews.get(path); if (!grants) { grants = this.grants(projectDir, path, resources ??= this.list(projectDir)); grantViews.set(path, grants); } return grants; };
     const data = identity.extensionId && identity.extensionKind
       ? resolveExtensionDataDirectories({ projectDir, id: identity.extensionId, kind: identity.extensionKind,
         agentDir: identity.extensionAgentDir ?? agentDir, resourcesDir, dataScopes: identity.extensionDataScopes,
@@ -211,7 +158,7 @@ export class WorkspaceAccessStore {
       return undefined;
     };
     const sharedPathReference = (path: string) => {
-      const match = grants.filter(grant => {
+      const match = grantsFor(path).filter(grant => {
         const child = relative(grant.root, path);
         return grant.resource.type === "file" ? child === "" : !isAbsolute(child) && child !== ".." && !child.startsWith(".." + sep);
       }).sort((a, b) => b.root.length - a.root.length)[0];
@@ -226,7 +173,7 @@ export class WorkspaceAccessStore {
         return projectFileReference(projectRoot, path);
       const sharedReference = sharedPathReference(path);
       if (sharedReference) return sharedReference;
-      if (identity.extensionId) throw new Error("扩展文件必须位于当前项目、自己的数据目录或已授权的共享位置");
+      if (identity.extensionId && !hostUnrestricted) throw new Error("扩展文件必须位于当前项目、自己的数据目录或已授权的共享位置");
       return projectFileReference(projectRoot, path);
     };
     const resolveReference = (value: string, allowMissing = false) => {
@@ -241,7 +188,8 @@ export class WorkspaceAccessStore {
       }
       const sharedReference = parseSharedFileReference(value);
       if (sharedReference) {
-        const grant = grants.find(item => item.resource.id === sharedReference.id);
+        const resource = this.findResource(sharedReference.id)?.resource;
+        const grant = resource ? this.grants(projectDir, resource.path, [resource]).find(item => item.resource.id === sharedReference.id) : undefined;
         if (!grant) throw new Error("共享文件引用已失效或当前项目无权访问");
         if (grant.resource.type === "file" && sharedReference.relativePath) throw new Error("共享文件引用不能包含子路径");
         return serverFilePath(grant.root, sharedReference.relativePath || ".", allowMissing);
@@ -250,7 +198,7 @@ export class WorkspaceAccessStore {
       if (identity.extensionId) {
         const relativeProject = relative(projectRoot, path);
         const inProject = !isAbsolute(relativeProject) && relativeProject !== ".." && !relativeProject.startsWith(".." + sep);
-        if (!inProject && !dataPathReference(path) && !sharedPathReference(canonicalPath(path)))
+        if (!hostUnrestricted && !inProject && !dataPathReference(path) && !sharedPathReference(canonicalPath(path)))
           throw new Error("扩展文件必须位于当前项目、自己的数据目录或已授权的共享位置");
       }
       return path;
@@ -269,17 +217,18 @@ export class WorkspaceAccessStore {
   }
 
   /** A fresh, validated snapshot for one operation, never a permission cache. */
-  private grants(projectDir: string): SharedGrant[] {
-    const project = projectKey(projectDir);
+  private grants(projectDir: string, target?: string, resources = this.list(projectDir)): SharedGrant[] {
+    const project = pathKey(resolve(projectDir));
     const projects = new Map<string, string>();
     const grants: SharedGrant[] = [];
-    for (const resource of this.list(projectDir)) {
+    for (const resource of resources) {
+      if (target) { const child = relative(resolve(resource.path), resolve(target)); if (resource.type === "file" ? child !== "" : isAbsolute(child) || child === ".." || child.startsWith(".." + sep)) continue; }
       const member = resource.participants.find(p => {
         let key = projects.get(p.projectPath);
-        if (!key) { key = projectKey(p.projectPath); projects.set(p.projectPath, key); }
+        if (!key) { key = pathKey(resolve(p.projectPath)); projects.set(p.projectPath, key); }
         return key === project;
       });
-      if (!member) continue;
+      if (!member || member.state !== 'accepted') continue;
       try {
         const root = serverFilePath(projectDir, resource.path), stat = statSync(root);
         if ((resource.type === "folder" ? !stat.isDirectory() : !stat.isFile())
@@ -291,38 +240,9 @@ export class WorkspaceAccessStore {
   }
 
   roots(projectDir: string, write = false): string[] {
-    const grants = this.grants(projectDir);
-    return grants.filter(grant => !write || sharedGrantAccess(grants, grant.root) === "write").map(grant => grant.resource.path);
-  }
-
-  /** Host paths and the stable virtual targets used by isolated runners. */
-  mounts(projectDir: string): WorkspaceSharedMount[] {
-    return this.mountsFromGrants(this.grants(projectDir));
-  }
-
-  private mountsFromGrants(grants: SharedGrant[]): WorkspaceSharedMount[] {
-    const merged = new Map<string, WorkspaceSharedMount>();
-    for (const grant of grants) {
-      // Resolve overlapping read/edit grants against this same snapshot.
-      const access = sharedGrantAccess(grants, grant.root)!;
-      const source = resolve(grant.resource.path), key = grant.root;
-      const previous = merged.get(key);
-      if (!previous || previous.access !== "write" && access === "write")
-        merged.set(key, { source, target: sharedMountTarget(source), access, referenceRoot: sharedFileReferenceRoot(grant.resource.id) });
-    }
-    return [...merged.values()].sort((a, b) => a.target.localeCompare(b.target) || a.source.localeCompare(b.source));
-  }
-
-  /** Translate a virtual shared mount only while its project grant is current. */
-  hostPathFromMount(projectDir: string, value: string): { path: string; access: "read" | "write" } | undefined {
-    const normalized = value.replaceAll("\\", "/");
-    if (!normalized.startsWith("/")) return;
-    const grants = this.grants(projectDir), mounts = this.mountsFromGrants(grants);
-    const path = new ExecutionPathMapper("mapped", mounts).mapPath(normalized, "execution", "host");
-    if (!path) return;
-    const canonical = canonicalPath(path);
-    const access = sharedGrantAccess(grants, canonical);
-    return access ? { path, access } : undefined;
+    // Registry metadata only. The selected target is validated by sharedAccess.
+    const project = pathKey(resolve(projectDir));
+    return this.list(projectDir).filter(resource => resource.participants.some(member => member.state === 'accepted' && pathKey(resolve(member.projectPath)) === project && (!write || member.access === "edit"))).map(resource => resource.path);
   }
 
 }
@@ -339,10 +259,7 @@ function sharedGrantAccess(grants: SharedGrant[], path: string): "read" | "write
     return access;
 }
 
-export const workspaceAccess = new WorkspaceAccessStore(
-  projectWorkspaceAccessFile,
-  () => listProjects().map(project => project.path)
-);
+export const workspaceAccess = new WorkspaceAccessStore();
 
 /** Only logical shared resources are added; neighbouring project files stay private. */
 export function projectBusinessRoots(projectDir: string) { return [resolve(projectDir), ...workspaceAccess.roots(projectDir)]; }

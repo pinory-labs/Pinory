@@ -1,0 +1,72 @@
+{
+  "passed": true,
+  "checks": [
+    "Disabled memory retains its form without loading a failing business panel; switch order and single project configuration are correct",
+    "The real form displays layered values and saves only project differences without rewriting global defaults",
+    "A transient unavailable response recovers through the real API and clears its stale error without a browser refresh",
+    "Real memory panel isolates two Agents and restores unsaved Agent drafts without crossing identity",
+    "Production memory API and Worker persist both memory files; switching content preserves drafts, pending and history stay project-bound",
+    "App and plugin settings use the same switch order and layered form; both save only project differences",
+    "Real session cache summary retains 80% from reported usage, lists one missing record, and aligns right on mobile"
+  ],
+  "errors": [],
+  "memoryApiCalls": [
+    {
+      "action": "status",
+      "scope": "agent"
+    },
+    {
+      "action": "status",
+      "scope": "agent"
+    },
+    {
+      "action": "status",
+      "scope": "agent"
+    },
+    {
+      "action": "status",
+      "scope": "agent"
+    },
+    {
+      "action": "save",
+      "scope": "agent"
+    },
+    {
+      "action": "status",
+      "scope": "agent"
+    },
+    {
+      "action": "status",
+      "scope": "agent"
+    },
+    {
+      "action": "save",
+      "scope": "agent"
+    },
+    {
+      "action": "status",
+      "scope": "agent"
+    },
+    {
+      "action": "save",
+      "scope": "global"
+    },
+    {
+      "action": "status",
+      "scope": "global"
+    },
+    {
+      "action": "save",
+      "scope": "project"
+    },
+    {
+      "action": "status",
+      "scope": "project"
+    },
+    {
+      "action": "status",
+      "scope": "project"
+    }
+  ],
+  "modelCalls": 0
+}

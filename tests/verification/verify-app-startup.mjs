@@ -6,10 +6,10 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { join, resolve } from 'node:path';
 import { build as buildUi } from 'esbuild';
 import { build as buildHost } from 'vite';
-import vue from '@vitejs/plugin-vue';
+import { hostUiPlugins } from '../../scripts/host-ui-plugins.mjs';
 import { chromium } from 'playwright';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
-import { verificationTemp } from './context.mjs';
+import { verificationTemp, verificationReport, verificationBrowserExecutable } from './context.mjs';
 
 const workspace = resolve(import.meta.dirname, '../..');
 const root = mkdtempSync(join(verificationTemp(), 'pinory-app-startup-races-'));
@@ -23,7 +23,10 @@ const { readJsonBody } = await import('../../app/server/http.ts');
 const { getAppConnection, listAppViews, invalidateAppConnections } = await import('../../app/core/apps/service.ts');
 const { writeProjectRuntimeSettings } = await import('../../app/core/project-settings.ts');
 const { platformCapabilities } = await import('../../app/core/platform-capabilities.ts');
-writeProjectRuntimeSettings(project, { approvalMode: 'trusted' });
+// This race fixture hosts its mock MCP server and file gates in this process.
+// Its loopback address is a host endpoint, not a service inside a project container.
+// Supervisor/MCP execution is covered by runtime-sdk.integration and runtime examples.
+writeProjectRuntimeSettings(project, { approvalMode: 'trusted', executionMode: 'host-unrestricted' });
 let origin, browser, page, gate, capabilityGate, denyCapabilities = false, capabilityRequests = 0, pageRequests = 0, mcpRequests = 0, failures = 0, discoveries = 0, resourceReads = 0;
 let legacyStartup = false;
 const checks = [], errors = [];
@@ -73,18 +76,21 @@ const server = createServer(async (request, response) => {
     if (await handleAppApi({ request, response, url, findProject: id => id === 'test' ? { id, path: project } : undefined, readBody: async req => {
       const body = await readJsonBody(req);
       if (legacyStartup && url.pathname === '/api/apps/open') delete body.includeStartup;
+      // Each scenario deliberately starts cold. Ordinary warm UI close is
+      // covered by workspace/recovery; this fixture exercises fresh handshakes.
+      if (url.pathname === '/api/apps/close') body.keepWarm = false;
       return body;
     } })) return;
-    if (url.pathname === '/') { response.writeHead(200, { 'content-type': 'text/html' }).end('<div id="root"></div><script type="module" src="/host.js"></script>'); return; }
-    if (url.pathname !== '/host.js') { response.writeHead(404).end(); return; }
-    response.writeHead(200, { 'content-type': 'text/javascript' }).end(readFileSync(join(root, 'host/host.js')));
+    if (url.pathname === '/') { response.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
+    if (!['/host.js', '/host.css'].includes(url.pathname)) { response.writeHead(404).end(); return; }
+    response.writeHead(200, { 'content-type': url.pathname.endsWith('.css') ? 'text/css' : 'text/javascript' }).end(readFileSync(join(root, 'host', url.pathname.slice(1))));
   } catch (error) { if (!response.headersSent) response.writeHead(500); response.end(String(error)); }
 });
 server.on('upgrade', (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
 const wait = async (fn, description) => { const end = Date.now() + 20000; while (!await fn()) { assert.ok(Date.now() < end, description); await new Promise(done => setTimeout(done, 30)); } };
 const check = name => { checks.push(name); console.log('PASS', name); };
 try {
-  await buildHost({ configFile: false, plugins: [vue()], build: { outDir: join(root, 'host'), rollupOptions: { input: join(workspace, 'tests/fixtures/app-recovery-host.ts'), output: { entryFileNames: 'host.js' } } }, logLevel: 'warn' });
+  await buildHost({ configFile: false, plugins: hostUiPlugins(), build: { outDir: join(root, 'host'), rollupOptions: { input: join(workspace, 'tests/fixtures/app-recovery-host.ts'), output: { entryFileNames: 'host.js', assetFileNames: 'host.[ext]' } } }, logLevel: 'warn' });
   await buildUi({ entryPoints: [join(workspace, 'tests/fixtures/app-startup-client.ts')], outfile: join(packageDir, 'client.js'), bundle: true, format: 'esm', platform: 'browser', target: 'es2022', logLevel: 'silent' });
   writeFileSync(join(packageDir, 'index.html'), html('entry'));
   writeFileSync(join(packageDir, 'no-data.html'), html('no-data'));
@@ -99,7 +105,8 @@ try {
   await new Promise(done => server.listen(0, '127.0.0.1', done)); origin = `http://127.0.0.1:${server.address().port}`;
   writeFileSync(join(packageDir, 'app.json'), JSON.stringify({ id: 'startup', serverApis: { state: { entry: './http.mjs', handler: 'handle', transport: 'http' } }, mcp: { servers: { main: { transport: 'streamable-http', protocolVersion: '2026-07-28', url: origin + '/mcp' } } },
     apps: ['first', 'second', 'dynamic', 'blocked', 'no-data'].map(id => ({ id, label: id, entry: id === 'no-data' ? 'no-data.html' : 'index.html', ...(id !== 'dynamic' ? { uiSource: 'entry' } : {}), ...(id === 'blocked' ? { hostCapabilities: { required: ['files'] } } : {}), instanceScope: 'project', server: 'main', resourceUri: 'ui://startup/main.html' })) }));
-  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
+  const executablePath = verificationBrowserExecutable();
+  browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   page = await browser.newPage();
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin); await page.waitForFunction(() => window.recoveryHost);
@@ -258,12 +265,20 @@ try {
   assert.equal(listAppViews(project).length, 0);
   check('Package changes preserve the old draft and a fresh open loads the updated UI');
   assert.deepEqual(errors, []);
-  writeFileSync(join(workspace, 'reports/app-startup-stability-2026-10-24.json'), JSON.stringify({ passed: true, checks, errors, discoveries, mcpRequests, resourceReads, root }, null, 2));
+  const report = { passed: true, executionMode: 'host-unrestricted', checks, errors, discoveries, mcpRequests, resourceReads };
+  const output = process.argv.indexOf('--output');
+  writeFileSync(output < 0 ? verificationReport('app-startup.json') : resolve(process.argv[output + 1]), JSON.stringify(report, null, 2));
+  console.log(JSON.stringify(report, null, 2));
 } catch (error) {
   const frames = page ? await Promise.all(page.frames().map(frame => frame.locator('body').innerText().catch(() => 'detached'))) : [];
-  writeFileSync(join(workspace, 'reports/app-startup-stability-failure-2026-10-24.json'), JSON.stringify({ checks, errors, discoveries, failures, mcpRequests, resourceReads, frames, error: error.stack }, null, 2));
+  console.error(JSON.stringify({ checks, errors, discoveries, failures, mcpRequests, resourceReads, frames, error: error.stack }, null, 2));
   throw error;
 } finally {
   invalidateAppConnections(); await browser?.close();
   server.closeAllConnections(); await new Promise(done => server.close(done));
+  const { disposeExtensionModules } = await import('../../app/core/extension-module-host.ts');
+  const { clearSecurityRuntime } = await import('../../app/core/security/runtime.ts');
+  const { closeControlPlane } = await import('../../app/core/control-plane/index.ts');
+  await disposeExtensionModules(); clearSecurityRuntime(); closeControlPlane();
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

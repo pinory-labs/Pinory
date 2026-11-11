@@ -8,7 +8,7 @@
 
 将 `app.json`、`ui.html`、构建好的 `client.mjs`、`backend.py` 放入项目 `.pi/apps/http-process-example/`，也可安装在允许的全局/系统层。首次业务请求使用共享 Python `3.12`；数据保存在该项目分配给 App 的目录中，不写安装包。完整规则见[跨语言后端合同](../../extension-backends.md)。
 
-也可在仓库中运行 `node scripts/package-app.mjs docs/examples/http-process-app <新的输出目录> --skip-ui-build` 生成可移动安装包（先执行上面的前端构建）。宿主打包器不会将 `serverApis.process` 当作 JavaScript 模块打包，解释器入口、依赖锁及原生成品必须随包携带。
+也可在仓库中运行 `node scripts/package-app.mjs docs/examples/http-process-app <新的输出目录> --skip-ui-build` 生成可移动安装包（先执行上面的前端构建）。清单用 `process.entry` 指向包内启动文件，例如 `./backend.py`；需要解释器时用 `command` 指定。业务进程仍以项目根为工作目录，入口定位不依赖工作目录。宿主打包器会验证入口、依赖锁及原生成品随包携带。
 
 UI 按“计算”直接向 `business/calculate` 发 HTTP 请求。Agent 调用 `calculate` 时，官方 MCP 适配器向同一个接口发 POST，并校验声明的 JSON Schema。在相同有效权限边界下两者共用一个后端。`/host` 演示后端通过 Host API 读取已绑定的身份和数据路径；这不需要业务端自己连接 MCP。
 
@@ -27,9 +27,9 @@ UI 按“计算”直接向 `business/calculate` 发 HTTP 请求。Agent 调用 
 发布清单将 `serverApis.business.process` 改为：
 
 ```json
-{ "command": "./bin/backend-{platform}-{arch}{exe}" }
+{ "entry": "./bin/backend-{platform}-{arch}{exe}" }
 ```
 
-发布包携带对应成品，移除 Python 的 `environment` 和 `args`；最终用户运行成品不会安装 Go。Windows/Linux/macOS、x64/arm64 是不同的目标，不能只重命名文件假装跨平台。前端与 MCP 工具声明完全相同。
+发布包携带对应成品，移除 Python 的 `command` 和 `environment`；最终用户运行成品不会安装 Go。Windows/Linux/macOS、x64/arm64 是不同的目标，不能只重命名文件假装跨平台。前端与 MCP 工具声明完全相同。
 
 原生语言是业务执行方式，当前 UI 仍为 Web。原生桌面窗口及游戏串流没有在此示例中实现。

@@ -1,0 +1,15 @@
+{
+  "removedVolumes": [
+    "pinory-extension-data-661c3cd0-b109903d969bfd4101e1",
+    "pinory-extension-data-daa0613f-770f64dfd8ad37801153",
+    "pinory-extension-data-daa0613f-c4c20a736ede06ebf0b2",
+    "pinory-extension-data-daa0613f-c8afb9f6711e12d9c9b1"
+  ],
+  "removedFailedFixture": "/tmp/pinory-connections-final.Aju3B6",
+  "protectedProjects": [
+    "0d780926b1920c94257d",
+    "ca0a4516aa46ae2e60d3",
+    "f8263bed21e30dd2d39d"
+  ],
+  "rule": "Exact targets checked for container references; no live userdata or services modified"
+}

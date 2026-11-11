@@ -1,0 +1,46 @@
+{
+  "platform": "win32",
+  "node": "v22.21.1",
+  "bytesPerRead": 1048576,
+  "coldMs": 119.96179999999998,
+  "warm": {
+    "count": 64,
+    "p50Ms": 3.998999999999967,
+    "p95Ms": 7.4418999999999755
+  },
+  "active": {
+    "workers": 1,
+    "busy": 0,
+    "cursors": 0,
+    "retiring": 0
+  },
+  "idle": {
+    "workers": 0,
+    "busy": 0,
+    "cursors": 0,
+    "retiring": 0
+  },
+  "before": {
+    "rss": 63160320,
+    "heapTotal": 11976704,
+    "heapUsed": 9476184,
+    "external": 9734065,
+    "arrayBuffers": 1065243
+  },
+  "after": {
+    "rss": 90329088,
+    "heapTotal": 14073856,
+    "heapUsed": 9184776,
+    "external": 17074097,
+    "arrayBuffers": 16627
+  },
+  "idleMemory": {
+    "rss": 64405504,
+    "heapTotal": 10928128,
+    "heapUsed": 9206760,
+    "external": 9734065,
+    "arrayBuffers": 16627
+  },
+  "forcedGC": false,
+  "idleMsOverride": false
+}

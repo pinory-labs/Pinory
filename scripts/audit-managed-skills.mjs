@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
+import { openControlPlane } from "../app/core/control-plane/index.ts";
 import { resolveRuntimeLayout } from "../resources/extension-runtime/runtime-environment.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -13,14 +14,12 @@ function addExtensionsAt(base) {
 }
 addExtensionsAt(join(root, "resources"));
 addExtensionsAt(agent);
-const projects = new Set(existsSync(home) ? readdirSync(home, { withFileTypes: true })
-  .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith("."))
-  .map(entry => join(home, entry.name)) : []);
-const registry = join(home, "projects.json");
-if (existsSync(registry)) {
-  for (const project of JSON.parse(readFileSync(registry, "utf8").replace(/^\uFEFF/, "")).projects ?? []) {
-    if (typeof project.path === "string") projects.add(resolve(project.path));
-  }
+const databaseFile = join(home, ".pi/pinory/control.sqlite");
+const projects = new Set();
+if (existsSync(databaseFile)) {
+  const plane = openControlPlane(databaseFile);
+  try { for (const project of plane.projects.list()) projects.add(project.path); }
+  finally { plane.database.close(); }
 }
 for (const project of projects) {
   const pi = join(project, ".pi");
@@ -58,7 +57,7 @@ for (const dir of new Set(scopes)) {
       openclawReferences: /openclaw/i.test(body) });
   }
 }
-const report = { piVersion: "1.0.0", generatedAt: new Date().toISOString(), plugins, apps, skills, diagnostics };
+const report = { piVersion: "1.4.0", generatedAt: new Date().toISOString(), plugins, apps, skills, diagnostics };
 const output = process.argv[2];
 if (output) writeFileSync(resolve(output), JSON.stringify(report, null, 2) + "\n");
 console.log(JSON.stringify(report, null, 2));

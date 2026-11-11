@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import {createServer} from 'node:net';
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,createWriteStream,readdirSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {isolatedEnvironment,verificationTemp,verificationReport} from './context.mjs';
+import {isolatedEnvironment,verificationBrowserExecutable,verificationTemp,verificationReport} from './context.mjs';
 import {preview} from 'vite';
 import {chromium} from 'playwright';
 import {permissionSettings} from '../../app/shared/permission-settings.ts';
@@ -11,7 +12,12 @@ const installation=fileURLToPath(new URL('../../',import.meta.url));
 const out=process.env.PINORY_PERMISSION_SCREENSHOT_DIR??verificationReport('ios-permissions');mkdirSync(out,{recursive:true});
 const uiDir=process.env.PINORY_PERMISSION_UI_DIR??join(installation,'dist');
 const root=mkdtempSync(join(verificationTemp(),'privacy-ui-'));
-const environment={...isolatedEnvironment(root),PINORY_PORT:'30261',PINORY_HOST:'127.0.0.1',PI_OFFLINE:'1',PI_SKIP_VERSION_CHECK:'1'};
+const reservation=createServer();
+await new Promise(resolve=>reservation.listen(0,'127.0.0.1',resolve));
+const coreOrigin=`http://127.0.0.1:${reservation.address().port}`;
+const corePort=String(reservation.address().port);
+await new Promise(resolve=>reservation.close(resolve));
+const environment={...isolatedEnvironment(root),PINORY_PORT:corePort,PINORY_HOST:'127.0.0.1',PI_OFFLINE:'1',PI_SKIP_VERSION_CHECK:'1'};
 Object.assign(process.env,environment);
 const home=environment.PINORY_HOME;mkdirSync(join(home,'.pi'),{recursive:true});
 const off=folder=>Object.fromEntries(readdirSync(join(installation,folder),{withFileTypes:true}).filter(e=>e.isDirectory()).map(e=>[e.name,{enabled:false}]));
@@ -23,6 +29,9 @@ const {getSecurityRuntime}=await import(new URL('../../app/core/security/runtime
 const {createSystemPrincipal}=await import(new URL('../../app/core/security/broker.ts',import.meta.url).href);
 const path=join(root,'Privacy project');mkdirSync(path);execFileSync('git',['init',path],{windowsHide:true,stdio:'ignore'});
 const project=addProject(path);writeProjectRuntimeSettings(path,{approvalMode:'trusted',executionMode: 'project-isolated'});
+const recipientPath=join(root,'Recipient project');mkdirSync(recipientPath);execFileSync('git',['init',recipientPath],{windowsHide:true,stdio:'ignore'});
+addProject(recipientPath);writeProjectRuntimeSettings(recipientPath,{approvalMode:'trusted',executionMode:'project-isolated'});
+mkdirSync(join(path,'Shared folder'));
 const plugin={kind:'plugin',id:'privacy-fixture'},app={kind:'app',id:'pinory-files'};
 const install=join(path,'.pi/extensions/privacy-fixture');mkdirSync(install,{recursive:true});
 writeFileSync(join(install,'plugin.json'),JSON.stringify({id:plugin.id,name:'权限测试插件',version:'1.0.0',runtimeEntries:['./index.ts'],configPanel:{entry:'./panel.html',height:180},configSchema:{type:'object',properties:{note:{type:'string',default:''}}},uiHints:{note:{label:'测试配置'}}}));
@@ -36,17 +45,29 @@ await runtime.approvals.request({capability:'net.connect',operation:'privacy.tes
  resource:{kind:'network',host:'example.invalid'}},100,undefined,false);
 const stream=createWriteStream(out+'/ios-permissions-server.log');
 const backend=spawn(process.execPath,[join(installation,'app/server/server.ts')],{cwd:installation,env:environment,stdio:['ignore','pipe','pipe']});
-backend.stdout.pipe(stream);backend.stderr.pipe(stream);
+backend.stdout.pipe(stream,{end:false});backend.stderr.pipe(stream,{end:false});
 let server,browser,page;
 const report={root,projectId:project.id,checks:[],errors:[],requests:[]};
 try{
- for(let i=0;i<200;i++){try{if((await fetch('http://127.0.0.1:30261/api/projects')).ok)break;}catch{}if(i===199)throw new Error('Backend startup timeout');await new Promise(r=>setTimeout(r,100));}
- server=await preview({configFile:false,root:installation,build:{outDir:uiDir},preview:{cors:false,host:'127.0.0.1',port:30262,strictPort:true,proxy:{'/api':{target:'http://127.0.0.1:30261',ws:true}}}});
- browser=await chromium.launch({executablePath:process.env.PINORY_BROWSER_TEST_EXECUTABLE,headless:true,args:['--no-first-run','--disable-background-networking']});
+ const origin=coreOrigin;let healthy=false;
+ for(let i=0;i<200;i++){try{if((await fetch(origin+'/api/auth/status')).ok){healthy=true;break;}}catch{}if(i===199)throw new Error('Backend startup timeout');await new Promise(r=>setTimeout(r,100));}
+ assert.equal(healthy,true,'Temporary Core did not become healthy');
+ const setup=await fetch(origin+'/api/auth/setup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:'permission-test-owner',password:'temporary test password'})});
+ assert.equal(setup.status,200,`Temporary owner setup failed: ${await setup.text()}`);
+ const cookie=setup.headers.get('set-cookie')?.split(';',1)[0];
+ assert.ok(cookie,'Temporary owner setup did not issue a session cookie');
+ const [cookieName,cookieValue]=cookie.split('=',2);
+ assert.equal((await fetch(origin+'/api/projects',{headers:{cookie}})).status,200,'Authenticated projects API did not respond');
+ server=await preview({configFile:false,root:installation,build:{outDir:uiDir},preview:{cors:false,host:'127.0.0.1',port:0,strictPort:true,proxy:{'/api':{target:coreOrigin,ws:true}}}});
+ const browserExecutable=verificationBrowserExecutable();
+ const uiOrigin=`http://127.0.0.1:${server.httpServer.address().port}`;
+ browser=await chromium.launch({...(browserExecutable?{executablePath:browserExecutable}:{}),headless:true,args:['--no-first-run','--disable-background-networking']});
  for(const width of [1024,390,320]){
-  const context=await browser.newContext({viewport:{width,height:900},...(width<737?{isMobile:true,hasTouch:true}:{})});page=await context.newPage();
+  const context=await browser.newContext({viewport:{width,height:900},...(width<737?{isMobile:true,hasTouch:true}:{})});
+  await context.addCookies([{url:uiOrigin,name:cookieName,value:cookieValue}]);page=await context.newPage();
+  await page.addInitScript(id=>{if(window===window.top)localStorage.setItem('pinory.activeProjectId',id);},project.id);
   page.on('pageerror',e=>report.errors.push(String(e)));page.on('request',r=>{if(/\/mcp(?:[/?]|$)/.test(r.url()))report.requests.push(r.url());});
-  await page.goto('http://127.0.0.1:30262/');await page.waitForSelector('textarea',{timeout:45000});
+  await page.goto(uiOrigin);await page.waitForSelector('textarea',{timeout:45000});
   async function sidebar(){const nav=page.locator('.sidebar-footer');if(!await nav.isVisible())await page.locator('button[title="显示侧边栏"]').click();}
   async function settings(){await sidebar();await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('navigation',{name:'设置分类'}).getByRole('button',{name:'通用',exact:true}).click();await page.getByRole('region',{name:'通用',exact:true}).waitFor();assert.equal(await page.locator('.privacy-category').count(),0);}
   async function privacy(){await settings();await page.getByRole('navigation',{name:'设置页面导航'}).getByRole('button',{name:'权限',exact:true}).click();await page.locator('.privacy-category').first().waitFor();assert.equal(await page.locator('.privacy-category[data-permission=files]').count(),0);assert.equal(await page.locator('.file-association-settings').count(),0);}
@@ -59,7 +80,7 @@ try{
    await page.route(pattern,handler);
    return {release:()=>gate.resolve(),stop:()=>page.unroute(pattern,handler)};
   }
-  const url='http://127.0.0.1:30262/api/workspace?projectId='+project.id;
+  const url=new URL('/api/workspace?projectId='+project.id,uiOrigin).href;
   if(width===1024){
    // The real host route derives the source from a persisted background request.
    await privacy();await page.locator('.permissions-manager .approval-notice').getByRole('button',{name:'查看',exact:true}).click();
@@ -69,10 +90,38 @@ try{
    const response=await decision;assert.equal(response.status(),200);assert.equal(response.request().postDataJSON().remember,true);
    await page.locator('.security-approval-card').waitFor({state:'detached'});
    const authorized=await(await page.request.get(url)).json();assert.equal(authorized.sources.find(s=>s.source.id===plugin.id).permissions.find(p=>p.category==='network').allowed,true);
-   await page.locator('.privacy-category').filter({hasText:'调用在线服务'}).first().click();await checkSwitch('权限测试插件 · 调用在线服务',true);
+   await page.locator('.privacy-category').filter({hasText:'调用在线服务'}).first().click();
+   await page.waitForFunction(()=>document.activeElement?.classList.contains('privacy-back'));
+   await checkSwitch('权限测试插件 · 调用在线服务',true);
    report.checks.push({firstRequestAllowsPersistently:true,noScopeDropdownForExtensions:true});await close();
   }
   await privacy();assert.equal(await page.locator('.privacy-category').count(),permissionSettings.length);
+  if(width===1024){
+   await page.getByRole('button',{name:'添加共享',exact:true}).click();
+   const shareDialog=page.getByRole('dialog',{name:'添加共享'});
+   await shareDialog.getByLabel('名称').fill('UI shared folder');
+   await shareDialog.getByRole('button',{name:'选择服务器位置',exact:true}).click();
+   const sharedFolder=page.locator('.access-browser > button').filter({hasText:'Shared folder'});await sharedFolder.waitFor();await sharedFolder.click();
+   await shareDialog.getByRole('button',{name:'使用此文件夹',exact:true}).click();
+   const recipientRow=shareDialog.locator('.access-share-participant').filter({hasText:'Recipient project'});
+   await recipientRow.locator('input[type=checkbox]').check();await recipientRow.locator('select').selectOption('edit');
+   await shareDialog.getByRole('button',{name:'确定',exact:true}).click();
+   const shareRow=page.locator('.access-share').filter({hasText:'UI shared folder'});await shareRow.waitFor();
+   assert.match(await shareRow.innerText(),/Recipient project · 协作编辑/);
+   await shareRow.getByRole('button',{name:'管理',exact:true}).click();
+   const editDialog=page.getByRole('dialog',{name:'管理共享'});
+   const editRecipient=editDialog.locator('.access-share-participant').filter({hasText:'Recipient project'});
+   assert.equal(await editRecipient.locator('select').inputValue(),'edit');await editRecipient.locator('select').selectOption('read');
+   await editDialog.getByRole('button',{name:'确定',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.access-share')?.textContent?.includes('Recipient project · 查看'));
+   await shareRow.getByRole('button',{name:'管理',exact:true}).click();
+   await page.getByRole('dialog',{name:'管理共享'}).getByRole('button',{name:'停止共享',exact:true}).click();
+   await shareRow.waitFor({state:'detached'});
+   report.checks.push({shareCreateThroughBrowse:true,recipientAccessEdited:true,shareRevoked:true});
+  }
+  const firstCategory=page.locator('.privacy-category').first();await firstCategory.focus();await page.keyboard.press('Enter');
+  const backToPermissions=page.getByRole('button',{name:'‹ 所有权限',exact:true});await backToPermissions.waitFor();
+  assert.equal(await backToPermissions.evaluate(element=>element===document.activeElement),true,'Opening a permission must focus the back control');
+  await page.keyboard.press('Enter');assert.equal(await firstCategory.evaluate(element=>element===document.activeElement),true,'Returning from a permission must restore its category focus');
   for(const label of ['文件与文件夹','操作浏览器','安排任务','设备','提供网络服务','系统设置','调用其他应用与插件'])assert.equal(await page.locator('.privacy-category').filter({hasText:label}).count(),0);
   await page.locator('.privacy-category').filter({hasText:'使用 Agent 与模型'}).click();await page.getByRole('switch',{name:'权限测试插件 · 使用 Agent 与模型',exact:true}).waitFor();await page.getByRole('button',{name:'所有权限'}).click();
   const timeoutSetting=page.getByRole('combobox',{name:'审批等待时间',exact:true}),timeoutDraft=await timeoutSetting.inputValue()==='120000'?'300000':'120000';
@@ -121,5 +170,19 @@ try{
   report.checks.push({width,permissionToAppSync:true,appToPermissionSync:true,pluginToPermissionSync:true,permissionToPluginSync:true,allPermissionsListedBeforeFirstUse:true,switchFits:true,extensionSettingsAndPermissionsSeparated:true,extensionConfigDraftRetained:true,customPanelNotReloadedOnTabChange:true,lateAppCatalogPreservesDraft:true,latePluginCatalogPreservesDraft:true});await context.close();
  }
  assert.deepEqual(report.errors,[]);assert.equal(report.requests.length,0);report.passed=true;
-}catch(e){report.error=String(e);console.error(e);process.exitCode=1;try{report.failureText=await page.locator('body').innerText({timeout:3000});await page.screenshot({path:out+'/ios-permissions-failure.png',fullPage:true,timeout:5000});}catch{}}
-finally{writeFileSync(out+'/ios-permissions-ui.json',JSON.stringify(report,null,2));await browser?.close();server?.httpServer.close();if(backend.exitCode===null){try{execFileSync('taskkill',['/pid',String(backend.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'});}catch{backend.kill();}}stream.end();await (await import('../../app/core/security/audit.ts')).flushSecurityAuditLogs();rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+}catch(e){report.error=String(e);console.error(e);process.exitCode=1;try{report.activeElement=await page.evaluate(()=>({tag:document.activeElement?.tagName,className:document.activeElement?.getAttribute('class'),text:document.activeElement?.textContent?.trim().slice(0,100),insideSettings:Boolean(document.activeElement?.closest('.settings-page'))}));report.failureText=await page.locator('body').innerText({timeout:3000});await page.screenshot({path:out+'/ios-permissions-failure.png',fullPage:true,timeout:5000});}catch{}}
+finally{
+ writeFileSync(out+'/ios-permissions-ui.json',JSON.stringify(report,null,2));
+ await browser?.close();
+ if(server)await new Promise(resolve=>server.httpServer.close(resolve));
+ if(backend.exitCode===null){
+  backend.kill('SIGTERM');
+  await Promise.race([new Promise(resolve=>backend.once('exit',resolve)),new Promise(resolve=>setTimeout(resolve,5000))]);
+  if(backend.exitCode===null){try{execFileSync('taskkill',['/pid',String(backend.pid),'/t','/f'],{windowsHide:true,stdio:'ignore'});}catch{backend.kill('SIGKILL');}}
+ }
+ stream.end();
+ await (await import('../../app/core/security/audit.ts')).flushSecurityAuditLogs();
+ (await import('../../app/core/security/runtime.ts')).clearSecurityRuntime(path);
+ (await import('../../app/core/control-plane/index.ts')).closeControlPlane();
+ rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+}

@@ -1,3 +1,5 @@
+import { ownerClient } from "./control-plane.mjs";
+let fetch = globalThis.fetch;
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -79,11 +81,12 @@ try {
   child.stderr.on("data", chunk => { output += chunk; });
   const deadline = Date.now() + 20000;
   for (;;) {
-    try { if ((await (await fetch(origin + "/api/health")).json()).ok) break; } catch {}
+    try { if ((await (await fetch(origin + "/api/auth/status")).json()).required) break; } catch {}
     assert.ok(Date.now() < deadline && child.exitCode === null, output);
     await new Promise(done => setTimeout(done, 50));
   }
   assert.equal(readFileSync(childConfig, "utf8"), "persistent-child-config");
+  fetch = await ownerClient(origin);
   const post = async (path, body) => {
     const response = await fetch(origin + path, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
@@ -143,12 +146,13 @@ try {
   assert.equal(requests[2].tools, undefined);
   if (verifyUi) {
     const { chromium } = await import("playwright");
-    const permissionProjectId = await grantProjectManagementScope(origin);
+    const permissionProjectId = await grantProjectManagementScope(origin, fetch);
     const registered = await post("/api/projects", { path: project, name: "Internal message fixture", permissionProjectId });
     let uiSession;
     const chromePath = process.env.PINORY_CHROME_PATH;
     browser = await chromium.launch({ headless: true, ...(chromePath ? { executablePath: chromePath } : {}) });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await fetch.addBrowserSession(page.context());
     page.setDefaultTimeout(15000);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));

@@ -7,12 +7,15 @@ import { createServer } from 'node:net';
 import { verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { chromium } from 'playwright';
+import { ownerClient, provisionProjects } from './control-plane.mjs';
+import { verificationBrowserExecutable } from './context.mjs';
 
 // Build first. All upstream requests go to an isolated local fixture.
 const tempBase = resolve(tmpdir());
 const root = mkdtempSync(join(tempBase, 'pi-model-settings-ui-'));
+const project = join(root, 'project');
 const screenshots = process.env.PINORY_SCREENSHOT_DIR;
-const chromePath = process.env.PINORY_CHROME_PATH;
+const chromePath = verificationBrowserExecutable();
 let child, browser, page;
 let catalogAvailable = true;
 const upstreamRequests = [];
@@ -44,8 +47,9 @@ const upstream = createHttpServer(async (request, response) => {
 try {
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
   const upstreamOrigin = 'http://127.0.0.1:' + upstream.address().port;
-  mkdirSync(join(root, '.pi'));
-  const modelsFile = join(root, '.pi', 'models.json');
+  mkdirSync(join(project, '.pi'), { recursive: true });
+  await provisionProjects(root, [{ id: 'models-ui-project', name: '模型设置验收', summary: '', path: project, executionMode: 'host-unrestricted' }]);
+  const modelsFile = join(project, '.pi', 'models.json');
   writeFileSync(modelsFile, JSON.stringify({ providers: {
     fixture: { name: '工作账号', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'fixture-key', models: [{ id: 'fixture-reasoner' }, { id: 'gpt-6.1-sol' }] },
     other: { name: '备用账号', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'other-fixture-key', models: [{ id: 'plain-chat' }] }
@@ -53,7 +57,7 @@ try {
     imageGeneration: { defaultModel: 'fixture/fixture-image', models: [{ id: 'fixture-image', name: '图片模型', provider: 'fixture', api: 'openai-images', protocolMode: 'auto', defaults: { size: '1024x1024', quality: 'low' } }] },
     textToSpeech: { defaultModel: 'fixture/fixture-speech', models: [{ id: 'fixture-speech', name: '语音模型', provider: 'fixture', api: 'openai-audio-speech', protocolMode: 'auto' }] }
   } } }));
-  writeFileSync(join(root, '.pi', 'settings.json'), JSON.stringify({ custom: 'preserved', defaultProvider: 'fixture', defaultModel: 'fixture-reasoner' }));
+  writeFileSync(join(project, '.pi', 'settings.json'), JSON.stringify({ custom: 'preserved', defaultProvider: 'fixture', defaultModel: 'fixture-reasoner' }));
   const socket = createServer(); socket.listen(0, '127.0.0.1'); await once(socket, 'listening');
   const port = socket.address().port; await new Promise(done => socket.close(done));
   const origin = 'http://127.0.0.1:' + port;
@@ -66,8 +70,10 @@ try {
     child.stdout.on('data', chunk => { output += String(chunk); if (output.includes('server listening')) { clearTimeout(timer); ready(); } });
     child.stderr.resume();
   });
+  const authenticated = await ownerClient(origin);
   browser = await chromium.launch({ headless: true, ...(chromePath ? { executablePath: chromePath } : {}) });
   page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  await authenticated.addBrowserSession(page.context());
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -107,7 +113,7 @@ try {
     await supplier().click();
   };
   const initialModels = readFileSync(modelsFile, 'utf8');
-  const initialSettings = readFileSync(join(root, '.pi', 'settings.json'), 'utf8');
+  const initialSettings = readFileSync(join(project, '.pi', 'settings.json'), 'utf8');
   await displayName().fill('工作账号未保存');
   await modelNode('fixture-reasoner').click();
   await manager.getByLabel('单次输入预算（token）', { exact: true }).fill('128000');
@@ -158,7 +164,7 @@ try {
   assert.equal(await modelNode('unsaved-new-model').count(), 0);
   assert.deepEqual(configWrites, []);
   assert.equal(readFileSync(modelsFile, 'utf8'), initialModels);
-  assert.equal(readFileSync(join(root, '.pi', 'settings.json'), 'utf8'), initialSettings);
+  assert.equal(readFileSync(join(project, '.pi', 'settings.json'), 'utf8'), initialSettings);
   await otherSupplier().click();
   assert.equal(await displayName().inputValue(), '备用账号');
   await supplier().click();
@@ -289,7 +295,7 @@ try {
   assert.equal(await manager.getByLabel('默认聊天模型', { exact: true }).inputValue(), 'fixture:fixture-chat-extra');
   await save('capabilities');
   assert.equal(JSON.parse(readFileSync(modelsFile, 'utf8')).pinory.capabilityModels.imageGeneration.models[0].defaults.quality, 'high');
-  const settings = JSON.parse(readFileSync(join(root, '.pi', 'settings.json'), 'utf8'));
+  const settings = JSON.parse(readFileSync(join(project, '.pi', 'settings.json'), 'utf8'));
   assert.equal(settings.defaultModel, 'fixture-chat-extra');
   assert.equal(settings.custom, 'preserved');
   await screenshot('model-settings-defaults');

@@ -52,7 +52,7 @@ try {
   backend.stderr.on("data", chunk => { output += chunk; });
   const deadline = Date.now() + 20000;
   for (;;) {
-    try { if ((await hostRequest(backendPort, "studio.pinory.example", "/api/health")).status === 200) break; } catch {}
+    try { if ((await hostRequest(backendPort, "studio.pinory.example", "/api/auth/status")).status === 200) break; } catch {}
     assert.ok(Date.now() < deadline && backend.exitCode === null, output);
     await new Promise(done => setTimeout(done, 50));
   }
@@ -63,13 +63,13 @@ try {
   const devPort = dev.httpServer.address().port;
   for (const host of ["studio.pinory.example", "pinory.example", "blocked.pinory.example", "localhost", "192.0.2.1", "unknown.invalid"]) {
     const expected = ["studio.pinory.example", "pinory.example"].includes(host) ? 200 : 403;
-    for (const [label, port, path] of [["compiled-backend", backendPort, "/api/health"], ["vite-page", devPort, "/"], ["vite-proxy", devPort, "/api/health"]]) {
+    for (const [label, port, path] of [["compiled-backend", backendPort, "/api/auth/status"], ["vite-page", devPort, "/"], ["vite-proxy", devPort, "/api/auth/status"]]) {
       report.currentRequest = { label, port, host, path };
       const response = await hostRequest(port, host, path);
       report.requests.push({ label, host, status: response.status });
       assert.equal(response.status, expected, `${label}: ${host}`);
       if (expected === 403) assert.match(response.body, /pinory\.web.*settings\.json/, `${label}: ${host}`);
-      if (expected === 200 && path === "/api/health") assert.equal(JSON.parse(response.body).agentDir, join(home, ".pi"));
+      if (expected === 200 && path === "/api/auth/status") assert.equal(JSON.parse(response.body).required, true);
     }
     const status = await new Promise((done, reject) => {
       const req = request({ hostname: "127.0.0.1", port: devPort, headers: { host, connection: "Upgrade", upgrade: "websocket",
@@ -90,20 +90,20 @@ try {
   const previewPort = previewServer.httpServer.address().port;
   for (const host of ["studio.pinory.example", "pinory.example", "blocked.pinory.example", "localhost", "192.0.2.1", "unknown.invalid"]) {
     const expected = ["studio.pinory.example", "pinory.example"].includes(host) ? 200 : 403;
-    for (const [label, path] of [["preview-page", "/"], ["preview-proxy", "/api/health"]]) {
+    for (const [label, path] of [["preview-page", "/"], ["preview-proxy", "/api/auth/status"]]) {
       report.currentRequest = { label, port: previewPort, host, path };
       const response = await hostRequest(previewPort, host, path);
       report.requests.push({ label, host, status: response.status });
       assert.equal(response.status, expected, `${label}: ${host}`);
       if (expected === 403) assert.match(response.body, /pinory\.web.*settings\.json/, `${label}: ${host}`);
-      if (expected === 200 && path === "/api/health") assert.equal(JSON.parse(response.body).agentDir, join(home, ".pi"));
+      if (expected === 200 && path === "/api/auth/status") assert.equal(JSON.parse(response.body).required, true);
     }
   }
   writeFileSync(join(home, ".pi", "settings.json"), JSON.stringify({ pinory: { web: {
     allowLocalHosts: false, allowedHosts: ["studio.pinory.example"], deniedHosts: []
   } } }));
   const readiness = spawn(process.execPath, ["--experimental-strip-types", "scripts/wait-pinory-server.mjs",
-    `http://127.0.0.1:${backendPort}/api/health`, "3000"], { windowsHide: true, stdio: "pipe", env: { ...process.env, PINORY_HOME: home } });
+    `http://127.0.0.1:${backendPort}/api/auth/status`, "3000"], { windowsHide: true, stdio: "pipe", env: { ...process.env, PINORY_HOME: home } });
   let readinessOutput = "";
   readiness.stderr.on("data", chunk => { readinessOutput += chunk; });
   assert.equal((await once(readiness, "exit"))[0], 0, readinessOutput);

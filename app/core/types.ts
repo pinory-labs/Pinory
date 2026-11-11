@@ -7,7 +7,7 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
 
 
 export type RpcCommand =
-  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string; promptThinkingLevel?: string; capabilities?: UiPreparedCapability[]; compressOldToolResults?: boolean; collaboration?: import("../shared/collaboration.ts").CollaborationSelection }
+  | { id?: string; type: "prompt"; message: string; images?: UiImageContent[]; streamingBehavior?: "steer" | "followUp"; targetId?: string | null; clientTurnId?: string; clientMessageId?: string; promptProvider?: string; promptModelId?: string; promptThinkingLevel?: string; capabilities?: UiPreparedCapability[]; compressOldToolResults?: boolean }
   | { id?: string; type: "steer"; message: string; images?: UiImageContent[]; clientTurnId?: string; clientMessageId?: string; compressOldToolResults?: boolean }
   | { id?: string; type: "follow_up"; message: string; images?: UiImageContent[]; clientTurnId?: string; clientMessageId?: string; compressOldToolResults?: boolean }
   | { id?: string; type: "set_context_pruning"; enabled: boolean }
@@ -97,6 +97,7 @@ export type UiResourceItem = {
   scope: "builtin" | "global" | "project";
   type: "skill" | "prompt" | "extension";
   path: string;
+  displayPath?: string;
   enabled: boolean;
   extensionLevel?: "system" | "global" | "project";
   canEnableGlobally?: boolean;
@@ -220,7 +221,10 @@ export type UiExtensionServerApi = {
 
 /** Any language can serve this HTTP contract; language is an environment hint, not a permission. */
 export type ExtensionBackendProcess = {
-  command: string;
+  /** Package-relative launch file. The child process still runs from the project root. */
+  entry: string;
+  /** Optional interpreter or command from the managed environment/PATH. Omit for native binaries. */
+  command?: string;
   args?: string[];
   env?: Record<string, string>;
   environment?: import("../../resources/extension-runtime/runtime-manager.mjs").RuntimeEnvironmentDeclaration;
@@ -310,9 +314,12 @@ export type UiPluginConfigUiHint = import("../shared/extension-config.ts").Exten
 export type UiExtensionConfigState = import("../shared/extension-config.ts").ExtensionConfigState<JsonValue>;
 
 export type UiSkillItem = {
+  ownerExtensionId?: string;
+  id?: string;
   name: string;
   description: string;
   filePath: string;
+  displayPath?: string;
   baseDir: string;
   disableModelInvocation: boolean;
   sourceInfo: {
@@ -378,6 +385,7 @@ export type UiPromptFile = {
 };
 
 export type UiSession = {
+  agentId?: string;
   id: string;
   projectId: string;
   title: string;

@@ -31,15 +31,16 @@ export async function executeProcess(executable, args, options = {}) {
   return new Promise((resolveResult, reject) => {
     const child = spawn(executable, args, { cwd: options.cwd, env: options.env ?? process.env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.end();
-    let stdout = "", stderr = "";
+    let stdout = "", stderr = "", timedOut = false;
     child.stdout.on("data", value => { stdout = (stdout + value).slice(-1024 * 1024); });
     child.stderr.on("data", value => { stderr = (stderr + value).slice(-1024 * 1024); });
     const timer = setTimeout(() => {
+      timedOut = true;
       if (process.platform === "win32" && child.pid) spawn("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill());
       else child.kill("SIGKILL");
     }, options.timeoutMs ?? 120000);
     child.once("error", error => { clearTimeout(timer); reject(error); });
-    child.once("close", code => { clearTimeout(timer); resolveResult({ code, stdout, stderr }); });
+    child.once("close", code => { clearTimeout(timer); resolveResult({ code, stdout, stderr, ...(timedOut ? { timedOut: true } : {}) }); });
   });
 }
 export function packagePath(root, entry) {
@@ -113,12 +114,15 @@ export async function resolveLanguageRuntime({ language, version, executable, di
     const { resolveToolchain } = await import("./toolchain-manager.mjs");
     return resolveToolchain({ language, version, executable, distribution, probeArgs, target, layout, env, run, download, allowInstall });
   }
+  const probeFailures = [];
   const probe = async candidate => {
     try {
       const result = await run(candidate, ["--version"], { env, timeoutMs: 10000 });
       const actual = (result.stdout + result.stderr).match(/(?:v|Python\s+)(\d+\.\d+\.\d+)/)?.[1];
-      return result.code === 0 && actual && versionMatches(actual, version) ? { executable: candidate, version: actual } : undefined;
-    } catch { return undefined; }
+      if (result.code === 0 && actual && versionMatches(actual, version)) return { executable: candidate, version: actual };
+      probeFailures.push(new Error(candidate + ": " + (result.timedOut ? "version probe timed out"
+        : "version probe failed (exit " + result.code + ", version " + (actual ?? "unknown") + ")")));
+    } catch (cause) { probeFailures.push(new Error(candidate + ": " + (cause instanceof Error ? cause.message : String(cause)), { cause })); }
   };
   if (executable) {
     const explicit = await probe(executable);
@@ -129,6 +133,15 @@ export async function resolveLanguageRuntime({ language, version, executable, di
   for (const candidate of portableCandidates) {
     const result = await probe(candidate.executable);
     if (result) return { ...result, source: "portable" };
+  }
+  // An installed runtime that cannot execute is not a missing runtime. Do not
+  // turn load/permission/probe failures into another download authorization.
+  if (portableCandidates.length) {
+    const error = new AggregateError(probeFailures, "Installed " + language + " runtime failed execution/version check: "
+      + probeFailures.map(failure => failure.message).join("; "));
+    error.code = "RUNTIME_PROBE_FAILED";
+    error.stage = "runtime-probe";
+    throw error;
   }
   const installVersion = runtimeVersions[language];
   if (!versionMatches(installVersion, version)) throw new Error(`No compatible ${language} found; automatic distribution is ${installVersion}, requested ${version}. Supply an explicit executable.`);

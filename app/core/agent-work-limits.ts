@@ -1,7 +1,11 @@
 import { canonicalPath } from "./security/resources.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 
-/** Shared by extension Agent work and cross-project branches; waiting owns no runtime. */
+type WorkLease = { project: string; signal: AbortSignal; release?: () => void };
+
+/** Shared by foreground, extension Agent work and project-local branches. */
 export class AgentWorkLimits {
+  private readonly lease = new AsyncLocalStorage<WorkLease | undefined>();
   private active = new Map<string, number>();
   private waiting: Array<{ project: string; signal: AbortSignal; resolve: (release: () => void) => void; reject: (error: unknown) => void; abort: () => void }> = [];
   private globalLimit: number;
@@ -27,5 +31,18 @@ export class AgentWorkLimits {
     }
   }
   status() { return { running: [...this.active.values()].reduce((a,b)=>a+b,0), queued: this.waiting.length }; }
+  async run<T>(projectDir: string, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+    const value: WorkLease = { project: projectDir, signal, release: await this.acquire(projectDir, signal) };
+    try { signal.throwIfAborted(); return await this.lease.run(value, run); }
+    finally { value.release?.(); value.release = undefined; }
+  }
+  /** A coordinator waiting for collaborators must not occupy their capacity. */
+  async yieldWhile<T>(run: () => Promise<T>): Promise<T> {
+    const value = this.lease.getStore();
+    if (!value?.release) return run();
+    value.release(); value.release = undefined;
+    try { return await this.lease.run(undefined, run); }
+    finally { if (!value.signal.aborted) value.release = await this.acquire(value.project, value.signal); }
+  }
 }
 export const agentWorkLimits = new AgentWorkLimits();

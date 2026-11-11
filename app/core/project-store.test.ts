@@ -20,7 +20,7 @@ test("unknown project queries never fall back to another project's files or sess
       import { projectSessionDir } from ${JSON.stringify(new URL('./paths.ts', import.meta.url).href)};
       const [project] = listProjects();
       writeFileSync(join(project.path, 'business.txt'), 'project business');
-      const directory = projectSessionDir(project.path); mkdirSync(directory, { recursive: true });
+      const { defaultProjectAgentId } = await import(${JSON.stringify(new URL("./project-agents.ts", import.meta.url).href)}); const directory = projectSessionDir(project.path, defaultProjectAgentId(project.path)); mkdirSync(directory, { recursive: true });
       writeFileSync(join(directory, 'fixture.jsonl'), JSON.stringify({type:'session',version:3,id:'fixture',cwd:project.path,timestamp:new Date().toISOString()}) + String.fromCharCode(10));
       assert.ok(listProjectFiles(project.id).some(file => file.name === 'business.txt'));
       assert.equal(listSessions(project.id).length, 1);
@@ -122,40 +122,28 @@ test("reads the latest session name when large messages exclude it from prefix a
   }
 });
 
-test("missing project authority fails closed without rewriting on read", () => {
-  const home = mkdtempSync(join(tmpdir(), "pinory-project-registry-read-policy-"));
-  const projectDir = join(home, "fixture");
+test("project IDs and assistant IDs survive directory and name changes", () => {
+  const home = mkdtempSync(join(tmpdir(), "pinory-project-registry-"));
   try {
     const moduleUrl = pathToFileURL(join(process.cwd(), "app/core/project-store.ts")).href;
+    const planeUrl = pathToFileURL(join(process.cwd(), "app/core/control-plane/index.ts")).href;
     const script = `
-      const { join } = await import("node:path");
-      const { readFileSync, writeFileSync } = await import("node:fs");
       const store = await import(${JSON.stringify(moduleUrl)});
-      const projectDir = ${JSON.stringify(projectDir)};
-      store.addProject(projectDir, "Fixture");
-      const projectsFile = join(${JSON.stringify(home)}, "projects.json");
-      const registry = JSON.parse(readFileSync(projectsFile, "utf8"));
-      registry.schemaVersion = 4;
-      const project = registry.projects.find(item => item.path === projectDir);
-      delete project.executionMode;
-      writeFileSync(projectsFile, JSON.stringify(registry));
-      const settings = store.readProjectSecuritySettings(projectDir);
-      const persisted = JSON.parse(readFileSync(projectsFile, "utf8"));
-      const storedProject = persisted.projects.find(item => item.path === projectDir);
-      console.log(JSON.stringify({ settings, schemaVersion: persisted.schemaVersion,
-        hasDirectoryRestriction: Object.hasOwn(storedProject, "directoryRestriction"),
-        hasExecutionProfile: Object.hasOwn(storedProject, "executionProfile") }));
+      const {controlPlane} = await import(${JSON.stringify(planeUrl)});
+      const first = store.addProject(${JSON.stringify(join(home, "fixture"))}, "Fixture");
+      const plane = controlPlane(), before = plane.projects.find(first.id);
+      const moved = plane.projects.update(first.id, {path:${JSON.stringify(join(home, "moved"))},name:"Moved"});
+      console.log(JSON.stringify({before,moved,old:plane.projects.findByPath(before.path)}));
+      plane.database.close();
     `;
     const child = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], {
       cwd: process.cwd(), encoding: "utf8", env: { ...process.env, PINORY_HOME: home }
     });
     assert.equal(child.status, 0, child.stderr);
     const result = JSON.parse(child.stdout.trim());
-    assert.deepEqual(result.settings, { executionMode: "project-isolated" });
-    assert.equal(result.schemaVersion, 4);
-    assert.equal(result.hasDirectoryRestriction, false);
-    assert.equal(result.hasExecutionProfile, false);
-  } finally {
-    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
+    assert.equal(result.before.id, result.moved.id);
+    assert.equal(result.before.assistantId, result.moved.assistantId);
+    assert.equal(result.moved.name, "Moved");
+    assert.equal(result.old, undefined);
+  } finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });

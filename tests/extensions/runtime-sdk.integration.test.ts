@@ -23,6 +23,16 @@ test("isolated MCP negotiation loads the shared SDK for packages and built-in Ap
   const root = mkdtempSync(join(tmpdir(), "pinory-sdk-negotiation-"));
   const pkg = join(root, ".pi/extensions/sdk-fixture");
   mkdirSync(join(pkg, "runtime"), { recursive: true });
+  const dependency = { name: "sdk-fixture", version: "1.0.0", type: "module", dependencies: { zod: "4.3.6" } };
+  writeFileSync(join(pkg, "package.json"), JSON.stringify(dependency));
+  writeFileSync(join(pkg, "package-lock.json"), JSON.stringify({
+    name: dependency.name, version: dependency.version, lockfileVersion: 3, requires: true,
+    packages: {
+      "": dependency,
+      "node_modules/zod": { version: "4.3.6", resolved: "https://registry.npmmirror.com/zod/-/zod-4.3.6.tgz",
+        integrity: "sha512-rftlrkhHZOcjDwkGlnUtZZkvaPHCsDATp4pGpuOOMDaTdDDXF91wuVDJoWoPsKX/3YPQ5fHuF3STjcYyKr+Qhg==" }
+    }
+  }));
   writeFileSync(join(pkg, "plugin.json"), JSON.stringify({ id: "sdk-fixture", name: "SDK fixture", version: "1.0.0",
     mcp: { servers: { main: { transport: "streamable-http", entry: "./runtime/mcp.ts", handler: "handleMcp", protocolVersion: "2026-07-28" } } } }));
   writeFileSync(join(pkg, "runtime/mcp.ts"), `
@@ -43,7 +53,7 @@ test("isolated MCP negotiation loads the shared SDK for packages and built-in Ap
     plugins: { entries: { "sdk-fixture": { enabled: true } } },
     apps: { entries: Object.fromEntries(["pinory-files", "pinory-tasks", "pinory-browser"].map(id => [id, { enabled: true }])) }
   }));
-  writeProjectRuntimeSettings(root, { approvalMode: "off", executionMode: "project-isolated" });
+  writeProjectRuntimeSettings(root, { approvalMode: "trusted", executionMode: "project-isolated" });
   const failures: unknown[] = [];
   let phase = "collect MCP plans";
   try {
@@ -74,11 +84,11 @@ test("isolated MCP negotiation loads the shared SDK for packages and built-in Ap
     failures.push(error);
   } finally {
     try { await disposeExtensionModules(); } catch (error) { failures.push(error); }
-    let containersClosed = false;
-    try { await projectContainers.closeProject(root); containersClosed = true; } catch (error) { failures.push(error); }
+    let projectRemoved = false;
+    try { await projectContainers.removeProject(root); projectRemoved = true; } catch (error) { failures.push(error); }
     try { await flushSecurityAuditLogs(); } catch (error) { failures.push(error); }
     clearSecurityRuntime(root);
-    if (containersClosed) {
+    if (projectRemoved) {
       try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (error) { failures.push(error); }
     } else t.diagnostic(`Retained mounted test directory until container cleanup: ${root}`);
   }

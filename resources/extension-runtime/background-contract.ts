@@ -10,6 +10,10 @@ export type BackgroundPlanInput = {
   /** Events from a receiver carry the binding generation obtained before listening. */
   account?: BackgroundAccountBinding;
 };
+/** A resolved call is not necessarily a registered plan: users can disable background work. */
+export type BackgroundScheduleResult =
+  | { scheduled: true }
+  | { scheduled: false; reasonCode: "BACKGROUND_DISABLED" };
 import type { AgentWork } from "./agent-contract.ts";
 export type BackgroundContinuation = { stepId: string; state: Record<string, unknown>; work: AgentWork };
 export type BackgroundPlanResult = {

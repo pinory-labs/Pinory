@@ -1,22 +1,72 @@
-﻿import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { readdir, stat, mkdir, open } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { locked, projectPathKey } from "./store.ts";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { locked } from "./store.ts";
+import { agentRoot, forAgent } from "./context.ts";
+import type { PinoryHostApi } from "../../extension-runtime/pinory-host.ts";
+
+/** Host owns session paths; the plugin owns its per-Agent incremental FTS index. */
+export async function indexAgentHistory(host: PinoryHostApi, agentId: string, signal?: AbortSignal) {
+  const directory=agentRoot(forAgent(host.data,agentId)); await mkdir(directory,{recursive:true});
+  return locked(join(directory,"history"),async()=>{
+    const db=dbAt(directory),seen=new Set<string>(); let cursor:string|undefined,indexed=0;
+    const transaction=(run:()=>void)=>{db.exec("BEGIN IMMEDIATE");try{run();db.exec("COMMIT");}catch(error){db.exec("ROLLBACK");throw error;}};
+    const remove=(id:string)=>{db.prepare("DELETE FROM search WHERE id IN (SELECT id FROM messages WHERE source=?)").run(id);db.prepare("DELETE FROM messages WHERE source=?").run(id);db.prepare("DELETE FROM sources WHERE path=?").run(id);};
+    const checkpoint=async(id:string,offset:number,tail:boolean,revision:string)=>{
+      const part=await host.sessions.read({agentId,sessionId:id,offset:tail?Math.max(0,offset-4096):0,limit:Math.max(1,Math.min(offset,4096))});
+      if(part.revision!==revision)throw new ChangedHistory();
+      return hash(part.text);
+    };
+    try {
+      do {
+        signal?.throwIfAborted(); const page=await host.sessions.list({agentId,cursor}); cursor=page.nextCursor;
+        for(const entry of page.entries){
+          signal?.throwIfAborted();seen.add(entry.id);
+          const old=db.prepare("SELECT * FROM sources WHERE path=?").get(entry.id) as SourceRow|undefined;
+          if(old?.identity===entry.revision)continue;
+          try {
+            let offset=0,line=0;
+            if(old&&entry.size>old.size&&old.offset>0&&old.head===await checkpoint(entry.id,old.offset,false,entry.revision)&&old.tail===await checkpoint(entry.id,old.offset,true,entry.revision)){offset=old.offset;line=old.line;}
+            transaction(()=>{if(!offset)remove(entry.id);else db.prepare("DELETE FROM sources WHERE path=?").run(entry.id);});
+            let carry="",completeOffset=offset;
+            while(offset<entry.size){
+              signal?.throwIfAborted();const part=await host.sessions.read({agentId,sessionId:entry.id,offset});
+              if(part.revision!==entry.revision)throw new ChangedHistory();
+              if(part.nextOffset<=offset)throw new Error("历史读取没有前进");offset=part.nextOffset;carry+=part.text;
+              const rows:Array<{id:string;line:number;role:string;content:string}>=[];
+              let newline:number;
+              while((newline=carry.indexOf("\n"))>=0){
+                const raw=carry.slice(0,newline);carry=carry.slice(newline+1);line++;completeOffset+=Buffer.byteLength(raw)+1;
+                let record;try{record=JSON.parse(raw);}catch{if(line===1)throw new ChangedHistory();continue;}
+                if(line===1&&(record?.type!=="session"||record.id!==entry.id))throw new ChangedHistory();
+                const message=record?.type==="message"?record.message:undefined;
+                if(!message||!["user","assistant","toolResult"].includes(message.role))continue;
+                const content=typeof message.content==="string"?message.content:Array.isArray(message.content)?message.content.filter((p:any)=>p.type==="text").map((p:any)=>p.text).join("\n"):"";
+                if(content.trim())rows.push({id:entry.id+":"+line,line,role:message.role,content});
+              }
+              transaction(()=>{for(const row of rows){
+                db.prepare("INSERT OR REPLACE INTO messages VALUES(?,?,?,?,?,?)").run(row.id,entry.id,entry.id,row.line,row.role,row.content);
+                db.prepare("DELETE FROM search WHERE id=?").run(row.id);db.prepare("INSERT INTO search VALUES(?,?)").run(row.id,terms(row.content,true).join(" "));indexed++;
+              }});
+              if(carry.length>16_000_000)throw new Error("单条历史记录过大");
+            }
+            const head=await checkpoint(entry.id,completeOffset,false,entry.revision),tail=await checkpoint(entry.id,completeOffset,true,entry.revision);
+            db.prepare("INSERT OR REPLACE INTO sources VALUES(?,?,?,?,?,?,?,?)").run(entry.id,entry.size,completeOffset,line,entry.revision,0,head,tail);
+          }catch(error){transaction(()=>remove(entry.id));if(error instanceof ChangedHistory||["ENOENT","ENOTDIR"].includes((error as NodeJS.ErrnoException).code??""))continue;throw error;}
+        }
+      }while(cursor);
+      transaction(()=>{for(const row of db.prepare("SELECT path FROM sources").all())if(!seen.has(String(row.path)))remove(String(row.path));});
+      return indexed;
+    }finally{db.close();}
+  },signal);
+}
+class ChangedHistory extends Error {}
 
 export function terms(input: string, includeCharacters = false): string[] {
   const pieces = input.toLowerCase().match(/[\p{Script=Han}]+|[\p{L}\p{N}_-]+/gu) ?? [];
   return [...new Set(pieces.flatMap(piece => /\p{Script=Han}/u.test(piece)
     ? [...piece].flatMap((c, i, chars) => i + 1 < chars.length ? (includeCharacters ? [c, c + chars[i + 1]] : [c + chars[i + 1]]) : includeCharacters || chars.length === 1 ? [c] : []) : [piece]))];
-}
-async function* files(dir: string): AsyncGenerator<string> {
-  let entries; try { entries = await readdir(dir, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
-  for (const item of entries) {
-    if (item.isSymbolicLink()) continue;
-    const file = join(dir, item.name);
-    if (item.isDirectory()) yield* files(file); else if (item.name.endsWith(".jsonl")) yield file;
-  }
 }
 const hash = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 function dbAt(dir: string) {
@@ -33,78 +83,6 @@ function dbAt(dir: string) {
   } catch (error) { db.close(); throw error; }
 }
 type SourceRow = { size: number; offset: number; line: number; identity: string; mtime: number; head: string; tail: string };
-async function checkpoint(file: string, offset: number, tail: boolean) {
-  const handle = await open(file, "r");
-  try { return hash(await readBytes(handle, tail ? Math.max(0, offset - 4096) : 0, Math.min(offset, 4096))); }
-  finally { await handle.close(); }
-}
-async function readBytes(handle: Awaited<ReturnType<typeof open>>, start: number, length: number) {
-  const buffer = Buffer.alloc(length); let offset = 0;
-  while (offset < length) {
-    const { bytesRead } = await handle.read(buffer, offset, length - offset, start + offset);
-    if (!bytesRead) break;
-    offset += bytesRead;
-  }
-  return buffer.subarray(0, offset);
-}
-/** Byte offsets only commit complete lines; interrupted writes are retried next time. */
-export async function indexHistory(dir: string, sessions: string, projectDir: string, signal?: AbortSignal) {
-  await mkdir(dir, { recursive: true });
-  return locked(join(dir, "history"), async () => {
-    const db = dbAt(dir); let indexed = 0; const seen = new Set<string>();
-    const remove = (file: string) => {
-      db.prepare("DELETE FROM search WHERE id IN (SELECT id FROM messages WHERE source=?)").run(file);
-      db.prepare("DELETE FROM messages WHERE source=?").run(file);
-    };
-    try {
-      for await (const file of files(sessions)) {
-        signal?.throwIfAborted();
-        let handle, header: any;
-        try { handle = await open(file, "r"); header = JSON.parse((await readBytes(handle, 0, 16_384)).toString("utf8").split("\n")[0]!); } catch (error) {
-          if (error instanceof SyntaxError || ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
-          throw error;
-        } finally { await handle?.close(); }
-        if (!header || header.type !== "session" || typeof header.cwd !== "string" || projectPathKey(resolve(header.cwd)) !== projectPathKey(resolve(projectDir))) continue;
-        seen.add(file); const info = await stat(file), identity = hash(JSON.stringify(header));
-        const old = db.prepare("SELECT * FROM sources WHERE path=?").get(file) as SourceRow | undefined;
-        if (old?.size === info.size && old.mtime === info.mtimeMs && old.identity === identity) continue;
-        const append = old && info.size > old.size && old.identity === identity
-          && old.head === await checkpoint(file, old.offset, false) && old.tail === await checkpoint(file, old.offset, true);
-        let offset = append ? old.offset : 0, line = append ? old.line : 0;
-        db.exec("BEGIN IMMEDIATE");
-        try {
-          if (!append) remove(file);
-          if (info.size > offset) {
-            const input = createReadStream(file, { start: offset, end: info.size - 1 }); let carry = Buffer.alloc(0);
-            try { for await (const part of input) {
-              signal?.throwIfAborted(); carry = Buffer.concat([carry, part as Buffer]); let end: number;
-              while ((end = carry.indexOf(10)) >= 0) {
-                const raw = carry.subarray(0, end).toString("utf8"); offset += end + 1; line++; carry = carry.subarray(end + 1);
-                let record; try { record = JSON.parse(raw); } catch { continue; }
-                const message = record.type === "message" ? record.message : undefined;
-                if (!message || !["user", "assistant", "toolResult"].includes(message.role)) continue;
-                const content = typeof message.content === "string" ? message.content : Array.isArray(message.content) ? message.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n") : "";
-                if (!content.trim()) continue;
-                const id = file + ":" + line;
-                db.prepare("INSERT INTO messages VALUES(?,?,?,?,?,?)").run(id, file, String(header.id ?? file), line, message.role, content);
-                db.prepare("INSERT INTO search VALUES(?,?)").run(id, terms(content, true).join(" ")); indexed++;
-              }
-              if (carry.length > 16_000_000) throw new Error("单条历史记录过大，无法建立索引");
-            } } finally { input.destroy(); }
-          }
-          db.prepare("INSERT OR REPLACE INTO sources VALUES(?,?,?,?,?,?,?,?)").run(file, info.size, offset, line, identity, info.mtimeMs, await checkpoint(file, offset, false), await checkpoint(file, offset, true));
-          db.exec("COMMIT");
-        } catch (error) { db.exec("ROLLBACK"); throw error; }
-      }
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        for (const item of db.prepare("SELECT path FROM sources").all() as { path: string }[]) if (!seen.has(item.path)) { remove(item.path); db.prepare("DELETE FROM sources WHERE path=?").run(item.path); }
-        db.exec("COMMIT");
-      } catch (error) { db.exec("ROLLBACK"); throw error; }
-      return indexed;
-    } finally { db.close(); }
-  }, signal);
-}
 export async function searchHistory(dir: string, query: string, limit = 5) {
   if (query.length > 500) throw new Error("检索词过长");
   const tokens = terms(query).slice(0, 16); if (!tokens.length) return [];

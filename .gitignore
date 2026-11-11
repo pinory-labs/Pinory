@@ -11,7 +11,7 @@ __pycache__/
 *.py[cod]
 
 userdata/
-/.pi/data/
+/.pi/
 docker-data/
 /runtime/
 release/

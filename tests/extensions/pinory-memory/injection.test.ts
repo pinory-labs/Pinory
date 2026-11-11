@@ -1,3 +1,4 @@
+import { identityFixture } from "./fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -11,7 +12,7 @@ test("frozen injection keeps its prefix, bounds update messages and refreshes on
   const previous = globalThis.__pinoryExtensionHostApi;
   t.after(async () => { globalThis.__pinoryExtensionHostApi = previous; await rm(base, { recursive: true, force: true }); });
   const data = { global: join(base, "global"), project: join(base, "project") };
-  const host = { data, ai: { capture: async () => {} }, extensions: { readConfigState: () => ({ effective: {} }) } };
+  const host = { ...identityFixture, data, ai: { capture: async () => {} }, extensions: { readConfigState: () => ({ effective: {} }) } };
   globalThis.__pinoryExtensionHostApi = { get: () => host } as any;
   const hooks = new Map<string, Function>(), tools = new Map<string, any>();
   memoryPlugin({ on: (event: string, callback: Function) => hooks.set(event, callback), registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand: () => {} } as any);
@@ -60,7 +61,7 @@ test("resume and branch changes restore the injected snapshot and only append un
   const previous = globalThis.__pinoryExtensionHostApi;
   t.after(async () => { globalThis.__pinoryExtensionHostApi = previous; await rm(base, { recursive: true, force: true }); });
   const data = { global: join(base, "global"), project: join(base, "project") };
-  globalThis.__pinoryExtensionHostApi = { get: () => ({ data, ai: { capture: async () => {} }, extensions: { readConfigState: () => ({ effective: {} }) } }) } as any;
+  globalThis.__pinoryExtensionHostApi = { get: () => ({ ...identityFixture, data, ai: { capture: async () => {} }, extensions: { readConfigState: () => ({ effective: {} }) } }) } as any;
   let messages: any[] = [];
   const ctx = { cwd: base, sessionManager: { getSessionId: () => "one", buildSessionProjection: () => ({ messages }) } } as any;
   const load = () => {

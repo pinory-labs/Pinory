@@ -15,7 +15,7 @@ export function createJsonGrantStore(filePath: string): SecurityGrantStore {
   };
 }
 
-function isGrant(value: unknown): value is SecurityGrant {
+export function isGrant(value: unknown): value is SecurityGrant {
   if (!value || typeof value !== "object") return false;
   const grant = value as Partial<SecurityGrant>;
   return typeof grant.id === "string"

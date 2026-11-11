@@ -9,7 +9,7 @@ import { withSecurityContext } from "./security/context.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { flushSecurityAuditLogs } from "./security/audit.ts";
 import { createMcpConnection, connectMcpConnection } from "./mcp-client.ts";
-import { LocalExtensionWorker } from "./extension-local-worker.ts";
+import { ProjectExtensionWorker } from "./extension-project-worker.ts";
 
 test("package MCP prepares a cold Worker and slow module graph before protocol probe timeouts", async t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-cold-start-"));
@@ -28,12 +28,12 @@ test("package MCP prepares a cold Worker and slow module graph before protocol p
     const message=await request.json();appendFileSync(${JSON.stringify(calls)},message.method+';');
     return Response.json({jsonrpc:'2.0',id:message.id,result:{resultType:'complete',supportedVersions:['2026-07-28'],capabilities:{tools:{}}}});
   }`);
-  const start = LocalExtensionWorker.start;
+  const start = ProjectExtensionWorker.start;
   let starts = 0, preparations = 0, requests = 0;
-  t.mock.method(LocalExtensionWorker, "start", async (...args: Parameters<typeof start>) => {
+  t.mock.method(ProjectExtensionWorker, "start", async (...args: Parameters<typeof start>) => {
     starts++;
     await new Promise(resolve => setTimeout(resolve, 1500));
-    const worker = await start.apply(LocalExtensionWorker, args);
+    const worker = await start.apply(ProjectExtensionWorker, args);
     const call = worker.rpc.call;
     t.mock.method(worker.rpc, "call", function (this: typeof worker.rpc, ...rpcArgs: Parameters<typeof call>) {
       if (rpcArgs[0] === "extension.prepare") preparations++;

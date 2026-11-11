@@ -1,0 +1,8 @@
+{
+  "source": "F:/Pinory/resources/extension-runtime/runtime-manager.mjs",
+  "destination": "E:/pinory-next-validation/20261111/release-independent/resources/extension-runtime/runtime-manager.mjs",
+  "sha256": "95FA6ABD50F2E9910FF791B780D3EC308DFFB5D57C44E00E0A3CEB4859D057DA",
+  "verifiedAt": "2026-11-11T13:48:34.2480380+08:00",
+  "test": "connection-probe-timeout-final.log",
+  "testPassed": 27
+}

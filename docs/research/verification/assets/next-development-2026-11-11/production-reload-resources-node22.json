@@ -1,0 +1,781 @@
+{
+  "platform": "win32",
+  "node": "v22.21.1",
+  "reloadsPerApp": 32,
+  "scope": "Temporary independent release; Core and real child-process snapshots, no forced GC; not a long-duration or remote-I/O proof",
+  "samples": [
+    {
+      "stage": "host-ready",
+      "timestamp": "2026-11-10T20:29:20.693Z",
+      "core": {
+        "memory": {
+          "rss": 135565312,
+          "heapTotal": 79253504,
+          "heapUsed": 46190416,
+          "external": 4552834,
+          "arrayBuffers": 568893
+        },
+        "cpu": {
+          "user": 2484000,
+          "system": 1484000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 135622656,
+          "handles": 299,
+          "cpuMicros": 3968750
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11853824,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 147476480
+    },
+    {
+      "stage": "pinory-files/reload-1",
+      "timestamp": "2026-11-10T20:29:27.514Z",
+      "core": {
+        "memory": {
+          "rss": 169156608,
+          "heapTotal": 111423488,
+          "heapUsed": 84727392,
+          "external": 4664616,
+          "arrayBuffers": 677080
+        },
+        "cpu": {
+          "user": 3515000,
+          "system": 2078000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "Timeout"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 169275392,
+          "handles": 315,
+          "cpuMicros": 5593750
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11853824,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 8284,
+          "parentPid": 16724,
+          "rssBytes": 140197888,
+          "handles": 259,
+          "cpuMicros": 1421875
+        },
+        {
+          "pid": 15440,
+          "parentPid": 8284,
+          "rssBytes": 11882496,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 333209600
+    },
+    {
+      "stage": "pinory-files/reload-8",
+      "timestamp": "2026-11-10T20:29:39.636Z",
+      "core": {
+        "memory": {
+          "rss": 174211072,
+          "heapTotal": 115355648,
+          "heapUsed": 82216176,
+          "external": 4714514,
+          "arrayBuffers": 726978
+        },
+        "cpu": {
+          "user": 4296000,
+          "system": 3750000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "Timeout",
+          "Timeout",
+          "Timeout"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 174215168,
+          "handles": 315,
+          "cpuMicros": 8046875
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11853824,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 16624,
+          "parentPid": 16724,
+          "rssBytes": 140324864,
+          "handles": 259,
+          "cpuMicros": 1375000
+        },
+        {
+          "pid": 16680,
+          "parentPid": 16624,
+          "rssBytes": 11833344,
+          "handles": 101,
+          "cpuMicros": 15625
+        }
+      ],
+      "treeRssBytes": 338227200
+    },
+    {
+      "stage": "pinory-files/reload-16",
+      "timestamp": "2026-11-10T20:29:53.532Z",
+      "core": {
+        "memory": {
+          "rss": 177242112,
+          "heapTotal": 118239232,
+          "heapUsed": 89246504,
+          "external": 4796233,
+          "arrayBuffers": 808697
+        },
+        "cpu": {
+          "user": 5609000,
+          "system": 5812000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "Timeout",
+          "Timeout",
+          "Timeout"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 177274880,
+          "handles": 317,
+          "cpuMicros": 11421875
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11829248,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 2872,
+          "parentPid": 16724,
+          "rssBytes": 138653696,
+          "handles": 259,
+          "cpuMicros": 1328125
+        },
+        {
+          "pid": 14608,
+          "parentPid": 2872,
+          "rssBytes": 11882496,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 339640320
+    },
+    {
+      "stage": "pinory-files/reload-24",
+      "timestamp": "2026-11-10T20:30:10.696Z",
+      "core": {
+        "memory": {
+          "rss": 178335744,
+          "heapTotal": 119549952,
+          "heapUsed": 84064136,
+          "external": 4195534,
+          "arrayBuffers": 208030
+        },
+        "cpu": {
+          "user": 7390000,
+          "system": 8203000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "Timeout",
+          "Timeout",
+          "Timeout"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 178335744,
+          "handles": 317,
+          "cpuMicros": 15593750
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11829248,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 11064,
+          "parentPid": 16724,
+          "rssBytes": 140419072,
+          "handles": 259,
+          "cpuMicros": 1500000
+        },
+        {
+          "pid": 12980,
+          "parentPid": 11064,
+          "rssBytes": 11874304,
+          "handles": 101,
+          "cpuMicros": 0
+        }
+      ],
+      "treeRssBytes": 342458368
+    },
+    {
+      "stage": "pinory-files/reload-32",
+      "timestamp": "2026-11-10T20:30:33.491Z",
+      "core": {
+        "memory": {
+          "rss": 177344512,
+          "heapTotal": 102772736,
+          "heapUsed": 76957832,
+          "external": 4285935,
+          "arrayBuffers": 223716
+        },
+        "cpu": {
+          "user": 10250000,
+          "system": 11890000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "Timeout",
+          "Timeout"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 177344512,
+          "handles": 314,
+          "cpuMicros": 22140625
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11829248,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 15576,
+          "parentPid": 16724,
+          "rssBytes": 139931648,
+          "handles": 259,
+          "cpuMicros": 2000000
+        },
+        {
+          "pid": 13628,
+          "parentPid": 15576,
+          "rssBytes": 11874304,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 340979712
+    },
+    {
+      "stage": "pinory-files/view-closed",
+      "timestamp": "2026-11-10T20:30:38.918Z",
+      "core": {
+        "memory": {
+          "rss": 177364992,
+          "heapTotal": 102772736,
+          "heapUsed": 77031664,
+          "external": 4211222,
+          "arrayBuffers": 223718
+        },
+        "cpu": {
+          "user": 10265000,
+          "system": 11890000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "TCPSocketWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 177364992,
+          "handles": 314,
+          "cpuMicros": 22156250
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11829248,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 15576,
+          "parentPid": 16724,
+          "rssBytes": 138108928,
+          "handles": 259,
+          "cpuMicros": 2031250
+        },
+        {
+          "pid": 13628,
+          "parentPid": 15576,
+          "rssBytes": 11874304,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 339177472
+    },
+    {
+      "stage": "pinory-tasks/reload-1",
+      "timestamp": "2026-11-10T20:30:48.214Z",
+      "core": {
+        "memory": {
+          "rss": 177872896,
+          "heapTotal": 90189824,
+          "heapUsed": 78446920,
+          "external": 4274569,
+          "arrayBuffers": 287065
+        },
+        "cpu": {
+          "user": 10765000,
+          "system": 12500000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap",
+          "Timeout"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 177872896,
+          "handles": 314,
+          "cpuMicros": 23265625
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11829248,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 15576,
+          "parentPid": 16724,
+          "rssBytes": 220905472,
+          "handles": 308,
+          "cpuMicros": 5203125
+        },
+        {
+          "pid": 13628,
+          "parentPid": 15576,
+          "rssBytes": 11874304,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 422481920
+    },
+    {
+      "stage": "pinory-tasks/reload-8",
+      "timestamp": "2026-11-10T20:31:04.666Z",
+      "core": {
+        "memory": {
+          "rss": 179060736,
+          "heapTotal": 94384128,
+          "heapUsed": 83154528,
+          "external": 4377105,
+          "arrayBuffers": 389601
+        },
+        "cpu": {
+          "user": 12375000,
+          "system": 14437000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap",
+          "Timeout",
+          "Timeout",
+          "Timeout"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 179060736,
+          "handles": 314,
+          "cpuMicros": 26812500
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11829248,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 15576,
+          "parentPid": 16724,
+          "rssBytes": 201019392,
+          "handles": 310,
+          "cpuMicros": 15437500
+        },
+        {
+          "pid": 13628,
+          "parentPid": 15576,
+          "rssBytes": 11849728,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 403759104
+    },
+    {
+      "stage": "pinory-tasks/reload-16",
+      "timestamp": "2026-11-10T20:31:22.333Z",
+      "core": {
+        "memory": {
+          "rss": 178724864,
+          "heapTotal": 103034880,
+          "heapUsed": 80202720,
+          "external": 4209611,
+          "arrayBuffers": 222107
+        },
+        "cpu": {
+          "user": 14781000,
+          "system": 16734000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap",
+          "Timeout",
+          "Timeout",
+          "Timeout"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 178724864,
+          "handles": 314,
+          "cpuMicros": 31515625
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11829248,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 15576,
+          "parentPid": 16724,
+          "rssBytes": 199368704,
+          "handles": 310,
+          "cpuMicros": 26296875
+        },
+        {
+          "pid": 13628,
+          "parentPid": 15576,
+          "rssBytes": 11849728,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 401772544
+    },
+    {
+      "stage": "pinory-tasks/reload-24",
+      "timestamp": "2026-11-10T20:31:40.589Z",
+      "core": {
+        "memory": {
+          "rss": 178233344,
+          "heapTotal": 98316288,
+          "heapUsed": 73569976,
+          "external": 4133950,
+          "arrayBuffers": 146446
+        },
+        "cpu": {
+          "user": 16750000,
+          "system": 19343000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap",
+          "Timeout",
+          "Timeout",
+          "Timeout"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 178233344,
+          "handles": 312,
+          "cpuMicros": 36093750
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11829248,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 15576,
+          "parentPid": 16724,
+          "rssBytes": 204902400,
+          "handles": 310,
+          "cpuMicros": 36468750
+        },
+        {
+          "pid": 13628,
+          "parentPid": 15576,
+          "rssBytes": 11849728,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 406814720
+    },
+    {
+      "stage": "pinory-tasks/reload-32",
+      "timestamp": "2026-11-10T20:31:57.588Z",
+      "core": {
+        "memory": {
+          "rss": 178987008,
+          "heapTotal": 115093504,
+          "heapUsed": 80212216,
+          "external": 4217816,
+          "arrayBuffers": 230312
+        },
+        "cpu": {
+          "user": 18921000,
+          "system": 22531000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap",
+          "Timeout",
+          "Timeout",
+          "Timeout"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 178987008,
+          "handles": 312,
+          "cpuMicros": 41453125
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11829248,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 15576,
+          "parentPid": 16724,
+          "rssBytes": 205025280,
+          "handles": 310,
+          "cpuMicros": 46984375
+        },
+        {
+          "pid": 13628,
+          "parentPid": 15576,
+          "rssBytes": 11849728,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 407691264
+    },
+    {
+      "stage": "pinory-tasks/view-closed",
+      "timestamp": "2026-11-10T20:32:01.462Z",
+      "core": {
+        "memory": {
+          "rss": 178987008,
+          "heapTotal": 115093504,
+          "heapUsed": 80293008,
+          "external": 4217818,
+          "arrayBuffers": 230314
+        },
+        "cpu": {
+          "user": 18921000,
+          "system": 22531000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "TCPSocketWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 16724,
+          "parentPid": 14904,
+          "rssBytes": 178987008,
+          "handles": 312,
+          "cpuMicros": 41453125
+        },
+        {
+          "pid": 11412,
+          "parentPid": 16724,
+          "rssBytes": 11829248,
+          "handles": 101,
+          "cpuMicros": 31250
+        },
+        {
+          "pid": 15576,
+          "parentPid": 16724,
+          "rssBytes": 205025280,
+          "handles": 310,
+          "cpuMicros": 46984375
+        },
+        {
+          "pid": 13628,
+          "parentPid": 15576,
+          "rssBytes": 11849728,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 407691264
+    }
+  ],
+  "survivingObservedChildren": []
+}

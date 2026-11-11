@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { createSystemPrincipal } from "../broker.ts";
 import { packageMountTarget } from "./mount-identity.ts";
@@ -49,7 +46,6 @@ test("installer caches are host-selected, read-only runtime overlays with a hidd
 test("Supervisor hides ungranted global user data and only exposes the approved task view", () => {
   const policy = createSupervisorPolicy(base(), { mountSource: mount => mount.source === hostProject ? "/workspace" : mount.source });
   assert.ok(policy.hiddenPaths.includes("/pinory/userdata"));
-  assert.ok(policy.hiddenPaths.includes("/pinory/host-roots"));
   assert.ok(policy.hiddenPaths.includes("/pinory/global-agent"));
   assert.ok(policy.hiddenPaths.includes(extensionDataVolumeRoot));
   assert.equal(policy.mounts.find(mount => mount.target === "/workspace")?.access, "write");
@@ -88,28 +84,20 @@ test("an extension's project data keeps its project-relative mapped target", () 
   assert.equal(policy.mounts.find(mount => mount.target === "/workspace/.pi/data/skill.fixture")?.access, "write");
 });
 
-test("shared directory policies expose the exact resource selected by its owner", t => {
-  const sharedRoot = mkdtempSync(join(tmpdir(), "pinory-supervisor-share-"));
-  t.after(() => rmSync(sharedRoot, { recursive: true, force: true }));
+test("shared references stay in Core and never become Supervisor mounts", () => {
   const context = base();
   context.principal = createSystemPrincipal({ projectId: hostProject, projectPath: hostProject,
     chain: [{ kind: "user", id: "owner" }, { kind: "plugin", id: "fixture" }] });
-  context.readOnlyMounts = [{ source: sharedRoot, target: "/pinory/shared/fixture" }];
-  const policy = createSupervisorPolicy(context, { mountSource: () => "/pinory/userdata/shared-project" });
-  assert.deepEqual(policy.mounts.find(mount => mount.target === "/pinory/shared/fixture"),
-    { source: "/pinory/userdata/shared-project", target: "/pinory/shared/fixture", access: "read" });
-  assert.ok(!policy.hiddenPaths.includes("/pinory/shared/fixture/.pi"));
-  assert.ok(!policy.hiddenPaths.includes("/pinory/shared/fixture/.git"));
-  assert.ok(policy.hiddenPaths.includes("/pinory/userdata"));
-  context.principal = base().principal;
-  const agentPolicy = createSupervisorPolicy(context, { mountSource: () => "/pinory/userdata/shared-project" });
-  assert.deepEqual(agentPolicy.mounts.find(mount => mount.target === "/pinory/shared/fixture"),
-    { source: "/pinory/userdata/shared-project", target: "/pinory/shared/fixture", access: "read" });
-  assert.ok(!agentPolicy.hiddenPaths.includes("/pinory/shared/fixture/.pi"),
-    "Agents and extensions receive the same project-level share contents");
+  context.readOnlyMounts = [{ source: "/host/userdata/shared-project", target: "/pinory/shared/fixture" }];
+  assert.throws(() => createSupervisorPolicy(context), /Core shared-file API/);
+  const policy = createSupervisorPolicy(base());
+  assert.equal(policy.mounts.some(mount => mount.target.startsWith("/pinory/shared/")), false);
+  assert.equal(policy.mounts.some(mount => mount.source.startsWith("/pinory/host-roots/")), false);
 });
 
 test("project configuration grant changes the task view without exposing Core authority", () => {
+  assert.ok(!createSupervisorPolicy(base()).hiddenPaths.includes("/workspace/.pi/pinory"),
+    "direct project Agent work can access project-local Pinory state");
   const context = base();
   context.principal = createSystemPrincipal({ chain: [{ kind: "app", id: "files" }] });
   context.constraints.projectConfig = false;
@@ -117,11 +105,11 @@ test("project configuration grant changes the task view without exposing Core au
   context.constraints.projectConfig = true;
   const allowed = createSupervisorPolicy(context);
   assert.ok(!allowed.hiddenPaths.includes("/workspace/.pi"));
-  assert.ok(allowed.hiddenPaths.includes("/workspace/.pi/pinory"));
+  assert.ok(!allowed.hiddenPaths.includes("/workspace/.pi/pinory"));
   context.principal = createSystemPrincipal({ chain: [{ kind: "skill", id: "agent-skill" }] });
   assert.ok(!createSupervisorPolicy(context).hiddenPaths.includes("/workspace/.pi/pinory"), "Agent Skills keep Agent authority");
   context.principal = createSystemPrincipal({ chain: [{ kind: "app", id: "files" }, { kind: "skill", id: "agent-skill" }] });
-  assert.ok(createSupervisorPolicy(context).hiddenPaths.includes("/workspace/.pi/pinory"), "a Skill cannot drop its App origin");
+  assert.ok(!createSupervisorPolicy(context).hiddenPaths.includes("/workspace/.pi/pinory"), "a Skill inherits the granted App project-config view");
 });
 
 test("an extension only receives its own package and allocated data mounts", () => {
@@ -145,12 +133,12 @@ test("an extension only receives its own package and allocated data mounts", () 
   assert.equal(policy.mounts.some(mount => mount.target === "/pinory/data/project/other"), false);
 });
 
-test("an unrestricted agent can use the explicit global mount without changing the container boundary", () => {
+test("a broad global mount is masked; only selected public children can be reopened", () => {
   const context = base();
   context.constraints.globalAccess = "write";
   context.writableMounts = [{ source: hostProject, target: "/workspace" }, { source: "/host/userdata/.pi", target: "/pinory/global-agent" }];
   const policy = createSupervisorPolicy(context, { mountSource: mount => mount.source === hostProject ? "/workspace" : "/pinory/global-agent" });
-  assert.equal(policy.hiddenPaths.includes("/pinory/global-agent"), false);
+  assert.equal(policy.hiddenPaths.includes("/pinory/global-agent"), true);
   assert.equal(policy.mounts.find(mount => mount.target === "/pinory/global-agent")?.access, "write");
 });
 
@@ -161,13 +149,11 @@ test("extension policies reject direct aliases to private project and userdata r
   context.readOnlyMounts = [
     { source: `${hostProject}/.pi`, target: "/workspace/.pi" },
     { source: "/host/userdata", target: "/pinory/userdata" },
-    { source: "/host/drive/share", target: "/pinory/host-roots/share" },
     { source: "/host/userdata/.pi/data/other", target: "/pinory/data/project/other" }
   ];
   const policy = createSupervisorPolicy(context, { mountSource: mount => mount.source });
   assert.equal(policy.mounts.some(mount => mount.target === "/workspace/.pi"), false);
   assert.equal(policy.mounts.some(mount => mount.target === "/pinory/userdata"), false);
-  assert.equal(policy.mounts.some(mount => mount.target === "/pinory/host-roots/share"), false);
   assert.equal(policy.mounts.some(mount => mount.target === "/pinory/data/project/other"), false);
 });
 
@@ -243,17 +229,13 @@ test("denied global access cannot reintroduce the global-agent mount", () => {
   assert.equal(policy.mounts.some(mount => mount.target === "/pinory/global-agent"), false);
 });
 
-test("host-root pool stays hidden unless the host explicitly grants full local access", () => {
-  for (const globalAccess of ["deny", "read", "write"] as const) {
-    const context = base();
-    context.constraints.globalAccess = globalAccess;
-    const policy = createSupervisorPolicy(context);
-    assert.ok(policy.hiddenPaths.includes("/pinory/host-roots"), `${globalAccess} global access must not expose host roots`);
-  }
-  const unrestricted = base();
-  unrestricted.constraints.unrestrictedLocalAgent = true;
-  const policy = createSupervisorPolicy(unrestricted);
-  assert.equal(policy.hiddenPaths.includes("/pinory/host-roots"), false);
+test("Supervisor rejects host-root mounts instead of treating them as a hidden resource pool", () => {
+  const context = base();
+  context.readOnlyMounts = [{ source: "/pinory/host-roots/c", target: "/pinory/shared/c" }];
+  assert.throws(() => createSupervisorPolicy(context), /Core shared-file API/);
+  const policy = createSupervisorPolicy(base());
+  assert.throws(() => validateSupervisorPolicy({ ...policy,
+    mounts: [{ source: "/pinory/host-roots/root", target: "/tmp/shared", access: "read" }] }), /Supervisor mount/);
 });
 
 test("Supervisor rejects invalid mount paths and resource limits", () => {

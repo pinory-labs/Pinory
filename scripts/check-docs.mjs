@@ -37,7 +37,7 @@ function readDocument(path) {
 }
 const label = path => relative(root, path).replaceAll("\\", "/");
 let linkCount = 0, jsonCount = 0;
-const files = walk(docs).filter(path => extname(path) === ".md" && path !== resolve(docs, "release-packaging.md"));
+const files = walk(docs).filter(path => extname(path) === ".md");
 for (const path of [resolve(root, "README.md"), ...files]) {
   const { tokens } = readDocument(path);
   for (const token of tokens) {
@@ -73,7 +73,13 @@ while (pending.length) {
 for (const path of files) if (!reachable.has(path)) errors.push(`${label(path)}: not reachable from docs/README.md`);
 const schema = JSON.parse(readFileSync(resolve(docs, "schemas/host-api-v1.openapi.json"), "utf8"));
 const host = readFileSync(resolve(root, "app/core/security/extension-host-http.ts"), "utf8");
-const methods = [...host.matchAll(/case "([a-zA-Z.]+)":/g)].map(match => match[1]);
+const sharedDispatch = readFileSync(resolve(root, "app/core/extension-host-dispatch.ts"), "utf8");
+// HTTP routes ordinary JSON calls through the shared registry before handling
+// transport-owned calls locally; validate both implementation sources.
+const methods = [...new Set([
+  ...[...host.matchAll(/case "([a-zA-Z.]+)":/g)].map(match => match[1]),
+  ...[...sharedDispatch.matchAll(/^\s*"([a-zA-Z.]+)":/gm)].map(match => match[1]),
+])];
 const published = schema.paths["/v1/call/{method}"].post.parameters.find(parameter => parameter.name === "method").schema.enum;
 for (const method of methods) if (!published.includes(method)) errors.push(`Host API method missing from OpenAPI: ${method}`);
 for (const method of published) if (!methods.includes(method)) errors.push(`OpenAPI method has no Host API implementation: ${method}`);

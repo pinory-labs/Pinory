@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { assertProjectPluginServiceExecutionAllowed, reconcileProjectPluginServices, scheduleProjectEntryServices, stopProjectPluginServicesForProject, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "./plugin-supervisor.ts";
+import { assertProjectPluginServiceExecutionAllowed, reconcileProjectPluginServices, scheduleProjectEntryServices, scheduleExtensionServices, stopProjectPluginServicesForProject, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "./plugin-supervisor.ts";
 import { createExtensionHostApi } from "../core/extension-host-api.ts";
 import { disposeExtensionModules, extensionModuleStatus } from "../core/extension-module-host.ts";
 import { discoverExtensionResources } from "../core/extension-discovery.ts";
@@ -24,10 +24,48 @@ type TestProjectService = {
   worker?: { rpc: never; pid: number; start: () => Promise<void>; stop: (reason: string) => Promise<void> };
 };
 
+test("reloading one package resumes its background service without touching its sibling", { timeout: 20_000 }, async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-targeted-reload-"));
+  const fixtures = ["reload-target", "reload-sibling"];
+  const entries: Record<string, {enabled: boolean; backgroundEnabled?: boolean}> = {};
+  for (const resource of discoverExtensionResources({cwd,agentDir,includeDisabled:true,tolerateInvalid:true})) entries[resource.manifest.id] = {enabled:false};
+  for (const id of fixtures) {
+    const directory = join(cwd, ".pi/extensions", id); mkdirSync(directory,{recursive:true});
+    entries[id] = {enabled:true,backgroundEnabled:true};
+    writeFileSync(join(directory,"plugin.json"),JSON.stringify({id,lifecycle:"project",projectServices:{receiver:{mode:"continuous",entry:"worker.mjs",start:"start",stop:"stop"}}}));
+    writeFileSync(join(directory,"worker.mjs"),`import {appendFileSync} from 'node:fs';import {join} from 'node:path';
+      export function start({cwd}){appendFileSync(join(cwd,'${id}.log'),'start\\n');}
+      export function stop({cwd}){appendFileSync(join(cwd,'${id}.log'),'stop\\n');}`);
+  }
+  writeProjectRuntimeSettings(cwd,{executionMode:"host-unrestricted",approvalMode:"trusted"});
+  writeFileSync(join(cwd,".pi/settings.json"),JSON.stringify({plugins:{entries},apps:{entries:Object.fromEntries(discoverExtensionResources({cwd,agentDir,includeDisabled:true}).filter(r=>r.kind==='app').map(r=>[r.manifest.id,{enabled:false}]))}}));
+  const project = {id:"targeted",name:"Fixture",path:cwd,summary:""};
+  try {
+    await reconcileProjectPluginServices([project],"reload");
+    const services=()=>[...(globalThis.__pinoryProjectPluginServices?.values()??[])].filter(s=>s.cwd===resolve(cwd));
+    await Promise.all(services().map(s=>s.startPromise));
+    assert.equal(services().length,2);
+    await stopProjectExtensionServices(cwd,fixtures[0]!,"plugin","reload");
+    await disposeExtensionModules(join(cwd,".pi/extensions",fixtures[0]!));
+    scheduleExtensionServices(project,fixtures[0]!,"plugin");
+    const until=Date.now()+10000;
+    while(!existsSync(join(cwd,fixtures[0]+".log"))||readFileSync(join(cwd,fixtures[0]+".log"),"utf8")!=="start\nstop\nstart\n"){
+      assert.ok(Date.now()<until,"Targeted service was not restored");await new Promise(done=>setTimeout(done,25));
+    }
+    assert.equal(readFileSync(join(cwd,fixtures[1]+".log"),"utf8"),"start\n");
+    assert.equal(services().length,2);
+  } finally {
+    await stopProjectPluginServicesForProject(cwd,"shutdown");
+    for(const id of fixtures)await disposeExtensionModules(join(cwd,".pi/extensions",id));
+    clearSecurityRuntime(cwd);rmSync(cwd,{recursive:true,force:true,maxRetries:5});
+  }
+});
+
 test("a delayed project entry cannot start a receiver after that project was removed", { timeout: 15_000 }, async () => {
   const cwd = mkdtempSync(join(tmpdir(), "pinory-service-stale-entry-"));
   const directory = join(cwd, ".pi/extensions/stale-entry"); mkdirSync(directory, { recursive: true });
-  writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({ pinory: { approvalMode: "trusted" },
+  writeProjectRuntimeSettings(cwd, { approvalMode: "trusted", executionMode: "host-unrestricted" });
+  writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({
     plugins: { entries: { "stale-entry": { enabled: true, backgroundEnabled: true } } } }));
   writeFileSync(join(directory, "plugin.json"), JSON.stringify({ id: "stale-entry", lifecycle: "project",
     projectServices: { receiver: { mode: "continuous", entry: "worker.mjs", start: "start", stop: "stop" } } }));
@@ -52,7 +90,8 @@ test("an idle receiver releases its service ownership, stays stopped, and can be
     (resource.kind === "app" ? apps : plugins)[resource.manifest.id] = { enabled: false };
   }
   plugins["fixture-idle"] = { enabled: true, backgroundEnabled: true };
-  writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({ pinory: { approvalMode: "trusted" }, plugins: { entries: plugins }, apps: { entries: apps } }));
+  writeProjectRuntimeSettings(cwd, { approvalMode: "trusted", executionMode: "host-unrestricted" });
+  writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({ plugins: { entries: plugins }, apps: { entries: apps } }));
   writeFileSync(join(directory, "plugin.json"), JSON.stringify({ id: "fixture-idle", lifecycle: "project",
     projectServices: { receiver: { mode: "continuous", entry: "worker.mjs", start: "start", stop: "stop" } } }));
   writeFileSync(join(directory, "worker.mjs"), `import {appendFileSync} from 'node:fs';import {join} from 'node:path';
@@ -191,7 +230,8 @@ test("one host extension permission starts different plugins and Apps without au
       writeFileSync(join(directory, "index.html"), "<html></html>");
       writeFileSync(join(directory, "worker.mjs"), 'import { writeFileSync } from "node:fs"; import { join } from "node:path"; export async function start({ cwd, extensionId }) { writeFileSync(join(cwd, extensionId + ".started"), "started"); } export async function stop() {}');
     }
-    writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ pinory: { approvalMode: "manual" }, plugins: { entries: plugins }, apps: { entries: apps } }));
+    writeProjectRuntimeSettings(cwd, { approvalMode: "manual" });
+    writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: plugins }, apps: { entries: apps } }));
     const runtime = getSecurityRuntime(cwd);
     await reconcileProjectPluginServices([{ id: "fixture", name: "Fixture", path: cwd, summary: "Test project" }], "reload");
     await waitUntil(() => runtime.approvals.deferred().length > 0);

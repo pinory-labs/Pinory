@@ -1,16 +1,19 @@
 import { posix, win32 } from "node:path";
 import { ExecutionPathMapper } from "./execution-paths.mjs";
+import { normalizeProjectPath, projectRelativePath, pathApi } from "./project-paths.mjs";
 import { createExtensionDataReference, createSharedFileReference, parseExtensionDataReference, parseSharedFileReference } from "./file-references.mjs";
-
-function pathApi(value: string) {
-  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\/.test(value) ? win32 : posix;
-}
 
 export type FilePathView = {
   projectDir: string;
   executionProjectDir: string;
   mounts: Array<{ source: string; target: string; referenceRoot?: string }>;
 };
+
+/** Stable identities carry their owner; process paths are execution bindings. */
+export type FileResource =
+  | { scope: "project"; projectId: string; path: string }
+  | { scope: "reference"; reference: string }
+  | { scope: "native"; path: string };
 
 export function extensionDataReferenceMounts<T extends { source: string; target: string; referenceRoot?: string }>(
   mounts: readonly T[], data: Readonly<Record<string, string | undefined>>, kind: "app" | "plugin" | "skill", id: string
@@ -27,28 +30,20 @@ export function extensionDataReferenceMounts<T extends { source: string; target:
 export function createFilePaths(view: FilePathView) {
   const host = /^[a-z]:[\\/]|^\\\\/i.test(view.projectDir) ? win32 : posix;
   const local = view.projectDir === view.executionProjectDir;
-  const same = (a: string, b: string) => host === win32 ? a.toLowerCase() === b.toLowerCase() : a === b;
-  const inside = (root: string, path: string) => {
-    const rest = host.relative(root, path);
-    return !host.isAbsolute(rest) && rest !== ".." && !rest.startsWith(".." + host.sep);
-  };
   const mounts = [{ source: view.projectDir, target: view.executionProjectDir }, ...view.mounts];
   const mapper = new ExecutionPathMapper(local ? "host" : "mapped", mounts);
   const referenceMounts = view.mounts.filter(mount => mount.referenceRoot);
   const byReference = (value: string) => {
     const dataReference = parseExtensionDataReference(value);
-    const sharedReference = dataReference ? undefined : parseSharedFileReference(value);
-    if (!dataReference && !sharedReference) return undefined;
+    if (!dataReference && parseSharedFileReference(value))
+      throw new Error("共享文件需要通过绑定当前执行环境的 pinory.files.path 获取原生路径");
+    if (!dataReference) return undefined;
     if (dataReference) {
       const root = createExtensionDataReference(dataReference.kind, dataReference.id, dataReference.scope).replace(/\/$/, "");
       const mount = referenceMounts.find(item => item.referenceRoot?.toLowerCase() === root.toLowerCase());
       if (!mount) throw new Error("扩展数据引用不在当前授权范围内");
       return { type: "data" as const, reference: dataReference, mount, relative: dataReference.relativePath };
     }
-    const root = `pinory-share://${sharedReference!.id}/`;
-    const mount = referenceMounts.find(item => item.referenceRoot?.toLowerCase() === root.toLowerCase());
-    if (!mount) throw new Error("共享文件引用不在当前授权范围内");
-    return { type: "shared" as const, reference: sharedReference!, mount, relative: sharedReference!.relativePath };
   };
   const mountedReference = (path: string) => {
     const matches = referenceMounts.map(mount => {
@@ -66,7 +61,7 @@ export function createFilePaths(view: FilePathView) {
       return host.resolve(mount.source, ...reference.relative.split("/").filter(Boolean));
     }
     if (local) return host.resolve(view.projectDir, value || ".");
-    if (!/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(value)) return host.resolve(view.projectDir, value || ".");
+    if (!/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(value)) return host.resolve(view.projectDir, normalizeProjectPath(value));
     const path = mapper.mapPath(value, "either", "host");
     if (path) return host.resolve(path);
     throw new Error("文件不在当前执行环境的挂载目录中");
@@ -79,26 +74,21 @@ export function createFilePaths(view: FilePathView) {
       return path;
     },
     referencePath(value: string): string {
+      const sharedReference = parseSharedFileReference(value);
+      if (sharedReference) return createSharedFileReference(sharedReference.id, sharedReference.relativePath);
       const referenced = byReference(value);
       if (referenced) {
-        return referenced.type === "data"
-          ? createExtensionDataReference(referenced.reference.kind, referenced.reference.id, referenced.reference.scope, referenced.relative)
-          : createSharedFileReference(referenced.reference.id, referenced.relative);
+        return createExtensionDataReference(referenced.reference.kind, referenced.reference.id, referenced.reference.scope, referenced.relative);
       }
       const path = hostPath(value);
-      const sharedMount = mountedReference(path);
-      if (sharedMount) {
-        const root = sharedMount.mount.referenceRoot!;
-        if (root.startsWith("pinory-share://")) {
-          const id = root.slice("pinory-share://".length, -1);
-          return createSharedFileReference(id, sharedMount.relative.replaceAll("\\", "/"));
-        }
-        const dataReference = parseExtensionDataReference(root);
+      const dataMount = mountedReference(path);
+      if (dataMount?.mount.referenceRoot) {
+        const dataReference = parseExtensionDataReference(dataMount.mount.referenceRoot);
         if (dataReference) return createExtensionDataReference(dataReference.kind, dataReference.id, dataReference.scope,
-          sharedMount.relative.replaceAll("\\", "/"));
+          dataMount.relative.replaceAll("\\", "/"));
       }
-      if (same(path, view.projectDir)) return "";
-      if (inside(view.projectDir, path)) return host.relative(view.projectDir, path).replaceAll("\\", "/");
+      const projectPath = projectRelativePath(view.projectDir, path);
+      if (projectPath !== undefined) return projectPath;
       throw new Error("该路径没有稳定的 Pinory 文件引用；请使用项目路径、扩展数据目录或已授权的共享位置");
     }
   };

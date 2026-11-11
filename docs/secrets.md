@@ -44,7 +44,7 @@ unlock(target: UnlockTarget, password: string): Promise<void>;
 
 Provider 自身的原生工具可以调用 `getPinoryHostApi(id, cwd).secrets.unlock({ provider, scope, signal, timeoutMs })` 等待用户解锁，再继续查询。宿主核对调用扩展拥有该 Provider。`timeoutMs` 省略为 30 秒，正整数指定毫秒数，`null` 表示等到解锁或取消；必须 `await`，等待期间不返回临时失败让 Agent 提前继续。取消工具调用、停止会话、停用提供方或卸载请求扩展会结束等待。无交互锁的 Provider 不需要这些方法。可选 `approvalStatus(secretRef)` 仅用于提供审批状态；实现 `unlockStatus` 时，审批与解锁统一使用该方法。
 
-Factory 还接收 `onInvalidate()`：Provider 在锁定、改变密钥、替换或删除凭据等使既有交付失效的操作成功后调用它。宿主撤销该 Provider 的待处理请求、解锁等待和 lease，保留类别授权。管理方法名和数据变化的含义由 Provider 定义，Core 不通过方法名猜测它们；停用或重载 Provider 时 Registry 同样发送失效通知。
+Factory 还接收 `onInvalidate()`：Provider 在锁定、改变密钥、替换或删除凭据等使既有交付失效的操作成功后调用它。宿主撤销该 Provider 的单次确认、解锁等待和 lease，保留已保存的具体凭据绑定。管理方法名和数据变化的含义由 Provider 定义，Core 不通过方法名猜测它们；停用或重载 Provider 时 Registry 同样发送失效通知。
 
 ## 扩展的秘密访问
 
@@ -65,7 +65,7 @@ Factory 还接收 `onInvalidate()`：Provider 在锁定、改变密钥、替换�
 }
 ```
 
-`secretRefProvider` 只表示自愿收窄来源范围；`"*"` 表示当前已注册的 Provider。没有这段声明时，runtime 默认使用 Provider 和 action 通配范围，但扩展仍不能列出凭据或绕过 Broker 读取秘密。当前 Workflow 传入的 SecretRef 决定本次解析和消费的引用；操作授权遵循统一的“来源＋凭据类别＋范围”，不会默认逐网站或逐引用审批。
+`secretRefProvider` 只表示自愿收窄来源范围；`"*"` 表示当前已注册的 Provider。没有这段声明时，runtime 默认使用 Provider 和 action 通配范围，但扩展仍不能列出凭据或绕过 Broker 读取秘密。当前 Workflow 传入的 SecretRef 决定本次解析和消费的引用；凭据授权在统一账本中精确绑定来源链、凭据引用、字段、操作、可选网站及授权范围。
 
 用户配置只保存完整 SecretRef：
 
@@ -87,19 +87,21 @@ Factory 还接收 `onInvalidate()`：Provider 在锁定、改变密钥、替换�
 
 本地凭据是通用的秘密存储，可用于 API、命令行、数据库、浏览器等扩展已声明的操作，不限于网站登录。需要操作审批时只有一个授权弹窗：保险库锁定时在弹窗内输入主密码，点击“解锁并允许”；已解锁时直接允许。主密码只通过已认证管理通道临时提交，不写入配置、聊天或模型上下文；输错密码会保留待确认请求，允许在同一弹窗重试。
 
-凭据使用转换为 `secret.use` 请求，与其他能力共用项目 Capability Broker。App / 插件请求只显示“允许 / 不允许”，决定保存在宿主当前项目的来源权限库，与权限页及该扩展设置中的“密码与密钥”开关同步；允许后换凭据、字段、网站或动作不重复审批，拒绝后也不反复弹窗。App 与插件即使 ID 相同也不能互借权限。其他来源仍使用单次、任务或项目范围的操作授权；单次只批准当前请求。授权和秘密值分开保存。
+凭据使用转换为 `secret.use` 请求，与其他能力共用项目 Capability Broker。确认展示具体凭据引用、允许字段、用途和可选网站，可选择本次、任务或项目范围。App / 插件默认记住当前项目内的具体绑定；相同来源链、账号、字段、用途及网站可复用，更换其中一项会重新确认。权限页的“密码与密钥”开关允许申请或明确禁止凭据，不会直接批准整个 Provider；高级模式也不能代替账号授权。App 与插件即使 ID 相同也不能互借权限。授权和秘密值分开保存。
 
-四种审批模式见 [权限系统](security.md)：完全信任直接通过操作授权；不等待确认在缺少授权时立即拒绝。它们都不会绕过 runtime 身份、声明的收窄范围或保险库锁定。完全信任或已有授权时，锁定 Provider 显示“解锁并继续”，不显示授权范围，也不写权限记录。需要授权时显示“使用凭据”，可同时输入主密码并允许。两者复用通用交互组件，保险库解锁始终由 Provider 处理。
+同一运行实例、项目、任务、账号、用途和网站的用户名与秘密字段已同时请求时，宿主合并为一张确认卡，显示实际字段。批准只覆盖用户看到并提交的字段；确认期间后来到达的其他字段不会自动加入。拒绝会取消该绑定下所选字段的请求，不触及其他账号或网站。单次批准不允许另一个相同字段请求重放。
 
-宿主在 `agent_start` 创建秘密交付的任务标识，在 `agent_end`、取消或 session 关闭时关闭。标识通过 MCP 请求 `_meta.pinorySecretTaskId` 传入，不属于模型工具参数。浏览器工作流首次需要秘密时创建子任务，完成、失败、取消或暂停交接后关闭。任务最长四小时；关闭任务会取消其待确认请求和 lease，项目权限开关与项目类别授权仍保留。App / 插件无需任务标识即可保存自己的项目权限；其他来源没有任务标识时仅提供单次或项目范围。
+审批模式见 [权限系统](security.md)：日常或高级模式均需要匹配的具体凭据授权；内部不等待确认策略在缺少授权时立即拒绝。它们都不会绕过 runtime 身份、声明的收窄范围或保险库锁定。已有授权时，锁定 Provider 显示“解锁并继续”，不显示授权范围，也不写权限记录。需要授权时显示“使用凭据”，可同时输入主密码并允许。两者复用通用交互组件，保险库解锁始终由 Provider 处理。
 
-浏览器输入额外绑定实际目标页面或当前 iframe 的 HTTP(S) `origin`（协议、主机和端口）；输入前及逐字符输入时复查，网站改变后停止当前输入。新的输入请求仍检查当前页面，已保存的类别权限可复用；这不是逐网站授权。非浏览器动作不要求网站。锁定、改密、删除、替换或重置凭据会撤销对应 Provider 的 lease 与单次确认、阻止进行中的秘密交付，不删除已保存的类别权限。解锁与权限授权是不同职责。
+宿主在 `agent_start` 创建秘密交付的任务标识，在 `agent_end`、取消或 session 关闭时关闭。标识通过 MCP 请求 `_meta.pinorySecretTaskId` 传入，不属于模型工具参数。浏览器工作流首次需要秘密时创建子任务，完成、失败、取消或暂停交接后关闭。任务最长四小时；关闭任务会取消其待确认请求和 lease，项目权限开关与项目级具体凭据绑定仍保留。没有任务标识时仅提供单次或项目范围。
+
+浏览器输入绑定实际目标页面或当前 iframe 的 HTTP(S) `origin`（协议、主机和端口）；输入前及逐字符输入时复查，网站改变后停止当前输入。相同绑定可复用，换网站需重新确认。非浏览器动作不要求网站。锁定、改密、删除、替换或重置凭据会撤销对应 Provider 的 lease 与单次确认、阻止进行中的秘密交付，不删除已保存的具体绑定。解锁与权限授权是不同职责。
 
 ```text
 MCP worker 发起 request（runtime token + 一次性 nonce）
 -> Pinory 校验 project ID / plugin ID / runtime ID / SecretRef / action
--> 统一权限内核判断来源、凭据类别和范围
--> 需要审批时由 Web 用户确认或拒绝；已有授权或完全信任通过授权检查
+-> 统一权限内核判断来源链、具体凭据绑定和范围
+-> 需要审批时由 Web 用户确认或拒绝；只有匹配的具体授权才通过
 -> Provider 锁定时等待用户解锁，无论当前是否需要审批
 -> worker 使用原 nonce 单次 consume
 -> Provider 临时解析值
@@ -112,9 +114,11 @@ worker 私有接口只接受 TCP 连接的真实 remote address 为 `127.0.0.1` 
 
 worker 使用宿主注入的 `PINORY_SECRET_BROKER_URL`、`PINORY_SECRET_BROKER_RUNTIME_ID`、`PINORY_SECRET_BROKER_TOKEN`、`PINORY_SECRET_BROKER_PROJECT_ID` 和 `PINORY_SECRET_BROKER_PLUGIN_ID`。私有端点为 `/api/_secret-broker/request`、`/consume`、`/release`、`/task/start` 和 `/task/end`。`task/start` 接收 `{ runtimeId, parentTaskId? }` 并返回 `{ task: { id } }`；`task/end` 接收 `{ runtimeId, taskId }`，同时撤销子任务、待确认请求和 lease。`request` 可携带 `taskId` 和 `origin`；有任务标识的 `browser_type` 必须携带规范化的 HTTP(S) origin。`consume` 返回 `{ value, leaseId, expiresAt }`，调用方必须在动作完成或失败后的 `finally` 中用 `leaseId` 调用 `release`。未批准或正在等待解锁返回 409，可有限轮询；解锁后继续消费原请求和 nonce。拒绝、过期、任务结束或已经消费返回 404/410，立即停止等待。当前模式或授权明确拒绝时返回 403；Provider 无法查询状态或解析时返回 503，不能把解析失败当作秘密交付成功。
 
-Web 确认使用 `POST /api/secrets/pending/:id/confirm`。`kind:"use"` 请求为 `{ projectId, password?, scope?: "once" | "task" | "project" }`，默认 `once`。`kind:"unlock"` 只提交 `{ projectId, password }`，只解锁 Provider，不新增授权。范围无效、选择任务但没有任务上下文、主密码缺失或错误返回 400，并保留未处理请求供重试。类别授权写入同一项目 ledger，单次确认只绑定一个 pending 请求；相同的并发请求不能共享单次确认。取消或解锁等待超时后停止当前操作，不自动重新弹同一个请求；请求取消期间即使密码校验完成，也不能继续已结束的调用。
+Web 确认使用 `POST /api/secrets/pending/:id/confirm`。`kind:"use"` 请求为 `{ projectId, password?, scope?: "once" | "task" | "project", fields?: ("username" | "secret")[] }`，默认 `once`，省略 `fields` 只批准当前请求字段。前端提交详情实际展示的 `approvalFields`；`deny` 同样接受这些字段。`kind:"unlock"` 只提交 `{ projectId, password }`，只解锁 Provider，不新增授权。范围无效、选择任务但没有任务上下文、字段格式无效、主密码缺失或错误返回 400，并保留未处理请求供重试。字段对应请求已变化时返回 409，须刷新确认。具体授权写入同一项目 ledger；相同字段的并发请求不能共享单次确认。取消或解锁等待超时后停止当前操作，不自动重新弹同一个请求；请求取消期间即使密码校验完成，也不能继续已结束的调用。
 
-Web 确认接口沿用 Pinory 认证。前端按当前项目低频查询待处理的使用授权和解锁请求，不依赖插件列表判定。详情只提供解锁状态和可用的凭据名称，不返回账号、主密码或秘密值。请求消失、项目切换或退出登录时关闭弹窗，网络失败不会将请求标记为已处理。在 Provider 设置面板解锁也会让等待操作继续。查询不会创建 Agent session、调用模型、写聊天历史或进入 Token 上下文。
+Web 确认接口沿用 Pinory 认证。前端按当前项目低频查询待处理的使用授权和解锁请求，不依赖插件列表判定。详情提供解锁状态、凭据引用和待授权字段，不返回账号值、主密码或秘密值。请求消失、项目切换或退出登录时关闭弹窗，网络失败不会将请求标记为已处理。在 Provider 设置面板解锁也会让等待操作继续。查询不会创建 Agent session、调用模型、写聊天历史或进入 Token 上下文。
+
+批准秘密字段表示将明文交给当前扩展执行；扩展若同时能联网，仍可能主动外发。Broker 通过身份、具体绑定、短期 lease 和脱敏减少误用，无法撤回扩展已经读到的值。宿主认证文件和控制库不会进入普通隔离任务视图；本机完整访问的任意原生进程仍遵循 OS 用户权限，见 [权限边界](security.md)。
 
 ## 本地凭据插件
 
@@ -184,7 +188,7 @@ AES-256-GCM 加密
 }
 ```
 
-`field` 只允许 `username` 或 `secret`；省略时等价于 `secret`。它必须与 `secretRef` 平级；放进引用内部或使用 `phone`/`password` 字段名会被拒绝，不能静默忽略后读取默认密码。单次确认只批准当前字段；记住凭据类别后可复用到两个字段，但 Broker 仍把每个请求的规范化字段绑定到该次消费和 Provider 解析，不允许替换消费字段。Provider 每次只返回所选字符串，不返回完整凭据对象或名称、时间等元数据。
+`field` 只允许 `username` 或 `secret`；省略时等价于 `secret`。它必须与 `secretRef` 平级；放进引用内部或使用 `phone`/`password` 字段名会被拒绝，不能静默忽略后读取默认密码。确认只批准实际展示并提交的字段；合并确认可同时批准 `username` 和 `secret`，后来新增的字段需要另行确认。任务或项目授权仍按具体凭据、字段、用途及可选网站复用，不批准整个凭据类别。Broker 把每个请求的规范化字段绑定到该次消费和 Provider 解析，不允许替换消费字段。Provider 每次只返回所选字符串，不返回完整凭据对象或名称、时间等元数据。
 
 浏览器 Workflow 可让用户名和密码参数引用同一 SecretRef，但两个参数都必须声明 `sensitive: true`，对应的 `type` 步骤也必须声明 `sensitive: true`。用户名虽然不等同于密码，但来自保险库的手机号、邮箱或账号仍不得进入聊天、MCP 参数历史、trace、run、日志或错误。示例：
 

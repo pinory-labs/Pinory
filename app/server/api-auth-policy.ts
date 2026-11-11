@@ -1,8 +1,8 @@
 export function requiresApiAuthentication(pathname: string): boolean {
   // Opaque iframe module requests omit host cookies. Only live, unguessable
-  // view and capability URLs serve App content without host cookies. The
-  // route handler validates the capability against the installed package.
-  return pathname.startsWith("/api/") && !isAppSandboxPath(pathname);
+  // asset URLs serve code without host cookies. Live views are authenticated
+  // through their issuing owner session by OwnerAuthentication.
+  return pathname.startsWith("/api/") && !isAppAssetPath(pathname);
 }
 
 export function isAppViewPath(pathname: string): boolean {

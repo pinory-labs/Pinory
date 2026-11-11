@@ -1,0 +1,297 @@
+{
+  "passed": true,
+  "mode": "host-unrestricted",
+  "checks": [
+    "文件 business data loaded",
+    "文件 real MCP started",
+    "文件 reload replaces iframe #1 without hidden approvals",
+    "文件 reload replaces iframe #2 without hidden approvals",
+    "Files UI creates original share; recipient receives editable stable reference",
+    "Files App retains the shared-folder management entry",
+    "Receiving real File App lists share and edits original source directly"
+  ],
+  "errors": [],
+  "requests": [
+    {
+      "url": "/api/apps/catalog",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/open",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/tau3HvYR0DSkJIZpbVJmkDRwH9LEvU-LqYLflwIlj7Y/assets/index-DlEZ6oNA.css",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/tau3HvYR0DSkJIZpbVJmkDRwH9LEvU-LqYLflwIlj7Y/assets/index-DhP4SHy2.js",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/platform",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/view/57a21949-8008-42e0-8ed7-29d465c2595e/_api/files",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/reload",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/open",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/tau3HvYR0DSkJIZpbVJmkDRwH9LEvU-LqYLflwIlj7Y/assets/index-DlEZ6oNA.css",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/tau3HvYR0DSkJIZpbVJmkDRwH9LEvU-LqYLflwIlj7Y/assets/index-DhP4SHy2.js",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/platform",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/view/ea3bd058-6a53-43fe-b7c4-5e933b1ee08f/_api/files",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/reload",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/open",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/tau3HvYR0DSkJIZpbVJmkDRwH9LEvU-LqYLflwIlj7Y/assets/index-DlEZ6oNA.css",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/tau3HvYR0DSkJIZpbVJmkDRwH9LEvU-LqYLflwIlj7Y/assets/index-DhP4SHy2.js",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/platform",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/view/327b07fc-dc94-4ab7-81bd-99864210c52b/_api/files",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/platform",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/catalog",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/workspace/tasks",
+      "failed": "net::ERR_ABORTED"
+    },
+    {
+      "url": "/api/apps/open",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/catalog",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/platform",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/close",
+      "failed": "net::ERR_ABORTED"
+    },
+    {
+      "url": "/api/apps/close",
+      "failed": "net::ERR_ABORTED"
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/close",
+      "failed": "net::ERR_ABORTED"
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/view/0f8cdc36-97de-461f-aad2-f331bf180471/_api/files",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/view/0f8cdc36-97de-461f-aad2-f331bf180471/_api/files",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/platform",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/platform",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/view/0f8cdc36-97de-461f-aad2-f331bf180471/_api/files",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/view/0f8cdc36-97de-461f-aad2-f331bf180471/_api/files",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/view/0f8cdc36-97de-461f-aad2-f331bf180471/_api/files",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/view/0f8cdc36-97de-461f-aad2-f331bf180471/_api/files",
+      "status": 200,
+      "body": ""
+    }
+  ]
+}

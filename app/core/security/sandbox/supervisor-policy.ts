@@ -1,6 +1,7 @@
 import type { PrincipalContext } from "../types.ts";
 import type { SandboxMount, SandboxStartContext } from "./types.ts";
-import { resolve } from "node:path";
+import { resolve, relative } from "node:path";
+import { agentDir } from "../../paths.ts";
 import { packageMountTarget } from "./mount-identity.ts";
 import { extensionDataStorageSource, extensionDataVolumeRoot, isExtensionDataStorageSource } from "./extension-data-storage.ts";
 import { createSupervisorSeccompProgram } from "./supervisor-seccomp.ts";
@@ -33,6 +34,8 @@ export type SupervisorPolicy = {
   dnsServers: string[];
   seccompProgram: string;
   maxProcesses?: number;
+  /** Host-generated execution owner; never accepted as an extension mount. */
+  nativeSourceOwner?: string;
 };
 
 export type SupervisorPolicyOptions = {
@@ -63,8 +66,6 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
       ? { kind: context.constraints.extensionStorage.kind, id: context.constraints.extensionStorage.id } : undefined);
   const storageOwner = context.constraints.extensionStorage?.kind && context.constraints.extensionStorage.id
     ? { kind: context.constraints.extensionStorage.kind, id: context.constraints.extensionStorage.id } : owner;
-  const appOrigin = context.principal?.chain.some(ref => ref.kind === "app" || ref.kind === "plugin")
-    || storageOwner?.kind === "app" || storageOwner?.kind === "plugin";
   const ownPackageTarget = context.constraints.extensionStorage?.packagePath
     ? packageMountTarget(context.constraints.extensionStorage.packagePath) : undefined;
   const ownDataRoots = new Set(Object.values(context.constraints.extensionStorage?.data ?? {})
@@ -75,6 +76,10 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
   mounts.set(projectTarget, { source: projectTarget, target: projectTarget, access: "write" });
   for (const [entries, access] of [[context.readOnlyMounts ?? [], "read"], [context.writableMounts ?? [], "write"]] as const) {
     for (const mount of entries) {
+      if (isHostRootPath(mount.source) || isHostRootPath(mount.target))
+        throw new Error("Supervisor does not accept host-root mounts; use the Core shared-file API");
+      if (isSharedMountPath(mount.source) || isSharedMountPath(mount.target))
+        throw new Error("Supervisor does not mount shared files; use the Core shared-file API");
       if (owner) {
         const ownPackage = ownPackageTarget && mount.target === ownPackageTarget;
         const ownData = (mount.target.startsWith("/pinory/data/") || mount.target.startsWith("/workspace/.pi/data/"))
@@ -109,14 +114,14 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
   // The managed runtime is part of the fixed project image contract. It must
   // remain visible and read-only so the task can execute the selected Node or
   // Python binary; hiding it would make every isolated task fail at execve.
-  // Host userdata and raw host roots stay hidden and are rebound only when the
-  // broker grants a specific project/share/data mount.
-  const hiddenPaths = ["/pinory/userdata"];
-  if (!context.constraints.unrestrictedLocalAgent) hiddenPaths.push("/pinory/host-roots");
+  // Host userdata stays hidden. Shared roots cannot enter task-supplied mounts;
+  // the trusted system service supplies an execution-owned late native view.
+  const hiddenPaths = ["/pinory/userdata", "/pinory/global-agent"];
+  if (isSameOrInsideDirectory(context.projectDir, agentDir)) {
+    const alias = relative(context.projectDir, agentDir).replaceAll("\\", "/");
+    if (alias) hiddenPaths.push(`${projectTarget}/${alias}`);
+  }
   if (owner && context.constraints.projectConfig !== true) hiddenPaths.push(`${projectTarget.replace(/\/$/, "")}/.pi`);
-  // Project configuration access must never let an extension rewrite its own
-  // grants or the host's share and lifecycle records.
-  if (appOrigin) hiddenPaths.push(`${projectTarget.replace(/\/$/, "")}/.pi/pinory`);
   if (owner) hiddenPaths.push(
     "/pinory/global-agent", "/pinory/system", "/pinory/resources", "/pinory/docs",
     "/pinory/global-skills", "/pinory/data", "/pinory/packages",
@@ -153,7 +158,7 @@ function hiddenForExtension(target: string): boolean {
   // These are the fixed project-pool roots that an App/Plugin/Skill never
   // receives as a general mount. Its package and allocated data are handled
   // separately above; runtime and SDK remain available as read-only inputs.
-  const hidden = ["/workspace/.pi", "/pinory/userdata", "/pinory/host-roots", "/pinory/system", "/pinory/resources", "/pinory/docs", "/pinory/global-skills", "/pinory/global-agent", extensionDataVolumeRoot];
+  const hidden = ["/workspace/.pi", "/pinory/userdata", "/pinory/system", "/pinory/resources", "/pinory/docs", "/pinory/global-skills", "/pinory/global-agent", extensionDataVolumeRoot];
   if (hidden.some(root => target === root || target.startsWith(root + "/"))) return true;
   if (target === "/pinory/data" || target === "/pinory/packages") return true;
   return false;
@@ -162,6 +167,14 @@ function hiddenForExtension(target: string): boolean {
 function safePath(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("/") && !value.includes("\0")
     && !value.split("/").some(part => part === ".." || part === ".");
+}
+
+function isHostRootPath(value: string): boolean {
+  return value === "/pinory/host-roots" || value.startsWith("/pinory/host-roots/");
+}
+
+function isSharedMountPath(value: string): boolean {
+  return value === "/pinory/shared" || value.startsWith("/pinory/shared/");
 }
 
 export function validateSupervisorPolicy(value: unknown): SupervisorPolicy {
@@ -177,11 +190,15 @@ export function validateSupervisorPolicy(value: unknown): SupervisorPolicy {
     || policy.dnsServers.some(server => typeof server !== "string" || !/^[0-9a-fA-F:.]+$/.test(server))) throw new Error("Malformed Supervisor policy");
   if (Object.values(policy.env).some(item => typeof item !== "string" || item.includes("\0"))) throw new Error("Malformed Supervisor environment");
   if (policy.mounts.some(mount => !mount || !safePath(mount.source) || !safePath(mount.target)
+    || isHostRootPath(mount.source) || isHostRootPath(mount.target)
+    || isSharedMountPath(mount.source) || isSharedMountPath(mount.target)
     || (mount.access !== "read" && mount.access !== "write") || !validRuntimeInstallerCacheMount(mount)
     || mount.installerCache && mount.source !== mount.target)) throw new Error("Malformed Supervisor mount");
   if (policy.hiddenPaths.some(path => !safePath(path))) throw new Error("Malformed Supervisor hidden path");
   if (policy.network !== "allow" && policy.network !== "deny") throw new Error("Malformed Supervisor network policy");
   if (policy.maxProcesses !== undefined && (!Number.isSafeInteger(policy.maxProcesses) || policy.maxProcesses < 1))
     throw new Error("Malformed Supervisor resource limit");
+  if (policy.nativeSourceOwner !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(policy.nativeSourceOwner))
+    throw new Error('Malformed native source owner');
   return policy as SupervisorPolicy;
 }

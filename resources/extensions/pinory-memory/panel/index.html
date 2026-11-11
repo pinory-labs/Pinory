@@ -121,9 +121,11 @@
   </nav>
     <div class="actions"><button id="refresh" class="icon" type="button" aria-label="刷新" title="刷新，保留未保存的编辑"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></svg></button><button id="review" type="button" title="提交当前项目的后台整理；需先开启上方的后台运行并保存">整理一次</button></div>
   </div>
+  <label class="row note">查看 Agent<select id="memoryAgent" aria-label="所属 Agent"></select></label>
   <p id="status" class="notice" role="status" hidden></p>
   <section id="pane-facts" class="stack" role="tabpanel" aria-labelledby="tab-facts">
-    <label class="row note">记忆内容<select id="memoryScope" aria-label="记忆内容范围"><option value="project">当前项目</option><option value="global">跨项目共享</option></select></label>
+    <label class="row note">内容范围<select id="memoryScope" aria-label="记忆内容范围"><option value="agent">Agent 专属</option><option value="project">项目公共</option><option value="global">本机公共</option></select></label>
+    <p id="scopeExplanation" class="note"></p>
     <div id="facts" class="stack"></div>
   </section>
   <section id="pane-pending" class="stack" role="tabpanel" aria-labelledby="tab-pending" hidden>
@@ -132,24 +134,28 @@
     <div id="pending" class="stack"></div>
   </section>
   <section id="pane-history" class="stack" role="tabpanel" aria-labelledby="tab-history" hidden>
-    <p class="note">以下内容均来自当前项目；共享记忆的整理建议也在其来源项目记录。</p>
+    <p class="note">会话与整理记录属于上方选中的 Agent；待确认页集中审阅项目内全部建议。</p>
     <div class="card">
-      <h2>当前项目的对话</h2><p class="hint">输入关键词找回聊天内容，不会调用模型。</p>
+      <h2>当前 Agent 的会话</h2><p class="hint">输入关键词找回当前 Agent 的会话内容，不会调用模型。</p>
       <form id="searchForm"><input id="query" type="search" placeholder="输入关键词，例如：部署方式" maxlength="500" aria-label="搜索过去的对话" required><button id="search" type="submit">搜索</button></form>
       <div id="results" class="stack"><p class="note">搜索结果会显示在这里。</p></div>
     </div>
-    <div class="card"><h2>当前项目的整理记录</h2><p class="hint">查看进度、失败原因，或停止正在进行的整理。</p><p id="serviceStatus" class="notice error" role="alert" hidden></p><div id="jobs" style="margin-top:12px"></div></div>
+    <div class="card"><h2>当前 Agent 的整理记录</h2><p class="hint">查看进度、失败原因，或停止正在进行的整理。</p><p id="serviceStatus" class="notice error" role="alert" hidden></p><div id="jobs" style="margin-top:12px"></div></div>
   </section>
 </main>
 <script type="module">
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search), projectId = params.get('projectId');
-let selectedScope = 'project';
-const scopeNames = { global: '跨项目共享记忆', project: '当前项目记忆' };
+let selectedScope = 'agent', selectedAgent = '';
+$('memoryAgent').onchange = () => { rememberDraft(); selectedAgent=$('memoryAgent').value; restoreDrafts(); $('results').replaceChildren(); void refresh(true); };
+const scopeNames = { agent:'当前 Agent 记忆', global: '本机公共记忆', project: '当前项目记忆' };
 const drafts = new Map();
-const draftKey = scope => `pinory-memory:${projectId}:${scope}`;
+const draftKey = scope => `pinory-memory:${projectId}:${scope === 'agent' ? selectedAgent : 'shared'}:${scope}`;
+function restoreDrafts() {
+  drafts.clear();
 for (const scope of Object.keys(scopeNames)) {
   try { const draft = JSON.parse(sessionStorage.getItem(draftKey(scope)) || 'null'); if (draft) drafts.set(scope, draft); } catch { /* Draft persistence is optional. */ }
+}
 }
 function rememberDraft() {
   for (const scope of Object.keys(scopeNames)) {
@@ -163,7 +169,7 @@ $('memoryScope').onchange = () => { selectedScope = $('memoryScope').value; if (
 async function api(action, body = {}) {
   const response = await fetch('/api/plugin-api', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ projectId, pluginId: 'pinory-memory', apiId: 'memory', action, scope: selectedScope, ...body }),
+    body: JSON.stringify({ projectId, pluginId: 'pinory-memory', apiId: 'memory', action, agentId:selectedAgent||undefined, scope: selectedScope, ...body }),
     signal: AbortSignal.timeout(15000)
   });
   const result = await response.json();
@@ -179,7 +185,7 @@ function notice(message = '', error = false) {
   if (message && !error) noticeTimer = setTimeout(() => { $('status').hidden = true; }, 3000);
 }
 function syncActions() {
-  for (const id of ['refresh', 'review', 'search', 'memoryScope']) $(id).disabled = busy;
+  for (const id of ['refresh', 'review', 'search', 'memoryScope', 'memoryAgent']) $(id).disabled = busy;
   syncEditor();
 }
 async function perform(work, message = '') {
@@ -220,11 +226,19 @@ tabs.forEach((tab, index) => {
     event.preventDefault(); activateTab(tabs[next].dataset.tab, true);
   };
 });
+function renderAgents(next) {
+  $('memoryAgent').replaceChildren(...next.agents.map(agent=>{const option=node('option',agent.name);option.value=agent.id;return option;}));
+  $('memoryAgent').value=selectedAgent;
+}
 function renderFacts(next) {
+  if(selectedAgent!==next.agentId){selectedAgent=next.agentId;restoreDrafts();}
+  renderAgents(next);
   const explanations = {
-    global: '各项目共用的环境信息。',
-    project: '只用于当前项目的事实和长期决定。'
+    agent: '仅供上方选中的 Agent 使用。切换 Agent 可查看各自的记忆。',
+    global: '这台 Pinory 的各项目共用；与文件共享、云端同步无关。',
+    project: '当前项目的所有 Agent 共用；切换 Agent 不改变这份内容。'
   };
+  $('scopeExplanation').textContent = explanations[selectedScope];
   $('facts').replaceChildren();
   for (const [scope, value] of Object.entries(next.facts)) {
     if (scope !== selectedScope) continue;
@@ -274,6 +288,7 @@ function renderPending(next) {
     const card = node('div', '', 'card');
     const action = item.kind === 'skill' ? '生成或修改技能' : ({ add: '新增记忆', replace: '修改记忆', remove: '删除记忆', batch: '合并整理记忆' })[item.action] || '修改记忆';
     card.append(node('h2', `${action} · ${scopeNames[item.scope] || item.target || '项目技能'}`), node('p', item.reason, 'hint'));
+    card.append(node('p', `来源 Agent：${next.agents.find(agent=>agent.id===item.agentId)?.name || '未指定'}`, 'meta'));
     if (item.target) { card.append(node('p', item.kind === 'skill' ? '技能名称' : '原内容', 'hint'), node('p', item.target, 'content excerpt')); }
     if (item.action === 'batch') {
       for (const operation of item.operations || []) {
@@ -317,7 +332,8 @@ async function refresh(force = false) {
   try { next = await api('status'); }
   catch (error) { if (sequence === refreshSequence) refreshFailed = true; throw error; }
   if (sequence !== refreshSequence) return;
-  if (force || JSON.stringify(next.facts) !== JSON.stringify(data?.facts)) renderFacts(next);
+  if (force || next.agentId !== data?.agentId || JSON.stringify(next.facts) !== JSON.stringify(data?.facts)) renderFacts(next);
+  else if (JSON.stringify(next.agents) !== JSON.stringify(data?.agents)) renderAgents(next);
   if (force || JSON.stringify(next.learning.pending) !== JSON.stringify(data?.learning.pending)) renderPending(next);
   if (force || JSON.stringify(next.learning.jobs) !== JSON.stringify(data?.learning.jobs)) renderJobs(next.learning.jobs);
   const error = next.service?.error;

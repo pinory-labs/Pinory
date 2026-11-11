@@ -1,6 +1,7 @@
 import { accessSync, closeSync, constants, existsSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
+import { basename, dirname, join, parse, relative, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { projectRelativePath } from "./project-paths.mjs";
 
 /** Resolve server paths. Scope is decided by the host authorizer, never by this parser. */
 export function serverFilePath(root: string, value: unknown, allowMissing = false): string {
@@ -18,8 +19,7 @@ export function serverFilePath(root: string, value: unknown, allowMissing = fals
   return realpathSync(target);
 }
 export function fileReference(root: string, target: string): string {
-  const child = relative(root, target);
-  return (isAbsolute(child) || child === ".." || child.startsWith("../") || child.startsWith("..\\") ? target : child).replaceAll("\\", "/");
+  return projectRelativePath(root, target) ?? target.replaceAll("\\", "/");
 }
 export const fileVersion = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 

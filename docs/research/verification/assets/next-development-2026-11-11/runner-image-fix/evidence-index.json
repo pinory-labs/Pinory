@@ -1,0 +1,67 @@
+[
+  {
+    "file": "cleanup-blocked.json",
+    "sha256": "DF47930400D6F40CEBFDA60014668E4A5DA697B6A795972A3505380213575EFE",
+    "bytes": 1291
+  },
+  {
+    "file": "component-export.log",
+    "sha256": "4D1CC7301D1E52FC29A99BF68CC016FFAE63EE57E52C47A85691AE86800B35A3",
+    "bytes": 1750
+  },
+  {
+    "file": "files-open.png",
+    "sha256": "CBC47FDAB58E9A4D19474149F3F350338BD7330513B52EE4C927D3DEAE577302",
+    "bytes": 45378
+  },
+  {
+    "file": "files-reloaded.png",
+    "sha256": "72654BBC4B95A5CE67C8EBA3E5B0C8180B0183DECCF16D763F9286378818A6DE",
+    "bytes": 45398
+  },
+  {
+    "file": "first-real-host-result.json",
+    "sha256": "E92FDB521AF29CF26E4AA71B7F0005C50777D9D6E3B3304DD3432EAF14801EFB",
+    "bytes": 609
+  },
+  {
+    "file": "promote-runtime.log",
+    "sha256": "1821D449EF99CE876B09D2BF18EB44FFB9C00B331E260168F04D50BD85BCEFD2",
+    "bytes": 2055
+  },
+  {
+    "file": "real-host-result.json",
+    "sha256": "C6CB7DCAF77C64960D36DC66B6EEB731422977391A6ADEE8B7E7DECA7E18F199",
+    "bytes": 571
+  },
+  {
+    "file": "real-host-server.log",
+    "sha256": "90E8ED043AC519B04FABECEC8F6BC267F2C14A8A1688DECF29FA21139143F117",
+    "bytes": 1530
+  },
+  {
+    "file": "real-host.log",
+    "sha256": "359BBAA3793D0EE44D4B205C0F7EDCC3757D6F1281575F122EFAD4BC68123409",
+    "bytes": 584
+  },
+  {
+    "file": "runtime-image-verification.json",
+    "sha256": "645ED1D4911F8AE1B51D62118D08C825D65EFAEDFA91B6D520AC82E0C5F1C233",
+    "bytes": 1012
+  },
+  {
+    "file": "security-runner-before.json",
+    "sha256": "FB7EA1B0A3D56A9B1846369462D0F583A502CA315C95E2BE4DDE9806C23279BF",
+    "bytes": 160
+  },
+  {
+    "file": "verify-real-host.mjs",
+    "sha256": "1B8F147F2AD4F49F75A74EBA9326FB1C4957E29029831743A144ECE5E42EA2CC",
+    "bytes": 6825
+  },
+  {
+    "file": "verify-saved-runner.log",
+    "sha256": "13C89653198C1DAD014637A710B451428A6E5531E35C5EBB5AA4FAE0B0C9310B",
+    "bytes": 2377
+  }
+]

@@ -1,0 +1,7 @@
+tests\extensions\runtime-sdk.integration.test.ts
+app\core\extension-environment.integration.test.ts
+app\core\apps\runtime-reuse.integration.test.ts
+app\core\pi-runtime-bridge.integration.test.ts
+app\core\project-agent-runtime.integration.test.ts
+app\core\security\project-files.integration.test.ts
+app\core\security\sandbox.integration.test.ts

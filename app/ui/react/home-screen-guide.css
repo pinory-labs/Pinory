@@ -1,0 +1,9 @@
+.home-screen-guide-backdrop { z-index: 110; }
+.home-screen-guide-heading { display: flex; align-items: center; gap: 14px; }
+.home-screen-guide-heading img { flex: 0 0 auto; border-radius: var(--ui-radius-panel); }
+.home-screen-guide-heading strong { font-size: 17px; }
+.home-screen-guide p, .home-screen-guide ol { margin: 0; color: var(--ui-text-muted); line-height: 1.7; }
+.home-screen-guide ol { padding-left: 22px; }
+.home-screen-guide li + li { margin-top: 8px; }
+.home-screen-guide li strong { color: var(--ui-text); }
+.home-screen-address { display: block; padding: 10px 12px; color: var(--ui-text); background: var(--ui-surface-soft); border-radius: var(--ui-radius-control); overflow-wrap: anywhere; user-select: all; }

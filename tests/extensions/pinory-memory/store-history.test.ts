@@ -1,3 +1,6 @@
+import { historyFixture } from "./fixture.ts";
+import { agentRoot, forAgent } from "../../../resources/extensions/pinory-memory/context.ts";
+import type { PinoryHostApi } from "../../../resources/extension-runtime/pinory-host.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, writeFile, appendFile, rm, readFile, readdir, open } from "node:fs/promises";
@@ -6,7 +9,7 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
 import { facts, limits, locked, promptFacts, revision, writeFact } from "../../../resources/extensions/pinory-memory/store.ts";
-import { indexHistory, searchHistory } from "../../../resources/extensions/pinory-memory/history.ts";
+import { indexAgentHistory, searchHistory } from "../../../resources/extensions/pinory-memory/history.ts";
 
 test("terminating a memory worker releases its lock while the host PID stays alive", async t => {
   const base = await mkdtemp(join(tmpdir(), "pinory-memory-worker-lock-"));
@@ -107,26 +110,28 @@ test("prompt and history reads complete short disk reads", async t => {
   });
   assert.equal((await promptFacts(data)).project.content, "- 完整的项目部署信息，包含中文和结尾");
   const sessions = join(base, "sessions"); await mkdir(sessions);
-  await writeFile(join(sessions, "one.jsonl"), JSON.stringify({ type: "session", id: "short", cwd: base }) + "\n" + message("shortreadneedle") + "\n");
-  await indexHistory(data.project, sessions, base);
-  assert.equal((await searchHistory(data.project, "shortreadneedle"))[0]?.session, "short");
+  await writeFile(join(sessions, "one.jsonl"), JSON.stringify({ type: "session", id: "one", cwd: base }) + "\n" + message("shortreadneedle") + "\n");
+  await indexAgentHistory({data,sessions:historyFixture({"agent-a":sessions})} as PinoryHostApi,"agent-a");
+  assert.equal((await searchHistory(agentRoot(forAgent(data,"agent-a")), "shortreadneedle"))[0]?.session, "one");
 });
 
 const message = (content: string) => JSON.stringify({ type: "message", message: { role: "user", content } });
 test("history indexes Chinese, late text and complete appended lines with source isolation", async t => {
   const base = await mkdtemp(join(tmpdir(), "pinory-memory-history-"));
   t.after(() => rm(base, { recursive: true, force: true }));
-  const sessions = join(base, "sessions"), dir = join(base, "index"), project = join(base, "project");
+  const sessions = join(base, "sessions"), project = join(base, "project");
+  const host={data:{project:join(base,"index")},sessions:historyFixture({"agent-a":sessions})} as PinoryHostApi;
+  const dir=agentRoot(forAgent(host.data,"agent-a"));
   await mkdir(sessions);
-  const file = join(sessions, "one.jsonl"), other = join(sessions, "other.jsonl");
+  const file = join(sessions, "one.jsonl"), other = join(base, "other.jsonl");
   const header = JSON.stringify({ type: "session", cwd: project, id: "one" }) + "\n";
   const first = message("word ".repeat(200) + "记忆整理只属于插件");
   await writeFile(file, header + first + "\n" + message("unfinishedneedle"));
   await writeFile(other, JSON.stringify({ type: "session", cwd: join(base, "other"), id: "other" }) + "\n" + message("privateword") + "\n");
   // An interrupted/corrupt session must not make every history search fail.
   await writeFile(join(sessions, "null-header.jsonl"), "null\n" + message("corrupt-private") + "\n");
-  await writeFile(join(sessions, "bad-header.jsonl"), "{incomplete\n");
-  assert.equal(await indexHistory(dir, sessions, project), 1);
+  await writeFile(join(sessions, "bad-header.jsonl"), "{incomplete\n" + message("malformed-private") + "\n");
+  assert.equal(await indexAgentHistory(host,"agent-a"), 1);
   const chinese = await searchHistory(dir, "记忆整理");
   assert.equal(chinese[0]?.session, "one"); assert.equal(chinese[0]?.line, 2);
   assert.match(chinese[0]!.content, /记忆整理/);
@@ -134,17 +139,31 @@ test("history indexes Chinese, late text and complete appended lines with source
   assert.equal((await searchHistory(dir, "忆")).length, 1);
   assert.equal((await searchHistory(dir, "unfinishedneedle")).length, 0);
   assert.equal((await searchHistory(dir, "privateword")).length, 0);
+  assert.equal((await searchHistory(dir, "malformed-private")).length, 0);
   await appendFile(file, "\n" + message("appendneedle") + "\n");
-  assert.equal(await indexHistory(dir, sessions, project), 2);
+  assert.equal(await indexAgentHistory(host,"agent-a"), 2);
   assert.equal((await searchHistory(dir, "unfinishedneedle"))[0]?.line, 3);
   assert.equal((await searchHistory(dir, "appendneedle"))[0]?.line, 4);
-  assert.equal(await indexHistory(dir, sessions, project), 0);
+  assert.equal(await indexAgentHistory(host,"agent-a"), 0);
   await writeFile(file, header + message("rewrittenneedle") + "\n");
-  await indexHistory(dir, sessions, project);
+  await indexAgentHistory(host,"agent-a");
   assert.equal((await searchHistory(dir, "appendneedle")).length, 0);
   assert.equal((await searchHistory(dir, "rewrittenneedle")).length, 1);
-  await assert.rejects(indexHistory(dir, sessions, project, AbortSignal.abort()));
+  await assert.rejects(indexAgentHistory(host,"agent-a", AbortSignal.abort()));
   assert.equal((await searchHistory(dir, "rewrittenneedle")).length, 1);
-  await rm(file); await indexHistory(dir, sessions, project);
+  await rm(file); await indexAgentHistory(host,"agent-a");
   assert.equal((await searchHistory(dir, "rewrittenneedle")).length, 0);
+});
+
+test("Agent facts and search indexes stay separate while project facts remain common",async t=>{
+  const base=await mkdtemp(join(tmpdir(),"pinory-agent-memory-"));t.after(()=>rm(base,{recursive:true,force:true}));
+  const data={project:join(base,"data"),global:join(base,"global")},a=forAgent(data,"agent-a"),b=forAgent(data,"agent-b");
+  await writeFact(a,"agent",{action:"add",content:"Alpha knowledge"});await writeFact(b,"agent",{action:"add",content:"Beta knowledge"});
+  await writeFact(a,"project",{action:"add",content:"Common project knowledge"});
+  assert.match((await facts(a)).agent.content,/Alpha/);assert.doesNotMatch((await facts(b)).agent.content,/Alpha/);assert.match((await facts(b)).project.content,/Common/);
+  const sessionsA=join(base,"a"),sessionsB=join(base,"b");await mkdir(sessionsA);await mkdir(sessionsB);
+  for(const [dir,word] of [[sessionsA,"alphaneedle"],[sessionsB,"betaneedle"]])await writeFile(join(dir!,"same-id.jsonl"),JSON.stringify({type:"session",id:"same-id",cwd:"/workspace"})+"\n"+message(word!)+"\n");
+  const host={data,sessions:historyFixture({"agent-a":sessionsA,"agent-b":sessionsB})} as PinoryHostApi;
+  await indexAgentHistory(host,"agent-a");await indexAgentHistory(host,"agent-b");
+  assert.equal((await searchHistory(agentRoot(a),"alphaneedle")).length,1);assert.equal((await searchHistory(agentRoot(b),"alphaneedle")).length,0);
 });

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AssistantStreamAccumulator, projectAssistantUpdate } from "../shared/assistant-stream.ts";
+import { currentProjectAgent } from "./agent-context.ts";
+import { pathKey } from "./path-utils.ts";
 
 export type SessionFileChangedEvent = {
   sessionId: string;
@@ -38,17 +40,22 @@ const replayBySession = new Map<string, Replay>();
 let sequence = 0, totalBytes = 0;
 let expiryTimer: ReturnType<typeof setInterval> | undefined;
 const eventStreamId = randomUUID();
+function replayKey(sessionId: string): string {
+  if (sessionId.includes("\0")) return sessionId;
+  const owner = currentProjectAgent();
+  return owner ? `${pathKey(owner.projectDir)}\0${owner.agentId}\0${sessionId}` : sessionId;
+}
 
 export function sessionEventCursor(sessionId: string) {
   expireReplay();
-  const replay = replayBySession.get(sessionId);
+  const replay = replayBySession.get(replayKey(sessionId));
   return { eventStreamId, latestEventSeq: replay?.latestSeq ?? 0, discardedThroughSeq: replay?.discardedThroughSeq ?? 0 };
 }
 
 /** Only transport replay is released. Persisted history and model input are untouched. */
 export function clearSessionReplayEvents(sessionId: string): void {
-  const replay = replayBySession.get(sessionId);
-  if (replay) { totalBytes -= replay.bytes; replayBySession.delete(sessionId); }
+  const key = replayKey(sessionId), replay = replayBySession.get(key);
+  if (replay) { totalBytes -= replay.bytes; replayBySession.delete(key); }
   if (!replayBySession.size) { clearInterval(expiryTimer); expiryTimer = undefined; }
 }
 function expireReplay(): void {
@@ -108,7 +115,7 @@ export function onSequencedSessionEvent(listener: SequencedSessionEventListener)
 
 export function getSessionReplayEvents(sessionId: string, afterSeq = 0, activeOnly = false): SequencedSessionEvent[] {
   expireReplay();
-  const replay = replayBySession.get(sessionId);
+  const replay = replayBySession.get(replayKey(sessionId));
   const events = replay?.events ?? [];
   const fresh = afterSeq === 0 || afterSeq < (replay?.discardedThroughSeq ?? 0);
   if (activeOnly && afterSeq === 0) {
@@ -124,7 +131,9 @@ export function getSessionReplayEvents(sessionId: string, afterSeq = 0, activeOn
   const result = events.filter(event => event.seq > afterSeq && (!checkpoint || event.type !== "message_update" || event.seq > checkpoint.seq))
     .map(event => ({ sessionId, seq: event.seq, event: JSON.parse(event.json), serializedEvent: event.json }));
   if (checkpoint) {
-    const event = { type: "message_update", message: structuredClone(checkpoint.state.apply(undefined)) };
+    const owner = currentProjectAgent();
+    const event = { type: "message_update", message: structuredClone(checkpoint.state.snapshot()),
+      ...(owner ? { projectId: owner.projectId, agentId: owner.agentId } : {}) };
     result.push({ sessionId, seq: checkpoint.seq, event, serializedEvent: JSON.stringify(event) });
     result.sort((a, b) => a.seq - b.seq);
   }
@@ -133,11 +142,13 @@ export function getSessionReplayEvents(sessionId: string, afterSeq = 0, activeOn
 
 function recordSequencedSessionEvent(sessionId: string, event: Record<string, unknown>): SequencedSessionEvent {
   expireReplay();
+  const owner = currentProjectAgent(), key = replayKey(sessionId);
+  if (owner) event = { ...event, projectId: owner.projectId, agentId: owner.agentId };
   const seq = ++sequence;
   const transportEvent = projectAssistantUpdate(event);
   const json = JSON.stringify(transportEvent), bytes = Buffer.byteLength(json);
   const sequenced: SequencedSessionEvent = { sessionId, seq, event: transportEvent, serializedEvent: json };
-  const replay: Replay = replayBySession.get(sessionId) ?? { events: [], bytes: 0, latestSeq: 0, discardedThroughSeq: 0, touched: 0 };
+  const replay: Replay = replayBySession.get(key) ?? { events: [], bytes: 0, latestSeq: 0, discardedThroughSeq: 0, touched: 0 };
   if (event.type === "message_start" || event.type === "message_end" || event.type === "agent_settled") {
     if (replay.checkpoint) { replay.bytes -= replay.checkpoint.bytes; totalBytes -= replay.checkpoint.bytes; }
     replay.checkpoint = undefined; replay.checkpointOverflow = false;
@@ -148,7 +159,7 @@ function recordSequencedSessionEvent(sessionId: string, event: Record<string, un
     if (!replay.checkpointOverflow) {
       const checkpoint = replay.checkpoint ?? { seq, state: new AssistantStreamAccumulator(), bytes: 0 };
       checkpoint.bytes += bytes; replay.bytes += bytes; totalBytes += bytes;
-      checkpoint.seq = seq; checkpoint.state.apply(transportEvent.assistantMessageEvent);
+      checkpoint.seq = seq; checkpoint.state.applyDelta(transportEvent.assistantMessageEvent);
       replay.checkpoint = checkpoint;
       if (checkpoint.bytes > replaySessionBytes) {
         replay.bytes -= checkpoint.bytes; totalBytes -= checkpoint.bytes;
@@ -165,7 +176,7 @@ function recordSequencedSessionEvent(sessionId: string, event: Record<string, un
     while (replay.events.length) trimReplay(replay);
     replay.discardedThroughSeq = seq;
   }
-  replayBySession.delete(sessionId); replayBySession.set(sessionId, replay);
+  replayBySession.delete(key); replayBySession.set(key, replay);
   while (totalBytes > replayTotalBytes || replayBySession.size > replayMaxSessions) clearSessionReplayEvents(replayBySession.keys().next().value!);
   if (!expiryTimer) { expiryTimer = setInterval(expireReplay, 60_000); expiryTimer.unref(); }
   for (const listener of sequencedSessionEventListeners) {

@@ -24,6 +24,7 @@ export class LocalExtensionWorker {
   private resolveWorkerExited!: () => void;
   private exitCode?: number;
   private readonly children = new Set<number>();
+  onchild?: (event: ExtensionChildEvent) => void;
   private intentionalClose = false;
   private retainCount = 0;
   private rpcActive = false;
@@ -37,6 +38,7 @@ export class LocalExtensionWorker {
       if (!Number.isSafeInteger(event?.pid) || event.pid <= 0 || event.pid === process.pid) return;
       if (event.type === "pinory.child.spawn") this.children.add(event.pid);
       else if (event.type === "pinory.child.exit") this.children.delete(event.pid);
+      this.onchild?.(event);
     });
     const streams = this.transport = createMessagePortStreams(port);
     this.rpc = new WorkerRpc(streams.input, streams.output, handler, 16 * 1024 * 1024, () => this.waitForDisconnectError());

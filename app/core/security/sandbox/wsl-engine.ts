@@ -154,7 +154,10 @@ export async function waitForWslDockerAvailability(
   while (!shouldStop()) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return false;
-    const result = await probe(Math.min(3000, remaining));
+    // A cold WSL transport may itself take several seconds to start. Killing
+    // it every three seconds just restarts that work instead of letting Docker
+    // answer. Retry quick daemon failures within the same overall deadline.
+    const result = await probe(remaining);
     if (result.code === 0 && !result.timedOut) return true;
     if (/docker(?:\.exe)?: (?:not found|command not found)|command not found|The program ['"]docker['"] is currently not installed/i.test(result.stderr)) return false;
     const pause = Math.min(intervalMs, deadline - Date.now());
@@ -175,8 +178,13 @@ async function prepareWslEngineOnce(engine: ContainerEngine | undefined, config:
   if (!engine?.distribution) throw new RunnerUnavailableError("container", "请先安装并启用 WSL 2（wsl --install），完成 Windows 要求的重启后再准备环境。");
   if (await wslDistributionVersionAsync(engine.distribution) !== 2)
     throw new RunnerUnavailableError("container", "项目隔离需要 WSL 2，请先运行 wsl --set-version \"" + engine.distribution + "\" 2，再准备环境");
-  const running = await runContainerCommand(engine, ["info", "--format", "{{.Containerd.Address}}"], 15000);
-  if (running.code === 0 && running.stdout?.trim() === "/run/containerd/containerd.sock") return engine;
+  const running = await runContainerCommand(engine, ["info", "--format", "{{.ServerVersion}}"], 60000);
+  if (running.code === 0 && !running.timedOut) return engine;
+  // A slow WSL launch or a transport failure is not evidence that Docker needs
+  // installation or that this distribution may be restarted under active users.
+  if (!wslDockerNeedsSetup(running)) throw new RunnerUnavailableError("container",
+    running.timedOut ? "WSL Docker 检查超时；未修改或重启现有环境，请稍后重试"
+      : "WSL Docker 检查失败：" + (running.stderr.trim() || running.stdout?.trim() || `exit ${running.code}`));
   const boot = await executeWsl(["--distribution", engine.distribution, "--user", "root", "--exec", "/bin/sh", "-s"], systemdScript, 30000);
   if (boot.includes("PINORY_RESTART_REQUIRED")) {
     await executeWsl(["--terminate", engine.distribution], "", 30000);
@@ -184,6 +192,12 @@ async function prepareWslEngineOnce(engine: ContainerEngine | undefined, config:
   }
   await executeWsl(["--distribution", engine.distribution, "--user", "root", "--exec", "/bin/sh", "-s"], setupScript, 300000);
   return engine;
+}
+
+export function wslDockerNeedsSetup(result: EngineProbeResult & { stdout?: string }): boolean {
+  if (result.timedOut || result.code === 0) return false;
+  return /docker(?:\.exe)?: (?:not found|command not found)|The program ['"]docker['"] is currently not installed|Cannot connect to the Docker daemon|failed to connect to (?:the )?Docker daemon|docker\.sock.*(?:connection refused|no such file)/i
+    .test(result.stderr + "\n" + (result.stdout ?? ""));
 }
 
 const systemdScript = [

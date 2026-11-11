@@ -11,6 +11,7 @@ import { createSystemPrincipal } from "../../app/core/security/broker.ts";
 import { canUseExecutionCwd, extensionStorageAccess, planExtensionDataAccess } from "../../app/core/security/directory-access.ts";
 import { createDefaultSecurityPolicy, evaluateCapabilityRequest } from "../../app/core/security/policy.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "../../app/core/security/runtime.ts";
+import { writeSourcePermission } from "../../app/core/security/source-permissions.ts";
 import { flushSecurityAuditLogs } from "../../app/core/security/audit.ts";
 import { planRunnerWorker } from "../../app/core/security/worker-client.ts";
 import { RunnerUnavailableError } from "../../app/core/security/runner.ts";
@@ -61,7 +62,7 @@ test("global extension data can be used as a worker directory without granting t
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("project extensions can access all project files while manual approval and outer boundaries remain", async () => {
+test("project configuration needs a grant before ordinary approval and outer boundaries apply", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-other-storage-"));
   try {
     writeProjectRuntimeSettings(root, { approvalMode: "manual", executionMode: "project-isolated" });
@@ -72,18 +73,23 @@ test("project extensions can access all project files while manual approval and 
     const projectPaths = [join(root, ".pi", "settings.json"), join(root, ".pi", "apps", "other", "main.mjs"),
       join(root, ".pi", "extensions", "other", "index.ts"), join(root, ".pi", "sessions", "chat.jsonl")];
     for (const resource of projectPaths) {
-      assert.equal(evaluateExecutionRequest(resolveExecutionContext({ ...request, resource }, settings), settings).effect, "ask");
+      assert.equal(evaluateExecutionRequest(resolveExecutionContext({ ...request, resource }, settings), settings).effect, "deny");
     }
     assert.equal(runtime.approvals.list().length, 0);
     for (const target of ["plugin.other", "app.other"]) {
-      assert.equal(evaluateExecutionRequest(resolveExecutionContext({ ...request, resource: join(root, ".pi", "data", target, "state.json") }, settings), settings).effect, "ask");
+      assert.equal(evaluateExecutionRequest(resolveExecutionContext({ ...request, resource: join(root, ".pi", "data", target, "state.json") }, settings), settings).effect, "deny");
       assert.equal(runtime.approvals.list().length, 0);
     }
     await assert.rejects(authorizeExecutionAsync({ ...request, resource: join(root, "..", "outside.txt") }), /资源路径/);
     await assert.rejects(authorizeExecutionAsync({ ...request, resource: join(agentDir, "settings.json") }), /资源路径|文件范围/);
+    writeSourcePermission(root, { kind: "app", id: "fixture-files" }, "project-config", "allow");
+    for (const resource of projectPaths) {
+      assert.equal(evaluateExecutionRequest(resolveExecutionContext({ ...request, resource }, settings), settings).effect, "ask");
+    }
     for (const executionMode of ["project-isolated", "host-unrestricted"] as const) {
       writeProjectRuntimeSettings(root, { approvalMode: "off", executionMode });
       for (const extensionKind of ["app", "plugin"] as const) for (const resource of projectPaths) {
+        writeSourcePermission(root, { kind: extensionKind, id: "fixture-files" }, "project-config", "allow");
         const allowed = await authorizeExecutionAsync({ ...request, source: extensionKind, extensionKind, resource });
         assert.equal(allowed.result.effect, "allow");
       }

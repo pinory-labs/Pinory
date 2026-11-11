@@ -1,0 +1,19 @@
+.platform-center-shade { position: fixed; inset: 0; z-index: 260; display: grid; place-items: center; padding: 18px; background: #0005; color: var(--ui-text, #243247); }
+.platform-center { box-sizing: border-box; display: grid; gap: 18px; width: min(540px, 100%); max-height: 85dvh; overflow: auto; padding: 22px; border: 1px solid var(--ui-border, #d4dce6); border-radius: 8px; background: var(--ui-panel, #fff); box-shadow: 0 24px 80px #0004; }
+.platform-center header { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
+.platform-center p { margin: 6px 0 0; line-height: 1.7; font-size: 14px; color: var(--ui-text-muted, #64748b); }
+.platform-center button,
+.platform-center .activity-actions a { box-sizing: border-box; border: 1px solid var(--ui-border, #d4dce6); border-radius: 6px; padding: 7px 10px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.platform-center header > button { border: 0; font-size: 20px; }
+.platform-center .activity-actions { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+.platform-center .activity-actions a { color: inherit; text-decoration: none; }
+.platform-center .launch-title { display: flex; align-items: center; gap: 14px; }
+.platform-center .launch-title img { border-radius: 6px; }
+.platform-center input:not([type=checkbox]) { box-sizing: border-box; width: 100%; padding: 12px; border: 1px solid var(--ui-border, #d4dce6); border-radius: 6px; background: transparent; color: inherit; font: inherit; }
+.platform-center .launch-options { display: grid; gap: 8px; }
+.platform-center .launch-options label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.platform-center .launch-options p { margin: 0; font-size: 12px; }
+.platform-center .launch-options input { accent-color: var(--ui-accent, #4263eb); }
+.platform-center-shade.dark .platform-center { background: var(--ui-panel-dark, #1f2937); color: #e2e8f0; }
+.platform-center-shade.dark .platform-center p { color: #a3b2c6; }
+@media (max-width: 480px) { .platform-center-shade { padding: 12px; } .platform-center { padding: 16px; gap: 14px; } }

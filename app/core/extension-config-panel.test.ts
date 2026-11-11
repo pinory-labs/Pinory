@@ -4,26 +4,85 @@ import { test } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runExtensionConfigPanelProcess } from "./extension-config-panel.ts";
+import { prepareExtensionConfigPanelInput, runExtensionConfigPanelProcess } from "./extension-config-panel.ts";
+import { ExecutionPathMapper } from "../../resources/extension-runtime/execution-paths.mjs";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { extensionDataPath } from "../../resources/extension-runtime/extension-data.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
 import { agentDir, resourcesDir } from "./paths.ts";
 import { spawnSync } from "node:child_process";
+import { ExecutionRunner, type CommandExecutionRequest } from "./security/runner.ts";
+import { createSupervisorPolicy } from "./security/sandbox/supervisor-policy.ts";
+import { packageMountTarget } from "./security/sandbox/mount-identity.ts";
 
-test("App and plugin configuration RPC share private cwd, JSON context and execution boundaries", async () => {
+test("isolated panel maps package and project paths without mapping Core settings", () => {
+  const root = join(tmpdir(), "pinory-panel-mapped-project");
+  const packageDir = join(tmpdir(), "pinory-panel-mapped-package");
+  const mapper = new ExecutionPathMapper("mapped", [
+    { source: root, target: "/workspace" }, { source: packageDir, target: "/pinory/packages/fixture" }
+  ]);
+  const dataDir = "/workspace/.pi/data/plugin.fixture";
+  const input = prepareExtensionConfigPanelInput(
+    { method: "status", scope: "project", config: { enabled: true }, agentDir: "F:\\Pinory\\userdata\\.pi", hostPath: "F:\\private", pluginDir: packageDir },
+    root, { project: dataDir, default: dataDir }, mapper
+  );
+  assert.equal(input.projectDir, "/workspace");
+  assert.equal(input.pluginDir, "/pinory/packages/fixture");
+  assert.equal(input.dataDir, dataDir);
+  assert.deepEqual(input.config, { enabled: true });
+  assert.equal(Object.hasOwn(input, "agentDir"), false);
+  assert.equal(Object.hasOwn(input, "hostPath"), false);
+});
+
+test("isolated App and plugin panels authorize their own package mount before execution", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-config-package-"));
+  let packageDir = "";
+  let executions = 0;
+  t.mock.method(ExecutionRunner.prototype, "run", async (request: CommandExecutionRequest) => {
+    const authorization = request.authorization!;
+    const constraints = authorization.result.snapshot.effectiveConstraints;
+    assert.equal(constraints.extensionStorage?.packagePath, packageDir);
+    assert.equal(constraints.extensionStorage?.id, "fixture");
+    const target = packageMountTarget(packageDir);
+    assert.equal(request.arguments?.[1], `${target}/panel/rpc.ts`);
+    const policy = createSupervisorPolicy({ executable: request.executable, arguments: request.arguments, cwd: "/workspace",
+      projectDir: root, projectTarget: "/workspace", env: request.env ?? {}, constraints, requestId: "config-panel-test",
+      principal: authorization.request.principal, readOnlyMounts: request.readOnlyMounts, writableMounts: request.writableMounts });
+    assert.ok(policy.mounts.some(mount => mount.target === target && mount.access === "read"),
+      "the executable path must also be visible in the Supervisor task");
+    executions++;
+    return { requestId: "config-panel-test", code: 0, signal: null, stdout: "{}", stderr: "",
+      timedOut: false, truncated: false, backend: "container", durationMs: 0 };
+  });
+  try {
+    writeProjectRuntimeSettings(root, { executionMode: "project-isolated", approvalMode: "off" });
+    for (const kind of ["app", "plugin"] as const) {
+      packageDir = join(root, ".pi", kind === "app" ? "apps" : "extensions", "fixture");
+      const panelDir = join(packageDir, "panel");
+      mkdirSync(panelDir, { recursive: true });
+      writeFileSync(join(packageDir, `${kind}.json`), JSON.stringify({ id: "fixture", name: "Fixture" }));
+      writeFileSync(join(panelDir, "rpc.ts"), "console.log('{}')");
+      assert.equal(await runExtensionConfigPanelProcess({ projectDir: root, entryPath: join(panelDir, "rpc.ts"),
+        packageDir, kind, id: "fixture", installationScope: "project",
+        panel: { entry: "panel/index.html", rpcEntry: "panel/rpc.ts" }, input: {} }), "{}");
+    }
+    assert.equal(executions, 2);
+  } finally { clearSecurityRuntime(root); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("App and plugin configuration RPC share project cwd, private data and execution boundaries", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-config-rpc-"));
   try {
     writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "off" });
     const source = join(root, "config.mjs");
-    writeFileSync(source, "let input='';for await(const chunk of process.stdin)input+=chunk;const context=JSON.parse(input);console.log(JSON.stringify({cwd:process.cwd(),dataDir:context.dataDir,data:context.data,method:context.method,id:process.env.PINORY_EXTENSION_ID,kind:process.env.PINORY_EXTENSION_KIND,dataDirs:JSON.parse(process.env.PINORY_DATA_DIRS)}));");
+    writeFileSync(source, "let input='';for await(const chunk of process.stdin)input+=chunk;const context=JSON.parse(input);console.log(JSON.stringify({cwd:process.cwd(),dataDir:context.dataDir,data:context.data,method:context.method,config:context.config,hasAgentDir:Object.hasOwn(context,'agentDir'),id:process.env.PINORY_EXTENSION_ID,kind:process.env.PINORY_EXTENSION_KIND,dataDirs:JSON.parse(process.env.PINORY_DATA_DIRS)}));");
     for (const kind of ["app", "plugin"] as const) {
       const dataDir = extensionDataPath(root, "fixture", kind);
       const result = JSON.parse(await runExtensionConfigPanelProcess({ projectDir: root, entryPath: source,
         kind, id: "fixture", installationScope: "project", panel: { entry: "index.html", rpcEntry: "config.mjs" },
-        input: { method: "settings", dataDir: "untrusted", data: { global: "untrusted" } } }));
+        input: { method: "settings", config: { enabled: true }, agentDir: "untrusted", dataDir: "untrusted", data: { global: "untrusted" } } }));
       const data = { project: dataDir, default: dataDir, globalDefaults: extensionDataPath(join(agentDir, ".."), "fixture", kind), systemDefaults: extensionDataPath(resourcesDir, "fixture", kind) };
-      assert.deepEqual(result, { cwd: dataDir, dataDir, data, method: "settings", id: "fixture", kind, dataDirs: data });
+      assert.deepEqual(result, { cwd: root, dataDir, data, method: "settings", config: { enabled: true }, hasAgentDir: false, id: "fixture", kind, dataDirs: data });
     }
     const isolated = join(root, "isolated"); mkdirSync(isolated);
     writeProjectRuntimeSettings(isolated, { approvalMode: "off", executionMode: "project-isolated" });
@@ -55,7 +114,7 @@ test("configuration RPC authorizes the managed process and keeps App and plugin 
   } finally { clearSecurityRuntime(root); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("global-only configuration panels retain their private working directory on the host", async () => {
+test("global-only configuration panels use project cwd and their assigned global data", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-config-global-"));
   try {
     const source = join(root, "config.mjs");
@@ -74,7 +133,7 @@ test("global-only configuration panels retain their private working directory on
         const result = JSON.parse(await runExtensionConfigPanelProcess({projectDir:root,entryPath:${JSON.stringify(source)},kind,id:'fixture',
           installationScope:'global',dataScopes:['global'],panel:{entry:'index.html',rpcEntry:'config.mjs'},input:{}}));
         const directory = join(process.env.PINORY_HOME,'.pi','data',kind+'.fixture');
-        assert.deepEqual(result,{cwd:directory,data:{global:directory,default:directory,systemDefaults:join(resourcesDir,".pi/data",kind+".fixture")},env:directory});
+        assert.deepEqual(result,{cwd:root,data:{global:directory,default:directory,systemDefaults:join(resourcesDir,".pi/data",kind+".fixture")},env:directory});
       }
     `], { encoding: "utf8", timeout: 30_000, env: { ...process.env, PINORY_HOME: join(root, "userdata"),
       PINORY_RUNTIME_HOME: join(root, "runtime-home"), PINORY_CACHE_DIR: join(root, "cache") } });

@@ -51,7 +51,7 @@ MCP server 名仍为 `browser`，工具参数和超时保持兼容，包括 `bro
 - 全局数据：`userdata/.pi/data/app.pinory-browser/`。
 - 参数集：`<project>/.pi/data/app.pinory-browser/workflow-inputs/<parameterSetId>.json`。
 
-宿主根据浏览器 App 的安装层及 dataScopes 分配目录，并由 Runner 挂载。`weidian-price-update` 通过浏览器工具传递参数集编号，不直接拼出浏览器数据目录；其 Skill 路径必须与此 App 目录一致。项目安装的 Skill 设置 `PINORY_PROJECT_DIR` 后写入当前项目参数集。
+宿主根据浏览器 App 的安装层及 dataScopes 分配目录，并由 Runner 挂载。`weidian-price-update` 通过浏览器工具传递参数集编号，不直接拼出浏览器数据目录；其 Skill 路径必须与此 App 目录一致。项目安装的 Skill 以项目根为工作目录，用相对路径写入当前项目参数集；不需要拼接 `PINORY_PROJECT_DIR`。该路径合同的统一实施状态见[项目级 AI 系统运行与路径合同](project-paths.md)。
 
 ## 生命周期细节
 

@@ -1,4 +1,5 @@
 export type AppCallState = "pending" | "succeeded" | "failed" | "cancelled";
+export const defaultAppCallTimeoutMs = 120_000;
 export type AppCallOptions = { timeout?: number; maxTotalTimeout?: number; signal?: AbortSignal; onstate?: (state: AppCallState) => void;
   onprogress?: (progress: { message?: string; progress: number; total?: number }) => void };
 export class AppCallError extends Error {
@@ -7,7 +8,7 @@ export class AppCallError extends Error {
 }
 /** Bound readiness and the request together. Cancelled writes can have an unknown outcome. */
 export async function runAppCall<T>(ready: Promise<unknown>, execute: (options: AppCallOptions & { signal: AbortSignal }) => Promise<T>, options: AppCallOptions = {}, closed?: AbortSignal): Promise<T> {
-  const timeout = options.timeout ?? 120_000, total = options.maxTotalTimeout ?? timeout;
+  const timeout = options.timeout ?? defaultAppCallTimeoutMs, total = options.maxTotalTimeout ?? timeout;
   if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 2_147_483_647 || !Number.isFinite(total) || total <= 0 || total > 2_147_483_647) throw new RangeError("App call timeout must be a positive duration in milliseconds");
   const controller = new AbortController(), started = Date.now();
   const signal = AbortSignal.any([controller.signal, ...[options.signal, closed].filter((value): value is AbortSignal => Boolean(value))]);

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { authorizeExecutionAsync, enforceExecution, enforceExecutionAsync, evaluateExecutionRequest, ExecutionPolicyError, extensionDataRoot, findDangerousCommandReason } from "./execution-policy.ts";
+import { authorizeExecutionAsync, enforceExecution, enforceExecutionAsync, evaluateExecutionRequest, resolveExecutionContext, ExecutionPolicyError, extensionDataRoot, findDangerousCommandReason } from "./execution-policy.ts";
 import type { ProjectRuntimeSettings } from "./project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
 import { flushSecurityAuditLogs } from "./security/audit.ts";
@@ -12,6 +12,8 @@ import { agentDir, globalSettingsFile, resourcesDir } from "./paths.ts";
 import { workspaceAccess } from "./workspace-access.ts";
 import { markExtensionPackage } from "./extension-code.ts";
 import { writeSourcePermission } from "./security/source-permissions.ts";
+import { addProject } from "./project-store.ts";
+import { withSecurityContext } from "./security/context.ts";
 
 const baseSettings: ProjectRuntimeSettings = {
   executionMode: "host-unrestricted",
@@ -42,6 +44,27 @@ test("local policy allows ordinary project commands", () => {
     source: "rpc",
     command: "pnpm test"
   }, baseSettings), { effect: "allow" });
+});
+
+test("the project Agent may edit project Pinory state, while extension-originated work cannot", () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "pinory-project-state-authority-"));
+  const target = join(projectDir, ".pi", "pinory", "project-state.json");
+  const settings = { ...baseSettings, executionMode: "project-isolated" as const, approvalMode: "trusted" as const };
+  try {
+    mkdirSync(dirname(target), { recursive: true });
+    const directAgent = evaluateExecutionRequest({ projectDir, capability: "file-write", source: "pi", resource: target }, settings);
+    assert.deepEqual(directAgent, { effect: "allow" });
+
+    const extensionChain = [{ kind: "project" as const, id: projectDir }, { kind: "app" as const, id: "fixture" }];
+    const delegatedAgent = withSecurityContext({ projectDir, chain: extensionChain }, () =>
+      evaluateExecutionRequest(resolveExecutionContext({ projectDir, capability: "file-write", source: "pi", resource: target }, settings), settings));
+    assert.equal(delegatedAgent.effect, "deny");
+
+    const extension = withSecurityContext({ projectDir, chain: extensionChain }, () =>
+      evaluateExecutionRequest({ projectDir, capability: "file-write", source: "app", extensionId: "fixture",
+        extensionKind: "app", resource: target }, settings));
+    assert.equal(extension.effect, "deny");
+  } finally { rmSync(projectDir, { recursive: true, force: true }); }
 });
 
 test("strict command runners use network only when the Agent has an explicit network grant", async () => {
@@ -140,8 +163,9 @@ test("project-scoped extensions can use explicitly shared roots with their grant
   mkdirSync(projectDir); mkdirSync(sharedDir); writeFileSync(join(sharedDir, "shared.txt"), "shared");
   let resource: Awaited<ReturnType<typeof workspaceAccess.save>> | undefined;
   try {
+    const project = addProject(projectDir);
     resource = await workspaceAccess.save(projectDir, { name: "Shared", path: sharedDir,
-      participants: [{ projectId: `test-${Date.now()}`, projectPath: projectDir, access: "read" }] });
+      participants: [{ projectId: project.id, projectPath: projectDir, access: "read" }] });
     const request = markExtensionPackage({ projectDir, source: "app" as const, extensionId: "pinory-files", extensionKind: "app" as const,
       extensionInstallationScope: "system" as const, resource: join(sharedDir, "shared.txt"), resourceKind: "path" as const },
     join(resourcesDir, "apps", "pinory-files"));
@@ -163,7 +187,7 @@ test("only an unrestricted local Agent may edit system resources and installed p
     assert.equal(evaluateExecutionRequest({ ...request, capability: "file-read" },
       { ...baseSettings, executionMode: "host-unrestricted" }).effect, "allow");
     assert.equal(evaluateExecutionRequest({ ...request, resource: globalSettingsFile },
-      { ...baseSettings, executionMode: "host-unrestricted" }).effect, "allow");
+      { ...baseSettings, executionMode: "host-unrestricted" }).effect, "deny");
     const unrestrictedLocal = { ...baseSettings, executionMode: "host-unrestricted" as const };
     assert.equal(evaluateExecutionRequest(request, unrestrictedLocal).effect, "allow");
     assert.equal(evaluateExecutionRequest({ ...request, resource: join(resourcesDir, "apps", "pinory-files", "app.json") }, unrestrictedLocal).effect, "allow");
@@ -229,7 +253,7 @@ test("App file access follows the project execution mode", async () => {
 
     assert.equal(evaluateExecutionRequest(request(privateFile), projectSettings).effect, "deny");
     assert.equal(evaluateExecutionRequest(request(appDataFile), projectSettings).effect, "allow");
-    assert.equal(evaluateExecutionRequest(request(globalSettingsFile), projectSettings).effect, "allow");
+    assert.equal(evaluateExecutionRequest(request(globalSettingsFile), projectSettings).effect, "deny");
     assert.equal(evaluateExecutionRequest({ ...request(globalSettingsFile), capability: "file-write" }, projectSettings).effect, "deny");
     assert.equal(evaluateExecutionRequest({ ...request(systemModelsFile), capability: "file-write" }, projectSettings).effect, "deny");
     assert.equal(evaluateExecutionRequest(request(outsideFile), projectSettings).effect, "deny");
@@ -239,7 +263,7 @@ test("App file access follows the project execution mode", async () => {
     assert.equal(evaluateExecutionRequest({ ...request(globalSettingsFile), capability: "file-write", constraints: { globalAccess: "read" } }, unrestrictedSettings).effect, "deny");
     assert.equal(evaluateExecutionRequest({ ...request(projectFile), constraints: { globalAccess: "deny" } }, unrestrictedSettings).effect, "allow");
     assert.equal(evaluateExecutionRequest(request(appDataFile), unrestrictedSettings).effect, "allow");
-    assert.equal(evaluateExecutionRequest({ ...request(globalSettingsFile), capability: "file-write" }, unrestrictedSettings).effect, "allow");
+    assert.equal(evaluateExecutionRequest({ ...request(globalSettingsFile), capability: "file-write" }, unrestrictedSettings).effect, "deny");
     assert.equal(evaluateExecutionRequest({ ...request(systemModelsFile), capability: "file-write" }, unrestrictedSettings).effect, "deny");
     assert.equal(evaluateExecutionRequest(request(privateFile), unrestrictedSettings).effect, "deny");
   } finally { await flushSecurityAuditLogs(); rmSync(projectDir, { recursive: true, force: true }); }
@@ -448,6 +472,12 @@ for (const kind of ["plugin", "app"] as const) {
       operation: "service.start", resourceKind: kind, resource: "demo:worker", background: true,
       chain: [{ kind: "project" as const, id: projectDir }, { kind, id: "demo", label: "示例扩展" }] };
     try {
+      const packageDir = join(projectDir, ".pi", kind === "app" ? "apps" : "extensions", "demo");
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(join(packageDir, `${kind}.json`), JSON.stringify({ id: "demo", name: "Demo",
+        ...(kind === "app" ? { apps: [{ id: "main", label: "Demo", entry: "index.html", connection: "page", instanceScope: "project" }] } : {}) }));
+      writeFileSync(join(packageDir, "index.html"), "fixture");
+      writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({ [kind === "app" ? "apps" : "plugins"]: { entries: { demo: { enabled: true } } } }));
       writeProjectRuntimeSettings(projectDir, { approvalMode: "smart" });
       const runtime = getSecurityRuntime(projectDir);
       await authorizeExecutionAsync({ ...request, source: "system", chain: [{ kind: "runtime", id: "pinory-runtime" }], enabledPluginServiceStart: true });
@@ -477,6 +507,9 @@ test("remembered App authorization covers different services and does not author
     operation: "service.start", resourceKind: "app" as const, resource: "demo:worker", background: true,
     chain: [{ kind: "app" as const, id: "demo" }] };
   try {
+    const pluginDir = join(projectDir, ".pi/extensions/demo"); mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(join(pluginDir, "plugin.json"), JSON.stringify({ id: "demo", name: "Demo" }));
+    writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { demo: { enabled: true } } } }));
     writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
     const runtime = getSecurityRuntime(projectDir);
     const pending = authorizeExecutionAsync({...request,background:false});

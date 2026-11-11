@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { agentDir, docsDir, resourcePromptsDir } from "./paths.ts";
-import { canonicalPath, pathInside } from "./security/resources.ts";
+import { canonicalPath, nativeCanonicalPath, pathInside } from "./security/resources.ts";
 import { pathsEqual } from "./path-utils.ts";
 import { promptFileNames } from "../shared/prompt-settings.ts";
 import { fileMountTarget } from "./security/sandbox/mount-identity.ts";
@@ -13,16 +13,16 @@ export type AgentResource = { path: string; directory: boolean; executable: bool
 /** Paths come from Pi's loaded Skill catalog, never from a tool argument or prompt text. */
 export function agentResources(skillFiles: readonly string[], options: { agentDir?: string; projectDir?: string } = {}): AgentResource[] {
   const resources: AgentResource[] = skillFiles.filter(file => existsSync(file)).map(file => ({
-    path: canonicalPath(basename(file).toLowerCase() === "skill.md" ? dirname(file) : file),
+    path: nativeCanonicalPath(basename(file).toLowerCase() === "skill.md" ? dirname(file) : file),
     directory: basename(file).toLowerCase() === "skill.md",
     executable: basename(file).toLowerCase() === "skill.md"
   }));
-  if (existsSync(docsDir)) resources.push({ path: canonicalPath(docsDir), directory: true, executable: false });
-  if (existsSync(resourcePromptsDir)) resources.push({ path: canonicalPath(resourcePromptsDir), directory: true, executable: false });
+  if (existsSync(docsDir)) resources.push({ path: nativeCanonicalPath(docsDir), directory: true, executable: false });
+  if (existsSync(resourcePromptsDir)) resources.push({ path: nativeCanonicalPath(resourcePromptsDir), directory: true, executable: false });
   for (const root of [options.agentDir ?? agentDir, ...(options.projectDir ? [resolve(options.projectDir, ".pi")] : [])])
     for (const name of Object.values(promptFileNames).flat()) {
       const path = resolve(root, name);
-      if (existsSync(path)) resources.push({ path: canonicalPath(path), directory: false, executable: false });
+      if (existsSync(path)) resources.push({ path: nativeCanonicalPath(path), directory: false, executable: false });
     }
   if (options.projectDir) {
     for (const [directory, pattern] of [
@@ -32,7 +32,7 @@ export function agentResources(skillFiles: readonly string[], options: { agentDi
     ] as const) {
       const path = resolve(options.projectDir, ".pi", directory);
       const expected = resolve(canonicalPath(options.projectDir), ".pi", directory);
-      if (existsSync(path) && pathsEqual(canonicalPath(path), expected)) resources.push({ path: canonicalPath(path), directory: true, executable: false, pattern });
+      if (existsSync(path) && pathsEqual(canonicalPath(path), expected)) resources.push({ path: nativeCanonicalPath(path), directory: true, executable: false, pattern });
     }
   }
   return resources;
@@ -53,7 +53,7 @@ export function findAgentResource(resources: readonly AgentResource[], path: str
 }
 
 const resourceRead = Symbol("agent-resource-read");
-type ResourceRead = { project: string; target: string };
+type ResourceRead = { project: string; target: string; path: string };
 type ReadRequest = {
   capability: string; operation?: string; source?: string; projectDir?: string;
   principal?: { projectPath?: string };
@@ -67,7 +67,8 @@ export function markAgentResourceRead<T extends ReadRequest>(request: T, resourc
   if (request.capability !== "file-read" || request.source !== "pi" || !request.projectDir || typeof request.resource !== "string") return request;
   const resource = findAgentResource(resources, request.resource, request.projectDir);
   if (!resource) return request;
-  return { ...request, [resourceRead]: { project: canonicalPath(request.projectDir), target: canonicalPath(request.resource, request.projectDir) } };
+  const path = nativeCanonicalPath(request.resource, request.projectDir);
+  return { ...request, [resourceRead]: { project: canonicalPath(request.projectDir), target: canonicalPath(path), path } };
 }
 
 export function agentResourceReadPath(request: Partial<ReadRequest>): string | undefined {
@@ -75,7 +76,7 @@ export function agentResourceReadPath(request: Partial<ReadRequest>): string | u
   const project = request.projectDir ?? request.principal?.projectPath;
   const target = typeof request.resource === "string" ? request.resource : request.resource?.kind === "path" ? request.resource.path : undefined;
   if (!grant || request.source !== "pi" || !["file-read", "fs.read"].includes(request.capability ?? "") || !project || !target) return;
-  if (canonicalPath(project) === grant.project && canonicalPath(target, project) === grant.target) return grant.target;
+  if (canonicalPath(project) === grant.project && canonicalPath(target, project) === grant.target) return grant.path;
 }
 
 export function copyAgentResourceRead<T extends object>(source: object, target: T): T {
@@ -99,5 +100,5 @@ export function sessionArtifactResource(path: string, cwd: string, branch: () =>
       : message?.role === "toolResult" && ["bash", "codemode"].includes(message.toolName ?? "") ? message.details?.fullOutputPath : undefined;
     return typeof output === "string" && pathsEqual(output, target);
   });
-  return found ? [{ path: canonicalPath(target), directory: false, executable: false }] : [];
+  return found ? [{ path: nativeCanonicalPath(target), directory: false, executable: false }] : [];
 }

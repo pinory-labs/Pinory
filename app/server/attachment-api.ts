@@ -1,11 +1,12 @@
+import { streamProjectFile, UploadLimitError } from '../core/project-file-upload.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createReadStream, existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { enforceExecutionAsync } from "../core/execution-policy.ts";
 import { agentDir } from "../core/paths.ts";
 import { extensionInstallations } from "../core/extension-installations.ts";
 import { isPackageCodePath } from "../core/extension-code.ts";
-import { HttpError, contentType, isJsonRequest, readBinaryBody, readJsonBody, readString, requestBodyMaxBytes, sendJson } from "./http.ts";
+import { HttpError, contentType, readJsonBody, readString, sendJson } from "./http.ts";
 import { createFileHandoff, releaseFileHandoff } from "../core/apps/file-handoffs.ts";
 import { serverFilePath, fileReference } from "../../resources/extension-runtime/server-files.ts";
 import { discoverApps } from "../core/apps/registry.ts";
@@ -71,8 +72,8 @@ export async function handleAttachmentApi(options: {
     stream.on("error", error => response.destroy(error)); stream.pipe(response); return true;
   }
   if ((operation === "upload" || operation === "upload-temp") && request.method === "POST") {
-    const body = isJsonRequest(request) ? await readJsonBody(request) : undefined;
-    const project = options.findProject(body ? readString(body, "projectId") : url.searchParams.get("projectId") ?? "");
+    if (!url.searchParams.has('name')) throw new HttpError(400,'Upload requires a raw body and name query');
+    const project = options.findProject(url.searchParams.get('projectId') ?? '');
     if (!project) throw new HttpError(404, "Project not found");
     const root = realpathSync(project.path);
     const segments = operation === "upload-temp" ? [".pi", "tmp"] : ["Attachments"];
@@ -86,15 +87,21 @@ export async function handleAttachmentApi(options: {
       if (!existsSync(current)) mkdirSync(current);
       if (lstatSync(current).isSymbolicLink() || !lstatSync(current).isDirectory()) throw new HttpError(403, "Attachment directory cannot be a link");
     }
-    const rawName = body ? readString(body, "name") : url.searchParams.get("name") ?? "attachment";
+    const rawName = url.searchParams.get("name")!;
     const name = basename(rawName.replaceAll("\\", "/")).replace(/[<>:"|?*\x00-\x1f]/g, "_").replace(/[. ]+$/, "") || "attachment";
-    const data = body ? Buffer.from(readString(body, "contentBase64"), "base64") : await readBinaryBody(request, requestBodyMaxBytes);
-    if (data.length > requestBodyMaxBytes) throw new HttpError(413, "Attachment too large");
     let fileName = name;
     for (let suffix = 1; existsSync(join(directory, fileName)); suffix++) fileName = `${suffix}-${name}`;
-    const file = join(directory, fileName); writeFileSync(file, data, { flag: "wx" });
+    const file = join(directory, fileName);
+    const controller = new AbortController();
+    const disconnected = () => { if (!response.writableFinished) controller.abort(); };
+    response.once('close', disconnected);
+    try { await streamProjectFile(project.path, file, request, {
+      signal: controller.signal, contentLength: request.headers['content-length'] === undefined ? undefined : Number(request.headers['content-length']),
+      validate: () => { for (let current = directory; current !== root;) { if (lstatSync(current).isSymbolicLink()) throw new HttpError(403,'Attachment directory changed'); current = join(current,'..'); } }
+    }); } catch(error) { if(error instanceof UploadLimitError) throw new HttpError(413,error.message); throw error; }
+    finally { response.off('close', disconnected); }
     sendJson(response, 200, { name: fileName, path: file, relativePath: relative(root, file).replaceAll("\\", "/"),
-      mimeType: body?.mimeType ?? url.searchParams.get("mimeType") ?? request.headers["content-type"] ?? contentType(file) }); return true;
+      mimeType: url.searchParams.get("mimeType") ?? request.headers["content-type"] ?? contentType(file) }); return true;
   }
   throw new HttpError(405, "Attachment operation unavailable");
 }

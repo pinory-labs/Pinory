@@ -1,3 +1,5 @@
+import type { AppRuntimeDeclaration } from "../../resources/extension-runtime/app-runtime-contract.ts";
+
 type ResourceCsp = { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
 const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 function origins(value: unknown): string[] {
@@ -10,7 +12,7 @@ function origins(value: unknown): string[] {
   });
 }
 /** Render resource metadata in the sandboxed document, including srcdoc views. */
-export function renderAppResource(html: string, baseUrl: string, metadata: { csp?: ResourceCsp } = {}, apiBaseUrl = baseUrl): string {
+export function renderAppResource(html: string, baseUrl: string, metadata: { csp?: ResourceCsp } = {}, apiBaseUrl = baseUrl, runtime?: AppRuntimeDeclaration): string {
   const base = new URL(baseUrl); base.search = ""; base.hash = "";
   const apiBase = new URL(apiBaseUrl); apiBase.search = ""; apiBase.hash = "";
   if (!["http:", "https:"].includes(base.protocol) || !["http:", "https:"].includes(apiBase.protocol)) throw new Error("Invalid App asset base");
@@ -19,7 +21,10 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
   const connects = [directory, business, ...origins(metadata.csp?.connectDomains)].join(" ");
   const frames = ["blob:", ...origins(metadata.csp?.frameDomains)].join(" ");
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-  const policy = `default-src 'none'; script-src 'nonce-${nonce}' ${resources}; style-src 'unsafe-inline' ${resources}; img-src data: blob: ${resources} ${business}; media-src blob: ${resources} ${business}; font-src ${resources}; connect-src ${connects}; frame-src ${frames}; object-src 'none'; base-uri ${base.origin} ${origins(metadata.csp?.baseUriDomains).join(" ")}; form-action 'none'`;
+  const requested = new Set([...(runtime?.requiredCapabilities ?? []), ...(runtime?.optionalCapabilities ?? [])]);
+  const workerPolicy = requested.has("dedicatedWorker") ? "; worker-src blob:" : "";
+  const wasmPolicy = requested.has("wasm") ? " 'wasm-unsafe-eval'" : "";
+  const policy = `default-src 'none'; script-src 'nonce-${nonce}'${wasmPolicy} ${resources}; style-src 'unsafe-inline' ${resources}; img-src data: blob: ${resources} ${business}; media-src blob: ${resources} ${business}; font-src ${resources}; connect-src ${connects}; frame-src ${frames}; object-src 'none'; base-uri ${base.origin} ${origins(metadata.csp?.baseUriDomains).join(" ")}; form-action 'none'${workerPolicy}`;
   const prefix = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><base href="${escapeAttribute(base.href)}">`;
   // Mobile Safari and Chrome zoom a focused form control when its computed
   // font is below 16px. App resources have their own styles, so this guard is
@@ -31,6 +36,18 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
   // This leaves scrolling and touch gestures intact; explicitly authored App
   // policies can override this zero-specificity default.
   const scrollBoundary = `<style id="pinory-app-scroll-boundary">:where(*) { overscroll-behavior: none; }</style>`;
+  // The asset <base> would turn a plain #fragment link in srcdoc into a full
+  // navigation to the asset endpoint. Keep document fragments within the
+  // current view, preserving SPA state and the existing AppBridge connection.
+  // Routers that already handled the click and explicit external targets win.
+  const fragmentNavigation = `<script nonce="${nonce}">document.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const anchor = event.target?.closest?.('a[href]');
+    const href = anchor?.getAttribute('href');
+    if (!href?.startsWith('#') || anchor.hasAttribute('download') || (anchor.target && anchor.target !== '_self')) return;
+    event.preventDefault();
+    location.hash = href;
+  });</script>`;
   // The sandbox prevents the host from inspecting activeElement. Report only
   // text-input focus, never input values, through a host-owned bridge that also
   // works with Apps built against older SDKs. The host validates event.source.
@@ -58,7 +75,108 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
     .replace(/<script\b([^>]*)>/gi, (_, attrs: string) => `<script${attrs.replace(/\snonce\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")} nonce="${nonce}">`);
   if (/<head(?:\s[^>]*)?>/i.test(content)) {
     const withPrefix = content.replace(/<head(?:\s[^>]*)?>/i, head => `${head}${prefix}`);
-    return withPrefix.replace(/<\/head>/i, `${scrollBoundary}${mobileInputZoomGuard}${inputFocus}</head>`);
+    return withPrefix.replace(/<\/head>/i, `${scrollBoundary}${mobileInputZoomGuard}${fragmentNavigation}${inputFocus}</head>`);
   }
-  return `<!doctype html><html><head>${prefix}${scrollBoundary}${mobileInputZoomGuard}${inputFocus}</head><body>${content}</body></html>`;
+  return `<!doctype html><html><head>${prefix}${scrollBoundary}${mobileInputZoomGuard}${fragmentNavigation}${inputFocus}</head><body>${content}</body></html>`;
+}
+
+/** A temporary srcdoc using the App's sandbox policy, without loading any App assets or code. */
+export function renderAppRuntimeProbe(baseUrl: string, metadata: { csp?: ResourceCsp } | undefined, apiBaseUrl: string, runtime: AppRuntimeDeclaration, token: string): string {
+  if (!/^[a-zA-Z0-9_-]{16,128}$/.test(token)) throw new Error("Invalid runtime probe token");
+  const requested = [...new Set([...runtime.requiredCapabilities, ...runtime.optionalCapabilities])];
+  const html = `<!doctype html><html><head></head><body><script>(() => {
+    const code = (supported, available, reasonCode, reason, limits) => ({ supported, available, ...(reasonCode ? { reasonCode } : {}), ...(reason ? { reason } : {}), ...(limits ? { limits } : {}) });
+    const capabilities = {};
+    const timeout = (promise, ms) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('probe-timeout')), ms);
+      Promise.resolve(promise).then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
+    });
+    const probeWorker = async () => {
+      if (typeof Worker !== 'function' || typeof Blob !== 'function' || !URL.createObjectURL) return code(false, false, 'BROWSER_UNSUPPORTED', '浏览器不支持 Dedicated Worker');
+      const probeType = async type => {
+        let url, worker;
+        try {
+          url = URL.createObjectURL(new Blob(['onmessage=()=>postMessage("ready")'], { type: 'text/javascript' }));
+          worker = type === 'module' ? new Worker(url, { type }) : new Worker(url);
+          await timeout(new Promise((resolve, reject) => { worker.onmessage = resolve; worker.onerror = () => reject(new Error('worker-blocked')); worker.postMessage('probe'); }), 700);
+          return true;
+        } catch { return false; }
+        finally { worker?.terminate(); if (url) URL.revokeObjectURL(url); }
+      };
+      const [blobClassic, blobModule] = await Promise.all([probeType('classic'), probeType('module')]);
+      const available = blobClassic || blobModule;
+      return code(true, available, available ? undefined : 'HOST_POLICY_BLOCKED', available ? undefined : '当前沙箱策略未能启动 Blob Worker',
+        { blobClassic, blobModule, externalUrl: false });
+    };
+    const probeStorage = () => new Promise(resolve => {
+      if (!globalThis.indexedDB) return resolve(code(false, false, 'BROWSER_UNSUPPORTED', '浏览器不支持 IndexedDB'));
+      const name = 'pinory-runtime-probe-' + Math.random().toString(36).slice(2);
+      const value = Math.random().toString(36).slice(2);
+      let request, settled = false, timer;
+      const finish = value => {
+        if (settled) { try { request.result?.close(); indexedDB.deleteDatabase(name); } catch {} return; }
+        settled = true; clearTimeout(timer);
+        try { request?.result?.close(); indexedDB.deleteDatabase(name); } catch {}
+        resolve(value);
+      };
+      try { request = indexedDB.open(name, 1); }
+      catch (error) { return finish(code(true, false, error?.name === 'SecurityError' ? 'OPAQUE_ORIGIN_STORAGE' : 'HOST_POLICY_BLOCKED', '当前沙箱无法使用持久浏览器存储')); }
+      request.onupgradeneeded = () => request.result.createObjectStore('probe');
+      request.onsuccess = () => {
+        try {
+          const db = request.result, write = db.transaction('probe', 'readwrite');
+          write.objectStore('probe').put(value, 'value');
+          write.oncomplete = () => {
+            try {
+              const readTx = db.transaction('probe', 'readonly'), read = readTx.objectStore('probe').get('value');
+              let matches = false;
+              read.onsuccess = () => { matches = read.result === value; };
+              readTx.oncomplete = () => finish(matches ? code(true, true, undefined, undefined, { storage: 'indexedDB' })
+                : code(true, false, 'HOST_POLICY_BLOCKED', '当前沙箱的 IndexedDB 写入校验失败'));
+              readTx.onerror = () => finish(code(true, false, 'HOST_POLICY_BLOCKED', '当前沙箱无法读取 IndexedDB 测试数据'));
+            } catch { finish(code(true, false, 'HOST_POLICY_BLOCKED', '当前沙箱无法读取 IndexedDB 测试数据')); }
+          };
+          write.onerror = () => finish(code(true, false, 'HOST_POLICY_BLOCKED', '当前沙箱无法写入 IndexedDB'));
+        } catch { finish(code(true, false, 'HOST_POLICY_BLOCKED', '当前沙箱无法写入 IndexedDB')); }
+      };
+      request.onerror = () => finish(code(true, false, request.error?.name === 'SecurityError' ? 'OPAQUE_ORIGIN_STORAGE' : 'HOST_POLICY_BLOCKED', '当前沙箱无法使用 IndexedDB'));
+      request.onblocked = () => finish(code(true, false, 'PROBE_TIMEOUT', 'IndexedDB 探测未能及时结束'));
+      timer = setTimeout(() => finish(code(true, false, 'PROBE_TIMEOUT', 'IndexedDB 探测超时')), 1200);
+    });
+    const probeCapability = async name => {
+      if (name === 'viewport' || name === 'pauseResume') return code(true, true);
+      if (name === 'wasm') {
+        try { await WebAssembly.instantiate(new Uint8Array([0,97,115,109,1,0,0,0])); return code(true, true); }
+        catch { return code(typeof WebAssembly === 'object', false, typeof WebAssembly === 'object' ? 'HOST_POLICY_BLOCKED' : 'BROWSER_UNSUPPORTED', 'WebAssembly 无法在当前页面实例化'); }
+      }
+      if (name === 'dedicatedWorker') return await probeWorker();
+      if (name === 'webgl2') {
+        try {
+          const canvas = document.createElement('canvas'), gl = canvas.getContext('webgl2');
+          if (gl) { gl.getExtension('WEBGL_lose_context')?.loseContext(); return code(true, true); }
+          return code(true, false, 'DEVICE_UNAVAILABLE', '当前设备未提供 WebGL 2');
+        } catch { return code(true, false, 'DEVICE_UNAVAILABLE', '当前设备未提供 WebGL 2'); }
+      }
+      if (name === 'webgpu') {
+        if (!navigator.gpu) return code(false, false, 'BROWSER_UNSUPPORTED', '浏览器不支持 WebGPU');
+        try {
+          const adapter = await timeout(navigator.gpu.requestAdapter(), 1200);
+          if (!adapter) return code(true, false, 'DEVICE_UNAVAILABLE', '当前设备没有可用的 WebGPU 适配器');
+          const device = await timeout(adapter.requestDevice(), 1200);
+          device.destroy();
+          return code(true, true);
+        } catch (error) { return code(true, false, error?.message === 'probe-timeout' ? 'PROBE_TIMEOUT' : 'DEVICE_UNAVAILABLE', '当前设备无法创建 WebGPU 适配器'); }
+      }
+      if (name === 'persistentBrowserStorage') return await probeStorage();
+      if (name === 'crossOriginIsolated') return typeof crossOriginIsolated === 'boolean'
+        ? (crossOriginIsolated ? code(true, true) : code(true, false, 'CROSS_ORIGIN_ISOLATION_REQUIRED', '页面未启用跨源隔离'))
+        : code(false, false, 'BROWSER_UNSUPPORTED', '浏览器未提供跨源隔离状态');
+    };
+    const probe = async () => {
+      await Promise.all(${JSON.stringify(requested)}.map(async name => { capabilities[name] = await probeCapability(name); }));
+      parent.postMessage({ type: 'pinory:runtime-probe', token: ${JSON.stringify(token)}, snapshot: { contractVersion: '1.1', adapter: 'web', capabilities } }, '*');
+    };
+    void probe();
+  })();</script></body></html>`;
+  return renderAppResource(html, baseUrl, metadata ?? {}, apiBaseUrl, runtime);
 }

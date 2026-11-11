@@ -10,6 +10,21 @@ import { AgentSessionWrapper, destroyAllRpcSessions, estimateToolSchemaTokens, i
 import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
 import { extensionDataSegments } from "../../resources/extension-runtime/extension-data.ts";
 
+test("a hung Pi shutdown is bounded and still disposes the session exactly once", { timeout: 8000 }, async () => {
+  let disposed = 0, notified = 0, emitted = 0;
+  const inner = { sessionId: "hung-shutdown", extensionRunner: {
+    hasHandlers: () => true,
+    emit: () => { emitted++; return new Promise(() => {}); }
+  }, dispose: () => { disposed++; } } as unknown as AgentSessionLike;
+  const wrapped = new AgentSessionWrapper(inner);
+  wrapped.onDestroy(() => { notified++; });
+  const first = wrapped.destroy(), second = wrapped.destroy();
+  assert.equal(first, second);
+  await assert.rejects(first, /Pi session shutdown exceeded/);
+  assert.equal(disposed, 1); assert.equal(notified, 1); assert.equal(emitted, 1);
+  assert.equal(wrapped.isAlive(), false);
+});
+
 test("clearing a conversation permanently removes all branches while preserving its identity and settings", async t => {
   const dir = mkdtempSync(join(tmpdir(), "pinory-clear-context-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -85,6 +100,7 @@ test("navigates to an edit target before applying the prompt model", async () =>
       }
     },
     sessionManager: {
+      getCwd() { return process.cwd(); },
       getLeafId() {
         return leafId;
       }
@@ -177,8 +193,8 @@ test("App callers cannot reuse a runtime awaiting reset and join an existing rep
   let destroyed = false;
   const stale = { isAlive: () => true, shouldReloadBeforeCommand: () => true, destroy: async () => { destroyed = true; } } as unknown as AgentSessionWrapper;
   const fresh = {} as AgentSessionWrapper;
-  globalThis.__piSessions = new Map([["cleared-app-session", stale]]);
-  globalThis.__piStartLocks = new Map([["cleared-app-session", Promise.resolve({ session: fresh, realSessionId: "cleared-app-session" })]]);
+  globalThis.__piSessions = new Map([[`${process.platform === "win32" ? process.cwd().toLowerCase() : process.cwd()}\0default\0cleared-app-session`, stale]]);
+  globalThis.__piStartLocks = new Map([[`${process.platform === "win32" ? process.cwd().toLowerCase() : process.cwd()}\0default\0cleared-app-session`, Promise.resolve({ session: fresh, realSessionId: "cleared-app-session" })]]);
   try {
     const resumed = await startRpcSession("cleared-app-session", "", process.cwd());
     assert.equal(destroyed, true);
@@ -200,7 +216,7 @@ test("acknowledges a slow prompt only after its user message ends, before genera
   const inner = {
     sessionId: "slow-prompt-session", sessionFile: "", isStreaming: false, isCompacting: false,
     thinkingLevel: "off", model: undefined, agent: {}, messages: [],
-    sessionManager: { getLeafId() { return "leaf"; } },
+    sessionManager: { getCwd() { return process.cwd(); }, getLeafId() { return "leaf"; } },
     extensionRunner: { hasHandlers() { return false; } },
     async prompt() {
       preparing.resolve();
@@ -316,7 +332,7 @@ test("returns the actual leaf selected by user-message navigation", async () => 
     thinkingLevel: "off",
     model: undefined,
     modelRuntime: { getModel() { return undefined; } },
-    sessionManager: { getLeafId() { return leafId; } },
+    sessionManager: { getCwd() { return process.cwd(); }, getLeafId() { return leafId; } },
     settingsManager: {},
     agent: {},
     messages: [],
@@ -365,7 +381,7 @@ test("uses the session model runtime for explicit model changes", async () => {
         return provider === "newapi" && modelId === target.id ? target : undefined;
       }
     },
-    sessionManager: { getLeafId() { return "leaf-1"; } },
+    sessionManager: { getCwd() { return process.cwd(); }, getLeafId() { return "leaf-1"; } },
     settingsManager: {},
     agent: {},
     messages: [],
@@ -397,7 +413,7 @@ test("marks a failed prompt runtime for one-time recreation", async () => {
     thinkingLevel: "off",
     model: undefined,
     modelRuntime: { getModel() { return undefined; } },
-    sessionManager: { getLeafId() { return "leaf-1"; } },
+    sessionManager: { getCwd() { return process.cwd(); }, getLeafId() { return "leaf-1"; } },
     extensionRunner: { hasHandlers() { return false; } },
     messages: [],
     async prompt() {
@@ -429,7 +445,7 @@ test("writes client ids onto the user message that PiAgent persists", async () =
     thinkingLevel: "off",
     model: undefined,
     modelRuntime: { getModel() { return undefined; } },
-    sessionManager: { getLeafId() { return "leaf-1"; } },
+    sessionManager: { getCwd() { return process.cwd(); }, getLeafId() { return "leaf-1"; } },
     settingsManager: {},
     agent: {},
     messages: [],
@@ -530,7 +546,7 @@ test("activates explicit capabilities and expands multiple Skills immediately be
     });
     assert.deepEqual(calls, [
       "tools:read,mcp__sample__main__lookup",
-      `prompt:<skill name="sample-skill" location="${sampleSkill.filePath}" data-directory=".pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")}">\nReferences are relative to ${sampleSkill.baseDir}. Skill-owned persistent data, when needed, belongs in .pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")} relative to the project root.\n\nSample instructions\n</skill>\n\n<skill name="淘宝零食店利润统计" location="${auditSkill.filePath}" data-directory=".pi/data/${extensionDataSegments(auditSkill.name, "skill").join("/")}">\nReferences are relative to ${auditSkill.baseDir}. Skill-owned persistent data, when needed, belongs in .pi/data/${extensionDataSegments(auditSkill.name, "skill").join("/")} relative to the project root.\n\nAudit instructions\n</skill>\n\ndo the task`
+      `prompt:<skill name="sample-skill" location="sample-skill/SKILL.md" data-directory=".pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")}">\nReferences are relative to sample-skill. Skill-owned persistent data, when needed, belongs in .pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")}.\n\nSample instructions\n</skill>\n\n<skill name="淘宝零食店利润统计" location="淘宝零食店利润统计/SKILL.md" data-directory=".pi/data/${extensionDataSegments(auditSkill.name, "skill").join("/")}">\nReferences are relative to 淘宝零食店利润统计. Skill-owned persistent data, when needed, belongs in .pi/data/${extensionDataSegments(auditSkill.name, "skill").join("/")}.\n\nAudit instructions\n</skill>\n\ndo the task`
     ]);
   } finally {
     await session.destroy();
@@ -565,7 +581,7 @@ test("matches a Skill-only expanded message to its client ids", async () => {
     setThinkingLevel() {},
     async prompt(message: string) {
       const dataPath = `.pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")}`;
-      assert.equal(message, `<skill name="sample-skill" location="${sampleSkill.filePath}" data-directory="${dataPath}">\nReferences are relative to ${sampleSkill.baseDir}. Skill-owned persistent data, when needed, belongs in ${dataPath} relative to the project root.\n\nInstructions\n</skill>`);
+      assert.equal(message, `<skill name="sample-skill" location="sample-skill/SKILL.md" data-directory="${dataPath}">\nReferences are relative to sample-skill. Skill-owned persistent data, when needed, belongs in ${dataPath}.\n\nInstructions\n</skill>`);
       persistedMessage = {
         role: "user",
         content: [{ type: "text", text: message }]
@@ -617,7 +633,7 @@ test("keeps client ids until a delayed follow-up is committed", async () => {
     thinkingLevel: "off",
     model: undefined,
     modelRuntime: { getModel() { return undefined; } },
-    sessionManager: { getLeafId() { return "leaf-1"; } },
+    sessionManager: { getCwd() { return process.cwd(); }, getLeafId() { return "leaf-1"; } },
     settingsManager: {},
     agent: {},
     messages: [],

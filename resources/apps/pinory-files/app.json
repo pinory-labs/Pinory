@@ -46,6 +46,9 @@
       "entry": "./ui/dist/index.html",
       "uiSource": "entry",
       "instanceScope": "project",
+      "hostCapabilities": {
+        "optional": ["theme"]
+      },
       "acceptsFiles": true,
       "fileOpenMode": "reference",
       "dataScopes": [
@@ -54,7 +57,7 @@
       "server": "main",
       "resourceUri": "ui://pinory-files/main.html",
       "runtime": {
-        "contractVersion": "1.0",
+        "contractVersion": "1.1",
         "preferred": [
           "web"
         ],
@@ -62,7 +65,8 @@
         "requiredCapabilities": [
           "viewport",
           "pauseResume"
-        ]
+        ],
+        "optionalCapabilities": []
       },
       "presentation": {
         "mobile": "workspace",

@@ -357,7 +357,7 @@ test("category approvals cover changing command, file, network, browser, MCP and
     queue.approve(queue.list()[0].id, "project");
     await pending;
     assert.equal(broker.authorize(first).effect, "allow");
-    assert.equal(broker.authorize(second).effect, "allow", second.capability);
+    assert.equal(broker.authorize(second).effect, second.capability === "secret.use" ? "ask" : "allow", second.capability);
     assert.equal(queue.list().length, 0);
   }
 });
@@ -408,7 +408,7 @@ test("complete trust bypasses all approval policies but preserves execution boun
     policy.rules = [{ id: "blocked", effect: "deny", capability }];
     broker.setPolicy(policy);
     const result = broker.authorize(req);
-    assert.equal(result.effect, policy.hardDeny?.includes(capability) ? "deny" : "allow", capability);
+    assert.equal(result.effect, policy.hardDeny?.includes(capability) || capability === "secret.use" ? "deny" : "allow", capability);
     assert.equal(result.snapshot.effectiveConstraints.runner, "isolated-strict");
     assert.equal(result.snapshot.effectiveConstraints.network, "deny");
   }

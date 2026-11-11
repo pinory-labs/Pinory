@@ -1,16 +1,26 @@
-import { onScopeDispose, watch, type Ref } from "vue";
-
 /** Async project reads may publish only within the project lifetime that started them. */
-export function useProjectRequests(projectId: Ref<string>) {
-  let generation = 0, disposed = false;
-  const sequences = new Map<string, number>();
-  watch(projectId, () => { generation++; sequences.clear(); }, { flush: "sync" });
-  onScopeDispose(() => { disposed = true; generation++; });
-  return {
-    begin(name: string) {
-      const id = projectId.value, epoch = generation, sequence = (sequences.get(name) ?? 0) + 1;
-      sequences.set(name, sequence);
-      return { projectId: id, current: () => !disposed && id === projectId.value && epoch === generation && sequences.get(name) === sequence };
-    }
+export class ProjectRequests {
+  private generation = 0;
+  private disposed = false;
+  private sequences = new Map<string, number>();
+
+  private projectId: string;
+  constructor(projectId: string) { this.projectId = projectId; }
+
+  setProject = (projectId: string) => {
+    if (this.projectId === projectId) return;
+    this.projectId = projectId;
+    this.generation++;
+    this.sequences.clear();
   };
+
+  begin(name: string) {
+    const id = this.projectId, epoch = this.generation;
+    const sequence = (this.sequences.get(name) ?? 0) + 1;
+    this.sequences.set(name, sequence);
+    return { projectId: id, current: () => !this.disposed && id === this.projectId
+      && epoch === this.generation && this.sequences.get(name) === sequence };
+  }
+
+  dispose = () => { this.disposed = true; this.generation++; this.sequences.clear(); };
 }

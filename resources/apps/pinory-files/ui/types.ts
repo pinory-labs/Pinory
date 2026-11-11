@@ -15,6 +15,7 @@ export type ProjectFile = {
 export type ProjectDirectoryPage = {
   path: string;
   canWrite?: boolean;
+  operations?: import('../../../extension-runtime/workspace-contract.ts').FileOperationSupport;
   entries: ProjectFile[];
   nextCursor?: string;
 };

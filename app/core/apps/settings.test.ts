@@ -18,7 +18,11 @@ const { previewResourceImport, applyResourceImport } = await import("../resource
 const { writeProjectRuntimeSettings } = await import("../project-settings.ts");
 const { handleAppApi } = await import("../../server/app-api.ts");
 const { invalidateAppConnections, openAppConnection, getAppConnection } = await import("./service.ts");
-after(() => { invalidateAppConnections(); rmSync(root, { recursive: true, force: true }); });
+after(async () => {
+  invalidateAppConnections();
+  (await import("../control-plane/index.ts")).closeControlPlane();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 const schema = { type: "object", properties: { display: { type: "object", properties: {
   compact: { type: "boolean", default: false }, title: { type: "string", default: "Default" } }, additionalProperties: false } }, additionalProperties: false };

@@ -1,10 +1,11 @@
 import { defineConfig } from "vite";
-import vue from "@vitejs/plugin-vue";
+import { hostUiPlugins } from "./scripts/host-ui-plugins.mjs";
 import { resolve } from "node:path";
 import { readWebAccessSettings } from "./app/core/web-settings.ts";
 import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./app/server/web-host-policy.ts";
 import { buildAppUis } from "./scripts/build-apps.mjs";
 import { decorateAppLaunchHtml } from "./app/core/apps/launch.ts";
+import { closeControlPlane } from "./app/core/control-plane/index.ts";
 
 const runtimeDataPath = normalizeWatchPath(resolve(process.env.PINORY_HOME ?? "userdata"));
 const webAccess = readWebAccessSettings(resolve(runtimeDataPath, ".pi/settings.json"));
@@ -26,9 +27,14 @@ function ignoredDevelopmentPath(value: string): boolean {
 }
 
 export default defineConfig({
-  plugins: [vue(), {
+  plugins: [...hostUiPlugins(), {
     name: "pinory-app-launch-metadata",
     transformIndexHtml(html, context) { return decorateAppLaunchHtml(html, new URL(context.originalUrl ?? context.path, "http://localhost")); },
+    configureServer(server) {
+      // Launch metadata lazily opens Vite's own control database. Release its
+      // SQLite handles with the dev server, including programmatic test servers.
+      server.httpServer?.once("close", closeControlPlane);
+    },
   }, {
     name: "pinory-app-ui-builds",
     apply: "build",
@@ -69,11 +75,6 @@ export default defineConfig({
       });
     }
   }],
-  define: {
-    __VUE_OPTIONS_API__: true,
-    __VUE_PROD_DEVTOOLS__: false,
-    __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: false
-  },
   server: {
     // The API owns CORS for opaque App frames, including OPTIONS preflights.
     cors: false,
@@ -84,7 +85,7 @@ export default defineConfig({
     allowedHosts: true,
     watch: {
       // App builds are served by the backend. Their output must not trigger
-      // HMR during configureServer, before Vue's compiler has initialized.
+      // HMR during configureServer, before the host plugin graph is ready.
       ignored: ignoredDevelopmentPath
     },
     proxy: {

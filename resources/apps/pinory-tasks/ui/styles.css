@@ -10,14 +10,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   outline: 2px solid #3b82f6; outline-offset: 2px;
 }
 .task-app {
-  --text: #253044; --muted: #758094; --surface: #fff; --background: #f8fafc;
-  --border: #e2e7ef; --field: #fff; --button: #f1f4f8;
+  --text: var(--color-text-primary, #253044); --muted: var(--color-text-secondary, #758094); --surface: var(--color-background-primary, #fff); --background: var(--color-background-secondary, #f8fafc);
+  --border: var(--color-border-primary, #e2e7ef); --field: var(--color-background-primary, #fff); --button: var(--color-background-secondary, #f1f4f8);
   display: flex; flex-direction: column; height: 100%; min-width: 0;
   color: var(--text); background: var(--surface); color-scheme: light;
 }
 .task-app.dark {
-  --text: #e1e7ef; --muted: #97a3b6; --surface: #111827; --background: #151e2b;
-  --border: #293547; --field: #111827; --button: #202b3a; color-scheme: dark;
+  --text: var(--color-text-primary, #e1e7ef); --muted: var(--color-text-secondary, #97a3b6); --surface: var(--color-background-primary, #111827); --background: var(--color-background-secondary, #151e2b);
+  --border: var(--color-border-primary, #293547); --field: var(--color-background-primary, #111827); --button: var(--color-background-secondary, #202b3a); color-scheme: dark;
 }
 .task-toolbar {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;

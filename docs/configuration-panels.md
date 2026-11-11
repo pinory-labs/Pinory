@@ -41,9 +41,11 @@ App 与插件共用配置字段和表单规则。优先使用宿主表单；只�
 
 `entry` 是包内 HTML；`rpcEntry` 可省略，声明后提供面板自己的业务读写。`height` 为展示高度，`timeoutMs` 为 RPC 执行上限。停用扩展时不加载业务面板，普通表单仍可编辑。
 
-当前自定义面板**没有接入宿主统一保存的草稿提交协议**。面板若编辑业务内容，需提供自己的保存操作；页面底部按钮只保存普通配置。不要让两个按钮保存同一份设置，也不要把写入成功通知当成草稿提交。布局沿用宿主的字号、间距和主题，避免重复标题、大片固定留白和层层嵌套边框。
+自定义面板若要修改宿主扩展配置，应向父页面提交配置补丁；宿主将它合入当前 App 或插件的未保存草稿，仍由页面底部统一保存。面板自己的业务数据继续写入扩展私有数据目录，并由面板自行提供保存操作。两者不能重复保存同一份设置。布局沿用宿主的字号、间距和主题，避免重复标题、大片固定留白和层层嵌套边框。
 
 ## 页面上下文和 RPC
+
+App 与插件的面板 RPC 均以当前项目根作为默认工作目录。`reports/result.csv` 和 `./reports/result.csv` 指向同一项目文件；面板自己的配置和运行数据通过 JSON 输入的 `data` / `dataDir` 读取，不依赖进程当前目录。宿主绑定当前项目和实际扩展身份，路径转换不增加文件或项目配置权限。
 
 | 入口 | 上下文 | 请求 |
 | --- | --- | --- |
@@ -54,9 +56,23 @@ App 与插件共用配置字段和表单规则。优先使用宿主表单；只�
 
 RPC 运行在受管的一次性 Node 进程中，从 stdin 读取一行 JSON，向 stdout 输出一份 JSON；日志写 stderr，不能混入响应。空输出按 `{ "status": "success" }` 处理。退出失败、非法 JSON 或超时会返回错误。
 
-宿主传入 `method`、`payload`、当前 `projectDir`、扩展目录以及 `dataDir`、`data`。插件目录字段为 `pluginDir`；App 为 `appDir`、`extensionDir`，另收到 `scope` 与该范围有效的 `config`。插件 RPC 不自动收到 `scope` 或 `config`，需要的业务选择应在 `payload` 中明确表达。可用时还会提供 `agentDir`，不要假定每种安装都有它。
+宿主给 App 和插件 RPC 统一传入 `method`、`payload`、当前 `projectDir`、`scope`、该范围**已保存的有效配置** `config`，以及 `dataDir`、`data`。插件包目录字段为 `pluginDir`；App 为 `appDir`、`extensionDir`。隔离模式中这些路径使用容器内路径，本机模式中使用宿主路径。`config` 由 Core 按清单默认值、全局默认值、项目覆盖计算；面板不可自行读取或改写全局/项目 `settings.json`，也不接收 Core 的 `agentDir`。普通配置若在表单中尚未保存，RPC 下次请求前仍看到已保存值；返回的补丁会合入当前草稿，不覆盖无关的未保存字段。
 
 工作目录是宿主分配的可写私有数据目录，必须有可用的数据层；隔离运行时路径会映射。进程执行、挂载和数据访问遵循[统一权限](security.md)。独立发布包必须携带依赖，不导入宿主源码。
+
+## 向宿主提交配置补丁
+
+面板 RPC 可返回 `host.configPatch`，前端面板把补丁转交父页面。补丁的键从本扩展的 `config` 根开始，例如 `{ feishu: { appId: "..." } }`；不要包含 `plugins.entries` 或 `apps.entries`。父页面确认消息来自当前配置面板后，按扩展身份合入草稿。面板**不直接写** `.pi/settings.json`。
+
+```js
+// 插件配置面板：path 是宿主提供的面板 URL 参数。
+parent.postMessage({ type: "pinory:config-panel-patch", kind: "plugin", path, patch }, location.origin);
+
+// App 配置面板：packageId 来自 __PINORY_CONFIG_CONTEXT__。
+parent.postMessage({ type: "pinory:config-panel-patch", kind: "app", packageId, patch }, location.origin);
+```
+
+配置补丁仍要经过宿主对 `configSchema` 的校验；用户点击扩展管理页底部的统一保存后才持久化并重载。App 与插件共用此草稿协议、配置表单和面板执行边界。设置页显示的程序目录与当前执行模式一致：隔离模式是容器内包路径，本机模式是宿主路径；该展示字段不用于访问控制或 RPC 定位。
 
 ## 保存后的通知
 
@@ -70,4 +86,4 @@ parent.postMessage({ type: "pinory:extension-config-dirty", path }, location.ori
 parent.postMessage({ type: "pinory:app-config-dirty", packageId }, location.origin);
 ```
 
-这些消息只标记需要重载，不收集表单、不替面板保存数据。普通业务数据变化使用 Host API 的数据变更通知更新界面，不应为了刷新列表反复重载整个扩展。后台与资源回收见[后台工作](extension-background.md)。
+这些消息只标记需要重载，不提交配置补丁、不替面板保存数据。普通业务数据变化使用 Host API 的数据变更通知更新界面，不应为了刷新列表反复重载整个扩展。后台与资源回收见[后台工作](extension-background.md)。

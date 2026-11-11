@@ -7,21 +7,28 @@ export type { AgentRequestOptions, AgentStartOptions, AgentSessionTarget, AgentW
 export type {
   PinoryHostApi, ExtensionProjectServiceStartRequest, ExtensionProjectServiceStopRequest,
   ExtensionServerApiRequest, SecurityCommandRequest, SecurityCommandResult, SecurityCommandHandle
-} from "../../app/core/extension-host-api.ts";
-export type { JsonValue, UiExtensionManifest, UiExtensionConfigState, UiMcpServerConfig } from "../../app/core/types.ts";
-export type { ExecutionRequest as SecurityExecutionRequest } from "../../app/core/execution-policy.ts";
-export type { BackgroundServiceHandle, BackgroundServiceStartOptions, BackgroundServiceStopReason } from "../../app/core/background-service-host.ts";
+} from "./host-api-contract.ts";
+export type { JsonValue, UiExtensionManifest, UiExtensionConfigState, UiMcpServerConfig } from "./host-api-contract.ts";
+export type { ExecutionRequest as SecurityExecutionRequest } from "./host-api-contract.ts";
+export type { BackgroundServiceHandle, BackgroundServiceStartOptions, BackgroundServiceStopReason } from "./host-api-contract.ts";
 export type {
   ChannelRunRecord, ChannelNotificationTarget, ChannelNotifyDelivery, ChannelNotifyResult,
   ChannelAttachment, ChannelNotifyRequest, ChannelSlashCommandName, ChannelSlashCommand,
   ChannelTextReplyOptions, ChannelReply, ChannelControlOptions
-} from "../../app/core/channel/index.ts";
-export type { PluginResource } from "../../app/core/plugin-discovery.ts";
-export type { PluginTransactionPhase } from "../../app/core/plugin-transaction.ts";
-import type { PinoryHostApi } from "../../app/core/extension-host-api.ts";
+} from "./host-api-contract.ts";
+export type { PluginResource } from "./host-api-contract.ts";
+export type { PluginTransactionPhase } from "./host-api-contract.ts";
+import type { PinoryHostApi } from "./host-api-contract.ts";
 
 export function getPinoryHostApi(extensionId: string, cwd?: string, extensionKind: "app" | "plugin" = "plugin"): PinoryHostApi {
   const registry = globalThis.__pinoryExtensionHostApi;
   if (!registry) throw new Error("Pinory extension host API is not available");
   return registry.get({ extensionId, cwd, extensionKind });
 }
+export type { FileSource, FileSourceCapabilities, FileSourceRequest, FileSourceEntry, FileSourceProvider } from "./file-source-contract.ts";
+
+declare global {
+  var __pinoryExtensionHostApi: import('./host-api-contract.ts').PinoryHostApiRegistry | undefined;
+}
+
+export type * from "./file-source-management.ts";

@@ -7,7 +7,9 @@ import type { createWorkerExtensionApi } from "./extension-worker-api.ts";
 import type { HostMcpConnection } from "../mcp-client.ts";
 import type { createExtensionModuleRuntime } from "./extension-module-runtime.ts";
 import { createMessagePortStreams } from "./worker-message-transport.ts";
-import { currentWorkerHostApi } from "./extension-worker-context.ts";
+import { currentWorkerHostApi, withWorkerHostApi } from "./extension-worker-context.ts";
+import { currentSecurityContext, withSecurityContext } from "./context.ts";
+import { createPiRuntimeWorker } from "./pi-runtime-worker.ts";
 const workerBootstrapMs = process.uptime() * 1000;
 
 if (process.env.PINORY_RUNNER_MANAGED !== "1") throw new Error("Security worker must be launched by ExecutionRunner");
@@ -37,6 +39,8 @@ const requestApis = new Map<string, ReturnType<typeof createWorkerExtensionApi>>
 let moduleValue: Record<string, unknown> | undefined;
 let pluginContext: any;
 let moduleRuntime: ReturnType<typeof createExtensionModuleRuntime> | undefined;
+let piRuntime: ReturnType<typeof createPiRuntimeWorker> | undefined;
+let piFactories: Array<(api: import("@earendil-works/pi-coding-agent").ExtensionAPI) => void | Promise<void>> | undefined;
 let initializing: Promise<unknown> | undefined;
 let closing = false;
 let cleanup: Promise<void> | undefined;
@@ -107,13 +111,13 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
           }
           return import("./extension-worker-api.ts");
         }),
-        value.localModule || value.managedModule
+        (value.localModule || value.managedModule) && !Array.isArray(value.piRuntimeEntries)
           ? timed("module-runtime-import", () => import("./extension-module-runtime.ts")) : undefined
       ]);
       signal.throwIfAborted();
       if (closing) throw new Error("Worker is stopping");
       let started = performance.now();
-      plugin = createWorkerExtensionApi(rpc, value.moduleRuntime ? { ...value, requestBound: true } : value); pluginContext = value;
+      plugin = createWorkerExtensionApi(rpc, value.moduleRuntime || value.piRuntimeEntries ? { ...value, requestBound: true } : value); pluginContext = value;
       stages.push({ stage: "host-api-create", durationMs: performance.now() - started });
       const registry = { get(options: { extensionId: string; cwd?: string; extensionKind?: string }) {
         const api = currentWorkerHostApi() ?? plugin!.api;
@@ -121,6 +125,20 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
         return api;
       } };
       globalThis.__pinoryExtensionHostApi = registry;
+      if (Array.isArray(value.piRuntimeEntries)) {
+        if (!value.piRuntimeEntries.length) throw new Error("Isolated Pi runtime needs an entry");
+        piRuntime = createPiRuntimeWorker((callId, update) => {
+          void rpc.call("pi.update", { callId, update }).catch(() => {});
+        }, (callId, operation, args) => rpc.call('pi.context', { callId, operation, args }, { signal: currentSecurityContext()?.signal }));
+        started = performance.now();
+        const entries = await Promise.all(value.piRuntimeEntries.map((entry: string) => import(pathToFileURL(entry).href)));
+        piFactories = entries.map((entry: { default?: unknown }) => {
+          if (typeof entry.default !== "function") throw new Error("Isolated Pi runtime entry must export a default factory");
+          return entry.default as (api: import("@earendil-works/pi-coding-agent").ExtensionAPI) => void | Promise<void>;
+        });
+        stages.push({ stage: "pi-runtime-import", durationMs: performance.now() - started });
+        return { stages };
+      }
       // This import is reached only after the Runner boundary has been established.
       if (value.localModule || value.managedModule) {
         const { createExtensionModuleRuntime } = runtime!;
@@ -150,10 +168,24 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
   if (method === "extension.socket.open") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.openSocket(value.id, value.headers, signal); }
   if (method === "extension.socket.read") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.socketRead(value.id); }
   if (method === "extension.socket.write") { if (!moduleRuntime) throw new Error("Module worker not initialized"); return await moduleRuntime.socketWrite(value.id, value.data); }
+  if (method === "pi.execute" || method === 'pi.event' || method === 'pi.command') {
+    if (!piRuntime || !plugin) throw new Error("Pi runtime worker not initialized");
+    if (closing) throw new Error('Worker is stopping');
+    return await withWorkerHostApi(plugin.api, () => withSecurityContext({ projectDir: pluginContext.projectDir,
+      extensionCallId: value.callId, signal }, () => {
+        const input = { ...value, cwd: pluginContext.projectDir };
+        return method === 'pi.execute' ? piRuntime!.execute(input, signal)
+          : method === 'pi.event' ? piRuntime!.event(input, signal) : piRuntime!.command(input, signal);
+      }));
+  }
   if (method === "extension.start" || method === "extension.stop") {
     if (method === "extension.stop") { closing = true; await initializing?.catch(() => {}); }
     else if (closing) throw new Error("Worker is stopping");
     if (moduleRuntime && method === "extension.stop") return stopResources();
+    if (piRuntime) {
+      if (method === "extension.stop") return stopResources();
+      return await piRuntime.register(piFactories!);
+    }
     if (!plugin || !moduleValue) throw new Error("Plugin worker not initialized");
     const name = method === "extension.start" ? pluginContext.startName : pluginContext.stopName;
     const fn = name ? moduleValue[name] : undefined;
@@ -163,6 +195,11 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
     if (method === "extension.stop") await stopResources(); return result?.idle === true ? { idle: true } : undefined;
   }
   if (method === "shutdown") return shutdown();
+  if(method==='files.upload.pull'){
+    for(const scoped of requestApis.values())if(scoped.accepts(method,value))return await scoped.handle(method,value);
+    if(plugin?.accepts(method,value))return await plugin.handle(method,value);
+    throw new Error('Upload stream is no longer active');
+  }
   if (requestApis.size && ["ai.text", "agent.update", "command.data", "mcp.notification", "mcp.progress", "activity.stop"].includes(method)) {
     for (const scoped of requestApis.values()) if (scoped.accepts(method, value)) await scoped.handle(method, value);
     return;

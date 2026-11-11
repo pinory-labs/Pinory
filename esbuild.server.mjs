@@ -11,8 +11,12 @@ rmSync("build", { recursive: true, force: true });
 await build({
   entryPoints: {
     "server/server": "app/server/server.ts",
+    "server/control-plane": "app/core/control-plane/index.ts",
+    "tools/recover-owner": "scripts/recover-owner.ts",
     "server/channel-worker": "app/core/channel/worker.ts",
+    "server/project-extension-worker": "app/core/extension-project-worker-entry.ts",
     "server/background-store": "app/core/extension-background-store-worker.ts",
+    "server/native-filesystem-worker": "app/core/security/native-filesystem-worker.ts",
     "server/readiness-check": "scripts/wait-pinory-server.mjs",
     "pi-extensions/directory-guard/index": "app/core/pi-extensions/directory-guard/index.ts",
     "pi-extensions/mcp-bridge/index": "app/core/pi-extensions/mcp-bridge/index.ts",
@@ -37,7 +41,7 @@ await build({
 // shares request/security context across roles; independent bundles would not.
 // Sibling chunks preserve the import.meta.url-relative runtime root and mounts.
 await build({
-  entryPoints: { "security-worker": "app/core/security/worker-entry.ts" },
+  entryPoints: { "security-worker": "app/core/security/worker-entry.ts", "file-protocol-service": "app/core/system/file-protocol-service.ts" },
   outdir: "build/server",
   outExtension: { ".js": ".mjs" },
   chunkNames: "worker-[name]-[hash]",

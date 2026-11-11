@@ -7,31 +7,54 @@ export type RunContainerCommand = (runtime: ContainerRuntime, args: string[], ti
 
 /** All lifecycle probes are bounded and consume no project commands. */
 export const runContainerCommand: RunContainerCommand = async (runtime, args, timeoutMs) => {
+  const startedAt = performance.now();
   const command = await containerInvocation(runtime, args);
   return await new Promise((resolve, reject) => {
     const child = spawn(command.executable, command.arguments, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    let stderr = "", stdout = "", settled = false;
+    const stderrChunks: Buffer[] = [], stdoutChunks: Buffer[] = [];
+    let stderrBytes = 0, stdoutBytes = 0, settled = false;
+    const decode = (chunks: Buffer[]) => {
+      const buffer = Buffer.concat(chunks);
+      return buffer.toString(typeof runtime !== "string" && runtime.distribution && buffer.includes(0) ? "utf16le" : "utf8");
+    };
     const finish = (result: ContainerCommandResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ ...result, stdout });
+      if (process.env.PINORY_TRACE_CONTAINER_COMMANDS === "1") console.info("[Pinory] container command", {
+        operation: args[0], durationMs: Math.round(performance.now() - startedAt), code: result.code, timedOut: result.timedOut === true
+      });
+      resolve({ ...result, stderr: decode(stderrChunks), stdout: decode(stdoutChunks) });
     };
     const timer = setTimeout(() => {
       try { child.kill(); } catch { /* The client may already have exited. */ }
       child.stderr.destroy();
       child.stdout.destroy();
-      finish({ code: null, stderr, timedOut: true });
+      finish({ code: null, stderr: "", timedOut: true });
     }, timeoutMs);
-    child.stderr.on("data", chunk => { stderr = (stderr + String(chunk)).slice(-8192); });
-    child.stdout.on("data", chunk => { stdout = (stdout + String(chunk)).slice(-1024 * 1024); });
+    child.stderr.on("data", chunk => {
+      stderrChunks.push(Buffer.from(chunk)); stderrBytes += chunk.length;
+      while (stderrBytes > 8192) {
+        const excess = stderrBytes - 8192, first = stderrChunks[0]!;
+        if (first.length <= excess) { stderrBytes -= stderrChunks.shift()!.length; }
+        else { stderrChunks[0] = first.subarray(excess); stderrBytes -= excess; }
+      }
+    });
+    child.stdout.on("data", chunk => {
+      stdoutChunks.push(Buffer.from(chunk)); stdoutBytes += chunk.length;
+      while (stdoutBytes > 1024 * 1024) {
+        const excess = stdoutBytes - 1024 * 1024, first = stdoutChunks[0]!;
+        if (first.length <= excess) { stdoutBytes -= stdoutChunks.shift()!.length; }
+        else { stdoutChunks[0] = first.subarray(excess); stdoutBytes -= excess; }
+      }
+    });
     child.once("error", error => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       reject(error);
     });
-    child.once("close", code => finish({ code, stderr }));
+    child.once("close", code => finish({ code, stderr: "" }));
   });
 };
 

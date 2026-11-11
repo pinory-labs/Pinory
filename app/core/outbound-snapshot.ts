@@ -1,15 +1,23 @@
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { pathKey } from "./path-utils.ts";
+import { currentProjectAgent } from "./agent-context.ts";
+import { currentSecurityContext } from "./security/context.ts";
+
+function ownerKey(sessionId: string): string {
+  const owner = currentProjectAgent() ?? currentSecurityContext();
+  return owner?.projectDir && owner.agentId ? `${pathKey(owner.projectDir)}\0${owner.agentId}\0${sessionId}` : sessionId;
+}
 
 type Snapshot = { projectDir: string; model: Parameters<StreamFn>[0]; context: Parameters<StreamFn>[1]; options: Parameters<StreamFn>[2]; stream: StreamFn; capturedAt: number; busy: () => boolean };
 const snapshots = new Map<string, Snapshot>();
 const enabled = new Map<string, string>();
 const active = new Map<string, Set<AbortController>>();
 const foreground = new Map<string, { projectDir: string; busy: () => boolean }>();
-export function registerForegroundSession(sessionId: string, projectDir: string, busy: () => boolean) { foreground.set(sessionId, { projectDir, busy }); }
-export function preemptBackground(sessionId: string) { for (const controller of active.get(sessionId) ?? []) controller.abort(new Error("前台 Agent 已恢复，后台审阅已中止")); }
+export function registerForegroundSession(sessionId: string, projectDir: string, busy: () => boolean) { foreground.set(ownerKey(sessionId), { projectDir, busy }); }
+export function preemptBackground(sessionId: string) { for (const controller of active.get(ownerKey(sessionId)) ?? []) controller.abort(new Error("前台 Agent 已恢复，后台审阅已中止")); }
 export async function withBackgroundInference<T>(projectDir: string, sessionId: string, signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  sessionId = ownerKey(sessionId);
   const owner = foreground.get(sessionId);
   if (owner && (pathKey(owner.projectDir) !== pathKey(projectDir) || owner.busy())) throw new Error("[INFERENCE_NOT_STARTED] 会话不可用或前台正在工作");
   const controller = new AbortController(), controllers = active.get(sessionId) ?? new Set<AbortController>();
@@ -18,18 +26,20 @@ export async function withBackgroundInference<T>(projectDir: string, sessionId: 
   finally { controllers.delete(controller); if (!controllers.size) active.delete(sessionId); }
 }
 export function enableSnapshotCapture(projectDir: string, sessionId: string, capture: boolean) {
+  sessionId = ownerKey(sessionId);
   if (!capture) {
     if (enabled.get(sessionId) === pathKey(projectDir)) { enabled.delete(sessionId); snapshots.delete(sessionId); }
     return;
   }
   enabled.set(sessionId, pathKey(projectDir));
 }
-export function wantsSnapshot(projectDir: string, sessionId: string) { return enabled.get(sessionId) === pathKey(projectDir); }
-export type SnapshotInferenceOptions = { prompt: string; sessionId?: string; maxInputTokens?: number; maxTokens?: number; signal?: AbortSignal };
+export function wantsSnapshot(projectDir: string, sessionId: string) { return enabled.get(ownerKey(sessionId)) === pathKey(projectDir); }
+export type SnapshotInferenceOptions = { agentId?: string; prompt: string; sessionId?: string; maxInputTokens?: number; maxTokens?: number; signal?: AbortSignal };
 
 /** Captured at the model boundary after all context and tool projections. */
 export function captureOutbound(sessionId: string, snapshot: Omit<Snapshot, "capturedAt">): (result: AssistantMessage) => void {
   preemptBackground(sessionId);
+  sessionId = ownerKey(sessionId);
   snapshots.delete(sessionId);
   // Larger contexts cannot fit a review anyway. Avoid cloning images or large
   // tool transcripts on the foreground path; the caller can use bounded excerpts.
@@ -43,11 +53,12 @@ export function captureOutbound(sessionId: string, snapshot: Omit<Snapshot, "cap
     value.context.messages.push(structuredClone(result));
   };
 }
-export function forgetOutbound(sessionId: string) { preemptBackground(sessionId); active.delete(sessionId); enabled.delete(sessionId); snapshots.delete(sessionId); foreground.delete(sessionId); }
+export function forgetOutbound(sessionId: string) { preemptBackground(sessionId); const key = ownerKey(sessionId); active.delete(key); enabled.delete(key); snapshots.delete(key); foreground.delete(key); }
 
 export async function inferFromSnapshot(projectDir: string, options: SnapshotInferenceOptions, authorize: (url: string) => Promise<void>) {
   const candidates = [...snapshots.entries()].reverse();
-  const entry = options.sessionId ? candidates.find(([id]) => id === options.sessionId) : candidates.find(([, item]) => pathKey(item.projectDir) === pathKey(projectDir));
+  const scope = ownerKey("");
+  const entry = options.sessionId ? candidates.find(([id]) => id === ownerKey(options.sessionId!)) : candidates.find(([id, item]) => id.startsWith(scope) && pathKey(item.projectDir) === pathKey(projectDir));
   const value = entry?.[1];
   if (!value || pathKey(value.projectDir) !== pathKey(projectDir) || Date.now() - value.capturedAt > 30 * 60_000) throw new Error("[INFERENCE_NOT_STARTED][SNAPSHOT_UNAVAILABLE] 没有可用的前台请求快照");
   if (value.busy()) throw new Error("[INFERENCE_NOT_STARTED] 前台 Agent 正在工作，后台审阅已推迟");
@@ -71,6 +82,6 @@ export async function inferFromSnapshot(projectDir: string, options: SnapshotInf
   if (result.stopReason === "error" || result.stopReason === "aborted") throw new Error(result.errorMessage ?? result.stopReason);
   if (result.content.some(item => item.type === "toolCall")) throw new Error("受限审阅只接受文本结果；未执行任何工具");
   return { text: result.content.filter(item => item.type === "text").map(item => item.text).join(""),
-    model: { provider: value.model.provider, id: value.model.id }, usage: result.usage, estimatedInputTokens, sessionId: id };
+    model: { provider: value.model.provider, id: value.model.id }, usage: result.usage, estimatedInputTokens, sessionId: id.split("\0").at(-1)! };
   } finally { controllers.delete(controller); if (!controllers.size) active.delete(id); }
 }

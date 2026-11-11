@@ -55,13 +55,27 @@ test("same-ID App and plugin keep independent configuration, data and service in
     assert.equal(getBackgroundServiceHandle({ cwd: root, pluginId: "sample", extensionKind: "app", serviceId: "sync" }), undefined);
     assert.equal(getBackgroundServiceHandle({ cwd: root, pluginId: "sample", serviceId: "sync" }), handles.plugin);
     const app = createExtensionHostApi({ extensionId: "sample", extensionKind: "app", cwd: root });
+    assert.equal("nativePath" in app.files, false);
+    assert.equal("referencePath" in app.files, false);
+    assert.equal(typeof app.files.path, "function");
     const own = resources.find(r => r.kind === "app")!;
     assert.ok(app.extensions.discoverResources({ cwd: root, agentDir: agent, kind: "app" }).every(item => item.kind === "app"));
-    const worker = createWorkerExtensionApi({ call() { throw new Error("Discovery must not request a host capability"); } } as unknown as WorkerRpc,
+    const workerCalls: Array<{ method: string; value: unknown }> = [];
+    const worker = createWorkerExtensionApi({ call(method: string, value: unknown) {
+      workerCalls.push({ method, value });
+      if (method === "files.path") return Promise.resolve({ paths: (value as { paths: string[] }).paths.map(path => `/workspace/${path}`) });
+      throw new Error("Discovery must not request a host capability");
+    } } as unknown as WorkerRpc,
       { projectDir: root, pluginId: "sample", pluginPath: own.path, resource: own, config: extensionConfigState(root, agent, own), data: {} });
     assert.deepEqual(worker.api.extensions.discoverResources({ cwd: root, agentDir: agent, kind: "plugin" }), []);
     assert.deepEqual(worker.api.extensions.discoverResources({ cwd: root, agentDir: agent, kind: "app" }), [own]);
+    assert.deepEqual(await worker.api.files.path({ direction: "native", paths: ["notes.md", "other.md"] }), { paths: ["/workspace/notes.md", "/workspace/other.md"] });
+    assert.deepEqual(workerCalls.at(-1), { method: "files.path", value: { direction: "native", paths: ["notes.md", "other.md"] } });
+    assert.equal("nativePath" in worker.api.files, false);
+    assert.equal("referencePath" in worker.api.files, false);
     assert.equal(app.extensions.readManifest(resources.find(r => r.kind === "app")!.path).id, "sample");
+    assert.deepEqual(await app.files.path({ direction: "native", paths: ["notes.md"] }), { paths: [join(root, "notes.md")] });
+    assert.deepEqual(await app.files.path({ direction: "reference", paths: [join(root, "notes.md")] }), { paths: ["notes.md"] });
     await assert.rejects(app.security.enforceExecution({ projectDir: join(root, "outside"), source: "plugin", capability: "file-read" }), /bound to its project/);
     assert.throws(() => createExtensionHostApi({ extensionId: "missing", cwd: root }), /Extension unavailable/);
   } finally { clearSecurityRuntime(root); await stopBackgroundServices({ cwd: root }); rmSync(root, { recursive: true, force: true }); }

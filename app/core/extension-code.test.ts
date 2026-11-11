@@ -29,7 +29,7 @@ function fixture(t: test.TestContext, scope: "project" | "global" = "project") {
   mkdirSync(join(project, ".pi"), { recursive: true });
   writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({ apps: { entries: { [id]: { enabled: true } } } }));
   writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
-  t.after(async () => { await projectContainers.removeProject(project); await flushSecurityAuditLogs(); clearSecurityRuntime(project); rmSync(root, { recursive: true, force: true }); if (scope === "global") rmSync(pkg, { recursive: true, force: true }); });
+  t.after(async () => { if (testSupervisorImage) await projectContainers.removeProject(project); await flushSecurityAuditLogs(); clearSecurityRuntime(project); rmSync(root, { recursive: true, force: true }); if (scope === "global") rmSync(pkg, { recursive: true, force: true }); });
   return { root, project, pkg, id };
 }
 
@@ -109,7 +109,10 @@ test("verified MCP package cwd is executable without widening business roots", a
     assert.equal(result.stdout.replaceAll("\\", "/").toLowerCase(), expected.toLowerCase());
   });
   await assert.rejects(authorize({ ...request, constraints: { cwd: resourceExtensionsDir } }), /工作目录/);
-  assert.equal((await authorize({ ...request, capability: "file-write", resourceKind: "path", resource: join(packagePath, "runtime.mjs") })).result.effect, "allow");
+  const packageWrite = { ...request, capability: "file-write" as const, resourceKind: "path" as const, resource: join(packagePath, "runtime.mjs") };
+  await assert.rejects(authorize(packageWrite), /修改项目配置/);
+  writeSourcePermission(f.project, { kind: "plugin", id: plugin }, "project-config", "allow");
+  assert.equal((await authorize(packageWrite)).result.effect, "allow");
   assert.equal(evaluateExecutionRequest({ ...request, extensionId: plugin, extensionKind: "plugin",
     constraints: { cwd: resourceExtensionsDir, extensionStorage: { id: plugin, kind: "plugin", data: {}, packagePath: resourceExtensionsDir } } }).effect, "deny", "plain fields cannot forge an outside-project installation identity");
 });

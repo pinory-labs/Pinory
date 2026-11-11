@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "ember",
+  "name": "余烬",
+  "colors": {
+    "light": {
+      "text": "#302b29",
+      "textMuted": "#766c66",
+      "surface": "#fffdfa",
+      "surfaceSoft": "#f7f3ef",
+      "canvas": "#eee9e4",
+      "hover": "#e8e1db",
+      "border": "#ddd4cd",
+      "accent": "#b84c3a",
+      "accentStrong": "#963a2b",
+      "accentSoft": "#f8e7e2",
+      "accentText": "#963a2b",
+      "danger": "#b42318",
+      "dangerSoft": "#fff0ec",
+      "dangerHover": "#fdd9ce",
+      "sidebarSurface": "#e9e1d9",
+      "sidebarText": "#352e2a",
+      "sidebarTextMuted": "#766c66",
+      "sidebarHover": "#ddd2c9",
+      "sidebarActive": "#efd5cd",
+      "sidebarActiveText": "#78372d"
+    },
+    "dark": {
+      "text": "#eee8e1",
+      "textMuted": "#b2a9a1",
+      "surface": "#211f20",
+      "surfaceSoft": "#2a2728",
+      "canvas": "#191718",
+      "hover": "#373032",
+      "border": "#4b4141",
+      "accent": "#ee8a70",
+      "accentStrong": "#df7057",
+      "accentSoft": "#482c2a",
+      "accentText": "#ffc0ae",
+      "danger": "#ffaaa0",
+      "dangerSoft": "#3b2424",
+      "dangerHover": "#57302f",
+      "sidebarSurface": "#292324",
+      "sidebarText": "#eee8e1",
+      "sidebarTextMuted": "#b2a9a1",
+      "sidebarHover": "#3a3030",
+      "sidebarActive": "#4a302d",
+      "sidebarActiveText": "#ffc0ae"
+    }
+  }
+}

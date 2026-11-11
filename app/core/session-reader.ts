@@ -4,6 +4,9 @@ import type * as PiCodingAgentModule from "@earendil-works/pi-coding-agent";
 import { projectSessionDir } from "./paths.ts";
 import { pathInside } from "./security/resources.ts";
 import { pathKey } from "./path-utils.ts";
+import { currentProjectAgent } from "./agent-context.ts";
+import { inProjectAgent } from "./project-agents.ts";
+import { sessionLocation } from "./session-location.ts";
 
 declare global {
   var __piSessionPathCache: Map<string, string> | undefined;
@@ -33,7 +36,8 @@ function loadPiCodingAgent(): Promise<typeof PiCodingAgentModule> {
 }
 
 export function listProjectSessions(projectDir: string): Promise<ProjectSessions> {
-  const key = pathKey(resolve(projectDir));
+  if (!currentProjectAgent(projectDir)) return inProjectAgent(projectDir, undefined, () => listProjectSessions(projectDir));
+  const key = pathKey(projectSessionDir(projectDir));
   const existing = sessionScans.get(key);
   if (existing) return existing;
   const scanning = readProjectSessions(projectDir).finally(() => {
@@ -61,6 +65,7 @@ async function readProjectSessions(projectDir: string): Promise<ProjectSessions>
 }
 
 export async function resolveSessionPath(sessionId: string, projectDir: string): Promise<string | null> {
+  if (!currentProjectAgent(projectDir)) return inProjectAgent(projectDir, undefined, () => resolveSessionPath(sessionId, projectDir));
   if (!sessionId || isAbsolute(sessionId) || /[\\/]/.test(sessionId) || sessionId === "." || sessionId === "..") return null;
   const directory = projectSessionDir(projectDir);
   const key = cacheKey(projectDir, sessionId);
@@ -88,9 +93,10 @@ export async function resolveSessionPath(sessionId: string, projectDir: string):
 
 export function cacheSessionPath(sessionId: string, filePath: string): void {
   if (!isSessionPath(filePath)) throw new Error("Session path is outside the session directory");
-  const projectDir = resolve(dirname(dirname(dirname(filePath))));
-  rememberSessionPath(cacheKey(projectDir, sessionId), filePath);
-  rememberSessionPath(cacheKey(projectDir, basename(filePath, ".jsonl")), filePath);
+  const owner = sessionLocation(filePath)!;
+  const key = (id: string) => `${pathKey(owner.projectDir)}\0${owner.agentId}\0${id}`;
+  rememberSessionPath(key(sessionId), filePath);
+  rememberSessionPath(key(basename(filePath, ".jsonl")), filePath);
 }
 
 export function invalidateSessionPathCache(sessionId: string, projectDir: string): void {
@@ -115,12 +121,11 @@ export function getLeafId(entries: SessionEntry[]): string | null {
 }
 
 function cacheKey(projectDir: string, sessionId: string): string {
-  return `${pathKey(resolve(projectDir))}\0${sessionId}`;
+  return `${pathKey(resolve(projectDir))}\0${currentProjectAgent(projectDir)?.agentId ?? "default"}\0${sessionId}`;
 }
 
 function isSessionPath(filePath: string, projectDir?: string): boolean {
   if (!filePath.toLowerCase().endsWith(".jsonl")) return false;
   if (projectDir) return pathInside(projectSessionDir(projectDir), filePath);
-  const directory = dirname(filePath);
-  return basename(directory) === "sessions" && basename(dirname(directory)) === ".pi";
+  return Boolean(sessionLocation(filePath));
 }

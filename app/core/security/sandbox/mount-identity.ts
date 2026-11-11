@@ -10,9 +10,6 @@ export function mountIdentity(source: string): string {
 }
 export function packageMountTarget(source: string): string { return "/pinory/packages/" + mountIdentity(source); }
 
-/** Stable target for a host folder/file explicitly shared with a project. */
-export function sharedMountTarget(source: string): string { return "/pinory/shared/" + mountIdentity(source); }
-
 export function projectMountTarget(source: string, project?: string, target = "/workspace"): string | undefined {
   if (!project) return;
   return ExecutionPathMapper.forProject(resolve(project), "mapped", target).mapPath(resolve(source), "host", "execution");

@@ -73,7 +73,7 @@ test("an invalid old Agent finalizer cannot delete a valid replacement package p
   try {
     await storage.call("upsert", plan); await storage.call("enqueue", "a", Date.now());
     const work = (await storage.call("queued"))[0]!; await storage.call("claim", work.executionId);
-    const {receipt} = await storage.call("reserveReceipt", { executionId: work.executionId, stepId: "reply", projectKey: "a", extensionId: "fixture", extensionKind: "plugin", fingerprint: "one", state: {} });
+    const {receipt} = await storage.call("reserveReceipt", { agentId: "agent-one", executionId: work.executionId, stepId: "reply", projectKey: "a", extensionId: "fixture", extensionKind: "plugin", fingerprint: "one", state: {} });
     await storage.call("suspend", { id: work.executionId, requestId: receipt.id });
     await storage.call("updateReceipt", receipt.id, { ...receipt.work, status: "completed", text: "done" }); await storage.call("resumeWaiting", Date.now());
     const replacement = await storage.call("upsert", { ...plan, revision: "new", dueAt: Date.now() + 60_000 });
@@ -89,7 +89,7 @@ test("durable Agent waits release dispatch slots, remain bounded, resume without
   const scheduler = new ExtensionBackgroundScheduler(storage, async work => {
     if (work.continuation) { resumed.push(work.key); return; }
     if (work.projectKey === "b") { resumed.push("short-b"); return; }
-    const saved = await storage.call("reserveReceipt", { executionId: work.executionId, stepId: "reply", projectKey: work.projectKey,
+    const saved = await storage.call("reserveReceipt", { agentId: "agent-one", executionId: work.executionId, stepId: "reply", projectKey: work.projectKey,
       extensionId: work.extensionId, extensionKind: work.extensionKind, fingerprint: work.key, state: {} });
     starts.push(work.key); return { waitFor: { requestId: saved.receipt.id } };
   }, async () => true, undefined, { read: async id => (await storage.call("receipt", id))?.work, cancel: async id => {

@@ -10,11 +10,15 @@ test("automatic Runner builds share release mirror overrides", () => {
   assert.deepEqual(runnerImageBuildArguments({
     PINORY_DOCKER_NODE_IMAGE: " registry.example.test/library/node:22 ",
     PINORY_DOCKER_RUNNER_BASE_IMAGE: "registry.example.test/library/debian:bookworm-slim",
+    PINORY_DOCKER_FILE_PROTOCOL_BUILDER_IMAGE: "registry.example.test/library/golang:1.27-alpine",
+    PINORY_DOCKER_GO_PROXY: "https://go.example.test,direct",
     PINORY_DOCKER_DEBIAN_MIRROR: "https://packages.example.test/debian",
     PINORY_DOCKER_DEBIAN_SECURITY_MIRROR: "https://packages.example.test/debian-security"
   }), [
     "--build-arg", "NODE_IMAGE=registry.example.test/library/node:22",
     "--build-arg", "RUNNER_BASE_IMAGE=registry.example.test/library/debian:bookworm-slim",
+    "--build-arg", "FILE_PROTOCOL_BUILDER_IMAGE=registry.example.test/library/golang:1.27-alpine",
+    "--build-arg", "FILE_PROTOCOL_GOPROXY=https://go.example.test,direct",
     "--build-arg", "DEBIAN_MIRROR=https://packages.example.test/debian",
     "--build-arg", "DEBIAN_SECURITY_MIRROR=https://packages.example.test/debian-security"
   ]);
@@ -37,7 +41,7 @@ function fakeRunner(handler: (args: string[]) => Promise<{ code: number | null; 
 }
 
 test("a cached Supervisor image is used without building or pulling", async () => {
-  const { calls, run } = fakeRunner(args => ({ code: 0, stdout: args[2] === "--format" ? "4" : "[]", stderr: "" }));
+  const { calls, run } = fakeRunner(args => ({ code: 0, stdout: args[2] === "--format" ? "5" : "[]", stderr: "" }));
   await ensureContainerImage({ ...engine, executable: "docker-fixture-cached" }, DEFAULT_SUPERVISOR_IMAGE, run);
   assert.equal(calls.some(args => args[0] === "build" || args[0] === "pull"), false);
   const previousCalls = calls.length;
@@ -50,7 +54,7 @@ test("default Supervisor image is built locally and its contract is verified", a
     if (args[0] === "image" && args[1] === "inspect" && args[2] !== "--format")
       return { code: 1, stderr: `Error: No such image: ${DEFAULT_SUPERVISOR_IMAGE}` };
     if (args[0] === "build") return { code: 0, stderr: "" };
-    if (args[0] === "image" && args[2] === "--format") return { code: 0, stdout: "4", stderr: "" };
+    if (args[0] === "image" && args[2] === "--format") return { code: 0, stdout: "5", stderr: "" };
     throw new Error(`Unexpected container command: ${args.join(" ")}`);
   });
 
@@ -77,7 +81,7 @@ test("concurrent image preparations are isolated by engine and image", async () 
     if (args[0] === "image" && args[1] === "inspect" && args[2] !== "--format")
       return { code: 1, stderr: `Error: No such image: ${args.at(-1)}` };
     if (args[0] === "pull") return { code: 0, stderr: "" };
-    if (args[0] === "image" && args[2] === "--format") return { code: 0, stdout: "4", stderr: "" };
+    if (args[0] === "image" && args[2] === "--format") return { code: 0, stdout: "5", stderr: "" };
     throw new Error(`Unexpected container command: ${args.join(" ")}`);
   });
   const firstRuntime = { ...engine, executable: "docker-fixture-parallel" };

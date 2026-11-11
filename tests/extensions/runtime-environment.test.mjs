@@ -294,6 +294,39 @@ test("Windows uses managed Python when tar cannot restore links from a Linux Pyt
   assert.equal(existsSync(executable), true);
 });
 
+test("real subprocess timeouts retain their diagnostic flag after the process closes", async () => {
+  const result = await executeProcess(process.execPath, ["-e", "setTimeout(()=>{}, 30000)"], { timeoutMs: 100 });
+  assert.equal(result.timedOut, true);
+  assert.notEqual(result.code, 0);
+});
+
+test("an installed runtime probe failure never requests installation or download", async () => {
+  const layout = { runtime: join(temporary, "failed-runtime-probe") };
+  const directory = join(layout.runtime, "node", "22.21.1", process.platform + "-" + process.arch);
+  const executable = process.platform === "win32" ? "node.exe" : "bin/node";
+  mkdirSync(dirname(join(directory, executable)), { recursive: true });
+  writeFileSync(join(directory, executable), "fixture");
+  writeFileSync(join(directory, ".pinory-runtime.json"), JSON.stringify({ language: "node", version: "22.21.1",
+    platform: process.platform, arch: process.arch, executable }));
+  for (const failure of [
+    { code: null, stdout: "", stderr: "", timedOut: true },
+    { code: 1, stdout: "", stderr: "execution failed" },
+    new Error("spawn EACCES")
+  ]) {
+    let probes = 0;
+    await assert.rejects(resolveLanguageRuntime({ language: "node", version: "22", layout, env: {}, allowInstall: true,
+      run: async () => { probes++; if (failure instanceof Error) throw failure; return failure; },
+      download: async () => { assert.fail("an existing failed runtime must not be downloaded again"); }
+    }), error => {
+      assert.equal(error.code, "RUNTIME_PROBE_FAILED");
+      assert.equal(error.stage, "runtime-probe");
+      assert.match(error.message, failure instanceof Error ? /spawn EACCES/ : failure.timedOut ? /timed out/ : /exit 1/);
+      return true;
+    });
+    assert.equal(probes, 1, "do not repeat probes of the same installed executable");
+  }
+});
+
 test("image-provided Node is not selected as an extension runtime", async () => {
   const layout = { runtime: join(temporary, "image-runtime") };
   await assert.rejects(resolveLanguageRuntime({ language: "node", version: ">=22", layout, env: { PATH: "" },

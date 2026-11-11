@@ -1,0 +1,13 @@
+.platform-shade { position: fixed; inset: 0; z-index: 250; background: #0006; display: grid; place-items: center; padding: 20px; color: var(--ui-text, #1e293b); }
+.platform-file-dialog { width: min(520px, 100%); max-height: 85dvh; overflow: auto; border-radius: 16px; background: var(--ui-surface, #fff); padding: 22px; box-shadow: 0 20px 80px #0004; display: grid; gap: 16px; }
+.platform-file-dialog header, .platform-file-dialog footer, .platform-file-dialog .platform-file-actions { display: flex; align-items: center; gap: 10px; }
+.platform-file-dialog header { justify-content: space-between; }
+.platform-file-dialog footer { justify-content: flex-end; }
+.platform-file-dialog p { margin: 0; line-height: 1.6; color: var(--ui-text-muted, #64748b); font-size: 14px; }
+.platform-file-dialog button, .platform-file-dialog .platform-file-button { font: inherit; padding: 9px 12px; border: 1px solid var(--ui-border, #cbd5e1); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
+.platform-file-dialog .platform-file-button input { display: none; }
+.platform-file-dialog label { display: grid; gap: 8px; }
+.platform-file-dialog input { padding: 10px; border: 1px solid #94a3b8; border-radius: 8px; background: transparent; color: inherit; }
+.platform-file-dialog .platform-file-list { display: grid; gap: 4px; max-height: 35vh; overflow: auto; }
+.platform-file-dialog .platform-file-list button { text-align: left; border: 0; }
+.platform-file-dialog .platform-file-error { color: #dc2626; }

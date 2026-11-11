@@ -38,7 +38,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/state":
-            self.reply({"pid": os.getpid(), "starts": int(counter.read_text())})
+            self.reply({"pid": os.getpid(), "starts": int(counter.read_text()), "cwd": os.getcwd()})
         elif self.path == "/host":
             headers = {"Authorization": "Bearer " + os.environ["PINORY_HOST_TOKEN"]}
             context = self.headers.get("X-Pinory-Context")

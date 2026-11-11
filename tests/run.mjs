@@ -33,7 +33,7 @@ function collect(directory) {
     else if (/\.test\.(ts|mjs)$/.test(entry.name)) files.push(path);
   }
 }
-for (const directory of ["app", "tests"]) collect(resolve(root, directory));
+for (const directory of ["app", "resources", "tests"]) collect(resolve(root, directory));
 files.sort();
 if (selectors.length) {
   const selected = files.filter(file => {
@@ -65,7 +65,7 @@ for (const [label, group, workers] of [["unit", ordinary, concurrency], ["integr
   const testData = mkdtempSync(join(verificationTemp(), "pinory-test-data-"));
   try {
     const code = await new Promise((resolveCode, reject) => {
-      const child = spawn(process.execPath, [...testOptions, "--test", `--test-concurrency=${workers}`, ...group], {
+      const child = spawn(process.execPath, ["--import", new URL("./fixtures/control-plane-cleanup.mjs", import.meta.url).href, ...testOptions, "--test", `--test-concurrency=${workers}`, ...group], {
         cwd: root, stdio: "inherit", env: isolatedEnvironment(testData)
       });
       activeChild = child;

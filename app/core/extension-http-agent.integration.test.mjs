@@ -20,11 +20,11 @@ test('HTTP process releases its Runner while waiting for Agent, then finalizes o
   settings.retry = { enabled: false }; writeFileSync(settingsFile, JSON.stringify(settings));
   const projectDir = join(root, 'project'), pkg = join(projectDir, '.pi/extensions/http-agent'); mkdirSync(pkg, { recursive: true });
   const { writeProjectRuntimeSettings } = await import('./project-settings.ts');
-  writeProjectRuntimeSettings(projectDir, { executionMode: 'host-unrestricted' });
-  writeFileSync(join(projectDir, '.pi/settings.json'), JSON.stringify({ pinory: { approvalMode: 'trusted' },
+  writeProjectRuntimeSettings(projectDir, { executionMode: 'host-unrestricted', approvalMode: 'trusted' });
+  writeFileSync(join(projectDir, '.pi/settings.json'), JSON.stringify({
     plugins: { entries: { 'http-agent': { enabled: true, backgroundEnabled: true } } } }));
   writeFileSync(join(pkg, 'plugin.json'), JSON.stringify({ id: 'http-agent', lifecycle: 'project',
-    serverApis: { business: { transport: 'http', process: { command: process.execPath, args: ['./backend.mjs'] } } },
+    serverApis: { business: { transport: 'http', process: { command: process.execPath, entry: './backend.mjs' } } },
     projectServices: { work: { api: 'business', mode: 'scheduled', start: '/register', run: '/run' } } }));
   writeFileSync(join(pkg, 'backend.mjs'), `
     import {createServer} from 'node:http'; import {writeFileSync} from 'node:fs'; import {join} from 'node:path';
@@ -67,6 +67,10 @@ test('HTTP process releases its Runner while waiting for Agent, then finalizes o
     assert.doesNotMatch(JSON.stringify(provider.requests[0]), /businessId|executionId|stepId/);
   } finally {
     release(); await bg.stopExtensionBackground(); await destroyAllRpcSessions(); await modules.disposeExtensionModules(); await provider.close();
+    const { clearSecurityRuntime } = await import('./security/runtime.ts');
+    clearSecurityRuntime(projectDir);
+    await (await import('./security/audit.ts')).flushSecurityAuditLogs();
+    (await import('./control-plane/index.ts')).closeControlPlane();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

@@ -1,3 +1,5 @@
+import { provisionProjects, ownerClient } from "./control-plane.mjs";
+let fetch = globalThis.fetch;
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -9,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { executeProcess } from "../../resources/extension-runtime/runtime-manager.mjs";
 import { isolatedEnvironment, verificationReport, verificationTemp } from "./context.mjs";
 import { packageApp } from "../../scripts/package-app.mjs";
+const { writeProjectRuntimeSettings } = await import("../../app/core/project-settings.ts");
 
 // Exercise a distributable package through the production host, without installing
 // demonstration Apps or changing settings in the user's real projects.
@@ -18,13 +21,19 @@ const source = join(temporary, "independent-source"), distribution = join(tempor
 const release = join(temporary, "release"), home = join(temporary, "external-userdata"), project = join(home, "work");
 const env = isolatedEnvironment(join(temporary, "build-environment"));
 const native = process.argv.includes("--native");
-const report = { native, results: [] };
+const hostUnrestricted = process.argv.includes("--host-unrestricted");
+const report = { native, executionMode: hostUnrestricted ? "host-unrestricted" : "project-isolated", results: [] };
 let child, output = "";
 try {
   cpSync(join(installation, "docs/examples/polyglot-app"), source, { recursive: true,
     filter: file => !["node_modules", "client.js"].includes(file.split(/[\\/]/).at(-1)) });
-  const npm = join(dirname(process.execPath), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js");
-  const install = await executeProcess(process.execPath, [npm, "install", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: source, env, timeoutMs: 300000 });
+  const nodeRuntime = resolveVersionedRuntimeDirectory(join(installation, "runtime"), "node");
+  const node = nodeRuntime
+    ? join(nodeRuntime, process.platform === "win32" ? "node.exe" : "bin/node")
+    : process.execPath;
+  const npm = join(dirname(node), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js");
+  assert.ok(existsSync(npm), `Node runtime must include its npm CLI: ${npm}`);
+  const install = await executeProcess(node, [npm, "install", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: source, env, timeoutMs: 300000 });
   assert.equal(install.code, 0, install.stderr);
   const goRuntime = resolveVersionedRuntimeDirectory(join(installation, "runtime"), "go");
   const go = process.env.PINORY_GO ?? join(goRuntime ?? join(installation, "runtime", "go", "1.27.2", `${process.platform}-${process.arch}`), "bin", process.platform === "win32" ? "go.exe" : "go");
@@ -45,10 +54,11 @@ try {
   symlinkSync(join(installation, "node_modules"), join(release, "node_modules"), process.platform === "win32" ? "junction" : "dir");
   mkdirSync(join(home, ".pi"), { recursive: true });
   mkdirSync(join(project, ".pi"), { recursive: true });
-  writeFileSync(join(home, ".pi/web-auth.json"), JSON.stringify({ mode: "none" }));
   const settings = backend => ({ pinory: { approvalMode: "trusted" }, apps: { entries: { "pinory-polyglot-example": { config: { backend } } } } });
   writeFileSync(join(project, ".pi/settings.json"), JSON.stringify(settings("python")));
-  writeFileSync(join(home, "projects.json"), JSON.stringify({ projects: [{ id: "polyglot", name: "Polyglot verification", path: project, summary: "Test" }] }));
+  await provisionProjects(home, [{ id: "polyglot", name: "Polyglot verification", path: project, summary: "Test",
+    executionMode: hostUnrestricted ? "host-unrestricted" : "project-isolated" }], release);
+  if (hostUnrestricted) writeProjectRuntimeSettings(project, { approvalMode: "trusted" });
   const socket = createServer(); socket.listen(0, "127.0.0.1"); await once(socket, "listening");
   const port = socket.address().port; await new Promise(done => socket.close(done));
   const origin = `http://127.0.0.1:${port}`;
@@ -60,13 +70,15 @@ try {
   child.on("error", error => { output += String(error); });
   const deadline = Date.now() + 60000;
   for (;;) {
-    try { if ((await (await fetch(origin + "/api/health", { signal: AbortSignal.timeout(1000) })).json()).ok) break; } catch {}
+    try { if ((await (await fetch(origin + "/api/auth/status", { signal: AbortSignal.timeout(1000) })).json()).required) break; } catch {}
     assert.ok(child.exitCode === null && Date.now() < deadline, output || "Server did not become healthy");
     await delay(100);
   }
+  fetch = await ownerClient(origin);
   const projects = await (await fetch(origin + "/api/projects")).json();
   const registered = projects.projects.find(item => item.path === project);
   assert.ok(registered, JSON.stringify(projects));
+  assert.equal(registered.executionMode, report.executionMode, "The project control plane must use the requested execution mode");
   const post = async (path, body, token) => {
     const response = await fetch(origin + path, { method: "POST", headers: { "Content-Type": "application/json", ...(token ? { "x-pinory-app-connection": token } : {}) },
       body: JSON.stringify(body), signal: AbortSignal.timeout(120000) });

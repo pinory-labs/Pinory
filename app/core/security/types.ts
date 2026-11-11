@@ -7,6 +7,7 @@ export type GrantScope = "once" | "session" | "task" | "project" | "installation
 export type Capability =
   | "fs.read"
   | "fs.write"
+  | "fs.share"
   | "project.config"
   | "process.exec"
   | "process.shell"
@@ -49,6 +50,9 @@ export type PrincipalRef = {
 
 export type PrincipalContext = {
   requestId: string;
+  instanceId?: string;
+  userId?: string;
+  ownerSessionId?: string;
   root: PrincipalRef;
   chain: PrincipalRef[];
   projectId?: string;
@@ -64,9 +68,10 @@ export type PrincipalContext = {
 
 export type ResourceSelector =
   | { kind: "path"; path: string; access?: "read" | "write" | "delete" }
+  | { kind: "execution-path"; path: string; access: "read" | "write" }
   | { kind: "command"; executable: string; arguments?: string[]; cwd?: string; shell?: string }
   | { kind: "network"; protocol?: string; host: string; port?: number; direction?: "outbound" | "inbound" }
-  | { kind: "secret"; provider: string; reference?: string; field?: string }
+  | { kind: "secret"; provider: string; reference?: string; field?: string; origin?: string }
   | { kind: "mcp"; server: string; tool?: string; configuration?: string; argumentsHash?: string }
   | { kind: "plugin"; plugin: string; version?: string; fingerprint?: string }
   | { kind: "app"; app: string; version?: string; fingerprint?: string }

@@ -5,7 +5,6 @@ export type ComposerDraftSnapshot = {
   attachments: Attachment[];
   editTargetId: string | null;
   capabilities: CapabilityItem[];
-  collaboration?: import("../../shared/collaboration").CollaborationSelection;
 };
 
 export function cloneComposerDraft(snapshot: ComposerDraftSnapshot): ComposerDraftSnapshot {
@@ -14,12 +13,11 @@ export function cloneComposerDraft(snapshot: ComposerDraftSnapshot): ComposerDra
     attachments: snapshot.attachments.map((attachment) => ({ ...attachment })),
     editTargetId: snapshot.editTargetId,
     capabilities: snapshot.capabilities.map((capability) => ({ ...capability, toolSets: [...capability.toolSets] })),
-    ...(snapshot.collaboration ? { collaboration: {projects:snapshot.collaboration.projects.map(p=>({...p}))} } : {})
   };
 }
 
 export function hasComposerDraft(snapshot: ComposerDraftSnapshot): boolean {
-  return snapshot.text.trim().length > 0 || snapshot.attachments.length > 0 || snapshot.capabilities.length > 0 || Boolean(snapshot.collaboration);
+  return Boolean(snapshot.text.trim() || snapshot.attachments.length || snapshot.capabilities.length);
 }
 
 export function mergeRejectedComposerDraft(
@@ -48,6 +46,5 @@ export function mergeRejectedComposerDraft(
     attachments,
     editTargetId: current.editTargetId ?? rejected.editTargetId,
     capabilities,
-    ...(current.collaboration || rejected.collaboration ? {collaboration:cloneComposerDraft({...current,collaboration:current.collaboration??rejected.collaboration}).collaboration!} : {})
   };
 }

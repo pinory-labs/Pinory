@@ -44,6 +44,47 @@ function fixture(name: string, kind: "app" | "plugin") {
   const service = () => createExtensionModuleService({ projectDir, packagePath, extensionId: "fixture", extensionKind: kind, entry, startName: "start", stopName: "stop", serviceId: "watch", context });
   return { projectDir, packagePath, entry, call, service };
 }
+
+test("real module Worker uploads binary streams through its bound Host API", async () => {
+  const f = fixture("stream-upload-worker", "app");
+  writeFileSync(f.entry, [
+    "export async function read({context}) {",
+    " const body = {async *[Symbol.asyncIterator]() { for(let i=0;i<32;i++) yield Buffer.alloc(65536, i); }};",
+    " return context.pinory.files.upload({path:'worker-upload.bin',body,contentLength:32*65536});",
+    "}"
+  ].join("\n"));
+  const result = await f.call();
+  assert.equal(result.bytes, 32 * 65536);
+  const { readFileSync } = await import("node:fs");
+  const content = readFileSync(join(f.projectDir, "worker-upload.bin"));
+  assert.equal(content.length, result.bytes); assert.equal(content[0], 0); assert.equal(content.at(-1), 31);
+  await disposeExtensionModules(f.packagePath);
+});
+
+test("local modules share one live project process with native relative paths and reap it after the last lease", async () => {
+  const a = fixture("project-cwd-a", "app"), plugin = fixture("project-cwd-a", "plugin"), b = fixture("project-cwd-b", "app");
+  const source = `import {writeFileSync,readFileSync} from 'node:fs';
+    export function read({context}){writeFileSync('relative-project.txt',context.projectDir);return {pid:process.pid,cwd:process.cwd(),value:readFileSync('relative-project.txt','utf8'),data:context.pinory.data.default};}`;
+  for (const f of [a, plugin, b]) writeFileSync(f.entry, source);
+  try {
+    const [first, peer, other] = await Promise.all([a.call(), plugin.call(), b.call()]);
+    assert.equal(first.pid, peer.pid, "App and plugin share their active project process");
+    assert.notEqual(first.pid, other.pid);
+    assert.notEqual(first.pid, process.pid);
+    assert.equal(first.cwd, a.projectDir); assert.equal(other.cwd, b.projectDir);
+    assert.equal(first.value, a.projectDir); assert.equal(other.value, b.projectDir);
+    assert.notEqual(first.data, peer.data, "process reuse does not share extension private data");
+    await disposeExtensionModules(a.packagePath);
+    assert.equal((await plugin.call()).pid, peer.pid, "closing one module must preserve its peer");
+    process.kill(peer.pid);
+    await waitUntil(async () => extensionModuleStatus(plugin.packagePath).instances.length === 0);
+    const restored = await plugin.call();
+    assert.notEqual(restored.pid, peer.pid);
+    assert.equal((await b.call()).pid, other.pid, "a project crash must preserve other projects");
+    await disposeExtensionModules(plugin.packagePath);
+    await waitUntil(async () => { try { process.kill(restored.pid, 0); return false; } catch { return true; } });
+  } finally { for (const f of [a, plugin, b]) await disposeExtensionModules(f.packagePath); }
+});
 async function waitUntil(check: () => Promise<boolean>, timeoutMs = 4000) {
   const deadline = Date.now() + timeoutMs;
   while (!await check()) { assert.ok(Date.now() < deadline, "Runtime state did not settle"); await delay(15); }
@@ -70,7 +111,7 @@ test("an abandoned handler ignoring abort is terminated and the project can open
   await disposeExtensionModules(f.packagePath);
 });
 
-test("scheduled work shares one global package graph while keeping concurrent project APIs and data isolated", async () => {
+test("scheduled work uses one project-rooted worker per project while keeping project APIs and data isolated", async () => {
   const a = join(root, "scheduled-a"), b = join(root, "scheduled-b");
   const packagePath = join(root, "home/.pi/extensions/shared-background"), entry = join(packagePath, "main.mjs");
   mkdirSync(packagePath, { recursive: true });
@@ -84,13 +125,16 @@ test("scheduled work shares one global package graph while keeping concurrent pr
     await new Promise(r=>setTimeout(r,body.wait));await mkdir(host.data.project,{recursive:true});
     const config=await host.extensions.readConfigState(host.cwd,host.extensionId);
     await writeFile(join(host.data.project,'owner.json'),JSON.stringify(config.effective));
-    return {graph,cwd:host.cwd,projectDir:context.projectDir,data:host.data.project,owner:config.effective.owner};}`);
+    await writeFile('scheduled-relative.json',context.projectDir);
+    return {graph,cwd:process.cwd(),relative:await (await import('node:fs/promises')).readFile('scheduled-relative.json','utf8'),hostCwd:host.cwd,projectDir:context.projectDir,data:host.data.project,owner:config.effective.owner};}`);
   const call = (projectDir: string, wait: number) => callExtensionModuleJson({ projectDir, packagePath, extensionId: "shared-background", extensionKind: "plugin",
-    entry, handler: "read", mode: "json", sharedBackground: true, context: { projectDir, background: true } }, { wait });
+    entry, handler: "read", mode: "json", context: { projectDir, background: true } }, { wait });
   try {
     const [one, two] = await Promise.all([call(a, 80), call(b, 5)]);
-    assert.equal(one.graph, two.graph); assert.equal(extensionModuleStatus(packagePath).instances.length, 1);
-    assert.equal(one.cwd, a); assert.equal(two.cwd, b); assert.equal(one.projectDir, a); assert.equal(two.projectDir, b);
+    assert.notEqual(one.graph, two.graph); assert.equal(extensionModuleStatus(packagePath).instances.length, 2);
+    assert.equal(one.cwd, a); assert.equal(two.cwd, b); assert.equal(one.relative, a); assert.equal(two.relative, b);
+    assert.equal(one.hostCwd, a); assert.equal(two.hostCwd, b);
+    assert.equal(one.projectDir, a); assert.equal(two.projectDir, b);
     assert.equal(one.owner, "a"); assert.equal(two.owner, "b"); assert.notEqual(one.data, two.data);
   } finally { await disposeExtensionModules(packagePath); }
 });
@@ -113,7 +157,7 @@ for (const kind of ["app", "plugin"] as const) {
       writeSourcePermission(f.projectDir, { kind, id: "fixture" }, "project-config", "allow");
       const allowed = await f.call();
       assert.equal(allowed.entries[2].canRead, true);
-      assert.equal(allowed.entries[3].canRead, false, "Core authorization records stay protected");
+      assert.equal(allowed.entries[3].canRead, true, "project-local Pinory data follows the project-config grant");
     } finally { await disposeExtensionModules(f.packagePath); }
   });
 
@@ -434,7 +478,7 @@ test("finished commands release forgotten registrations in a long-lived plugin s
 });
 
 test("releasing an App MCP module lease uses the remaining shared idle window", async context => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const f = fixture("mcp-module-idle", "app");
   writeFileSync(f.entry, "export function read(){return {ok:true};}");
   try {
@@ -448,15 +492,62 @@ test("releasing an App MCP module lease uses the remaining shared idle window", 
   } finally { context.mock.timers.reset(); await disposeExtensionModules(f.packagePath); }
 });
 
+test("releasing the last module lease while a request is pending preserves its remaining idle deadline", { timeout: 15000 }, async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture("mcp-module-pending-idle", "app");
+  writeFileSync(f.entry, "export async function read(){await new Promise(resolve=>setTimeout(resolve,100));return {ok:true};}");
+  const release = retainExtensionModules(f.projectDir, f.packagePath);
+  let pending: Promise<unknown> | undefined;
+  try {
+    pending = f.call();
+    await waitUntil(async () => extensionModuleStatus(f.packagePath).instances[0]?.active === 1);
+    release(0);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1, "an active request still owns its Worker");
+    await pending;
+    await waitUntil(async () => extensionModuleStatus(f.packagePath).instances[0]?.active === 0);
+    context.mock.timers.tick(1);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0, "completion must retain the expired lease deadline instead of adding another five minutes");
+  } finally {
+    release(); context.mock.timers.reset();
+    await pending?.catch(() => {}); await disposeExtensionModules(f.packagePath);
+  }
+});
+
+for (const resume of ["owner", "request"] as const) test(`new ${resume} resets an expired module lease deadline`, { timeout: 15000 }, async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture("mcp-module-resume-" + resume, "app");
+  writeFileSync(f.entry, "export async function read(){await new Promise(resolve=>setTimeout(resolve,100));return {ok:true};}");
+  const release = retainExtensionModules(f.projectDir, f.packagePath);
+  let renewed: (() => void) | undefined;
+  let pending: Promise<unknown> | undefined, next: Promise<unknown> | undefined;
+  try {
+    pending = f.call();
+    await waitUntil(async () => extensionModuleStatus(f.packagePath).instances[0]?.active === 1);
+    release(0);
+    if (resume === "owner") renewed = retainExtensionModules(f.projectDir, f.packagePath);
+    else next = f.call();
+    await Promise.all([pending, next]);
+    await waitUntil(async () => extensionModuleStatus(f.packagePath).instances[0]?.active === 0);
+    context.mock.timers.tick(1);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1, "new work must not inherit an earlier owner's expired deadline");
+    renewed?.();
+    context.mock.timers.tick(APP_MODULE_IDLE_MS + 1);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0);
+  } finally {
+    release(); renewed?.(); context.mock.timers.reset();
+    await Promise.allSettled([pending, next]); await disposeExtensionModules(f.packagePath);
+  }
+});
+
 test("an unexpected Worker exit blocks replacement until the old execution boundary is reaped", { timeout: 15_000 }, async t => {
   const f = fixture("worker-exit-retirement", "app");
   writeFileSync(f.entry, "let calls=0;export function read({body}){if(body.crash){setTimeout(()=>process.exit(2),30);return new Promise(()=>{});}return {calls:++calls};}");
-  const { LocalExtensionWorker } = await import("./extension-local-worker.ts");
-  const close = LocalExtensionWorker.prototype.close;
+  const { ProjectExtensionWorker } = await import("./extension-project-worker.ts");
+  const close = ProjectExtensionWorker.prototype.close;
   let releaseClose!: () => void, signalClosing!: () => void;
   const closeGate = new Promise<void>(resolve => { releaseClose = resolve; });
   const closing = new Promise<void>(resolve => { signalClosing = resolve; });
-  t.mock.method(LocalExtensionWorker.prototype, "close", function (this: object) {
+  t.mock.method(ProjectExtensionWorker.prototype, "close", function (this: object) {
     signalClosing();
     return closeGate.then(() => close.call(this as never));
   });

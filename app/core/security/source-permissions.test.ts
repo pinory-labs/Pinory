@@ -15,9 +15,12 @@ import { getSecurityRuntime, clearSecurityRuntime } from "./runtime.ts";
 import { flushSecurityAuditLogs } from "./audit.ts";
 import { setSourcePermission, decideExtensionPermission } from "./permission-settings.ts";
 import { readPermissionUsage } from "./permission-usage.ts";
+import { controlDatabaseFile } from "../control-plane/index.ts";
 import { writeSourcePermission, readSourcePermissions } from "./source-permissions.ts";
 import { markBuiltin } from "../builtin-trust.ts";
 import { withSecurityContext } from "./context.ts";
+import { createProjectAgent } from "../project-agents.ts";
+import { closeAgentStates } from "../agent-state.ts";
 import { CollaborationManager } from "../collaboration.ts";
 import { resourcesDir } from "../paths.ts";
 import { handleWorkspaceApi } from "../../server/workspace-api.ts";
@@ -28,6 +31,7 @@ const fixtureRoots: string[] = [];
 const fixtureProjects = new Set<string>();
 after(async () => {
   await flushSecurityAuditLogs();
+  closeAgentStates();
   for (const id of fixtureProjects) if (listProjects().some(project => project.id === id)) deleteProject(id, "keepData");
   for (const root of fixtureRoots) rmSync(root, { recursive: true, force: true });
 });
@@ -36,6 +40,7 @@ function fixture() {
   const root = mkdtempSync(join(tmpdir(), "pinory-source-permissions-"));
   fixtureRoots.push(root);
   writeProjectRuntimeSettings(root, { approvalMode: "manual", executionMode: "project-isolated" });
+  mkdirSync(join(root, ".pi"), { recursive: true }); writeFileSync(join(root, ".pi/settings.json"), "{}");
   return root;
 }
 function registerProject(path: string) {
@@ -98,9 +103,13 @@ test("project configuration requires explicit originating extension grants and p
   setSourcePermission(root, { kind: "app", id: "origin" }, "project-config", "allow");
   policy.sourcePermissions = readSourcePermissions(root);
   assert.equal(evaluateCapabilityRequest(nested, { policy }).effect, "allow");
-  for (const path of [root, join(root, ".pi"), join(root, ".pi/pinory/source-permissions.json")]) {
-    assert.equal(evaluateCapabilityRequest({ ...nested, operation: "workspace.delete", resource: { kind: "path", path, access: "write" } }, { policy }).effect, "deny");
-  }
+  const projectLocalState = join(root, ".pi/pinory/project-state.json");
+  assert.equal(evaluateCapabilityRequest({ ...nested, operation: "workspace.delete",
+    resource: { kind: "path", path: projectLocalState, access: "write" } }, { policy }).effect, "allow",
+  "project-config applies to project-local .pi/pinory data too");
+  assert.equal(evaluateCapabilityRequest({ ...nested, operation: "workspace.delete",
+    resource: { kind: "path", path: controlDatabaseFile, access: "write" } }, { policy }).effect, "deny",
+  "the actual host control database stays outside the project's authorized roots");
   const agent = { ...configRequest, principal: createSystemPrincipal({ projectId: root, projectPath: root,
     chain: [{ kind: "runtime", id: "pinory-runtime" }] }) };
   assert.equal(evaluateCapabilityRequest(agent, { policy }).effect, "allow");
@@ -108,6 +117,8 @@ test("project configuration requires explicit originating extension grants and p
   setSourcePermission(root, source, "project-config", "deny");
   policy.sourcePermissions = readSourcePermissions(root);
   assert.equal(evaluateCapabilityRequest(configRequest, { policy }).effect, "deny");
+  assert.equal(evaluateCapabilityRequest({ ...nested, operation: "workspace.delete",
+    resource: { kind: "path", path: projectLocalState, access: "write" } }, { policy }).effect, "deny");
 });
 
 test("allow never bypasses hard boundaries, readonly constraints, roots or dangerous commands", () => {
@@ -167,7 +178,7 @@ test("permission changes recheck pending requests without letting stale grants a
 });
 
 test("project-scoped sources can cooperate; denied cooperation still blocks accepted task access", async () => {
-  const a=fixture(),b=fixture(),pa=registerProject(a),pb=registerProject(b),installation=join(a,".pi/apps/fixture-app");
+  const a=fixture(),pa=registerProject(a),pb=createProjectAgent(a,"合作助手","处理事务"),installation=join(a,".pi/apps/fixture-app");
   mkdirSync(installation,{recursive:true});
   const manifest=JSON.parse(readFileSync("resources/apps/pinory-files/app.json","utf8"));
   manifest.id="fixture-app";writeFileSync(join(installation,"app.json"),JSON.stringify(manifest));
@@ -176,22 +187,22 @@ test("project-scoped sources can cooperate; denied cooperation still blocks acce
   const app={kind:"app" as const,id:"fixture-app"},caller={projectId:pa.id,sessionId:"extension:fixture-app",source:app,installation};
   setSourcePermission(a,app,"agent-cooperation","allow");
   let calls=0;
-  const manager=new CollaborationManager(join(a,"tasks"),async(task,branch)=>{calls++;manager.checkExecution(task.id,branch.id,b);return "done";});
-  const task=await manager.create(caller,{projects:[{projectId:pb.id,purpose:"read"}]},"project-files","read task");
-  const result=await manager.dispatch(task.id,caller,[{key:"one",projectId:pb.id,instruction:"inspect"}]);
+  const manager=new CollaborationManager(join(a,"tasks"),async(task,branch)=>{calls++;manager.checkExecution(task.id,branch.id,a);return "done";});
+  const task=await manager.create(caller,{agents:[{agentId:pb.id}]},"project-files","read task");
+  const result=await manager.dispatch(task.id,caller,[{key:"one",agentId:pb.id,instruction:"inspect"}]);
   assert.equal(result.status,"completed",JSON.stringify(result));assert.equal(calls,1);
   setSourcePermission(a,app,"agent-cooperation","deny");
-  await assert.rejects(manager.create(caller,{projects:[{projectId:pb.id,purpose:"read"}]},"denied","read task",true),/禁止/);
+  await assert.rejects(manager.create(caller,{agents:[{agentId:pb.id}]},"denied","read task"),/禁止|撤销/);
 });
 
 test("registered Agents cooperate in foreground and background without invitation approvals", async () => {
-  const a=fixture(),b=fixture(),pa=registerProject(a),pb=registerProject(b),caller={projectId:pa.id,sessionId:"source",source:{kind:"agent" as const,id:"project-agent"}};
-  const manager=new CollaborationManager(join(a,"tasks"),async(task,branch)=>{manager.checkExecution(task.id,branch.id,b);return "done";});
-  const selection={projects:[{projectId:pb.id,purpose:"read" as const}]};
+  const a=fixture(),pa=registerProject(a),pb=createProjectAgent(a,"合作助手","处理事务"),caller={projectId:pa.id,sessionId:"source",source:{kind:"agent" as const,id:"project-agent"}};
+  const manager=new CollaborationManager(join(a,"tasks"),async(task,branch)=>{manager.checkExecution(task.id,branch.id,a);return "done";});
+  const selection={agents:[{agentId:pb.id}]};
   await withSecurityContext({projectDir:a,background:true,taskId:"background-execution"},async()=>{
     const runtime=getSecurityRuntime(a);assert.equal(runtime.approvals.list().length,0);
     const task=await manager.create(caller,selection,"background","read");
-    const result=await withSecurityContext({projectDir:b,taskId:"target-execution"},()=>manager.dispatch(task.id,caller,[{key:"one",projectId:pb.id,instruction:"read"}]));
+    const result=await withSecurityContext({projectDir:a,taskId:"target-execution"},()=>manager.dispatch(task.id,caller,[{key:"one",agentId:pb.id,instruction:"read"}]));
     assert.equal(result.status,"completed");
   });
   setSourcePermission(a,caller.source,'agent-cooperation','deny');
@@ -291,17 +302,33 @@ test('first-use extension decisions persist, recheck waiting requests and remain
 });
 
 test('background extension permissions are prepared in foreground; discovery alone grants no authority',async()=>{
-  const root=fixture(),runtime=getSecurityRuntime(root),req={...request(root),interactive:false};
+  const root=fixture(),pluginDir=join(root,'.pi/extensions/fixture');
+  mkdirSync(pluginDir,{recursive:true});
+  writeFileSync(join(pluginDir,'plugin.json'),JSON.stringify({id:'fixture',name:'Fixture',version:'1.0.0',entry:'index.ts'}));
+  writeFileSync(join(pluginDir,'index.ts'),'export default ()=>{};');
+  writeFileSync(join(root,'.pi/settings.json'),JSON.stringify({plugins:{entries:{fixture:{enabled:true}}}}));
+  const runtime=getSecurityRuntime(root),req={...request(root),interactive:false};
   assert.equal((await runtime.approvals.request(req,100,undefined,false)).effect,'deny');
   assert.equal(runtime.approvals.list().length,0);
   assert.deepEqual(readPermissionUsage(root)['plugin:fixture'],['network']);
   clearSecurityRuntime(root);
   const restored=getSecurityRuntime(root),deferred=restored.approvals.deferred()[0]!;
   assert.equal(restored.broker.authorize(req).effect,'ask');
+  writeFileSync(join(root,'.pi/settings.json'),JSON.stringify({plugins:{entries:{fixture:{enabled:false}}}}));
+  assert.throws(()=>decideExtensionPermission(root,deferred.id,true),/已停用、卸载或替换/);
+  assert.equal(restored.approvals.deferred().length,1);
+  writeFileSync(join(root,'.pi/settings.json'),JSON.stringify({plugins:{entries:{fixture:{enabled:true}}}}));
   decideExtensionPermission(root,deferred.id,true);
   assert.equal(restored.approvals.deferred().length,0);
   assert.equal((await restored.approvals.request(req,100,undefined,false)).effect,'allow');
   assert.throws(()=>decideExtensionPermission(root,'missing',true),/不存在/);
+  setSourcePermission(root,source,'network','ask');
+  await restored.approvals.request(req,100,undefined,false);
+  const stale=restored.approvals.deferred()[0]!;
+  assert.ok(!('sources' in stale),'Internal installation bindings are not exposed to the UI');
+  writeFileSync(join(pluginDir,'index.ts'),'export default ()=>{ return "replaced"; };');
+  assert.throws(()=>restored.approvals.approve(stale.id,'project'),/已停用、卸载或替换/);
+  restored.approvals.deny(stale.id);
   const agent={...request(root,'agent.collaborate'),principal:createSystemPrincipal({projectId:root,chain:[{kind:'runtime' as const,id:'pinory-runtime'}]})};
   const pending=restored.approvals.request(agent);
   const id=restored.approvals.list()[0]!.id;

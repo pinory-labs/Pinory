@@ -1,0 +1,17 @@
+import {observer} from 'mobx-react-lite';
+import { SettingsPageFrame as RawSettingsPageFrame } from './SettingsPageFrame';
+export const SettingsPageFrame=observer(RawSettingsPageFrame);
+import { SecurityRunnerSettings as RawSecurityRunnerSettings } from './SecurityRunnerSettings';
+export const SecurityRunnerSettings=observer(RawSecurityRunnerSettings);
+import { WorkspaceAccessPanel as RawWorkspaceAccessPanel } from './WorkspaceAccessPanel';
+export const WorkspaceAccessPanel=observer(RawWorkspaceAccessPanel);
+import { OwnerAccountSettings as RawOwnerAccountSettings } from './OwnerAccountSettings';
+export const OwnerAccountSettings=observer(RawOwnerAccountSettings);
+import { PromptSettings as RawPromptSettings } from './PromptSettings';
+export const PromptSettings=observer(RawPromptSettings);
+import { ExtensionSettingsSummary as RawExtensionSettingsSummary } from './ExtensionSettingsSummary';
+export const ExtensionSettingsSummary=observer(RawExtensionSettingsSummary);
+import { ExtensionConfigForm as RawExtensionConfigForm } from './ExtensionConfigForm';
+export const ExtensionConfigForm=observer(RawExtensionConfigForm);
+import { CapabilityParameterSettings as RawCapabilityParameterSettings } from './CapabilityParameterSettings';
+export const CapabilityParameterSettings=observer(RawCapabilityParameterSettings);

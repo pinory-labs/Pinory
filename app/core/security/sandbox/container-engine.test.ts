@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
 import { ContainerEngineHoldPool, containerInvocation, isContainerEngineUnavailable, mapWslPaths, parseWslDistributions, parseWslVersion, wslDockerSocket, type ContainerEngineHoldChild } from "./container-engine.ts";
-import { waitForWslDockerAvailability } from "./wsl-engine.ts";
+import { waitForWslDockerAvailability, wslDockerNeedsSetup } from "./wsl-engine.ts";
 
 test("WSL discovery excludes Desktop and handles UTF-16 output", () => {
   assert.deepEqual(parseWslDistributions("Ubuntu\r\nPinory\r\ndocker-desktop\r\ndocker-desktop-data\r\n"), ["Ubuntu", "Pinory"]);
@@ -119,4 +119,21 @@ test("WSL prewarm fails quickly when Docker is not installed in the selected dis
   }, { timeoutMs: 1000, intervalMs: 1 });
   assert.equal(ready, false);
   assert.equal(probes, 1);
+});
+
+test("WSL cold-start probe can use the remaining readiness deadline", async () => {
+  const ready = await waitForWslDockerAvailability(async timeoutMs => {
+    assert.ok(timeoutMs > 10_000 && timeoutMs <= 15_000, "do not repeatedly kill a booting WSL transport after three seconds");
+    return { code: 0, stderr: "" };
+  });
+  assert.equal(ready, true);
+});
+
+test("a slow or broken WSL transport never authorizes installation or distribution restart", () => {
+  assert.equal(wslDockerNeedsSetup({ code: null, stderr: "Cannot connect to the Docker daemon", timedOut: true }), false);
+  assert.equal(wslDockerNeedsSetup({ code: -1, stderr: "", stdout: "Wsl/Service/E_UNEXPECTED" }), false);
+  assert.equal(wslDockerNeedsSetup({ code: 1, stderr: "template parsing error: unsupported field" }), false);
+  assert.equal(wslDockerNeedsSetup({ code: 0, stderr: "", stdout: "29.4.3" }), false);
+  assert.equal(wslDockerNeedsSetup({ code: 127, stderr: "/bin/sh: docker: not found" }), true);
+  assert.equal(wslDockerNeedsSetup({ code: 1, stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" }), true);
 });

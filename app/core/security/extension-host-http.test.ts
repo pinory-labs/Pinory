@@ -9,6 +9,7 @@ import { currentSecurityContext, withSecurityContext } from "./context.ts";
 import { createWorkerExtensionApi } from "./extension-worker-api.ts";
 import type { WorkerRpc } from "./worker-rpc.ts";
 import type { PinoryHostApi } from "../extension-host-api.ts";
+import { sharedHostMethodNames } from "../extension-host-dispatch.ts";
 
 test("Host API binds identity, rejects expired request context, streams real incremental results and propagates cancellation", async () => {
   let cancelled = false;
@@ -40,6 +41,58 @@ test("Host API binds identity, rejects expired request context, streams real inc
     for (let tries = 0; !cancelled && tries < 40; tries++) await delay(10);
     assert.equal(cancelled, true);
   } finally { await gateway.stop(); server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
+});
+
+test("binary uploads preserve bound identity, backpressure, limits and disconnect cancellation", async () => {
+  let cancelled = false, release!: () => void, entered!: () => void;
+  const started = new Promise<void>(done => { entered = done; });
+  const blocked = new Promise<void>(done => { release = done; });
+  const api = { cwd: "/project", files: { async upload(input: any) {
+    assert.equal(currentSecurityContext()?.extensionCallId, "upload-bound");
+    if (input.path === "limit") throw Object.assign(new Error("limit"), { status: 413 });
+    let bytes = 0;
+    for await (const chunk of input.body) {
+      bytes += chunk.length;
+      if (input.path === "blocked") {
+        entered();
+        await Promise.race([blocked, new Promise<void>(done => input.signal.addEventListener("abort", () => { cancelled = true; done(); }, { once: true }))]);
+        input.signal.throwIfAborted();
+      }
+    }
+    return { path: input.path, bytes };
+  } } } as unknown as PinoryHostApi;
+  const gateway = createExtensionHostHttp({ api, token: "private", context: () => ({ projectDir: "/project", extensionCallId: "upload-bound" }) });
+  const server = createServer((request, response) => { void gateway.handle(request, response); }); server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const origin = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+  const headers = { authorization: "Bearer private", "content-type": "application/octet-stream" };
+  try {
+    const response = await fetch(origin + "/v1/files/upload?path=large", { method: "POST", headers, body: Buffer.alloc(6 * 1024 * 1024) });
+    assert.equal(response.status, 200); assert.equal((await response.json()).result.bytes, 6 * 1024 * 1024);
+    assert.equal((await fetch(origin + "/v1/files/upload?path=limit", { method: "POST", headers, body: "12345" })).status, 413);
+    const controller = new AbortController();
+    const pending = fetch(origin + "/v1/files/upload?path=blocked", { method: "POST", headers, body: "x", signal: controller.signal });
+    await started; assert.equal(gateway.busy(), true); controller.abort(); await assert.rejects(pending);
+    for (let tries = 0; !cancelled && tries < 100; tries++) await delay(10);
+    assert.equal(cancelled, true);
+    for (let tries = 0; gateway.busy() && tries < 100; tries++) await delay(10);
+    assert.equal(gateway.busy(), false);
+  } finally { release(); await gateway.stop(); server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
+});
+
+test('gateway bounds active binary uploads and aborts all of them on stop', async () => {
+  let entered=0, cancelled=0;
+  const api={files:{async upload(input:any){entered++;await new Promise<void>(done=>input.signal.addEventListener('abort',()=>{cancelled++;done();},{once:true}));input.signal.throwIfAborted();}}} as unknown as PinoryHostApi;
+  const gateway=createExtensionHostHttp({api,token:'private',context:()=>({projectDir:'/project'})});
+  const server=createServer((request,response)=>{void gateway.handle(request,response);});server.listen(0,'127.0.0.1');await once(server,'listening');
+  const url='http://127.0.0.1:'+(server.address() as {port:number}).port+'/v1/files/upload?path=blocked';
+  const send=()=>fetch(url,{method:'POST',headers:{authorization:'Bearer private'},body:'x'});
+  const pending=Array.from({length:8},send);
+  try {
+    for(let tries=0;entered<8&&tries<100;tries++)await delay(10);
+    assert.equal(entered,8);assert.equal((await send()).status,429);assert.equal(entered,8);
+    await gateway.stop();
+    const responses=await Promise.all(pending);assert.equal(cancelled,8);assert.ok(responses.every(response=>response.status===400));assert.equal(gateway.busy(),false);
+  } finally {await gateway.stop();server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));}
 });
 
 test("concurrent command starts reserve their IDs before launching and release a failed reservation", async () => {
@@ -103,11 +156,17 @@ test("every published HTTP method uses the bound Worker API rather than a second
   // Transport fixtures are also exercised as direct module calls. Their downstream
   // identity, arguments and results must survive HTTP serialization unchanged.
   const cases: Array<[string, object, () => unknown]> = [
+    ["runtime.context",{},()=>api.runtime.context()],
+    ["sessions.list",{agentId:"first"},()=>api.sessions.list({agentId:"first"})],
+    ["sessions.read",{agentId:"first",sessionId:"conversation",offset:12,limit:128},()=>api.sessions.read({agentId:"first",sessionId:"conversation",offset:12,limit:128})],
+    ["agent.list",{},()=>api.agent.list()],
     ["platform.capabilities", {}, () => api.capabilities()],
+    ["files.sources", {action:"list"}, () => api.files.sources({action:"list"})],
+    ["files.path", { direction:"native", paths:["quote.md"] }, () => api.files.path({ direction:"native", paths:["quote.md"] })],
     ["files.request", {action:"inspect",paths:["quote.md"]}, () => api.files.request({action:"inspect",paths:["quote.md"]})],
-    ["collaboration.start", {messageId:"one",instruction:"Check quote",projects:[{projectId:"other",purpose:"read"}]}, () => api.collaboration.start({messageId:"one",instruction:"Check quote",projects:[{projectId:"other",purpose:"read"}]})],
+    ["collaboration.start", {messageId:"one",instruction:"Check quote",agents:[{agentId:"other"}]}, () => api.collaboration.start({messageId:"one",instruction:"Check quote",agents:[{agentId:"other"}]})],
     ["collaboration.read", {taskId:"task-one"}, () => api.collaboration.read("task-one")],
-    ["collaboration.dispatch", {taskId:"task-one",assignments:[{key:"check",projectId:"other",instruction:"Read quote"}]}, () => api.collaboration.dispatch("task-one",[{key:"check",projectId:"other",instruction:"Read quote"}])],
+    ["collaboration.dispatch", {taskId:"task-one",assignments:[{key:"check",agentId:"other",instruction:"Read quote"}]}, () => api.collaboration.dispatch("task-one",[{key:"check",agentId:"other",instruction:"Read quote"}])],
     ["collaboration.cancel", {taskId:"task-one",branchId:"branch-one"}, () => api.collaboration.cancel("task-one","branch-one")],
     ["config.read", {}, () => api.extensions.readConfigState(api.cwd, api.extensionId, undefined, api.extensionKind)],
     ["data.changed", { sharedFiles: true }, () => api.extensions.notifyDataChanged({ sharedFiles: true })],
@@ -136,6 +195,12 @@ test("every published HTTP method uses the bound Worker API rather than a second
     ["ai.fork", { sessionId: "original-chat" }, () => api.ai.fork({ sessionId: "original-chat", signal } as any)],
     ["browser.call", { name: "read", args: { tab: "one" }, options: { timeout: 500 } },
       () => api.browser.call("read", { tab: "one" }, { timeout: 500, signal } as any)],
+    ["browser.panel", { action: "observe", viewerId: "viewer", payload: { tab: "one" } },
+      () => api.browser.panel("observe", "viewer", { tab: "one" }, { signal })],
+    ["browser.openDisplay", { ticket: "ticket" }, () => api.browser.openDisplay("ticket")],
+    ["browser.readDisplay", { id: "display" }, () => api.browser.readDisplay("display")],
+    ["browser.writeDisplay", { id: "display", data: "input" }, () => api.browser.writeDisplay("display", "input")],
+    ["browser.closeDisplay", { id: "display" }, () => api.browser.closeDisplay("display")],
     ["interaction.request", { title: "Choose" }, () => api.interaction.request({ title: "Choose", signal } as any)],
     ["secrets.unlock", { provider: "fixture", scope: "user" }, () => api.secrets.unlock({ provider: "fixture", scope: "user", signal })],
     ["command.run", { executable: "node", arguments: ["--version"] },
@@ -192,6 +257,7 @@ test("every published HTTP method uses the bound Worker API rather than a second
     const schema = JSON.parse(readFileSync(new URL("../../../docs/schemas/host-api-v1.openapi.json", import.meta.url), "utf8"));
     const methods = schema.paths["/v1/call/{method}"].post.parameters.find((item: any) => item.name === "method").schema.enum;
     assert.deepEqual(covered.sort(), methods.sort(), "publishing a Host API method requires transport coverage");
+    assert.ok(sharedHostMethodNames.every(method=>covered.includes(method)), "every shared JSON binding has public transport coverage");
     assert.equal((await request("security.enforceExecution", {})).status, 400, "private RPC cannot be reached through the public HTTP method path");
   } finally { await gateway.stop(); await bridge.stop(); server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
 });

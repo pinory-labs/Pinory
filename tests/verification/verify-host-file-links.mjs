@@ -1,3 +1,5 @@
+import { ownerClient } from "./control-plane.mjs";
+let fetch = globalThis.fetch;
 // Build first. Real host/UI with isolated fixtures; no model requests.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -20,7 +22,6 @@ writeFileSync(join(pkg, 'auth.json'), '{"secret":"never-expose"}');
 writeFileSync(join(project, 'reports/readme.md'), '# HTTP report fixture\n\n[Next](next.md)');
 writeFileSync(join(project, 'reports/next.md'), '# Relative link fixture');
 const env = isolatedEnvironment(root);
-writeFileSync(join(root, 'home/.pi/web-auth.json'), JSON.stringify({ mode: 'none' }));
 let child, browser, page, logs = ''; const checks = [], errors = [];
 function check(name) { checks.push(name); console.log('PASS', name); }
 try {
@@ -32,10 +33,11 @@ try {
   child.stdout.on('data', data => { logs += data; }); child.stderr.on('data', data => { logs += data; });
   const deadline = Date.now() + 30000;
   for (;;) {
-    try { if ((await fetch(apiOrigin + '/api/health', { signal: AbortSignal.timeout(1000) })).ok) break; } catch {}
+    try { if ((await fetch(apiOrigin + '/api/auth/status', { signal: AbortSignal.timeout(1000) })).ok) break; } catch {}
     assert.ok(Date.now() < deadline && child.exitCode === null, logs); await delay(100);
   }
-  const permissionProjectId = await grantProjectManagementScope(apiOrigin);
+  fetch = await ownerClient(apiOrigin);
+  const permissionProjectId = await grantProjectManagementScope(apiOrigin, fetch);
   const response = await fetch(apiOrigin + '/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: project, name: 'HTTP link fixture', permissionProjectId }) });
   assert.equal(response.status, 200); const { project: registered } = await response.json();
   await fetch(apiOrigin + '/api/project-runtime-settings', { method: 'PATCH', headers: { 'content-type': 'application/json' },
@@ -48,6 +50,7 @@ try {
     args: ['--host-resolver-rules=MAP pinory-http 127.0.0.1', '--no-proxy-server'] });
   for (const mobile of [false, true]) {
     const context = await browser.newContext(mobile ? { ...devices['iPhone 13'] } : { viewport: { width: 1440, height: 1000 } });
+  await fetch.addBrowserSession(context);
     await context.addInitScript(({ id, mobile }) => { if (window !== window.top) return; localStorage.setItem('pinory.activeProjectId', id); if (mobile) Object.defineProperty(navigator, 'standalone', { value: true }); }, { id: registered.id, mobile });
     page = await context.newPage(); page.setDefaultTimeout(25000); page.on('pageerror', error => errors.push(error.message));
     await page.goto(browserOrigin, { waitUntil: 'domcontentloaded' });

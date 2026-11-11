@@ -29,7 +29,7 @@ function install(directory: string) {
   writeFileSync(join(app, "api.mjs"), `
     export function echo({body, context}) { return {body, project: context.projectDir, id: context.extensionId, kind: context.extensionKind}; }
     export async function managed({context}) {
-      await context.pinory.security.enforceExecution({capability: "file-write", source: "plugin", resource: context.projectDir});
+      await context.pinory.security.enforceExecution({capability: "file-write", source: "plugin", resource: context.projectDir + "/ordinary.txt"});
       return {ok: true};
     }
     export async function http({context}) {

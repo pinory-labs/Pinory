@@ -9,10 +9,11 @@ import { renderAppLaunchIcon } from "./launch-icon.ts";
 import { appLaunchUrl, readAppLaunchOptions } from "../../shared/app-launch.ts";
 import { handleLaunchMetadata } from "../../server/platform-api.ts";
 import { addProject } from "../project-store.ts";
+import { closeAgentStates } from "../agent-state.ts";
 
 test("App shortcuts keep independent conversations, mode and PNG metadata before login", async t => {
   const project = mkdtempSync(join(tmpdir(), "pinory-launch-"));
-  t.after(() => rmSync(project, { recursive: true, force: true }));
+  t.after(() => { closeAgentStates(); rmSync(project, { recursive: true, force: true }); });
   const projectRecord = addProject(project);
   const dir = join(project, ".pi/apps/test-launch"); mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "index.html"), "<h1>Test</h1>");

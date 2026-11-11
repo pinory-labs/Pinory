@@ -83,16 +83,21 @@ export async function refreshMcpToolCaches(plans: McpServerPlan[], options?: { f
 }
 
 export async function prepareMcpToolMetadata(plans: McpServerPlan[]): Promise<Pick<McpRuntimePlan, "servers" | "diagnostics">> {
-  const pending = plans.filter((plan) => plan.config.tools === undefined && readCachedMcpTools(plan) === undefined);
-  const results = await refreshMcpToolCaches(pending);
+  const resolved = plans.map(plan => ({ plan, tools: plan.config.tools ?? readCachedMcpTools(plan) }));
+  const pending = resolved.filter(entry => entry.tools === undefined).map(entry => entry.plan);
+  // These plans already had their cache miss checked above. Force the refresh
+  // to avoid rescanning the full compatibility cache directory per plan.
+  const results = await refreshMcpToolCaches(pending, { force: true });
   const key = (value: { extensionKind?: "app" | "plugin"; pluginId: string; serverName: string }) =>
     JSON.stringify([value.extensionKind ?? "plugin", value.pluginId, value.serverName]);
   const failures = new Map(results.filter(result => !result.success).map(result => [key(result), result]));
+  const refreshed = new Set(results.filter(result => result.success).map(key));
   const servers: McpRuntimePlan["servers"] = [];
   const diagnostics: McpRuntimePlan["diagnostics"] = [];
-  for (const plan of plans) {
+  for (const entry of resolved) {
+    const { plan } = entry;
     const failure = failures.get(key(plan));
-    const tools = plan.config.tools ?? readCachedMcpTools(plan);
+    const tools = entry.tools ?? (refreshed.has(key(plan)) ? readCachedMcpTools(plan) : undefined);
     if (failure || tools === undefined) {
       diagnostics.push({
         extensionKind: plan.extensionKind ?? "plugin", pluginId: plan.pluginId, serverName: plan.serverName,

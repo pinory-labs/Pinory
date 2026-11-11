@@ -7,7 +7,6 @@ import { collectMcpServerPlans } from "../../app/core/mcp-plan.ts";
 import { createMcpConnection } from "../../app/core/mcp-client.ts";
 import { writeProjectRuntimeSettings } from "../../app/core/project-settings.ts";
 import { clearSecurityRuntime } from "../../app/core/security/runtime.ts";
-// @ts-expect-error Verification helpers also run without a TypeScript loader.
 import { verificationTemp } from "../verification/context.mjs";
 
 for (const kind of ["app", "plugin"] as const) {

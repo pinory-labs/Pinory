@@ -1,21 +1,60 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { CapabilityBroker, createSystemPrincipal } from "../broker.ts";
 import { createDefaultSecurityPolicy } from "../policy.ts";
 import { ExecutionRunner, getRunnerCapabilities, resolveBackend } from "../runner.ts";
-import { projectContainers } from "./project-containers.ts";
-import { DEFAULT_CONTAINER_SHARED_MEMORY_BYTES } from "./docker.ts";
+import { projectContainers, ProjectContainerPool, projectExtensionDataLabels, projectExtensionDataVolumeName } from "./project-containers.ts";
+import { containerSourcePath, DEFAULT_CONTAINER_SHARED_MEMORY_BYTES, prepareContainerCommand } from "./docker.ts";
+import type { ProjectResourceBudget } from "./project-resource-budget.ts";
 import { prepareExtensionCommand, extensionExecutionRequest } from "../../extension-environment.ts";
 import { createExtensionDataDirectories } from "../../extension-data-context.ts";
 import { agentResourceMount } from "../../agent-resources.ts";
-import { appHomeDir, docsReadmeFile, globalSettingsFile, resourcesDir } from "../../paths.ts";
-import { sharedMountTarget } from "./mount-identity.ts";
+import { docsReadmeFile, globalSettingsFile, resourcesDir } from "../../paths.ts";
+import { resolveContainerEngineAsync } from "./container-engine.ts";
+import { runContainerCommand } from "./container-command.ts";
 
 const available = getRunnerCapabilities().some(item => item.backend === "container" && item.available);
 const testImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
+
+test("real project init reuses a retained non-root-owned data volume without changing extension files", {
+  skip: !available ? "No container runtime configured" : !testImage ? "Set PINORY_TEST_SUPERVISOR_IMAGE to an isolated test image" : false,
+  timeout: 90000
+}, async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-retained-volume-"));
+  const runtime = await resolveContainerEngineAsync(); assert.ok(runtime);
+  const volume = projectExtensionDataVolumeName(root), labels = projectExtensionDataLabels(root);
+  const command = async (args: string[]) => {
+    const result = await runContainerCommand(runtime, args, 15000);
+    assert.equal(result.code, 0, result.stderr); return result;
+  };
+  const pool = new ProjectContainerPool(runContainerCommand, { requiresPrivateDependencyStorage: () => true });
+  const constraints = { containerImage: testImage!, network: "deny" as const };
+  const plan = prepareContainerCommand({ executable: "node", cwd: root, projectDir: root, env: {}, requestId: "retained-volume", constraints }, root, constraints, runtime);
+  try {
+    await command(["volume", "create", "--label", "com.pinory.installation=" + labels.installation,
+      "--label", "com.pinory.project=" + labels.project, volume]);
+    await command(["run", "--rm", "--user", "0:0", "--mount", `type=volume,source=${volume},target=/data`,
+      "--entrypoint", "/bin/sh", testImage!, "-ec", "mkdir /data/retained; echo preserved > /data/retained/proof.txt; chown 65532:65532 /data/retained; chown 65532:65532 /data; chmod 755 /data"]);
+    const verify = async (name: string) => {
+      const proof = await command(["exec", name, "/bin/sh", "-ec", 'stat -c "%u:%g %a" /pinory/extension-data /pinory/extension-data/retained; cat /pinory/extension-data/retained/proof.txt']);
+      assert.match(proof.stdout!, /0:0 1777\n65532:65532 755\npreserved/);
+    };
+    const first = await pool.acquire(root, runtime, plan.specification);
+    const name = first.name;
+    await verify(name); first.release();
+    await pool.stopProject(root, runtime);
+    const resumed = await pool.acquire(root, runtime, plan.specification);
+    assert.equal(resumed.name, name);
+    await verify(name); resumed.release();
+  } finally {
+    await pool.removeProject(root, runtime); await pool.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test("real project environment supports concurrent sessions, reuse and independent cancellation", {
   skip: !available ? "No container runtime configured" : !testImage ? "Set PINORY_TEST_SUPERVISOR_IMAGE to an isolated test image" : false,
   timeout: 120000
@@ -62,12 +101,28 @@ test("real project environment supports concurrent sessions, reuse and independe
     t.diagnostic("stdin forwarding check completed");
     assert.equal(stdinEcho.code, 0, stdinEcho.stderr);
     assert.equal(stdinEcho.stdout, stdinText, "Supervisor policy framing preserves the task's stdin payload");
+    let desiredBudget:ProjectResourceBudget = {};
+    projectContainers.setResourceBudgetProvider(() => desiredBudget);
     const container = projectContainers.status().find(entry => entry.project === root)!;
     assert.ok(container); assert.equal(container.active, 0);
     const third = await runner.run(command("const fs=require('node:fs');fs.writeFileSync('.pi/proof.txt','shared');console.log(require('node:os').hostname())"));
     t.diagnostic("sequential project reuse command completed");
     assert.equal(third.code, 0, third.stderr); assert.equal(third.stdout.trim(), first.stdout.trim());
     assert.equal(projectContainers.status().find(entry => entry.project === root)?.name, container.name);
+    const engine = await resolveContainerEngineAsync();assert.ok(engine,"the configured project container engine remains available");
+    const inspectBudget = async () => runContainerCommand(engine!,["inspect","--format","{{.Id}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}",container.name],10000);
+    const beforeBudget=await inspectBudget();assert.equal(beforeBudget.code,0,beforeBudget.stderr);assert.ok(beforeBudget.stdout,"container inspection did not return budget fields");
+    desiredBudget={cpuCores:1.25,memoryBytes:512*1024*1024};
+    const quotaApplied=await runner.run(command("console.log('quota-applied')"));assert.equal(quotaApplied.code,0,quotaApplied.stderr);
+    const withBudget=await inspectBudget();assert.equal(withBudget.code,0,withBudget.stderr);assert.ok(withBudget.stdout,"container inspection did not return updated budget fields");
+    assert.deepEqual(withBudget.stdout.trim().split(/\s+/),[beforeBudget.stdout.trim().split(/\s+/)[0],"1250000000",String(512*1024*1024),String(1024*1024*1024)],"a quota update changes only the existing container's resource settings");
+    desiredBudget={};
+    const quotaCleared=await runner.run(command("console.log('quota-cleared')"));assert.equal(quotaCleared.code,0,quotaCleared.stderr);
+    const afterBudget=await inspectBudget();assert.equal(afterBudget.code,0,afterBudget.stderr);assert.ok(afterBudget.stdout,"container inspection did not return cleared budget fields");
+    const engineCpuCount = await runContainerCommand(engine!,["info","--format","{{.NCPU}}"],10000);
+    assert.equal(engineCpuCount.code,0,engineCpuCount.stderr);assert.ok(engineCpuCount.stdout,"container engine did not report its CPU capacity");
+    assert.deepEqual(afterBudget.stdout.trim().split(/\s+/),[beforeBudget.stdout.trim().split(/\s+/)[0],String(Number(engineCpuCount.stdout.trim())*1_000_000_000),
+      "4611686018427355136","9223372036854710272"],"clearing quotas restores the full engine capacity without replacing the container");
     const longReady = join(root, ".pi", "long-task-ready");
     long = await runner.start(command("require('node:fs').writeFileSync('.pi/long-task-ready','ready');setInterval(()=>{},1000)"));
     t.diagnostic("long-lived task start returned");
@@ -126,13 +181,13 @@ test("real project environment supports concurrent sessions, reuse and independe
     assert.equal(readFileSync(join(data.project!, "supervisor-mount-proof.txt"), "utf8"), "written");
     assert.match(JSON.parse(appResult.stdout).cwd, /^\/pinory\/packages\//);
     mkdirSync(join(root, ".pi", "pinory"), { recursive: true });
-    writeFileSync(join(root, ".pi", "pinory", "authority.json"), "host-owned");
+    writeFileSync(join(root, ".pi", "pinory", "project-state.json"), "project-owned");
     const configurationScript = [
       "const fs=require('node:fs'),cp=require('node:child_process');",
       "fs.writeFileSync('/workspace/.pi/config-proof.json','allowed');",
       "const child=cp.spawnSync(process.execPath,['-e',`const fs=require('node:fs');try{fs.renameSync('/workspace/.pi','/workspace/.pi-moved');fs.renameSync('/workspace/.pi-moved','/workspace/.pi');console.log('renamed')}catch(e){console.log(e.code)}`],{encoding:'utf8'});",
       "if(child.status!==0)throw Error(child.stderr);",
-      "console.log(JSON.stringify({settingsVisible:fs.existsSync('/workspace/.pi/settings.json'),authorityVisible:fs.existsSync('/workspace/.pi/pinory/authority.json'),rename:child.stdout.trim()}));"
+      "console.log(JSON.stringify({settingsVisible:fs.existsSync('/workspace/.pi/settings.json'),projectStateVisible:fs.existsSync('/workspace/.pi/pinory/project-state.json'),rename:child.stdout.trim()}));"
     ].join("");
     broker.setPolicy({ ...broker.getPolicy(), sourcePermissions: { "app:pinory-browser": { "project-config": "allow" } } });
     const configuredPlan = await prepareExtensionCommand({ projectDir: root, extensionId: "pinory-browser", extensionKind: "app", packageRoot,
@@ -142,9 +197,9 @@ test("real project environment supports concurrent sessions, reuse and independe
     assert.equal(configured.code, 0, configured.stderr);
     const configuration = JSON.parse(configured.stdout);
     assert.equal(configuration.settingsVisible, true, "the configuration grant exposes the project's .pi contents");
-    assert.equal(configuration.authorityVisible, false, "the configuration grant never exposes Core authority records");
-    assert.equal(configuration.rename, "EBUSY", "an App child process cannot replace the parent of Core authority records");
-    assert.equal(readFileSync(join(root, ".pi", "pinory", "authority.json"), "utf8"), "host-owned");
+    assert.equal(configuration.projectStateVisible, true, "project configuration permission includes project-local Pinory state");
+    assert.equal(configuration.rename, "EBUSY", "the App cannot replace .pi while its allocated data is mounted below it");
+    assert.equal(readFileSync(join(root, ".pi", "pinory", "project-state.json"), "utf8"), "project-owned");
     assert.equal(readFileSync(join(root, ".pi", "config-proof.json"), "utf8"), "allowed");
     assert.equal(projectContainers.status().find(entry => entry.project === root)?.name, container.name,
       "granting project configuration does not rebuild the project container");
@@ -160,39 +215,12 @@ test("real project environment supports concurrent sessions, reuse and independe
     assert.equal(surviving.code, 0, surviving.stderr); assert.equal(surviving.stdout.trim(), "survived");
     assert.equal(projectContainers.status().find(entry => entry.project === root)?.name, container.name);
 
-    const sharedRoot = mkdtempSync(join(appHomeDir, "pinory-shared-folder-"));
-    t.after(() => rmSync(sharedRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
-    mkdirSync(join(sharedRoot, ".pi"), { recursive: true });
-    writeFileSync(join(sharedRoot, "visible.txt"), "visible");
-    writeFileSync(join(sharedRoot, ".pi", "private.txt"), "private");
-    const shareTarget = sharedMountTarget(sharedRoot);
-    const sharedRead = await runner.run({ ...command("const fs=require('node:fs'),os=require('node:os');console.log(JSON.stringify({visible:fs.readFileSync(process.argv[1],'utf8'),private:fs.existsSync(process.argv[2]),userdataEntries:fs.readdirSync('/pinory/userdata').length,hostRootEntries:fs.readdirSync('/pinory/host-roots').length,interfaces:Object.keys(os.networkInterfaces())}))", appPrincipal),
-      arguments: ["-e", "const fs=require('node:fs'),os=require('node:os');console.log(JSON.stringify({visible:fs.readFileSync(process.argv[1],'utf8'),private:fs.existsSync(process.argv[2]),userdataEntries:fs.readdirSync('/pinory/userdata').length,hostRootEntries:fs.readdirSync('/pinory/host-roots').length,interfaces:Object.keys(os.networkInterfaces())}))",
-        shareTarget + "/visible.txt", shareTarget + "/.pi/private.txt"], readOnlyMounts: [{ source: sharedRoot, target: shareTarget }] });
-    assert.equal(sharedRead.code, 0, sharedRead.stderr);
-    assert.deepEqual(JSON.parse(sharedRead.stdout), { visible: "visible", private: true, userdataEntries: 0, hostRootEntries: 0, interfaces: ["lo"] });
-    assert.equal(existsSync(join(sharedRoot, ".git")), false, "readonly sharing must not create a missing path in the original");
-    writeFileSync(join(sharedRoot, ".git"), "gitdir: /private/repository");
-    const sharedMetadata = await runner.run({ ...command("", b),
-      arguments: ["-e", "const fs=require('node:fs');let git;try{git=fs.readFileSync(process.argv[1]+'/.git','utf8')}catch(e){if(!['EACCES','EPERM'].includes(e.code))throw e;git=''}console.log(JSON.stringify({private:fs.existsSync(process.argv[1]+'/.pi/private.txt'),git}))", shareTarget],
-      readOnlyMounts: [{ source: sharedRoot, target: shareTarget }] });
-    assert.equal(sharedMetadata.code, 0, sharedMetadata.stderr);
-    assert.deepEqual(JSON.parse(sharedMetadata.stdout), { private: true, git: "gitdir: /private/repository" }, "the selected shared directory is exposed as-is to the receiving project");
+    const sharedHostPath = join(dirname(root), basename(root) + "-other-project", "private.txt");
+    assert.throws(() => containerSourcePath(dirname(sharedHostPath),root),/当前项目容器已挂载的项目或运行资源/,
+      "shared host paths cannot become container mounts; extensions use the Core file API");
     const nestedNamespace = await runner.run(command("const r=require('node:child_process').spawnSync('/usr/bin/unshare',['--user','--map-root-user','true']);if(r.error)throw r.error;console.log(r.status)", appPrincipal));
     assert.equal(nestedNamespace.code, 0, nestedNamespace.stderr);
     assert.notEqual(nestedNamespace.stdout.trim(), "0", "an App cannot create a nested user namespace");
-    const sharedWrite = await runner.run({ ...command("const fs=require('node:fs');fs.writeFileSync(process.argv[1],'written-by-app');console.log(fs.existsSync(process.argv[2]))", appPrincipal),
-      arguments: ["-e", "const fs=require('node:fs');fs.writeFileSync(process.argv[1],'written-by-app');console.log(fs.existsSync(process.argv[2]))",
-        shareTarget + "/visible.txt", shareTarget + "/.pi/private.txt"], writableMounts: [{ source: sharedRoot, target: shareTarget }] });
-    assert.equal(sharedWrite.code, 0, sharedWrite.stderr);
-    assert.equal(sharedWrite.stdout.trim(), "true", "a writable share exposes its complete selected directory");
-    assert.equal(readFileSync(join(sharedRoot, "visible.txt"), "utf8"), "written-by-app", "authorized writes reach the original shared directory");
-    writeFileSync(join(sharedRoot, "late.txt"), "arrived after container start");
-    const sharedUpdate = await runner.run({ ...command("console.log(require('node:fs').readFileSync(process.argv[1],'utf8'))", b),
-      arguments: ["-e", "console.log(require('node:fs').readFileSync(process.argv[1],'utf8'))", shareTarget + "/late.txt"],
-      readOnlyMounts: [{ source: sharedRoot, target: shareTarget }] });
-    assert.equal(sharedUpdate.code, 0, sharedUpdate.stderr);
-    assert.equal(sharedUpdate.stdout.trim(), "arrived after container start", "new shared files are visible without restarting the project container");
     assert.equal(projectContainers.status().find(entry => entry.project === root)?.name, container.name);
 
     const changedPolicy = await runner.run({ ...command("console.log('new-policy')", b),
@@ -204,6 +232,7 @@ test("real project environment supports concurrent sessions, reuse and independe
     assert.equal(projectContainers.status().find(entry => entry.project === root)?.activeTasks, 1,
       "policy changes can run while a long-lived task remains connected");
   } finally {
+    projectContainers.setResourceBudgetProvider(() => undefined);
     await shmOwner?.terminate(); await long?.terminate(); await projectContainers.removeProject(root);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -297,6 +326,42 @@ test("root socket deployment keeps the task inside its reduced Supervisor bounda
     assert.notEqual(value.mount, 0, "the App cannot mount a filesystem");
     assert.equal(readFileSync(join(root, ".pi", "settings.json"), "utf8"), "{}");
     assert.equal(readFileSync(join(root, "root-supervisor-proof"), "utf8"), "ok");
+  } finally {
+    await projectContainers.removeProject(root);
+    rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("native Linux project owner can write bind-mounted files without gaining task capabilities", {
+  skip: process.platform !== "linux" || process.getuid?.() !== 0 ? "Requires a Linux root test harness to create a UID 1000 project"
+    : !available ? "No container runtime configured" : !testImage ? "Set PINORY_TEST_SUPERVISOR_IMAGE to an isolated test image" : false,
+  timeout: 60000
+}, async () => {
+  const parent = mkdtempSync(join(tmpdir(), "pinory-project-owner-"));
+  const root = join(parent, "workspace");
+  mkdirSync(join(root, ".pi"), { recursive: true });
+  writeFileSync(join(root, ".pi", "private.txt"), "not visible to the App");
+  chmodSync(parent, 0o755);
+  chmodSync(root, 0o700);
+  chownSync(root, 1000, 1000);
+  const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([root]) });
+  broker.addGrant({ scope: "session", sessionId: "owner-write", principalId: "fixture", capability: "process.exec", effect: "allow" });
+  const principal = createSystemPrincipal({ projectId: root, projectPath: root, sessionId: "owner-write",
+    chain: [{ kind: "user", id: "fixture" }, { kind: "app", id: "owner-fixture" }] });
+  try {
+    const result = await new ExecutionRunner(broker).run({ executable: "node", arguments: ["-e", [
+      "const fs=require('node:fs');fs.writeFileSync('owner-proof.txt','written by project owner');",
+      "console.log(JSON.stringify({uid:process.getuid(),gid:process.getgid(),privateSettings:fs.existsSync('/workspace/.pi/private.txt'),",
+      "caps:fs.readFileSync('/proc/self/status','utf8').match(/^CapEff:\\s*(.*)$/m)[1]}));"
+    ].join("")], cwd: root, principal, constraints: { runner: "isolated-strict", roots: [root], network: "deny",
+      containerImage: testImage!, timeoutMs: 30000 } });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { uid: 1000, gid: 1000, privateSettings: false, caps: "0000000000000000" });
+    const proof = join(root, "owner-proof.txt");
+    assert.equal(readFileSync(proof, "utf8"), "written by project owner");
+    assert.equal(statSync(proof).uid, 1000);
+    assert.equal(statSync(proof).gid, 1000);
+    assert.equal(statSync(root).uid, 1000, "the runner must not chown the host project");
   } finally {
     await projectContainers.removeProject(root);
     rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

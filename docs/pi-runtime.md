@@ -2,7 +2,7 @@
 
 Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai`、`pi-mcp`、`pi-codemode` 1.4.0，TypeBox 为 1.3.27。版本在 `package.json` 与 `pnpm-lock.yaml` 精确锁定；配套包升级必须一起验证，运行时不保留旧 Pi API 分支。
 
-`pi-coding-agent` 的发布包自带 `npm-shrinkwrap.json`；直接用 npm 安装可能形成包内副本。Pinory 使用 pnpm 12.16.1 与 `nodeLinker: hoisted`，让配套依赖共享锁定的物理包并保持 Windows 发布所需的平坦目录。不要手工删除依赖文件；安装和发布均以冻结的 pnpm 锁文件为准。
+`pi-coding-agent` 的发布包自带 `npm-shrinkwrap.json`；直接用 npm 安装可能形成包内副本。Pinory 使用 pnpm 12.18.0 与 `nodeLinker: hoisted`，让配套依赖共享锁定的物理包并保持 Windows 发布所需的平坦目录。不要手工删除依赖文件；安装和发布均以冻结的 pnpm 锁文件为准。
 
 ## 当前集成
 
@@ -51,13 +51,21 @@ Pi 1.4.0 的公开手动总结会先中止当前运行；自定义总结钩子�
 
 内置 App 通过宿主 API 调用 Agent，不应为此声明一套 Pi 内核依赖。运行依赖写在各包 `dependencies`；UI 源码构建依赖和仅用于类型检查的宿主 SDK 写在 `devDependencies`，不作为 App 的运行依赖分发。
 
-根项目同样分开运行依赖与开发依赖：Vite、TypeScript、Vue 类型检查器、Playwright 测试入口，以及已打包到前端资产中的 Vue、App Bridge、noVNC、Markdown 渲染器只供源码开发与构建。正式包使用 `--prod` 安装；浏览器自动准备仍保留真正使用的 `playwright-core`。内置渠道的 `qrcode-svg` 由根锁文件提供，不依赖源码目录里未跟踪的私有安装。`jszip` 不再作为宿主直接依赖声明；文件 App 的 DOCX 转换器 `mammoth` 仍会正常引入它，不能将这种间接依赖当作无用包删除。
+根项目同样分开运行依赖与开发依赖：Vite、TypeScript、React 类型、Playwright 测试入口，以及已打包到前端资产中的 App Bridge、noVNC、Markdown 渲染器属于开发与构建依赖。当前 React、React DOM、MobX 等仍在根运行依赖清单，独立冻结生产安装按实际清单验证；不能据前端已打包就声称这些依赖已删除。Vue 及其类型检查器已不在根清单和锁文件。正式包使用 `--prod` 安装；浏览器自动准备保留真正使用的 `playwright-core`。内置渠道的 `qrcode-svg` 由根锁文件提供。`mammoth` 会引入 `jszip`，不能将这种间接依赖当作无用包删除。App 私有依赖仍由自己的包管理。
 
 Codemode 使用 Pi 的进程内共享 Worker 限流，默认最多两个，排队最长 60 秒且可取消；名额在 Worker 实际退出后释放。宿主包装只提供权限、脱敏、工具并发门禁和用户等待处理。App/插件的业务 Worker、子进程与后台调度由宿主管理，是不同的资源生命周期，不能由 Codemode 限流替代。
 
 工具最终参数校验、输出截断的调用与结果配对、空白工具结果规范化和普通瞬时错误重试使用 Pi。宿主流守卫继续覆盖空流、缺少结束事件、缺失或重复工具 ID、异常历史、缓存统计与诊断，不增加另一套重跑已完成工具的重试循环。
 
 ## 新版入口取舍
+
+项目或全局第三方 `runtimeEntries` 的工厂、工具与回调在项目 Worker／隔离 Runner 中执行，可信代理只向原生 Pi 注册声明和转发已订阅回调；排序、聚合与工具循环继续由 Pi 执行。桥接不增加模型请求，也不转发逐 Token 事件。
+
+当前 JSON 子集支持：`registerTool` 的可序列化声明与异步执行／更新／取消；`registerCommand` 的名称、说明与异步处理；`pi.on` 的 `session_start`、`session_info_changed`、`session_tree`、`session_compact`、`session_compact_failed`、`session_shutdown`、`before_agent_start`、`context`、`agent_start`、`agent_end`、`agent_settled`、`turn_start`、`turn_end`、`tool_call`、`tool_result`、`input`。每个订阅独立注册到 Pi，退订按原生返回函数撤销。`before_agent_start` 的段落修改按顺序回写原生 sections。
+
+上下文仅提供当前执行 cwd、会话 ID／叶节点 ID／名称、安全模型元数据、活动／信任／用量快照，以及 `ui.notify`、`ui.setStatus` 和命令的 `waitForIdle`。`hasUI` 为 false；通知与状态操作在请求结束前完成，不保留过期回调权限。会话存储路径、模型凭据和完整注册表不传入 Worker。包含提示、消息或工具内容的事件，发送前通过现有 `sessions.history`／`agent-use` 权限检查；完整历史仍经公开 `sessions.list/read` 异步读取。
+
+完整同步 SessionManager（分支／投影／存储路径）、Provider 注册和头部、会话控制、嵌套 `executeTool`、TUI／renderer 与流式事件尚未代理，调用明确失败，不回退 Core 执行第三方代码。可信内置集成保留自己的原生 Pi 能力，不将上述子集宣传为完整 ExtensionAPI。
 
 | 能力 | 当前取舍 | 原因 |
 | --- | --- | --- |
@@ -69,6 +77,14 @@ Codemode 使用 Pi 的进程内共享 Worker 限流，默认最多两个，排�
 | Pi OAuth、凭据导出和完整 Provider 扩展入口 | 不复制到 Web UI | Pinory 已有模型配置和 Secret Provider/Broker；再加一套控制面会造成状态分叉，不会提升现有 Agent 能力。 |
 | TUI renderer、`outputPad` 和终端交互增强 | 不接入 | Pinory 使用自己的 Web 信息流，这些接口只服务 Pi TUI。 |
 | Prompt cache miss notice | 不显示为聊天消息 | 只增加可观测性和界面噪音，不减少 Token；现有用量统计已覆盖缓存读。 |
+
+## 会话资源回收
+
+Core 的会话所有者持有第三方 Pi Worker 的退出责任，不依赖某个包的最后一个 `session_shutdown` 回调才能清理。原生 Pi 仍按自己的顺序运行回调；Core 不增加第二个事件调度器，也不将回调代码放回宿主执行。会话关闭先拒绝新的普通调用并取消仍在运行的调用，关闭回调使用独立的退出信号。
+
+同一会话的所有包共用四秒协作退出期限，包括回调与协作 stop，不能逐包重新增加时间。到期取消关闭回调并回收所属执行资源；即使更早的原生订阅卡住、尚未调用包的退出回调，会话所有者仍清理这些 Worker。会话创建失败也清理已启动的包，一项失败不跳过其他包；重复关闭共用进行中的结果。实际进程退出由既有平台执行层完成。
+
+声明在 Worker 与 Core 接收边界共用同一校验：工具、事件与命令分别最多 128 项，重复身份、非法事件、命令和不可传输声明明确失败。这个登记检查不涉及目录扫描或逐 Token 处理，也不改变扩展的业务数据归属。
 
 ## 可选模型路由
 

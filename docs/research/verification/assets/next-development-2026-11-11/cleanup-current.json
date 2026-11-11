@@ -1,0 +1,24 @@
+{
+  "protectedContainer": "pinory-daa0613f-f8263bed21e30dd2d39d",
+  "protocolImageCleanupExit": 0,
+  "actions": [
+    {
+      "workspace": "/mnt/e/pinory-next-validation/20261111/runtime/Temp/pinory-test-data-7i8j06/runtime-home/Temp/pinory-codemode-hBNf6v/project",
+      "name": "/pinory-daa0613f-3b334ced66d30363dca1",
+      "kind": "container"
+    },
+    {
+      "name": "pinory-extension-data-daa0613f-3b334ced66d30363dca1",
+      "kind": "volume"
+    },
+    {
+      "workspace": "/mnt/e/pinory-next-validation/20261111/runtime/Temp/pinory-test-data-jM06LT/runtime-home/Temp/pinory-codemode-MyxQkj/project",
+      "name": "/pinory-daa0613f-dc26ccb659921f0b1759",
+      "kind": "container"
+    },
+    {
+      "name": "pinory-extension-data-daa0613f-dc26ccb659921f0b1759",
+      "kind": "volume"
+    }
+  ]
+}

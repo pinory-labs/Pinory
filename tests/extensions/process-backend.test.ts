@@ -17,7 +17,12 @@ const { writeProjectRuntimeSettings } = await import("../../app/core/project-set
 const { clearSecurityRuntime } = await import("../../app/core/security/runtime.ts");
 const { createMcpConnection } = await import("../../app/core/mcp-client.ts");
 const { callExtensionHttpApi } = await import("../../app/server/extension-server-api.ts");
-after(async () => { await disposeExtensionModules(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+after(async () => {
+  await disposeExtensionModules(); clearSecurityRuntime();
+  await (await import("../../app/core/security/audit.ts")).flushSecurityAuditLogs();
+  (await import("../../app/core/control-plane/index.ts")).closeControlPlane();
+  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 
 function fixture(name: string) {
   const projectDir = join(root, name), packagePath = join(projectDir, ".pi", "apps", "http-process-example");
@@ -66,6 +71,7 @@ test("Python: official MCP metadata does not start business; HTTP, Host API and 
     assert.equal(existsSync(starts), false, "MCP discovery must not launch a business process");
     const results = await Promise.all(Array.from({ length: 4 }, () => f.fetch("/state").then(response => response.json())));
     assert.equal(new Set(results.map(result => result.pid)).size, 1);
+    assert.equal(results[0].cwd, f.projectDir, "Business processes resolve relative paths from the project root");
     assert.equal(results[0].starts, 1); assert.equal(readFileSync(starts, "utf8"), "1");
     const context = await (await f.fetch("/host")).json();
     assert.equal(context.version, 1); assert.equal(context.extensionId, f.manifest.id); assert.equal(context.extensionKind, "app");
@@ -91,7 +97,7 @@ test("Python: official MCP metadata does not start business; HTTP, Host API and 
   } finally { await client.close(); await disposeExtensionModules(f.packagePath); }
 });
 
-test("closing the last App view releases its idle process and supervisor; reopening gets a new instance", async () => {
+test("closing an App view keeps the idle backend warm; explicit disposal starts a new instance", async () => {
   const f = fixture("close-view");
   const { openAppConnection, closeAppConnection } = await import("../../app/core/apps/service.ts");
   let view = openAppConnection(f.projectDir, "fixture", "http-process-example:main");
@@ -101,11 +107,18 @@ test("closing the last App view releases its idle process and supervisor; reopen
     const runtimeId = extensionModuleStatus(f.packagePath).instances[0]!.id;
     assert.ok(alive(first.pid));
     closeAppConnection(view.token);
+    assert.equal(extensionModuleStatus(f.packagePath).instances[0]?.id, runtimeId);
+    view = openAppConnection(f.projectDir, "fixture", "http-process-example:main");
+    const warm = await (await f.fetch("/state")).json();
+    assert.equal(warm.pid, first.pid);
+    assert.equal(warm.starts, 1);
+    closeAppConnection(view.token);
+    await disposeExtensionModules(f.packagePath);
     const deadline = Date.now() + 10000;
     while (alive(first.pid) || extensionModuleStatus(f.packagePath).instances.length || extensionModuleStatus(f.packagePath).retiring) {
-      assert.ok(Date.now() < deadline, "Closed App still owns a live backend: " + JSON.stringify({ alive: alive(first.pid), runtime: extensionModuleStatus(f.packagePath) })); await delay(25);
+      assert.ok(Date.now() < deadline, "Disposed App still owns a live backend: " + JSON.stringify({ alive: alive(first.pid), runtime: extensionModuleStatus(f.packagePath) })); await delay(25);
     }
-    // Reopen after natural retirement without a test-only forced disposal.
+    // A later explicit open starts a fresh process after disposal.
     view = openAppConnection(f.projectDir, "fixture", "http-process-example:main");
     const next = await (await f.fetch("/state")).json();
     assert.notEqual(next.pid, first.pid);
@@ -117,7 +130,7 @@ test("closing the last App view releases its idle process and supervisor; reopen
 test("invalid readiness stops its process, clears active state, and allows a later explicit retry", async () => {
   const f = fixture("bad-readiness");
   const raw = JSON.parse(readFileSync(join(f.packagePath, "app.json"), "utf8"));
-  raw.serverApis.business.process = { command: process.execPath, args: ["./bad.mjs"], readyTimeoutMs: 5000 };
+  raw.serverApis.business.process = { command: process.execPath, entry: "./bad.mjs", readyTimeoutMs: 5000 };
   writeFileSync(join(f.packagePath, "app.json"), JSON.stringify(raw));
   writeFileSync(join(f.packagePath, "bad.mjs"), "import {writeFileSync} from 'node:fs';import {join} from 'node:path';const data=JSON.parse(process.env.PINORY_DATA_DIRS).default;writeFileSync(join(data,'pid.txt'),String(process.pid));console.log('PINORY_READY {\"port\":0}');setInterval(()=>{},1000);");
   try {
@@ -191,8 +204,9 @@ test("Go: compiled native backend uses the same HTTP and Host API without Node s
     packageRoot: f.packagePath, dataRoot: join(root, "go-build"), layout: resolveRuntimeLayout(resolve(".")), env: process.env as Record<string, string> });
   await promisify(execFile)(selected.executable, ["build", "-o", exe, join(f.packagePath, "backend.go")], { env: { ...selected.env, CGO_ENABLED: "0" }, windowsHide: true, timeout: 120000 });
   const raw = JSON.parse(readFileSync(join(f.packagePath, "app.json"), "utf8"));
-  raw.serverApis.business.process = { command: "./backend{exe}" };
+  raw.serverApis.business.process = { entry: "backend{exe}" };
   writeFileSync(join(f.packagePath, "app.json"), JSON.stringify(raw));
+  rmSync(join(f.packagePath, "backend.py"));
   try {
     assert.deepEqual(await (await f.fetch("/calculate", { quantity: 5, unitPriceCents: 20 })).json(), { totalCents: 100 });
     assert.equal((await (await f.fetch("/host")).json()).extensionId, "http-process-example");
@@ -203,7 +217,7 @@ test("Go: compiled native backend uses the same HTTP and Host API without Node s
 test("business redirects stay on the public API route and never expose the loopback port", async () => {
   const f = fixture("redirects");
   const raw = JSON.parse(readFileSync(join(f.packagePath, "app.json"), "utf8"));
-  raw.serverApis.business.process = { command: process.execPath, args: ["./redirect.mjs"] };
+  raw.serverApis.business.process = { command: process.execPath, entry: "./redirect.mjs" };
   writeFileSync(join(f.packagePath, "app.json"), JSON.stringify(raw));
   writeFileSync(join(f.packagePath, "redirect.mjs"), `import {createServer} from 'node:http';
     const s=createServer((q,r)=>{

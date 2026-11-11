@@ -1,8 +1,7 @@
 import { resolve } from "node:path";
-import { hasSandboxAdapter, isStrictSandbox } from "./sandbox/registry.ts";
 import { randomUUID } from "node:crypto";
 import { pathInside, permissionOwner, principalFingerprint, resourceFingerprint } from "./resources.ts";
-import { permissionCategory, permissionSourceKey } from "../../shared/permission-categories.ts";
+import { permissionCategory, permissionSourceKey, permissionSourcesFromChain } from "../../shared/permission-categories.ts";
 import { redactSecurityResource, redactSecurityText } from "./audit.ts";
 import { extensionStorageAccess } from "./directory-access.ts";
 import { isBuiltin } from "../builtin-trust.ts";
@@ -10,7 +9,9 @@ import { agentResourceReadPath } from "../agent-resources.ts";
 import { installedPackageReadPath } from "../extension-code.ts";
 import { resourcesDir } from "../paths.ts";
 import { isManagedRuntimeInstallation } from "./managed-resources.ts";
-import { isHostControlPath, isProjectConfigPath, projectConfigAllowed } from "./project-config.ts";
+import { isProjectConfigPath, projectConfigAllowed } from "./project-config.ts";
+import { executionFileBinding } from "./execution-file-resource.ts";
+import { isHostPrivatePath } from "./host-private-files.ts";
 import type {
   AuthorizationResult,
   Capability,
@@ -42,6 +43,7 @@ const defaultEffects: Record<Capability, PermissionEffect> = {
   "app.load": "ask",
   "codemode.run": "ask",
   "agent.invoke": "ask",
+  "fs.share": "ask",
   "system.modify": "deny"
 };
 
@@ -85,6 +87,8 @@ export function evaluateCapabilityRequest(
   const applicableGrants = grants.filter((grant) => matchesGrant(grant, request, now));
   const category=permissionCategory(request.capability);
   const preference=category?policy.sourcePermissions?.[permissionSourceKey(permissionOwner(request))]?.[category]:undefined;
+  const deniedSource = category && permissionSourcesFromChain(request.principal.chain)
+    .find(source => policy.sourcePermissions?.[permissionSourceKey(source)]?.[category] === "deny");
   const pathResource = request.resource?.kind === "path" ? request.resource : undefined;
   const managedRuntimeInstallation = isManagedRuntimeInstallation(request);
   const unrestrictedLocalAgent = request.constraints?.unrestrictedLocalAgent === true;
@@ -97,11 +101,21 @@ export function evaluateCapabilityRequest(
 
   if (request.constraints?.readOnly && request.capability !== "fs.read") {
     reason = "本次任务仅允许读取资料";
+  } else if (request.resource?.kind === "execution-path" && (!executionFileBinding(request) || !["fs.read", "fs.write"].includes(request.capability))) {
+    reason = "执行环境文件引用无效或超出调用方权限";
   } else if (matchesAnyCapability(policy.hardDeny, request.capability)) {
     reason = "此能力属于安装级硬性禁止项";
-  } else if (request.principal.chain.some(ref => ref.kind === "app" || ref.kind === "plugin")
-    && pathResource && isHostControlPath(request.principal.projectPath, pathResource.path, request.capability === "fs.write", request.operation)) {
-    reason = "宿主授权与运行记录只能通过 Pinory 管理接口修改";
+  } else if (pathResource && isHostPrivatePath(pathResource.path, request.principal.projectPath)) {
+    reason = "宿主认证和授权数据只能通过受控接口使用";
+  } else if (deniedSource && !storageAccess) {
+    reason = "调用来源已被禁止使用这项能力，后续工具不能扩大权限";
+  } else if (request.capability === "secret.use") {
+    // An enabled credential category permits requesting a binding, not every account.
+    // Neither trusted mode nor a bundled helper can manufacture the user's binding.
+    const decision = resolveDecision(policy, rules.filter(rule => rule.effect !== "allow"),
+      applicableGrants.filter(grant => grant.effect === "deny" || Boolean(grant.resourceFingerprint)),
+      { ...request, approvalRequired: true }, preference === "deny" ? "deny" : undefined);
+    effect = decision.effect; reason = decision.reason;
   } else if (request.capability === "project.config") {
     effect = projectConfig ? "allow" : "deny";
     reason = projectConfig ? "已允许访问本项目配置" : "请先开启此扩展的“修改项目配置”权限";
@@ -115,7 +129,7 @@ export function evaluateCapabilityRequest(
   } else if (!unrestrictedLocalAgent && request.resource?.kind === "command" && request.resource.cwd
     && pathInside(resourcesDir, request.resource.cwd, request.principal.projectPath)) {
     reason = "System resources cannot be used as a writable command directory";
-  } else if (!managedRuntimeInstallation && pathResource && request.constraints?.roots && !storageAccess && !request.constraints.roots.some(root => pathInside(root, pathResource.path, request.principal.projectPath))) {
+  } else if (pathResource && request.constraints?.roots && !storageAccess && !request.constraints.roots.some(root => pathInside(root, pathResource.path, request.principal.projectPath))) {
     reason = "资源路径超出本次调用的文件范围";
   } else if (!unrestrictedLocalAgent && storageAccess === "read" && request.capability === "fs.write") {
     reason = "System extension data is read-only";
@@ -197,8 +211,9 @@ export function mergeConstraints(policy: SecurityPolicy, request: CapabilityRequ
   constraints.projectConfig = constraints.projectConfig !== false && projectConfigAllowed(request.principal.chain, policy.sourcePermissions);
   const policyBackend = policy.runner?.defaultBackend;
   if (policyBackend && !constraints.runner) constraints.runner = policyBackend;
-  if (policyBackend === "isolated-strict" && hasSandboxAdapter(constraints.runner ?? "") && !isStrictSandbox(constraints.runner ?? "")) {
-    // A caller-supplied local/cgroup/namespace backend cannot weaken a strict policy.
+  if (policyBackend === "isolated-strict") {
+    // Projects use one cross-platform isolation backend; callers cannot select
+    // a different sandbox implementation for individual tasks.
     constraints.runner = "isolated-strict";
   }
   if (policy.projectRoots?.length && !agentResourceReadPath(request) && !installedPackageReadPath(request)) {
@@ -284,7 +299,7 @@ function matchesPrincipal(pattern: string | string[], request: CapabilityRequest
 function matchesResourcePattern(pattern: string, request: CapabilityRequest): boolean {
   const resource = request.resource;
   if (!resource) return false;
-  const value = resource.kind === "path" ? resource.path
+  const value = resource.kind === "path" || resource.kind === "execution-path" ? resource.path
     : resource.kind === "command" ? resource.executable
       : resource.kind === "network" ? resource.host
         : resource.kind === "secret" ? `${resource.provider}:${resource.reference ?? ""}`

@@ -1,0 +1,25 @@
+{
+  "id": "pinory-standalone-web-example",
+  "name": "轻清单",
+  "version": "1.0.0",
+  "dataScopes": [
+    "project"
+  ],
+  "runtimeEntries": [],
+  "serverApis": {
+    "items": {
+      "transport": "http",
+      "entry": "./http.mjs",
+      "handler": "handleHttp"
+    }
+  },
+  "apps": [
+    {
+      "id": "list",
+      "label": "轻清单",
+      "entry": "./ui/index.html",
+      "connection": "page",
+      "instanceScope": "project"
+    }
+  ]
+}

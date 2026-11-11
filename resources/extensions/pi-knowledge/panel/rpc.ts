@@ -5,7 +5,7 @@ import type { KnowledgeStatus } from "../lib/types.ts";
 type PanelRequest = {
   method?: string;
   projectDir?: string;
-  agentDir?: string;
+  config?: Record<string, unknown>;
 };
 
 type PanelResult = {
@@ -27,9 +27,8 @@ process.stdout.write(JSON.stringify(result));
 
 async function handleRequest(request: PanelRequest): Promise<PanelResult> {
   const projectDir = readRequiredString(request.projectDir, "projectDir");
-  const agentDir = readRequiredString(request.agentDir, "agentDir");
   if (request.method === "status" || request.method === undefined) {
-    const config = loadConfig(projectDir, agentDir);
+    const config = loadConfig(projectDir, undefined, request.config);
     await ensureKnowledgeDirectories(config);
     return {
       status: "success",
@@ -38,7 +37,7 @@ async function handleRequest(request: PanelRequest): Promise<PanelResult> {
     };
   }
   if (request.method === "index") {
-    const config = loadConfig(projectDir, agentDir);
+    const config = loadConfig(projectDir, undefined, request.config);
     const result = await runKnowledgeIndex(config);
     return {
       status: "success",
@@ -47,7 +46,7 @@ async function handleRequest(request: PanelRequest): Promise<PanelResult> {
     };
   }
   if (request.method === "rebuild") {
-    const config = loadConfig(projectDir, agentDir);
+    const config = loadConfig(projectDir, undefined, request.config);
     const result = await runKnowledgeIndex(config, { force: true });
     return {
       status: "success",

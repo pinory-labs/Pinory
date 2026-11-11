@@ -96,7 +96,8 @@ test("plugin.load approval never grants browser.control and revocation cancels p
   try {
     const plugin = join(root, ".pi/extensions/caller"); mkdirSync(plugin, { recursive: true });
     writeFileSync(join(plugin, "plugin.json"), JSON.stringify({ id: "caller", name: "测试插件", version: "1" }));
-    writeFileSync(join(root, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { caller: { enabled: true } } }, pinory: { approvalMode: "manual" } }));
+    writeProjectRuntimeSettings(root, { approvalMode: "manual" });
+    writeFileSync(join(root, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { caller: { enabled: true } } } }));
     const runtime = getSecurityRuntime(root);
     runtime.broker.addGrant({ effect: "allow", scope: "permanent", capability: "plugin.load", principalId: "*" });
     const call = browserCall(root, "browser_environment", {}, { extensionId: "caller" });
@@ -196,14 +197,21 @@ test("browser operations obey their own denied capability before starting a Work
   } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test("global accounts reach the configured isolation backend without a separate scope prohibition", async () => {
+test("global accounts reach the configured isolation backend without a separate scope prohibition", async t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-global-"));
   try {
+    const { dockerAdapter } = await import("../../core/security/sandbox/docker.ts");
+    let reachedBackend = false;
+    t.mock.method(dockerAdapter, "start", async () => {
+      reachedBackend = true;
+      throw new RunnerUnavailableError("container", "controlled backend failure");
+    });
     mkdirSync(join(root, ".pi"));
     writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "pinory-browser": { enabled: true } } } }));
     writeProjectRuntimeSettings(root, { executionMode: "project-isolated", approvalMode: "off" });
     await assert.rejects(withSecurityContext({ projectDir: root, constraints: { runner: "windows-sandbox" } },
       () => browserCall(root, "account_list", { accountScope: "global" })),
-      (error: unknown) => error instanceof RunnerUnavailableError && error.backend === "windows-sandbox");
+      (error: unknown) => error instanceof RunnerUnavailableError && error.backend === "container");
+    assert.equal(reachedBackend, true, "global account access must reach the ordinary isolation backend");
   } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
 });

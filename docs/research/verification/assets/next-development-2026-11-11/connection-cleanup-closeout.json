@@ -1,0 +1,14 @@
+{
+  "status": "retained-delete-blocked",
+  "reason": "Automatic approval review rejected the cleanup command as blocked by policy; no deletion ran",
+  "emptyUnreferencedVolume": "pinory-extension-data-daa0613f-e401a1b782200f021a23",
+  "staleFixture": "E:/pinory-next-validation/20261111/runtime/Temp/pinory-test-data-c6lqkw",
+  "volumeWasEmptyAtInspection": true,
+  "activeTestRootPreserved": "pinory-test-data-co8Pae",
+  "protectedProjects": [
+    "0d780926b1920c94257d",
+    "ca0a4516aa46ae2e60d3",
+    "f8263bed21e30dd2d39d"
+  ],
+  "checkedAt": "2026-11-11T13:52:12.6760937+08:00"
+}

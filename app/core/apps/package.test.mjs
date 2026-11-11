@@ -120,8 +120,8 @@ test("both real App packages discover and execute independently in global and pr
     server.listen(0, "127.0.0.1"); await once(server, "listening");
     const base = `http://127.0.0.1:${server.address().port}`;
     try {
-      const upload = await fetch(base + "/?operation=upload", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "packaged-" + scope + ".txt", directory: "", contentBase64: Buffer.from("Movable App").toString("base64") }) });
+      const upload = await fetch(base + "/?operation=upload&directory=&name=packaged-" + scope + ".txt", {
+        method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: Buffer.from("Movable App") });
       assert.equal(upload.status, 200, await upload.text());
       const preview = await fetch(base + "/?operation=preview&path=packaged-" + scope + ".txt");
       assert.equal(preview.status, 200); assert.match(JSON.stringify(await preview.json()), /Movable App/);

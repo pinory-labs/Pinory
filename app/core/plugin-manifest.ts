@@ -471,14 +471,20 @@ function readServerApis(value: unknown, kind: "app" | "plugin"): Record<string, 
     if (!normalizedApiId || !isRecord(rawApi)) continue;
     if (rawApi.process !== undefined) {
       const item = rawApi.process;
-      if (!isRecord(item) || !readNonEmptyString(item.command) || rawApi.entry || rawApi.handler || rawApi.websocket !== undefined || rawApi.transport !== "http"
-        || Object.keys(item).some(key => !["command", "args", "env", "environment", "readyTimeoutMs"].includes(key))
+      const entry = isRecord(item) ? readNonEmptyString(item.entry) : undefined;
+      const command = isRecord(item) ? readNonEmptyString(item.command) : undefined;
+      const environment = isRecord(item) ? readRuntimeEnvironment(item.environment) : undefined;
+      if (!isRecord(item) || !entry || !isPackageRelativeEntry(entry)
+        || item.command !== undefined && !command
+        || /\{(?:platform|arch|exe)\}/.test(entry) && (command !== undefined || environment !== undefined)
+        || rawApi.entry || rawApi.handler || rawApi.websocket !== undefined || rawApi.transport !== "http"
+        || Object.keys(item).some(key => !["entry", "command", "args", "env", "environment", "readyTimeoutMs"].includes(key))
         || item.args !== undefined && (!Array.isArray(item.args) || item.args.some(arg => typeof arg !== "string"))
         || item.env !== undefined && (!isRecord(item.env) || Object.values(item.env).some(value => typeof value !== "string"))
         || item.readyTimeoutMs !== undefined && (!Number.isSafeInteger(item.readyTimeoutMs) || Number(item.readyTimeoutMs) < 100 || Number(item.readyTimeoutMs) > 300000)) throw new Error("Invalid HTTP process backend: " + apiId);
       result[normalizedApiId] = { entry: kind === "app" ? "app.json" : "plugin.json", handler: "", transport: "http",
-        process: { command: String(item.command), args: readStringArray(item.args), env: readStringRecord(item.env),
-          environment: readRuntimeEnvironment(item.environment), readyTimeoutMs: item.readyTimeoutMs as number | undefined } };
+        process: { entry, ...(command ? { command } : {}), args: readStringArray(item.args), env: readStringRecord(item.env),
+          environment, readyTimeoutMs: item.readyTimeoutMs as number | undefined } };
       continue;
     }
     const entry = readNonEmptyString(rawApi.entry);
@@ -709,6 +715,12 @@ function readStringArray(value: unknown): string[] {
 
 function readNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+function isPackageRelativeEntry(value: string): boolean {
+  if (!value || value.startsWith("/") || value.includes("\\") || /^[A-Za-z]:/.test(value)) return false;
+  const segments = value.replace(/^\.\//, "").split("/");
+  return segments.length > 0 && segments.every(segment => segment.length > 0 && segment !== "." && segment !== "..");
 }
 
 function toJsonValue(value: unknown): JsonValue | undefined {

@@ -6,11 +6,15 @@ const tool = { name: "read", description: "Read business data", inputSchema: { t
 const adapter = { transport: "streamable-http", protocolVersion: "2026-07-28", adapter: { api: "business", tools: [tool] } };
 test("App and plugin share language-neutral backends and explicit MCP mappings; invalid mixed or expanding declarations fail", () => {
   for (const kind of ["app", "plugin"] as const) {
-    const raw = { id: "fixture", serverApis: { business: { transport: "http", process: { command: "./bin/backend-{platform}-{arch}{exe}" } } }, mcp: { servers: { main: adapter } } };
+    const raw = { id: "fixture", serverApis: { business: { transport: "http", process: { entry: "./bin/backend-{platform}-{arch}{exe}" } } }, mcp: { servers: { main: adapter } } };
     const manifest = parseExtensionManifest(raw, "/fixture", kind);
-    assert.equal(manifest.serverApis.business?.process?.command, "./bin/backend-{platform}-{arch}{exe}");
+    assert.equal(manifest.serverApis.business?.process?.entry, "./bin/backend-{platform}-{arch}{exe}");
     assert.equal(manifest.mcp?.servers.main?.adapter?.tools[0]?.path, "/read");
     assert.throws(() => parseExtensionManifest({ ...raw, serverApis: { business: { ...raw.serverApis.business, entry: "index.js" } } }, "/fixture", kind), /Invalid HTTP process/);
+    assert.throws(() => parseExtensionManifest({ ...raw, serverApis: { business: { transport: "http", process: { command: "python", args: ["./backend.py"] } } } }, "/fixture", kind), /Invalid HTTP process/);
+    for (const entry of ["../outside.py", "/absolute.py", "C:/outside.exe", "folder\\backend.py"]) {
+      assert.throws(() => parseExtensionManifest({ ...raw, serverApis: { business: { transport: "http", process: { entry } } } }, "/fixture", kind), /Invalid HTTP process/);
+    }
     assert.throws(() => parseExtensionManifest({ ...raw, serverApis: {} }, "/fixture", kind), /declared HTTP/);
     assert.throws(() => parseExtensionManifest({ ...raw, mcp: { servers: { main: { ...adapter, url: "https://outside.invalid" } } } }, "/fixture", kind), /Invalid MCP/);
     assert.throws(() => parseExtensionManifest({ ...raw, mcp: { servers: { main: { ...adapter, adapter: { api: "business", tools: [{ ...tool, path: "//outside.invalid" }] } } } } }, "/fixture", kind), /Invalid MCP adapter tool/);
@@ -40,7 +44,7 @@ test("environment languages are open; custom archives require pinned safe assets
 
 test("background HTTP callbacks reference declared APIs; invalid paths and mixed adapters fail", () => {
   for (const kind of ["app", "plugin"] as const) {
-    const base = { id: "fixture", serverApis: { business: { transport: "http", process: { command: "python", args: ["./backend.py"] } } } };
+    const base = { id: "fixture", serverApis: { business: { transport: "http", process: { command: "python", entry: "./backend.py" } } } };
     const parse = (service: unknown) => parseExtensionManifest({ ...base, projectServices: { work: service } }, "/fixture", kind);
     const scheduled = { api: "business", mode: "scheduled", start: "/register", run: "/run" };
     assert.equal(parse(scheduled).projectServices.work?.api, "business");

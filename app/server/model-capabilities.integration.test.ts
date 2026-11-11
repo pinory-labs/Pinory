@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { ownerClient } from "../../tests/fixtures/owner-client.ts";
 
 test("HTTP functional-model save preserves capabilities, removes preferences and validates metadata", { timeout: 30_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-capability-http-"));
@@ -41,6 +42,7 @@ test("HTTP functional-model save preserves capabilities, removes preferences and
   try {
     await ready;
     const origin = `http://127.0.0.1:${port}`;
+    const fetch = await ownerClient(origin);
     const before = await (await fetch(`${origin}/api/models-config`)).json();
     const groups = before.capabilityModels;
     const model = groups.videoGeneration.models[0];

@@ -15,15 +15,3 @@ export function projectConfigAllowed(chain: readonly PrincipalRef[], preferences
 export function isProjectConfigPath(projectDir: string | undefined, path: string): boolean {
   return Boolean(projectDir && pathInside(join(projectDir, ".pi"), path, projectDir));
 }
-
-/** Authorization records belong to Core, even when an extension may edit .pi.
- * Writes to a parent could otherwise remove or replace those records as well.
- */
-export function isHostControlPath(projectDir: string | undefined, path: string, write = false, operation?: string): boolean {
-  if (!projectDir) return false;
-  const root = join(projectDir, ".pi", "pinory");
-  // Directory previews ask whether children can be created. Removing/replacing
-  // the directory is a separate write, checked again by the mutation handler.
-  const replacesDirectory = write && operation !== "workspace.inspect" && operation !== "workspace.locations";
-  return pathInside(root, path, projectDir) || replacesDirectory && pathInside(path, root, projectDir);
-}

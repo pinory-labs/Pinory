@@ -1,0 +1,9 @@
+.runner-setup{margin-top:12px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:8px;padding:10px 12px}
+.runner-setup summary{cursor:pointer;font-size:13px}
+.runner-setup summary span{margin-left:8px;color:#7b8492;font-size:12px}
+.runner-setup-body{display:grid;gap:12px;padding-top:12px;font-size:13px;min-width:0}
+.runner-setup .advanced-settings{border-top:1px solid color-mix(in srgb,currentColor 12%,transparent);padding-top:10px}
+.runner-setup p{margin:0}
+.runner-setup button{justify-self:start;cursor:pointer}
+.runner-setup small{overflow-wrap:anywhere;color:#7b8492}
+.runner-setup .error{color:#c63d35}

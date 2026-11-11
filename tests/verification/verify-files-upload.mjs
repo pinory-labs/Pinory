@@ -1,3 +1,5 @@
+import { ownerClient } from "./control-plane.mjs";
+let fetch = globalThis.fetch;
 // Build the Files UI first. Isolated real host, sandboxed iframe and native file drops; no model requests.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -14,7 +16,6 @@ const root = mkdtempSync(join(tmpdir(), 'pinory-files-upload-')), project = join
 mkdirSync(join(project, 'docs'), { recursive: true });
 writeFileSync(join(project, 'docs/note.txt'), 'Original preview');
 const env = isolatedEnvironment(root);
-writeFileSync(join(root, 'home/.pi/web-auth.json'), JSON.stringify({ mode: 'none' }));
 let child, browser, page, frame, logs = '';
 const errors = [], checks = [];
 function check(label) { checks.push(label); console.log('PASS', label); }
@@ -33,9 +34,10 @@ try {
   child.stdout.on('data', data => { logs += data; }); child.stderr.on('data', data => { logs += data; });
   await eventually(async () => {
     assert.equal(child.exitCode, null, logs);
-    try { return (await fetch(origin + '/api/health', { signal: AbortSignal.timeout(1000) })).ok; } catch { return false; }
+    try { return (await fetch(origin + '/api/auth/status', { signal: AbortSignal.timeout(1000) })).ok; } catch { return false; }
   }, 'isolated server started');
-  const permissionProjectId = await grantProjectManagementScope(origin);
+  fetch = await ownerClient(origin);
+  const permissionProjectId = await grantProjectManagementScope(origin, fetch);
   const registered = await fetch(origin + '/api/projects', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: project, name: 'Upload fixture', permissionProjectId }) });
   assert.equal(registered.status, 200); const { project: definition } = await registered.json();
   const policy = await fetch(origin + '/api/project-runtime-settings', { method: 'PATCH', headers: { 'content-type': 'application/json' },
@@ -44,6 +46,7 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.PINORY_TEST_CHROME ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe',
     args: ['--host-resolver-rules=MAP pinory-upload-http 127.0.0.1', '--no-proxy-server'] });
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  await fetch.addBrowserSession(context);
   await context.addInitScript(id => { if (window === window.top) localStorage.setItem('pinory.activeProjectId', id); }, definition.id);
   page = await context.newPage(); page.setDefaultTimeout(25000); page.on('pageerror', error => errors.push(error.message));
   await page.goto(browserOrigin, { waitUntil: 'domcontentloaded' });

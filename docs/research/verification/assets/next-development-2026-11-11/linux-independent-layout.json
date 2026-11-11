@@ -1,0 +1,8 @@
+{
+  "platform": "linux",
+  "node": "v22.21.1",
+  "independentProductionDependencies": true,
+  "outsideLinks": [],
+  "sourceTreePresent": false,
+  "scope": "WSL native ext4 Linux release; not installer or macOS acceptance"
+}

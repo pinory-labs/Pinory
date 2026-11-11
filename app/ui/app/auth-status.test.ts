@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readAuthStatus } from "./auth-status.ts";
 
-const authenticated = { required: true, authenticated: true, mode: "password", localBypass: false };
+const authenticated = { required: true, authenticated: true, initialized: true, setupCodeRequired: false };
 
 function pendingUntilAborted(init?: RequestInit): Promise<Response> {
   return new Promise((_resolve, reject) => {

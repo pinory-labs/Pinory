@@ -1,0 +1,119 @@
+{
+  "provider": "newapi",
+  "model": "gpt-6.1-sol",
+  "requests": 3,
+  "statuses": [
+    200,
+    200,
+    200
+  ],
+  "wireUsage": [
+    [
+      {
+        "completion_tokens": 2,
+        "prompt_tokens": 4152,
+        "total_tokens": 4154,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      }
+    ],
+    [
+      {
+        "completion_tokens": 2,
+        "prompt_tokens": 4171,
+        "total_tokens": 4173,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      }
+    ],
+    [
+      {
+        "completion_tokens": 2,
+        "prompt_tokens": 4192,
+        "total_tokens": 4194,
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      }
+    ]
+  ],
+  "rows": [
+    {
+      "durationMs": 2257,
+      "usage": {
+        "input": 4152,
+        "output": 2,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0,
+        "totalTokens": 4154,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        },
+        "cacheStatus": "unknown"
+      }
+    },
+    {
+      "durationMs": 2311,
+      "usage": {
+        "input": 4171,
+        "output": 2,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0,
+        "totalTokens": 4173,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        },
+        "cacheStatus": "unknown"
+      }
+    },
+    {
+      "durationMs": 1851,
+      "usage": {
+        "input": 4192,
+        "output": 2,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "reasoning": 0,
+        "totalTokens": 4194,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        },
+        "cacheStatus": "unknown"
+      }
+    }
+  ],
+  "prefixes": [
+    {
+      "identicalPrefix": true,
+      "identicalTools": true,
+      "identicalCacheKey": true
+    },
+    {
+      "identicalPrefix": true,
+      "identicalTools": true,
+      "identicalCacheKey": true
+    }
+  ],
+  "total": {
+    "input": 12515,
+    "read": 0,
+    "write": 0
+  },
+  "cacheReadRate": null
+}

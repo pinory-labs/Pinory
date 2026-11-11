@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import vue from "@vitejs/plugin-vue";
+import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { createServer } from "vite";
 import { chromium } from "playwright";
 
@@ -14,24 +14,25 @@ const fixtureRoot = mkdtempSync(join(tmpdir(), "pinory-uninstall-ui-"));
 const reportRoot = verificationReport();
 mkdirSync(reportRoot, { recursive: true });
 const sourceUrl = path => `/@fs/${join(repo, path).replaceAll("\\", "/")}`;
-writeFileSync(join(fixtureRoot, "index.html"), '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="app"></div><script type="module" src="/main.js"></script></body></html>');
-writeFileSync(join(fixtureRoot, "main.js"), `
-import { createApp, ref } from 'vue';
-import Dialog from '${sourceUrl("app/ui/components/ExtensionUninstallDialog.vue")}';
+writeFileSync(join(fixtureRoot, "index.html"), '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="app"></div><script type="module" src="/main.tsx"></script></body></html>');
+writeFileSync(join(fixtureRoot, "main.tsx"), `
+import { StrictMode, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ExtensionUninstallDialog as Dialog } from '${sourceUrl("app/ui/react/ExtensionUninstallDialog.tsx")}';
 import '${sourceUrl("app/ui/styles.css")}';
-createApp({ components: { Dialog }, setup() {
-  const opened = ref(false), result = ref('');
-  return { opened, result, request: window.fixtureRequest,
-    close: () => { opened.value = false; result.value = 'closed'; },
-    completed: (request, warning) => { opened.value = false; result.value = JSON.stringify({ request, warning }); } };
-}, template: '<button @click="opened=true">开始卸载</button><output>{{ result }}</output><Dialog v-if="opened" :request="request" @close="close" @completed="completed" />' }).mount('#app');
+function Fixture() {
+  const [opened, setOpened] = useState(false), [result, setResult] = useState('');
+  return <><button onClick={() => setOpened(true)}>开始卸载</button><output>{result}</output>{opened && <Dialog request={window.fixtureRequest}
+    onClose={() => { setOpened(false); setResult('closed'); }}
+    onCompleted={(request, warning) => { setOpened(false); setResult(JSON.stringify({ request, warning })); }} />}</>;
+}
+createRoot(document.querySelector('#app')).render(<StrictMode><Fixture /></StrictMode>);
 `);
 const report = { viewports: [], errors: [], passed: false };
 let server, browser;
 try {
-  server = await createServer({ configFile: false, root: fixtureRoot, plugins: [vue()],
-    resolve: { alias: { vue: join(repo, "node_modules/vue/dist/vue.esm-bundler.js") }, dedupe: ["vue"] },
-    optimizeDeps: { noDiscovery: true, include: [] },
+  server = await createServer({ configFile: false, root: fixtureRoot, plugins: hostUiPlugins(),
+    optimizeDeps: { noDiscovery: true, include: ["react", "react-dom/client"] },
     server: { host: "127.0.0.1", port: 0, fs: { allow: [repo, fixtureRoot] } }, logLevel: "error" });
   await server.listen();
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;

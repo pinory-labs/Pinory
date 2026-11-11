@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 import { recordExecutionAudit } from "./execution-audit.ts";
 import { readProjectRuntimeSettings, type ProjectRuntimeSettings } from "./project-settings.ts";
-import { createSystemPrincipal } from "./security/broker.ts";
+import { createProjectPrincipal } from "./security/project-principal.ts";
 import { evaluateCapabilityRequest, findDangerousCommandReason as findSecurityDangerousCommandReason } from "./security/policy.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
@@ -20,8 +20,10 @@ import { agentResourceReadPath, copyAgentResourceRead } from "./agent-resources.
 import { markInstalledPackageRead, installedPackageReadPath, installedExtensionPackagePath, copyInstalledPackageRead, verifiedExtensionPackage } from "./extension-code.ts";
 import { isStrictSandbox } from "./security/sandbox/registry.ts";
 import { isManagedRuntimeInstallation, markManagedRuntimeInstallation } from "./security/managed-resources.ts";
-import { isHostControlPath, isProjectConfigPath, projectConfigAllowed } from "./security/project-config.ts";
+import { isProjectConfigPath, projectConfigAllowed } from "./security/project-config.ts";
 import { readSourcePermissions } from "./security/source-permissions.ts";
+import { copyExecutionFile, executionFileBinding } from "./security/execution-file-resource.ts";
+import { isHostPrivatePath } from "./security/host-private-files.ts";
 
 export type { ApprovalMode } from "../shared/permission-categories.ts";
 export { EXECUTION_CAPABILITIES, isExecutionCapability } from "../shared/execution-capabilities.ts";
@@ -91,6 +93,9 @@ export function evaluateExecutionRequest(
 ): ExecutionDecision {
   checkCollaborationContext(currentSecurityContext());
   request = applyExtensionStorageBoundary(request, settings);
+  if (request.resourceKind === "execution-path" && (settings.executionMode !== "project-isolated"
+    || !["file-read", "file-write"].includes(request.capability) || !executionFileBinding(request)))
+    return { effect: "deny", reason: "执行环境文件引用无效或超出调用方权限" };
   if (request.constraints?.readOnly && !["file-read"].includes(request.capability)) {
     return { effect: "deny", reason: "本次协作只允许读取资料，不能修改、执行代码或调用未经验证的工具" };
   }
@@ -110,6 +115,7 @@ export function evaluateExecutionRequest(
 
   if (request.resource && isPathResource(request)) {
     const resolved = resolve(request.projectDir, request.resource);
+    if (isHostPrivatePath(resolved)) return { effect: "deny", reason: "宿主认证和授权数据只能通过受控接口使用" };
     const managedRuntimeInstallation = isManagedRuntimeInstallation({ ...request, resource: resolved });
     const systemRoot = extensionDataRoot(resourcesDir, request.extensionId ?? principalExtensionId(request), request.extensionKind);
     if (request.capability === "file-write" && request.constraints?.unrestrictedLocalAgent !== true
@@ -124,11 +130,6 @@ export function evaluateExecutionRequest(
     // tree. Unrestricted local Agent access is derived by the host above.
     if (request.capability === "file-write" && request.constraints?.unrestrictedLocalAgent !== true && pathInside(resourcesDir, resolved)) {
       return { effect: "deny", reason: "System resources are read-only" };
-    }
-    if ((request.chain?.some(ref => ref.kind === "app" || ref.kind === "plugin")
-      || request.extensionKind === "app" || request.extensionKind === "plugin")
-      && isHostControlPath(request.projectDir, resolved, request.capability === "file-write", request.operation)) {
-      return { effect: "deny", reason: "宿主授权与运行记录只能通过 Pinory 管理接口修改" };
     }
     if (isOwnDataOperation(request)) return { effect: "allow" };
     if (isProjectConfigPath(request.projectDir, resolved) && request.constraints?.projectConfig === false
@@ -387,12 +388,10 @@ export function findDangerousCommandReason(command: string): string | undefined 
 
 function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntimeSettings, reason?: string): CapabilityRequest {
   const capability = mapCapability(request.capability);
-  const principal = createSystemPrincipal({
-    projectId: request.projectDir,
-    projectPath: request.projectDir,
+  const principal = createProjectPrincipal(request.projectDir, {
     sessionId: request.sessionId,
     taskId: request.taskId,
-    chain: request.chain ?? [{ kind: "project", id: request.projectDir },
+    chain: request.chain ?? [
       ...(request.extensionId ? [{ kind: request.extensionKind ?? "plugin" as const, id: request.extensionId }] : [{ kind: "runtime" as const, id: "pinory-runtime" }])]
   });
   let resource: ResourceSelector | undefined;
@@ -405,6 +404,9 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
     resource = { kind: "network", host: request.networkHost, direction: "outbound" };
   } else if (request.resource) {
     switch (request.resourceKind) {
+      case "execution-path":
+        resource = { kind: "execution-path", path: request.resource, access: capability === "fs.read" ? "read" : "write" };
+        break;
       case "mcp":
         resource = { kind: "mcp", server: request.resource };
         break;
@@ -454,7 +456,7 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
   const markedCapabilityRequest = isManagedRuntimeInstallation(request)
     ? markManagedRuntimeInstallation(capabilityRequest) as CapabilityRequest
     : capabilityRequest;
-  const withResourceRead = copyInstalledPackageRead(request, copyAgentResourceRead(request, markedCapabilityRequest));
+  const withResourceRead = copyExecutionFile(request, copyInstalledPackageRead(request, copyAgentResourceRead(request, markedCapabilityRequest)));
   return isBuiltin(request) ? markBuiltin(withResourceRead) : withResourceRead;
 }
 
@@ -503,6 +505,7 @@ function mapCapability(capability: ExecutionCapability): Capability {
   switch (capability) {
     case "browser-control": return "browser.control";
     case "file-read": return "fs.read";
+    case "file-sharing": return "fs.share";
     case "file-write": return "fs.write";
     case "command-execute": return "process.exec";
     case "network-access": return "net.connect";
@@ -518,6 +521,7 @@ function mapCapability(capability: ExecutionCapability): Capability {
 }
 
 function requiresApproval(request: ExecutionRequest): boolean {
+  if (request.capability === "file-sharing") return true;
   return request.capability === "browser-control" || request.usesSecret === true
     || request.capability === "file-write" || request.capability === "command-execute"
     || request.capability === "network-access" || request.capability === "mcp-start" || request.capability === "mcp-invoke"

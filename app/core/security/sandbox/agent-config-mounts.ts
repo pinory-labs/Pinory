@@ -6,6 +6,7 @@ import { sandboxLayout } from "./registry.ts";
 import type { ExecutionConstraints } from "../types.ts";
 import type { RunnerBackend, SandboxMount } from "./types.ts";
 import { pathInside } from "../resources.ts";
+import { promptFileNames } from "../../../shared/prompt-settings.ts";
 
 /** File scope governs global configuration; installed system resources are always read-only. */
 export function planAgentConfigMounts(backend: RunnerBackend, constraints: ExecutionConstraints, projectDir?: string, projectTarget = "/workspace") {
@@ -14,9 +15,14 @@ export function planAgentConfigMounts(backend: RunnerBackend, constraints: Execu
     return { readOnlyMounts, writableMounts };
   const mapped = sandboxLayout(backend).filesystem === "mapped";
   const projectPaths = mapped && projectDir ? ExecutionPathMapper.forProject(projectDir, "mapped", projectTarget) : undefined;
-  for (const [source, target, writable] of [[agentDir, "/pinory/global-agent", constraints.globalAccess === "write"],
-    [resourcesDir, "/pinory/system", false]] as const) {
+  const publicEntries = [...new Set([...Object.values(promptFileNames).flat(), "apps", "extensions", "skills", "prompts", "themes"])];
+  const inputs: Array<readonly [string, string, boolean]> = [
+    ...publicEntries.map(name => [resolve(agentDir, name), `/pinory/global-agent/${name}`, constraints.globalAccess === "write" && !["apps", "extensions"].includes(name)] as const),
+    [resourcesDir, "/pinory/system", false]
+  ];
+  for (const [source, target, writable] of inputs) {
     if (!existsSync(source)) continue;
+    if (lstatSync(source).isSymbolicLink()) throw new Error(`全局公共资源不能通过链接扩大执行视图：${source}`);
     (writable ? writableMounts : readOnlyMounts).push({ source, target: mapped ? target : source });
     if (mapped && projectDir && pathInside(resolve(projectDir), source)) {
       const path = projectPaths?.mapPath(resolve(source), "host", "execution");

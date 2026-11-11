@@ -2,6 +2,8 @@ node_modules
 resources/extensions/mempalace
 /runtime
 userdata
+/.pi
+docs/research
 docker-data
 release
 dist

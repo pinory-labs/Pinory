@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { projectMcpPlanDir } from "./paths.ts";
+import { mcpPlanFileForCwd } from "./paths.ts";
+export { mcpPlanFileForCwd } from "./paths.ts";
 import { readCachedMcpTools } from "./mcp-cache.ts";
-import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
+import { discoverExtensionResources, extensionConfigState, type ExtensionResource } from "./extension-discovery.ts";
 import { resolvePluginSecrets } from "./plugin-manifest.ts";
 import { pathKey } from "./path-utils.ts";
 import { listProjects } from "./project-store.ts";
@@ -46,12 +47,15 @@ export async function collectMcpServerPlans(options: {
   settingsManager: SettingsManager;
   includeCachedTools?: boolean;
   includeDisabled?: boolean;
+  settingsAlreadyLoaded?: boolean;
+  resources?: readonly ExtensionResource[];
 }): Promise<McpServerPlan[]> {
-  await options.settingsManager.reload();
+  if (!options.settingsAlreadyLoaded) await options.settingsManager.reload();
   const plans: McpServerPlan[] = [];
   const projectId = listProjects().find((project) => pathKey(project.path) === pathKey(options.cwd))?.id;
 
-  for (const resource of discoverExtensionResources(options)) {
+  for (const resource of options.resources ?? discoverExtensionResources({ cwd: options.cwd, agentDir: options.agentDir,
+    includeDisabled: options.includeDisabled })) {
     const manifest = resource.manifest;
     if (!manifest.mcp?.servers) continue;
     const pluginConfig = extensionConfigState(options.cwd, options.agentDir, resource).effective;
@@ -139,11 +143,6 @@ function isAbsoluteLike(pathValue: string): boolean {
 
 function sanitizeToolSegment(value: string): string {
   return value.trim().replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "server";
-}
-
-export function mcpPlanFileForCwd(cwd: string): string {
-  const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
-  return join(projectMcpPlanDir(cwd), `${hash}.json`);
 }
 
 export function readMcpRuntimePlan(cwd: string): McpRuntimePlan | undefined {

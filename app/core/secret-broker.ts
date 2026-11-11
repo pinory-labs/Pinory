@@ -220,7 +220,8 @@ export class SecretBroker {
   }
 
   getPending(projectId: string, requestId: string): SecretBrokerPendingRequest {
-    return toPendingSnapshot(this.readPendingForProject(projectId, requestId));
+    const request = this.readPendingForProject(projectId, requestId);
+    return { ...toPendingSnapshot(request), approvalFields: [...new Set(this.bindingRequests(request).map(row => row.field))] };
   }
 
   createPending(token: string, input: unknown): SecretBrokerPendingRequest {
@@ -281,25 +282,54 @@ export class SecretBroker {
         else request.confirmed = effect === "allow" || request.approvalScope === "once" && request.confirmed;
       }
     }
-    return [...this.pending.values()]
+    const visible = [...this.pending.values()]
       .filter((request) => request.projectId === projectId && !request.confirmed)
       .map(toPendingSnapshot)
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    const groups = new Map<string, SecretBrokerPendingRequest>();
+    for (const row of visible) {
+      const key = credentialBindingKey(row), old = groups.get(key);
+      if (old) { if (!old.approvalFields.includes(row.field)) old.approvalFields.push(row.field); }
+      else groups.set(key, row);
+    }
+    return [...groups.values()];
   }
 
-  confirm(projectId: string, requestId: string, scope: GrantScope = "once"): SecretBrokerPendingRequest {
+  private bindingRequests(request: PendingSecretRequest): PendingSecretRequest[] {
+    const key = credentialBindingKey(request);
+    return [...this.pending.values()].filter(row => credentialBindingKey(row) === key);
+  }
+
+  private selectBindingRequests(request: PendingSecretRequest, fields?: SecretField[]): PendingSecretRequest[] {
+    const selected = fields ?? [request.field];
+    if (!selected.includes(request.field) || selected.some(field => field !== "username" && field !== "secret"))
+      throw new SecretBrokerError(400, "Invalid credential approval fields");
+    const group = this.bindingRequests(request);
+    return [...new Set(selected)].map(field => {
+      const row = field === request.field ? request : group.find(item => item.field === field);
+      if (!row) throw new SecretBrokerError(409, "Credential requests changed; refresh approval");
+      return row;
+    });
+  }
+
+  confirm(projectId: string, requestId: string, scope: GrantScope = "once", fields?: SecretField[]): SecretBrokerPendingRequest {
     const request = this.readPendingForProject(projectId, requestId);
     const runtime = this.runtimes.get(request.runtimeId);
     if (!runtime) throw new SecretBrokerError(401, "Secret runtime is unavailable");
-    this.authorization.approve(runtime, request, scope);
-    request.approvalScope = scope;
-    request.confirmed = true;
+    for (const row of this.selectBindingRequests(request, fields)) {
+      this.authorization.approve(runtime, row, scope);
+      row.approvalScope = scope; row.confirmed = true;
+    }
     return toPendingSnapshot(request);
   }
 
-  deny(projectId: string, requestId: string): void {
-    this.readPendingForProject(projectId, requestId);
-    this.removePending(requestId);
+  deny(projectId: string, requestId: string, fields?: SecretField[]): void {
+    const request = this.readPendingForProject(projectId, requestId);
+    const selected = this.selectBindingRequests(request, fields);
+    const rejectedFields = new Set(selected.map(row => row.field));
+    for (const row of this.bindingRequests(request)) {
+      if (rejectedFields.has(row.field)) this.removePending(row.id);
+    }
   }
 
   /** Foreground host permission decision, using the registered runtime's identity. */
@@ -459,6 +489,10 @@ export class SecretBroker {
   }
 }
 
+function credentialBindingKey(request: SecretBrokerPendingRequest): string {
+  return JSON.stringify([request.runtimeId, request.projectId, request.taskId, request.secretRef.provider, request.secretRef.id, request.action, request.origin]);
+}
+
 export class SecretBrokerError extends Error {
   readonly statusCode: number;
 
@@ -560,7 +594,7 @@ function readNonce(value: unknown): string | undefined {
 
 function toPendingSnapshot(request: PendingSecretRequest): SecretBrokerPendingRequest {
   const { nonce: _nonce, confirmed: _confirmed, cleanup: _cleanup, approvalScope: _approvalScope, ...snapshot } = request;
-  return snapshot;
+  return structuredClone(snapshot);
 }
 
 function tokensEqual(left: string, right: string): boolean {

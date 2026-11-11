@@ -1,11 +1,11 @@
+import { sharedHostMethod } from "./extension-host-dispatch.ts";
 import { sandboxLayout } from "./security/sandbox/registry.ts";
 import { createFilePaths, extensionDataReferenceMounts } from "../../resources/extension-runtime/file-paths.ts";
-import { workspaceAccess } from "./workspace-access.ts";
 import { planRuntimeAssetMounts } from "./security/sandbox/runtime-mounts.ts";
 import { randomUUID } from "node:crypto";
 import { retainExtensionReceiver } from "./extension-background.ts";
 import { releaseExtensionLock } from "./extension-resource-locks.ts";
-import { relative, resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import { resolveExecutionContext, type ExecutionRequest } from "./execution-policy.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
@@ -13,11 +13,11 @@ import { createExtensionHostApi } from "./extension-host-api.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { ExecutionRunner, resolveBackend, type AuthorizedExecution, type ManagedExecutionProcess } from "./security/runner.ts";
 import { RunnerWorker, planRunnerWorker } from "./security/worker-client.ts";
-import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "./security/context.ts";
-import { LocalExtensionWorker } from "./extension-local-worker.ts";
+import { captureSecurityContext, currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "./security/context.ts";
+import { ProjectExtensionWorker, type ExtensionWorkerClient } from "./extension-project-worker.ts";
 import type { HostMcpConnection } from "./mcp-client.ts";
 import { createMcpConnection } from "./mcp-client.ts";
-import { createSystemPrincipal } from "./security/broker.ts";
+import { createProjectPrincipal } from "./security/project-principal.ts";
 import { extensionConfigState } from "./extension-discovery.ts";
 import { findExtensionResource } from "./extension-index.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
@@ -26,27 +26,41 @@ import { agentDir, runtimeDir } from "./paths.ts";
 import { existsSync, statSync } from "node:fs";
 import { createExtensionDataDirectories, planExtensionDataAccess } from "./extension-data-context.ts";
 import { canAccessExecutionDirectory } from "./security/directory-access.ts";
+import { withNativeSourceRevocationReply } from './system/docker-native-sources.ts';
 import { extensionExecutionRequest, prepareExtensionCommand, prepareExtensionPackageForLinuxWorker } from "./extension-environment.ts";
+import { extensionCommandPathMapper } from "./extension-worker-paths.ts";
 import { ExecutionPathMapper } from "../../resources/extension-runtime/execution-paths.mjs";
 import { readRuntimeEnvironment } from "./plugin-manifest.ts";
 import { withLifecycleDeadline } from "./extension-lifecycle-timeout.ts";
 import { markExtensionPackage } from "./extension-code.ts";
 import { extensionDataStorageSource } from "./security/sandbox/extension-data-storage.ts";
 import { extensionDependencyStorage } from "./security/sandbox/filesystem-capabilities.ts";
+import { packagePath } from "../../resources/extension-runtime/runtime-manager.mjs";
+import { parseSharedFileReference } from '../../resources/extension-runtime/file-references.mjs';
+import { workspaceAccess } from './workspace-access.ts';
+import { controlPlane } from './control-plane/index.ts';
+import { connectionNativePath, connectionFileRequest } from './file-connection-execution.ts';
+import { findFileConnection } from './file-connections.ts';
+import { basename, dirname } from 'node:path';
 
 export type ExtensionWorkerStartup = { backend: string; totalMs: number; dependencyPreparationMs: number; processStartMs: number; initializationMs: number;
   initializationStages?: Array<{ stage: string; durationMs: number }>;
   preparationStages?: Array<{ stage: string; durationMs: number }> };
-export type ExtensionServiceWorker = { rpc: import("./security/worker-rpc.ts").WorkerRpc; pid: number | undefined; startup?: ExtensionWorkerStartup; retain?: () => () => void; onclose?: (error?: Error) => void; start: () => Promise<{ idle?: boolean } | void>; stop: (reason: "reload" | "shutdown") => Promise<void> };
+export type ExtensionServiceWorker = { rpc: ExtensionWorkerClient; pid: number | undefined; startup?: ExtensionWorkerStartup; retain?: () => () => void; onclose?: (error?: Error) => void; start: () => Promise<{ idle?: boolean; tools?: import("./security/pi-runtime-worker.ts").IsolatedPiTool[];
+  events?: import('../../resources/extension-runtime/pi-runtime-contract.ts').IsolatedPiEventDeclaration[];
+  commands?: import('../../resources/extension-runtime/pi-runtime-contract.ts').IsolatedPiCommand[] } | void>; stop: (reason: "reload" | "shutdown", options?: { signal?: AbortSignal }) => Promise<void> };
 
 export async function createExtensionServiceWorker(options: {
   extensionKind?: ExtensionKind; projectDir: string; pluginId: string; serviceId: string; entryPath: string; pluginPath: string;
   startName: string; stopName?: string; authorization?: AuthorizedExecution;
+  piRuntimeEntries?: string[]; onPiUpdate?: (callId: string, update: unknown) => void;
+  onPiContext?: (callId: string, operation: string, args: unknown[]) => Promise<unknown>;
   localModule?: boolean; managedModule?: boolean; boundary?: { dataScopes?: Array<"project" | "global" | "system"> };
   requestContext?: (id: string | undefined) => SecurityExecutionContext; onResourcesChanged?: (id: string) => Promise<void>;
   requestBodyChunk?: (id: string | undefined) => Promise<{ data?: string; done: boolean }>;
   cancelRequestBody?: (id: string | undefined) => Promise<void> | void;
   onRequestComplete?: (id: string, failed: boolean) => void; onRetiring?: () => void; onClose?: (error?: Error) => void;
+  afterCurrentResponse?: (id: string, stop: () => Promise<void>) => void;
   retainContext?: (id: string, context: SecurityExecutionContext | undefined, kind?: "backend") => void;
 }, retryPreparedPackage = true): Promise<ExtensionServiceWorker> {
   const { projectDir, pluginId, serviceId } = options;
@@ -70,7 +84,8 @@ export async function createExtensionServiceWorker(options: {
   if (!constraints.extensionStorage?.packagePath || pathKey(constraints.extensionStorage.packagePath) !== pathKey(options.pluginPath)) {
     throw new Error("Extension worker package boundary is unavailable");
   }
-  const principal = options.authorization?.request.principal ?? createSystemPrincipal({ projectId: projectDir, projectPath: projectDir });
+  const principal = options.authorization?.request.principal ?? createProjectPrincipal(projectDir);
+  const lifecycleContext = captureSecurityContext({ projectDir, background: true });
   const chain = [...principal.chain, { kind: extensionKind, id: pluginId, label: pluginManifest.name }];
   const authorization = options.authorization ? { ...options.authorization,
     request: { ...options.authorization.request, constraints, principal: { ...principal, chain } },
@@ -116,7 +131,7 @@ export async function createExtensionServiceWorker(options: {
   plan.writableMounts = access.writableMounts;
   const workerData = access.data;
   const filePathView = { projectDir, executionProjectDir: plan.projectDir,
-    mounts: [...extensionDataReferenceMounts([...plan.mounts, ...plan.writableMounts], data, extensionKind, pluginId), ...workspaceAccess.mounts(projectDir)] };
+    mounts: extensionDataReferenceMounts([...plan.mounts, ...plan.writableMounts], data, extensionKind, pluginId) };
   const filePaths = createFilePaths(filePathView);
   const baseHost = createExtensionHostApi({ extensionId: pluginId, cwd: projectDir, extensionKind });
   const children = new Map<string, ManagedExecutionProcess>();
@@ -127,10 +142,37 @@ export async function createExtensionServiceWorker(options: {
   const subscriptions = new Map<string, { owner: string; stop: () => Promise<void> }>();
   const controller = new AbortController();
   let unregister: (() => void) | undefined;
-  let worker: RunnerWorker | LocalExtensionWorker;
+  let worker: RunnerWorker | ProjectExtensionWorker;
   let cleanupPromise: Promise<void> | undefined;
+  const nativeGrantReleases = new Map<string, () => void>();
+  let nativeGrantRevoked = false;
+  const bindNativeGrants = (authorization: AuthorizedExecution) => {
+    const broker = getSecurityRuntime(projectDir).broker;
+    for (const grant of authorization.result.snapshot.grants) {
+      if (grant.effect !== 'allow' || !authorization.result.matchedRuleIds.includes(grant.id) || nativeGrantReleases.has(grant.id)) continue;
+      const stop = () => {
+        nativeGrantRevoked = true;
+        const execution = worker instanceof RunnerWorker ? worker.nativeSources : undefined;
+        void (execution?.onRevoke?.() ?? worker.close()).catch(error => console.warn('[Pinory] native authorization cleanup failed', error));
+      };
+      const unsubscribe = broker.onGrantRevoked(revoked => { if (revoked.id === grant.id) stop(); });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const expire = () => {
+        if (!grant.expiresAt) return;
+        const remaining = new Date(grant.expiresAt).getTime() - Date.now();
+        if (remaining <= 0) { stop(); return; }
+        timer = setTimeout(expire, Math.min(remaining, 2_147_483_647)); timer.unref();
+      };
+      expire();
+      nativeGrantReleases.set(grant.id, () => { unsubscribe(); clearTimeout(timer); });
+      if (broker.listGrants().some(current => current.id === grant.id && current.revokedAt)) stop();
+    }
+  };
 
   const resolveWorkerPath = (path?: string): string => {
+    if (path && parseSharedFileReference(path)) return workspaceAccess.resolveFileReference(projectDir, path, true);
+    const reference = path && worker instanceof RunnerWorker ? worker.nativeSources?.reference(path) : undefined;
+    if (reference) return workspaceAccess.resolveFileReference(projectDir, reference, true);
     if (options.localModule && !managedModule) {
       const context = currentSecurityContext();
       return resolve(context?.constraints?.cwd ?? context?.projectDir ?? plan.cwd, path ?? ".");
@@ -153,7 +195,8 @@ export async function createExtensionServiceWorker(options: {
   };
   const authorizers = new Map<string, ReturnType<typeof createExtensionAuthorizer>>();
   const authorize = (request: Omit<ExecutionRequest, "projectDir" | "source">, signal?: AbortSignal) => {
-    const projectDir = currentSecurityContext()?.projectDir ?? options.projectDir;
+    const context = currentSecurityContext();
+    const projectDir = context?.projectDir ?? options.projectDir;
     const key = pathKey(projectDir);
     let authorizeExtension = authorizers.get(key);
     if (!authorizeExtension) {
@@ -162,7 +205,9 @@ export async function createExtensionServiceWorker(options: {
       if (authorizers.size > 64) authorizers.delete(authorizers.keys().next().value!);
     }
     return authorizeExtension({
-    ...request, projectDir, source: extensionKind, background: currentSecurityContext()?.background ?? !options.localModule, chain: currentSecurityContext()?.chain ?? chain,
+    // Foreground/background belongs to the host-issued call, not its transport.
+    // A Docker Worker must not turn an interactive App request into deferred work.
+    ...request, projectDir, source: extensionKind, background: context ? context.background === true : true, chain: context?.chain ?? chain,
     extensionId: pluginId, extensionKind,
     extensionDataScopes: effectiveDataScopes, extensionInstallationScope: installationScope,
     sessionId: currentSecurityContext()?.sessionId ?? principal.sessionId, taskId: currentSecurityContext()?.taskId ?? principal.taskId,
@@ -172,6 +217,7 @@ export async function createExtensionServiceWorker(options: {
   }); };
   const cleanup = () => cleanupPromise ??= (async () => {
     controller.abort(); unregister?.();
+    for (const release of nativeGrantReleases.values()) release(); nativeGrantReleases.clear();
     for (const key of receiverLeases) retainExtensionReceiver(key);
     receiverLeases.clear(); resourceOwners.clear();
     for (const lease of dataLeases.keys()) releaseExtensionLock(lease);
@@ -203,8 +249,12 @@ export async function createExtensionServiceWorker(options: {
     let commandAuthorization = { ...permitted, result: { ...permitted.result, snapshot: { ...permitted.result.snapshot, effectiveConstraints: effective } } };
     // Translate worker-visible code/data paths before the shared runtime planner
     // maps them into the command's own backend. Mounts and identity remain host-owned.
-    const commandPathMapper = new ExecutionPathMapper(sandboxLayout(plan.backend).filesystem,
-      [...plan.mounts, ...access.readOnlyMounts, ...(plan.writableMounts ?? [])]);
+    const commandPathMapper = extensionCommandPathMapper(sandboxLayout(plan.backend).filesystem,
+      [...plan.mounts, ...access.readOnlyMounts, ...(plan.writableMounts ?? [])], {
+        packageRoot: options.pluginPath, preparedPackageRoot: cachedPackagePath,
+        preparedDependencyModulesRoot: cachedDependencyModulesPath, dataRoot: data.default,
+        dependencyStorageRoot: dependencyStorageMount?.source
+      });
     const commandPath = (value: string) => commandPathMapper.requirePath(value, "either", "host");
     const commandSignal = AbortSignal.any([signal, controller.signal]);
     const prepared = await prepareExtensionCommand({ projectDir, extensionId: pluginId, extensionKind,
@@ -218,26 +268,118 @@ export async function createExtensionServiceWorker(options: {
 
   try {
     const dispatch: import("./security/worker-rpc.ts").RpcHandler = async (method, { value: envelope, signal: rpcSignal }) => {
+      if (method === "pi.update") {
+        if (!options.piRuntimeEntries || typeof envelope?.callId !== "string") throw new Error("Unexpected Pi tool update");
+        options.onPiUpdate?.(envelope.callId, envelope.update); return;
+      }
+      if (method === 'pi.context') {
+        if (!options.piRuntimeEntries || typeof envelope?.callId !== 'string' || !Array.isArray(envelope.args)) throw new Error('Unexpected Pi context operation');
+        options.requestContext!(envelope.callId);
+        if (!options.onPiContext) throw new Error('Pi callback context is unavailable');
+        return await options.onPiContext(envelope.callId, envelope.operation, envelope.args);
+      }
       if ((options.localModule || options.managedModule) && method === "module.complete") {
         for (const [lease, callId] of dataLeases) if (callId === envelope.id) { releaseExtensionLock(lease); dataLeases.delete(lease); }
         options.onRequestComplete?.(envelope.id, envelope.failed); return;
       }
-      const localTransport = options.localModule || options.managedModule;
+      const localTransport = options.localModule || options.managedModule || Boolean(options.piRuntimeEntries);
       if (localTransport && method === "extension.request.pull") return await options.requestBodyChunk?.(envelope?.callId) ?? { done: true };
       if (localTransport && method === "extension.request.cancel") { await options.cancelRequestBody?.(envelope?.callId); return; }
       const value = localTransport ? envelope?.params : envelope;
-      const context = localTransport ? options.requestContext!(envelope?.callId) : { projectDir: options.projectDir, chain, constraints, background: true };
+      const context = localTransport ? options.requestContext!(envelope?.callId) : { ...lifecycleContext, chain, constraints };
       const projectDir = context.projectDir;
       const host = pathKey(projectDir) === pathKey(options.projectDir) ? baseHost : createExtensionHostApi({ extensionId: pluginId, cwd: projectDir, extensionKind });
       const signal = AbortSignal.any([rpcSignal, controller.signal, ...(context.signal ? [context.signal] : [])]);
       return await withSecurityContext({ ...context, signal }, async () => {
       if (controller.signal.aborted) throw new Error("Plugin worker is stopping");
+      if (method === 'files.sources' && worker instanceof RunnerWorker && worker.nativeSources && options.afterCurrentResponse)
+        return await withNativeSourceRevocationReply(worker.nativeSources,
+          stop => options.afterCurrentResponse!(envelope.callId, stop), () => host.files.sources(value));
+      const shared=sharedHostMethod(method);
+      if(shared)return await shared(host,value);
+      const connectionOptions={projectDir,sources:worker instanceof RunnerWorker?worker.nativeSources:undefined,signal,authorize,bindGrant:bindNativeGrants,identity:{source:extensionKind,extensionId:pluginId,extensionKind}};
       switch (method) {
+      case "files.path": {
+          if (!value || (value.direction !== "native" && value.direction !== "reference") || !Array.isArray(value.paths)
+            || value.paths.length > 1000 || value.paths.some((path: unknown) => typeof path !== "string")) {
+            throw new Error("Invalid extension file path request");
+          }
+          return { paths: await Promise.all(value.paths.map(async (path: string) => {
+            const nativeSources = worker instanceof RunnerWorker ? worker.nativeSources : undefined;
+            const nativeReference = nativeSources?.reference(path);
+            if (nativeReference) {
+              if(findFileConnection(projectDir,nativeReference)){
+                const native=await connectionNativePath(connectionOptions,nativeReference);
+                return value.direction==='reference'?nativeReference:native;
+              }
+              workspaceAccess.resolveFileReference(projectDir, nativeReference, true);
+              return value.direction === 'reference' ? nativeReference : path;
+            }
+            const shared = parseSharedFileReference(path);
+            if (shared && value.direction === 'native') {
+              const remote=await connectionNativePath(connectionOptions,path);if(remote!==undefined)return remote;
+              // The bound execution owns the view. The extension cannot supply
+              // roots, access flags, credentials, owner IDs or mount targets.
+              const original = workspaceAccess.resolveFileReference(projectDir, path, true);
+              const resource = controlPlane().shares.find(shared.id)?.resource;
+              if (!resource) throw new Error('Shared source is unavailable');
+              const member = resource.participants.find(member => pathKey(member.projectPath) === pathKey(projectDir) && member.state === 'accepted');
+              if (!member) throw new Error('Shared source is not accepted');
+              const readAuthorization = await authorize({ capability: 'file-read', resourceKind: 'path', resource: resource.path, operation: 'files.path.native' }, signal);
+              const writeAuthorization = member.access === 'edit' ? await authorize({ capability: 'file-write', resourceKind: 'path', resource: resource.path, operation: 'files.path.native' }, signal) : undefined;
+              if (!nativeSources) {
+                if (sandboxLayout(plan.backend).filesystem === 'host') return original;
+                throw Object.assign(new Error('This execution does not support native shared directories'), { code: 'SOURCE_UNSUPPORTED' });
+              }
+              bindNativeGrants(readAuthorization);
+              if (writeAuthorization) bindNativeGrants(writeAuthorization);
+              if (nativeGrantRevoked) throw new Error('Native file authorization was revoked');
+              const root = await nativeSources.mount({ id: resource.id, revision: resource.revision,
+                root: resource.type === 'file' ? dirname(resource.path) : resource.path,
+                ...(resource.type === 'file' ? { fileName: basename(resource.path) } : {}), access: member.access }, signal);
+              // Acceptance/revision can change while system I/O is pending.
+              const fresh = controlPlane().shares.find(shared.id)?.resource;
+              if (!fresh || fresh.revision !== resource.revision || workspaceAccess.resolveFileReference(projectDir, path, true) !== original) {
+                setImmediate(() => { void worker.close(); }); throw new Error('Shared source changed during connection');
+              }
+              return shared.relativePath ? root + '/' + shared.relativePath : root;
+            }
+            const hostPathValue = filePaths.hostPath(path);
+            const executionPath = filePaths.nativePath(hostPathValue);
+            const authorizedHostPath = hostPath(executionPath);
+            if (value.direction === 'reference' && sandboxLayout(plan.backend).filesystem === 'host')
+              return workspaceAccess.fileReference(projectDir, authorizedHostPath, { extensionId: pluginId, extensionKind });
+            return value.direction === "native" ? filePaths.nativePath(authorizedHostPath) : filePaths.referencePath(authorizedHostPath);
+          })) };
+        }
+        case "files.upload": {
+          const path=/^pinory-(?:data|share):\/\//i.test(value.path)||!isAbsolute(value.path)?value.path:hostPath(value.path);
+          const body={async *[Symbol.asyncIterator](){
+            for(;;){const chunk=await worker.rpc.call('files.upload.pull',{id:value.id},{signal,timeoutMs:null});
+              if(chunk.done)return;if(typeof chunk.data!=='string'||chunk.data.length>65536)throw new Error('Invalid upload chunk');
+              yield Buffer.from(chunk.data,'base64');}
+          }};
+          return await host.files.upload({path,body,contentLength:value.contentLength,signal});
+        }
         case "files.request": {
+          if(value.action==='inspect'&&(value.paths??[value.path??'']).some((path:string)=>parseSharedFileReference(path)&&findFileConnection(projectDir,path))){
+            const paths=value.paths??[value.path??''];
+            if(!Array.isArray(paths)||paths.length>500)throw new Error('文件列表无效');
+            const groups=new Map<string,string[]>(),byPath=new Map<string,any>();
+            for(const path of paths){const parsed=parseSharedFileReference(path),key=parsed&&findFileConnection(projectDir,path)?parsed.id:'local';let group=groups.get(key);if(!group)groups.set(key,group=[]);group.push(path);}
+            for(const [key,group]of groups){
+              const result=key==='local'?await host.files.request({action:'inspect',paths:group.map(path=>/^pinory-(?:data|share):\/\//i.test(path)||!isAbsolute(path)?path:resolveWorkerPath(path))}) as any:(await connectionFileRequest(connectionOptions,{action:'inspect',paths:group}))!.result as any;
+              result.entries.forEach((entry:any,index:number)=>byPath.set(group[index]!,{...entry,path:group[index]}));
+            }return {entries:paths.map((path:string)=>byPath.get(path))};
+          }
+          const remote=await connectionFileRequest(connectionOptions,value);if(remote)return remote.result;
           // Inspection reports a decision for every entry, including denied
           // project configuration. Do not turn one denied entry into a failed
           // directory listing before workspaceFiles can evaluate its policy.
-          const requestPath = value.action === "inspect" ? resolveWorkerPath : hostPath;
+          const requestPath = (path: string) => {
+            if (/^pinory-(?:data|share):\/\//i.test(path) || !isAbsolute(path)) return path;
+            return value.action === "inspect" ? resolveWorkerPath(path) : hostPath(path);
+          };
           const input = { ...value,
             ...(value.path !== undefined ? { path: requestPath(value.path) } : {}),
             ...(value.paths !== undefined ? { paths: value.paths.map((path: string) => requestPath(path)) } : {}),
@@ -246,14 +388,8 @@ export async function createExtensionServiceWorker(options: {
           // Inspection keys are the caller's references, not host-resolved paths.
           if (value.action === "inspect") return { ...result, entries: result.entries.map((entry: any, index: number) => ({
             ...entry, path: (value.paths ?? [value.path ?? ""])[index] })) };
-          if (result.absolutePath) result.absolutePath = filePaths.nativePath(result.absolutePath);
-          for (const entry of result.entries ?? []) if (entry.absolutePath) entry.absolutePath = filePaths.nativePath(entry.absolutePath);
           return result;
         }
-        case "collaboration.start": return host.collaboration.start(value);
-        case "collaboration.read": return host.collaboration.read(value.taskId);
-        case "collaboration.dispatch": return host.collaboration.dispatch(value.taskId,value.assignments);
-        case "collaboration.cancel": return host.collaboration.cancel(value.taskId,value.branchId);
         case "locks.acquire": {
           const lease = await host.locks.acquire(value.key, { signal, wait: value.wait });
           try { if (localTransport) options.requestContext!(envelope?.callId); signal.throwIfAborted(); }
@@ -278,10 +414,17 @@ export async function createExtensionServiceWorker(options: {
           options.retainContext?.(contextId, { ...context, sessionId: undefined, taskId: undefined, extensionCallId: undefined,
             parentRequestId: undefined, background: true, signal: controller.signal }, "backend");
           let prepared: Awaited<ReturnType<typeof prepareExtensionCommand>>;
-          try { prepared = await prepareExtensionCommand({ projectDir, extensionId: pluginId, extensionKind,
-            command: declaration.command,
-            args: declaration.args, env: declaration.env, environment: declaration.environment,
-            cwd: constraints.cwd ?? projectDir, authorization, signal: controller.signal }); }
+          try {
+            const platform = sandboxLayout(plan.backend).runtimePlatform ?? process.platform;
+            const entry = packagePath(options.pluginPath, declaration.entry.replaceAll("{platform}", platform)
+              .replaceAll("{arch}", process.arch).replaceAll("{exe}", platform === "win32" ? ".exe" : ""));
+            const command = declaration.command ?? declaration.environment?.language;
+            prepared = await prepareExtensionCommand({ projectDir, extensionId: pluginId, extensionKind,
+              packageRoot: options.pluginPath, command: command ?? entry,
+              args: command ? [entry, ...(declaration.args ?? [])] : declaration.args,
+              env: declaration.env, environment: declaration.environment,
+              cwd: projectDir, authorization, signal: controller.signal });
+          }
           catch (error) { options.retainContext?.(contextId, undefined); throw error; }
           // Backend contexts use the same project ownership check on release as
           // receiver contexts, even though they do not hold a receiver lease.
@@ -294,22 +437,13 @@ export async function createExtensionServiceWorker(options: {
           ]);
           const translate = (path: string) => virtual ? workerPathMapper.mapPath(path, "either", "execution") ?? path : path;
           return { executable: translate(prepared.executable), args: prepared.args?.map(translate) ?? [],
-            cwd: declaration.environment?.language === "node" && declaration.environment.dependencies ? translate(prepared.cwd!) : plan.pluginPath, packageDir: plan.pluginPath,
+            cwd: plan.projectDir, packageDir: plan.pluginPath,
             env: Object.fromEntries(Object.entries(prepared.env).map(([key, entry]) => [key,
               virtual && ["PATH", "NODE_PATH", "PYTHONPATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "CLASSPATH"].includes(key.toUpperCase())
                 ? entry.split(":").map(translate).join(":") : translate(entry)])),
             contextId, readyTimeoutMs: declaration.readyTimeoutMs };
         }
-        case "extensions.notifyDataChanged": return await host.extensions.notifyDataChanged(value as { sharedFiles?: boolean } | undefined);
-        case "platform.capabilities": return await host.capabilities();
         case "activity.update": return await host.activity.update(value.item, value.cancellationId ? {onCancel: async () => { await worker.rpc.call("activity.stop", {id:value.cancellationId}); }} : undefined);
-        case "activity.list": return await host.activity.list();
-        case "activity.read": return await host.activity.markRead(value.key);
-        case "activity.cancel": return await host.activity.cancel(value.key);
-        case "background.schedule": return await host.background.schedule(value);
-        case "background.cancel": return await host.background.cancel(value);
-        case "background.bindAccount": return await host.background.bindAccount(value);
-        case "background.unbindAccount": return await host.background.unbindAccount(value);
         case "background.retain": {
           if (typeof value?.id !== "string" || value.id.length > 80) throw new Error("Invalid service context");
           const key = `${worker.pid}:${value.id}`;
@@ -322,23 +456,14 @@ export async function createExtensionServiceWorker(options: {
           const key = `${worker.pid}:${value.id}`; receiverLeases.delete(key); retainExtensionReceiver(key); resourceOwners.delete(value.id);
           options.retainContext?.(value.id, undefined); return;
         }
-        case "agent.capture": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.agent.capture(value));
-        case "agent.release": return await host.agent.release(value.originId);
         case "agent.start": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.agent.start({ ...value,
           onUpdate: value.subscriptionId ? work => { void worker.rpc.call("agent.update", { id: value.subscriptionId, work }).catch(() => {}); } : undefined }));
-        case "agent.read": return await host.agent.read(value.requestId);
-        case "agent.cancel": return await host.agent.cancel(value.requestId);
-        case "ai.capture": return await host.ai.capture(value);
         case "ai.fork": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.ai.fork({ ...value, signal }));
         case "ai.generate": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.ai.generate({ ...value, signal,
           onText: value.streamId ? text => { void worker.rpc.call("ai.text", { id: value.streamId, text }).catch(() => {}); } : undefined }));
         case "browser.call": return await withSecurityContext({ ...currentSecurityContext()!, signal }, () => host.browser.call(value.name, value.args, { ...value.options, signal,
           onprogress: value.progressId ? progress => { void worker.rpc.call("mcp.progress", { id: value.progressId, progress }).catch(() => {}); } : undefined }));
         case "browser.panel": return host.browser.panel(value.action, value.viewerId, value.payload, { signal });
-        case "browser.openDisplay": return host.browser.openDisplay(value.ticket);
-        case "browser.readDisplay": return host.browser.readDisplay(value.id);
-        case "browser.writeDisplay": return host.browser.writeDisplay(value.id, value.data);
-        case "browser.closeDisplay": return host.browser.closeDisplay(value.id);
         case "secrets.unlock": return await host.secrets.unlock({ ...value, signal });
         case "interaction.request": return await host.interaction.request({ ...value, signal });
         case "security.enforceExecution": {
@@ -429,7 +554,7 @@ export async function createExtensionServiceWorker(options: {
       });
     };
     const processStartStartedAt = performance.now();
-    worker = options.localModule && !managedModule ? await LocalExtensionWorker.start(dispatch) : await RunnerWorker.start(getSecurityRuntime(projectDir).broker, authorization!, plan, dispatch);
+    worker = options.localModule && !managedModule ? await ProjectExtensionWorker.start(projectDir, dispatch) : await RunnerWorker.start(getSecurityRuntime(projectDir).broker, authorization!, plan, dispatch);
     const processStartMs = performance.now() - processStartStartedAt;
     let serviceWorker: ExtensionServiceWorker | undefined;
     worker.onclose = error => {
@@ -438,7 +563,11 @@ export async function createExtensionServiceWorker(options: {
     };
     const entryRelative = relative(options.pluginPath, options.entryPath);
     if (!isSameOrInsideDirectory(options.pluginPath, options.entryPath)) throw new Error("Plugin entry must remain inside its approved code directory");
-    const releaseStartup = options.localModule && !managedModule && worker instanceof LocalExtensionWorker ? worker.retain() : undefined;
+    const piRuntimeEntries = options.piRuntimeEntries?.map(entry => {
+      if (!isSameOrInsideDirectory(options.pluginPath, entry)) throw new Error("Pi runtime entry must remain inside its approved code directory");
+      return plan.pluginPath !== options.pluginPath ? plan.pluginPath + "/" + relative(options.pluginPath, entry).replaceAll("\\", "/") : entry;
+    });
+    const releaseStartup = options.localModule && !managedModule && worker instanceof ProjectExtensionWorker ? worker.retain() : undefined;
     let initializationMs = 0;
     let initializationStages: Array<{ stage: string; durationMs: number }> | undefined;
     try {
@@ -448,8 +577,9 @@ export async function createExtensionServiceWorker(options: {
         extensionKind, pluginId, serviceId, pluginPath: plan.pluginPath, data: workerData,
         entryPath: plan.pluginPath !== options.pluginPath ? `${plan.pluginPath}/${entryRelative.replaceAll("\\", "/")}` : options.entryPath,
         startName: options.startName, stopName: options.stopName,
+        piRuntimeEntries,
         resource: { ...resource, path: plan.pluginPath }, config: extensionConfigState(projectDir, agentDir, resource),
-        hostPaths: options.localModule && !managedModule ? baseHost.paths : undefined, filePathView
+        hostPaths: options.localModule && !managedModule ? baseHost.paths : undefined
       }, { timeoutMs: 15_000 });
       initializationStages = (initialized as { stages?: Array<{ stage: string; durationMs: number }> } | undefined)?.stages;
       initializationMs = performance.now() - initializationStartedAt;
@@ -463,13 +593,13 @@ export async function createExtensionServiceWorker(options: {
       rpc: worker.rpc,
       get pid() { return worker.pid; },
       startup,
-      retain: () => worker instanceof LocalExtensionWorker ? worker.retain() : () => {},
+      retain: () => worker instanceof ProjectExtensionWorker ? worker.retain() : () => {},
       start: () => worker.rpc.call("extension.start"),
-      stop(reason) {
+      stop(reason, options) {
         return stopping ??= (async () => {
-          const release = worker instanceof LocalExtensionWorker ? worker.retain() : undefined;
+          const release = worker instanceof ProjectExtensionWorker ? worker.retain() : undefined;
           try {
-            await withLifecycleDeadline(worker.rpc.call("extension.stop", { reason }, { timeoutMs: 5000 }), 5000, "Extension cooperative stop").catch(() => {});
+            await withLifecycleDeadline(worker.rpc.call("extension.stop", { reason }, { timeoutMs: 5000, signal: options?.signal }), 5000, "Extension cooperative stop").catch(() => {});
           } finally {
             // Reap the execution boundary even if a protocol close/stop callback hangs.
             try { await worker.close(); await cleanup(); } finally { release?.(); }

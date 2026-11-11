@@ -90,7 +90,7 @@ test("long live streams stay linear; fresh replay and cursor replay reconstruct 
   const stop = onSequencedSessionEvent(item => {
     if (item.sessionId !== sessionId) return;
     wireBytes += Buffer.byteLength(item.serializedEvent!);
-    ui.apply(item.event.assistantMessageEvent);
+    ui.applyDelta(item.event.assistantMessageEvent);
   });
   try {
     for (let i = 0; i < 1000; i++) {
@@ -100,12 +100,12 @@ test("long live streams stay linear; fresh replay and cursor replay reconstruct 
       if (i === 949) cursor = sessionEventCursor(sessionId).latestEventSeq;
     }
     assert.ok(wireBytes < 400_000, `wire bytes: ${wireBytes}`);
-    assert.equal((ui.apply(undefined).content as any[])[0].text, text);
+    assert.equal((ui.snapshot().content as any[])[0].text, text);
     const fresh = getSessionReplayEvents(sessionId);
     assert.equal(fresh.length, 1); assert.equal((fresh[0]!.event.message as any).content[0].text, text);
     const reconnect = new AssistantStreamAccumulator(); reconnect.reset({ role: "assistant", content: [{ type: "text", text: text.slice(0, 95000) }] });
-    for (const event of getSessionReplayEvents(sessionId, cursor)) reconnect.apply(event.event.assistantMessageEvent);
-    assert.equal((reconnect.apply(undefined).content as any[])[0].text, text);
+    for (const event of getSessionReplayEvents(sessionId, cursor)) reconnect.applyDelta(event.event.assistantMessageEvent);
+    assert.equal((reconnect.snapshot().content as any[])[0].text, text);
     assert.ok(sessionReplayCacheStatus().bytes < 1024 * 1024);
   } finally { stop(); clearSessionReplayEvents(sessionId); }
 });

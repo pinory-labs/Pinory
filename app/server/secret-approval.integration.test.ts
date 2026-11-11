@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { ownerClient } from "../../tests/fixtures/owner-client.ts";
 
 test("HTTP permissions share credential grants, enforce scope and modes, and support grouped revocation", { timeout: 120_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-approval-http-"));
@@ -58,7 +59,8 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     throw error;
   });
   const base = `http://127.0.0.1:${port}`;
-  const api = (path: string, body?: unknown, worker = false, method = body === undefined ? "GET" : "POST") => fetch(base + path, {
+  const authenticatedFetch = await ownerClient(base);
+  const api = (path: string, body?: unknown, worker = false, method = body === undefined ? "GET" : "POST") => (worker ? fetch : authenticatedFetch)(base + path, {
     method,
     headers: { "content-type": "application/json", ...(worker ? { authorization: `Bearer ${ready.token}` } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
@@ -102,7 +104,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
       const { request } = await response.json();
       return { request, consume: () => api("/api/_secret-broker/consume", { runtimeId: "test-runtime", requestId: request.id, nonce: requestNonce }, true) };
     };
-    const username = await create("username");
+    const username = await create("username"), password = await create("secret");
     const setSourceChoice=(choice:string)=>api('/api/workspace',{projectId:ready.projectId,action:'permission',source:{kind:'app',id:'pinory-browser'},category:'credentials',choice});
     const path = `/api/secrets/pending/${username.request.id}`;
     const detail = await api(`${path}?projectId=${ready.projectId}`);
@@ -110,14 +112,15 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     const detailValue = await detail.json();
     assert.equal(detail.status, 200, JSON.stringify(detailValue));
     assert.deepEqual(detailValue.providerStatus, { requiresUnlock: true, label: "项目凭据保险库" });
+    assert.deepEqual(detailValue.request.approvalFields, ["username", "secret"]);
     for (const password of [undefined, "incorrect password"]) {
       assert.equal((await api(`${path}/confirm`, { projectId: ready.projectId, password })).status, 400);
       assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 1);
     }
-    const approved = await api(`${path}/confirm`, { projectId: ready.projectId, password: "test master password", scope: "task" });
+    const approved = await api(`${path}/confirm`, { projectId: ready.projectId, password: "test master password", scope: "task", fields: ["username", "secret"] });
     assert.equal(approved.status, 200);
     assert.equal((await approved.text()).includes("test master password"), false);
-    for (const [entry, value] of [[username, "test-user"], [await create("secret"), "test-private-value"]] as const) {
+    for (const [entry, value] of [[username, "test-user"], [password, "test-private-value"]] as const) {
       const lease = await (await entry.consume()).json();
       assert.equal(lease.value, value);
       await api("/api/_secret-broker/release", { runtimeId: "test-runtime", leaseId: lease.leaseId }, true);
@@ -137,6 +140,10 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
       const { chromium } = await import("playwright");
       browser = await chromium.launch({ headless: true, executablePath: process.env.PINORY_BROWSER_TEST_EXECUTABLE });
       page = await browser.newPage();
+      const login = await authenticatedFetch(base + "/api/auth/login", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: "test-owner", password: "temporary test password" }) });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0]!.split("=");
+      await page.context().addCookies([{ name: cookie[0]!, value: cookie[1]!, url: base }]);
       page.on("pageerror", (error) => pageErrors.push(error.message));
       await page.addInitScript(projectId => localStorage.setItem("pinory.activeProjectId", projectId), ready.projectId);
       await page.goto(base);
@@ -145,7 +152,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
       const uiPending = await create("secret", "api_auth", uiTask.id);
       const dialog = page.getByRole("dialog", { name: "使用凭据" });
       await dialog.waitFor({ state: "visible", timeout: 20_000 });
-      assert.equal(await dialog.getByLabel('凭据授权范围').count(),0,'App/plugin permissions use a single remembered switch');
+      assert.equal(await dialog.getByLabel('凭据授权范围').count(),1,'Credential bindings expose their actual scope');
       assert.equal(await dialog.getByText("目标网站", { exact: true }).count(), 0);
       for (const width of [320, 390, 1280]) {
         await page.setViewportSize({ width, height: 850 });
@@ -187,7 +194,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
         await route.fulfill({ response: snapshot });
       }, { times: 1 });
       await detailStarted;
-      await dialog.getByRole("button", { name: "不允许" }).click();
+      await dialog.getByRole("button", { name: "拒绝", exact: true }).click();
       await dialog.waitFor({ state: "hidden" });
       assert.equal((await denied.consume()).status, 404);
       releaseDetail();
@@ -216,13 +223,14 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     assert.ok(credentialGrant);
     assert.equal(credentialGrant.owner.kind, "app");
     assert.equal(credentialGrant.owner.id, "pinory-browser");
-    assert.equal(credentialGrant.projectId, ready.projectPath);
+    assert.equal(credentialGrant.projectId, ready.projectId);
     assert.equal((await projectPending.consume()).status, 200);
     await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: projectTask.id }, true);
     const otherRef = (await (await manage("add", { label: "Another service", username: "other-user", secret: "other-test-private-value" })).json()).entry.secretRef;
     const nextTask = (await (await api("/api/_secret-broker/task/start", { runtimeId: "test-runtime" }, true)).json()).task;
-    assert.equal((await (await create("username", "browser_type", nextTask.id, otherRef)).consume()).status, 200);
-    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
+    const anotherAccount = await create("username", "browser_type", nextTask.id, otherRef);
+    assert.equal((await anotherAccount.consume()).status, 409, "Another account, action and field require a new binding");
+    assert.equal((await api(`/api/secrets/pending/${anotherAccount.request.id}/deny`, {projectId:ready.projectId})).status, 200);
 
     if (page) {
       await page.getByRole("button", { name: "设置", exact: true }).click();
@@ -243,10 +251,10 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
         assert.ok(box && box.x >= 0 && box.x + box.width <= width);
         if (process.env.PINORY_PERMISSION_SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.PINORY_PERMISSION_SCREENSHOT_DIR, `permission-groups-${width}.png`) });
       }
-      assert.equal(await permissions.getByLabel("哪些操作先问你").locator('option[value="trusted"]').innerText(), "完全信任，不确认");
+      assert.equal(await permissions.getByLabel("哪些操作先问你").locator('option[value="trusted"]').innerText(), "一般操作无需确认（高级）");
       await rows.getByRole("button", { name: "撤销" }).click();
       await group.waitFor({ state: "hidden" });
-      await permissions.getByRole("button", { name: "关闭", exact: true }).first().click();
+      await page.getByRole("button", { name: "关闭设置", exact: true }).first().click();
       const active = (await (await api(`/api/security/grants?projectId=${ready.projectId}`)).json()).grants.filter((grant: { revokedAt?: string }) => !grant.revokedAt);
       assert.equal(active.length, 0);
     } else {
@@ -265,7 +273,9 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
       assert.equal((await api("/api/project-runtime-settings", { projectId: ready.projectId, approvalMode }, false, "PATCH")).status, 200);
     };
     await setMode("trusted");
-    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
+    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 1);
+    assert.equal((await afterRevoke.consume()).status, 409, "Trusted ordinary operations do not authorize credentials");
+    assert.equal((await api(`/api/secrets/pending/${afterRevoke.request.id}/confirm`, {projectId:ready.projectId,scope:'project'})).status, 200);
     assert.equal((await afterRevoke.consume()).status, 200);
     await manage("lock");
     const trustedLocked = await create("secret", "api_auth", nextTask.id);
@@ -274,8 +284,8 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     assert.equal(trustedDialogs.length, 1);
     assert.equal(trustedDialogs[0].kind, "unlock");
     await setMode("off");
-    assert.equal((await api("/api/_secret-broker/request", { projectId: ready.projectId, pluginId: "pinory-browser", runtimeId: "test-runtime", secretRef, action: "api_auth", taskId: nextTask.id, nonce: `off_mode_nonce_${++nonce}_123456789` }, true)).status, 403);
-    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests.length, 0);
+    assert.equal((await api("/api/_secret-broker/request", { projectId: ready.projectId, pluginId: "pinory-browser", runtimeId: "test-runtime", secretRef, field: "username", action: "api_auth", taskId: nextTask.id, nonce: `off_mode_nonce_${++nonce}_123456789` }, true)).status, 403);
+    assert.equal((await (await api(`/api/secrets/pending?projectId=${ready.projectId}`)).json()).requests[0].kind, "unlock", "Saved bindings may still await Provider unlock");
     await api("/api/_secret-broker/task/end", { runtimeId: "test-runtime", taskId: nextTask.id }, true);
     await setMode('manual');
     const remembered=await create('secret','api_auth',null);
@@ -283,9 +293,10 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     assert.equal((await api(rememberPath+'/confirm',{projectId:ready.projectId,remember:true,password:'test master password'})).status,200);
     assert.equal((await remembered.consume()).status,200);
     const permissions=await(await api('/api/workspace?projectId='+ready.projectId)).json();
-    assert.equal(permissions.sources.find((s:any)=>s.source.kind==='app'&&s.source.id==='pinory-browser').permissions.find((p:any)=>p.category==='credentials').allowed,true);
+    assert.notEqual(permissions.sources.find((s:any)=>s.source.kind==='app'&&s.source.id==='pinory-browser').permissions.find((p:any)=>p.category==='credentials').choice,'allow');
+    assert.equal((await (await create('secret','api_auth',null)).consume()).status,200,'The exact approved binding is reusable');
     await setSourceChoice('ask');
-    const rejected=await create('secret','api_auth',null);
+    const rejected=await create('secret','browser_type',null);
     assert.equal((await api(`/api/secrets/pending/${rejected.request.id}/deny`,{projectId:ready.projectId,remember:true})).status,200);
     assert.equal((await api('/api/_secret-broker/request',{projectId:ready.projectId,pluginId:'pinory-browser',runtimeId:'test-runtime',secretRef,action:'api_auth',nonce:`denied_mode_nonce_${++nonce}_123456789`},true)).status,403);
     await setSourceChoice('default');
@@ -336,6 +347,9 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
   } finally {
     await browser?.close();
     if (child.exitCode === null) { child.kill(); await once(child, "exit"); }
+    const { projectContainers } = await import("../core/security/sandbox/project-containers.ts");
+    await projectContainers.removeProject(ready.projectPath);
+    await projectContainers.removeProject(join(ready.projectPath, "other"));
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

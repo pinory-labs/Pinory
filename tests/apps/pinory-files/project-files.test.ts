@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { appDirectoryPages } from '../../../resources/apps/pinory-files/runtime/directory-pages.ts';
 import {
   assertProjectPathWritable,
   createProjectEntry,
@@ -49,11 +50,12 @@ test("paginates large directories and filters hidden entries", () => {
     assert.equal(first.entries.length, 200);
     assert.equal(first.entries.some((entry) => entry.name === ".pi"), true);
     assert.equal(first.entries.some((entry) => entry.name === ".hidden.txt"), false);
-    assert.equal(first.nextCursor, "200");
+    assert.equal(typeof first.nextCursor, 'string');
+    assert.equal(Number.isFinite(Number(first.nextCursor)), false);
 
-    const second = listProjectDirectory(root, "", { cursor: Number(first.nextCursor), limit: 200 });
-    const third = listProjectDirectory(root, "", { cursor: Number(second.nextCursor), limit: 200 });
-    assert.equal(first.entries.length + second.entries.length + third.entries.length, 526);
+    const second = listProjectDirectory(root, "", { cursor: first.nextCursor, limit: 200 });
+    const third = listProjectDirectory(root, "", { cursor: second.nextCursor, limit: 200 });
+    assert.equal(new Set([...first.entries, ...second.entries, ...third.entries].map(entry => entry.path)).size, 526);
     assert.equal(third.nextCursor, undefined);
 
     const visibleHidden = listProjectDirectory(root, "", { limit: 500, showHidden: true });
@@ -174,6 +176,7 @@ function withProject(run: (root: string) => void): void {
   try {
     run(root);
   } finally {
+    appDirectoryPages.invalidate(root);
     rmSync(root, { recursive: true, force: true });
   }
 }

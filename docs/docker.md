@@ -39,9 +39,11 @@ docker compose up --build
 
 ## 项目隔离 Runner 的镜像准备
 
-主服务镜像与项目隔离镜像是两个独立镜像。项目隔离默认使用 `pinory-security-runner:supervisor-v4`；本地已有符合 Supervisor 合同的镜像时直接复用，不访问镜像仓库。首次准备或镜像缺失时才构建。
+主服务镜像与项目隔离镜像是两个独立镜像。项目隔离默认使用 `pinory-security-runner:supervisor-v5`；本地已有符合 Supervisor 合同的镜像时直接复用，不访问镜像仓库。首次准备或镜像缺失时才构建。v5包含rclone/FUSE及可信执行所有者来源视图，普通任务仍无挂载管理能力，见[文件来源](file-sources.md)。
 
 Runner 的 Node 和 Debian 基础镜像默认通过 `docker.m.daocloud.io/library/` 获取，Debian 软件包默认使用清华源。自动构建同样读取 `PINORY_DOCKER_NODE_IMAGE`、`PINORY_DOCKER_DEBIAN_MIRROR`、`PINORY_DOCKER_DEBIAN_SECURITY_MIRROR`，另可用 `PINORY_DOCKER_RUNNER_BASE_IMAGE` 指定 Debian 基础镜像。设置这些变量后重启 Pinory，使准备环境和任务启动使用相同配置；自定义完整 Runner 镜像仍通过隔离环境设置指定。
+
+文件协议组件在 Runner 镜像构建阶段准备，固定 rclone v1.76.0，构建标识为 `v1.76.0-pinory.1`。构建阶段使用 Go 镜像，最终 Runner 只带二进制和许可文件；应用使用已准备镜像时不下载或编译组件。首次构建需要额外构建空间。`PINORY_DOCKER_FILE_PROTOCOL_BUILDER_IMAGE` 可覆盖 Go 构建镜像，`PINORY_DOCKER_GO_PROXY` 可覆盖构建用 Go 模块代理；这两个参数属于镜像构建环境变量。
 
 基础镜像拉取失败与项目任务的网络权限无关：下载由容器引擎执行，任务禁网权限保持不变。Node/Python 等执行环境继续从安装级 `runtime` 挂载，扩展依赖继续存放在对应扩展的数据目录。
 
@@ -67,7 +69,7 @@ $env:PINORY_WSL_EXE = "C:\Program Files\WSL\wsl.exe"
 /app/runtime  共享运行组件，对应 PINORY_RUNTIME_DIR，挂载与 userdata 同级的 runtime 目录
 ```
 
-源码根目录的 `docker-compose.yml` 是开发/验证用配置，默认将宿主机 `./docker-data/userdata` 映射到容器 `/data`。不要把 Windows 本机运行用的 `./userdata` 挂进 Linux/WSL/Docker 运行态，否则 Linux 会把 Windows 路径当作普通字符串规范化，污染 `projects.json`。
+源码根目录的 `docker-compose.yml` 是开发/验证用配置，默认将宿主机 `./docker-data/userdata` 映射到容器 `/data`。它与 Windows 本机运行的 Core 是两套安装，不能共用同一用户数据目录：控制数据库中的项目路径属于各自的宿主系统。宿主 Core 在 Windows 上运行、项目工具进入 Linux Runner 的正常隔离方式不受此限制，路径由统一映射器转换。
 
 发布包里的 `docker-compose.yml` 将解压目录下的 `./userdata` 映射到 `/data`，将同级 `./runtime` 映射到 `/app/runtime`。源码配置对应 `./docker-data/userdata` 和 `./docker-data/runtime`。
 

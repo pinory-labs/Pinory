@@ -1,0 +1,80 @@
+.security-approval-panel {
+  --approval-muted: #6b7280;
+  --approval-border: #dde3ec;
+  --approval-surface: #f7f9fc;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin-top: 16px;
+  color: #273549;
+  font-size: 12px;
+}
+
+.approval-notice { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 12px; border: 1px solid var(--approval-border); border-radius: 9px; background: var(--approval-surface); }
+.approval-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: #d69a29; }
+.approval-notice-text { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.approval-notice-text strong { flex-shrink: 0; font-weight: 500; }
+.approval-notice-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--approval-muted); }
+.security-count { margin-left: 4px; color: var(--approval-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.security-panel-head { display: flex; align-items: center; justify-content: space-between; }
+.approval-status { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border: 1px solid var(--approval-border); border-radius: 9px; background: #fff8e7; color: #805b18; }
+.approval-expired { border-color: #e7cf9a; }
+.security-text-button { flex-shrink: 0; padding: 4px 5px; border: 0; border-radius: 5px; background: transparent; color: #486eaa; font: inherit; cursor: pointer; }
+.security-text-button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.security-approval-panel button:disabled,
+.security-approval-panel select:disabled { opacity: .55; cursor: wait; }
+.approval-detail { min-width: 0; }
+.approval-switcher { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+.approval-switcher select { flex: 1; min-width: 0; width: 0; }
+.security-approval-panel select { height: 30px; padding: 0 7px; border: 1px solid var(--approval-border); border-radius: 6px; background: var(--approval-surface); color: inherit; font: inherit; }
+.security-approval-card { display: grid; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--approval-border); border-radius: 9px; }
+.security-approval-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.security-approval-title strong { font-weight: 600; }
+.security-approval-title time { flex-shrink: 0; color: var(--approval-muted); font-size: 11px; }
+.security-approval-meta { display: grid; gap: 7px; margin: 0; line-height: 1.5; }
+.security-approval-meta > div { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 8px; }
+.security-approval-meta dt { color: var(--approval-muted); }
+.security-approval-meta dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.security-resource { max-height: 72px; overflow: auto; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.security-approval-actions { display: flex; align-items: center; gap: 8px; }
+.security-approval-actions select { max-width: 160px; flex: 1; min-width: 0; }
+.approval-allow { padding: 6px 16px; border: 1px solid #2563eb; border-radius: 6px; background: #2563eb; color: #fff; font: inherit; cursor: pointer; }
+.approval-deny { color: #b74b47; }
+.scope-note,
+.approval-operation p { margin: 0; color: var(--approval-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.approval-operation summary { color: var(--approval-muted); cursor: pointer; }
+.approval-operation p { margin-top: 7px; white-space: pre-wrap; }
+.security-grants { border-top: 1px solid var(--approval-border); padding-top: 13px; }
+.security-grants summary { display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; }
+.security-grants summary::before { content: '›'; color: var(--approval-muted); transition: transform .15s; }
+.security-grants[open] summary::before { transform: rotate(90deg); }
+.security-grants summary span { margin-left: auto; color: var(--approval-muted); }
+.security-grant-list { display: grid; gap: 6px; margin-top: 10px; }
+.security-grant-group { padding: 10px; border: 1px solid var(--approval-border); border-radius: 8px; }
+.security-group-title { display: grid; gap: 3px; margin-bottom: 6px; overflow-wrap: anywhere; }
+.security-group-title span { color: var(--approval-muted); }
+.security-grant-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px; border: 1px solid var(--approval-border); border-radius: 6px; }
+.security-grant-row > div { display: grid; gap: 3px; min-width: 0; }
+.security-grant-row span { color: var(--approval-muted); overflow-wrap: anywhere; }
+.security-grant-scope-toggle { width: fit-content; padding: 0; border: 0; background: transparent; color: var(--approval-muted); font: inherit; text-align: left; cursor: pointer; }
+.security-grant-scope-toggle:hover { color: inherit; text-decoration: underline; }
+.security-grant-scope-detail { display: grid; gap: 4px; margin-top: 4px; }
+.security-grant-scope-detail p { margin: 0; color: var(--approval-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.security-muted { color: var(--approval-muted); }
+.security-error { margin: 0; color: #b74b47; }
+.chat-approvals { width: min(560px, 100%); justify-self: end; margin: 0; }
+.chat-approvals .approval-detail { width: min(560px, 100%); max-height: min(30vh, 280px); justify-self: end; overflow-y: auto; overscroll-behavior: contain; border-radius: 9px; background: var(--approval-surface); }
+.app-shell.dark .security-approval-panel { --approval-muted: #9aa8bb; --approval-border: #334155; --approval-surface: #182231; color: #d6dfec; }
+.app-shell.dark .security-text-button { color: #91b7f4; }
+.app-shell.dark .approval-status { background: #2b2618; border-color: #66552e; color: #e8c778; }
+.app-shell.dark .approval-deny,
+.app-shell.dark .security-error { color: #f1a29b; }
+
+@media (max-width: 600px) {
+  .approval-notice-text { display: grid; gap: 3px; }
+  .approval-notice { padding: 7px 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .security-grants summary::before { transition: none; }
+}

@@ -65,4 +65,5 @@ if [ "$#" -gt 0 ]; then
   exec "$@"
 fi
 mkdir -p "$PINORY_HOME"
+node /app/build/tools/upgrade-control-plane.js
 exec node /app/build/server/server.js

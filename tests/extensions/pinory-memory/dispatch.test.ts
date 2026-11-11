@@ -8,16 +8,19 @@ const root = mkdtempSync(join(tmpdir(), "pinory-memory-dispatch-"));
 process.env.PINORY_HOME = join(root, "home");
 mkdirSync(process.env.PINORY_HOME, { recursive: true });
 const { writeProjectRuntimeSettings } = await import("../../../app/core/project-settings.ts");
+const { addProject } = await import("../../../app/core/project-store.ts");
+const { closeAgentStates } = await import("../../../app/core/agent-state.ts");
 const { agentDir } = await import("../../../app/core/paths.ts");
 const { callExtensionServerApi } = await import("../../../app/server/extension-server-api.ts");
 const { disposeExtensionModules } = await import("../../../app/core/extension-module-host.ts");
-after(async () => { await disposeExtensionModules(); rmSync(root, { recursive: true, force: true }); });
+after(async () => { await disposeExtensionModules(); closeAgentStates(); rmSync(root, { recursive: true, force: true }); });
 
 function project(name: string, enabled: boolean) {
   const cwd = join(root, name);
   mkdirSync(join(cwd, ".pi"), { recursive: true });
   writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { "pinory-memory": { enabled } } } }));
   writeProjectRuntimeSettings(cwd, { executionMode: "host-unrestricted" });
+  addProject(cwd);
   return cwd;
 }
 const call = (projectDir: string, body: Record<string, unknown>) => callExtensionServerApi({

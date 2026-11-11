@@ -1,15 +1,41 @@
-import { verificationReport } from "./context.mjs";
-// Real Vue component QA with local fixtures only; never touches business accounts.
+import { verificationBrowserLaunchOptions, verificationReport } from "./context.mjs";
+import { build } from "esbuild";
 import { chromium } from "playwright";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 const root = resolve(import.meta.dirname, "../..");
 const output = process.env.PINORY_BROWSER_QA_DIR ?? verificationReport('browser-panel-qa'); mkdirSync(output, { recursive: true });
-const fixtureHtml = '<html><body style="margin:0"><div id="app"></div><script type="module">import {createApp} from "vue";import Panel from "/resources/apps/pinory-browser/ui/Browser.vue";import {installBrowserClient} from "/resources/apps/pinory-browser/ui/client.ts";import "/resources/apps/pinory-browser/ui/styles.css";installBrowserClient({httpUrl:()=>"/api/apps/view/fixture/_api/browser"});createApp(Panel,{projectId:"fixture"}).mount("#app");</script><style>html,body,#app{height:100%;--bg:#fff;--panel-bg:#fff;--text-primary:#172033;--border-color:#d1d5db;--input-bg:#f8fafc}</style></body></html>';
-const browser = await chromium.launch({ executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE ?? join(root, "runtime/browsers/fingerprint-chromium/150.0.7871.186/win32-x64/chrome.exe"), headless: true });
+const fixture = await build({
+  stdin: { sourcefile: "browser-panel-qa.tsx", resolveDir: root, loader: "tsx", contents: `
+    import { createRoot } from "react-dom/client";
+    import Browser from "./resources/apps/pinory-browser/ui/Browser.tsx";
+    import { installBrowserClient } from "./resources/apps/pinory-browser/ui/client.ts";
+    import "./resources/apps/pinory-browser/ui/styles.css";
+    installBrowserClient({ httpUrl: () => new URL("/api/apps/view/fixture/_api/browser", location.href).href } as any);
+    createRoot(document.getElementById("app")!).render(<Browser projectId="fixture" />);
+  ` },
+  bundle: true, format: "esm", platform: "browser", target: "es2022", write: false,
+  outfile: join(output, "browser-panel.js"), logLevel: "silent",
+});
+const javascript = fixture.outputFiles.find(file => file.path.endsWith(".js"))?.text;
+const stylesheet = fixture.outputFiles.find(file => file.path.endsWith(".css"))?.text;
+assert.ok(javascript && stylesheet, "React browser panel bundle must include JS and CSS");
+const fixtureHtml = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/panel.css"></head><body style="margin:0"><div id="app"></div><script type="module" src="/panel.js"></script><style>html,body,#app{height:100%;--bg:#fff;--panel-bg:#fff;--text-primary:#172033;--border-color:#d1d5db;--input-bg:#f8fafc}</style></body></html>';
+const server = createServer((request, response) => {
+  const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+  if (path === "/" || path === "/__browser-panel-qa.html") response.writeHead(200, { "content-type": "text/html" }).end(fixtureHtml);
+  else if (path === "/panel.js") response.writeHead(200, { "content-type": "text/javascript" }).end(javascript);
+  else if (path === "/panel.css") response.writeHead(200, { "content-type": "text/css" }).end(stylesheet);
+  else response.writeHead(404).end();
+});
+await new Promise((resolveListen, rejectListen) => { server.once("error", rejectListen); server.listen(0, "127.0.0.1", resolveListen); });
+const origin = `http://127.0.0.1:${server.address().port}`;
+let browser;
 let saves = 0, held = false, epoch = 0, screenshot = "", typed = [], selectedMode = "fingerprint";
 try {
+  browser = await chromium.launch(verificationBrowserLaunchOptions({ width: 430, height: 900 }));
   const page = await browser.newPage({ viewport: { width: 430, height: 900 } });
   await page.setContent('<body style="font:24px sans-serif;background:#eef2ff;padding:40px"><h1>本地验收网页</h1><input placeholder="接管后输入"><p>微店真实数据不会出现在这个测试中。</p>', { waitUntil: "domcontentloaded" });
   screenshot = `data:image/png;base64,${(await page.screenshot()).toString("base64")}`;
@@ -28,8 +54,7 @@ try {
     } else result = state();
     await route.fulfill({ json: result });
   });
-  await page.route("**/__browser-panel-qa.html", route => route.fulfill({ contentType: "text/html", body: fixtureHtml }));
-  await page.goto("http://127.0.0.1:30142/__browser-panel-qa.html");
+  await page.goto(origin);
   await page.getByText("正在观看 · Agent 可以继续").waitFor();
   await page.getByRole("button", { name: "接管", exact: true }).click();
   await page.getByText("你正在操作 · Agent 已暂停").waitFor();
@@ -47,5 +72,8 @@ try {
     if (dark) assert.equal(await page.locator(".browser-screen-panel").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(23, 30, 41)");
     await page.screenshot({ path: join(output, `${name}.png`) });
   }
-  console.log("PASS: real Vue panel, watch/takeover/handback, batched keyboard, Chrome choice preserving account fields, narrow/light/dark without horizontal overflow");
-} finally { await browser.close(); }
+  console.log("PASS: real React panel, watch/takeover/handback, batched keyboard, Chrome choice preserving account fields, narrow/light/dark without horizontal overflow");
+} finally {
+  await browser?.close();
+  await new Promise(resolveClose => server.close(resolveClose));
+}

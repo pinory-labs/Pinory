@@ -1,0 +1,3 @@
+.user-input-dialog label { display: grid; gap: 6px; margin-block: 14px; }
+.user-input-dialog input { box-sizing: border-box; width: 100%; padding: 10px; border: 1px solid var(--border-color, #94a3b855); border-radius: 8px; background: var(--input-bg, transparent); color: inherit; font: inherit; }
+.user-input-dialog .input-hint { opacity: .65; font-size: 13px; line-height: 1.6; }

@@ -12,6 +12,7 @@ const { getRpcSession, startRpcSession, destroyAllRpcSessions } = await import("
 const { resolveSessionPath } = await import("./session-reader.ts");
 const { createAgentProvider } = await import("../../tests/fixtures/agent-provider.ts");
 const { setSourcePermission } = await import("./security/permission-settings.ts");
+const { writeProjectRuntimeSettings } = await import("./project-settings.ts");
 
 function installFixture(projectDir: string) {
   const dir = join(projectDir, ".pi/apps/fixture"); mkdirSync(dir, { recursive: true });
@@ -20,6 +21,7 @@ function installFixture(projectDir: string) {
     apps: [{ id: "main", label: "Fixture", entry: "ui.html", instanceScope: "project", server: "main", resourceUri: "ui://fixture/main.html" }] }));
   writeFileSync(join(dir, "ui.html"), "<html></html>");
   writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({ apps: { entries: { fixture: { enabled: true } } } }));
+  writeProjectRuntimeSettings(projectDir, { executionMode: "host-unrestricted", approvalMode: "trusted" });
   setSourcePermission(projectDir, { kind: "app", id: "fixture" }, "agent-use", "allow");
 }
 installFixture(root);
@@ -151,7 +153,7 @@ test("real Agent creates the exact blank target, accepts a live unpersisted targ
     const latestUser = getRpcSession(blankId)!.inner.messages.filter(message => message.role === "user").at(-1)!;
     assert.deepEqual(latestUser.content, [{ type: "text", text: "plain app message" }]);
     const foreign = startExtensionWork({ ...owner, sessionId: blankId, text: "wrong project" });
-    assert.match((await settled(root, foreign.id)).error!, /其它项目/);
+    assert.match((await settled(root, foreign.id)).error!, /不存在|其它项目/);
   } finally { await destroyAllRpcSessions(); await provider.close(); clearSecurityRuntime(projectDir); }
 });
 

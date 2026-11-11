@@ -1,6 +1,6 @@
 *{box-sizing:border-box}body{margin:0;font:13px system-ui,sans-serif;color:#1f2937;background:#fff}button,input,textarea{font:inherit}button{border:0;cursor:pointer}button:disabled{cursor:default;opacity:.5}a{color:inherit}.app-shell{height:100vh;width:100%;overflow:hidden}.app-shell.dark{color:#dae1eb;background:#121923}.native-file-app{height:100%}svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6}
-.app-shell{--ui-text:#1f2937;--ui-text-muted:#667085;--ui-border:#dfe5ee;--ui-surface:#fff;--ui-hover:#eef2f7}
-.app-shell.dark{--ui-text:#dae1eb;--ui-text-muted:#9aa7b9;--ui-border:#263244;--ui-surface:#182231;--ui-hover:#202b3a}
+.app-shell{--ui-text:var(--color-text-primary,#1f2937);--ui-text-muted:var(--color-text-secondary,#667085);--ui-border:var(--color-border-primary,#dfe5ee);--ui-surface:var(--color-background-primary,#fff);--ui-hover:var(--color-background-secondary,#eef2f7)}
+.app-shell.dark{--ui-text:var(--color-text-primary,#dae1eb);--ui-text-muted:var(--color-text-secondary,#9aa7b9);--ui-border:var(--color-border-primary,#263244);--ui-surface:var(--color-background-primary,#182231);--ui-hover:var(--color-background-secondary,#202b3a)}
 .app-shell.dark .file-root {
   background: #182231;
   border-color: #263244;
@@ -427,20 +427,29 @@
 .file-workspace .file-navigation-toggle, .file-navigation-heading .file-navigation-close, .file-navigation-backdrop { display: none; }
 .file-navigation-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px 6px; }
 .file-navigation-heading strong, .file-navigation-caption { color: var(--ui-text-muted); font-size: 11px; font-weight: 500; }
-.file-location-links { display: grid; gap: 3px; padding: 0 6px; }
+.file-location-links { display: grid; gap: 12px; padding: 0 7px; }
+.file-source-section { min-width: 0; }
+.file-source-heading { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px; padding: 3px 9px; margin: 0 0 2px; color: var(--ui-text-muted); background: transparent; text-align: left; font-size: 11px; font-weight: 600; }
+.file-source-heading span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-source-heading svg { width: 12px; height: 12px; flex: 0 0 12px; stroke-width: 1.8; opacity: .55; }
+.file-source-heading:hover svg, .file-source-heading:focus-visible svg { opacity: 1; }
+.file-source-heading:focus-visible, .file-location-button:focus-visible { outline: 2px solid var(--color-border-focus,#5389dc); outline-offset: -2px; }
 .file-location-group { min-width: 0; }
-.file-location-button { display: flex; align-items: center; gap: 7px; width: 100%; padding: 9px 8px; text-align: left; border-radius: 6px; color: var(--ui-text); background: transparent; }
+.file-location-button { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 31px; padding: 5px 9px; text-align: left; border-radius: 6px; color: var(--ui-text); background: transparent; font-size: 12px; }
 .file-location-button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-location-button svg { flex: 0 0 16px; }
+.file-location-button svg { flex: 0 0 16px; color: var(--color-text-accent,#5785b2); stroke-width: 1.65; }
+.file-location-button .file-location-lock { flex: 0 0 12px; width: 12px; height: 12px; color: var(--ui-text-muted); opacity: .7; }
 .file-location-button small { flex: 0 0 auto; color: var(--ui-text-muted); font-size: 10px; }
 .file-location-button:hover, .file-location-button.active { background: var(--ui-hover); }
-.file-location-button.active { font-weight: 600; }
+.file-location-button.active { font-weight: 500; }
 .file-location-group .project-directory-tree { padding-left: 15px; overflow: visible; }
 .file-navigation-caption { display: block; padding: 9px 8px; }
 .file-recent-locations { padding: 10px 6px 0; }
 .file-recent-locations summary { color: var(--ui-text-muted); font-size: 11px; cursor: pointer; padding: 6px 8px; }
 .file-recent-locations button, .file-manage-locations { display: block; width: 100%; padding: 9px 8px; text-align: left; color: var(--ui-text-muted); background: transparent; border-radius: 6px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-manage-locations { width: calc(100% - 12px); margin: 8px 6px; }
+.file-navigation-actions { display: grid; gap: 2px; padding: 4px 6px 8px; }
+.file-navigation-actions .file-manage-locations { width: 100%; margin: 0; }
 .file-recent-locations button:hover, .file-manage-locations:hover { color: var(--ui-text); background: var(--ui-hover); }
 
 .file-workspace-toolbar {
@@ -1322,3 +1331,35 @@
 .file-path-form { display: flex; gap: 8px; padding: 8px 12px; }
 .file-path-form input { flex: 1; min-width: 0; padding: 8px; color: inherit; background: transparent; border: 1px solid #dfe5ee; border-radius: 6px; }
 .app-shell.dark .file-path-form input { border-color: #263244; }
+
+/* Files App business UI. All colors come from the optional host theme contract. */
+.file-sources-overlay { position:absolute; inset:0; z-index:45; display:grid; place-items:center; padding:14px; background:rgb(15 23 42 / .3); }
+.file-sources-panel { width:min(580px,100%); max-height:100%; overflow:auto; border:1px solid var(--ui-border); border-radius:10px; background:var(--ui-surface); color:var(--ui-text); padding:16px; box-shadow:0 18px 50px rgb(0 0 0 / .18); font-size:13px; }
+.file-sources-panel header,.file-sources-panel nav,.file-sources-panel footer,.file-sources-path,.file-sources-browser>div { display:flex; align-items:center; gap:8px; }
+.file-sources-panel header { justify-content:space-between; margin-bottom:12px; }
+.file-sources-panel button,.file-sources-panel input,.file-sources-panel select { background:var(--ui-surface); color:inherit; border:1px solid var(--ui-border); border-radius:6px; padding:6px 9px; font:inherit; }
+.file-sources-panel button { cursor:pointer; flex-shrink:0; }
+.file-sources-panel button:hover,.file-sources-panel button[aria-pressed=true] { background:var(--ui-hover); }
+.file-sources-panel button:disabled { opacity:.5; cursor:default; }
+.file-sources-panel input:not([type=checkbox]) { min-width:0; width:100%; }
+.file-sources-panel label { display:grid; gap:6px; margin:10px 0; }
+.file-sources-panel fieldset { margin:14px 0 0; border:0; padding:0; min-width:0; }
+.file-sources-recipients { max-height:220px; overflow:auto; }
+.file-sources-recipients label { display:flex; align-items:center; gap:8px; }
+.file-sources-recipients label span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.file-sources-list article { display:flex; align-items:center; gap:8px; padding:12px 0; border-bottom:1px solid var(--ui-border); }
+.file-sources-list article>div { flex:1; min-width:0; }
+.file-sources-list small { display:block; color:var(--ui-text-muted); overflow-wrap:anywhere; margin-top:4px; }
+.file-sources-list small button { font-size:11px; margin-left:8px; padding:2px 6px; }
+.file-sources-panel nav button:last-child { margin-left:auto; }
+.file-sources-panel footer { justify-content:flex-end; margin-top:16px; }
+.file-sources-panel footer button:first-child { margin-right:auto; }
+.file-sources-browser { max-height:220px; overflow:auto; border:1px solid var(--ui-border); border-radius:6px; padding:8px; margin-top:8px; }
+.file-sources-browser>div { margin:4px 0; }
+.file-sources-browser>div>*:first-child { flex:1; min-width:0; overflow-wrap:anywhere; text-align:left; }
+.file-sources-error { color:#c44b55; overflow-wrap:anywhere; }
+.file-server-credential { margin-top:14px; padding:10px 0; border-top:1px solid var(--ui-border); }
+.file-server-credential summary { cursor:pointer; color:var(--ui-text-muted); font-size:12px; }
+.file-server-credential small { display:block; color:var(--ui-text-muted); line-height:1.5; }
+.file-sources-panel nav { flex-wrap:wrap; gap:5px; }
+@media(max-width:600px) { .file-sources-overlay { padding:6px; } .file-sources-panel { padding:12px; } }

@@ -1,5 +1,3 @@
-import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from "vue";
-
 export const conversationBottomThreshold = 48;
 
 export type ConversationScrollMetrics = {
@@ -19,12 +17,18 @@ export function isConversationNearBottom(
   return conversationDistanceFromBottom(metrics) <= threshold;
 }
 
-export function useConversationScroll(
-  viewport: Ref<HTMLElement | null>,
-  content: Ref<HTMLElement | null>
-) {
-  const isFollowing = ref(true);
-  const showJumpToBottom = computed(() => !isFollowing.value);
+/** DOM and follow state are owned independently of the rendering framework. */
+export function createConversationScroll() {
+  let following = true;
+  let viewport: HTMLElement | null = null;
+  const listeners = new Set<() => void>();
+  const getSnapshot = () => following;
+  const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+  function setFollowing(value: boolean) {
+    if (following === value) return;
+    following = value;
+    for (const listener of listeners) listener();
+  }
   let lastScrollTop = 0;
   let resizeObserver: ResizeObserver | null = null;
   let followFrame: number | null = null;
@@ -39,7 +43,7 @@ export function useConversationScroll(
   }
 
   function writeBottom(behavior: ScrollBehavior = "instant") {
-    const element = viewport.value;
+    const element = viewport;
     if (!element) return;
     const top = element.scrollHeight;
     if (behavior === "smooth") {
@@ -51,28 +55,38 @@ export function useConversationScroll(
   }
 
   function requestFollow() {
-    if (!isFollowing.value || followFrame !== null) return;
+    if (!following || followFrame !== null) return;
     followFrame = window.requestAnimationFrame(() => {
       followFrame = null;
-      if (isFollowing.value) writeBottom("instant");
+      if (following) writeBottom("instant");
     });
   }
 
   function scrollToBottom(behavior: ScrollBehavior = "instant") {
-    isFollowing.value = true;
+    setFollowing(true);
     cancelSettling();
-    void nextTick(() => {
-      if (followFrame !== null) {
-        window.cancelAnimationFrame(followFrame);
-        followFrame = null;
-      }
+    if (followFrame !== null) window.cancelAnimationFrame(followFrame);
+    followFrame = window.requestAnimationFrame(() => {
+      followFrame = null;
+      if (!following) return;
       writeBottom(behavior);
     });
   }
 
   function pauseFollowing() {
-    isFollowing.value = false;
+    setFollowing(false);
     cancelSettling();
+  }
+
+  function capturePosition() { return { top: viewport?.scrollTop ?? 0, following }; }
+
+  function restorePosition(position: { top: number; following: boolean }) {
+    cancelSettling();
+    if (followFrame !== null) window.cancelAnimationFrame(followFrame);
+    followFrame = null;
+    setFollowing(position.following);
+    if (position.following) writeBottom();
+    else if (viewport) { viewport.scrollTop = position.top; lastScrollTop = viewport.scrollTop; }
   }
 
   function cancelSettling() {
@@ -83,15 +97,15 @@ export function useConversationScroll(
 
   function settleToBottom(maxFrames = 15, requiredStableFrames = 2) {
     cancelSettling();
-    isFollowing.value = true;
+    setFollowing(true);
     let frame = 0;
     let stableFrames = 0;
     let previousHeight = -1;
 
     const settle = () => {
       settleFrame = null;
-      const element = viewport.value;
-      if (!element || !isFollowing.value) return;
+      const element = viewport;
+      if (!element || !following) return;
       writeBottom("instant");
       const height = element.scrollHeight;
       stableFrames = height === previousHeight ? stableFrames + 1 : 0;
@@ -101,25 +115,26 @@ export function useConversationScroll(
       settleFrame = window.requestAnimationFrame(settle);
     };
 
-    void nextTick(() => {
-      if (isFollowing.value && settleFrame === null) settleFrame = window.requestAnimationFrame(settle);
-    });
+    settleFrame = window.requestAnimationFrame(settle);
   }
 
   function handleScroll() {
-    const element = viewport.value;
+    const element = viewport;
     if (!element) return;
     const top = element.scrollTop;
     if (isConversationNearBottom(metricsFor(element))) {
-      isFollowing.value = true;
+      setFollowing(true);
     } else if (top < lastScrollTop - 1) {
-      isFollowing.value = false;
+      setFollowing(false);
       cancelSettling();
     }
     lastScrollTop = top;
   }
 
-  function connect(element: HTMLElement | null, contentElement: HTMLElement | null) {
+  function attach(element: HTMLElement | null, contentElement: HTMLElement | null) {
+    viewport?.removeEventListener("scroll", handleScroll);
+    viewport = element;
+    element?.addEventListener("scroll", handleScroll, { passive: true });
     resizeObserver?.disconnect();
     resizeObserver = null;
     if (!element) return;
@@ -130,24 +145,13 @@ export function useConversationScroll(
     if (contentElement) resizeObserver.observe(contentElement);
   }
 
-  watch([viewport, content], ([element, contentElement], _, onCleanup) => {
-    element?.addEventListener("scroll", handleScroll, { passive: true });
-    connect(element, contentElement);
-    onCleanup(() => element?.removeEventListener("scroll", handleScroll));
-  }, { flush: "post", immediate: true });
-
-  onBeforeUnmount(() => {
-    resizeObserver?.disconnect();
+  function dispose() {
+    viewport?.removeEventListener("scroll", handleScroll);
+    viewport = null;
+    resizeObserver?.disconnect(); resizeObserver = null;
     if (followFrame !== null) window.cancelAnimationFrame(followFrame);
+    followFrame = null;
     cancelSettling();
-  });
-
-  return {
-    isFollowing,
-    pauseFollowing,
-    requestFollow,
-    settleToBottom,
-    scrollToBottom,
-    showJumpToBottom
-  };
+  }
+  return { getSnapshot, subscribe, attach, dispose, pauseFollowing, requestFollow, settleToBottom, scrollToBottom, capturePosition, restorePosition };
 }

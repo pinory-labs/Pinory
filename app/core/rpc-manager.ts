@@ -1,6 +1,7 @@
+import { withLifecycleDeadline } from "./extension-lifecycle-timeout.ts";
 import { forgetOutbound } from "./outbound-snapshot.ts";
-import { sessionCacheStatus } from "../shared/cache-usage.ts";
-﻿import { basename, dirname, extname } from "node:path";
+import { sessionCacheCoverage, coverageStatus } from "../shared/cache-usage.ts";
+﻿import { basename, dirname, extname, join } from "node:path";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
@@ -9,8 +10,6 @@ import {
   createAgentSessionFromServices,
   createAgentSessionServices,
   createBashToolDefinition,
-  createReadToolDefinition,
-  createLsToolDefinition,
   SessionManager,
   SettingsManager,
   stripFrontmatter,
@@ -33,6 +32,7 @@ import { cacheSessionPath } from "./session-reader.ts";
 import { resolveSessionEntryPath } from "./session-path.ts";
 import { hasActiveMediaTaskForSession } from "./media-task-registry.ts";
 import { notifySessionRuntimeEvent, clearSessionReplayEvents } from "./session-events.ts";
+import { agentWorkLimits } from "./agent-work-limits.ts";
 import { cancelUserWaits } from "./user-wait.ts";
 import { installModelStreamGuard } from "./model-stream-guard.ts";
 import { installInputBudgetPolicy, getInputBudget } from "./input-budget.ts";
@@ -47,6 +47,8 @@ import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from './
 import type { UiModelCapabilityKind } from './model-config.ts';
 import { deferredMcpToolNames } from "./mcp-plan.ts";
 import { createPinoryBashOperations } from "./security/pi-bash.ts";
+import { createProjectFilesystemTools } from "./security/project-files.ts";
+import { ExecutionPathContext } from "./security/execution-path-context.ts";
 import { skillInstructionRevision } from "./skill-runtime.ts";
 import { pathKey } from "./path-utils.ts";
 import { extensionDataSegments, isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
@@ -55,6 +57,11 @@ import { getCompactionRuntimeState } from "./pi-extensions/compaction/index.ts";
 import { installAgentToolTaskGate } from "./project-execution-gate.ts";
 import type { JsonValue, RpcCommand } from "./types.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
+import { currentProjectAgent, withProjectAgent, type ProjectAgentContext } from "./agent-context.ts";
+import { inProjectAgent, readProjectAgent } from "./project-agents.ts";
+import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
+import { pathInside } from "./security/resources.ts";
+import { PiRuntimeOwner } from './pi-runtime-owner.ts';
 
 type CommandBody = RpcCommand extends infer Command ? Command extends RpcCommand ? Omit<Command, "id"> : never : never;
 type PromptCommand = Extract<CommandBody, { type: "prompt" }>;
@@ -66,6 +73,7 @@ type PendingClientMessage = {
 };
 const maxPendingClientMessages = 20;
 type StartRpcSessionOptions = {
+  agentId?: string;
   newSessionId?: string;
   temporary?: boolean;
 };
@@ -97,11 +105,16 @@ export class AgentSessionWrapper {
   private contextPruningStats: HistoricalToolResultPruneStats | null = null;
   private _alive = true;
   readonly inner: AgentSessionLike;
+  readonly owner: ProjectAgentContext;
+  private readonly promptControllers = new Set<AbortController>();
   private readonly bashOperations?: BashOperations;
+  private readonly piRuntimeOwner?: PiRuntimeOwner;
 
-  constructor(inner: AgentSessionLike, bashOperations?: BashOperations) {
+  constructor(inner: AgentSessionLike, bashOperations?: BashOperations, piRuntimeOwner?: PiRuntimeOwner) {
     this.inner = inner;
+    this.owner = currentProjectAgent() ?? { projectId: "", projectDir: inner.sessionManager?.getCwd?.() ?? process.cwd(), agentId: "default" };
     this.bashOperations = bashOperations;
+    this.piRuntimeOwner = piRuntimeOwner;
     if (inner.agent) {
       installAgentToolTaskGate(inner.agent, inner.sessionManager.getCwd());
       installLargeToolResultPruning(inner.agent, () => this.compressOldToolResults, {
@@ -202,8 +215,10 @@ export class AgentSessionWrapper {
     if ((event.type === "compaction_end" || event.type === "auto_compaction_end") && typeof event.errorMessage === "string") {
       event = { ...event, errorMessage: compactionErrorMessage(event.errorMessage) };
     }
-    notifySessionRuntimeEvent({ sessionId: this.sessionId, event });
-    for (const listener of this.listeners) listener(event);
+    withProjectAgent(this.owner, () => {
+      notifySessionRuntimeEvent({ sessionId: this.sessionId, event: { ...event, projectId: this.owner.projectId, agentId: this.owner.agentId } });
+      for (const listener of this.listeners) listener(event);
+    });
   }
 
   private reportContextPruning(stats: HistoricalToolResultPruneStats | null): void {
@@ -282,6 +297,11 @@ export class AgentSessionWrapper {
   }
 
   async send(command: CommandBody | Record<string, unknown>): Promise<JsonValue | undefined> {
+    return withProjectAgent(this.owner, () => withSecurityContext({ ...currentSecurityContext(), projectDir: this.owner.projectDir,
+      agentId: this.owner.agentId, sessionId: this.sessionId }, () => this.sendScoped(command)));
+  }
+
+  private async sendScoped(command: CommandBody | Record<string, unknown>): Promise<JsonValue | undefined> {
     this.resetIdleTimer();
     await this.refreshModelConfigBeforeCommand();
 
@@ -294,17 +314,6 @@ export class AgentSessionWrapper {
         await this.applyPromptModelSelection(typedCommand);
         if (thinkingLevel !== undefined) this.setThinkingLevel(thinkingLevel);
         let promptMessage = this.prepareCapabilityPrompt(typedCommand);
-        let finishCollaboration: ((failed?:boolean)=>void)|undefined;
-        if (typedCommand.collaboration) {
-          if (this.inner.isStreaming) throw new Error("请在当前回答结束后发送新的协作任务");
-          const { collaborationManager } = await import("./collaboration.ts");
-          const { listProjects } = await import("./project-store.ts");
-          const project = listProjects().find(p=>pathKey(p.path)===pathKey(this.inner.sessionManager.getCwd()));
-          if (!project) throw new Error("协作来源项目不存在");
-          const task = await collaborationManager.create({projectId:project.id,sessionId:this.sessionId,source:{kind:"agent",id:"project-agent"}},typedCommand.collaboration,typedCommand.clientMessageId??"",typedCommand.message,true);
-          finishCollaboration=failed=>collaborationManager.finishPreparing(task.id,failed);
-          promptMessage += `\n\n<pinory_collaboration>\n${JSON.stringify({taskId:task.id,members:task.members})}\n你负责协调。用 collaborate.dispatch 安排分工；需要衔接的工作用 dependsOn，独立工作才并行。共同文件用 workspace_commit 创建，文件夹用 workspace_create_folder 创建，再通过 assignments.resources 交付给参与 Agent；宿主授权访问同一原件，无需用户预先共享。不能只写同名相对路径让各项目分别建资源。只传必要资料，结果集中汇总。同一合作里的补充工作复用工作会话；新合作另建任务。\n</pinory_collaboration>`;
-        }
         this.queueClientMessage(typedCommand);
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
         if (typedCommand.images && typedCommand.images.length > 0) {
@@ -316,16 +325,19 @@ export class AgentSessionWrapper {
         const clientMessageId = typedCommand.clientMessageId;
         const commit = this.waitForClientMessageCommit(typedCommand);
         let collaborationFailed=false;
-        const promptPromise = this.inner.prompt(promptMessage, options).catch((error: unknown) => {
+        const controller = new AbortController(); this.promptControllers.add(controller);
+        const parentSignal = currentSecurityContext()?.signal;
+        const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
+        const execute = () => this.inner.prompt(promptMessage, options);
+        const promptPromise = (this.inner.isStreaming ? execute() : agentWorkLimits.run(this.owner.projectDir, signal, execute)).catch((error: unknown) => {
           collaborationFailed=true;
-          finishCollaboration?.(true);finishCollaboration=undefined;
           if (isNonEmptyString(clientMessageId)) this.removeQueuedClientMessage(clientMessageId);
           // A provider or transport failure can leave the underlying AgentSession
           // with stale runtime state. Recreate it on the next command while keeping
           // the persisted session ID and history intact.
           this.reloadPending = true;
           throw error;
-        }).finally(()=>{finishCollaboration?.(collaborationFailed);void import("./collaboration.ts").then(({collaborationManager})=>collaborationManager.finishSessionPreparing(this.inner.sessionManager.getCwd(),this.sessionId,collaborationFailed)).catch(()=>{});});
+        }).finally(()=>{this.promptControllers.delete(controller);void import("./collaboration.ts").then(({collaborationManager})=>collaborationManager.finishSessionPreparing(this.inner.sessionManager.getCwd(),this.sessionId,collaborationFailed)).catch(()=>{});});
         void promptPromise.catch(() => undefined);
         try {
           await Promise.race([commit.promise, promptPromise]);
@@ -358,6 +370,7 @@ export class AgentSessionWrapper {
         this.setContextPruning(typedCommand.enabled === true);
         return null;
       case "abort":
+        for (const controller of this.promptControllers) controller.abort(new Error("Agent 工作已取消"));
         cancelUserWaits({ sessionId: this.sessionId });
         await this.inner.abort();
         return null;
@@ -532,22 +545,27 @@ export class AgentSessionWrapper {
     if (this.destroyPromise) return this.destroyPromise;
     cancelUserWaits({ sessionId: this.sessionId });
     this._alive = false;
+    for (const controller of this.promptControllers) controller.abort(new Error("Agent 会话已关闭"));
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.unsubscribe?.();
-    this.destroyPromise = this.destroyInner();
+    this.destroyPromise = withProjectAgent(this.owner, () => this.destroyInner());
     return this.destroyPromise;
   }
 
   private async destroyInner(): Promise<void> {
+    this.piRuntimeOwner?.beginShutdown();
     try {
       if (this.inner.extensionRunner.hasHandlers("session_shutdown")) {
-        await this.inner.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+        await withLifecycleDeadline(this.inner.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }), 5000, "Pi session shutdown");
       }
     } finally {
       try {
-        forgetOutbound(this.sessionId);
-        clearSessionReplayEvents(this.sessionId);
-        this.inner.dispose();
+        try { await this.piRuntimeOwner?.dispose(); }
+        finally {
+          forgetOutbound(this.sessionId);
+          clearSessionReplayEvents(this.sessionId);
+          this.inner.dispose();
+        }
       } finally {
         this.onDestroyCallback?.();
       }
@@ -576,8 +594,12 @@ export class AgentSessionWrapper {
       const skill = skillsByName.get(skillName);
       if (!skill) throw new Error(`Skill is unavailable in this session: ${skillName}`);
       const body = stripFrontmatter(readFileSync(skill.filePath, "utf8")).trim();
-      const skillDataPath = [".pi", "data", ...extensionDataSegments(skill.name, "skill")].join("/");
-      return `<skill name="${skill.name}" location="${skill.filePath}" data-directory="${skillDataPath}">\nReferences are relative to ${skill.baseDir}. Skill-owned persistent data, when needed, belongs in ${skillDataPath} relative to the project root.\n\n${body}\n</skill>`;
+      const projectDir = this.inner.sessionManager.getCwd();
+      const paths = new ExecutionPathContext(projectDir);
+      const skillDataPath = paths.displayPath(join(projectDir, ".pi", "data", ...extensionDataSegments(skill.name, "skill")));
+      const location = paths.displayPath(skill.filePath);
+      const baseDir = paths.displayPath(skill.baseDir);
+      return `<skill name="${skill.name}" location="${location}" data-directory="${skillDataPath}">\nReferences are relative to ${baseDir}. Skill-owned persistent data, when needed, belongs in ${skillDataPath}.\n\n${body}\n</skill>`;
     });
     return [...skillBlocks, command.message].filter(Boolean).join("\n\n");
   }
@@ -642,12 +664,28 @@ function getLocks(): Map<string, Promise<{ session: AgentSessionWrapper; realSes
 }
 
 export function getRpcSession(sessionId: string): AgentSessionWrapper | undefined {
-  return getRegistry().get(sessionId);
+  const owner = currentProjectAgent();
+  if (owner) return getRegistry().get(runtimeKey(sessionId, owner));
+  const matches = [...getRegistry().values()].filter(session => session.sessionId === sessionId);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function runtimeKey(sessionId: string, owner: ProjectAgentContext): string { return `${pathKey(owner.projectDir)}\0${owner.agentId}\0${sessionId}`; }
+
+export async function invalidateRpcSessionsForAgent(projectDir: string, agentId: string): Promise<void> {
+  await Promise.all([...getRegistry().values()].filter(session => pathKey(session.owner.projectDir) === pathKey(projectDir) && session.owner.agentId === agentId)
+    .map(session => session.invalidateForReload()));
+}
+export async function retireAgentSessions(projectDir: string, agentId: string): Promise<void> {
+  const sessions = [...getRegistry().values()].filter(session => pathKey(session.owner.projectDir) === pathKey(projectDir) && session.owner.agentId === agentId);
+  if (sessions.some(session => session.inner.isStreaming || session.inner.isCompacting) || [...getLocks().keys()].some(key => key.startsWith(`${pathKey(projectDir)}\0${agentId}\0`)))
+    throw new Error("Agent 正在工作，请先等待完成或取消任务");
+  await Promise.all(sessions.map(session => session.destroy()));
 }
 
 export function hasBusyRpcSessions(projectDirs: string[], exceptSessionId?: string): boolean {
   const paths = new Set(projectDirs.map(pathKey));
-  return [...getLocks().keys()].some(id => id !== exceptSessionId && paths.has(globalThis.__piStartProjects?.get(id) ?? "")) || [...getRegistry().values()].some(session => session.sessionId !== exceptSessionId
+  return [...getLocks().keys()].some(id => id.split("\0").at(-1) !== exceptSessionId && paths.has(globalThis.__piStartProjects?.get(id) ?? "")) || [...getRegistry().values()].some(session => session.sessionId !== exceptSessionId
     && paths.has(pathKey(session.inner.sessionManager.getCwd())) && (session.inner.isStreaming || session.inner.isCompacting || hasActiveMediaTaskForSession(session.sessionId, session.inner.sessionManager.getCwd())));
 }
 
@@ -705,12 +743,20 @@ export async function startRpcSession(
   toolNames?: string[],
   options: StartRpcSessionOptions = {}
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
+  return inProjectAgent(cwd, options.agentId, () => startScopedRpcSession(sessionId, sessionFile, cwd, toolNames, options));
+}
+
+async function startScopedRpcSession(sessionId: string, sessionFile: string, cwd: string, toolNames: string[] | undefined,
+  options: StartRpcSessionOptions): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
+  const owner = currentProjectAgent(cwd)!;
+  if (sessionFile && !pathInside(projectSessionDir(cwd), sessionFile)) throw new Error("会话不属于当前 Agent");
+  const key = runtimeKey(sessionId, owner);
   preparePinoryEnvironment(cwd);
   if (options.temporary && sessionFile) throw new Error("Temporary Agent cannot open saved history");
   const registry = options.temporary ? new Map<string, AgentSessionWrapper>() : getRegistry();
   const locks = options.temporary ? new Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>>() : getLocks();
 
-  const existing = registry.get(sessionId);
+  const existing = registry.get(key);
   if (existing?.isAlive()) {
     if (!existing.shouldReloadBeforeCommand()) return { session: existing, realSessionId: sessionId };
     // App and background callers enter here without passing through the HTTP
@@ -718,25 +764,34 @@ export async function startRpcSession(
     await existing.destroy();
   }
 
-  const inflight = locks.get(sessionId);
+  const inflight = locks.get(key);
   if (inflight) return inflight;
 
   const starting = (async () => {
+    const piRuntimeOwner = new PiRuntimeOwner();
+    let createdInner: AgentSessionLike | undefined;
+    try {
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
     const defaultChatModel = readDefaultChatModel(cwd);
     if (defaultChatModel) settingsManager.applyOverrides({ defaultProvider: defaultChatModel.provider, defaultModel: defaultChatModel.modelId });
+    const agent = readProjectAgent(cwd);
+    if (agent?.model.mode === "select") settingsManager.applyOverrides({ defaultProvider: agent.model.provider, defaultModel: agent.model.modelId,
+      ...(agent.model.thinking ? { defaultThinkingLevel: agent.model.thinking as ModelThinkingLevel } : {}) });
     // Host background requests are opt-in; Pi 1.0 otherwise warms caches with model calls.
     const reloadSettings = settingsManager.reload.bind(settingsManager);
     settingsManager.reload = async () => {
       await reloadSettings();
       settingsManager.applyOverrides({ cacheWarming: "off" });
+      if (agent?.model.mode === "select") settingsManager.applyOverrides({ defaultProvider: agent.model.provider, defaultModel: agent.model.modelId,
+        ...(agent.model.thinking ? { defaultThinkingLevel: agent.model.thinking as ModelThinkingLevel } : {}) });
     };
     settingsManager.applyOverrides({ cacheWarming: "off" });
     const resourceLoaderOptions = await createPinoryResourceOptions({
       cwd,
       agentDir,
       settingsManager,
-      noTools: toolNames?.length === 0
+      noTools: toolNames?.length === 0,
+      piRuntimeOwner
     });
     const services = await createAgentSessionServices({
       cwd,
@@ -746,9 +801,12 @@ export async function startRpcSession(
     });
     await installConfiguredChatAdapters(services.modelRuntime, cwd);
     registerConfiguredVirtualModels(services.modelRuntime, cwd);
+    const preferredModel = agent?.model;
+    if (preferredModel?.mode === "select" && !(await services.modelRuntime.getAvailable()).some(model => model.provider === preferredModel.provider && model.id === preferredModel.modelId)) throw new Error(`Agent 指定的模型不可用：${preferredModel.provider}/${preferredModel.modelId}，请在 Agent 设置中重新选择`);
     const sessionManager = options.temporary ? SessionManager.inMemory(cwd, { id: sessionId }) : sessionFile
       ? SessionManager.open(sessionFile, dirname(sessionFile))
       : SessionManager.create(cwd, projectSessionDir(cwd), options.newSessionId ? { id: options.newSessionId } : undefined);
+    if (pathKey(resolve(sessionManager.getCwd())) !== pathKey(resolve(cwd))) throw new Error("会话工作目录与所属项目不一致，请核对项目迁移记录");
     if (sessionFile) {
       const pathResolution = resolveSessionEntryPath(sessionManager.getEntries(), sessionManager.getLeafId());
       if (pathResolution.recovered && pathResolution.continuationLeafId) {
@@ -763,18 +821,26 @@ export async function startRpcSession(
     const skillPackages = () => loadedSkills().map(skill => ({ id: skill.name, filePath: skill.filePath,
       loadedInstructionRevision: loadedSkillRevisions.get(pathKey(skill.filePath)) }));
     const bashOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "pi", skillFiles, skillPackages });
+    const filesystemTools = createProjectFilesystemTools({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), skillFiles });
+    const searchTools = readProjectRuntimeSettings(cwd).executionMode === "project-isolated"
+      ? [] : createManagedSearchTools(cwd, { agentDir, skillFiles });
     const { session: inner } = await createAgentSessionFromServices({
       services,
       sessionManager,
       ...(initialTools !== undefined ? { tools: initialTools } : {}),
       customTools: [
-        { ...createReadToolDefinition(cwd), executionMode: "parallel" },
-        { ...createLsToolDefinition(cwd), executionMode: "parallel" },
-        ...createManagedSearchTools(cwd, { agentDir, skillFiles }),
+        ...filesystemTools,
+        ...searchTools,
         createBashToolDefinition(cwd, { operations: bashOperations })
       ] as any
     });
     const typedInner = inner as AgentSessionLike;
+    createdInner = typedInner;
+    if (preferredModel?.mode === "select" && (inner.model?.provider !== preferredModel.provider || inner.model?.id !== preferredModel.modelId)) {
+      const model = services.modelRuntime.getModel(preferredModel.provider, preferredModel.modelId);
+      if (!model) throw new Error("Agent 指定的模型不可用");
+      await typedInner.setModel(model);
+    }
     installModelStreamGuard(typedInner);
     installInputBudgetPolicy(typedInner, services.modelRuntime);
     await typedInner.bindExtensions({});
@@ -784,22 +850,28 @@ export async function startRpcSession(
     }
 
     const rpcBashOperations = createPinoryBashOperations({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), source: "rpc", skillFiles, skillPackages });
-    const wrapper = new AgentSessionWrapper(typedInner, rpcBashOperations);
+    const wrapper = new AgentSessionWrapper(typedInner, rpcBashOperations, piRuntimeOwner);
     wrapper.start();
 
     const realSessionId = inner.sessionId;
     const realSessionFile = inner.sessionFile;
     if (realSessionFile && !options.temporary) cacheSessionPath(realSessionId, realSessionFile);
 
-    wrapper.onDestroy(() => registry.delete(realSessionId));
-    registry.set(realSessionId, wrapper);
-    if (sessionId !== realSessionId) registry.delete(sessionId);
+    wrapper.onDestroy(() => registry.delete(runtimeKey(realSessionId, owner)));
+    registry.set(runtimeKey(realSessionId, owner), wrapper);
+    if (sessionId !== realSessionId) registry.delete(key);
 
     return { session: wrapper, realSessionId };
-  })().finally(() => { locks.delete(sessionId); if (!options.temporary) globalThis.__piStartProjects?.delete(sessionId); });
+    } catch (error) {
+      try { await piRuntimeOwner.dispose(); }
+      catch (cleanupError) { throw new AggregateError([error, cleanupError], 'Pi session startup and cleanup failed'); }
+      finally { createdInner?.dispose(); }
+      throw error;
+    }
+  })().finally(() => { locks.delete(key); if (!options.temporary) globalThis.__piStartProjects?.delete(key); });
 
-  if (!options.temporary) (globalThis.__piStartProjects ??= new Map()).set(sessionId, pathKey(cwd));
-  locks.set(sessionId, starting);
+  if (!options.temporary) (globalThis.__piStartProjects ??= new Map()).set(key, pathKey(cwd));
+  locks.set(key, starting);
   return starting;
 }
 
@@ -871,9 +943,11 @@ function getBranchMessages(session: AgentSession): JsonValue {
 
 function normalizeSessionStats(stats: ReturnType<AgentSession["getSessionStats"]>, session: AgentSession): JsonValue {
   const contextUsage = stats.contextUsage;
+  const cacheCoverage = sessionCacheCoverage(session.sessionManager.getEntries());
   return {
     ...cloneJsonRecord(stats),
-    cacheStatus: sessionCacheStatus(session.sessionManager.getEntries()),
+    cacheStatus: coverageStatus(cacheCoverage),
+    cacheCoverage,
     contextUsage: contextUsage
       ? {
           ...cloneJsonRecord(contextUsage),

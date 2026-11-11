@@ -83,6 +83,11 @@ export class RunnerWorker {
   private resolveProcessClosed!: () => void;
   private constructor(managed: ManagedExecutionProcess, handler: RpcHandler, limit: number, artifactToken?: string) {
     this.managed = managed;
+    if (managed.nativeSources) managed.nativeSources.onRevoke = async () => {
+      this.intentionalClose = true;
+      this.notifyClosed(Object.assign(new Error('Worker shared access was revoked'), {code:'SOURCE_REVOKED'}));
+      await this.close();
+    };
     this.processClosed = new Promise(resolve => { this.resolveProcessClosed = resolve; });
     managed.child.once("exit", (code, signal) => { this.exit = { code, signal }; });
     if (managed.child.exitCode !== null || managed.child.signalCode !== null)
@@ -149,6 +154,7 @@ export class RunnerWorker {
     return this.disconnectedError();
   }
   get pid(): number | undefined { return this.managed.processPid ?? this.managed.child.pid; }
+  get nativeSources() { return this.managed.nativeSources; }
   static async start(broker: CapabilityBroker, authorization: AuthorizedExecution, plan: WorkerPlan, handler: RpcHandler): Promise<RunnerWorker> {
     const constraints = { ...authorization.result.snapshot.effectiveConstraints, runner: plan.backend };
     const pinnedAuthorization = { ...authorization, result: { ...authorization.result,

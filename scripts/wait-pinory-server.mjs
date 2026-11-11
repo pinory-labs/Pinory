@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isWebHostAllowed, readWebAccessSettings } from "../app/core/web-settings.ts";
 
-const [healthUrl = "http://127.0.0.1:30143/api/health", timeoutMsArg = "30000", stdoutLog, stderrLog] = process.argv.slice(2);
+const [healthUrl = "http://127.0.0.1:30143/api/auth/status", timeoutMsArg = "30000", stdoutLog, stderrLog] = process.argv.slice(2);
 const timeoutMs = Number.parseInt(timeoutMsArg, 10);
 const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30000);
 const webAccess = readWebAccessSettings(resolve(process.env.PINORY_HOME ?? "userdata", ".pi/settings.json"));

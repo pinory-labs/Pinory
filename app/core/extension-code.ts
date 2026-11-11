@@ -2,12 +2,12 @@ import { existsSync, lstatSync } from "node:fs";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { extensionInstallations } from "./extension-installations.ts";
 import { agentDir, resourceAppsDir, resourceExtensionsDir } from "./paths.ts";
-import { canonicalPath, pathInside } from "./security/resources.ts";
+import { canonicalPath, nativeCanonicalPath, pathInside } from "./security/resources.ts";
 import { pathKey } from "./path-utils.ts";
 
 const packageIdentity = Symbol("verified-extension-package");
 const packageRead = Symbol("installed-package-read");
-type ReadGrant = { project: string; target: string; source: string };
+type ReadGrant = { project: string; target: string; path: string; source: string };
 type ReadRequest = {
   capability?: string; source?: string; projectDir?: string; principal?: { projectPath?: string };
   resource?: string | { kind: string; path?: string }; constraints?: { readOnly?: boolean };
@@ -70,7 +70,7 @@ export function markInstalledPackageRead<T extends ReadRequest>(request: T): T {
       // No descendant links: package contents cannot redirect a read to private data.
       if (canonicalPath(target) !== pathKey(resolve(canonicalPath(installation.path), ...parts))) return request;
       if (!existsSync(target) || !lstatSync(target).isFile()) return request;
-      return { ...request, [packageRead]: { project: canonicalPath(request.projectDir), target: canonicalPath(target), source: request.source } };
+      return { ...request, [packageRead]: { project: canonicalPath(request.projectDir), target: canonicalPath(target), path: nativeCanonicalPath(target), source: request.source } };
     }
   }
   return request;
@@ -81,7 +81,7 @@ export function installedPackageReadPath(request: ReadRequest): string | undefin
   const project = request.projectDir ?? request.principal?.projectPath;
   const target = typeof request.resource === "string" ? request.resource : request.resource?.kind === "path" ? request.resource.path : undefined;
   if (grant && request.source === grant.source && ["file-read", "fs.read"].includes(request.capability ?? "") && project && target
-    && canonicalPath(project) === grant.project && canonicalPath(target, project) === grant.target) return grant.target;
+    && canonicalPath(project) === grant.project && canonicalPath(target, project) === grant.target) return grant.path;
 }
 export function copyInstalledPackageRead<T extends object>(source: object, target: T): T {
   const grant = (source as Record<symbol, ReadGrant>)[packageRead];

@@ -8,12 +8,13 @@ import { createServer } from "node:http";
 import { Readable } from "node:stream";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { writeProjectRuntimeSettings } from "../project-settings.ts";
+import { beginProjectTransition } from "../project-execution-gate.ts";
 const directory = mkdtempSync(join(tmpdir(), "pinory-app-contract-"));
 const { readAppManifest } = await import("./manifest.ts");
 const { parseExtensionManifest } = await import("../plugin-manifest.ts");
 const { createMcpConnection } = await import("../mcp-client.ts");
 const { modelVisibleMcpTool } = await import("../../shared/mcp-policy.ts");
-const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, appDiagnostics, setAppMcpOperation, invalidateAppConnections } = await import("./service.ts");
+const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, runAppOperation, appDiagnostics, setAppMcpOperation, invalidateAppConnections } = await import("./service.ts");
 after(() => { invalidateAppConnections(); rmSync(directory, { recursive: true, force: true }); });
 function install(id: string, patch: Record<string, unknown> = {}) {
   const path = join(directory, ".pi/apps", id); mkdirSync(path, { recursive: true }); writeFileSync(join(path, "ui.html"), "<html></html>");
@@ -66,7 +67,7 @@ test("static UI loading is explicit and cannot override resource-only or page co
   assert.throws(() => readAppManifest(path), /page UI/);
 });
 test("versioned Web runtime contracts default mobile presentation while validating every runtime field", () => {
-  const runtime = { contractVersion: "1.0", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport", "pauseResume"] };
+  const runtime = { contractVersion: "1.1", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport", "pauseResume"], optionalCapabilities: [] };
   const legacy = install("legacy-runtime");
   assert.equal(readAppManifest(legacy.path).apps[0]!.runtime, undefined);
   assert.equal(readAppManifest(legacy.path).apps[0]!.presentation, undefined);
@@ -80,9 +81,11 @@ test("versioned Web runtime contracts default mobile presentation while validati
   assert.deepEqual(readAppManifest(explicit.path).apps[0]!.presentation, { mobile: "workspace", preferredOrientation: undefined, browserFullscreen: undefined });
 
   for (const invalidRuntime of [null, [], { contractVersion: "2.0" }, { contractVersion: "1.0", preferred: ["native"] },
-    { contractVersion: "1.0", minimum: "native" }, { contractVersion: "1.0", requiredCapabilities: ["camera"] }, { contractVersion: "1.0", unexpected: true }]) {
+    { contractVersion: "1.1", preferred: ["native"] }, { contractVersion: "1.1", minimum: "native" },
+    { contractVersion: "1.1", requiredCapabilities: ["camera"] }, { contractVersion: "1.1", requiredCapabilities: ["wasm", "wasm"] },
+    { contractVersion: "1.1", requiredCapabilities: ["wasm"], optionalCapabilities: ["wasm"] }, { contractVersion: "1.1", unexpected: true }]) {
     const invalid = install("invalid-runtime", { apps: [{ ...declaration, resourceUri: "ui://invalid-runtime/main.html", runtime: invalidRuntime }] });
-    assert.throws(() => readAppManifest(invalid.path), /runtime/);
+    assert.throws(() => readAppManifest(invalid.path), /runtime|requiredCapabilities|optionalCapabilities/);
   }
 });
 test("every declared App MCP server is validated and UI-only tool metadata stays hidden from the model", () => {
@@ -157,6 +160,48 @@ test("long operations hold their view lease and release it after completion", ()
     view.expiresAt = 0;
     assert.throws(() => getAppConnection(opened.token), /失效/);
   } finally { finish("cancelled"); closeAppConnection(opened.token); }
+});
+
+test("an App request queued behind a project transition retains its view lease", async () => {
+  install("queued-operation");
+  const opened = openAppConnection(directory, "p", "queued-operation:main");
+  const view = getAppConnection(opened.token);
+  const transition = beginProjectTransition(directory);
+  await transition.ready;
+  let executed = false;
+  try {
+    const request = runAppOperation(opened.token, "mcp", undefined, async done => {
+      executed = true; done("succeeded"); return "done";
+    });
+    assert.equal(view.activeRequests, 1);
+    view.expiresAt = 0;
+    assert.equal(getAppConnection(opened.token), view);
+    assert.equal(executed, false);
+    transition.release();
+    assert.equal(await request, "done");
+    assert.equal(view.activeRequests, 0);
+  } finally { transition.release(); closeAppConnection(opened.token); }
+});
+
+test("closing an App cancels queued HTTP work even when the request supplies its own signal", async () => {
+  install("cancel-queued-operation");
+  const opened = openAppConnection(directory, "p", "cancel-queued-operation:main");
+  const view = getAppConnection(opened.token);
+  const transition = beginProjectTransition(directory);
+  await transition.ready;
+  let executed = false;
+  const requestController = new AbortController();
+  try {
+    const request = runAppOperation(opened.token, "http", requestController.signal, async done => {
+      executed = true; done("succeeded");
+    });
+    const rejected = assert.rejects(request, /closed|关闭|失效|abort/i);
+    closeAppConnection(opened.token);
+    await rejected;
+    assert.equal(requestController.signal.aborted, false);
+    assert.equal(executed, false, "a disposed App cannot start work after the project transition releases");
+    assert.equal(view.activeRequests, 0);
+  } finally { transition.release(); closeAppConnection(opened.token); }
 });
 
 test("a detached phone view expires even when its request never finishes; reconnect renews ownership", t => {
@@ -365,6 +410,18 @@ test("Apps share MCP, avoid periodic keepalive, release it after five idle minut
   t.mock.timers.tick(30_000);
   for (let i = 0; i < 500 && !closed; i++) await delay(10);
   assert.equal(closed, true, "the maintenance timer releases a warm runtime after the idle window");
+  const fifth = openAppConnection(directory, "p", "runtime-lease:main");
+  const retiring = await appMcp(fifth.token), originalClose = retiring.close.bind(retiring);
+  let finishClose!: () => void;
+  const closeGate = new Promise<void>(resolve => { finishClose = resolve; });
+  retiring.close = async () => { await closeGate; await originalClose(); };
+  closeAppConnection(fifth.token);
+  const sixth = openAppConnection(directory, "p", "runtime-lease:main");
+  t.after(() => closeAppConnection(sixth.token));
+  const beforeReplacement = methods.length, replacement = appMcp(sixth.token);
+  await delay(20);
+  assert.equal(methods.length, beforeReplacement, "A reopened page waits for its previous transport to finish closing");
+  finishClose(); assert.notEqual(await replacement, retiring);
 });
 
 test("business update notifications work without MCP and stay within their project and App identity", async t => {
@@ -386,4 +443,9 @@ test("business update notifications work without MCP and stay within their proje
   for (let index = 0; !wrong.length && index < 100; index++) await delay(10);
   assert.equal(wrong.length, 1, "shared file refreshes reach other Apps through the existing channel");
   assert.equal(received.length, 2);
+  const { notifyFileSourcesChanged }=await import('../file-source-events.ts');
+  notifyFileSourcesChanged([join(directory,'foreign')]);await delay(20);assert.equal(wrong.length,1);
+  notifyFileSourcesChanged([directory,directory]);
+  assert.equal(received.length,3);assert.equal(wrong.length,2);
+  assert.deepEqual(received.at(-1),{type:'notification',notification:{method:'pinory/notifications/file-sources-changed',params:{}}});
 });

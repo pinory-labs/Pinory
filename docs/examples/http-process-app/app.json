@@ -12,7 +12,7 @@
       "transport": "http",
       "process": {
         "command": "python",
-        "args": ["./backend.py"],
+        "entry": "./backend.py",
         "environment": { "language": "python", "version": "3.12" }
       }
     }

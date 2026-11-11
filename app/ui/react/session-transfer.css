@@ -1,0 +1,3 @@
+.session-transfer { display: grid; gap: 8px; padding: 12px; font-size: 12px; }
+.session-transfer button { cursor: pointer; font: inherit; text-align: left; }
+.session-transfer small { color: var(--ui-text-muted); line-height: 1.5; }

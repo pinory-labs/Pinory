@@ -6,7 +6,9 @@ export class GameRenderer {
   private particles: Particle[] = [];
   private trail: { x: number; y: number }[] = [];
   private previous = { x: 0, y: 0 };
-  constructor(private readonly game: Starbreaker) {
+  private readonly game: Starbreaker;
+  constructor(game: Starbreaker) {
+    this.game = game;
     game.onHit = hit => {
       for (let i = 0; i < 10; i++) {
         const angle = Math.PI * 2 * i / 10;

@@ -8,7 +8,7 @@ type Entry = { request: PendingUserInput; resolve: (values: Record<string, strin
 /** Private form values go only to the awaiting caller. Lists contain no answers. */
 export class UserInputRequests {
   private entries = new Map<string, Entry>();
-  request(owner: Owner, spec: UserInputSpec, options: Pick<UserWaitOptions, "signal"> & {collaboration?:import("../shared/collaboration.ts").CollaborationSelection} = {}): Promise<Record<string, string>> {
+  request(owner: Owner, spec: UserInputSpec, options: Pick<UserWaitOptions, "signal"> = {}): Promise<Record<string, string>> {
     if (options.signal?.aborted) return Promise.reject(new UserWaitError("cancelled"));
     if (this.entries.size >= 128) throw new Error("Too many pending input requests");
     if (typeof spec.title !== "string" || !spec.title.trim() || spec.title.length > 160 || spec.message !== undefined && (typeof spec.message !== "string" || spec.message.length > 2000)) throw new Error("Invalid input request text");
@@ -27,7 +27,7 @@ export class UserInputRequests {
       const endWait = beginUserWait(owner, () => this.cancel(id));
       const abort = () => this.cancel(id);
       const { projectDir: _projectDir, ...publicOwner } = owner;
-      this.entries.set(id, { request: { ...publicOwner, id, title: spec.title, message: spec.message, fields, createdAt: new Date().toISOString(), expiresAt: deadline.expiresAt,collaboration:options.collaboration },
+      this.entries.set(id, { request: { ...publicOwner, id, title: spec.title, message: spec.message, fields, createdAt: new Date().toISOString(), expiresAt: deadline.expiresAt },
         resolve, reject, cleanup: () => { deadline.dispose(); endWait(); options.signal?.removeEventListener("abort", abort); } });
       options.signal?.addEventListener("abort", abort, { once: true });
       if (options.signal?.aborted) abort();

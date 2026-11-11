@@ -1,3 +1,4 @@
+import { identityFixture } from "./fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
@@ -13,7 +14,7 @@ test("real Pi replay preserves the default Responses prefix without repeating me
   mkdirSync(cwd); mkdirSync(agentDir); mkdirSync(sessionDir);
   const data = { global: join(root, "global-data"), project: join(root, "project-data") };
   const previousHost = globalThis.__pinoryExtensionHostApi, previousFetch = globalThis.fetch;
-  globalThis.__pinoryExtensionHostApi = { get: () => ({ data, ai: { capture: async () => {} },
+  globalThis.__pinoryExtensionHostApi = { get: () => ({ ...identityFixture, data, ai: { capture: async () => {} },
     extensions: { readConfigState: () => ({ effective: { autoLearn: false, dream: false } }) } }) } as any;
   const requests: any[] = [], errors: unknown[] = [];
   globalThis.fetch = async (input, init) => {

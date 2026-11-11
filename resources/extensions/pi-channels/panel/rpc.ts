@@ -1,5 +1,4 @@
 import QRCode from "qrcode-svg";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   feishuAccountsUrlForDomain,
@@ -24,7 +23,7 @@ type PanelRequest = {
   method?: string;
   projectDir?: string;
   dataDir?: string;
-  agentDir?: string;
+  config?: JsonRecord;
   payload?: JsonRecord;
 };
 
@@ -44,6 +43,7 @@ type PanelResult = {
   qrCodeUrl?: string;
   host?: {
     needsReload?: boolean;
+    configPatch?: JsonRecord;
   };
   poll?: {
     method: string;
@@ -52,7 +52,6 @@ type PanelResult = {
   };
 };
 
-const pluginId = "pi-channels";
 const feishuChannelId = "feishu";
 const request = await readRequest();
 const result = await handlePanelRequest(request);
@@ -161,12 +160,11 @@ async function handlePanelRequest(request: PanelRequest): Promise<PanelResult> {
       };
     }
     if (scan.status === "success") {
-      saveProjectFeishuBinding(request, {
-        appId: scan.appId,
-        appSecret: scan.appSecret,
-        domain: scan.domain
-      });
-      const config = loadFeishuConfig(request);
+      const feishu = { autoStart: true, transport: "websocket",
+        baseUrl: feishuBaseUrlForDomain(scan.domain), accountsUrl: feishuAccountsUrlForDomain(scan.domain),
+        appId: scan.appId, appSecret: scan.appSecret };
+      const previous = isRecord(request.config?.[feishuChannelId]) ? request.config[feishuChannelId] as JsonRecord : {};
+      const config = loadFeishuConfig({ ...request, config: { ...request.config, [feishuChannelId]: { ...previous, ...feishu } } });
       return {
         status: "success",
         channel: "feishu",
@@ -174,7 +172,7 @@ async function handlePanelRequest(request: PanelRequest): Promise<PanelResult> {
         configured: true,
         callbackUrl: feishuCallbackUrl(config),
         transport: config.transport,
-        host: { needsReload: true }
+        host: { needsReload: true, configPatch: { [feishuChannelId]: feishu } }
       };
     }
     return {
@@ -273,61 +271,10 @@ function loadFeishuConfig(request: PanelRequest): FeishuConfig {
       fallbacks: ""
     }
   };
-  const agentDir = readRequiredString(request.agentDir, "agentDir");
-  const projectDir = readRequiredString(request.projectDir, "projectDir");
   return normalizeFeishuConfig({
     ...defaults,
-    ...channelConfig(readSettings(join(agentDir, "settings.json")), feishuChannelId),
-    ...channelConfig(readSettings(join(projectDir, ".pi", "settings.json")), feishuChannelId)
+    ...(isRecord(request.config?.[feishuChannelId]) ? request.config[feishuChannelId] as JsonRecord : {})
   }, defaults);
-}
-
-function saveProjectFeishuBinding(request: PanelRequest, binding: {
-  appId: string;
-  appSecret: string;
-  domain?: "feishu" | "lark";
-}): void {
-  const projectDir = readRequiredString(request.projectDir, "projectDir");
-  const settingsPath = join(projectDir, ".pi", "settings.json");
-  const settings = readSettings(settingsPath);
-  const plugins = isRecord(settings.plugins) ? settings.plugins : {};
-  const entries = isRecord(plugins.entries) ? plugins.entries : {};
-  const entry = isRecord(entries[pluginId]) ? entries[pluginId] : {};
-  const config = isRecord(entry.config) ? entry.config : {};
-  const oldFeishu = isRecord(config[feishuChannelId]) ? config[feishuChannelId] : {};
-  config[feishuChannelId] = {
-    ...oldFeishu,
-    autoStart: true,
-    transport: "websocket",
-    baseUrl: feishuBaseUrlForDomain(binding.domain),
-    accountsUrl: feishuAccountsUrlForDomain(binding.domain),
-    appId: binding.appId,
-    appSecret: binding.appSecret
-  };
-  entry.config = config;
-  entries[pluginId] = entry;
-  plugins.entries = entries;
-  settings.plugins = plugins;
-  mkdirSync(join(projectDir, ".pi"), { recursive: true });
-  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
-}
-
-function channelConfig(settings: JsonRecord, channelId: string): JsonRecord {
-  const plugins = isRecord(settings.plugins) ? settings.plugins : {};
-  const entries = isRecord(plugins.entries) ? plugins.entries : {};
-  const entry = isRecord(entries[pluginId]) ? entries[pluginId] : {};
-  const config = isRecord(entry.config) ? entry.config : {};
-  return isRecord(config[channelId]) ? config[channelId] : {};
-}
-
-function readSettings(filePath: string): JsonRecord {
-  if (!existsSync(filePath)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
-    return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
 }
 
 function qrDataUrl(content: string): string {

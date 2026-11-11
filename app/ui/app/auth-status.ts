@@ -1,9 +1,5 @@
-export type AuthStatus = {
-  required: boolean;
-  authenticated: boolean;
-  mode: "none" | "token" | "password";
-  localBypass: boolean;
-};
+import type { AuthStatus } from "../../shared/identity";
+export type { AuthStatus } from "../../shared/identity";
 
 class AuthStatusHttpError extends Error {
   readonly status: number;
@@ -31,8 +27,8 @@ export async function readAuthStatus(options: { timeoutMs?: number; onRetry?: ()
       });
       if (!response.ok) throw new AuthStatusHttpError(response.status);
       const status = await response.json() as AuthStatus | null;
-      if (!status || typeof status.required !== "boolean" || typeof status.authenticated !== "boolean"
-        || !["none", "token", "password"].includes(status.mode)) {
+      if (!status || status.required !== true || typeof status.authenticated !== "boolean"
+        || typeof status.initialized !== "boolean" || typeof status.setupCodeRequired !== "boolean") {
         throw new Error("服务器返回了无效的认证状态，请重试。");
       }
       return status;

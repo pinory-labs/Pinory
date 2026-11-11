@@ -145,3 +145,18 @@ export function modelKindFromHint(value: unknown): ExtensionConfigHint["modelKin
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object" && !Array.isArray(value); }
+
+/** Apply a configuration panel's proposed values to the same draft used by the regular form. */
+export function mergeConfigPanelPatch(base: Record<string, unknown>, patch: unknown): Record<string, unknown> {
+  if (!isRecord(patch) || JSON.stringify(patch).length > 65_536) throw new Error("Invalid configuration panel patch");
+  const merge = (current: Record<string, unknown>, changes: Record<string, unknown>, depth: number): Record<string, unknown> => {
+    if (depth > 32) throw new Error("Configuration panel patch is too deep");
+    const result = { ...current };
+    for (const [key, value] of Object.entries(changes)) {
+      if (["__proto__", "prototype", "constructor"].includes(key)) throw new Error("Invalid configuration key");
+      result[key] = isRecord(value) ? merge(isRecord(current[key]) ? current[key] : {}, value, depth + 1) : structuredClone(value);
+    }
+    return result;
+  };
+  return merge(base, patch, 0);
+}

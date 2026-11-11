@@ -1,22 +1,26 @@
 // Production AppHost and backend router, with real SDK Apps declaring different capabilities.
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
-import { verificationTemp as tmpdir } from "./context.mjs";
+import { verificationBrowserExecutable, verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { build as buildUi } from "esbuild";
 import { build as buildHost } from "vite";
-import vue from "@vitejs/plugin-vue";
+import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { chromium } from "playwright";
 import { buildAppUis } from "../../scripts/build-apps.mjs";
+import { projectContainers } from "../../app/core/security/sandbox/project-containers.ts";
+import { writeProjectRuntimeSettings } from "../../app/core/project-settings.ts";
 
 const workspace = resolve(import.meta.dirname, "../..");
 const root = mkdtempSync(join(tmpdir(), "pinory-app-capabilities-"));
 const project = join(root, "project");
+const hostUnrestricted = process.argv.includes("--host-unrestricted");
 process.env.PINORY_HOME = join(root, "home");
 process.env.PINORY_CACHE_DIR = join(root, "cache");
 mkdirSync(process.env.PINORY_HOME); mkdirSync(project);
 writeFileSync(join(project, "share.txt"), "share me");
+if (hostUnrestricted) writeProjectRuntimeSettings(project, { approvalMode: "smart", executionMode: "host-unrestricted" });
 const { handleAppApi } = await import("../../app/server/app-api.ts");
 const { upgradeAppEvents } = await import("../../app/server/app-event-bridge.ts");
 const { readJsonBody } = await import("../../app/server/http.ts");
@@ -26,7 +30,8 @@ const { listAppViews, callAppUi, invalidateAppConnections } = await import("../.
 const { disposeExtensionModules } = await import("../../app/core/extension-module-host.ts");
 installExtensionHostApi();
 const errors = [];
-let origin, browser;
+let origin, browser, page;
+let projectRuntimeAttempted = false;
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, origin);
@@ -42,21 +47,23 @@ const server = createServer(async (request, response) => {
 server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
 try {
   await buildAppUis();
-  await buildHost({ configFile: false, plugins: [vue()], build: { outDir: join(root, "host"), emptyOutDir: true,
-    rollupOptions: { input: join(workspace, "tests/fixtures/app-host.ts"), output: { entryFileNames: "host.js", assetFileNames: "host.[ext]" } } }, logLevel: "warn" });
+  await buildHost({ configFile: false, plugins: hostUiPlugins(), build: { outDir: join(root, "host"), emptyOutDir: true,
+    rollupOptions: { input: join(workspace, "tests/fixtures/app-host-react.tsx"), output: { entryFileNames: "host.js", assetFileNames: "host.[ext]" } } }, logLevel: "warn" });
   const ui = await buildUi({ entryPoints: [join(workspace, "tests/fixtures/app-capabilities.ts")], bundle: true, format: "esm", platform: "browser", target: "es2022", write: false, logLevel: "silent" });
-  for (const mode of ["no-tools", "tools", "broken"]) {
+  for (const mode of ["no-tools", "tools", "broken", "required-storage", "theme"]) {
     const id = "capability-" + mode, directory = join(project, ".pi/apps", id);
     mkdirSync(join(directory, "ui"), { recursive: true });
-    symlinkSync(join(workspace, "node_modules"), join(directory, "node_modules"), "junction");
     writeFileSync(join(directory, "app.json"), JSON.stringify({ id, name: id,
       mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", entry: "runtime.mjs", handler: "handleMcp" } } },
       apps: [{ id: "main", label: id, entry: "ui/index.html", instanceScope: "project", server: "main", resourceUri: `ui://${id}/main.html`,
+        ...(mode === "theme" ? { hostCapabilities: { optional: ["theme"] } } : {}),
         acceptsFiles: true,
-        ...(mode === "no-tools" ? {} : { runtime: { contractVersion: "1.0", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport", "pauseResume"] } }) }] }));
-    writeFileSync(join(directory, "ui/index.html"), `<html><head><script type="module" src="./client.js"></script></head><body data-mode="${mode}"></body></html>`);
+        ...(mode === "no-tools" ? {} : { runtime: mode === "required-storage"
+          ? { contractVersion: "1.1", preferred: ["web"], minimum: "web", requiredCapabilities: ["persistentBrowserStorage"], optionalCapabilities: [] }
+          : { contractVersion: "1.1", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport", "pauseResume"], optionalCapabilities: mode === "tools" ? ["wasm", "dedicatedWorker", "persistentBrowserStorage", "crossOriginIsolated"] : [] } }) }] }));
+    writeFileSync(join(directory, "ui/index.html"), `<html><head><script>document.documentElement.dataset.appResourceExecuted='true'</script><script type="module" src="./client.js"></script></head><body data-mode="${mode}"></body></html>`);
     writeFileSync(join(directory, "ui/client.js"), ui.outputFiles[0].contents);
-    writeFileSync(join(directory, "runtime.mjs"), `import {readFileSync} from 'node:fs'; import {join} from 'node:path';
+    const runtimeSource = `import {readFileSync} from 'node:fs'; import {join} from 'node:path';
 import {McpServer,createMcpHandler} from '@modelcontextprotocol/server';
 export function handleMcp(request,context) {
  const handler=createMcpHandler(()=>{
@@ -66,12 +73,17 @@ export function handleMcp(request,context) {
   server.registerTool('status',{inputSchema:{}},()=>({content:[],structuredContent:{status:'ok'}}));
   return server;
  },{legacy:'reject',keepAliveMs:0});return handler.fetch(request);
-}`);
+}`;
+    // A real isolated package cannot follow the developer's host node_modules
+    // junction. Ship the fixture's pure JS dependencies as part of its module.
+    await buildUi({ stdin: { contents: runtimeSource, resolveDir: workspace }, outfile: join(directory, "runtime.mjs"),
+      bundle: true, platform: "node", format: "esm", target: "node22", logLevel: "silent" });
   }
   await new Promise(done => server.listen(0, "127.0.0.1", done)); origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
+  const executablePath = verificationBrowserExecutable();
+  browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   // This fixture stacks up to three App surfaces; each must fit the host viewport.
-  const page = await browser.newPage({ viewport: { width: 1280, height: 2800 } }); page.on("pageerror", error => errors.push(error.message));
+  page = await browser.newPage({ viewport: { width: 1280, height: 2800 } }); page.on("pageerror", error => errors.push(error.message));
   await page.addInitScript(() => {
     window.appEventStreams = {};
     const Native = window.WebSocket;
@@ -87,7 +99,10 @@ export function handleMcp(request,context) {
   });
   const attempts = token => page.evaluate(token => window.appEventStreams[token]?.length ?? 0, token);
   await page.goto(origin); await page.waitForFunction(() => window.fixture);
-  const open = mode => page.evaluate(([project, mode]) => window.fixture.open("test", `capability-${mode}:main`, project), [project, mode]);
+  const open = mode => {
+    projectRuntimeAttempted = true;
+    return page.evaluate(([project, mode]) => window.fixture.open("test", `capability-${mode}:main`, project), [project, mode]);
+  };
   const frame = mode => page.frameLocator(`iframe[title="capability-${mode}"]`);
   async function waitFor(condition) {
     const deadline = Date.now() + 10000;
@@ -95,10 +110,14 @@ export function handleMcp(request,context) {
   }
 
   let plain = await open("no-tools");
-  await frame("no-tools").getByText("Backend read: ok").waitFor();
+  // A new temporary project can spend more than Playwright's default timeout
+  // preparing its first isolated worker. Later waits keep the normal limit.
+  await frame("no-tools").getByText("Backend read: ok").waitFor({ timeout: 120000 });
   assert.deepEqual(await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.hostContext().availableDisplayModes), ["inline"]);
   assert.equal(await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.hostContext().displayMode), "inline");
   assert.equal(await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.hostContext().pinory.runtime), undefined, "legacy declarations keep the old runtime context");
+  assert.equal(await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.hostContext().styles), undefined, "Apps that do not declare theme receive no host color variables");
+  assert.equal(await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.rawThemeStyleSummary()), undefined, "the MCP HostContext has no styles when the App does not declare theme");
   await waitFor(() => listAppViews(project).some(view => view.instanceId === plain.instanceId));
   await page.waitForTimeout(1200);
   assert.equal(await page.locator(".app-host-error").count(), 0);
@@ -107,10 +126,74 @@ export function handleMcp(request,context) {
   await page.evaluate(id => window.fixture.hide(id, true), plain.instanceId);
   console.log("PASS UI without tools connects and calls backend tools; resources do not require subscriptions");
 
+  const themed = await open("theme");
+  await frame("theme").getByText("Backend read: ok").waitFor();
+  const themeFrame = frame("theme").locator("body");
+  const themeTokenKeys = [
+    "--color-background-danger", "--color-background-ghost", "--color-background-info", "--color-background-primary", "--color-background-secondary", "--color-background-tertiary",
+    "--color-border-danger", "--color-border-info", "--color-border-primary", "--color-ring-danger", "--color-ring-info", "--color-text-danger", "--color-text-info", "--color-text-primary", "--color-text-secondary",
+  ];
+  const definedThemeKeys = variables => Object.entries(variables ?? {}).filter(([, value]) => typeof value === "string").map(([key]) => key).sort();
+  const lightTheme = await themeFrame.evaluate(() => window.capabilityApp.hostContext());
+  assert.deepEqual(definedThemeKeys(lightTheme.styles.variables), themeTokenKeys);
+  assert.equal(lightTheme.theme, "light");
+  assert.deepEqual(await themeFrame.evaluate(() => window.capabilityApp.rawThemeStyleSummary().definedKeys), themeTokenKeys, "the parsed MCP style record may contain undefined standard keys, but only the agreed subset has values");
+  assert.equal(await themeFrame.evaluate(() => document.documentElement.dataset.theme), "light", "the SDK applies an opted-in theme without an extra createAppClient flag");
+  assert.equal(await themeFrame.evaluate(() => document.documentElement.style.getPropertyValue("--color-background-primary")), lightTheme.styles.variables["--color-background-primary"]);
+  const initialFrameTimeOrigin = await themeFrame.evaluate(() => performance.timeOrigin);
+  await page.evaluate(() => window.fixture.setTheme(false, "#b84c3a"));
+  await waitFor(async () => (await themeFrame.evaluate(() => window.capabilityApp.hostContext().styles.variables["--color-text-info"])) === "#b84c3a");
+  const alternateLightTheme = await themeFrame.evaluate(() => window.capabilityApp.hostContext());
+  assert.equal(alternateLightTheme.theme, "light", "selecting another skin keeps the existing light/dark mode");
+  assert.equal(await themeFrame.evaluate(() => performance.timeOrigin), initialFrameTimeOrigin, "changing a skin does not reload the App iframe");
+  assert.equal(await themeFrame.evaluate(() => document.documentElement.style.getPropertyValue("--color-text-info")), "#b84c3a", "the App receives the selected palette through the existing theme contract");
+  const initialThemeChangeCount = await themeFrame.evaluate(() => window.capabilityApp.hostContextChanges().length);
+  await page.evaluate(() => window.fixture.setTheme(true));
+  await waitFor(async () => await themeFrame.evaluate(() => window.capabilityApp.hostContext().theme) === "dark");
+  const darkTheme = await themeFrame.evaluate(() => window.capabilityApp.hostContext());
+  assert.deepEqual(definedThemeKeys(darkTheme.styles.variables), themeTokenKeys);
+  assert.notDeepEqual(darkTheme.styles.variables, alternateLightTheme.styles.variables, "a declared theme receives updated variables when mode changes");
+  await waitFor(async () => await themeFrame.evaluate(() => window.capabilityApp.hostContextChanges().length) > initialThemeChangeCount);
+  const themeUpdate = await themeFrame.evaluate(() => window.capabilityApp.hostContextChanges().at(-1));
+  assert.ok(themeUpdate.styles, "the host context change carries the changed theme tokens");
+  assert.equal(await themeFrame.evaluate(() => document.documentElement.style.getPropertyValue("--color-background-primary")), darkTheme.styles.variables["--color-background-primary"]);
+  const changesBeforeActive = await themeFrame.evaluate(() => window.capabilityApp.hostContextChanges().length);
+  await page.evaluate(id => window.fixture.setActive(id, false), themed.instanceId);
+  await waitFor(async () => await themeFrame.evaluate(() => window.capabilityApp.hostContextChanges().length) > changesBeforeActive);
+  const activeUpdate = await themeFrame.evaluate(() => window.capabilityApp.hostContextChanges().at(-1));
+  assert.equal(activeUpdate.styles, undefined, "active state changes do not resend the unchanged theme palette");
+  await page.evaluate(id => window.fixture.close(id), themed.instanceId);
+  console.log("PASS theme is opt-in, limited to the documented semantic token set, updates on palette changes, and is omitted from unrelated context changes");
+
+  const denied = await open("required-storage");
+  const deniedHost = page.locator(".app-host").filter({ has: page.locator('iframe[title="capability-required-storage"]') });
+  await deniedHost.locator(".app-host-error").waitFor();
+  assert.equal(await frame("required-storage").locator("html").getAttribute("data-app-resource-executed"), null, "required runtime failure must happen before App entry scripts execute");
+  await page.evaluate(id => window.fixture.close(id), denied.instanceId);
+  console.log("PASS A required Web capability blocks the App before package scripts execute");
+
   const tools = await open("tools");
   await frame("tools").getByText("Backend read: ok").waitFor();
   await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.lifecycle().some(event => event.type === "ready")));
   assert.equal(await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().pinory.runtime.adapter), "web");
+  const runtimeSnapshot = await frame("tools").locator("body").evaluate(() => window.capabilityApp.runtimeCapabilities());
+  assert.equal(runtimeSnapshot.contractVersion, "1.1");
+  assert.deepEqual(Object.keys(runtimeSnapshot.capabilities).sort(), ["crossOriginIsolated", "dedicatedWorker", "pauseResume", "persistentBrowserStorage", "viewport", "wasm"]);
+  assert.equal(runtimeSnapshot.capabilities.viewport.available, true);
+  assert.equal(runtimeSnapshot.capabilities.wasm.available, true);
+  assert.equal(runtimeSnapshot.capabilities.dedicatedWorker.limits.blobClassic, true);
+  assert.equal(typeof runtimeSnapshot.capabilities.dedicatedWorker.limits.blobModule, "boolean");
+  assert.equal(runtimeSnapshot.capabilities.crossOriginIsolated.available, false);
+  assert.equal(runtimeSnapshot.capabilities.persistentBrowserStorage.available, false);
+  assert.equal(runtimeSnapshot.capabilities.persistentBrowserStorage.reasonCode, "OPAQUE_ORIGIN_STORAGE");
+  assert.deepEqual(await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().pinory.runtime.snapshot), runtimeSnapshot);
+  console.log("PASS Runtime capability SDK returns the same sandbox-probed snapshot as initial HostContext");
+  if (process.argv.includes("--runtime-contract-only")) {
+    await page.evaluate(id => window.fixture.close(id), tools.instanceId);
+    await page.evaluate(id => window.fixture.close(id), plain.instanceId);
+    assert.deepEqual(errors, []);
+    console.log("PASS Runtime contract browser checks completed independently");
+  } else {
   assert.deepEqual(await frame("tools").locator("body").evaluate(() => window.capabilityApp.fileShareApi()),
     { shareFile: "function", openFileInApp: "undefined", getFileHandoffTargets: "undefined" },
     "Apps use the system share sheet instead of choosing a recipient without user confirmation");
@@ -118,7 +201,7 @@ export function handleMcp(request,context) {
   await page.evaluate(id => window.fixture.close(id), plain.instanceId);
   async function shareAndPick(method = "shareFixtureFile", target = "capability-no-tools") {
     const pending = frame("tools").locator("body").evaluate((_, method) => window.capabilityApp[method](), method).then(value => ({ value }), error => ({ error: error.message }));
-    await Promise.race([page.getByRole("dialog", { name: "分享文件" }).waitFor(), pending.then(result => {
+    await Promise.race([page.getByRole("dialog", { name: "发送副本" }).waitFor(), pending.then(result => {
       if (result.error) throw new Error(result.error);
     })]);
     await page.getByRole("button", { name: target, exact: true }).click();
@@ -137,7 +220,7 @@ export function handleMcp(request,context) {
   assert.equal(await page.evaluate(id => window.fixture.state.views.filter(view => view.connection.instanceId === id).length, plain.instanceId), 1);
   console.log("PASS Real share sheet opens a new App and delivers subsequent files to the same App");
   const cancelled = frame("tools").locator("body").evaluate(() => window.capabilityApp.shareFixtureFile());
-  await page.getByRole("dialog", { name: "分享文件" }).getByRole("button", { name: "取消" }).click();
+  await page.getByRole("dialog", { name: "发送副本" }).getByRole("button", { name: "取消" }).click();
   assert.deepEqual(await cancelled, { cancelled: true });
   await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.rejectFile(true));
   const refused = await shareAndPick();
@@ -145,9 +228,9 @@ export function handleMcp(request,context) {
   await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.rejectFile(false));
   assert.equal((await shareAndPick()).value.cancelled, false, "failed imports do not poison subsequent delivery");
   const timedOut = frame("tools").locator("body").evaluate(() => window.capabilityApp.shareBrowserFile(5000)).catch(error => error.message);
-  await page.getByRole("dialog", { name: "分享文件" }).waitFor();
+  await page.getByRole("dialog", { name: "发送副本" }).waitFor();
   assert.match(await timedOut, /超时/);
-  await page.getByRole("dialog", { name: "分享文件" }).waitFor({ state: "hidden" });
+  await page.getByRole("dialog", { name: "发送副本" }).waitFor({ state: "hidden" });
   const unsupported = await shareAndPick("shareBrowserFile", "capability-broken");
   assert.match(unsupported.error, /不支持接收文件/);
   const unsupportedTarget = await page.evaluate(() => window.fixture.state.views.find(view => view.connection.definition.key === "capability-broken:main").connection);
@@ -155,7 +238,8 @@ export function handleMcp(request,context) {
   console.log("PASS Unsupported receivers report failure instead of false success");
 
   // Use the actual built-in Files App in both directions, including first mount.
-  assert.equal((await shareAndPick("shareBrowserFile", "文件")).value.cancelled, false);
+  const firstFilesShare = await shareAndPick("shareBrowserFile", "文件");
+  assert.equal(firstFilesShare.value?.cancelled, false, firstFilesShare.error);
   const filesFrame = page.frameLocator('iframe[title="文件"]');
   await filesFrame.locator(".native-file-app").waitFor();
   assert.equal(readFileSync(join(project, "Attachments/picked.txt"), "utf8"), "browser file contents");
@@ -164,8 +248,9 @@ export function handleMcp(request,context) {
   assert.equal(readFileSync(join(project, "Attachments/picked-1.txt"), "utf8"), "browser file contents");
   await filesFrame.locator(".preview-title strong").getByText("picked-1.txt", { exact: true }).waitFor();
   const receivedBefore = await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.received().length);
-  await filesFrame.getByRole("button", { name: "分享文件", exact: true }).click();
-  await page.getByRole("dialog", { name: "分享文件" }).getByRole("button", { name: "capability-no-tools", exact: true }).click();
+  await filesFrame.locator("details.preview-more > summary").click();
+  await filesFrame.getByRole("button", { name: "发送副本", exact: true }).click();
+  await page.getByRole("dialog", { name: "发送副本" }).getByRole("button", { name: "capability-no-tools", exact: true }).click();
   await waitFor(async () => (await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.received().length)) === receivedBefore + 1);
   assert.deepEqual((await frame("no-tools").locator("body").evaluate(() => window.capabilityApp.received())).at(-1), { name: "picked-1.txt", type: "text/plain", size: 21, text: "browser file contents" });
   await filesFrame.getByRole("button", { name: "编辑文本", exact: true }).click();
@@ -184,7 +269,7 @@ export function handleMcp(request,context) {
   let sourceSettled = false;
   const interrupted = frame("tools").locator("body").evaluate(() => window.capabilityApp.shareBrowserFile()).then(
     value => { sourceSettled = true; return { value }; }, error => { sourceSettled = true; return { error: error.message }; });
-  await page.getByRole("dialog", { name: "分享文件" }).getByRole("button", { name: "capability-no-tools", exact: true }).click();
+  await page.getByRole("dialog", { name: "发送副本" }).getByRole("button", { name: "capability-no-tools", exact: true }).click();
   await waitFor(() => frame("no-tools").locator("body").evaluate(() => window.capabilityApp.importingFile()));
   assert.equal(sourceSettled, false, "the sender cannot report success before onFile completes");
   await page.evaluate(id => window.fixture.close(id), plain.instanceId);
@@ -209,14 +294,14 @@ export function handleMcp(request,context) {
   console.log("PASS 15 MB payload traverses the real HTTP route and JSON body parser without truncation");
   // Browser Files can be forwarded through the share sheet without reading project files.
   const forwarded = frame("no-tools").locator("body").evaluate(() => window.capabilityApp.shareBrowserFile());
-  await page.getByRole("dialog", { name: "分享文件" }).getByRole("button", { name: "capability-tools", exact: true }).click();
+  await page.getByRole("dialog", { name: "发送副本" }).getByRole("button", { name: "capability-tools", exact: true }).click();
   assert.equal((await forwarded).cancelled, false);
   assert.equal((await frame("tools").locator("body").evaluate(() => window.capabilityApp.received())).at(-1).text, "browser file contents");
   const abandoned = frame("no-tools").locator("body").evaluate(() => window.capabilityApp.shareBrowserFile()).catch(() => {});
-  await page.getByRole("dialog", { name: "分享文件" }).waitFor();
+  await page.getByRole("dialog", { name: "发送副本" }).waitFor();
   await page.evaluate(id => window.fixture.close(id), plain.instanceId);
   await abandoned;
-  await page.getByRole("dialog", { name: "分享文件" }).waitFor({ state: "hidden" });
+  await page.getByRole("dialog", { name: "发送副本" }).waitFor({ state: "hidden" });
   plain = await open("no-tools");
   await frame("no-tools").getByText("Backend read: ok").waitFor();
   console.log("PASS Data-only Apps can forward browser files; closing the sender removes its share sheet");
@@ -326,15 +411,32 @@ export function handleMcp(request,context) {
   assert.deepEqual(closeEvents.map(event => event.reason), ["user"], "an explicit close is not reported a second time as teardown");
   console.log("PASS User close performs teardown and emits each lifecycle event once");
   const switching = frame("no-tools").locator("body").evaluate(() => window.capabilityApp.shareBrowserFile()).catch(() => {});
-  await page.getByRole("dialog", { name: "分享文件" }).waitFor();
+  await page.getByRole("dialog", { name: "发送副本" }).waitFor();
   await page.evaluate(() => window.fixture.switchProject("other"));
   await switching;
-  await page.getByRole("dialog", { name: "分享文件" }).waitFor({ state: "hidden" });
+  await page.getByRole("dialog", { name: "发送副本" }).waitFor({ state: "hidden" });
   assert.equal(await page.locator("iframe").count(), 0);
   console.log("PASS Project switch clears source dialogs and pending App instances");
+  }
+} catch (error) {
+  const details = page?.getByRole("button", { name: "查看详情", exact: true }).first();
+  if (await details?.isVisible().catch(() => false)) await details.click().catch(() => {});
+  console.error("App capability verification failed", {
+    pageErrors: errors,
+    details: await page?.locator('[role="dialog"]').allTextContents().catch(() => []),
+    views: await page?.evaluate(() => window.fixture.state.views.map(({ error, details }) => ({ error, details }))).catch(() => []),
+    host: await page?.locator(".app-host").first().evaluate(element => ({ text: element.innerText,
+      frame: element.querySelector("iframe")?.getAttribute("srcdoc")?.slice(0, 250) })).catch(() => undefined),
+  });
+  throw error;
 } finally {
   await browser?.close(); invalidateAppConnections(); server.closeAllConnections();
   await disposeExtensionModules();
   if (server.listening) await new Promise(done => server.close(done));
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  if (projectRuntimeAttempted && !hostUnrestricted) {
+    try { await projectContainers.removeProject(project); }
+    catch (error) { console.warn("Temporary App verification container could not be removed: " + project + ": " + String(error)); }
+  }
+  try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  catch (error) { console.warn("Temporary App verification directory could not be removed: " + root + ": " + String(error)); }
 }

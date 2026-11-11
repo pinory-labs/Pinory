@@ -5,6 +5,8 @@ export type AgentSessionTarget =
   | { mode: "current" }
   | { mode: "temporary" };
 export type AgentRequestOptions = {
+  /** Registered Agent in this project; omitted uses the project default, never the visible chat. */
+  agentId?: string;
   session?: AgentSessionTarget;
   output?: "full" | "text" | "final";
   /** Omit to use tools enabled for the project Agent or target session; false disables them; a list only narrows access. */
@@ -26,7 +28,7 @@ export type AgentWorkProgress = {
   parentToolCallId?: string; arguments?: unknown; result?: unknown; isError?: boolean; durationMs?: number;
 };
 export type AgentWork = {
-  id: string; originId?: string; sessionId?: string; temporary: boolean;
+  id: string; agentId: string; originId?: string; sessionId?: string; temporary: boolean;
   output: "full" | "text" | "final";
   status: "queued" | "running" | "cancelling" | "cancelled" | "completed" | "failed";
   context: unknown; text: string; sequence: number;

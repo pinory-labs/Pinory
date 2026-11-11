@@ -31,11 +31,12 @@ let flushing = false;
 export function createRequestTimeline(model: Model<string>, sessionId?: string) {
   const started = Date.now(), requestId = randomUUID();
   const timing: Record<string, number> = {};
-  let providerEvents = 0, normalizedEvents = 0, status: number | undefined, finished = false;
+  let providerEvents = 0, normalizedEvents = 0, firstProviderEventType: string | undefined;
+  let status: number | undefined, finished = false;
   const mark = (stage: string) => {
     if (stage in timing) return;
     timing[stage] = Date.now() - started;
-    if (sessionId && ["payload_ready", "response_headers", "provider_first_event"].includes(stage)) {
+    if (sessionId && ["payload_ready", "response_headers", "provider_first_event", "first_thinking_delta"].includes(stage)) {
       notifySessionRuntimeEvent({ sessionId, event: { type: "model_request_stage", requestId, stage, elapsedMs: timing[stage] } });
     }
   };
@@ -43,16 +44,26 @@ export function createRequestTimeline(model: Model<string>, sessionId?: string) 
     if (finished) return;
     finished = true; mark("finished");
     recordModelStreamDiagnostic({ type: "request_timeline", requestId, sessionId,
-      model: { api: model.api, provider: model.provider, id: model.id }, timing, status, providerEvents, normalizedEvents, outcome,
+      model: { api: model.api, provider: model.provider, id: model.id }, timing, status, providerEvents, normalizedEvents,
+      ...(firstProviderEventType ? { firstProviderEventType } : {}), outcome,
       ...(usage ? { usage: { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, cacheStatus: usage.cacheStatus } } : {}) });
   };
   return {
     payload: () => mark("payload_ready"),
     response: (response: ProviderResponse) => { status = response.status; mark("response_headers"); },
-    provider: () => { providerEvents++; mark("provider_first_event"); },
+    provider: (event?: unknown) => {
+      providerEvents++;
+      if (providerEvents === 1) {
+        const type = isRecord(event) && typeof event.type === "string" ? event.type : undefined;
+        if (type && /^[a-zA-Z0-9_.:-]{1,80}$/.test(type)) firstProviderEventType = type;
+        mark("provider_first_event");
+      }
+    },
     event: (event: AssistantMessageEvent) => {
       normalizedEvents++;
-      if (event.type === "text_delta" || event.type === "thinking_delta" || event.type === "toolcall_delta") mark("normalized_first_delta");
+      if (event.type === "text_delta") { mark("normalized_first_delta"); mark("first_text_delta"); }
+      if (event.type === "thinking_delta") { mark("normalized_first_delta"); mark("first_thinking_delta"); }
+      if (event.type === "toolcall_delta") { mark("normalized_first_delta"); mark("first_toolcall_delta"); }
       if (event.type === "done") finish(event.message.stopReason, event.message.usage);
       if (event.type === "error") finish(event.error.stopReason, event.error.usage);
     },

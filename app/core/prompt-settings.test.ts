@@ -9,11 +9,13 @@ import { createPinoryResourceOptions } from "./resource-policy.ts";
 import { readPromptSettings, savePromptSettings, type PromptDirectories } from "./prompt-settings.ts";
 import { promptFileNames, promptKinds, type PromptKind, type WritablePromptScope } from "../shared/prompt-settings.ts";
 import { resourcePromptsDir } from "./paths.ts";
+import { disabledBuiltinExtensions } from "../../tests/fixtures/extension-settings.ts";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "pinory-prompt-settings-"));
   const directories: PromptDirectories = { builtin: join(root, "builtin"), global: join(root, "global"), project: join(root, "project", ".pi") };
   for (const directory of Object.values(directories)) mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directories.global, "settings.json"), JSON.stringify(disabledBuiltinExtensions()));
   return { root, directories, cleanup: async () => { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); } };
 }
 function change(directories: PromptDirectories, kind: PromptKind, scope: WritablePromptScope, content: string) {
@@ -71,6 +73,20 @@ test("stale edits and invalid batch entries cannot overwrite existing rules", as
   } finally { await cleanup(); }
 });
 
+test("isolated projects may read inherited global rules but cannot save global rules", async () => {
+  const { directories, cleanup } = fixture();
+  try {
+    writeFileSync(join(directories.global, "AGENTS.md"), "global rules");
+    const global = change(directories, "agents", "global", "blocked edit");
+    assert.throws(() => savePromptSettings(directories, [global], { allowGlobal: false }), error =>
+      error instanceof Error && "statusCode" in error && error.statusCode === 403);
+    assert.equal(readFileSync(join(directories.global, "AGENTS.md"), "utf8"), "global rules");
+    const inherited = readPromptSettings(directories).find(file => file.kind === "agents" && file.scope === "global");
+    assert.equal(inherited?.content, "global rules");
+    assert.equal(inherited?.scope, "global");
+  } finally { await cleanup(); }
+});
+
 test("unchanged saves do not rewrite files or request an Agent configuration reload", async () => {
   const { directories, cleanup } = fixture();
   try {
@@ -123,7 +139,8 @@ test("deleting project and global AGENTS changes the actual runtime prompt and p
     savePromptSettings(directories, [change(directories, "agents", "global", "")]);
     const defaults = await load();
     assert.ok(!defaults.appendSystemPrompt?.includes("GLOBAL_RULE_UNIQUE"));
-    assert.ok(defaults.appendSystemPrompt?.some(section => section.includes("提醒用户初始化")));
+    assert.ok(!defaults.appendSystemPrompt?.some(section => section.includes("提醒用户初始化")));
+    assert.equal(readFileSync(join(resourcePromptsDir, "AGENTS.md"), "utf8").trim(), "", "public rules must not define an Agent identity or require initialization");
     assert.equal(defaults.systemPrompt, initial.systemPrompt);
   } finally { await cleanup(); }
 });

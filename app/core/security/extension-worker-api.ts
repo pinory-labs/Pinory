@@ -1,5 +1,4 @@
 import { requireExtensionDataDirectory } from "../../../resources/extension-runtime/extension-data.ts";
-import { createFilePaths, type FilePathView } from "../../../resources/extension-runtime/file-paths.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,11 +20,12 @@ import { AsyncResource } from "node:async_hooks";
 
 /** Files and callbacks stay in the worker. Only the enumerated asynchronous
  * operations cross the host RPC boundary. */
-export type WorkerExtensionApiContext = { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState; data: ExtensionDataDirectories; localModule?: boolean; requestBound?: boolean; scheduled?: boolean; hostPaths?: PinoryHostApi["paths"]; filePathView?: FilePathView };
+export type WorkerExtensionApiContext = { projectDir: string; pluginId: string; pluginPath: string; resource: ExtensionResource; config: UiExtensionConfigState; data: ExtensionDataDirectories; localModule?: boolean; requestBound?: boolean; scheduled?: boolean; hostPaths?: PinoryHostApi["paths"] };
 export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensionApiContext) {
   const transport = rpc;
   if (context.requestBound) rpc = { call: (method: string, params: unknown, options: any) => transport.call(method,
     { callId: currentSecurityContext()?.extensionCallId, params }, options), close: (error: Error) => transport.close(error) } as WorkerRpc;
+  const uploads=new Map<string,{iterator:AsyncIterator<Uint8Array>;pending:Buffer;pulling:boolean}>();
   const handles = new Map<string, { stdout: PassThrough; stderr: PassThrough }>();
   const inference = new Map<string, (text: string) => void>();
   const agentUpdates = new Map<string, (work: import("../extension-ai.ts").ExtensionWork) => void>();
@@ -82,7 +82,15 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
       list: () => remote("activity.list"), markRead: key => remote("activity.read", {key}), cancel: key => remote("activity.cancel", {key}),
     },
     data: Object.freeze(context.data),
-    files: { ...createFilePaths(context.filePathView ?? { projectDir: context.projectDir, executionProjectDir: context.projectDir, mounts: [] }), request: input=>remote("files.request",input)},
+    runtime: {context:()=>remote("runtime.context")},
+    sessions: {list:query=>remote("sessions.list",query),read:query=>remote("sessions.read",query)},
+    files: { upload: async input => {
+      if(uploads.size>=8)throw new Error('Too many active upload streams');
+      const id=randomUUID(),iterator=input.body[Symbol.asyncIterator]();
+      uploads.set(id,{iterator,pending:Buffer.alloc(0),pulling:false});
+      try{return await rpc.call('files.upload',{id,path:input.path,contentLength:input.contentLength},{signal:input.signal,timeoutMs:null});}
+      finally{if(uploads.delete(id))closeUploadIterator(iterator);}
+    }, sources: input => remote("files.sources", input), path: input => remote("files.path", input), request: input=>remote("files.request",input) },
     collaboration: {start:input=>remote("collaboration.start",input),read:taskId=>remote("collaboration.read",{taskId}),dispatch:(taskId,assignments)=>remote("collaboration.dispatch",{taskId,assignments}),cancel:(taskId,branchId)=>remote("collaboration.cancel",{taskId,branchId})},
     locks: { acquire: (key, options) => rpc.call("locks.acquire", { key, wait: options?.wait }, { signal: options?.signal, timeoutMs: null }),
       release: lease => remote("locks.release", { lease }) },
@@ -120,6 +128,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
       finally { inference.delete(id); }
     } },
     agent: {
+      list: () => remote("agent.list", {}),
       capture: options => remote("agent.capture", options ?? {}),
       release: originId => remote("agent.release", { originId }),
       async start(options) { const id = randomUUID(); if (options.onUpdate) agentUpdates.set(id, AsyncResource.bind(options.onUpdate));
@@ -176,7 +185,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
       closeDisplay: id => remote("browser.closeDisplay", { id })
     },
     extensions: {
-      notifyDataChanged: options => remote("extensions.notifyDataChanged", options),
+      notifyDataChanged: options => remote("data.changed", options),
       discoverResources: options => context.localModule ? discoverExtensionResources(options)
         : options.kind && options.kind !== context.resource.kind ? [] : [context.resource],
       readManifest: (path, kind = context.resource.kind) => { if (context.localModule) return kind === "app" ? readAppManifest(path) : readPluginManifest(path); if (pathKey(path) !== pathKey(context.pluginPath) || kind !== context.resource.kind) throw new Error("Extension path is outside worker code"); return context.resource.manifest; },
@@ -190,11 +199,20 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
   return {
     api,
     accepts(method: string, value: any) {
-      return method === "activity.stop" ? activityCancels.has(value.id) : method === "ai.text" ? inference.has(value.id)
+      return method === "files.upload.pull" ? uploads.has(value.id) : method === "activity.stop" ? activityCancels.has(value.id) : method === "ai.text" ? inference.has(value.id)
         : method === "agent.update" ? agentUpdates.has(value.id) : method === "command.data" ? handles.has(value.id)
           : method === "mcp.notification" ? mcpEvents.has(value.id) : method === "mcp.progress" && mcpProgress.has(value.id);
     },
     async handle(method: string, value: any) {
+      if(method==='files.upload.pull'){
+        const upload=uploads.get(value.id);if(!upload)throw new Error('Upload stream is closed');
+        if(upload.pulling)throw new Error('Concurrent upload pull');upload.pulling=true;
+        try{
+          if(!upload.pending.length){const item=await upload.iterator.next();if(item.done)return {done:true};upload.pending=Buffer.from(item.value);}
+          const chunk=upload.pending.subarray(0,48*1024);upload.pending=upload.pending.subarray(chunk.length);
+          return {data:chunk.toString('base64'),done:false};
+        }finally{upload.pulling=false;}
+      }
       if (method === "activity.stop") { const callback = activityCancels.get(value.id); if (!callback) throw new Error("此工作已不能停止"); await callback(); return; }
       if (method === "ai.text") { inference.get(value.id)?.(value.text); return; }
       if (method === "agent.update") { agentUpdates.get(value.id)?.(value.work); if (["failed", "completed", "cancelled"].includes(value.work.status)) agentUpdates.delete(value.id); return; }
@@ -211,8 +229,14 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
       }
       throw new Error(`Worker method is unavailable: ${method}`);
     },
-    async stop() { await background.stopBackgroundServices(); for (const handle of handles.values()) { handle.stdout.end(); handle.stderr.end(); } handles.clear(); inference.clear(); agentUpdates.clear(); mcpEvents.clear(); mcpProgress.clear(); }
+    async stop() { for(const upload of uploads.values()) closeUploadIterator(upload.iterator);uploads.clear(); await background.stopBackgroundServices(); for (const handle of handles.values()) { handle.stdout.end(); handle.stderr.end(); } handles.clear(); inference.clear(); agentUpdates.clear(); mcpEvents.clear(); mcpProgress.clear(); }
   };
 }
 
 function wireOptions(options: any) { return options ? { timeout: options.timeout, maxTotalTimeout: options.maxTotalTimeout } : undefined; }
+
+/** An extension iterator can queue return() behind an uncooperative next().
+ * Release RPC ownership immediately; process teardown remains the final boundary. */
+function closeUploadIterator(iterator: AsyncIterator<Uint8Array>) {
+  try { void Promise.resolve(iterator.return?.()).catch(() => {}); } catch { /* Extension cleanup must not block shutdown. */ }
+}

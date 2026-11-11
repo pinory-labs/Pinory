@@ -103,3 +103,12 @@ export function findExtensionResource(options: { cwd: string; agentDir: string; 
   const resource = indexedExtensionResources(options.cwd, options.agentDir, options.kind).get(options.id);
   return resource && (options.includeDisabled || resource.enabled) ? resource : undefined;
 }
+
+/** Reuse the index's declared-file revision for rare persisted approval decisions. */
+export function findExtensionBinding(options: { cwd: string; agentDir: string; kind: ExtensionKind; id: string }) {
+  const resource = findExtensionResource(options);
+  if (!resource) return undefined;
+  const index = indexes.get(JSON.stringify([pathKey(options.cwd), pathKey(options.agentDir), options.kind]));
+  const record = index?.packages.find(item => pathKey(item.installation.path) === pathKey(resource.path));
+  return record ? { resource, revision: record.revision } : undefined;
+}

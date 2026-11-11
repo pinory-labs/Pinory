@@ -1,7 +1,8 @@
 import { lstatSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { validFileType } from "../../shared/file-associations.ts";
 import { join, relative, isAbsolute } from "node:path";
-import type { AppDeclaration, AppManifest, AppRuntimeCapability } from "../../shared/apps.ts";
+import type { AppDeclaration, AppManifest } from "../../shared/apps.ts";
+import { parseAppRuntimeDeclaration } from "../../../resources/extension-runtime/app-runtime-contract.ts";
 import { readConfigHints, readConfigPanel } from "../extension-settings.ts";
 import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../extension-assets.ts";
@@ -52,19 +53,7 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     if (item.dataScopes !== undefined && (!Array.isArray(item.dataScopes) || item.dataScopes.some(scope => !["project", "global", "system"].includes(scope as string)))) throw new Error(`App ${id}: invalid dataScopes`);
     let runtime: AppDeclaration["runtime"];
     if (item.runtime !== undefined) {
-      if (!item.runtime || typeof item.runtime !== "object" || Array.isArray(item.runtime)) throw new Error(`App ${id}: invalid runtime contract`);
-      const value = item.runtime as Record<string, unknown>;
-      for (const key of Object.keys(value)) if (!["contractVersion", "preferred", "minimum", "requiredCapabilities"].includes(key)) throw new Error(`App ${id}: unknown runtime option ${key}`);
-      if (value.contractVersion !== "1.0") throw new Error(`App ${id}: unsupported runtime contractVersion`);
-      const preferred = value.preferred ?? ["web"];
-      if (!Array.isArray(preferred) || preferred.length === 0 || preferred.some(platform => platform !== "web") || new Set(preferred).size !== preferred.length) throw new Error(`App ${id}: invalid preferred runtime`);
-      const minimum = value.minimum ?? "web";
-      if (minimum !== "web") throw new Error(`App ${id}: unsupported minimum runtime`);
-      const knownCapabilities = ["viewport", "pauseResume"];
-      const requiredCapabilities = value.requiredCapabilities ?? [];
-      if (!Array.isArray(requiredCapabilities) || requiredCapabilities.some(capability => !knownCapabilities.includes(capability as string))
-        || new Set(requiredCapabilities).size !== requiredCapabilities.length) throw new Error(`App ${id}: invalid required runtime capabilities`);
-      runtime = { contractVersion: "1.0", preferred: [...preferred] as "web"[], minimum: "web", requiredCapabilities: [...requiredCapabilities] as AppRuntimeCapability[] };
+      runtime = parseAppRuntimeDeclaration(item.runtime, id);
     }
     let presentation: AppDeclaration["presentation"];
     if (item.presentation !== undefined) {

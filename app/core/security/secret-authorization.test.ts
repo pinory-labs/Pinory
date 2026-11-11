@@ -19,9 +19,9 @@ test("credentials use the project grant ledger, real App identity and mode chang
     const runtime = getSecurityRuntime(project);
     const token = broker.registerRuntime({ projectId: "p", projectPath: project, pluginId: "demo", runtimeId: "app", chain: [{ kind: "app", id: "demo" }], permissions: [{ provider: "*", actions: ["api_auth"] }] });
     let nonce = 0;
-    const request = () => {
+    const request = (id = "ref-1") => {
       const value = `test_secret_nonce_${++nonce}`;
-      const pending = broker.createPending(token, { projectId: "p", pluginId: "demo", runtimeId: "app", secretRef: { source: "provider", provider: "local", id: `ref-${nonce}` }, action: "api_auth", nonce: value });
+      const pending = broker.createPending(token, { projectId: "p", pluginId: "demo", runtimeId: "app", secretRef: { source: "provider", provider: "local", id }, action: "api_auth", nonce: value });
       return { pending, consume: () => broker.consume(token, { runtimeId: "app", requestId: pending.id, nonce: value }) };
     };
     const first = request();
@@ -31,11 +31,12 @@ test("credentials use the project grant ledger, real App identity and mode chang
     assert.equal(grant.owner?.kind, "app");
     assert.equal((await first.consume()).value, "test-value");
     assert.equal((await request().consume()).value, "test-value");
+    await assert.rejects(request("another-account").consume(), /not confirmed/);
     runtime.broker.revokeGrant(grant.id);
     await assert.rejects(request().consume(), /not confirmed/);
     writeProjectRuntimeSettings(project, { approvalMode: "trusted" });
-    assert.equal(broker.listPending("p").length, 0);
-    assert.equal((await request().consume()).value, "test-value");
+    assert.ok(broker.listPending("p").length > 0);
+    await assert.rejects(request().consume(), /not confirmed/);
     writeProjectRuntimeSettings(project, { approvalMode: "off" });
     assert.throws(request, /denied/);
     assert.equal(broker.listPending("p").length, 0);
@@ -72,7 +73,7 @@ test('credential first-use switches share host preferences, preserve App identit
     const first=create();assert.deepEqual(first.pending.permissionSource,source);
     assert.throws(()=>broker.setPermission('other',first.pending.id,true),/not found/);
     broker.setPermission('p',first.pending.id,true);
-    assert.equal(readSourcePermissions(project)['app:demo']?.credentials,'allow');
+    assert.equal(readSourcePermissions(project)['app:demo']?.credentials,undefined);
     assert.equal(readSourcePermissions(project)['plugin:transport'],undefined);
     assert.equal((await broker.consume(token,{runtimeId:'r',requestId:first.pending.id,nonce:first.nonce})).value,'private-value');
     clearSecurityRuntime(project);

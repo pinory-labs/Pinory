@@ -1,9 +1,10 @@
 export const authCookieName = "pinory_auth";
 export const authCookieMaxAgeSeconds = 30 * 24 * 60 * 60;
 
-export function createAuthCookie(value: string, now = Date.now()): string {
-  const expires = new Date(now + authCookieMaxAgeSeconds * 1000).toUTCString();
-  return `${authCookieName}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${authCookieMaxAgeSeconds}; Expires=${expires}`;
+export function createAuthCookie(value: string, now = Date.now(), options: { expiresAt?: number; secure?: boolean } = {}): string {
+  const expiresAt = options.expiresAt ?? now + authCookieMaxAgeSeconds * 1000;
+  const expires = new Date(expiresAt).toUTCString();
+  return `${authCookieName}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.max(0, Math.floor((expiresAt - now) / 1000))}; Expires=${expires}${options.secure ? "; Secure" : ""}`;
 }
 
 export function clearAuthCookie(): string {

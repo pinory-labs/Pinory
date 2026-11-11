@@ -10,7 +10,7 @@ import { authorizeExecutionAsync, evaluateExecutionRequest, resolveExecutionCont
 import { docsReadmeFile } from "./paths.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
-import { canonicalPath } from "./security/resources.ts";
+import { nativeCanonicalPath } from "./security/resources.ts";
 import { withSecurityContext } from "./security/context.ts";
 import { agentCommandResourcePaths, mapCommandResourcePaths } from "./command-paths.ts";
 import { writeSourcePermission } from "./security/source-permissions.ts";
@@ -45,7 +45,7 @@ test("native Skill resources and host instructions are readable through both aut
     const authorized = await authorizeExecutionAsync(f.request(path));
     assert.equal(authorized.result.effect, "allow", path);
     assert.equal(authorized.result.snapshot.effectiveConstraints.readOnly, true);
-    assert.deepEqual(authorized.result.snapshot.effectiveConstraints.roots, [canonicalPath(path)]);
+    assert.deepEqual(authorized.result.snapshot.effectiveConstraints.roots, [nativeCanonicalPath(path)]);
     assert.equal(getSecurityRuntime(f.project).approvals.list().length, 0);
   }
 });

@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { join, resolve, relative, isAbsolute } from "node:path";
 import { build } from "vite";
 import { build as buildClient } from "esbuild";
-import vue from "@vitejs/plugin-vue";
+import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { chromium } from "playwright";
 import { verificationTemp } from "./context.mjs";
 
@@ -31,8 +31,8 @@ const server = createServer(async (request, response) => {
 server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
 server.on("connection", socket => { sockets.add(socket); socket.once("close", () => sockets.delete(socket)); });
 try {
-  await build({ configFile: false, plugins: [vue()], build: { outDir: join(root, "host"), emptyOutDir: true,
-    rollupOptions: { input: resolve("tests/fixtures/app-host.ts"), output: { entryFileNames: "host.js", assetFileNames: "host.[ext]" } } }, logLevel: "warn" });
+  await build({ configFile: false, plugins: hostUiPlugins(), build: { outDir: join(root, "host"), emptyOutDir: true,
+    rollupOptions: { input: resolve("tests/fixtures/app-host-react.tsx"), output: { entryFileNames: "host.js", assetFileNames: "host.[ext]" } } }, logLevel: "warn" });
   const script = await buildClient({ entryPoints: ["tests/fixtures/app-keyboard.ts"], bundle: true, format: "esm", platform: "browser", target: "es2022", write: false });
   const directory = join(project, ".pi/apps/keyboard"); mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "app.json"), JSON.stringify({ id: "keyboard", apps: [{ id: "main", label: "Keyboard fixture", connection: "page", entry: "index.html", instanceScope: "project" }] }));
@@ -62,7 +62,24 @@ try {
   const frame = page.frameLocator('iframe[title="Keyboard fixture"]');
   await frame.locator("#search").waitFor();
   const viewport = () => frame.locator("body").evaluate(() => window.keyboardFixture.context().viewport);
-  const wait = async check => { const until = Date.now() + 8000; while (!await check()) { assert.ok(Date.now() < until, "Keyboard layout did not settle"); await new Promise(done => setTimeout(done, 25)); } };
+  const wait = async check => {
+    const until = Date.now() + 8000;
+    while (!await check()) {
+      if (Date.now() >= until) {
+        const layout = await page.locator("iframe").evaluate(element => {
+          const result = [];
+          for (let node = element; node; node = node.parentElement) {
+            const rect = node.getBoundingClientRect(), style = getComputedStyle(node);
+            result.push({ tag: node.tagName, class: node.className, height: rect.height,
+              style: node.getAttribute("style"), minHeight: style.minHeight, display: style.display });
+          }
+          return result;
+        });
+        assert.fail("Keyboard layout did not settle: " + JSON.stringify({ viewport: await viewport(), layout, results }));
+      }
+      await new Promise(done => setTimeout(done, 25));
+    }
+  };
   const resizeFrame = height => page.evaluate(([id, height]) => window.fixture.setViewport(id, 430, height), [view.instanceId, height]);
   const visual = (height, notify = true) => page.evaluate(([height, notify]) => window.setKeyboardViewport({ height }, notify), [height, notify]);
   const record = async name => results.push({ name, viewport: await viewport() });
@@ -134,6 +151,9 @@ try {
 } finally {
   await browser?.close(); invalidateAppConnections(); for (const socket of sockets) socket.destroy();
   await new Promise(done => server.close(done));
+  const { closeControlPlane } = await import("../../app/core/control-plane/index.ts");
+  closeControlPlane();
   const target = relative(base, root); if (!target || target.startsWith("..") || isAbsolute(target) || !target.startsWith("pinory-app-keyboard-")) throw new Error("Unexpected cleanup path");
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  catch (error) { console.warn("Temporary keyboard verification directory could not be removed: " + root + ": " + String(error)); }
 }

@@ -1,9 +1,48 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { effectScope, ref } from "vue";
-import { useAppWorkspace } from "./app-workspace.ts";
+import { AppWorkspaceController } from "./app-workspace-controller.ts";
 import type { AppConnection, AppDefinition } from "./types.ts";
 import { applyAppLauncherChanges, defaultAppLauncherPreferences, type AppLauncherChange, type AppLauncherPreferences } from "../../shared/app-launcher.ts";
+import { defaultAppCallTimeoutMs } from "../../../resources/extension-runtime/app-operation.ts";
+import { WorkspaceLifecycle } from "./workspace-lifecycle.ts";
+
+test("disposing the workspace cancels reads but still sends each App close once", async t => {
+  const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
+  const closed: RequestInit[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/close")) closed.push(init!);
+    return Response.json({ token: "view", definition: app });
+  });
+  const lifecycle = new WorkspaceLifecycle();
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} },
+    lifecycle.fetch, globalThis.fetch);
+  await workspace.openApp(app);
+  lifecycle.cleanup(workspace.dispose);
+  lifecycle.dispose(); workspace.dispose();
+  await Promise.resolve();
+  assert.equal(closed.length, 1);
+  assert.equal(closed[0]!.keepalive, true);
+  assert.equal(closed[0]!.signal!.aborted, false);
+  assert.equal(workspace.getSnapshot().appTabs.length, 0);
+});
+
+test("App details preserve a frontend startup failure until the view is refreshed", async t => {
+  const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
+  let opened = 0;
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request) =>
+    Response.json(String(url).endsWith("/open") ? { token: "view-" + ++opened, definition: app } : {}));
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
+  try {
+    await workspace.openApp(app);
+    await workspace.showAppDetails("应用界面初始化超时");
+    assert.equal(workspace.getSnapshot().appDetails?.status, "操作未完成");
+    assert.equal(workspace.getSnapshot().appDetails?.error, "应用界面初始化超时");
+    await workspace.changeAppView("refresh");
+    await workspace.showAppDetails();
+    assert.equal(workspace.getSnapshot().appDetails?.status, "运行中");
+    assert.equal(workspace.getSnapshot().appDetails?.error, undefined);
+  } finally { workspace.dispose(); }
+});
 
 function launcherServer(t: TestContext, catalog: AppDefinition[]) {
   const saved = new Map<string, AppLauncherPreferences>();
@@ -26,32 +65,34 @@ test("catalog outages retain Apps, retry automatically, and keep view errors sep
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
   let unavailable = false, requests = 0;
-  t.mock.method(globalThis, "fetch", async () => {
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+    if (String(url).endsWith("/open")) return Response.json({ token: "view", definition: app });
+    if (String(url).endsWith("/close")) return Response.json({});
     requests++;
     if (unavailable) throw new Error("temporary outage");
     return Response.json({ apps: [app] });
   });
-  const scope = effectScope();
-  const workspace = scope.run(() => useAppWorkspace({ projectId: ref("one"), onActivate() {}, onEmpty() {} }))!;
+
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
   try {
     await workspace.loadApps();
     const connection = { token: "view", definition: app } as AppConnection;
-    workspace.appTabs.value.push({ id: "view", definition: app, connection });
+    await workspace.openApp(app);
     workspace.handleAppInvalidated(connection, "one view disconnected");
-    assert.equal(workspace.appError.value, "");
-    assert.equal(workspace.appCatalogError.value, "");
-    assert.equal(workspace.appTabs.value[0]!.unavailable, true);
+    assert.equal(workspace.getSnapshot().appError, "");
+    assert.equal(workspace.getSnapshot().appCatalogError, "");
+    assert.equal(workspace.getSnapshot().appTabs[0]!.unavailable, true);
     unavailable = true;
     await workspace.loadApps();
-    assert.equal(workspace.availableApps.value[0]!.key, app.key);
-    assert.equal(workspace.appCatalogError.value, "temporary outage");
+    assert.equal(workspace.getSnapshot().availableApps[0]!.key, app.key);
+    assert.equal(workspace.getSnapshot().appCatalogError, "temporary outage");
     unavailable = false;
     t.mock.timers.tick(1000);
     await workspace.loadApps();
     assert.equal(requests, 3);
-    assert.equal(workspace.appCatalogError.value, "");
-    assert.equal(workspace.appTabs.value[0]!.unavailable, true, "catalog refresh cannot revive an invalidated view");
-  } finally { scope.stop(); }
+    assert.equal(workspace.getSnapshot().appCatalogError, "");
+    assert.equal(workspace.getSnapshot().appTabs[0]!.unavailable, true, "catalog refresh cannot revive an invalidated view");
+  } finally { workspace.dispose(); }
 });
 
 test("catalog retries stop after three attempts and are cancelled on project switches", async t => {
@@ -62,8 +103,8 @@ test("catalog retries stop after three attempts and are cancelled on project swi
     if (String(url).includes("projectId=one")) throw new Error("offline");
     return Response.json({ apps: [] });
   });
-  const projectId = ref("one"), scope = effectScope();
-  const workspace = scope.run(() => useAppWorkspace({ projectId, onActivate() {}, onEmpty() {} }))!;
+
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
   try {
     await workspace.loadApps();
     for (const delay of [1000, 2000, 4000]) { t.mock.timers.tick(delay); await workspace.loadApps(); }
@@ -71,12 +112,12 @@ test("catalog retries stop after three attempts and are cancelled on project swi
     t.mock.timers.tick(30_000);
     assert.equal(requests.length, 4);
     await workspace.loadApps();
-    projectId.value = "two";
+    workspace.setProject("two");
     await workspace.loadApps();
     t.mock.timers.tick(30_000);
     assert.equal(requests.filter(url => url.includes("projectId=one")).length, 5);
-    assert.equal(workspace.appCatalogError.value, "");
-  } finally { scope.stop(); }
+    assert.equal(workspace.getSnapshot().appCatalogError, "");
+  } finally { workspace.dispose(); }
 });
 
 test("concurrent catalog loads share one request, while later loads refresh the catalog", async t => {
@@ -85,20 +126,20 @@ test("concurrent catalog loads share one request, while later loads refresh the 
     requests++;
     return new Promise<Response>(resolve => { respond = resolve; });
   });
-  const scope = effectScope();
-  const workspace = scope.run(() => useAppWorkspace({ projectId: ref("one"), onActivate() {}, onEmpty() {} }))!;
+
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
   try {
     const first = workspace.loadApps(), duplicate = workspace.loadApps();
     assert.equal(requests, 1);
     respond(Response.json({ apps: [{ key: "first" }] }));
     await Promise.all([first, duplicate]);
-    assert.equal(workspace.apps.value[0]!.key, "first");
+    assert.equal(workspace.getSnapshot().apps[0]!.key, "first");
     const refresh = workspace.loadApps();
     assert.equal(requests, 2);
     respond(Response.json({ apps: [{ key: "updated" }] }));
     await refresh;
-    assert.equal(workspace.apps.value[0]!.key, "updated");
-  } finally { scope.stop(); }
+    assert.equal(workspace.getSnapshot().apps[0]!.key, "updated");
+  } finally { workspace.dispose(); }
 });
 
 for (const returnToFirst of [false, true]) {
@@ -110,26 +151,26 @@ for (const returnToFirst of [false, true]) {
       const project = new URL(String(url), "http://localhost").searchParams.get("projectId")!;
       return new Promise<Response>(resolve => pending.set(project, [...(pending.get(project) ?? []), resolve]));
     });
-    const projectId = ref("one"), scope = effectScope();
-    const workspace = scope.run(() => useAppWorkspace({ projectId, onActivate() {}, onEmpty() {} }))!;
+
+    const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
     try {
       const first = workspace.loadApps();
-      projectId.value = "two";
+      workspace.setProject("two");
       const second = workspace.loadApps();
-      if (returnToFirst) projectId.value = "one";
+      if (returnToFirst) workspace.setProject("one");
       assert.equal(requests, returnToFirst ? 3 : 2);
       pending.get("two")![0]!(Response.json({ apps: [{ key: "two" }] }));
       await second;
-      assert.deepEqual(workspace.apps.value.map(app => app.key), returnToFirst ? [] : ["two"]);
+      assert.deepEqual(workspace.getSnapshot().apps.map(app => app.key), returnToFirst ? [] : ["two"]);
       pending.get("one")![0]!(Response.json({ apps: [{ key: "stale-one" }] }));
       await first;
       if (returnToFirst) {
-        assert.deepEqual(workspace.apps.value.map(app => app.key), []);
+        assert.deepEqual(workspace.getSnapshot().apps.map(app => app.key), []);
         pending.get("one")![1]!(Response.json({ apps: [{ key: "one" }] }));
         await workspace.loadApps();
       }
-      assert.deepEqual(workspace.apps.value.map(app => app.key), [returnToFirst ? "one" : "two"]);
-    } finally { scope.stop(); }
+      assert.deepEqual(workspace.getSnapshot().apps.map(app => app.key), [returnToFirst ? "one" : "two"]);
+    } finally { workspace.dispose(); }
   });
 }
 
@@ -141,23 +182,40 @@ test("recovery replaces only the connection, preserves drafts and rejects stale 
     if (String(url).endsWith("/close")) closed.push((init?.headers as Record<string, string>)["x-pinory-app-connection"]!);
     return Response.json({});
   });
-  const scope = effectScope(), workspace = scope.run(() => useAppWorkspace({ projectId: ref("project"), onActivate() {}, onEmpty() {} }))!;
+  const workspace = new AppWorkspaceController({ projectId: "project", onActivate() {}, onEmpty() {} });
   try {
     await workspace.openApp(app);
-    const tab = workspace.appTabs.value[0]!, previous = tab.connection!;
-    workspace.appDirty.value[tab.id] = true;
-    tab.navigation = { draft: "keep me" };
+    const tab = workspace.getSnapshot().appTabs[0]!, previous = tab.connection!;
+    workspace.setAppDirty(tab.id, true);
+    await workspace.navigateApp(app, { draft: "keep me" });
     const replacement = { ...previous, token: "replacement" };
     assert.equal(workspace.replaceAppConnection(previous, replacement), true);
-    assert.equal(tab.id, "old"); assert.equal(tab.viewRevision, 0);
-    assert.equal(tab.connection!.token, "replacement");
-    assert.equal(workspace.appDirty.value[tab.id], true);
-    assert.equal(tab.navigation.draft, "keep me");
+    assert.equal(workspace.getSnapshot().appTabs[0]!.id, "old"); assert.equal(workspace.getSnapshot().appTabs[0]!.viewRevision, 0);
+    assert.equal(workspace.getSnapshot().appTabs[0]!.connection!.token, "replacement");
+    assert.equal(workspace.getSnapshot().appDirty[tab.id], true);
+    assert.equal(workspace.getSnapshot().appTabs[0]!.navigation!.draft, "keep me");
     assert.equal(workspace.replaceAppConnection(previous, { ...replacement, token: "stale" }), false);
     await workspace.closeApp(app.key, true);
     assert.equal(workspace.replaceAppConnection(replacement, { ...replacement, token: "late" }), false);
     assert.deepEqual(closed, ["old", "stale", "replacement", "late"]);
-  } finally { scope.stop(); }
+  } finally { workspace.dispose(); }
+});
+
+test("cold App startup uses the shared App operation deadline", async t => {
+  const app = { key: "fixture:cold-start", enabled: true, available: true } as AppDefinition;
+  const nativeTimeout = AbortSignal.timeout;
+  let observedTimeout = 0;
+  t.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    observedTimeout = milliseconds;
+    return nativeTimeout(milliseconds);
+  });
+  t.mock.method(globalThis, "fetch", async () => Response.json({ token: "cold-start", definition: app }));
+  const workspace = new AppWorkspaceController({ projectId: "project", onActivate() {}, onEmpty() {} });
+  try {
+    await workspace.openApp(app);
+    assert.equal(observedTimeout, defaultAppCallTimeoutMs);
+    assert.equal(observedTimeout, 120_000);
+  } finally { workspace.dispose(); }
 });
 
 test("refresh confirms drafts, preserves the tab and replaces only its connection", async (t) => {
@@ -168,23 +226,23 @@ test("refresh confirms drafts, preserves the tab and replaces only its connectio
     if (String(url).endsWith("/open")) return fail ? Response.json({ error: "Unavailable" }, { status: 503 }) : Response.json({ token: `view-${++opened}`, definition: app });
     return Response.json({});
   });
-  const scope = effectScope(), workspace = scope.run(() => useAppWorkspace({ projectId: ref("project"), onActivate() {}, onEmpty() {} }))!;
+  const workspace = new AppWorkspaceController({ projectId: "project", onActivate() {}, onEmpty() {} });
   try {
     await workspace.openApp(app);
-    const tab = workspace.appTabs.value[0]!, id = tab.id;
-    workspace.appDirty.value[id] = true;
+    const tab = workspace.getSnapshot().appTabs[0]!, id = tab.id;
+    workspace.setAppDirty(id, true);
     await workspace.changeAppView("refresh");
-    assert.equal(opened, 1); assert.equal(workspace.closeConfirmAppKey.value, app.key);
+    assert.equal(opened, 1); assert.equal(workspace.getSnapshot().closeConfirmAppKey, app.key);
     await workspace.confirmAppAction();
-    assert.equal(workspace.appTabs.value[0]!.id, id); assert.equal(tab.connection!.token, "view-2");
-    assert.equal(tab.viewRevision, 1, "manual refresh deliberately replaces the iframe");
-    assert.equal(workspace.appDirty.value[id], undefined);
+    assert.equal(workspace.getSnapshot().appTabs[0]!.id, id); assert.equal(workspace.getSnapshot().appTabs[0]!.connection!.token, "view-2");
+    assert.equal(workspace.getSnapshot().appTabs[0]!.viewRevision, 1, "manual refresh deliberately replaces the iframe");
+    assert.equal(workspace.getSnapshot().appDirty[id], undefined);
     assert.ok(!routes.some(route => route.endsWith("/reload")));
-    workspace.appDirty.value[id] = true; fail = true;
+    workspace.setAppDirty(id, true); fail = true;
     await workspace.changeAppView("refresh", true);
-    assert.equal(tab.connection!.token, "view-2"); assert.equal(workspace.appDirty.value[id], true);
-    assert.equal(tab.operationError, "Unavailable"); assert.equal(workspace.appBusy.value, false);
-  } finally { scope.stop(); }
+    assert.equal(workspace.getSnapshot().appTabs[0]!.connection!.token, "view-2"); assert.equal(workspace.getSnapshot().appDirty[id], true);
+    assert.equal(workspace.getSnapshot().appTabs[0]!.operationError, "Unavailable"); assert.equal(workspace.getSnapshot().appBusy, false);
+  } finally { workspace.dispose(); }
 });
 
 for (const failReplacement of [false, true]) {
@@ -196,29 +254,28 @@ for (const failReplacement of [false, true]) {
         if (++opened === 1) return Response.json({ token: "old", definition: app });
         return new Promise<Response>(resolve => { replace = resolve; });
       }
-      if (String(url).endsWith("/reload")) workspace.handleAppInvalidated(workspace.activeAppTab.value!.connection!, "应用已停用或更新");
+      if (String(url).endsWith("/reload")) workspace.handleAppInvalidated(workspace.getSnapshot().activeAppTab!.connection!, "应用已停用或更新");
       return Response.json({});
     });
-    const scope = effectScope(), workspace = scope.run(() => useAppWorkspace({ projectId: ref("project"), onActivate() {}, onEmpty() {} }))!;
+    const workspace = new AppWorkspaceController({ projectId: "project", onActivate() {}, onEmpty() {} });
     try {
       await workspace.openApp(app);
       const reloading = workspace.changeAppView("reload");
       // Reach the replacement request after the server has invalidated the old view.
       while (!replace) await Promise.resolve();
-      const tab = workspace.activeAppTab.value!;
-      assert.equal(tab.transition, "reload"); assert.equal(tab.unavailable, true);
-      assert.equal(workspace.appError.value, ""); assert.equal(tab.operationError, undefined);
+      assert.equal(workspace.getSnapshot().appTabs[0]!.transition, "reload"); assert.equal(workspace.getSnapshot().appTabs[0]!.unavailable, true);
+      assert.equal(workspace.getSnapshot().appError, ""); assert.equal(workspace.getSnapshot().appTabs[0]!.operationError, undefined);
       replace(failReplacement ? Response.json({ error: "Failed to reconnect" }, { status: 503 }) : Response.json({ token: "new", definition: app }));
       await reloading;
-      assert.equal(tab.transition, undefined); assert.equal(workspace.appBusy.value, false);
+      assert.equal(workspace.getSnapshot().appTabs[0]!.transition, undefined); assert.equal(workspace.getSnapshot().appBusy, false);
       if (failReplacement) {
-        assert.equal(tab.connection!.token, "old"); assert.equal(tab.unavailable, true);
-        assert.equal(tab.operationError, "Failed to reconnect");
+        assert.equal(workspace.getSnapshot().appTabs[0]!.connection!.token, "old"); assert.equal(workspace.getSnapshot().appTabs[0]!.unavailable, true);
+        assert.equal(workspace.getSnapshot().appTabs[0]!.operationError, "Failed to reconnect");
       } else {
-        assert.equal(tab.connection!.token, "new"); assert.equal(tab.unavailable, false);
-        assert.equal(workspace.appError.value, "");
+        assert.equal(workspace.getSnapshot().appTabs[0]!.connection!.token, "new"); assert.equal(workspace.getSnapshot().appTabs[0]!.unavailable, false);
+        assert.equal(workspace.getSnapshot().appError, "");
       }
-    } finally { scope.stop(); }
+    } finally { workspace.dispose(); }
   });
 }
 
@@ -234,16 +291,16 @@ for (const disposal of ["switch", "dispose", "close"] as const) {
       if (String(url).endsWith("/close")) closed.push((init?.headers as Record<string, string>)["x-pinory-app-connection"]!);
       return Response.json({ apps: [app] });
     });
-    const projectId = ref("one"), scope = effectScope(), workspace = scope.run(() => useAppWorkspace({ projectId, onActivate() {}, onEmpty() {} }))!;
+    const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
     try {
       await workspace.openApp(app); const refreshing = workspace.changeAppView("refresh");
-      if (disposal === "switch") projectId.value = "two";
-      else if (disposal === "dispose") scope.stop();
+      if (disposal === "switch") workspace.setProject("two");
+      else if (disposal === "dispose") workspace.dispose();
       else await workspace.closeApp(app.key, true);
       resolveRefresh(Response.json({ token: "replacement", definition: app })); await refreshing;
       assert.deepEqual(closed.sort(), ["original", "replacement"]);
-      assert.equal(workspace.appTabs.value.length, 0); assert.equal(workspace.appBusy.value, false);
-    } finally { scope.stop(); }
+      assert.equal(workspace.getSnapshot().appTabs.length, 0); assert.equal(workspace.getSnapshot().appBusy, false);
+    } finally { workspace.dispose(); }
   });
 }
 
@@ -256,38 +313,38 @@ test("App ordering survives reload, pinning, temporary disablement and project s
   t.after(() => { if (originalWindow) Object.defineProperty(globalThis, "window", originalWindow); else Reflect.deleteProperty(globalThis, "window"); });
   const catalog = ["files", "tasks", "notes"].map(key => ({ key, enabled: true, available: true }) as AppDefinition);
   const server = launcherServer(t, catalog);
-  const projectId = ref("one"), scope = effectScope();
-  const workspace = scope.run(() => useAppWorkspace({ projectId, onActivate() {}, onEmpty() {} }))!;
-  const order = () => workspace.availableApps.value.map(app => app.key);
+
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
+  const order = () => workspace.getSnapshot().availableApps.map(app => app.key);
   try {
     await workspace.loadApps();
     await workspace.reorderApps("notes", "files");
     assert.deepEqual(order(), ["notes", "files", "tasks"]);
     await Promise.all([workspace.togglePinnedApp(catalog[0]!), workspace.togglePinnedApp(catalog[2]!)]);
     await workspace.toggleAppListView();
-    assert.deepEqual(workspace.pinnedApps.value.map(app => app.key), ["notes", "files"]);
+    assert.deepEqual(workspace.getSnapshot().pinnedApps.map(app => app.key), ["notes", "files"]);
     catalog[0]!.enabled = false; await workspace.loadApps();
     await workspace.reorderApps("tasks", "notes");
     assert.deepEqual(order(), ["tasks", "notes"]);
     catalog[0]!.enabled = true; await workspace.loadApps();
     assert.deepEqual(order(), ["tasks", "files", "notes"]);
-    projectId.value = "two"; await workspace.loadApps();
+    workspace.setProject("two"); await workspace.loadApps();
     assert.deepEqual(order(), ["files", "tasks", "notes"]);
-    assert.equal(workspace.pinnedApps.value.length, 0);
-    assert.equal(workspace.appListView.value, "list");
-    projectId.value = "one"; await workspace.loadApps();
+    assert.equal(workspace.getSnapshot().pinnedApps.length, 0);
+    assert.equal(workspace.getSnapshot().appListView, "list");
+    workspace.setProject("one"); await workspace.loadApps();
     assert.deepEqual(order(), ["tasks", "files", "notes"]);
-    const restoredScope = effectScope();
-    const restored = restoredScope.run(() => useAppWorkspace({ projectId: ref("one"), onActivate() {}, onEmpty() {} }))!;
+
+    const restored = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
     try {
       await restored.loadApps();
-      assert.deepEqual(restored.availableApps.value.map(app => app.key), order());
-      assert.deepEqual(restored.pinnedApps.value.map(app => app.key), ["files", "notes"]);
-      assert.equal(restored.appListView.value, "icons");
-      assert.equal(restored.appPreferencesError.value, "");
+      assert.deepEqual(restored.getSnapshot().availableApps.map(app => app.key), order());
+      assert.deepEqual(restored.getSnapshot().pinnedApps.map(app => app.key), ["files", "notes"]);
+      assert.equal(restored.getSnapshot().appListView, "icons");
+      assert.equal(restored.getSnapshot().appPreferencesError, "");
       assert.ok(server.writes.every(write => write.projectId === "one"));
-    } finally { restoredScope.stop(); }
-  } finally { scope.stop(); }
+    } finally { restored.dispose(); }
+  } finally { workspace.dispose(); }
 });
 
 test("queued launcher edits stay with their source project through delayed saves", async t => {
@@ -306,16 +363,16 @@ test("queued launcher edits stay with their source project through delayed saves
     const project = new URL(String(url), "http://localhost").searchParams.get("projectId")!;
     return Response.json({apps: catalog, launcher: saved.get(project) ?? defaultAppLauncherPreferences()});
   });
-  const projectId = ref("one"), scope = effectScope(), workspace = scope.run(() => useAppWorkspace({projectId, onActivate(){}, onEmpty(){}}))!;
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate(){}, onEmpty(){}});
   try {
     await workspace.loadApps();
     const first = workspace.togglePinnedApp(catalog[0]!); await saving;
     const second = workspace.togglePinnedApp(catalog[1]!);
-    projectId.value = "two"; await workspace.loadApps();
+    workspace.setProject("two"); await workspace.loadApps();
     release(); await Promise.all([first, second]);
-    assert.deepEqual(projects, ["one", "one"]);assert.equal(workspace.pinnedApps.value.length, 0);
-    projectId.value = "one"; await workspace.loadApps();assert.deepEqual([...workspace.pinnedAppKeys.value], ["files", "notes"]);
-  } finally { release(); scope.stop(); }
+    assert.deepEqual(projects, ["one", "one"]);assert.equal(workspace.getSnapshot().pinnedApps.length, 0);
+    workspace.setProject("one"); await workspace.loadApps();assert.deepEqual([...workspace.getSnapshot().pinnedAppKeys], ["files", "notes"]);
+  } finally { release(); workspace.dispose(); }
 });
 
 test("launcher save failures remain visible and retry without losing optimistic edits", async t => {
@@ -330,14 +387,14 @@ test("launcher save failures remain visible and retry without losing optimistic 
     }
     return Response.json({apps:[app], launcher:saved});
   });
-  const scope=effectScope(), workspace=scope.run(()=>useAppWorkspace({projectId:ref("one"),onActivate(){},onEmpty(){}}))!;
+  const workspace=new AppWorkspaceController({projectId: "one",onActivate(){},onEmpty(){}});
   try {
     await workspace.loadApps();await workspace.togglePinnedApp(app);
-    assert.match(workspace.appPreferencesError.value,/未保存.*offline/);assert.equal(workspace.appIsPinned(app),true);
+    assert.match(workspace.getSnapshot().appPreferencesError,/未保存.*offline/);assert.equal(workspace.appIsPinned(app),true);
     await workspace.loadApps();assert.equal(workspace.appIsPinned(app),true);
     offline=false;t.mock.timers.tick(1000);await new Promise<void>(resolve=>setImmediate(resolve));
-    assert.equal(workspace.appPreferencesError.value,"");assert.deepEqual(saved.pinnedKeys,["files"]);assert.ok(writes>=2);
-  } finally {scope.stop();}
+    assert.equal(workspace.getSnapshot().appPreferencesError,"");assert.deepEqual(saved.pinnedKeys,["files"]);assert.ok(writes>=2);
+  } finally {workspace.dispose();}
 });
 
 test("a stale catalog response cannot undo a launcher edit already saved to the project", async t => {
@@ -348,12 +405,12 @@ test("a stale catalog response cannot undo a launcher edit already saved to the 
     if(++reads===2)return new Promise<Response>(resolve=>{release=resolve;});
     return Response.json({apps:[app],launcher:saved});
   });
-  const scope=effectScope(),workspace=scope.run(()=>useAppWorkspace({projectId:ref("one"),onActivate(){},onEmpty(){}}))!;
+  const workspace=new AppWorkspaceController({projectId: "one",onActivate(){},onEmpty(){}});
   try{
     await workspace.loadApps();const loading=workspace.loadApps();await workspace.togglePinnedApp(app);
     release(Response.json({apps:[app],launcher:defaultAppLauncherPreferences()}));await loading;
     assert.equal(workspace.appIsPinned(app),true);assert.deepEqual(saved.pinnedKeys,["files"]);
-  }finally{scope.stop();}
+  }finally{workspace.dispose();}
 });
 
 test("late App opens release their connection after project switches and scope disposal", async (t) => {
@@ -364,32 +421,85 @@ test("late App opens release their connection after project switches and scope d
     if (String(url).endsWith("/close")) closed.push((init?.headers as Record<string, string>)["x-pinory-app-connection"]!);
     return Response.json({ apps: [app] });
   });
-  const projectId = ref("one"), scope = effectScope();
-  const workspace = scope.run(() => useAppWorkspace({ projectId, onActivate() {}, onEmpty() {} }))!;
+
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
   const opening = workspace.openApp(app), duplicate = workspace.openApp(app);
   assert.equal(pending.length, 1);
-  projectId.value = "two";
+  workspace.setProject("two");
   pending.shift()!(Response.json({ token: "old", definition: app } as AppConnection));
   await Promise.all([opening, duplicate]);
   assert.deepEqual(closed, ["old"]);
-  assert.equal(workspace.appTabs.value.length, 0);
+  assert.equal(workspace.getSnapshot().appTabs.length, 0);
   const afterSwitch = workspace.openApp(app);
-  scope.stop();
+  workspace.dispose();
   pending.shift()!(Response.json({ token: "disposed", definition: app } as AppConnection));
   await afterSwitch;
   assert.deepEqual(closed, ["old", "disposed"]);
-  assert.equal(workspace.appTabs.value.length, 0);
+  assert.equal(workspace.getSnapshot().appTabs.length, 0);
 });
 
 test("App navigation preserves opaque business data and advances its delivery revision", async (t) => {
   const app = { key: "fixture:board", enabled: true, available: true, renderer: "iframe" } as unknown as AppDefinition;
   t.mock.method(globalThis, "fetch", async () => Response.json({ token: "board", definition: app }));
-  const scope = effectScope();
-  const workspace = scope.run(() => useAppWorkspace({ projectId: ref("project"), onActivate() {}, onEmpty() {} }))!;
+
+  const workspace = new AppWorkspaceController({ projectId: "project", onActivate() {}, onEmpty() {} });
   try {
     await workspace.navigateApp(app, { cardId: "card-3", filters: { labels: ["urgent"] } });
-    assert.deepEqual(workspace.appTabs.value[0]!.navigation, { cardId: "card-3", filters: { labels: ["urgent"] }, revision: 1 });
+    assert.deepEqual(workspace.getSnapshot().appTabs[0]!.navigation, { cardId: "card-3", filters: { labels: ["urgent"] }, revision: 1 });
     await workspace.navigateApp(app, { panel: "calendar", selectedDate: "2026-10-08" });
-    assert.deepEqual(workspace.appTabs.value[0]!.navigation, { panel: "calendar", selectedDate: "2026-10-08", revision: 2 });
-  } finally { scope.stop(); }
+    assert.deepEqual(workspace.getSnapshot().appTabs[0]!.navigation, { panel: "calendar", selectedDate: "2026-10-08", revision: 2 });
+  } finally { workspace.dispose(); }
+});
+
+test("view actions publish immutable snapshots without reloading the catalog or replacing the connection", async t => {
+  const app = { key: "editor", enabled: true, available: true } as AppDefinition;
+  let reads = 0, opens = 0, notifications = 0;
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+    if (String(url).includes("/catalog")) { reads++; return Response.json({ apps: [app] }); }
+    if (String(url).endsWith("/open")) { opens++; return Response.json({ token: "view", definition: app }); }
+    return Response.json({});
+  });
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
+  const unsubscribe = workspace.subscribe(() => { notifications++; });
+  try {
+    await workspace.loadApps(); await workspace.openApp(app);
+    const before = workspace.getSnapshot();
+    workspace.setAppDirty("view", true);
+    workspace.setAllAppsOpen(true); workspace.setAppsExpanded(false);
+    await workspace.navigateApp(app, { draft: "unsaved" });
+    const after = workspace.getSnapshot();
+    assert.equal(before.appDirty.view, undefined);
+    assert.equal(before.appTabs[0]!.navigation, undefined);
+    assert.equal(after.appDirty.view, true);
+    assert.equal(after.appTabs[0]!.connection, before.appTabs[0]!.connection);
+    assert.equal(after.availableApps, before.availableApps, "visual state does not sort or scan the catalog again");
+    assert.deepEqual([reads, opens], [1, 1]);
+    unsubscribe(); const count = notifications;
+    workspace.setAppsExpanded(true); assert.equal(notifications, count);
+  } finally { unsubscribe(); workspace.dispose(); }
+});
+
+test("a late refresh from the previous project cannot clear a current project's busy operation", async t => {
+  const app = { key: "editor", enabled: true, available: true } as AppDefinition;
+  const waiting: Array<(response: Response) => void> = [];
+  let opens = 0;
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+    if (String(url).endsWith("/open")) {
+      if (++opens % 2 === 0) return new Promise<Response>(resolve => waiting.push(resolve));
+      return Response.json({ token: `view-${opens}`, definition: app });
+    }
+    return Response.json({ apps: [app] });
+  });
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
+  try {
+    await workspace.openApp(app); const old = workspace.changeAppView("refresh");
+    workspace.setProject("two");
+    await workspace.openApp(app); const current = workspace.changeAppView("refresh");
+    waiting[0]!(Response.json({ token: "stale", definition: app })); await old;
+    assert.equal(workspace.getSnapshot().appBusy, true);
+    assert.equal(workspace.getSnapshot().activeAppTab!.transition, "refresh");
+    waiting[1]!(Response.json({ token: "current", definition: app })); await current;
+    assert.equal(workspace.getSnapshot().appBusy, false);
+    assert.equal(workspace.getSnapshot().activeAppTab!.connection!.token, "current");
+  } finally { workspace.dispose(); }
 });

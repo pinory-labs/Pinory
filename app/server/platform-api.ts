@@ -51,14 +51,16 @@ export async function handlePlatformApi(options: Options) {
       json(200, value);
     }
     else if (body.action === "launch") {
-      let target: {sessionId: string; sessionPending: boolean} | undefined;
+      let target: {agentId: string; sessionId: string; sessionPending: boolean} | undefined;
       if (body.sessionId !== undefined) {
         if (typeof body.sessionId !== "string" || !/^[\w-]{1,128}$/.test(body.sessionId)) throw new Error("应用会话无效");
         const { listProjectSessions } = await import("../core/session-reader.ts");
         const { pathKey } = await import("../core/path-utils.ts");
-        const session = (await listProjectSessions(connection.projectDir)).find(item => item.id === body.sessionId);
+        const { inProjectAgent, resolveProjectAgent } = await import("../core/project-agents.ts");
+        const agent = resolveProjectAgent(connection.projectDir, typeof body.agentId === "string" ? body.agentId : undefined);
+        const session = await inProjectAgent(connection.projectDir, agent.agentId, async () => (await listProjectSessions(connection.projectDir)).find(item => item.id === body.sessionId));
         if (session ? pathKey(session.cwd) !== pathKey(connection.projectDir) : body.sessionPending !== true) throw new Error("目标会话不存在或不属于此项目");
-        target = { sessionId: body.sessionId, sessionPending: !session };
+        target = { agentId: agent.agentId, sessionId: body.sessionId, sessionPending: !session };
       }
       json(200, createAppLaunch(connection.projectId, connection.projectDir, connection.key, target));
     }

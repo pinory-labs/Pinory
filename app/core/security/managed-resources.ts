@@ -23,7 +23,7 @@ export function markManagedRuntimeInstallation<T extends object>(request: T): T 
 export function isManagedRuntimeInstallation(request: Pick<ExecutionRequest, "source" | "capability" | "operation" | "resource" | "resourceKind">
   | Pick<CapabilityRequest, "source" | "capability" | "operation" | "resource">): boolean {
   if ((request as Record<symbol, unknown>)[managedRuntimeProvenance] !== true) return false;
-  if (request.source !== "system" || request.capability !== "file-write" || request.operation !== "runtime.install") return false;
+  if (request.source !== "system" || !["file-write", "fs.write"].includes(request.capability) || request.operation !== "runtime.install") return false;
   const resource: unknown = request.resource;
   const path = typeof resource === "string"
     ? resource

@@ -3,10 +3,23 @@ import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { ExtensionBackgroundStore, type StoredBackgroundPlan } from "./extension-background-store.ts";
 
 const plan = (key = "a", retry: "safe" | "never" = "never"): Omit<StoredBackgroundPlan, "generation"> => ({ key, projectKey: key, projectDir: key,
   extensionId: "fixture", extensionKind: "plugin", packagePath: "package", revision: "revision", serviceId: "tick", planId: "main", dueAt: 1, payload: {}, retry });
+
+test("old Agent ownership schemas require manual offline upgrade and are never rewritten", () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-bg-schema-")), file = join(root, "work.sqlite");
+  const store = new ExtensionBackgroundStore(file); store.close();
+  try {
+    const db = new DatabaseSync(file); db.exec("PRAGMA user_version=2"); db.close();
+    assert.throws(() => new ExtensionBackgroundStore(file), /offline data upgrade/);
+    const check = new DatabaseSync(file);
+    try { assert.equal(check.prepare("PRAGMA user_version").get()!.user_version, 2); } finally { check.close(); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("durable plans deduplicate work and stale completion cannot overwrite a newer schedule", () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-background-store-")), store = new ExtensionBackgroundStore(join(root, "work.sqlite"));
   try {
@@ -75,7 +88,7 @@ test("accepted Agent steps survive crashes before waiting is saved and never sub
   let store = new ExtensionBackgroundStore(file);
   try {
     store.upsert(plan()); store.enqueue("a", 2); const work = store.queued()[0]!; store.claim(work.executionId);
-    const input = { executionId: work.executionId, stepId: "reply", projectKey: "a", extensionId: "fixture", extensionKind: "plugin" as const, fingerprint: "same", state: { businessId: "one" } };
+    const input = { agentId: "agent-one", executionId: work.executionId, stepId: "reply", projectKey: "a", extensionId: "fixture", extensionKind: "plugin" as const, fingerprint: "same", state: { businessId: "one" } };
     const accepted = store.reserveReceipt(input); assert.equal(accepted.created, true);
     assert.equal(store.reserveReceipt(input).receipt.id, accepted.receipt.id);
     assert.equal(store.reserveReceipt(input).created, false);
@@ -96,7 +109,7 @@ test("waiting releases execution, resumes from a bounded receipt, and stale or c
   const root = mkdtempSync(join(tmpdir(), "pinory-bg-wait-")), store = new ExtensionBackgroundStore(join(root, "work.sqlite"));
   try {
     store.upsert(plan()); store.enqueue("a", 2); const work = store.queued()[0]!; store.claim(work.executionId);
-    const receipt = store.reserveReceipt({ executionId: work.executionId, stepId: "one", projectKey: "a", extensionId: "fixture", extensionKind: "plugin", fingerprint: "one", state: { ref: 1 } }).receipt;
+    const receipt = store.reserveReceipt({ agentId: "agent-one", executionId: work.executionId, stepId: "one", projectKey: "a", extensionId: "fixture", extensionKind: "plugin", fingerprint: "one", state: { ref: 1 } }).receipt;
     assert.throws(() => store.suspend({ id: work.executionId, requestId: "someone-else" }), /execution's accepted/);
     store.suspend({ id: work.executionId, requestId: receipt.id }); assert.equal(store.waiting().length, 1);
     assert.equal(store.queued().length, 0);
@@ -105,7 +118,7 @@ test("waiting releases execution, resumes from a bounded receipt, and stale or c
     const continuation = store.queued()[0]!.continuation!;
     assert.equal(continuation.work.text.length, 65_536); assert.deepEqual(continuation.work.result, { text: continuation.work.text, truncated: true });
     store.claim(work.executionId);
-    const second = store.reserveReceipt({ executionId: work.executionId, stepId: "two", projectKey: "a", extensionId: "fixture", extensionKind: "plugin", fingerprint: "two", state: {} }).receipt;
+    const second = store.reserveReceipt({ agentId: "agent-one", executionId: work.executionId, stepId: "two", projectKey: "a", extensionId: "fixture", extensionKind: "plugin", fingerprint: "two", state: {} }).receipt;
     store.suspend({ id: work.executionId, requestId: second.id });
     assert.deepEqual(store.remove(["a"]), [second.id]);
     assert.equal(store.waiting()[0]!.cancelling, true, "a cancellation request is not completed cancellation");
@@ -136,14 +149,14 @@ test("rescheduling preserves an already queued Agent finalizer without overwriti
   const root = mkdtempSync(join(tmpdir(), "pinory-bg-finalizer-update-")), store = new ExtensionBackgroundStore(join(root, "work.sqlite"));
   try {
     store.upsert(plan()); store.enqueue("a", Date.now()); const work = store.queued()[0]!; store.claim(work.executionId);
-    const receipt = store.reserveReceipt({ executionId: work.executionId, stepId: "one", projectKey: "a", extensionId: "fixture", extensionKind: "plugin", fingerprint: "one", state: { runId: "original" } }).receipt;
+    const receipt = store.reserveReceipt({ agentId: "agent-one", executionId: work.executionId, stepId: "one", projectKey: "a", extensionId: "fixture", extensionKind: "plugin", fingerprint: "one", state: { runId: "original" } }).receipt;
     store.suspend({ id: work.executionId, requestId: receipt.id });
     store.updateReceipt(receipt.id, { ...receipt.work, status: "completed", text: "done" }); store.resumeWaiting(Date.now());
     store.upsert({ ...plan(), dueAt: Date.now() + 60_000 });
     const resumed = store.queued(); assert.equal(resumed.length, 1); assert.equal(resumed[0]!.executionId, work.executionId);
     assert.equal(resumed[0]!.continuation?.state.runId, "original");
     assert.ok(store.claim(work.executionId));
-    assert.throws(() => store.reserveReceipt({ executionId: work.executionId, stepId: "unexpected", projectKey: "a", extensionId: "fixture", extensionKind: "plugin", fingerprint: "new", state: {} }), /replaced or cancelled/);
+    assert.throws(() => store.reserveReceipt({ agentId: "agent-one", executionId: work.executionId, stepId: "unexpected", projectKey: "a", extensionId: "fixture", extensionKind: "plugin", fingerprint: "new", state: {} }), /replaced or cancelled/);
     const newTime = store.get("a")!.dueAt;
     store.finish({ id: work.executionId, status: "succeeded", nextRunAt: null });
     assert.equal(store.get("a")!.dueAt, newTime); assert.equal(store.queued().length, 0);

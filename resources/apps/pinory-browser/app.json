@@ -42,6 +42,9 @@
       "entry": "./ui/dist/index.html",
       "connection": "page",
       "instanceScope": "project",
+      "hostCapabilities": {
+        "optional": ["theme"]
+      },
       "dataScopes": [
         "project"
       ],

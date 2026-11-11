@@ -1,5 +1,5 @@
 import type { ChatMessage, ChatMessageBlock, ChatMessageUsage, MessagePage } from "./types";
-import { aggregateCacheStatus } from "../../shared/cache-usage.ts";
+import { aggregateCacheStatus, aggregateCacheCoverage } from "../../shared/cache-usage.ts";
 
 export type ConversationTurnMeta = {
   key: string;
@@ -19,6 +19,32 @@ export type AssistantRenderProjection = {
   renderAnchorByAssistantId: Map<string, string>;
   hiddenAssistantIds: Set<string>;
 };
+
+/** Pi retains the assistant timestamp across partials, replay and persistence.
+ * Never identify a partial by its text: equal replies can be separate calls. */
+export function assistantSnapshotIdentity(message: ChatMessage | null): string | null {
+  if (message?.role !== "assistant") return null;
+  return message.timestamp
+    ? JSON.stringify([message.timestamp, message.provider ?? "", message.model ?? ""])
+    : `id:${message.id}`;
+}
+
+/** Extend only the active bubble; the settled transcript projection stays cached
+ * while tokens arrive. The same anchor is used before and after message_end. */
+export function projectLiveAssistant(
+  messages: readonly ChatMessage[],
+  projection: AssistantRenderProjection,
+  live: ChatMessage | null
+): ChatMessage | null {
+  if (!live) return null;
+  const previous = messages.at(-1);
+  if (!previous || previous.role !== "assistant" || !isSettledAssistant(previous)) return live;
+  const anchor = projection.renderAnchorByAssistantId.get(previous.id) ?? previous.id;
+  const blocks = projection.blocksByAssistantId.get(anchor) ?? storedMessageBlocks(previous);
+  const liveBlocks = storedMessageBlocks(live);
+  if (![blocks, liveBlocks].some(items => items.some(block => block.type === "toolCall"))) return live;
+  return { ...live, id: anchor, blocks: [...blocks, ...liveBlocks], content: undefined, displayBlocks: undefined };
+}
 
 export function persistedUserEntryId(message: ChatMessage): string | null {
   if (message.role !== "user") return null;
@@ -231,6 +257,7 @@ function aggregateUsage(messages: readonly ChatMessage[]): { value: ChatMessageU
 
   if (cost > 0) value.cost = { total: cost };
   value.cacheStatus = aggregateCacheStatus(usages);
+  value.cacheCoverage = aggregateCacheCoverage(usages);
   return { value, calls };
 }
 

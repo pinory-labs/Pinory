@@ -16,7 +16,7 @@ export type AppLayout = {
   keyboard: { visible: boolean; height: number }; mode: "safe" | "immersive";
 };
 export type AppOpenTarget = { projectId?: string; packageId: string; viewId: string; data?: Record<string, unknown> };
-export type ActivityTarget = { viewId?: string; data?: Record<string, unknown>; sessionId?: string };
+export type ActivityTarget = { viewId?: string; data?: Record<string, unknown>; sessionId?: string; agentId?: string };
 export type ActivityInput = {
   id: string; title: string; detail?: string; status: "running" | "completed" | "failed" | "cancelled";
   progress?: number; unread?: boolean; target?: ActivityTarget;
@@ -29,4 +29,4 @@ export type PlatformFile = { name: string; mimeType: string; size: number; conte
 export type FileSelection = { cancelled: true } | { cancelled: false; file: PlatformFile };
 export type FileSaveResult = { status: "saved"; path: string; version: string } | { status: "cancelled" } | { status: "download-started"; name: string };
 export type BadgeResult = { status: "updated" | "unsupported" | "not-enabled" | "failed"; reason?: string };
-export type AppLaunch = { id: string; projectId: string; packageId: string; viewId: string; name: string; url: string; sessionId: string; sessionPending: boolean };
+export type AppLaunch = { id: string; projectId: string; packageId: string; viewId: string; name: string; url: string; agentId: string; sessionId: string; sessionPending: boolean };

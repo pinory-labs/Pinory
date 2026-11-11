@@ -26,7 +26,7 @@ import {
 } from "../../mcp-runtime-coordinator.ts";
 import { registerMcpRuntime, waitForMcpProcessExit } from "../../mcp-runtime-registry.ts";
 import { secretBroker, type SecretPermission } from "../../secret-broker.ts";
-import { agentDir, runtimeDir } from "../../paths.ts";
+import { agentDir, runtimeDir, mcpPlanFileForCwd } from "../../paths.ts";
 import { createMcpWorkerEnvironment } from "../../mcp-worker-env.ts";
 import { currentSecurityContext, withSecurityContext } from "../../security/context.ts";
 
@@ -1188,7 +1188,7 @@ function normalizeProgress(value: Progress["progress"] | Progress["total"]): num
 }
 
 function readRuntimePlan(cwd: string): McpRuntimePlan | undefined {
-  const filePath = runtimePlanFileForCwd(cwd);
+  const filePath = mcpPlanFileForCwd(cwd);
   if (!filePath || !existsSync(filePath)) return undefined;
   try {
     const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
@@ -1209,11 +1209,6 @@ function isMcpServerDiagnostic(value: unknown): value is McpRuntimePlan["diagnos
     && typeof value.pluginId === "string" && typeof value.serverName === "string" && typeof value.error === "string";
 }
 
-function runtimePlanFileForCwd(cwd: string): string {
-  const planDir = join(cwd, ".pi", "pinory", "mcp-plans");
-  const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
-  return join(planDir, `${hash}.json`);
-}
 
 function isMcpServerPlan(value: unknown): value is McpServerPlan {
   if (!isObject(value) || !isObject(value.config)) return false;

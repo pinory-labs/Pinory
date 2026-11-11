@@ -6,12 +6,15 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "nod
 import { join, resolve } from "node:path";
 import { build as buildUi } from "esbuild";
 import { build as buildHost } from "vite";
-import vue from "@vitejs/plugin-vue";
+import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { chromium } from "playwright";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
-import { verificationTemp } from "./context.mjs";
+import { verificationTemp, verificationBrowserExecutable } from "./context.mjs";
 
 const workspace = resolve(import.meta.dirname, "../.."), root = mkdtempSync(join(verificationTemp(), "pinory-app-recovery-"));
+const reportArgument = process.argv.indexOf("--report-dir");
+const reportDir = reportArgument < 0 ? join(workspace, "reports") : resolve(process.argv[reportArgument + 1]);
+mkdirSync(reportDir, { recursive: true });
 const project = join(root, "project"), packageDir = join(project, ".pi/apps/recovery");
 process.env.PINORY_HOME = join(root, "home"); process.env.PINORY_CACHE_DIR = join(root, "cache");
 mkdirSync(packageDir, { recursive: true }); mkdirSync(process.env.PINORY_HOME);
@@ -20,10 +23,10 @@ const { upgradeAppEvents } = await import("../../app/server/app-event-bridge.ts"
 const { readJsonBody } = await import("../../app/server/http.ts");
 const { getAppConnection, closeAppConnection, listAppViews, callAppUi, invalidateAppConnections } = await import("../../app/core/apps/service.ts");
 const { writeProjectRuntimeSettings } = await import("../../app/core/project-settings.ts");
-const { disposeExtensionModules, extensionModuleStatus } = await import("../../app/core/extension-module-host.ts");
-writeProjectRuntimeSettings(project, { approvalMode: "trusted" });
+const { APP_MODULE_IDLE_MS, disposeExtensionModules, extensionModuleStatus } = await import("../../app/core/extension-module-host.ts");
+writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "host-unrestricted" });
 let writes = 0, discoveries = 0, opens = 0, origin, browser, page, expireNext;
-const errors = [], checks = [], metrics = {};
+const errors = [], network = [], checks = [], metrics = {};
 const quick = process.argv.includes("--quick");
 const staticUi = process.argv.includes("--static");
 const processBackend = process.argv.includes("--process");
@@ -62,9 +65,22 @@ const server = createServer(async (request, response) => {
   } catch (error) { if (!response.headersSent) response.writeHead(500); response.end(String(error)); }
 });
 server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
-const wait = async (fn, detail) => { const deadline = Date.now() + 20000; while (!await fn()) { assert.ok(Date.now() < deadline, detail); await new Promise(done => setTimeout(done, 30)); } };
+const wait = async (fn, detail) => {
+  const deadline = Date.now() + 20000;
+  while (!await fn()) {
+    if (Date.now() >= deadline) {
+      const browserState = await page?.evaluate(() => ({
+        hosts: [...document.querySelectorAll(".app-host")].map(host => ({ text: host.textContent, busy: host.getAttribute("aria-busy") })),
+        iframeCount: document.querySelectorAll(".app-host-frame").length,
+        views: window.recoveryHost?.snapshot().map(view => ({ id: view.id, hasConnection: Boolean(view.connection), revision: view.revision })),
+      })).catch(error => String(error));
+      assert.fail(`${detail}; browser=${JSON.stringify(browserState)}; errors=${errors.join(" | ")}; network=${network.join(" | ")}`);
+    }
+    await new Promise(done => setTimeout(done, 30));
+  }
+};
 try {
-  await buildHost({ configFile: false, plugins: [vue()], build: { outDir: join(root, "host"), rollupOptions: { input: join(workspace, "tests/fixtures/app-recovery-host.ts"), output: { entryFileNames: "host.js", assetFileNames: "host.[ext]" } } }, logLevel: "warn" });
+  await buildHost({ configFile: false, plugins: hostUiPlugins(), build: { outDir: join(root, "host"), rollupOptions: { input: join(workspace, "tests/fixtures/app-recovery-host.ts"), output: { entryFileNames: "host.js", assetFileNames: "host.[ext]" } } }, logLevel: "warn" });
   await buildUi({ entryPoints: [join(workspace, "tests/fixtures/app-recovery-client.ts")], outfile: join(packageDir, "client.js"), bundle: true, format: "esm", platform: "browser", target: "es2022", logLevel: "silent" });
   writeFileSync(join(packageDir, "index.html"), html);
   writeFileSync(join(packageDir, "api.mjs"), 'export function value({context}) { context.response.writeHead(200,{"content-type":"application/json"}); context.response.end(JSON.stringify({ok:true})); }');
@@ -77,13 +93,27 @@ server.listen(0,'127.0.0.1',()=>console.log('PINORY_READY '+JSON.stringify({port
 `);
   await new Promise(done => server.listen(0, "127.0.0.1", done)); origin = `http://127.0.0.1:${server.address().port}`;
   writeFileSync(join(packageDir, "app.json"), JSON.stringify({ id: "recovery", serverApis: { value: processBackend
-    ? { transport: "http", process: { command: process.execPath, args: ["./business.mjs"] } }
+    ? { transport: "http", process: { command: process.execPath, entry: "./business.mjs" } }
     : { entry: "api.mjs", handler: "value", transport: "http" } },
     mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: origin + "/mcp" } } },
     apps: ["first", "second"].map(id => ({ id, label: id, entry: "index.html", ...(staticUi ? { uiSource: "entry" } : {}), instanceScope: "project", server: "main", resourceUri: "ui://recovery/main.html" })) }));
-  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
+  browser = await chromium.launch({ headless: true, executablePath: verificationBrowserExecutable() });
   const context = await browser.newContext(); page = await context.newPage();
   page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => {
+    if (message.type() !== "error") return;
+    const text = message.text();
+    // Offline WebSocket failures and rejected/expired HTTP requests are intentional here;
+    // pageerror remains the signal for uncaught browser exceptions.
+    if (text.startsWith("Failed to load resource:") || text.startsWith("WebSocket connection to ")) return;
+    errors.push(text);
+  });
+  page.on("request", request => { if (request.url().includes("/api/apps/")) network.push(`>${request.method()} ${new URL(request.url()).pathname}`); });
+  page.on("response", response => {
+    if (response.url().includes("/api/apps/")) void response.text().then(body => {
+      network.push(`<${response.status()} ${new URL(response.url()).pathname}${response.status() >= 400 ? ` ${body.slice(0, 300)}` : ""}`);
+    }).catch(() => {});
+  });
   await page.addInitScript(() => {
     window.sockets = [];
     const Native = WebSocket;
@@ -96,6 +126,12 @@ server.listen(0,'127.0.0.1',()=>console.log('PINORY_READY '+JSON.stringify({port
   await wait(async () => frames().length === 2 && (await Promise.all(frames().map(frame => frame.locator("output").textContent().catch(() => "")))).every(text => text === "ready"), "both Apps initialized");
   const [a, b] = frames();
   const markers = await Promise.all([a, b].map(frame => frame.evaluate(() => window.recoveryClient.marker)));
+  const opensBeforeAgentSwitch = opens;
+  await page.evaluate(() => window.recoveryHost.selectAgent("agent-two"));
+  await wait(async () => (await Promise.all([a, b].map(frame => frame.evaluate(() => window.recoveryClient.context()?.agentId)))).every(id => id === "agent-two"), "Agent context update");
+  assert.deepEqual(await Promise.all([a, b].map(frame => frame.evaluate(() => window.recoveryClient.marker))), markers);
+  assert.equal(opens, opensBeforeAgentSwitch);
+  check("Switching Agent updates both App contexts without reopening connections or reloading iframes");
   assert.equal(discoveries, staticUi ? 0 : 1);
   if (staticUi) check("Two static Apps initialize and read HTTP data without connecting MCP");
   assert.deepEqual(await a.evaluate(() => window.recoveryClient.http()), { ok: true });
@@ -137,11 +173,13 @@ server.listen(0,'127.0.0.1',()=>console.log('PINORY_READY '+JSON.stringify({port
     await wait(() => [first, second].every(view => getAppConnection(view.token).listeners.size === 0), "offline event streams detached");
     for (const view of [first, second]) getAppConnection(view.token).expiresAt = 0;
   } else {
-    console.log("WAITING 125 seconds offline for actual heartbeat detection and 90-second lease cleanup");
-    await page.waitForTimeout(125000);
+    const cleanupWaitMs = APP_MODULE_IDLE_MS + 35_000;
+    console.log(`WAITING ${cleanupWaitMs} ms offline for heartbeat detection and the ${APP_MODULE_IDLE_MS} ms App Worker idle lease`);
+    await page.waitForTimeout(cleanupWaitMs);
   }
   assert.throws(() => getAppConnection(first.token), /失效/);
   assert.throws(() => getAppConnection(second.token), /失效/);
+  if (quick) await disposeExtensionModules(packageDir, project);
   await wait(() => extensionModuleStatus(packageDir).instances.length === 0
     && extensionModuleStatus(packageDir).retiring === 0
     && (!processBackend || !processAlive(originalBusinessPid)), "offline business process and host Worker actually released");
@@ -190,15 +228,17 @@ server.listen(0,'127.0.0.1',()=>console.log('PINORY_READY '+JSON.stringify({port
   await wait(() => listAppViews(project).length === 0, "all views released");
   assert.deepEqual(errors, []); check("Closing all Apps releases all view leases without browser exceptions");
   const report = { passed: true, quick, staticUi, processBackend, checks, metrics, discoveries, opens, writes, errors };
-  const reportPath = join(workspace, `reports/app-recovery-${processBackend ? "process-" : ""}${staticUi ? "static-" : ""}${quick ? "quick-" : ""}verification-2026-10-24.json`);
+  const reportPath = join(reportDir, `app-recovery-${processBackend ? "process-" : ""}${staticUi ? "static-" : ""}${quick ? "quick-" : ""}verification.json`);
   writeFileSync(reportPath, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
 } catch (error) {
   const snapshot = await page?.evaluate(() => window.recoveryHost?.snapshot()).catch(() => undefined);
-  writeFileSync(join(workspace, `reports/app-recovery-${processBackend ? "process-" : ""}${staticUi ? "static-" : ""}${quick ? "quick-" : ""}failure-2026-10-24.json`),
+  writeFileSync(join(reportDir, `app-recovery-${processBackend ? "process-" : ""}${staticUi ? "static-" : ""}${quick ? "quick-" : ""}failure.json`),
     JSON.stringify({ passed: false, error: String(error?.stack ?? error), checks, metrics, errors, snapshot, opens, discoveries }, null, 2));
   throw error;
 } finally {
   invalidateAppConnections(); await browser?.close(); await disposeExtensionModules(); server.closeAllConnections(); await new Promise(done => server.close(done));
+  const { closeControlPlane } = await import("../../app/core/control-plane/index.ts");
+  closeControlPlane();
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

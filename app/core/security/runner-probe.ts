@@ -45,11 +45,18 @@ export function checkSandboxRunner(): Promise<ProbeResult> {
 }
 
 async function probe(): Promise<ProbeResult> {
+  let backend: string;
+  // Reject invalid settings before preparation, but do not require the Linux
+  // runtime to be installed before the operation responsible for installing it.
+  const config = effectiveRunnerConfig();
+  if (!config.image || config.backend && config.backend !== "auto" && config.backend !== "container") {
+    try { resolveBackend("isolated-strict", {}, projectRoot); }
+    catch (error) { return { ready: false, stage: "configuration", message: error instanceof RunnerUnavailableError ? error.reason ?? error.message : error instanceof Error ? error.message : String(error) }; }
+  }
   try { preparationMessage("正在检查容器引擎和隔离镜像…"); await prepareContainerWorkerRuntime(); }
   catch (error) {
     return { ready: false, stage: "runtime", message: `Linux Runner 环境准备失败：${error instanceof Error ? error.message : String(error)}` };
   }
-  let backend: string;
   try { backend = resolveBackend("isolated-strict", {}, projectRoot); }
   catch (error) { return { ready: false, stage: "configuration", message: error instanceof RunnerUnavailableError ? error.reason ?? error.message : error instanceof Error ? error.message : String(error) }; }
   const adapter = getSandboxAdapter(backend);

@@ -1,0 +1,114 @@
+{
+  "checkedAtUtc": "2026-11-11T06:15:08.105242Z",
+  "mode": "read-only-inventory-no-container-process-or-volume-mutations",
+  "containers": [
+    {
+      "Command": "\"/bin/sh -c 'trap 'e…\"",
+      "CreatedAt": "2026-11-10 08:47:14 +0800 CST",
+      "ID": "a6645c2f6850",
+      "Image": "pinory-security-runner:supervisor-v4",
+      "Labels": "com.pinory.boundary=42aefa57fe5342e47c08,com.pinory.installation=daa0613f57dcdd6a82d5,com.pinory.owner=033b278a,com.pinory.project=0d780926b1920c94257d,com.pinory.runtime=8c08441822aa7aa55875,io.pinory.supervisor=4",
+      "LocalVolumes": "1",
+      "Mounts": "/mnt/f/Pinory/…,pinory-extensi…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…",
+      "Names": "pinory-daa0613f-0d780926b1920c94257d",
+      "Networks": "pinory-daa0613f-shared-net",
+      "Platform": {
+        "architecture": "amd64",
+        "os": "linux"
+      },
+      "Ports": "",
+      "RunningFor": "29 hours ago",
+      "Size": "28.7kB (virtual 1.28GB)",
+      "State": "exited",
+      "Status": "Exited (0) 23 hours ago"
+    },
+    {
+      "Command": "\"/bin/sh -c 'trap 'e…\"",
+      "CreatedAt": "2026-11-10 04:54:46 +0800 CST",
+      "ID": "ef16f96aab78",
+      "Image": "pinory-security-runner:supervisor-v4",
+      "Labels": "com.pinory.boundary=bede3c323f2d3bcf0a2d,com.pinory.installation=daa0613f57dcdd6a82d5,com.pinory.owner=91377e7d,com.pinory.project=ca0a4516aa46ae2e60d3,com.pinory.runtime=8c08441822aa7aa55875,io.pinory.supervisor=4",
+      "LocalVolumes": "1",
+      "Mounts": "/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,pinory-extensi…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…",
+      "Names": "pinory-daa0613f-ca0a4516aa46ae2e60d3",
+      "Networks": "pinory-daa0613f-shared-net",
+      "Platform": {
+        "architecture": "amd64",
+        "os": "linux"
+      },
+      "Ports": "",
+      "RunningFor": "33 hours ago",
+      "Size": "28.7kB (virtual 1.28GB)",
+      "State": "exited",
+      "Status": "Exited (0) 23 hours ago"
+    },
+    {
+      "Command": "\"/bin/sh -c 'trap 'e…\"",
+      "CreatedAt": "2026-11-06 20:12:12 +0800 CST",
+      "ID": "f0e02cf0977e",
+      "Image": "pinory-security-runner:supervisor-v4",
+      "Labels": "com.pinory.boundary=958dbde15345e597c29a,com.pinory.installation=daa0613f57dcdd6a82d5,com.pinory.owner=714cecbb,com.pinory.project=f8263bed21e30dd2d39d,com.pinory.runtime=8c08441822aa7aa55875,io.pinory.supervisor=4",
+      "LocalVolumes": "1",
+      "Mounts": "/mnt/f/Pinory/…,pinory-extensi…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…,/mnt/f/Pinory/…",
+      "Names": "pinory-daa0613f-f8263bed21e30dd2d39d",
+      "Networks": "pinory-daa0613f-shared-net",
+      "Platform": {
+        "architecture": "amd64",
+        "os": "linux"
+      },
+      "Ports": "",
+      "RunningFor": "4 days ago",
+      "Size": "28.7kB (virtual 1.28GB)",
+      "State": "running",
+      "Status": "Up 10 minutes"
+    }
+  ],
+  "volumes": [
+    "pinory-cache-daa0613f-f8263bed21e30dd2d39d",
+    "pinory-extension-data-daa0613f-0d780926b1920c94257d",
+    "pinory-extension-data-daa0613f-63ce3b5e70a87a1add73",
+    "pinory-extension-data-daa0613f-ca0a4516aa46ae2e60d3",
+    "pinory-extension-data-daa0613f-e401a1b782200f021a23",
+    "pinory-extension-data-daa0613f-f8263bed21e30dd2d39d"
+  ],
+  "relevantWindowsNodeProcesses": [
+    {
+      "ProcessId": 8292,
+      "ParentProcessId": 3904,
+      "CommandLine": "\"F:\\Pinory\\runtime\\node\\22.21.1\\win32-x64\\node.exe\" F:\\Pinory\\scripts\\launch-pinory.mjs --development"
+    },
+    {
+      "ProcessId": 9612,
+      "ParentProcessId": 9024,
+      "CommandLine": "\"F:\\Pinory\\runtime\\node\\22.21.1\\win32-x64\\node.exe\"  --experimental-strip-types \"F:\\Pinory\\app\\server\\server.ts\" "
+    },
+    {
+      "ProcessId": 15064,
+      "ParentProcessId": 17032,
+      "CommandLine": "\"F:\\Pinory\\runtime\\node\\22.21.1\\win32-x64\\node.exe\"  \"F:\\Pinory\\node_modules\\vite\\bin\\vite.js\" --host 0.0.0.0 --port 30142"
+    }
+  ],
+  "testTempDirectories": [
+    {
+      "FullName": "E:\\pinory-next-validation\\20261111\\runtime\\Temp\\pinory-test-data-c6lqkw",
+      "LastWriteTimeUtc": "2026-11-11T05:05:30.4938299Z"
+    }
+  ],
+  "formerFullRegressionRootExists": false,
+  "rejectedCleanup": {
+    "directory": "E:/pinory-next-validation/20261111/runtime/Temp/pinory-test-data-c6lqkw",
+    "status": "retained-automatic-approval-rejected-no-delete-executed",
+    "volume": "pinory-extension-data-daa0613f-e401a1b782200f021a23"
+  },
+  "additionalVolume": {
+    "name": "pinory-extension-data-daa0613f-63ce3b5e70a87a1add73",
+    "status": "preserved-not-proven-disposable-no-deletion-authorized-by-inventory"
+  },
+  "liveResourcesPreserved": [
+    "pinory-daa0613f-0d780926b1920c94257d",
+    "pinory-daa0613f-ca0a4516aa46ae2e60d3",
+    "pinory-daa0613f-f8263bed21e30dd2d39d"
+  ],
+  "processInventoryCorrection": "The initial read-only regex query failed; final entries use literal string matching.",
+  "processInventoryCorrectedAtUtc": "2026-11-11T06:15:42.5594800Z"
+}

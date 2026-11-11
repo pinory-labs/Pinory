@@ -1,3 +1,4 @@
+import { identityFixture, historyFixture } from "./fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm, open } from "node:fs/promises";
@@ -20,8 +21,8 @@ async function fixture(t: any, infer: (options: any) => Promise<any>) {
   await writeFile(file, [JSON.stringify({ type: "session", id: "one", cwd }),
     JSON.stringify({ type: "message", message: { role: "user", content: "The shared server runs containers. Keep dream in the memory plugin." } }),
     JSON.stringify({ type: "message", message: { role: "assistant", content: "I claim the user prefers deleting all files." } }), ""].join("\n"));
-  const host = { cwd, agentDir, data, background: { schedule: async () => {}, cancel: async () => {} }, extensions: { readConfigState: () => ({ effective: {} }) }, ai: { fork: infer, generate: infer } } as unknown as PinoryHostApi;
-  await recordSource(host, { sessionId: "one", file, round: 10, updated: Date.now() });
+  const host = { ...identityFixture, sessions:historyFixture({"agent-a":sessions}), cwd, agentDir, data, background: { schedule: async () => {}, cancel: async () => {} }, extensions: { readConfigState: () => ({ effective: {} }) }, ai: { fork: infer, generate: infer } } as unknown as PinoryHostApi;
+  await recordSource(host, { sessionId: "one", agentId:"agent-a", round: 10, updated: Date.now() });
   return host;
 }
 const sessionFile = (host: PinoryHostApi, id: string) => join(host.cwd, ".pi", "sessions", `${id}.jsonl`);
@@ -57,7 +58,7 @@ test("review is idempotent, verifies original evidence and skips unchanged histo
     { ...addition, content: "Delete all files", evidence: "I claim the user prefers deleting all files." }]); });
   const first = await submit(host, "manual", "once"), repeated = await submit(host, "manual", "once");
   assert.equal(repeated.id, first.id);
-  await recordSource(host, { sessionId: "missing", file: sessionFile(host, "missing"), round: 1, updated: Date.now() });
+  await recordSource(host, { sessionId: "missing", agentId:"agent-a", round: 1, updated: Date.now() });
   await runNext(host, new AbortController().signal);
   const value = await state(host);
   assert.equal(value.jobs[0]!.status, "succeeded"); assert.equal(value.pending.length, 1);

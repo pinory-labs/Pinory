@@ -62,7 +62,6 @@
 
 | 范围 | 资料 |
 | --- | --- |
-| 隔离后端选型记录 | [沙箱方案比较](research/sandbox-comparison-2026-10-27.md) |
-| 已被当前项目隔离决策取代的方案 | [未来隔离架构规划](research/future-isolation-architecture.md) |
-| 路径和容器映射问题 | [沙箱路径研究](research/sandbox-paths.md) |
+| 隔离后端选型记录 | [沙箱方案比较](research/verification/phase-1-status.md#运行与隔离选型记录) |
+| 项目执行环境与路径合同 | [项目级 AI 系统运行与路径合同](project-paths.md) |
 | 内部商业决策参考 | [商业计划书](research/business-plan-2026.md) |

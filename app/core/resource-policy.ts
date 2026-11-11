@@ -25,8 +25,13 @@ import { getSecurityRuntime } from "./security/runtime.ts";
 import { governedCodemodeExtension } from "./governed-codemode.ts";
 import { findProjectNameByPath } from "./project-store.ts";
 import { agentToolPolicy } from "./agent-tool-policy.ts";
+import { agentPromptPaths } from "./agent-prompt-paths.ts";
+import { ExecutionPathContext } from "./security/execution-path-context.ts";
 import { promptFileNames } from "../shared/prompt-settings.ts";
 import { pathKey } from "./path-utils.ts";
+import { readProjectAgent } from "./project-agents.ts";
+import { pathInside } from "./security/resources.ts";
+import type { PiRuntimeOwner } from './pi-runtime-owner.ts';
 
 type ResourceLoaderOptions = NonNullable<CreateAgentSessionServicesOptions["resourceLoaderOptions"]>;
 type AgentsFilesOverride = NonNullable<ResourceLoaderOptions["agentsFilesOverride"]>;
@@ -48,6 +53,7 @@ export async function createPinoryResourceOptions(options: {
   settingsManager: SettingsManager;
   noTools?: boolean;
   catalogOnly?: boolean;
+  piRuntimeOwner?: PiRuntimeOwner;
 }): Promise<ResourceLoaderOptions> {
   await options.settingsManager.reload();
 
@@ -58,14 +64,17 @@ export async function createPinoryResourceOptions(options: {
   };
 
   const resourceSettings = readResourceSettings();
-  const enabledExtensionPaths = await collectEnabledExtensionPaths(options.cwd, options.agentDir, options.settingsManager);
+  const agent = options.catalogOnly ? undefined : readProjectAgent(options.cwd);
+  const selectedExtensions = agent?.extensions.mode === "select" ? new Set(agent.extensions.extensionIds) : undefined;
+  const allExtensionResources = discoverExtensionResources({ cwd: options.cwd, agentDir: options.agentDir });
+  const extensionResources = allExtensionResources.filter(resource => !selectedExtensions || selectedExtensions.has(`${resource.kind}:${resource.manifest.id}`));
   const additionalSkillPaths = dedupePaths([
     ...collectBuiltInResourcePaths(resourceSkillsDir, resourceSettings.skills),
     ...collectExistingPaths([
       join(options.agentDir, "skills"),
       join(options.cwd, ".pi", "skills")
     ]),
-    ...discoverExtensionResources(options).flatMap(resource => resource.manifest.skills.map(entry => resolve(resource.path, entry)))
+    ...extensionResources.flatMap(resource => resource.manifest.skills.map(entry => resolve(resource.path, entry)))
   ]);
   // Management queries need Skill metadata without preparing any executable resources.
   if (options.catalogOnly) return {
@@ -74,7 +83,13 @@ export async function createPinoryResourceOptions(options: {
     systemPromptOverride: () => "", appendSystemPromptOverride: () => [], agentsFilesOverride: createAgentsFilesOverride()
   };
 
-  const { servers: mcpServerPlans, diagnostics } = await prepareMcpToolMetadata(await collectMcpServerPlans(options));
+  const managedExecutionRequired = requiresManagedExecution(options.cwd);
+  const enabledExtensionPaths = collectEnabledExtensionPaths(extensionResources);
+
+  const { servers: mcpServerPlans, diagnostics } = await prepareMcpToolMetadata(await collectMcpServerPlans({
+    cwd: options.cwd, agentDir: options.agentDir, settingsManager: options.settingsManager,
+    settingsAlreadyLoaded: true, resources: extensionResources, includeCachedTools: false
+  }));
   const enabledModelCapabilityKinds = enabledCapabilityKinds(["imageGeneration", "videoGeneration", "textToSpeech", "speechToText"], options.cwd);
   writeMcpRuntimePlan(options.cwd, mcpServerPlans, diagnostics);
   const systemPrompt = buildSystemPrompt(options.cwd, options.agentDir);
@@ -82,6 +97,7 @@ export async function createPinoryResourceOptions(options: {
   // Host-owned factories share native modules and avoid Jiti's cold loader cost.
   const extensionFactories: NonNullable<ResourceLoaderOptions["extensionFactories"]> = [
     { name: "pinory-agent-tool-policy", factory: agentToolPolicy },
+    { name: "pinory-agent-prompt-paths", factory: agentPromptPaths },
     { name: "pinory-collaboration", factory: (await import("./pi-extensions/collaboration/index.ts")).default },
     { name: "pinory-app-interaction", factory: (await import("./pi-extensions/app-interaction/index.ts")).default },
     { name: "pinory-resource-management", factory: (await import("./pi-extensions/resource-management/index.ts")).default },
@@ -103,6 +119,14 @@ export async function createPinoryResourceOptions(options: {
     name: "pinory-directory-guard", factory: pi => directoryGuard(pi, { agentDir: options.agentDir })
   });
   if (readProjectRuntimeSettings(options.cwd).codemodeEnabled) extensionFactories.push(governedCodemodeExtension);
+  const packagePiResources = extensionResources.filter(resource => resource.scope !== "system" && resource.manifest.runtimeEntries.length);
+  if (packagePiResources.length) {
+    const { bindPackagePiRuntime } = await import("./pi-runtime-bridge.ts");
+    for (const resource of packagePiResources) {
+      extensionFactories.push({ name: "pinory-package-" + resource.kind + "-" + resource.manifest.id,
+        factory: pi => bindPackagePiRuntime(pi, { cwd: options.cwd, resource, localModule: !managedExecutionRequired, owner: options.piRuntimeOwner }) });
+    }
+  }
 
   const resourceOptions: ResourceLoaderOptions = {
     noExtensions: true,
@@ -115,6 +139,10 @@ export async function createPinoryResourceOptions(options: {
     additionalThemePaths: collectBuiltInResourcePaths(resourceThemesDir, resourceSettings.themes),
     agentsFilesOverride: createAgentsFilesOverride()
   };
+  if (selectedExtensions) resourceOptions.skillsOverride = base => ({ ...base, skills: base.skills.filter(skill => {
+    const parent = allExtensionResources.find(resource => pathInside(resource.path, skill.filePath));
+    return parent ? selectedExtensions.has(`${parent.kind}:${parent.manifest.id}`) : selectedExtensions.has(`skill:${skill.name}`);
+  }) });
 
   if (systemPrompt) {
     resourceOptions.systemPrompt = systemPrompt;
@@ -126,23 +154,20 @@ export async function createPinoryResourceOptions(options: {
   return resourceOptions;
 }
 
-async function collectEnabledExtensionPaths(
-  cwd: string,
-  agentDir: string,
-  _settingsManager: SettingsManager
-): Promise<string[]> {
+function requiresManagedExecution(cwd: string): boolean {
   const settings = readProjectRuntimeSettings(cwd);
   const runner = getSecurityRuntime(cwd, settings).broker.getPolicy().runner?.defaultBackend;
-  const managedExecutionRequired = settings.executionMode === "project-isolated"
+  return settings.executionMode === "project-isolated"
     || Boolean(runner && !["local", "restricted-local"].includes(runner));
-  return dedupePaths(discoverExtensionResources({ cwd, agentDir }).flatMap(resource => {
-    // Project/global Pi extension factories execute inside the Core process.
-    // When an OS-managed backend is required they cannot be handed to Pi's in-process loader. System
-    // packages are installation-trusted; package handlers still use Runner.
-    if (managedExecutionRequired && resource.scope !== "system" && resource.manifest.runtimeEntries.length > 0) {
-      console.warn(`[Pinory] Skipping ${resource.scope} extension ${resource.kind}:${resource.manifest.id} runtimeEntries because an isolated Runner is required; use a package MCP/JSON/HTTP handler or host-unrestricted mode.`);
-      return [];
-    }
+}
+
+function collectEnabledExtensionPaths(
+  resources: readonly ReturnType<typeof discoverExtensionResources>[number][]
+): string[] {
+  return dedupePaths(resources.flatMap(resource => {
+    // System packages are installation-trusted. Project/global entries use a
+    // project-owned Worker in both modes, so their cwd and API stay identical.
+    if (resource.scope !== "system") return [];
     return resource.manifest.runtimeEntries.map(entry => resolveExtensionRuntimeEntry(resource.path, entry).entryPath);
   }));
 }
@@ -161,7 +186,7 @@ function buildAppendSystemPrompt(cwd: string, agentDir: string): string[] {
     findExistingFile(agentDir, appendSystemPromptNames) ?? globalAppendSystemPromptFile,
     findExistingFile(join(cwd, ".pi"), appendSystemPromptNames)
   ]).filter((section) => section.trim().length > 0);
-  const docsReadmePrompt = buildDocsReadmePrompt();
+  const docsReadmePrompt = buildDocsReadmePrompt(cwd);
   const agentSections = buildAgentsPromptSections(cwd, agentDir);
   const assistantIdentity = buildAssistantIdentity(cwd);
   const executionBoundaryPrompt = buildExecutionBoundaryPrompt(cwd);
@@ -174,9 +199,10 @@ function buildAppendSystemPrompt(cwd: string, agentDir: string): string[] {
   ];
 }
 
-function buildDocsReadmePrompt(): string | undefined {
+function buildDocsReadmePrompt(cwd: string): string | undefined {
   if (!existsSync(docsReadmeFile)) return undefined;
-  return `涉及 Pinory 行为时，优先阅读这个文档入口：${docsReadmeFile}。再按其中链接继续阅读同目录相关文档。`;
+  const location = new ExecutionPathContext(cwd).displayPath(docsReadmeFile);
+  return `涉及 Pinory 行为时，优先阅读这个文档入口：${location}。再按其中链接继续阅读同目录相关文档。`;
 }
 
 function buildAgentsPromptSections(cwd: string, agentDir: string): string[] {
@@ -191,8 +217,9 @@ function buildAgentsPromptSections(cwd: string, agentDir: string): string[] {
 }
 
 function buildAssistantIdentity(cwd: string): string | undefined {
-  const name = findProjectNameByPath(cwd);
-  return name ? `你的名字是：${name}。` : undefined;
+  const agent = readProjectAgent(cwd);
+  const name = agent?.name ?? findProjectNameByPath(cwd);
+  return name ? [`你的名字是：${name}。`, ...(agent?.description ? [`职责：${agent.description}。`] : []), ...(agent?.instructions ? [agent.instructions] : [])].join("\n\n") : undefined;
 }
 
 function createAgentsFilesOverride(): AgentsFilesOverride {

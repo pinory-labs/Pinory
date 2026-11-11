@@ -1,0 +1,190 @@
+{
+  "checkedAt": "2026-11-11T12:30:35.949Z",
+  "command": [
+    "--init",
+    "--pull=never",
+    "--read-only",
+    "--cap-drop=ALL",
+    "--cap-add=CHOWN",
+    "--cap-add=SYS_ADMIN",
+    "--device=/dev/fuse",
+    "--security-opt=no-new-privileges",
+    "--security-opt=seccomp=unconfined",
+    "--pids-limit",
+    "1024",
+    "--shm-size",
+    "536870912",
+    "--tmpfs",
+    "/tmp:rw,noexec,nosuid,nodev",
+    "--user",
+    "0:0",
+    "--network",
+    "bridge",
+    "--mount",
+    "type=bind,source=F:\\Pinory\\docs,target=/pinory/docs,readonly",
+    "--mount",
+    "type=bind,source=F:\\Pinory\\resources\\extension-runtime,target=/pinory/extension-runtime,readonly",
+    "--mount",
+    "type=bind,source=F:\\Pinory\\resources,target=/pinory/resources,readonly",
+    "--mount",
+    "type=bind,source=F:\\Pinory\\runtime,target=/pinory/runtime,readonly",
+    "--mount",
+    "type=bind,source=F:\\Pinory\\resources\\extension-runtime,target=/pinory/sdk,readonly",
+    "--mount",
+    "type=bind,source=F:\\Pinory\\runtime,target=/pinory/shared-runtime,readonly",
+    "--mount",
+    "type=bind,source=F:\\Pinory\\build\\server,target=/pinory/worker,readonly",
+    "--mount",
+    "type=bind,source=E:\\pinory-next-validation\\20261111\\container-start-fix\\fixture-8XPSfy\\project,target=/workspace",
+    "--mount",
+    "type=volume,source=pinory-extension-data-daa0613f-02d9759069cb719719cc,target=/pinory/extension-data",
+    "--entrypoint",
+    "/bin/sh",
+    "pinory-security-runner:supervisor-v5",
+    "-ec",
+    "chmod 1777 /pinory/extension-data; mkdir -m 1777 /tmp/pinory-native-owners; mount --bind /tmp/pinory-native-owners /tmp/pinory-native-owners; mount --make-rshared /tmp/pinory-native-owners; trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
+  ],
+  "operations": [
+    {
+      "args": [
+        "run",
+        "--rm",
+        "--user",
+        "0:0",
+        "--mount",
+        "type=volume,source=pinory-extension-data-daa0613f-02d9759069cb719719cc,target=/data",
+        "--entrypoint",
+        "/bin/sh",
+        "pinory-security-runner:supervisor-v5",
+        "-ec",
+        "mkdir /data/retained; echo preserved > /data/retained/proof.txt; chown 65532:65532 /data/retained; chown 65532:65532 /data; chmod 755 /data"
+      ],
+      "code": 0,
+      "stderr": "",
+      "stdout": ""
+    },
+    {
+      "args": [
+        "create",
+        "--name",
+        "pinory-daa0613f-02d9759069cb719719cc",
+        "--init",
+        "--pull=never",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--cap-add=CHOWN",
+        "--cap-add=SYS_ADMIN",
+        "--device=/dev/fuse",
+        "--security-opt=no-new-privileges",
+        "--security-opt=seccomp=unconfined",
+        "--pids-limit",
+        "1024",
+        "--shm-size",
+        "536870912",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,nodev",
+        "--user",
+        "0:0",
+        "--network",
+        "bridge",
+        "--mount",
+        "type=bind,source=F:\\Pinory\\docs,target=/pinory/docs,readonly",
+        "--mount",
+        "type=bind,source=F:\\Pinory\\resources\\extension-runtime,target=/pinory/extension-runtime,readonly",
+        "--mount",
+        "type=bind,source=F:\\Pinory\\resources,target=/pinory/resources,readonly",
+        "--mount",
+        "type=bind,source=F:\\Pinory\\runtime,target=/pinory/runtime,readonly",
+        "--mount",
+        "type=bind,source=F:\\Pinory\\resources\\extension-runtime,target=/pinory/sdk,readonly",
+        "--mount",
+        "type=bind,source=F:\\Pinory\\runtime,target=/pinory/shared-runtime,readonly",
+        "--mount",
+        "type=bind,source=F:\\Pinory\\build\\server,target=/pinory/worker,readonly",
+        "--mount",
+        "type=bind,source=E:\\pinory-next-validation\\20261111\\container-start-fix\\fixture-8XPSfy\\project,target=/workspace",
+        "--mount",
+        "type=volume,source=pinory-extension-data-daa0613f-02d9759069cb719719cc,target=/pinory/extension-data",
+        "--entrypoint",
+        "/bin/sh",
+        "pinory-security-runner:supervisor-v5",
+        "-ec",
+        "chmod 1777 /pinory/extension-data; mkdir -m 1777 /tmp/pinory-native-owners; mount --bind /tmp/pinory-native-owners /tmp/pinory-native-owners; mount --make-rshared /tmp/pinory-native-owners; trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
+      ],
+      "code": 0,
+      "stderr": "",
+      "stdout": "e63350e631b7778a5ef2a13ce9ab97b2dc65c7943d9d1a801ad4e0111007b691\n"
+    },
+    {
+      "args": [
+        "start",
+        "pinory-daa0613f-02d9759069cb719719cc"
+      ],
+      "code": 0,
+      "stderr": "",
+      "stdout": "pinory-daa0613f-02d9759069cb719719cc\n"
+    },
+    {
+      "args": [
+        "inspect",
+        "--format",
+        "{{json .State}}",
+        "pinory-daa0613f-02d9759069cb719719cc"
+      ],
+      "code": 0,
+      "stderr": "",
+      "stdout": "{\"Status\":\"exited\",\"Running\":false,\"Paused\":false,\"Restarting\":false,\"OOMKilled\":false,\"Dead\":false,\"Pid\":0,\"ExitCode\":1,\"Error\":\"\",\"StartedAt\":\"2026-11-11T12:30:37.249897893Z\",\"FinishedAt\":\"2026-11-11T12:30:37.52623938Z\"}\n"
+    },
+    {
+      "args": [
+        "logs",
+        "--tail",
+        "20",
+        "pinory-daa0613f-02d9759069cb719719cc"
+      ],
+      "code": 0,
+      "stderr": "chmod: changing permissions of '/pinory/extension-data': Operation not permitted\n",
+      "stdout": ""
+    },
+    {
+      "args": [
+        "rm",
+        "-f",
+        "pinory-daa0613f-02d9759069cb719719cc"
+      ],
+      "code": 0,
+      "stderr": "",
+      "stdout": "pinory-daa0613f-02d9759069cb719719cc\n"
+    },
+    {
+      "args": [
+        "volume",
+        "rm",
+        "pinory-extension-data-daa0613f-02d9759069cb719719cc"
+      ],
+      "code": 0,
+      "stderr": "",
+      "stdout": "pinory-extension-data-daa0613f-02d9759069cb719719cc\n"
+    }
+  ],
+  "state": {
+    "Status": "exited",
+    "Running": false,
+    "Paused": false,
+    "Restarting": false,
+    "OOMKilled": false,
+    "Dead": false,
+    "Pid": 0,
+    "ExitCode": 1,
+    "Error": "",
+    "StartedAt": "2026-11-11T12:30:37.249897893Z",
+    "FinishedAt": "2026-11-11T12:30:37.52623938Z"
+  },
+  "logs": {
+    "code": 0,
+    "stderr": "chmod: changing permissions of '/pinory/extension-data': Operation not permitted\n",
+    "stdout": ""
+  },
+  "passed": true,
+  "cleaned": true
+}

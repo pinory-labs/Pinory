@@ -3,7 +3,11 @@
     "target": "ES2022",
     "useDefineForClassFields": true,
     "module": "ESNext",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "allowJs": false,
     "skipLibCheck": true,
     "esModuleInterop": true,
@@ -16,10 +20,24 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
+    "erasableSyntaxOnly": true,
     "noEmit": true,
-    "jsx": "preserve"
+    "jsx": "react-jsx"
   },
-  "include": ["app/**/*.ts", "app/**/*.vue", "tests/**/*.ts", "resources/extension-runtime/**/*.ts", "resources/apps/**/*.ts", "resources/apps/**/*.vue", "resources/extensions/**/*.ts"],
-  "exclude": ["**/vendor/**", "**/node_modules/**"],
+  "include": [
+    "app/**/*.ts",
+    "app/**/*.tsx",
+    "tests/**/*.ts",
+    "resources/extension-runtime/**/*.ts",
+    "resources/apps/**/*.ts",
+    "resources/extensions/**/*.ts",
+    "resources/apps/**/*.tsx",
+    "resources/extension-runtime/**/*.tsx",
+    "tests/**/*.tsx"
+  ],
+  "exclude": [
+    "**/vendor/**",
+    "**/node_modules/**"
+  ],
   "references": []
 }

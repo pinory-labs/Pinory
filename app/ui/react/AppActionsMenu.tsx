@@ -1,0 +1,90 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
+import "./app-actions-menu.css";
+
+export type AppMenuAction = "refresh" | "reload" | "details" | "install";
+export type AppActionsMenuProps = {
+  busy: boolean;
+  dark: boolean;
+  onAction: (action: AppMenuAction) => void;
+};
+
+export function AppActionsMenu({ busy, dark, onAction }: AppActionsMenuProps) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [position, setPosition] = useState({ left: "0px", top: "0px" });
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    const outside = (event: PointerEvent) => {
+      if (!trigger.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) close();
+    };
+    document.addEventListener("pointerdown", outside);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    menu.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [open]);
+
+  const toggle = () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const rect = trigger.current!.getBoundingClientRect();
+    setPosition({
+      left: `${Math.max(8, Math.min(rect.right - 156, window.innerWidth - 164))}px`,
+      top: `${rect.bottom + 4}px`,
+    });
+    setOpen(true);
+  };
+
+  const choose = (action: AppMenuAction) => {
+    setOpen(false);
+    trigger.current?.focus();
+    onAction(action);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape" || event.key === "Tab") {
+      setOpen(false);
+      trigger.current?.focus();
+      if (event.key === "Escape") event.preventDefault();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const buttons = [...(menu.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+    const direction = event.key === "ArrowDown" ? 1 : buttons.length - 1;
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    buttons[(index + direction) % buttons.length]?.focus();
+  };
+
+  return <>
+    <button
+      ref={trigger}
+      type="button"
+      className="app-nav-action topbar-icon-button"
+      title={busy ? "正在处理应用操作…" : "应用操作"}
+      aria-label="应用操作"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      aria-busy={busy}
+      onClick={toggle}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></svg>
+    </button>
+    {open && createPortal(<div ref={menu} className={`app-actions-popup${dark ? " dark" : ""}`} role="menu" style={position} onKeyDown={onKeyDown}>
+      <button role="menuitem" type="button" disabled={busy} onClick={() => choose("refresh")}>刷新界面</button>
+      <button role="menuitem" type="button" disabled={busy} onClick={() => choose("reload")}>重载应用</button>
+      <button role="menuitem" type="button" onClick={() => choose("details")}>应用信息</button>
+      <button role="menuitem" type="button" onClick={() => choose("install")}>添加到主屏幕</button>
+    </div>, document.body)}
+  </>;
+}

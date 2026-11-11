@@ -15,7 +15,11 @@
 
 两种入口按工作位置提供不同能力，并非每个接口在两边都有对应版本。先查看能力是否受支持、当前是否可用和具体限制：App 页面调用 `client.capabilities()`，Node 后台调用 `context.pinory.capabilities()`。`supported` 表示宿主认识这项能力，`available` 表示当前运行位置可以使用；不可用时可查看 `reason`，有数量或大小限制时查看 `limits`。
 
-用户授权由宿主管理：权限页按类别列出使用它的 App / 插件，扩展详情列出该来源的权限，两边修改同一份开关并即时生效。宿主按真实能力请求记录权限，无需在包清单中另填权限列表。需要确认时前台询问“允许 / 不允许”并在当前项目记住；后台缺权暂停并等待前台处理。App 不应自行维护第二套系统授权弹窗。文件范围关闭时访问完整项目（包括 `.pi` 和其他扩展的项目数据）及自己的已分配数据，开启时跟随当前 Agent 的项目外范围，不能超过 Agent 上限。账号登录、保险库管理等业务设置仍由对应插件负责。详见[安全](security.md#按来源设置操作权限)。
+App 页面另可调用 `client.runtimeCapabilities()` 查询 Web 运行能力。这和平台服务的 `capabilities()` 是两份不同合同：前者检查浏览器、iframe 沙箱、设备及页面策略，后者检查 Pinory 提供的服务。使用前在 `app.json` 的 `runtime.contractVersion: "1.1"` 中把能力放进 `requiredCapabilities` 或 `optionalCapabilities`；宿主只探测声明过的项目，并把同一份快照放进初始化上下文的 `pinory.runtime.snapshot`。`runtimeCapabilities()` 只读取该快照，不会启动后台或重复探测。必需能力在 App 页面脚本运行前检查，缺少时整组报告并阻止打开；可选能力缺少时 App 根据 `available` 选择降级实现。
+
+目前可声明 `viewport`、`pauseResume`、`wasm`、`dedicatedWorker`、`webgl2`、`webgpu`、`persistentBrowserStorage` 和 `crossOriginIsolated`。运行快照每项含 `supported`、`available`，以及可选的 `reason`、`reasonCode` 和 `limits`。Blob Dedicated Worker 会分别检查经典与模块形式；`limits` 标出实际通过的形式，并说明外部 Worker URL 不开放。WebGPU 会创建并释放测试设备，IndexedDB 会写入并读回随机测试值后删除临时数据库。iframe 使用不透明来源，浏览器原生持久存储和跨源隔离可能不可用；应按快照处理，不能把浏览器 API 名称存在当成可用证明。
+
+用户授权由宿主管理：权限页按类别列出使用它的 App / 插件，扩展详情列出该来源的权限，两边修改同一份开关并即时生效。宿主按真实能力请求记录权限，无需在包清单中另填权限列表。需要确认时前台询问“允许 / 不允许”并在当前项目记住；后台缺权暂停并等待前台处理。App 不应自行维护第二套系统授权弹窗。文件范围关闭时可访问项目业务文件及自己的已分配数据；其余 `.pi` 内容需要单独的“修改项目配置”授权，其他扩展的私有数据不随项目文件权限开放。文件范围开启时可跟随当前 Agent 的项目外范围，但不能超过 Agent 上限，也不能借此绕过上述私有目录限制。账号登录、保险库管理等业务设置仍由对应插件负责。详见[安全](security.md#按来源设置操作权限)。
 
 ## App 页面能力
 
@@ -77,6 +81,8 @@ App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`w
 
 刷新界面只重新创建当前页面；重载应用还会重启共享业务后台。App 安装内容未变化时，重载必须保留其它设备的页面连接、资源地址与页面内容，后台请求在重启完成后再派发，不重放已发送的写操作。安装内容变化、停用或卸载仍会使旧页面失效，不能把旧页面静默连接到不兼容的新版本。未保存修改和执行中的操作仍须通过重载检查。
 
+页面关闭会取消其仍在排队的业务请求，即使该请求另有 HTTP 取消信号。项目删除的执行门闩覆盖服务退出、容器清理和项目登记删除，不能在停止服务后提前接纳新任务。
+
 App 通过 `client.getContext()?.exclusive`（或初始化/布局回调中的同名字段）识别独占入口；`agentPanel: false` 表示宿主对话栏不提供，App 应自行实现 Agent 输入和结果展示。前台 `client.agent.start/capture` 的目标固定到入口会话，包括默认 `app` 目标；已有捕获来源沿用原来的会话身份。使用 `httpBaseUrl` 的业务请求不需要 MCP，独占模式不改变这一点。独占入口不允许用 `openApp` 跳到其它项目或 App，请向用户提供普通工作区入口处理这类导航。
 
 主屏幕图标优先使用 `iconAsset`，没有时使用声明的 `icon` 图案。宿主统一输出 PNG，包含 Safari 的 `apple-touch-icon` 和 manifest 图标；专用 HTML/manifest 在登录前即可读取，业务内容仍需登录。PNG/WebP/SVG 自定义图标应为不超过 2 MB 的独立资源，SVG 不得引用外部文件或网址。开发服务器和生产服务器使用相同的入口页面信息。
@@ -85,8 +91,8 @@ App 通过 `client.getContext()?.exclusive`（或初始化/布局回调中的同
 
 - `client.openDocument(path, { fragment?, line?, chooseApp? })` 按宿主的默认打开方式打开服务器原文件；`chooseApp: true` 强制显示选择器。首次可选择“仅这次”或勾选以后默认使用；无支持的 App 时仍可下载。文件 App 与其他 App 使用相同规则，没有预置优先级。设置的“通用”标签可更改或取消关联，使用页面底部统一保存按钮；文件访问授权在独立的“权限”标签管理。
 - `client.openFile(accept?)` 选择服务器原文件或从设备导入内容；服务器选择结果包含 `path` 和 `version`，设备导入结果没有原路径。
-- `client.fileLocations()` 读取当前来源可用的项目、自有数据和共享位置；`client.manageSharedFiles(path?)` 打开宿主共享管理界面。普通位置选择不授权，只有宿主共享管理会建立或更改参与关系。后台通过 `context.pinory.files.request()` 使用同一套有效范围、版本读写和短锁；具体操作见[共享文件与Agent 合作](collaboration.md)。
-- 文件接口的 `path` 是文件引用：项目内使用相对路径（项目根为 `""`），项目外使用宿主路径。页面和跨 App 交接保留引用，不保存容器路径。后台直接调用文件系统前用 `pinory.files.nativePath(reference)` 转为当前进程路径；返回文件元数据前用 `pinory.files.referencePath(nativePath)` 转回引用。这两个同步函数只按宿主提供的实际挂载转换，不增加权限；读写仍须经过文件接口或执行授权。`files.request()` 也接受当前 Worker 的原生路径，`inspect` 的返回键保持请求原值；`absolutePath` 专指当前进程可用的原生路径。转换仅作用于明确的文件字段，不替换业务正文、命令输出或网页 URL。
+- `client.fileLocations()` 读取当前来源可用的项目、自有数据和已接受共享位置，包含共享来源身份。位置选择不授权。共享业务表单由文件 App 或其他 App 自己实现；其后端申请 `file-sharing` 权限后调用通用 `context.pinory.files.sources()`，不调用宿主私有管理页面。SDK 可选 `fileSourcesChanged` 回调只通知登记变化。普通文件仍通过 `files.request()` 使用统一范围、版本读写和短锁；具体操作见[共享文件与 Agent 合作](collaboration.md)。
+- 文件接口的 `path` 是文件引用：项目内使用相对路径，项目根输出 `.`；`data/result.csv` 和 `./data/result.csv` 输入等价，宿主统一输出前者。扩展数据和已授权共享位置使用 `pinory-data://`、`pinory-share://` 引用。页面和跨 App 交接保留引用，不保存容器路径。App、插件、Skill 和 Agent 对项目文件采用同一基准：默认工作目录是项目根，无需按运行模式改写代码或拼接 `PINORY_PROJECT_DIR`。以 `/` 开头的路径仍是当前执行系统的绝对路径。Host 文件接口接收引用并按实际扩展身份授权；只有需要将数据引用绑定到当前进程目录，或把当前绝对路径转成稳定引用时，才调用 `pinory.files.path({ direction, paths })`。共享只能通过 `files.request()` 操作来源原件，不能用 `direction: "native"` 将共享变成原生磁盘路径。转换不增加权限；跨 Core 的 `files.request()` 传稳定引用。完整合同见[扩展合同](extension-contract.md)。
 - `client.readFile(path)` 读取原文件及版本；`client.saveFile(file)` 在存在 `path` 和 `version` 时直接保存原件，不再弹保存框。保存成功后用返回的 `version` 更新编辑状态。
 - `client.saveFileAs(file)` 明确选择新位置、确认替换已有文件；取消或保存失败保留 App 草稿。服务器文件可传项目相对路径或服务器绝对路径，读写由宿主以实际 App 身份授权。允许项目外访问时，App 可打开服务器其他获准访问的文件；默认关联不增加权限，也不恢复 App 自己的目录权限。
 - `client.shareFile(file)` 是明确的“发送副本”，不是打开原件。接收方声明 `acceptsFiles: true` 并通过 `onFile` 接收，导入数据库和修改副本由目标 App 自己决定。
@@ -109,7 +115,7 @@ App 页面向 Agent 提供操作时，通过 MCP Apps UI 工具声明能力、�
 
 ### Agent 合作
 
-`client.selectCollaboration()` 打开宿主选择器，只准备一次授权，不调用模型。业务提交时将返回的 `grantId` 交给 `client.startCollaboration()`，再使用 `dispatchCollaboration()` 安排分工；`readCollaboration()`、`cancelCollaboration()` 查询和停止原任务。后台及其他语言使用相同的 Host API 协作合同，不自行切换全局工作目录或使用目标项目凭据。只读与允许处理的实际工具边界、幂等消息、续接会话及预算见[共享文件与Agent 合作](collaboration.md)。
+`client.startCollaboration({messageId,instruction,agents:[{agentId}]})` 直接建立同项目工作任务，再用 `dispatchCollaboration()` 按 `agentId` 分工。没有手动成员勾选或只读／处理选择；来源权限上限继续保留。`resources` 是可选文件引用，不发送副本。后台和其他语言共用成员合同，无内建跨项目 Agent 调度。详见[合作与文件共享](collaboration.md)。
 
 ### App 内 Agent 对话
 
@@ -129,6 +135,8 @@ App 页面向 Agent 提供操作时，通过 MCP Apps UI 工具声明能力、�
 |  | 工具名称列表 | 只使用列表中的工具；空列表表示不使用工具，列表不能启用项目或会话未开启的工具 |
 
 通常不要传 `tools`，这样 App 对话会跟随项目 Agent 的工具设置。无论使用哪种写法，Pinory 的权限检查仍然有效。
+
+`options.agentId` 可指定本项目已登记 Agent，工具范围先受该 Agent 的整包扩展选择限制，再由 `tools` 收窄。未指定时新业务会话使用项目默认 Agent，不跟随浏览器当前聊天。`app/key` 绑定首次处理者及扩展安装，改默认项不改绑。`current` 和捕获来源继承确切 Agent 与会话，不能改派；不存在或已归档时失败。`AgentWork.agentId` 从排队至结束保持不变。后台可用 `pinory.agent.list()` 列出本项目成员。见[多 Agent](agents.md)。
 
 未指定 `session` 时使用 App 自己的默认会话。App 业务键适合保存游戏存档、项目记录等不同对话入口；不要用临时生成的随机键代替稳定业务键。
 
@@ -150,10 +158,15 @@ await pinory.activity.update({
 }, { onCancel: () => controller.abort() });
 ```
 
-App 和插件后台都可用 `activity.update/list/markRead/cancel`、`agent.capture/release/start/read/cancel` 和 `ai.generate`。调用按当前扩展身份和项目范围执行。不要为一个 App 或插件绕过共享接口、另建宿主专用分支。
+App 和插件后台都可用 `activity.update/list/markRead/cancel`、`agent.list/capture/release/start/read/cancel` 和 `ai.generate`。调用按当前扩展身份和项目范围执行。不要为一个 App 或插件绕过共享接口、另建宿主专用分支。
 
 App 页面接口依赖已打开的 App 和浏览器，因此插件后台不能调用页面布局、页面跳转、文件选择或 PWA 安装接口。插件如果需要这些界面，应由它自己的界面负责；需要项目文件、命令、网络或其它受控操作时，由宿主按实际扩展身份及当前项目权限策略授权。
 
 ## 详细约定
 
 App 清单、MCP Apps 接入和完整代码示例见 [App 开发与接入](apps.md)。共享运行时和扩展边界见 [扩展架构](extension-contract.md)。
+
+
+## 独立运行样例
+
+可参考[独立 Web App](examples/standalone-web-app/README.md)、[Wasm 与 Worker](examples/wasm-worker-app/README.md)、[Python HTTP 后端](examples/http-process-app/README.md)和[多语言业务后端](examples/polyglot-app/README.md)。各示例说明所需能力、构建方式与运行限制。

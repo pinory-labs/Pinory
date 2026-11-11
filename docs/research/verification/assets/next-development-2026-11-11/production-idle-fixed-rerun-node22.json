@@ -1,0 +1,923 @@
+{
+  "passed": true,
+  "platform": "win32",
+  "node": "v22.21.1",
+  "reloadsPerApp": 1,
+  "idleWaitMs": 360000,
+  "observedAppProcessesAfterIdle": [],
+  "hostExit": {
+    "code": null,
+    "signal": "SIGTERM",
+    "forced": true,
+    "shutdownSignalsSent": 1
+  },
+  "idleDiagnostics": [],
+  "samplingErrors": [],
+  "scope": "Temporary independent release; Core and real child-process snapshots, no forced GC; not a long-duration or remote-I/O proof",
+  "samples": [
+    {
+      "stage": "host-ready",
+      "timestamp": "2026-11-10T21:35:07.299Z",
+      "core": {
+        "memory": {
+          "rss": 133345280,
+          "heapTotal": 79261696,
+          "heapUsed": 46334984,
+          "external": 4426042,
+          "arrayBuffers": 442101
+        },
+        "cpu": {
+          "user": 3828000,
+          "system": 2375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 97808384,
+          "handles": 299,
+          "cpuMicros": 6562500
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11866112,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 109674496
+    },
+    {
+      "stage": "pinory-files/reload-1",
+      "timestamp": "2026-11-10T21:35:31.976Z",
+      "core": {
+        "memory": {
+          "rss": 154927104,
+          "heapTotal": 105140224,
+          "heapUsed": 82616304,
+          "external": 4219574,
+          "arrayBuffers": 232070
+        },
+        "cpu": {
+          "user": 5734000,
+          "system": 3375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "TCPSocketWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 155037696,
+          "handles": 317,
+          "cpuMicros": 9109375
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11866112,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 140808192,
+          "handles": 259,
+          "cpuMicros": 2375000
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11878400,
+          "handles": 101,
+          "cpuMicros": 15625
+        }
+      ],
+      "treeRssBytes": 319590400
+    },
+    {
+      "stage": "pinory-files/view-closed",
+      "timestamp": "2026-11-10T21:35:40.236Z",
+      "core": {
+        "memory": {
+          "rss": 155164672,
+          "heapTotal": 105140224,
+          "heapUsed": 82696424,
+          "external": 4219576,
+          "arrayBuffers": 232072
+        },
+        "cpu": {
+          "user": 5734000,
+          "system": 3375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "TCPSocketWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 155185152,
+          "handles": 317,
+          "cpuMicros": 9109375
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11866112,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 140808192,
+          "handles": 259,
+          "cpuMicros": 2375000
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11878400,
+          "handles": 101,
+          "cpuMicros": 15625
+        }
+      ],
+      "treeRssBytes": 319737856
+    },
+    {
+      "stage": "pinory-tasks/reload-1",
+      "timestamp": "2026-11-10T21:35:58.866Z",
+      "core": {
+        "memory": {
+          "rss": 131067904,
+          "heapTotal": 76304384,
+          "heapUsed": 69203184,
+          "external": 4137574,
+          "arrayBuffers": 155444
+        },
+        "cpu": {
+          "user": 6578000,
+          "system": 4359000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "TCPSocketWrap",
+          "TCPSocketWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131080192,
+          "handles": 314,
+          "cpuMicros": 10953125
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11841536,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 219361280,
+          "handles": 310,
+          "cpuMicros": 5921875
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11878400,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 374161408
+    },
+    {
+      "stage": "pinory-tasks/view-closed",
+      "timestamp": "2026-11-10T21:36:07.457Z",
+      "core": {
+        "memory": {
+          "rss": 131084288,
+          "heapTotal": 76304384,
+          "heapUsed": 69281480,
+          "external": 4137576,
+          "arrayBuffers": 155446
+        },
+        "cpu": {
+          "user": 6593000,
+          "system": 4375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap",
+          "TCPSocketWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131084288,
+          "handles": 314,
+          "cpuMicros": 10968750
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11841536,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 217690112,
+          "handles": 310,
+          "cpuMicros": 5984375
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11878400,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 372494336
+    },
+    {
+      "stage": "idle/30s",
+      "timestamp": "2026-11-10T21:36:41.848Z",
+      "core": {
+        "memory": {
+          "rss": 131084288,
+          "heapTotal": 76304384,
+          "heapUsed": 69290184,
+          "external": 4137576,
+          "arrayBuffers": 155446
+        },
+        "cpu": {
+          "user": 6593000,
+          "system": 4375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131084288,
+          "handles": 314,
+          "cpuMicros": 10968750
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11841536,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 198230016,
+          "handles": 308,
+          "cpuMicros": 6109375
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11853824,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 353009664
+    },
+    {
+      "stage": "idle/64s",
+      "timestamp": "2026-11-10T21:37:15.737Z",
+      "core": {
+        "memory": {
+          "rss": 131084288,
+          "heapTotal": 76304384,
+          "heapUsed": 69299152,
+          "external": 4137576,
+          "arrayBuffers": 155446
+        },
+        "cpu": {
+          "user": 6593000,
+          "system": 4375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131084288,
+          "handles": 312,
+          "cpuMicros": 10968750
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11841536,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 181059584,
+          "handles": 308,
+          "cpuMicros": 6453125
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11853824,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 335839232
+    },
+    {
+      "stage": "idle/98s",
+      "timestamp": "2026-11-10T21:37:50.746Z",
+      "core": {
+        "memory": {
+          "rss": 131096576,
+          "heapTotal": 76304384,
+          "heapUsed": 69328120,
+          "external": 4137576,
+          "arrayBuffers": 155446
+        },
+        "cpu": {
+          "user": 6593000,
+          "system": 4375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131096576,
+          "handles": 312,
+          "cpuMicros": 10968750
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11841536,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 181047296,
+          "handles": 306,
+          "cpuMicros": 6453125
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11853824,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 335839232
+    },
+    {
+      "stage": "idle/133s",
+      "timestamp": "2026-11-10T21:38:24.413Z",
+      "core": {
+        "memory": {
+          "rss": 131096576,
+          "heapTotal": 76304384,
+          "heapUsed": 69333544,
+          "external": 4137576,
+          "arrayBuffers": 155446
+        },
+        "cpu": {
+          "user": 6593000,
+          "system": 4375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131096576,
+          "handles": 312,
+          "cpuMicros": 10968750
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11841536,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 178364416,
+          "handles": 306,
+          "cpuMicros": 6578125
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11853824,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 333156352
+    },
+    {
+      "stage": "idle/167s",
+      "timestamp": "2026-11-10T21:38:59.978Z",
+      "core": {
+        "memory": {
+          "rss": 131096576,
+          "heapTotal": 76304384,
+          "heapUsed": 69339056,
+          "external": 4137576,
+          "arrayBuffers": 155446
+        },
+        "cpu": {
+          "user": 6593000,
+          "system": 4375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131096576,
+          "handles": 312,
+          "cpuMicros": 10968750
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11841536,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 178401280,
+          "handles": 306,
+          "cpuMicros": 6578125
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11853824,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 333193216
+    },
+    {
+      "stage": "idle/203s",
+      "timestamp": "2026-11-10T21:39:36.652Z",
+      "core": {
+        "memory": {
+          "rss": 131100672,
+          "heapTotal": 76304384,
+          "heapUsed": 69344464,
+          "external": 4137576,
+          "arrayBuffers": 155446
+        },
+        "cpu": {
+          "user": 6593000,
+          "system": 4375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131100672,
+          "handles": 312,
+          "cpuMicros": 10968750
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11841536,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 178446336,
+          "handles": 306,
+          "cpuMicros": 6578125
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11853824,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 333242368
+    },
+    {
+      "stage": "idle/239s",
+      "timestamp": "2026-11-10T21:40:12.593Z",
+      "core": {
+        "memory": {
+          "rss": 131117056,
+          "heapTotal": 76304384,
+          "heapUsed": 69350120,
+          "external": 4137576,
+          "arrayBuffers": 155446
+        },
+        "cpu": {
+          "user": 6593000,
+          "system": 4375000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131117056,
+          "handles": 312,
+          "cpuMicros": 10968750
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11874304,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 178487296,
+          "handles": 306,
+          "cpuMicros": 6578125
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11853824,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 333332480
+    },
+    {
+      "stage": "idle/275s",
+      "timestamp": "2026-11-10T21:40:47.926Z",
+      "core": {
+        "memory": {
+          "rss": 131211264,
+          "heapTotal": 73682944,
+          "heapUsed": 69043792,
+          "external": 4115599,
+          "arrayBuffers": 133469
+        },
+        "cpu": {
+          "user": 6593000,
+          "system": 4390000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "PipeWrap",
+          "ProcessWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131211264,
+          "handles": 312,
+          "cpuMicros": 10984375
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11874304,
+          "handles": 101,
+          "cpuMicros": 46875
+        },
+        {
+          "pid": 4268,
+          "parentPid": 10440,
+          "image": "node.exe",
+          "rssBytes": 123219968,
+          "handles": 258,
+          "cpuMicros": 6718750
+        },
+        {
+          "pid": 11604,
+          "parentPid": 4268,
+          "image": "conhost.exe",
+          "rssBytes": 11886592,
+          "handles": 101,
+          "cpuMicros": 31250
+        }
+      ],
+      "treeRssBytes": 278192128
+    },
+    {
+      "stage": "idle/310s",
+      "timestamp": "2026-11-10T21:41:21.886Z",
+      "core": {
+        "memory": {
+          "rss": 131260416,
+          "heapTotal": 74731520,
+          "heapUsed": 69440232,
+          "external": 4116351,
+          "arrayBuffers": 134221
+        },
+        "cpu": {
+          "user": 6609000,
+          "system": 4406000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131260416,
+          "handles": 305,
+          "cpuMicros": 11015625
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11874304,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 143134720
+    },
+    {
+      "stage": "idle/344s",
+      "timestamp": "2026-11-10T21:41:55.840Z",
+      "core": {
+        "memory": {
+          "rss": 131244032,
+          "heapTotal": 74731520,
+          "heapUsed": 69441656,
+          "external": 4116351,
+          "arrayBuffers": 134221
+        },
+        "cpu": {
+          "user": 6609000,
+          "system": 4406000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131244032,
+          "handles": 305,
+          "cpuMicros": 11015625
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11845632,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 143089664
+    },
+    {
+      "stage": "idle/360s",
+      "timestamp": "2026-11-10T21:42:11.465Z",
+      "core": {
+        "memory": {
+          "rss": 131244032,
+          "heapTotal": 74731520,
+          "heapUsed": 69443248,
+          "external": 4116351,
+          "arrayBuffers": 134221
+        },
+        "cpu": {
+          "user": 6609000,
+          "system": 4406000
+        },
+        "resources": [
+          "PipeWrap",
+          "PipeWrap",
+          "TCPServerWrap"
+        ]
+      },
+      "tree": [
+        {
+          "pid": 10440,
+          "parentPid": 15428,
+          "image": "node.exe",
+          "rssBytes": 131244032,
+          "handles": 305,
+          "cpuMicros": 11015625
+        },
+        {
+          "pid": 10916,
+          "parentPid": 10440,
+          "image": "conhost.exe",
+          "rssBytes": 11845632,
+          "handles": 101,
+          "cpuMicros": 46875
+        }
+      ],
+      "treeRssBytes": 143089664
+    }
+  ],
+  "survivingObservedChildren": []
+}

@@ -1,0 +1,23 @@
+{
+  "checkedAtUtc": "2026-11-11T09:07:26.452211+00:00",
+  "volume": {
+    "CreatedAt": "2026-11-11T16:56:34+08:00",
+    "Driver": "local",
+    "Labels": {
+      "com.pinory.installation": "daa0613f57dcdd6a82d5",
+      "com.pinory.project": "8efc7eabdedc119dd166"
+    },
+    "Mountpoint": "/var/lib/docker/volumes/pinory-extension-data-daa0613f-8efc7eabdedc119dd166/_data",
+    "Name": "pinory-extension-data-daa0613f-8efc7eabdedc119dd166",
+    "Options": null,
+    "Scope": "local"
+  },
+  "packageNames": [
+    "pinory-files",
+    "pinory-tasks",
+    "sdk-fixture"
+  ],
+  "containerReferences": [],
+  "removed": "pinory-extension-data-daa0613f-8efc7eabdedc119dd166",
+  "verifiedAbsent": true
+}

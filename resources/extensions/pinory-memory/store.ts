@@ -2,18 +2,19 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { ExtensionDataDirectories } from "../../extension-runtime/extension-data.ts";
 
-export const limits = { global: 1100, project: 1100 } as const;
+import { agentRoot, type MemoryData } from "./context.ts";
+
+export const limits = { global: 1100, project: 1100, agent: 1100 } as const;
 export type FactScope = keyof typeof limits;
 export type FactOperation = { action: "add" | "replace" | "remove"; content?: string; target?: string };
 export const factLength = (content: string) => [...content.trim()].length;
 export const revision = (text: string) => createHash("sha256").update(text).digest("hex");
 export const projectPathKey = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
-export const root = (data: ExtensionDataDirectories) => { if (!data.project) throw new Error("Project memory storage unavailable"); return data.project; };
-export function factPath(data: ExtensionDataDirectories, scope: FactScope) {
+export const root = (data: MemoryData) => { if (!data.project) throw new Error("Project memory storage unavailable"); return data.project; };
+export function factPath(data: MemoryData, scope: FactScope) {
   if (!Object.hasOwn(limits, scope)) throw new Error("Invalid memory scope");
-  const dir = scope === "project" ? data.project : data.global;
+  const dir = scope === "agent" ? agentRoot(data) : scope === "project" ? data.project : data.global;
   if (!dir) throw new Error("Memory storage unavailable: " + scope);
   return join(dir, "MEMORY.md");
 }
@@ -45,15 +46,15 @@ export async function locked<T>(file: string, work: () => Promise<T>, signal?: A
     return await work();
   } finally { db.close(); }
 }
-export async function facts(data: ExtensionDataDirectories) {
-  return Object.fromEntries(await Promise.all((Object.keys(limits) as FactScope[]).map(async scope => {
+export async function facts(data: MemoryData) {
+  return Object.fromEntries(await Promise.all((Object.keys(limits).filter(scope=>scope!=="agent" || data.agentId) as FactScope[]).map(async scope => {
     const content = await text(factPath(data, scope)), used = factLength(content);
     return [scope, { content, revision: revision(content), limit: limits[scope], used, overLimit: used > limits[scope] }];
   }))) as Record<FactScope, { content: string; revision: string; limit: number; used: number; overLimit: boolean }>;
 }
 /** Bound disk reads and injected text even when a file was enlarged outside the plugin. */
-export async function promptFacts(data: ExtensionDataDirectories) {
-  return Object.fromEntries(await Promise.all((Object.keys(limits) as FactScope[]).map(async scope => {
+export async function promptFacts(data: MemoryData) {
+  return Object.fromEntries(await Promise.all((Object.keys(limits).filter(scope=>scope!=="agent" || data.agentId) as FactScope[]).map(async scope => {
     let handle;
     try {
       handle = await open(factPath(data, scope), "r");
@@ -88,7 +89,7 @@ function applyOperation(before: string, operation: FactOperation | { action: "se
   if (!operation.target || before.split(operation.target).length !== 2) throw new Error("修改目标必须在当前记忆中唯一匹配");
   return before.replace(operation.target, operation.action === "remove" ? "" : content).replace(/^\s*-\s*$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
 }
-export async function writeFact(data: ExtensionDataDirectories, scope: FactScope, input: { action: "add" | "replace" | "remove" | "set" | "batch"; content?: string; target?: string; operations?: FactOperation[]; expectedRevision?: string; signal?: AbortSignal }) {
+export async function writeFact(data: MemoryData, scope: FactScope, input: { action: "add" | "replace" | "remove" | "set" | "batch"; content?: string; target?: string; operations?: FactOperation[]; expectedRevision?: string; signal?: AbortSignal }) {
   if (!["add", "replace", "remove", "set", "batch"].includes(input.action)) throw new Error("Invalid memory action");
   if (input.action === "batch" && (!input.operations?.length || input.operations.length > 20 || input.operations.some(item => !["add", "replace", "remove"].includes(item.action)))) throw new Error("批量修改需要 1～20 项新增、替换或删除操作");
   const file = factPath(data, scope);

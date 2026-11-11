@@ -20,7 +20,6 @@ import { createExtensionDataDirectories, planExtensionDataAccess } from "./exten
 import { findExtensionResource } from "./extension-index.ts";
 import { extensionDataEnvironment, prepareExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
 import { ExecutionPathMapper } from "../../resources/extension-runtime/execution-paths.mjs";
-import { workspaceAccess } from "./workspace-access.ts";
 import { extensionDataStorageSource } from "./security/sandbox/extension-data-storage.ts";
 import { extensionDependencyStorage } from "./security/sandbox/filesystem-capabilities.ts";
 import { planNodeInstallerCacheMounts } from "./security/sandbox/installer-cache.ts";
@@ -207,9 +206,6 @@ export async function prepareExtensionCommand(options: {
     : createExtensionDataDirectories({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind, agentDir: options.agentDir }) : {};
   const access = planExtensionDataAccess(data, backend, options.projectDir, mappedProjectDir);
   const sdkMounts = extensionSdkMounts(virtual ? "mapped" : "host");
-  const sharedMounts = virtual ? workspaceAccess.mounts(options.projectDir) : [];
-  const sharedReadOnlyMounts = sharedMounts.filter(mount => mount.access === "read").map(({ source, target }) => ({ source, target }));
-  const sharedWritableMounts = sharedMounts.filter(mount => mount.access === "write").map(({ source, target }) => ({ source, target }));
   const packageMount = { source: packageRoot, target: virtual ? extensionKind === "skill" || !options.extensionId
       ? fileMountTarget(packageRoot, options.projectDir, mappedProjectDir) ?? packageMountTarget(packageRoot)
       : packageMountTarget(packageRoot) : packageRoot };
@@ -221,8 +217,7 @@ export async function prepareExtensionCommand(options: {
   const dependencyStorageMount = privateDependencyStorage && options.extensionId && dependencyRoot
     ? { source: extensionDataStorageSource(options.extensionId, extensionKind), target: dependencyRoot }
     : undefined;
-  const commandMounts = [...access.readOnlyMounts, ...access.writableMounts, ...sdkMounts,
-    ...sharedMounts.map(({ source, target }) => ({ source, target })), packageMount, runtimeMount];
+  const commandMounts = [...access.readOnlyMounts, ...access.writableMounts, ...sdkMounts, packageMount, runtimeMount];
   const extensionEnvironment = options.extensionId ? {
     ...extensionDataEnvironment(options.extensionId, extensionKind, access.data),
     PINORY_PROJECT_DIR: mappedProjectDir ?? ""
@@ -234,7 +229,8 @@ export async function prepareExtensionCommand(options: {
     ? new ExecutionPathMapper(sandboxFilesystem, [dependencyStorageMount]) : pathMapper;
   const mapValue = (value: string) => isAbsolute(value) ? pathMapper.requirePath(value, "either", "execution") : value;
   const args = options.args?.map(mapValue);
-  const readOnlyMounts = [...sdkMounts, packageMount, ...(existsSync(runtimeDir) ? [runtimeMount] : [])];
+  const readOnlyMounts = [...sdkMounts, packageMount, ...(dependencyStorageMount ? [dependencyStorageMount] : []),
+    ...(existsSync(runtimeDir) ? [runtimeMount] : [])];
   const mappedPackage = pathMapper.requirePath(packageRoot, "host", "execution");
   const fingerprintStartedAt = performance.now();
   const [packageHash, dependencyInputsHash] = options.packageFingerprints
@@ -257,8 +253,8 @@ export async function prepareExtensionCommand(options: {
   if (!options.environment && !/\{(?:platform|arch|exe)\}/.test(options.command) && !/^(?:node|python|python3|go|cargo|rustc|rustdoc)(?:\.exe)?$/.test(options.command)) {
     const executable = options.command.startsWith(".") ? packagePath(packageRoot, options.command) : options.command;
     return createPlan({ backend, executable: mapValue(executable), args, cwd, env: workerEnv,
-      authorization: baseAuthorization, constraints: { ...constraints, runner: backend }, readOnlyMounts: [...readOnlyMounts, ...sharedReadOnlyMounts],
-      writableMounts: [...sharedWritableMounts, ...access.writableMounts] });
+      authorization: baseAuthorization, constraints: { ...constraints, runner: backend }, readOnlyMounts,
+      writableMounts: [...access.writableMounts] });
   }
   const preparation = { ...baseAuthorization, result: { ...baseAuthorization.result, snapshot: { ...baseAuthorization.result.snapshot,
     effectiveConstraints: { ...constraints, runner: backend, timeoutMs: constraints.timeoutMs ?? 300000, allowedEnvironment: Object.keys(workerEnv) } } } };
@@ -291,8 +287,8 @@ export async function prepareExtensionCommand(options: {
         packageHash, dependencyInputsHash, nodePackageMode: options.nodePackageMode,
         layout: mappedLayout, env: workerEnv, allowInstall: directories.length > 0 }),
       readOnlyMounts: [...sdkMounts,
-        ...access.readOnlyMounts, ...sharedReadOnlyMounts, packageMount, ...assets.readOnlyMounts, ...installerMounts],
-      writableMounts: [...sharedWritableMounts, ...access.writableMounts, ...assets.writableMounts,
+        ...access.readOnlyMounts, packageMount, ...assets.readOnlyMounts, ...installerMounts],
+      writableMounts: [...access.writableMounts, ...assets.writableMounts,
         ...(dependencyStorageMount ? [dependencyStorageMount] : [])]
     });
   };
@@ -336,7 +332,6 @@ export async function prepareExtensionCommand(options: {
   const copiedNodePackage = options.environment?.language === "node" && options.environment.dependencies;
   // Node's ESM resolver uses the executing file's location, so a managed dependency installation
   // runs the private package copy; NODE_PATH would silently resolve the wrong dependency tree.
-  const hostCwd = virtual ? pathMapper.requirePath(prepared.cwd, "execution", "host") : prepared.cwd;
   const preparedDependencyModulesRoot = prepared.dependencyModulesRoot
     ? virtual ? dependencyStorageMapper.requirePath(prepared.dependencyModulesRoot, "execution", "host") : prepared.dependencyModulesRoot
     : undefined;
@@ -345,14 +340,16 @@ export async function prepareExtensionCommand(options: {
     : undefined;
   // The paths returned in PINORY_DATA_DIRS and PINORY_* runtime variables must
   // remain mounted at those same targets when the prepared command is launched.
-  return createPlan({ backend, ...prepared, cwd: copiedNodePackage ? hostCwd : cwd,
+  // Module resolution follows the absolute prepared entry, not process.cwd().
+  // Dependency preparation must never change the base of business file paths.
+  return createPlan({ backend, ...prepared, cwd,
     preparedPackageRoot, preparedDependencyModulesRoot, preparedPackageFingerprint: prepared.packageFingerprint,
     authorization: baseAuthorization, constraints: { ...constraints, runner: backend },
-    readOnlyMounts: [...sdkMounts, ...access.readOnlyMounts, ...sharedReadOnlyMounts, packageMount,
+    readOnlyMounts: [...sdkMounts, ...access.readOnlyMounts, packageMount,
       ...(dependencyStorageMount ? [dependencyStorageMount] : dependencyRoot && data.default && existsSync(join(data.default, "dependencies"))
         ? [{ source: join(data.default!, "dependencies"), target: dependencyRoot }] : []),
       ...(existsSync(runtimeDir) ? [runtimeMount] : [])],
-    writableMounts: [...sharedWritableMounts, ...access.writableMounts] });
+    writableMounts: [...access.writableMounts] });
 }
 
 function createPlan(value: {

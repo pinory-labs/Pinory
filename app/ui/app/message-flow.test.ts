@@ -27,6 +27,41 @@ test("an immediate stop reconciles the saved user entry without counting empty a
   assert.equal(persistedUserEntryId(reconciled[0]), "entry-user");
 });
 
+test("a completed turn is ready when the live window already includes user and reply", () => {
+  const live = [
+    message("local-user", "user", { text: "edit this", clientMessageId: "client-edit" }),
+    message("local-reply", "assistant", { text: "updated" })
+  ];
+  const page = {
+    messages: [
+      message("saved-user", "user", {
+        entryId: "entry-user", text: "edit this", clientMessageId: "client-edit"
+      }),
+      message("saved-reply", "assistant", { entryId: "entry-reply", text: "updated" })
+    ],
+    total: 2, limit: 100, hasMoreBefore: false
+  };
+
+  assert.equal(isSettledMessagePageReady(page, live.length, unpersistedUserClientMessageIds(live), live), true);
+  const reconciled = applyMessagePageToList(live, page, "replace", true);
+  assert.equal(persistedUserEntryId(reconciled[0]), "entry-user");
+  assert.equal(reconciled[0].id, "local-user");
+});
+
+test("a replayed PiAgent message matches its REST history copy", () => {
+  const timestamp = "2026-11-06T04:00:00.100Z";
+  const saved = message("entry-assistant", "assistant", { entryId: "entry-assistant", timestamp,
+    seq: 7, provider: "fixture", model: "fixture", text: "completed reply" });
+  const replayed = message("stream-assistant", "assistant", { timestamp: "2026-11-06T04:00:00.000Z",
+    provider: "fixture", model: "fixture", text: "completed reply" });
+
+  const merged = appendRuntimeMessageToList([saved], replayed);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].id, "entry-assistant");
+  assert.equal(merged[0].entryId, "entry-assistant");
+  assert.equal(merged[0].seq, 7);
+});
+
 test("stopping preserves partial replies, thinking, tool calls, media and real errors", () => {
   const replies = [
     message("partial", "assistant", { stopReason: "aborted", text: "Partial reply" }),

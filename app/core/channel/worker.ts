@@ -9,6 +9,7 @@ import { startRpcSession } from "../rpc-manager.ts";
 import { assertPathAllowedByDirectoryRestriction } from "../directory-guard.ts";
 import { runWithChannelTurnContext } from "./context.ts";
 import type { ChannelAttachment, ChannelReply } from "./index.ts";
+import { inProjectAgent } from "../project-agents.ts";
 
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -17,6 +18,7 @@ type ChannelWorkerRequest = {
   command: "prompt" | "compact";
   cwd: string;
   sessionId: string;
+  agentId: string;
   prompt?: string;
   systemPrompt?: string;
   modelPattern?: string;
@@ -54,12 +56,15 @@ async function handleLine(line: string): Promise<void> {
 }
 
 async function runRequest(request: ChannelWorkerRequest): Promise<ChannelReply> {
+  return inProjectAgent(request.cwd, request.agentId, () => runScopedRequest(request));
+}
+async function runScopedRequest(request: ChannelWorkerRequest): Promise<ChannelReply> {
   const sessionFile = await resolveSessionPath(request.sessionId, request.cwd);
   if (request.command === "compact" && !sessionFile) {
     return { text: "当前没有可总结的会话。", attachments: [] };
   }
   const { session } = await startRpcSession(request.sessionId, sessionFile ?? "", request.cwd, undefined, {
-    newSessionId: request.sessionId
+    newSessionId: request.sessionId, agentId: request.agentId
   });
   const attachments = new ChannelAttachmentCollector(request.cwd);
   const unsubscribe = session.onEvent((event) => {
@@ -170,6 +175,7 @@ function parseRequest(raw: string): ChannelWorkerRequest {
   const command = parsed.command === "compact" ? "compact" : "prompt";
   const cwd = readRequiredString(parsed, "cwd");
   const sessionId = readRequiredString(parsed, "sessionId");
+  const agentId = readRequiredString(parsed, "agentId");
   const prompt = command === "prompt" ? readRequiredString(parsed, "prompt") : undefined;
   const systemPrompt = command === "prompt" && typeof parsed.systemPrompt === "string" && parsed.systemPrompt.trim()
     ? parsed.systemPrompt.trim()
@@ -177,7 +183,7 @@ function parseRequest(raw: string): ChannelWorkerRequest {
   const modelPattern = typeof parsed.modelPattern === "string" && parsed.modelPattern.trim()
     ? parsed.modelPattern.trim()
     : undefined;
-  return { id, command, cwd, sessionId, prompt, systemPrompt, modelPattern };
+  return { id, command, cwd, agentId, sessionId, prompt, systemPrompt, modelPattern };
 }
 
 function readRequiredString(record: Record<string, unknown>, key: string): string {

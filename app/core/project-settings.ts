@@ -6,6 +6,7 @@ import { writeJsonAtomic } from "./json-file.ts";
 import { readSettingsRecord } from "./extension-settings.ts";
 import { DEFAULT_USER_WAIT_MS } from "./user-wait.ts";
 import { readProjectSecuritySettings, writeProjectSecuritySettings } from "./project-store.ts";
+import { readHostApprovalPolicy, writeHostApprovalPolicy } from "./control-plane/security.ts";
 
 export type ProjectRuntimeSettings = {
   executionMode: ExecutionMode;
@@ -31,12 +32,13 @@ export function readProjectRuntimeSettings(projectDir: string): ProjectRuntimeSe
   const settings = readSettingsRecord(projectSettingsPath(projectDir));
   const appSettings = readRecord(settings[namespaceKey]);
   const securitySettings = readProjectSecuritySettings(projectDir);
+  const approval = readHostApprovalPolicy(projectDir);
   return {
     executionMode: securitySettings.executionMode,
     disabledCapabilityTools: readDisabledCapabilityTools(appSettings),
     codemodeEnabled: appSettings.codemodeEnabled === true,
-    approvalMode: readApprovalMode(appSettings.approvalMode),
-    approvalTimeoutMs: readApprovalTimeoutMs(appSettings.approvalTimeoutMs)
+    approvalMode: readApprovalMode(approval?.approvalMode),
+    approvalTimeoutMs: readApprovalTimeoutMs(approval?.approvalTimeoutMs)
   };
 }
 
@@ -48,8 +50,18 @@ export function writeProjectRuntimeSettings(
   const settings = readSettingsRecord(filePath);
   const appSettings = { ...readRecord(settings[namespaceKey]) };
   if (patch.codemodeEnabled !== undefined) appSettings.codemodeEnabled = patch.codemodeEnabled === true;
-  if (patch.approvalMode !== undefined) appSettings.approvalMode = readApprovalMode(patch.approvalMode);
-  if (patch.approvalTimeoutMs !== undefined) appSettings.approvalTimeoutMs = readApprovalTimeoutMs(patch.approvalTimeoutMs);
+  if (patch.approvalMode !== undefined && !isApprovalMode(patch.approvalMode)) throw new Error("审批模式无效");
+  if (patch.approvalTimeoutMs !== undefined && !isApprovalTimeoutMs(patch.approvalTimeoutMs)) throw new Error("审批等待时间无效");
+  if (patch.approvalMode !== undefined || patch.approvalTimeoutMs !== undefined) {
+    const current = readProjectRuntimeSettings(projectDir);
+    writeHostApprovalPolicy(projectDir, {
+      approvalMode: patch.approvalMode ?? current.approvalMode,
+      approvalTimeoutMs: patch.approvalTimeoutMs ?? current.approvalTimeoutMs
+    });
+  }
+  // Project configuration never carries authority, including stale/user-written keys.
+  delete appSettings.approvalMode;
+  delete appSettings.approvalTimeoutMs;
 
   if (patch.executionMode !== undefined) {
     if (!isExecutionMode(patch.executionMode)) throw new Error("执行模式无效");
@@ -67,8 +79,10 @@ export function writeProjectRuntimeSettings(
     delete settings[namespaceKey];
   }
 
-  mkdirSync(join(projectDir, ".pi"), { recursive: true });
-  writeJsonAtomic(filePath, settings);
+  if (patch.codemodeEnabled !== undefined || patch.disabledCapabilityTools !== undefined) {
+    mkdirSync(join(projectDir, ".pi"), { recursive: true });
+    writeJsonAtomic(filePath, settings);
+  }
   return readProjectRuntimeSettings(projectDir);
 }
 
@@ -77,10 +91,10 @@ export function buildExecutionBoundaryPrompt(projectDir: string): string | undef
   if (settings.executionMode !== "project-isolated") return undefined;
   return [
     "文件访问范围：当前项目和已加入的共享文件。",
-    `项目目录：${projectDir}`,
+    "项目文件以当前项目根目录 . 为基准；统一使用 reports/result.csv、.pi/AGENTS.md 这样的相对路径，不带 ./ 前缀。",
     "Pinory 使用文档、规则文件和已启用 Skill 的说明与程序资源可读取；这不扩大业务文件的访问范围。",
-    "使用宿主 workspace 工具查询已加入的共享位置。共享不开放其他项目的相邻目录或私有数据。",
-    "文件操作必须遵守宿主实时校验的范围和只读用途。范围以外的访问需要用户在权限与文件中调整，模型不能自行授权。"
+    "Pi 文件工具、Bash、App、插件和 Skill 默认从项目根操作同一份文件；新命令不会继承上一次命令的 cd。共享使用宿主给出的稳定文件引用，通过文件接口访问。",
+    "未映射到当前项目或已授权共享位置的路径会被拒绝；不要尝试使用 Windows 盘符或其他宿主机路径。"
   ].join("\n");
 }
 

@@ -14,7 +14,7 @@ test("session path indexing stays bounded across many projects and sessions", ()
   try {
     for (let i = 0; i < 4200; i++) cacheSessionPath(`session-${i}`, join(projectSessionDir(project), `session-${i}.jsonl`));
     assert.ok(globalThis.__piSessionPathCache.size <= 4096);
-    assert.equal(globalThis.__piSessionPathCache.get(`${pathKey(project)}\0session-4199`), join(projectSessionDir(project), "session-4199.jsonl"));
+    assert.equal(globalThis.__piSessionPathCache.get(`${pathKey(project)}\0default\0session-4199`), join(projectSessionDir(project), "session-4199.jsonl"));
   } finally { globalThis.__piSessionPathCache = previous; rmSync(project, { recursive: true, force: true }); }
 });
 
@@ -40,7 +40,7 @@ test("session lookup rejects path-shaped IDs and never resolves a session outsid
   const id = "session-path-probe";
   const project = mkdtempSync(join(tmpdir(), "pinory-session-project-"));
   const otherProject = mkdtempSync(join(tmpdir(), "pinory-session-project-other-"));
-  const scopedCacheKey = `${pathKey(project)}\0${id}`;
+  const scopedCacheKey = `${pathKey(project)}\0default\0${id}`;
   const cache = globalThis.__piSessionPathCache ??= new Map();
   writeFileSync(outsideFile, "{}\n");
   try {

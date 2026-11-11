@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { uploadPreparedAttachment } from "../ui/app/attachment-upload.ts";
-// @ts-expect-error Verification helpers also run without a TypeScript loader.
 import { isolatedEnvironment } from "../../tests/verification/context.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "pinory-attachment-api-"));
@@ -68,16 +67,10 @@ test("temporary image uploads retain their operation and type", async t => {
   assert.equal(readFileSync(uploaded.path, "utf8"), "optimized image");
 });
 
-test("legacy JSON attachment requests remain supported", async t => {
+test('old base64 upload envelopes are rejected instead of silently retained', async t => {
   const origin = await serve(t);
-  const response = await fetch(`${origin}/api/attachments?operation=upload`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ projectId: "p", name: "legacy.txt", mimeType: "text/plain", contentBase64: Buffer.from("legacy content").toString("base64") })
-  });
-  assert.equal(response.status, 200, await response.clone().text());
-  const uploaded = await response.json();
-  assert.equal(uploaded.mimeType, "text/plain");
-  assert.equal(readFileSync(uploaded.path, "utf8"), "legacy content");
+  const response=await fetch(origin+'/api/attachments?operation=upload',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:'p',name:'legacy.txt',contentBase64:'eA=='})});
+  assert.equal(response.status,400);
 });
 
 test("inline video supports Safari byte requests and HEAD without downloading the whole file", async t => {

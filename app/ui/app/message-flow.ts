@@ -115,7 +115,7 @@ export function messageKey(message: ChatMessage): string {
 }
 
 export function mergeToolResultMediaBlocks(
-  assistantBlocks: ChatMessageBlock[],
+  assistantBlocks: readonly ChatMessageBlock[],
   toolResultBlocks: (toolCallId: string) => ChatMessageBlock[] | undefined
 ): ChatMessageBlock[] {
   const merged: ChatMessageBlock[] = [];
@@ -143,7 +143,15 @@ export function shouldParseMessageTextMedia(message: Pick<ChatMessage, "role" | 
 
 export function messageIdentityMatches(left: ChatMessage, right: ChatMessage): boolean {
   if (messagesMatchByClientId(left, right)) return true;
-  return messageKey(left) === messageKey(right);
+  if (messageKey(left) === messageKey(right)) return true;
+  const leftTimestamp = left.timestamp ? Date.parse(left.timestamp) : NaN;
+  const rightTimestamp = right.timestamp ? Date.parse(right.timestamp) : NaN;
+  return Boolean(Number.isFinite(leftTimestamp) && Number.isFinite(rightTimestamp)
+    && Math.abs(leftTimestamp - rightTimestamp) <= 2_000
+    && left.role === right.role
+    && left.provider === right.provider
+    && left.model === right.model
+    && normalizeMessageText(left.text) === normalizeMessageText(right.text));
 }
 
 export function hasMatchingRealMessageFrom(sourceMessages: ChatMessage[], pending: ChatMessage): boolean {
@@ -197,12 +205,15 @@ export function mergeDisplayAndPendingMessages(
 }
 
 function reconcileRuntimeMessage(existing: ChatMessage, incoming: ChatMessage): ChatMessage {
-  if (!messagesMatchByClientId(existing, incoming)) return incoming;
   const nextBlocks = preservedLocalMediaBlocks(existing.blocks, incoming.blocks);
   const nextDisplayBlocks = preservedLocalMediaBlocks(existing.displayBlocks, incoming.displayBlocks);
-  if (!nextBlocks && !nextDisplayBlocks) return incoming;
+  const persistedIdentity = existing.entryId
+    ? { id: existing.id, entryId: existing.entryId, ...(existing.seq !== undefined ? { seq: existing.seq } : {}) }
+    : {};
+  if (!nextBlocks && !nextDisplayBlocks && Object.keys(persistedIdentity).length === 0) return incoming;
   return {
     ...incoming,
+    ...persistedIdentity,
     ...(nextBlocks ? { blocks: nextBlocks } : {}),
     ...(nextDisplayBlocks ? { displayBlocks: nextDisplayBlocks } : {})
   };

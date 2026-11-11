@@ -1,0 +1,761 @@
+@import "tailwindcss";
+
+:root {
+  font-family: Inter, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  color: #202b35;
+  background: #f2f5f8;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  --accent: #315fa8;
+  --accent-soft: #e9eff8;
+  --line: #dce4eb;
+  --muted: #6d7c89;
+  --ink: #243241;
+  --nav: #1d2a38;
+  --nav-muted: #9cacbb;
+  --warm: #c28b4c;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; min-height: 100vh; }
+button, input, textarea, select { font: inherit; }
+button { cursor: pointer; }
+
+.canvas { background: #f2f5f8; }
+.sidebar { box-shadow: 1px 0 0 rgba(30, 53, 73, 0.02); }
+.surface { box-shadow: 0 7px 24px rgba(32, 54, 74, 0.055); }
+.pinory-design { color: var(--ink); }
+.pinory-design .pinory-sidebar {
+  background: linear-gradient(180deg, #202e3d 0%, #1b2734 100%) !important;
+  border-color: #334556 !important;
+  color: #edf3f7;
+}
+.pinory-design .pinory-sidebar .brand-mark {
+  background: var(--warm) !important;
+  box-shadow: 0 0 0 4px rgba(194, 139, 76, 0.14);
+}
+.pinory-design .pinory-sidebar button,
+.pinory-design .pinory-sidebar span,
+.pinory-design .pinory-sidebar strong,
+.pinory-design .pinory-sidebar small { color: inherit; }
+.pinory-design .pinory-sidebar button:hover { background: rgba(255, 255, 255, 0.08); }
+.pinory-design .pinory-sidebar [class*="bg-[#eff5f8]"],
+.pinory-design .pinory-sidebar [class*="bg-[#edf4f8]"],
+.pinory-design .pinory-sidebar [class*="bg-[#f3f6f8]"] { background: rgba(255, 255, 255, 0.11) !important; }
+.pinory-design .pinory-sidebar [class*="text-[#286d92]"],
+.pinory-design .pinory-sidebar [class*="text-[#28749e]"] { color: #b8d2ef !important; }
+.pinory-design .pinory-toolbar,
+.pinory-design .pinory-app-toolbar { background: rgba(255, 255, 255, 0.92) !important; }
+.pinory-design .pinory-thread { background: linear-gradient(180deg, #eef3f7 0%, #f4f7f9 60%, #f7f9fa 100%); }
+.pinory-design .pinory-chat .pinory-composer { box-shadow: 0 14px 30px rgba(31, 53, 74, 0.09); }
+.pinory-design .pinory-inspector { background: #f7f9fb !important; }
+.pinory-design .pinory-settings { background: #f5f7f9; }
+.pinory-design .pinory-settings [class*="bg-[#edf4f8]"],
+.pinory-design .pinory-settings [class*="bg-[#eaf2f6]"] { background: #e9eff8 !important; }
+.pinory-design .pinory-settings [class*="text-[#286d92]"],
+.pinory-design .pinory-settings [class*="text-[#28749e]"] { color: #315fa8 !important; }
+.pinory-design .pinory-settings .settings-footer { background: rgba(255,255,255,.94) !important; }
+.pinory-design .pinory-settings .settings-footer button[class*="bg-[#176b9a]"] { background: #315fa8 !important; }
+.extension-layout { box-shadow: 0 5px 18px rgba(32, 54, 74, 0.035); }
+.status-dot { display: inline-block; width: 6px; height: 6px; border-radius: 999px; }
+.status-on { background: #4c84b8; box-shadow: 0 0 0 2px #e9f1f8; }
+.status-off { background: #a7b1ba; }
+.settings-footer { box-shadow: 0 -5px 18px rgba(32, 54, 74, 0.035); }
+.composer-tools { scrollbar-width: none; }
+.composer-tools::-webkit-scrollbar { display: none; }
+.canvas [class*="bg-[#176b9a]"] { background-color: #285fc7 !important; }
+.canvas [class*="hover:bg-[#115b84]"]:hover { background-color: #204fa9 !important; }
+.canvas [class*="text-[#286d92]"],
+.canvas [class*="text-[#28749e]"] { color: #285fc7 !important; }
+.canvas [class*="border-[#28749e]"] { border-color: #285fc7 !important; }
+.canvas button:disabled[class*="bg-[#176b9a]"] { background-color: #dce5ea !important; color: #8a999f !important; }
+
+/* Premium pass: give the dense workspace a stronger hierarchy without adding
+   decorative surfaces or changing any interaction semantics. */
+.pinory-design {
+  --surface-raised: #ffffff;
+  --surface-subtle: #f7f9fb;
+  --ink-strong: #1e2c38;
+  --ink-muted: #687985;
+  --line-strong: #d3dde5;
+  --accent-deep: #244f9f;
+  --warm-deep: #a9773e;
+}
+.pinory-design .surface {
+  border-color: var(--line-strong);
+  box-shadow: 0 10px 28px rgba(32, 54, 74, 0.065), 0 1px 2px rgba(32, 54, 74, 0.04);
+}
+.pinory-design .pinory-sidebar {
+  box-shadow: 8px 0 24px rgba(17, 31, 45, 0.08);
+}
+.pinory-design .pinory-sidebar .brand-mark {
+  background: linear-gradient(145deg, #d09a58, var(--warm-deep)) !important;
+  box-shadow: 0 0 0 4px rgba(194, 139, 76, 0.12), 0 4px 10px rgba(29, 41, 54, 0.2);
+}
+.pinory-design .pinory-sidebar section > button:first-child {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.pinory-design .pinory-toolbar,
+.pinory-design .pinory-app-toolbar {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.75) inset, 0 4px 18px rgba(32, 54, 74, 0.035);
+}
+.pinory-design .pinory-toolbar > button,
+.pinory-design .pinory-toolbar > div > button {
+  border: 1px solid transparent;
+}
+.pinory-design .pinory-toolbar > button:hover,
+.pinory-design .pinory-toolbar > div > button:hover {
+  border-color: var(--line-strong);
+}
+.pinory-design .pinory-thread {
+  background: linear-gradient(180deg, #edf3f7 0%, #f6f8fa 58%, #f8fafb 100%);
+}
+.pinory-design .pinory-thread > div > div:first-child {
+  color: var(--ink-muted);
+}
+.pinory-design .pinory-chat .pinory-composer {
+  border-color: #cbd8e2;
+  box-shadow: 0 16px 36px rgba(31, 53, 74, 0.1), 0 1px 2px rgba(31, 53, 74, 0.05);
+}
+.pinory-design .pinory-chat .pinory-composer:focus-within {
+  border-color: #9eb9df;
+  box-shadow: 0 16px 36px rgba(31, 53, 74, 0.1), 0 0 0 3px rgba(49, 95, 168, 0.1);
+}
+.pinory-design .pinory-inspector {
+  box-shadow: -8px 0 24px rgba(32, 54, 74, 0.025);
+}
+.pinory-design .pinory-settings-nav {
+  box-shadow: 6px 0 18px rgba(32, 54, 74, 0.025);
+}
+
+.dark .pinory-design {
+  --surface-raised: #202b35;
+  --surface-subtle: #1a252f;
+  --ink-strong: #f0f5f8;
+  --ink-muted: #a5b4bf;
+  --line-strong: #3a4a58;
+  --accent-deep: #8db8f5;
+  --warm-deep: #c28f52;
+}
+.dark .pinory-design .surface {
+  border-color: var(--line-strong);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.16), 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+.dark .pinory-design .pinory-sidebar {
+  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.18);
+}
+.dark .pinory-design .pinory-sidebar .brand-mark {
+  background: linear-gradient(145deg, #dfb373, var(--warm-deep)) !important;
+  box-shadow: 0 0 0 4px rgba(213, 165, 103, 0.12), 0 4px 12px rgba(0, 0, 0, 0.24);
+}
+.dark .pinory-design .pinory-toolbar,
+.dark .pinory-design .pinory-app-toolbar {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 4px 18px rgba(0, 0, 0, 0.14);
+}
+.dark .pinory-design .pinory-chat .pinory-composer {
+  border-color: #405261;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.24);
+}
+.dark .pinory-design .pinory-chat .pinory-composer:focus-within {
+  border-color: #5e83b7;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.22), 0 0 0 3px rgba(95, 142, 211, 0.18);
+}
+
+.dark {
+  color-scheme: dark;
+  color: #e6edf3;
+  background: #151c23;
+  --accent: #8bb5ee;
+  --accent-soft: #24384d;
+  --line: #303e4a;
+  --muted: #9aa9b6;
+  --nav: #111a24;
+  --warm: #d5a567;
+}
+
+.dark body { background: #151c23; }
+.dark .canvas { background: #151c23; color: #e6edf3; }
+.dark .pinory-design .pinory-sidebar { background: linear-gradient(180deg, #172330 0%, #101a25 100%) !important; }
+.dark .pinory-design .pinory-thread { background: linear-gradient(180deg, #18232e 0%, #151d26 100%); }
+.dark .pinory-design .pinory-toolbar,
+.dark .pinory-design .pinory-app-toolbar { background: rgba(29, 39, 50, .94) !important; }
+.dark .pinory-design .pinory-inspector,
+.dark .pinory-design .pinory-settings { background: #18222c !important; }
+.dark .surface,
+.dark .extension-layout { background: #202a33; border-color: #35434f; }
+.dark .surface-muted { background: #252f38; }
+.dark .text-primary { color: #e6edf3; }
+.dark .text-secondary { color: #a6b4bf; }
+.dark .line { border-color: #35434f; }
+.dark .field { background: #19222a; border-color: #3b4a56; color: #e6edf3; }
+.dark .sidebar { background: #1b242c; border-color: #303e4a; }
+.dark .hover-row:hover { background: #28343e; }
+.dark .chat-bubble { background: #222d36; border-color: #35434f; }
+.dark .app-frame { background: #1f2932; border-color: #3a4854; }
+.dark .canvas [class*="bg-white"] { background-color: #202a33 !important; }
+.dark .canvas [class*="bg-[#f"] { background-color: #202a33 !important; }
+.dark .canvas [class*="bg-[#e"] { background-color: #263543 !important; }
+.dark .canvas [class*="text-[#"] { color: #c2ced7 !important; }
+.dark .canvas [class*="border-[#"] { border-color: #35434f !important; }
+.dark .canvas [class*="border-l"] { border-color: #35434f !important; }
+.dark .canvas [class*="bg-[#176b9a]"] { background-color: #397bd5 !important; }
+.dark .canvas [class*="hover:bg-[#115b84]"]:hover { background-color: #2e68bb !important; }
+.dark .canvas [class*="text-[#286d92]"],
+.dark .canvas [class*="text-[#28749e]"] { color: #80b6f1 !important; }
+.dark .canvas [class*="border-[#28749e]"] { border-color: #80b6f1 !important; }
+.dark .canvas button:disabled[class*="bg-[#176b9a]"] { background-color: #303c46 !important; color: #93a0aa !important; }
+.dark .canvas select,
+.dark .canvas textarea,
+.dark .canvas input { color: #e6edf3; background-color: #19222a; }
+
+.extension-layout .detail-row-label { color: #87949c; }
+
+@media (max-width: 600px) {
+  .canvas [class*="min-h-[340px]"] { flex-direction: column; }
+  .canvas [class*="min-h-[340px]"] > div:first-child {
+    display: flex;
+    width: 100%;
+    max-width: 100%;
+    flex-direction: row;
+    gap: 4px;
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid #dce4eb;
+    padding: 6px;
+  }
+  .canvas [class*="min-h-[340px]"] > div:first-child > button {
+    width: auto;
+    min-width: 72px;
+    flex: 0 0 auto;
+  }
+  .canvas [class*="min-h-[340px]"] > div:first-child > div:first-child {
+    min-width: 0;
+    flex: 0 0 120px;
+  }
+  .canvas [class*="min-h-[340px]"] > div:last-child {
+    width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+  }
+}
+
+/* Second visual pass: a restrained control-room layout. The hierarchy comes
+   from typography, dividers and active rails instead of stacked background
+   blocks, which keeps the dense shell distinctive and calm. */
+.pinory-design {
+  --paper: #f3f4f1;
+  --paper-raised: #fcfdfb;
+  --ink: #22303b;
+  --muted: #74818a;
+  --hairline: #d8e0e3;
+  --nav: #1d2b38;
+  --nav-2: #182631;
+  --nav-ink: #e9f0f4;
+  --nav-muted: #9eafbb;
+  --cobalt: #2e61b5;
+  --cobalt-soft: rgba(77, 126, 196, 0.16);
+  background: var(--paper) !important;
+  color: var(--ink);
+}
+.pinory-design .pinory-sidebar {
+  background: var(--nav) !important;
+  border-right-color: #35495a !important;
+  box-shadow: 10px 0 26px rgba(20, 34, 47, 0.09);
+}
+.pinory-design .pinory-sidebar > div:first-child {
+  height: 64px;
+  border-bottom-color: #35495a !important;
+}
+.pinory-design .pinory-sidebar .brand-mark {
+  background: #bc8750 !important;
+  border-radius: 8px;
+  box-shadow: 0 0 0 3px rgba(201, 151, 88, 0.1);
+}
+.pinory-design .pinory-sidebar .brand-mark svg { stroke-width: 1.8; }
+.pinory-design .pinory-sidebar .brand-title,
+.pinory-design .pinory-sidebar > div:first-child > span { letter-spacing: 0.02em; }
+.pinory-design .pinory-sidebar .pinory-session-list,
+.pinory-design .pinory-sidebar .pinory-apps-section { margin-left: -3px; margin-right: -3px; }
+.pinory-design .pinory-sidebar .pinory-session-row,
+.pinory-design .pinory-sidebar .pinory-app-row,
+.pinory-design .pinory-sidebar .pinory-branch-row,
+.pinory-design .pinory-sidebar .pinory-all-apps,
+.pinory-design .pinory-sidebar .pinory-settings-link,
+.pinory-design .pinory-sidebar .pinory-user-block {
+  background: transparent !important;
+  border-left: 2px solid transparent;
+  border-radius: 4px;
+}
+.pinory-design .pinory-sidebar .pinory-session-row:hover,
+.pinory-design .pinory-sidebar .pinory-app-row:hover,
+.pinory-design .pinory-sidebar .pinory-branch-row:hover,
+.pinory-design .pinory-sidebar .pinory-all-apps:hover,
+.pinory-design .pinory-sidebar .pinory-settings-link:hover {
+  background: rgba(255, 255, 255, 0.065) !important;
+}
+.pinory-design .pinory-sidebar .pinory-session-row.is-active,
+.pinory-design .pinory-sidebar .pinory-app-row.is-active {
+  background: var(--cobalt-soft) !important;
+  border-left-color: #7ba5df;
+}
+.pinory-design .pinory-sidebar .pinory-session-row.is-active .pinory-session-button,
+.pinory-design .pinory-sidebar .pinory-app-row.is-active .pinory-app-button {
+  color: #f5f9ff !important;
+}
+.pinory-design .pinory-sidebar .pinory-session-row:not(.is-active) .pinory-session-button,
+.pinory-design .pinory-sidebar .pinory-app-row:not(.is-active) .pinory-app-button,
+.pinory-design .pinory-sidebar .pinory-branch-row,
+.pinory-design .pinory-sidebar .pinory-all-apps,
+.pinory-design .pinory-sidebar .pinory-settings-link { color: #d1dee6 !important; }
+.pinory-design .pinory-sidebar .pinory-settings-link svg,
+.pinory-design .pinory-sidebar .pinory-session-button svg,
+.pinory-design .pinory-sidebar .pinory-app-button svg { opacity: 0.78; }
+.pinory-design .pinory-sidebar .pinory-user-block { border-left-color: transparent; border-top: 1px solid #35495a; border-radius: 0; }
+.pinory-design .pinory-sidebar .pinory-user-block > div:first-child { background: #e9eef1; color: #293b48; }
+.pinory-design .pinory-sidebar .pinory-user-block > div:nth-child(2) > div:last-child { color: var(--nav-muted) !important; }
+.pinory-design .pinory-sidebar .pinory-app-row .bg-\[\#eaf2f6\] { background: rgba(91, 151, 207, 0.18) !important; color: #b5d5f4 !important; }
+.pinory-design .pinory-sidebar .pinory-app-row .bg-\[\#edf4ef\] { background: rgba(102, 175, 148, 0.16) !important; color: #a8d6c6 !important; }
+.pinory-design .pinory-sidebar .pinory-app-row .bg-\[\#f3f0e8\] { background: rgba(201, 157, 91, 0.18) !important; color: #e2bd7e !important; }
+
+.pinory-design .pinory-toolbar {
+  background: rgba(248, 249, 247, 0.96) !important;
+  border-bottom-color: #d2dadd !important;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.9) inset, 0 5px 16px rgba(35, 51, 62, 0.035);
+}
+.pinory-design .pinory-toolbar-actions {
+  padding: 3px;
+  border: 1px solid #d9e0e2;
+  border-radius: 7px;
+  background: #f1f3f2;
+}
+.pinory-design .pinory-toolbar-actions > button { border-radius: 5px; }
+.pinory-design .pinory-toolbar-actions > button:hover { background: #ffffff; }
+.pinory-design .pinory-thread { background: var(--paper) !important; }
+.pinory-design .pinory-thread > div { padding-top: 8px; }
+.pinory-design .pinory-thread > div > div:first-child { padding-bottom: 7px; border-bottom: 1px solid #dce3e5; color: #7e8990; }
+.pinory-design .pinory-user-bubble { background: #e7edf5 !important; border: 1px solid #d4dee9; box-shadow: 0 2px 5px rgba(32, 52, 73, 0.035); }
+.pinory-design .pinory-assistant-turn { position: relative; }
+.pinory-design .pinory-tool-card { border-color: #d5dee1 !important; background: var(--paper-raised) !important; box-shadow: 0 4px 14px rgba(38, 55, 66, 0.045); }
+.pinory-design .pinory-composer { background: #fffefa !important; border-color: #cbd6d9 !important; border-radius: 10px !important; box-shadow: 0 13px 30px rgba(38, 53, 61, 0.09), 0 1px 2px rgba(38, 53, 61, 0.05) !important; }
+.pinory-design .pinory-composer:focus-within { border-color: #89a9d4 !important; box-shadow: 0 13px 30px rgba(38, 53, 61, 0.09), 0 0 0 3px rgba(46, 97, 181, 0.1) !important; }
+.pinory-design .pinory-inspector { background: #f7f8f6 !important; border-left-color: #d4dcde !important; }
+
+.dark .pinory-design {
+  --paper: #151e27;
+  --paper-raised: #202b35;
+  --ink: #e6edf2;
+  --muted: #9eacb7;
+  --hairline: #354552;
+  --nav: #172431;
+  --nav-2: #121c25;
+  --nav-ink: #edf4f8;
+  --nav-muted: #9eafbc;
+  --cobalt: #6394df;
+  --cobalt-soft: rgba(93, 142, 211, 0.2);
+}
+.dark .pinory-design .pinory-toolbar { background: rgba(27, 38, 49, 0.96) !important; border-bottom-color: #354552 !important; }
+.dark .pinory-design .pinory-toolbar-actions { border-color: #354552; background: #202c37; }
+.dark .pinory-design .pinory-toolbar-actions > button:hover { background: #2b3b49; }
+.dark .pinory-design .pinory-thread { background: var(--paper) !important; }
+.dark .pinory-design .pinory-thread > div > div:first-child { border-bottom-color: #31414e; }
+.dark .pinory-design .pinory-user-bubble { background: #20364d !important; border-color: #365574; }
+.dark .pinory-design .pinory-tool-card { border-color: #3a4b58 !important; background: var(--paper-raised) !important; }
+.dark .pinory-design .pinory-composer { background: #1c2731 !important; border-color: #405361 !important; }
+.dark .pinory-design .pinory-inspector { background: #1b2731 !important; border-left-color: #354552 !important; }
+
+/* Skin contract: layout and interaction classes use these semantic values so a
+   future skin can change the atmosphere without rewriting the workbench. */
+.pinory-design.skin-graphite {
+  --skin-canvas: #f3f4f1;
+  --skin-surface: #fbfcfa;
+  --skin-surface-raised: #ffffff;
+  --skin-ink: #22303b;
+  --skin-muted: #74818a;
+  --skin-line: #d8e0e3;
+  --skin-nav: #eef3f7;
+  --skin-nav-ink: #22303b;
+  --skin-nav-muted: #64748b;
+  --skin-nav-hover: rgba(34, 48, 59, 0.07);
+  --skin-nav-active: rgba(46, 97, 181, 0.12);
+  --skin-accent: #2e61b5;
+  --skin-accent-soft: rgba(77, 126, 196, 0.16);
+  background: var(--skin-canvas) !important;
+  color: var(--skin-ink);
+}
+
+.pinory-design.skin-graphite .pinory-settings.settings-page {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--skin-ink);
+  background: var(--skin-surface) !important;
+}
+.pinory-design.skin-graphite .pinory-settings .settings-page-body { min-height: 0; }
+.pinory-design.skin-graphite .pinory-settings .settings-page-header,
+.pinory-design.skin-graphite .pinory-settings .settings-page-navigation,
+.pinory-design.skin-graphite .pinory-settings .settings-page-footer { border-color: var(--skin-line); }
+.pinory-design.skin-graphite .pinory-settings .settings-page-navigation,
+.pinory-design.skin-graphite .pinory-settings .settings-page-footer { background: var(--skin-surface); }
+.pinory-design.skin-graphite .pinory-settings .settings-page-footer .dialog-status { margin-right: auto; }
+.pinory-design.skin-graphite .pinory-toolbar {
+  background: color-mix(in srgb, var(--skin-surface) 94%, transparent) !important;
+  border-bottom-color: var(--skin-line) !important;
+}
+.pinory-design.skin-graphite .pinory-toolbar-actions {
+  padding: 0 8px 0 0;
+  border: 0;
+  border-right: 1px solid var(--skin-line);
+  border-radius: 0;
+  background: transparent;
+}
+.pinory-design.skin-graphite .pinory-toolbar-actions > button,
+.pinory-design.skin-graphite .pinory-toolbar-utilities > button {
+  border-radius: 5px;
+}
+.pinory-design.skin-graphite .pinory-toolbar-actions > button:hover,
+.pinory-design.skin-graphite .pinory-toolbar-utilities > button:hover {
+  background: color-mix(in srgb, var(--skin-accent) 8%, transparent);
+}
+.pinory-design.skin-graphite .pinory-toolbar-metrics {
+  min-height: 28px;
+  border-right: 1px solid var(--skin-line);
+  color: var(--skin-muted);
+}
+.pinory-design.skin-graphite .pinory-toolbar-metrics b { color: var(--skin-ink); }
+.pinory-design.skin-graphite .pinory-toolbar-app-tabs {
+  scrollbar-width: none;
+}
+.pinory-design.skin-graphite .pinory-toolbar-app-tabs::-webkit-scrollbar { display: none; }
+.pinory-design.skin-graphite .pinory-app-empty {
+  color: var(--skin-muted);
+  border: 1px dashed var(--skin-line);
+  border-radius: 6px;
+}
+.dark .pinory-design.skin-graphite {
+  --skin-canvas: #151e27;
+  --skin-surface: #1b2731;
+  --skin-surface-raised: #202b35;
+  --skin-ink: #e6edf2;
+  --skin-muted: #9eacb7;
+  --skin-line: #354552;
+  --skin-nav: #1b2733;
+  --skin-nav-ink: #e6edf2;
+  --skin-nav-muted: #9eacb7;
+  --skin-nav-hover: rgba(255, 255, 255, 0.08);
+  --skin-nav-active: rgba(93, 142, 211, 0.2);
+  --skin-accent: #6394df;
+  --skin-accent-soft: rgba(93, 142, 211, 0.2);
+}
+
+.pinory-design.skin-graphite .pinory-sidebar {
+  color: var(--skin-nav-ink);
+  background: var(--skin-nav) !important;
+  border-right-color: var(--skin-line) !important;
+  box-shadow: none;
+}
+.pinory-design.skin-graphite .pinory-sidebar .brand-button,
+.pinory-design.skin-graphite .pinory-sidebar .session-item,
+.pinory-design.skin-graphite .pinory-sidebar .session-main,
+.pinory-design.skin-graphite .pinory-sidebar .app-list-item,
+.pinory-design.skin-graphite .pinory-sidebar .pinory-sidebar-footer > button,
+.pinory-design.skin-graphite .pinory-sidebar .pinory-settings-nav > summary {
+  color: var(--skin-nav-ink) !important;
+}
+.pinory-design.skin-graphite .pinory-sidebar .project-select,
+.pinory-design.skin-graphite .pinory-sidebar .new-button,
+.pinory-design.skin-graphite .pinory-sidebar .refresh-button {
+  color: var(--skin-nav-ink);
+  background: var(--skin-surface);
+  border: 1px solid var(--skin-line);
+}
+.pinory-design.skin-graphite .pinory-sidebar .project-select span,
+.pinory-design.skin-graphite .pinory-sidebar .session-main > span:last-child,
+.pinory-design.skin-graphite .pinory-sidebar .session-branch-row,
+.pinory-design.skin-graphite .pinory-sidebar .app-list-caption,
+.pinory-design.skin-graphite .pinory-sidebar .apps-sort-hint,
+.pinory-design.skin-graphite .pinory-sidebar .app-list-state,
+.pinory-design.skin-graphite .pinory-sidebar .app-sort-actions,
+.pinory-design.skin-graphite .pinory-sidebar .tree-mark {
+  color: var(--skin-nav-muted) !important;
+}
+.pinory-design.skin-graphite .pinory-sidebar .project-select:hover,
+.pinory-design.skin-graphite .pinory-sidebar .new-button:hover,
+.pinory-design.skin-graphite .pinory-sidebar .refresh-button:hover,
+.pinory-design.skin-graphite .pinory-sidebar .session-item:hover,
+.pinory-design.skin-graphite .pinory-sidebar .session-branch-row:hover,
+.pinory-design.skin-graphite .pinory-sidebar .app-list-row:hover,
+.pinory-design.skin-graphite .pinory-sidebar .pinory-sidebar-footer > button:hover,
+.pinory-design.skin-graphite .pinory-sidebar .pinory-settings-nav > summary:hover {
+  color: var(--skin-nav-ink) !important;
+  background: var(--skin-nav-hover) !important;
+}
+.pinory-design.skin-graphite .pinory-sidebar .session-item.active,
+.pinory-design.skin-graphite .pinory-sidebar .app-list-row.active {
+  color: var(--skin-nav-ink);
+  background: var(--skin-nav-active) !important;
+  border-left-color: var(--skin-accent);
+}
+.pinory-design.skin-graphite .pinory-sidebar .session-item.active .session-main,
+.pinory-design.skin-graphite .pinory-sidebar .app-list-row.active .app-list-item {
+  color: var(--skin-nav-ink) !important;
+}
+.pinory-design.skin-graphite .pinory-sidebar .pinory-sidebar-footer,
+.pinory-design.skin-graphite .pinory-sidebar .pinory-user-block {
+  border-color: var(--skin-line) !important;
+}
+.pinory-design.skin-graphite .pinory-sidebar .pinory-settings-nav > nav {
+  color: var(--skin-ink);
+  background: var(--skin-surface-raised);
+  border-color: var(--skin-line);
+}
+
+/* Keep the preview's geometry aligned with the existing Vue host. The skin
+   changes surfaces and emphasis; it does not move the host's controls. */
+.pinory-design.skin-graphite .pinory-toolbar {
+  height: 36px !important;
+  min-height: 36px;
+  margin: 0;
+  padding-inline: 0;
+  box-shadow: none;
+}
+.pinory-design.skin-graphite .pinory-toolbar > button {
+  width: 36px;
+  height: 36px;
+  border-right: 1px solid var(--skin-line);
+  border-radius: 0;
+}
+.pinory-design.skin-graphite .pinory-toolbar > button:hover {
+  border-color: var(--skin-line);
+  background: color-mix(in srgb, var(--skin-accent) 8%, transparent);
+}
+.pinory-design.skin-graphite .pinory-toolbar > button.pinory-toolbar-metrics {
+  width: auto;
+  min-width: max-content;
+  padding-inline: 12px;
+}
+.pinory-design.skin-graphite .pinory-toolbar-actions {
+  height: 36px;
+  padding-right: 0;
+  border-right: 0;
+}
+.pinory-design.skin-graphite .pinory-toolbar-actions > button {
+  height: 36px;
+  border-right: 1px solid var(--skin-line);
+  border-radius: 0;
+}
+.pinory-design.skin-graphite .pinory-toolbar-metrics {
+  height: 36px;
+  margin-left: auto;
+  border-left: 1px solid var(--skin-line);
+  border-right: 0;
+}
+.pinory-design.skin-graphite .pinory-toolbar-utilities > button {
+  height: 36px;
+  border-left: 1px solid var(--skin-line);
+  border-radius: 0;
+}
+.pinory-design .pinory-main {
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 36px minmax(0, 1fr);
+}
+.pinory-design .pinory-main > .pinory-toolbar { grid-column: 1; grid-row: 1; }
+.pinory-design .pinory-workspace-content { display: contents; }
+.pinory-design .pinory-chat { grid-column: 1; grid-row: 2; min-height: 0; }
+.pinory-design .pinory-inspector { grid-column: 2; grid-row: 1 / 3; width: auto; height: 100%; min-height: 0; margin: 0; }
+.pinory-design .pinory-app-view { grid-column: 1; grid-row: 1 / 3; display: grid; grid-template-rows: 36px minmax(0, 1fr); min-height: 0; background: var(--skin-canvas); }
+.pinory-design .pinory-app-toolbar { grid-row: 1; min-width: 0; overflow: hidden; border-bottom: 1px solid var(--skin-line); background: var(--skin-surface); }
+.pinory-design .pinory-app-toolbar > button { width: 36px; height: 36px; flex: 0 0 36px; border-right: 1px solid var(--skin-line); border-radius: 0; }
+.pinory-design .pinory-app-toolbar .pinory-toolbar-app-tabs { height: 36px; flex: 1 1 auto; }
+.pinory-design .pinory-app-toolbar .pinory-toolbar-utilities > button { height: 36px; border-left: 1px solid var(--skin-line); border-radius: 0; }
+.pinory-design .pinory-app-surface { grid-row: 2; min-width: 0; min-height: 0; background: var(--skin-surface-raised); }
+.pinory-design .has-app-chat:not(.is-chat-open) .pinory-chat { display: none; }
+.pinory-design .pinory-app-chat-tabs { display: flex; height: 40px; flex: 0 0 40px; align-items: center; gap: 2px; padding: 0 5px; border-bottom: 1px solid var(--skin-line); background: var(--skin-surface); }
+.pinory-design .pinory-app-chat-tabs > button:not(:last-child) { height: 30px; padding: 0 8px; color: var(--skin-muted); background: transparent; border: 0; border-radius: 5px; font-size: 11px; }
+.pinory-design .pinory-app-chat-tabs > button[aria-selected="true"] { color: var(--skin-accent); background: var(--skin-accent-soft); }
+.pinory-design .pinory-app-chat-topbar { display: flex; height: 36px; flex: 0 0 36px; min-width: 0; align-items: center; border-bottom: 1px solid var(--skin-line); background: var(--skin-surface); }
+.pinory-design .pinory-app-chat-topbar .pinory-toolbar-actions { min-width: 0; }
+.pinory-design .pinory-app-chat-topbar .pinory-toolbar-actions > button { width: 32px; height: 36px; flex: 0 0 32px; justify-content: center; padding: 0; border-right: 1px solid var(--skin-line); border-radius: 0; }
+.pinory-design .pinory-app-chat-topbar .pinory-toolbar-actions > button span { display: none; }
+.pinory-design .pinory-app-chat-topbar > button:last-child { width: 36px; height: 36px; margin-left: auto; border-left: 1px solid var(--skin-line); border-radius: 0; }
+@media (min-width: 1280px) {
+  .pinory-design .pinory-main.has-inspector { grid-template-columns: minmax(0, 1fr) 300px; }
+  .pinory-design .pinory-main.has-app-chat.is-chat-open { grid-template-columns: minmax(0, 1fr) 320px; }
+  .pinory-design .has-app-chat .pinory-chat { grid-column: 2; grid-row: 1 / 3; width: auto; min-height: 0; border-left: 1px solid var(--skin-line); }
+}
+@media (max-width: 1279px) {
+  .pinory-design .has-app-chat.is-chat-open .pinory-chat { position: fixed; z-index: 50; inset: 0 0 0 auto; display: flex; width: min(94vw, 420px); max-width: calc(100vw - 12px); border-left: 1px solid var(--skin-line); box-shadow: -16px 0 40px rgba(17, 24, 39, .2); }
+  .pinory-design .has-inspector .pinory-inspector { position: fixed; z-index: 50; inset: 0 0 0 auto; display: flex; flex-direction: column; width: min(94vw, 420px); max-width: calc(100vw - 12px); border-left: 1px solid var(--skin-line); box-shadow: -16px 0 40px rgba(17, 24, 39, .2); }
+}
+.pinory-design.skin-graphite .pinory-sidebar-footer {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0 -2px;
+  padding: 8px 0 0;
+  border-top: 1px solid #35495a;
+}
+.pinory-design.skin-graphite .pinory-sidebar-footer > button,
+.pinory-design.skin-graphite .pinory-settings-nav > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 32px;
+  padding: 0 6px;
+  overflow: hidden;
+  color: #d1dee6;
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pinory-design.skin-graphite .pinory-sidebar-footer > button:hover,
+.pinory-design.skin-graphite .pinory-settings-nav > summary:hover,
+.pinory-design.skin-graphite .pinory-settings-nav[open] > summary {
+  color: #f3f8fb;
+  background: rgba(255, 255, 255, 0.08);
+}
+.pinory-design.skin-graphite .pinory-settings-nav { position: relative; min-width: 0; }
+.pinory-design.skin-graphite .pinory-settings-nav > summary { cursor: pointer; list-style: none; }
+.pinory-design.skin-graphite .pinory-settings-nav > summary::-webkit-details-marker { display: none; }
+.pinory-design.skin-graphite .pinory-settings-nav > nav {
+  position: absolute;
+  z-index: 30;
+  bottom: calc(100% + 8px);
+  left: 0;
+  display: grid;
+  min-width: 132px;
+  gap: 2px;
+  padding: 6px;
+  color: var(--skin-ink);
+  background: var(--skin-surface-raised);
+  border: 1px solid var(--skin-line);
+  border-radius: 8px;
+  box-shadow: 0 10px 24px rgba(20, 34, 47, 0.16);
+}
+.pinory-design.skin-graphite .pinory-settings-nav > nav button {
+  height: 28px;
+  padding: 0 9px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  text-align: left;
+  font-size: 11px;
+}
+.pinory-design.skin-graphite .pinory-settings-nav > nav button:hover { background: color-mix(in srgb, var(--skin-accent) 9%, transparent); }
+
+/* Vue host geometry carried into the React preview. These rules define the
+   existing control positions; skin rules above only change their surfaces. */
+.pinory-design .pinory-sidebar { padding: 12px 10px 10px; overflow: hidden; }
+.pinory-design .pinory-sidebar > .sidebar-top { height: 56px !important; margin-bottom: 9px; border-bottom: 0; }
+.pinory-design .sidebar-top { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; margin-bottom: 9px; }
+.pinory-design .brand-button { display: flex; align-items: center; gap: 9px; min-width: 0; height: 34px; padding: 0 4px; color: inherit; background: transparent; border: 0; text-align: left; }
+.pinory-design .brand-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 700; }
+.pinory-design .brand-mark { display: grid; width: 26px; height: 26px; place-items: center; flex: 0 0 auto; color: #fff; background: #bc8750; border-radius: 7px; font-family: "Noto Sans Mono", Consolas, monospace; font-size: 15px; font-weight: 700; }
+.pinory-design .new-button,
+.pinory-design .refresh-button,
+.pinory-design .sidebar-close-button { display: inline-flex; align-items: center; justify-content: center; height: 32px; color: inherit; background: rgba(255, 255, 255, .1); border: 0; border-radius: 7px; }
+.pinory-design .sidebar-close-button { display: none; }
+.pinory-design .new-button { padding: 0 12px 0 10px; font-size: 12px; font-weight: 500; }
+.pinory-design .refresh-button,
+.pinory-design .sidebar-close-button { width: 32px; padding: 0; }
+.pinory-design .refresh-button svg,
+.pinory-design .sidebar-close-button svg { width: 14px; height: 14px; stroke: currentColor; stroke-width: 2; }
+.pinory-design .project-picker-section { position: relative; margin-bottom: 8px; }
+.pinory-design .project-select { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; gap: 2px; width: 100%; height: 42px; padding: 6px 10px; color: inherit; background: rgba(255, 255, 255, .1); border: 0; border-radius: 7px; text-align: left; }
+.pinory-design .project-select strong,
+.pinory-design .project-select span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pinory-design .project-select strong { font-size: 13px; font-weight: 500; }
+.pinory-design .project-select span { color: var(--nav-muted); font-family: Consolas, monospace; font-size: 11px; }
+.pinory-design .project-menu { position: absolute; z-index: 30; top: calc(100% + 4px); right: 0; left: 0; display: grid; max-height: min(480px, 55dvh); overflow-y: auto; overscroll-behavior: contain; gap: 3px; padding: 6px; color: var(--ink); background: var(--skin-surface-raised); border: 1px solid var(--skin-line); border-radius: 8px; box-shadow: 0 18px 42px rgba(20, 29, 43, .22); }
+.pinory-design .project-menu-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; align-items: center; }
+.pinory-design .project-menu-item { display: grid; gap: 3px; min-width: 0; width: 100%; padding: 7px 8px; color: inherit; background: transparent; border: 0; border-radius: 7px; text-align: left; }
+.pinory-design .project-menu-item:hover,
+.pinory-design .project-menu-item.active { background: color-mix(in srgb, var(--skin-accent) 10%, transparent); }
+.pinory-design .project-menu-item strong,
+.pinory-design .project-menu-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pinory-design .project-menu-item strong { font-size: 13px; font-weight: 500; }
+.pinory-design .project-menu-item span { color: var(--skin-muted); font-family: Consolas, monospace; font-size: 11px; }
+.pinory-design .project-icon-action { width: 30px; height: 30px; padding: 0; color: var(--skin-muted); background: transparent; border: 0; border-radius: 7px; }
+.pinory-design .project-menu-action { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px; color: var(--skin-muted); background: transparent; border: 0; border-radius: 7px; font-size: 12px; text-align: left; }
+.pinory-design .project-menu-action.with-divider { border-top: 1px solid var(--skin-line); border-radius: 0 0 7px 7px; }
+.pinory-design .project-menu-action:hover { background: color-mix(in srgb, var(--skin-accent) 10%, transparent); }
+.pinory-design .sidebar-lists { display: flex; flex-direction: column; min-height: 0; }
+.pinory-design .sessions-section { min-height: 0; }
+.pinory-design .session-item { position: relative; display: flex; align-items: center; min-width: 0; height: 52px; padding-right: 6px; border-left: 2px solid transparent; border-radius: 0; }
+.pinory-design .session-item:hover { background: rgba(255, 255, 255, .065); }
+.pinory-design .session-item.active { background: var(--skin-accent-soft); border-left-color: #7ba5df; }
+.pinory-design .session-main { display: grid; min-width: 0; gap: 2px; padding: 6px 8px; color: #d1dee6; background: transparent; border: 0; }
+.pinory-design .session-item.active .session-main { color: #f5f9ff; }
+.pinory-design .session-title-line { display: flex; align-items: center; min-width: 0; gap: 4px; }
+.pinory-design .session-title-line strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
+.pinory-design .session-main > span:last-child { overflow: hidden; color: var(--nav-muted); text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.pinory-design .session-item.branch { margin-left: 20px; width: calc(100% - 20px); }
+.pinory-design .session-branch-row { display: flex; width: calc(100% - 20px); height: 30px; align-items: center; gap: 7px; margin-left: 20px; padding: 0 8px; color: var(--nav-muted); background: transparent; border: 0; border-radius: 5px; font-size: 11px; text-align: left; }
+.pinory-design .session-branch-row:hover { background: rgba(255, 255, 255, .065); color: #f5f9ff; }
+.pinory-design .session-hover-actions { display: none; align-items: center; gap: 2px; }
+.pinory-design .session-item:hover .session-hover-actions,
+.pinory-design .session-item:focus-within .session-hover-actions { display: inline-flex; }
+.pinory-design .session-tree-toggle { color: var(--nav-muted); background: transparent; border: 0; }
+.pinory-design .session-icon-action { color: var(--nav-muted); background: transparent; border: 0; }
+.pinory-design .session-icon-action:hover { background: rgba(255, 255, 255, .1); }
+.pinory-design .tree-mark { color: var(--nav-muted); }
+
+.pinory-design .apps-sort-hint { margin: 2px 8px 5px; color: var(--nav-muted); font-size: 10px; }
+.pinory-design .app-list-row { position: relative; display: flex; align-items: center; min-width: 0; min-height: 48px; border-left: 2px solid transparent; border-radius: 7px; }
+.pinory-design .app-list-row:hover { background: rgba(255, 255, 255, .065); }
+.pinory-design .app-list-row.active { background: var(--skin-accent-soft); border-left-color: #7ba5df; }
+.pinory-design .app-list-item { display: flex; align-items: center; min-width: 0; flex: 1; gap: 9px; height: 48px; padding: 5px 8px; color: #d1dee6; background: transparent; border: 0; text-align: left; }
+.pinory-design .app-list-row.active .app-list-item { color: #f5f9ff; }
+.pinory-design .app-icon { display: inline-flex; width: 32px; height: 32px; align-items: center; justify-content: center; flex: 0 0 auto; color: #b5d5f4; background: rgba(91, 151, 207, .18); border-radius: 8px; }
+.pinory-design .app-icon-code { color: #c4b6ed; background: rgba(154, 131, 213, .2); }
+.pinory-design .app-icon-chart { color: #e2bd7e; background: rgba(201, 157, 91, .18); }
+.pinory-design .app-list-copy { display: grid; min-width: 0; gap: 2px; }
+.pinory-design .app-list-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.pinory-design .app-list-caption { overflow: hidden; color: var(--nav-muted); text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.pinory-design .app-list-state,
+.pinory-design .app-sort-actions { display: inline-flex; align-items: center; gap: 2px; padding-right: 4px; color: var(--nav-muted); }
+.pinory-design .app-list-state { opacity: 0; background: transparent; border: 0; }
+.pinory-design .app-list-row:hover .app-list-state,
+.pinory-design .app-list-row:focus-within .app-list-state { opacity: 1; }
+.pinory-design .apps-view-icon-item { min-height: 76px; flex-direction: column; justify-content: center; border-left: 0; }
+.pinory-design .apps-view-icon-item .app-list-item { height: 76px; flex-direction: column; justify-content: center; gap: 3px; padding: 4px; text-align: center; }
+.pinory-design .apps-view-icon-item .app-list-copy { display: block; max-width: 100%; }
+.pinory-design .apps-view-icon-item .app-list-label { display: block; font-size: 10px; }
+.pinory-design .apps-view-icon-item .app-list-caption { display: none; }
+
+.pinory-design .composer-input-row { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: stretch; }
+.pinory-design .composer-body { display: grid; min-width: 0; flex: 1; gap: 7px; padding: 7px 10px 4px; }
+.pinory-design .composer-submit-column { display: flex; flex: 0 0 auto; flex-direction: row; align-items: center; justify-content: flex-end; gap: 6px; padding: 7px 10px 4px 0; }
+.pinory-design .voice-controls { display: flex; align-items: center; gap: 2px; }
+.pinory-design .voice-control-button { display: inline-flex; width: 28px; height: 28px; align-items: center; justify-content: center; color: var(--skin-muted); background: transparent; border: 0; border-radius: 6px; }
+.pinory-design .voice-control-button:hover { background: color-mix(in srgb, var(--skin-accent) 10%, transparent); }
+.pinory-design .send-button { height: 32px; min-width: 58px; padding: 0 14px; color: #fff; background: var(--skin-accent); border: 1px solid var(--skin-accent); border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.pinory-design .send-button:hover { background: #244f9f; }
+.pinory-design .send-button:disabled { color: #8d989f; background: #dce5ea; cursor: not-allowed; }
+.pinory-design .composer-footer { min-width: 0; padding: 4px 6px; border-top: 1px solid var(--skin-line); }
+.pinory-design .composer-footer .composer-tools > button { height: 28px; padding-inline: 6px; border: 0; background: transparent; color: var(--nav-muted); border-radius: 6px; font-size: 12px; }
+.pinory-design .composer-footer .composer-tools > button:hover { background: rgba(255, 255, 255, .08); color: #f5f9ff; }
+.pinory-design .composer-footer .composer-tools > button:first-of-type,
+.pinory-design .composer-footer .composer-tools > button:nth-of-type(2) { width: 28px; padding: 0; }
+.pinory-design .composer-footer .composer-tools > button svg { width: 16px; height: 16px; }
+@media (max-width: 1023px) {
+  .pinory-design .pinory-sidebar { transform: translateX(-100%); visibility: hidden; }
+  .pinory-design .pinory-sidebar.is-mobile-open { transform: translateX(0); visibility: visible; }
+  .pinory-design .sidebar-top { grid-template-columns: minmax(0, 1fr) 56px 32px 32px; column-gap: 8px; }
+  .pinory-design .sidebar-close-button { display: inline-flex; }
+}
+
+.pinory-design .pinory-chat { padding: 0 18px 12px; }
+.pinory-design .has-app-chat .pinory-chat { padding: 0 10px 10px; }
+.pinory-design .has-app-chat .pinory-app-chat-tabs,
+.pinory-design .has-app-chat .pinory-app-chat-topbar { margin-inline: -10px; }
+.pinory-design .has-app-chat .pinory-thread { padding: 10px; }

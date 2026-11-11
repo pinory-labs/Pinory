@@ -1,0 +1,359 @@
+[
+    {
+        "Id": "e4e99c290eb20ecd38bfda885205d41eb75e178758dab61ceef5879e0a8925da",
+        "Created": "2026-11-10T10:15:47.311051231Z",
+        "Path": "/bin/sh",
+        "Args": [
+            "-c",
+            "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
+        ],
+        "State": {
+            "Status": "running",
+            "Running": true,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 27600,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-11-10T10:15:48.016530375Z",
+            "FinishedAt": "0001-01-01T00:00:00Z"
+        },
+        "Image": "sha256:f3f3331934b645d7d4fd7589c2ef40e88239b1e9f441c0ae48a45b1461fefd98",
+        "ResolvConfPath": "/var/lib/docker/containers/e4e99c290eb20ecd38bfda885205d41eb75e178758dab61ceef5879e0a8925da/resolv.conf",
+        "HostnamePath": "/var/lib/docker/containers/e4e99c290eb20ecd38bfda885205d41eb75e178758dab61ceef5879e0a8925da/hostname",
+        "HostsPath": "/var/lib/docker/containers/e4e99c290eb20ecd38bfda885205d41eb75e178758dab61ceef5879e0a8925da/hosts",
+        "LogPath": "/var/lib/docker/containers/e4e99c290eb20ecd38bfda885205d41eb75e178758dab61ceef5879e0a8925da/e4e99c290eb20ecd38bfda885205d41eb75e178758dab61ceef5879e0a8925da-json.log",
+        "Name": "/pinory-daa0613f-64ee276982be4a0d93e8",
+        "RestartCount": 0,
+        "Driver": "overlayfs",
+        "Platform": "linux",
+        "MountLabel": "",
+        "ProcessLabel": "",
+        "AppArmorProfile": "",
+        "ExecIDs": null,
+        "HostConfig": {
+            "Binds": null,
+            "ContainerIDFile": "",
+            "LogConfig": {
+                "Type": "json-file",
+                "Config": {}
+            },
+            "NetworkMode": "pinory-daa0613f-shared-net",
+            "PortBindings": {},
+            "RestartPolicy": {
+                "Name": "no",
+                "MaximumRetryCount": 0
+            },
+            "AutoRemove": false,
+            "VolumeDriver": "",
+            "VolumesFrom": null,
+            "ConsoleSize": [
+                0,
+                0
+            ],
+            "CapAdd": [
+                "CAP_CHOWN"
+            ],
+            "CapDrop": [
+                "ALL"
+            ],
+            "CgroupnsMode": "private",
+            "Dns": null,
+            "DnsOptions": [],
+            "DnsSearch": [],
+            "ExtraHosts": null,
+            "GroupAdd": null,
+            "IpcMode": "private",
+            "Cgroup": "",
+            "Links": null,
+            "OomScoreAdj": 0,
+            "PidMode": "",
+            "Privileged": false,
+            "PublishAllPorts": false,
+            "ReadonlyRootfs": true,
+            "SecurityOpt": [
+                "no-new-privileges",
+                "seccomp=unconfined"
+            ],
+            "Tmpfs": {
+                "/tmp": "rw,noexec,nosuid,nodev"
+            },
+            "UTSMode": "",
+            "UsernsMode": "",
+            "ShmSize": 536870912,
+            "Runtime": "runc",
+            "Isolation": "",
+            "CpuShares": 0,
+            "Memory": 0,
+            "NanoCpus": 0,
+            "CgroupParent": "",
+            "BlkioWeight": 0,
+            "BlkioWeightDevice": [],
+            "BlkioDeviceReadBps": [],
+            "BlkioDeviceWriteBps": [],
+            "BlkioDeviceReadIOps": [],
+            "BlkioDeviceWriteIOps": [],
+            "CpuPeriod": 0,
+            "CpuQuota": 0,
+            "CpuRealtimePeriod": 0,
+            "CpuRealtimeRuntime": 0,
+            "CpusetCpus": "",
+            "CpusetMems": "",
+            "Devices": [],
+            "DeviceCgroupRules": null,
+            "DeviceRequests": null,
+            "MemoryReservation": 0,
+            "MemorySwap": 0,
+            "MemorySwappiness": null,
+            "OomKillDisable": null,
+            "PidsLimit": 1024,
+            "Ulimits": [],
+            "CpuCount": 0,
+            "CpuPercent": 0,
+            "IOMaximumIOps": 0,
+            "IOMaximumBandwidth": 0,
+            "Mounts": [
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/f/Pinory/docs",
+                    "Target": "/pinory/docs",
+                    "ReadOnly": true
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/f/Pinory/resources/extension-runtime",
+                    "Target": "/pinory/extension-runtime",
+                    "ReadOnly": true
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/f/Pinory/userdata/runtime-home/Temp/pinory-app-reload-b7ERco/home/.pi",
+                    "Target": "/pinory/global-agent"
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/f/Pinory/resources",
+                    "Target": "/pinory/resources",
+                    "ReadOnly": true
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/f/Pinory/runtime",
+                    "Target": "/pinory/runtime",
+                    "ReadOnly": true
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/f/Pinory/resources/extension-runtime",
+                    "Target": "/pinory/sdk",
+                    "ReadOnly": true
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/f/Pinory/runtime",
+                    "Target": "/pinory/shared-runtime",
+                    "ReadOnly": true
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/f/Pinory/build/server",
+                    "Target": "/pinory/worker",
+                    "ReadOnly": true
+                },
+                {
+                    "Type": "bind",
+                    "Source": "/mnt/f/Pinory/userdata/runtime-home/Temp/pinory-app-reload-b7ERco/recipient",
+                    "Target": "/workspace"
+                },
+                {
+                    "Type": "volume",
+                    "Source": "pinory-extension-data-daa0613f-64ee276982be4a0d93e8",
+                    "Target": "/pinory/extension-data"
+                }
+            ],
+            "MaskedPaths": [
+                "/proc/acpi",
+                "/proc/asound",
+                "/proc/interrupts",
+                "/proc/kcore",
+                "/proc/keys",
+                "/proc/latency_stats",
+                "/proc/sched_debug",
+                "/proc/scsi",
+                "/proc/timer_list",
+                "/proc/timer_stats",
+                "/sys/devices/virtual/powercap",
+                "/sys/firmware"
+            ],
+            "ReadonlyPaths": [
+                "/proc/bus",
+                "/proc/fs",
+                "/proc/irq",
+                "/proc/sys",
+                "/proc/sysrq-trigger"
+            ],
+            "Init": true
+        },
+        "Storage": {
+            "RootFS": {
+                "Snapshot": {
+                    "Name": "overlayfs"
+                }
+            }
+        },
+        "Mounts": [
+            {
+                "Type": "bind",
+                "Source": "/mnt/f/Pinory/resources/extension-runtime",
+                "Destination": "/pinory/sdk",
+                "Mode": "",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/mnt/f/Pinory/runtime",
+                "Destination": "/pinory/shared-runtime",
+                "Mode": "",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/mnt/f/Pinory/userdata/runtime-home/Temp/pinory-app-reload-b7ERco/recipient",
+                "Destination": "/workspace",
+                "Mode": "",
+                "RW": true,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/mnt/f/Pinory/docs",
+                "Destination": "/pinory/docs",
+                "Mode": "",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/mnt/f/Pinory/userdata/runtime-home/Temp/pinory-app-reload-b7ERco/home/.pi",
+                "Destination": "/pinory/global-agent",
+                "Mode": "",
+                "RW": true,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/mnt/f/Pinory/runtime",
+                "Destination": "/pinory/runtime",
+                "Mode": "",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/mnt/f/Pinory/build/server",
+                "Destination": "/pinory/worker",
+                "Mode": "",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "volume",
+                "Name": "pinory-extension-data-daa0613f-64ee276982be4a0d93e8",
+                "Source": "/var/lib/docker/volumes/pinory-extension-data-daa0613f-64ee276982be4a0d93e8/_data",
+                "Destination": "/pinory/extension-data",
+                "Driver": "local",
+                "Mode": "z",
+                "RW": true,
+                "Propagation": ""
+            },
+            {
+                "Type": "bind",
+                "Source": "/mnt/f/Pinory/resources/extension-runtime",
+                "Destination": "/pinory/extension-runtime",
+                "Mode": "",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/mnt/f/Pinory/resources",
+                "Destination": "/pinory/resources",
+                "Mode": "",
+                "RW": false,
+                "Propagation": "rprivate"
+            }
+        ],
+        "Config": {
+            "Hostname": "e4e99c290eb2",
+            "Domainname": "",
+            "User": "65532:65532",
+            "AttachStdin": false,
+            "AttachStdout": true,
+            "AttachStderr": true,
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            ],
+            "Cmd": [
+                "-c",
+                "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"
+            ],
+            "Image": "pinory-security-runner:supervisor-v4",
+            "Volumes": null,
+            "WorkingDir": "/workspace",
+            "Entrypoint": [
+                "/bin/sh"
+            ],
+            "Labels": {
+                "com.pinory.boundary": "92bf514b0dc3675b12cf",
+                "com.pinory.installation": "daa0613f57dcdd6a82d5",
+                "com.pinory.owner": "4e96af57",
+                "com.pinory.project": "64ee276982be4a0d93e8",
+                "com.pinory.runtime": "8c08441822aa7aa55875",
+                "io.pinory.supervisor": "4"
+            }
+        },
+        "NetworkSettings": {
+            "SandboxID": "5f6f36485bf64bb3d5762f0dae5795753ad78810401fb60dabd8797b14d71f45",
+            "SandboxKey": "/var/run/docker/netns/5f6f36485bf6",
+            "Ports": {},
+            "Networks": {
+                "pinory-daa0613f-shared-net": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "7f4cc30a7cd460108f8df7aa592cb80e6affa61208d3d09585388dd58dc958a1",
+                    "EndpointID": "e5f10d3db1ed382fbb875ae1bcc9da3407351d214b48a3b96e20019a5eecfd2e",
+                    "Gateway": "172.19.0.1",
+                    "IPAddress": "172.19.0.2",
+                    "MacAddress": "7e:d0:ee:f1:e3:9f",
+                    "IPPrefixLen": 16,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": [
+                        "pinory-daa0613f-64ee276982be4a0d93e8",
+                        "e4e99c290eb2"
+                    ]
+                }
+            }
+        },
+        "ImageManifestDescriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:804ed3a89aa71ea798f72c77d917bd32b85719ad692a86886d4cd2ee9645c676",
+            "size": 1432,
+            "platform": {
+                "architecture": "amd64",
+                "os": "linux"
+            }
+        }
+    }
+]

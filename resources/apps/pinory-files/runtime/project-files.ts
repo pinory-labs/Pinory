@@ -7,12 +7,13 @@ import {
   rmSync,
   statSync,
   writeFileSync,
-  type Dirent
+  type Dirent, type Stats
 } from "node:fs";
 import { basename, dirname, extname, relative, resolve } from "node:path";
 import { isSameOrInsideDirectory, pathKey } from "../../../extension-runtime/path.ts";
 import { serverFilePath, fileReference } from "../../../extension-runtime/server-files.ts";
 import type { ProjectDirectoryPage as UiProjectDirectoryPage, ProjectFile as UiProjectFile, ProjectSearchResult as UiProjectSearchResult } from "../ui/types.ts";
+import { appDirectoryPages } from './directory-pages.ts';
 
 const defaultDirectoryPageSize = 200;
 const maximumDirectoryPageSize = 500;
@@ -22,7 +23,7 @@ const maximumSearchTimeMs = 500;
 const ignoredSearchDirectories = new Set([".git", "node_modules", "runtime", "userdata", "dist", ".vite"]);
 
 export type ProjectDirectoryOptions = {
-  cursor?: number;
+  cursor?: string;
   limit?: number;
   showHidden?: boolean;
 };
@@ -42,17 +43,16 @@ export function listProjectDirectory(
   if (!statSync(directory).isDirectory()) throw new Error("Path is not a directory");
   const normalizedPath = projectRelativePath(projectDir, directory);
   const showHidden = options.showHidden === true;
-  const offset = clampInteger(options.cursor, 0, Number.MAX_SAFE_INTEGER, 0);
   const limit = clampInteger(options.limit, 1, maximumDirectoryPageSize, defaultDirectoryPageSize);
-  const entries = readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => !entry.isSymbolicLink() && (showHidden || !isHiddenEntry(entry.name)))
-    .sort(compareDirectoryEntries);
-  const page = entries.slice(offset, offset + limit).map((entry) => projectFileFromEntry(projectDir, directory, entry));
-  const nextOffset = offset + page.length;
+  const page = appDirectoryPages.read(resolve(projectDir), directory, { cursor: options.cursor, limit, showHidden });
+  const entries: UiProjectFile[] = page.entries.map(entry => ({ name: entry.name, type: entry.directory ? 'folder' : 'file',
+    path: projectRelativePath(projectDir, resolve(directory, entry.name)), depth: 0, size: entry.size, modifiedAt: entry.modifiedAt,
+    extension: entry.directory ? '' : extname(entry.name).toLowerCase(), hidden: isHiddenEntry(entry.name), canWrite: true, canDelete: true, hasChildren: entry.directory }));
+  entries.sort((a,b) => Number(b.type === 'folder') - Number(a.type === 'folder') || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
   return {
     path: normalizedPath,
-    entries: page,
-    ...(nextOffset < entries.length ? { nextCursor: String(nextOffset) } : {})
+    entries,
+    ...(page.nextCursor ? { nextCursor: page.nextCursor } : {})
   };
 }
 
@@ -239,13 +239,13 @@ export function assertProjectPathWritable(projectDir: string, filePath: string):
   assertLexicallyInsideProject(projectDir, filePath);
 }
 
-function projectFileFromEntry(projectDir: string, directory: string, entry: Dirent): UiProjectFile {
+function projectFileFromEntry(projectDir: string, directory: string, entry: Pick<Dirent, 'name' | 'isDirectory' | 'isSymbolicLink'>, knownStats?: Stats): UiProjectFile {
   const path = resolve(directory, entry.name);
   const symbolicLink = entry.isSymbolicLink();
   const type: UiProjectFile["type"] = symbolicLink ? "symlink" : entry.isDirectory() ? "folder" : "file";
   let stats;
   try {
-    stats = lstatSync(path);
+    stats = knownStats ?? lstatSync(path);
   } catch {
     stats = undefined;
   }
@@ -266,10 +266,9 @@ function projectFileFromEntry(projectDir: string, directory: string, entry: Dire
 }
 
 export function projectFileFromPath(projectDir: string, path: string): UiProjectFile {
-  const parent = dirname(path);
-  const entry = readdirSync(parent, { withFileTypes: true }).find((candidate) => candidate.name === basename(path));
-  if (!entry) throw new Error("Path does not exist");
-  return projectFileFromEntry(projectDir, parent, entry);
+  const stat = lstatSync(path);
+  return projectFileFromEntry(projectDir, dirname(path), { name: basename(path),
+    isDirectory: () => stat.isDirectory(), isSymbolicLink: () => stat.isSymbolicLink() }, stat);
 }
 
 function prepareProjectEntries(

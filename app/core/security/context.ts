@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ExecutionConstraints, PrincipalRef } from "./types.ts";
+import { currentRequestIdentity, withRequestIdentity, type RequestIdentity } from "../request-identity.ts";
 
 export type SecurityExecutionContext = {
   projectDir: string;
+  agentId?: string;
   sessionId?: string;
   taskId?: string;
   background?: boolean;
@@ -20,9 +22,17 @@ export type SecurityExecutionContext = {
   collaborationBranchId?: string;
   /** Host-owned project task lease propagated through nested extension calls. */
   projectTaskId?: string;
+  /** Host-only authenticated caller, retained per call rather than per Worker. */
+  requestIdentity?: RequestIdentity;
 };
 const executionContext = new AsyncLocalStorage<SecurityExecutionContext>();
 export function currentSecurityContext(): SecurityExecutionContext | undefined { return executionContext.getStore(); }
 export function withSecurityContext<T>(context: SecurityExecutionContext, run: () => T): T {
-  return executionContext.run(context, run);
+  const captured = captureSecurityContext(context);
+  return withRequestIdentity(captured.requestIdentity, () => executionContext.run(captured, run));
+}
+
+/** Capture before asynchronous dispatch; never reconstruct authority from Worker messages. */
+export function captureSecurityContext(context: SecurityExecutionContext): SecurityExecutionContext {
+  return { ...context, requestIdentity: context.requestIdentity ?? currentRequestIdentity() };
 }

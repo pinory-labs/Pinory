@@ -18,7 +18,7 @@ test('real scheduled module serves two projects with isolated identity, locks an
     export function register() {};
     export async function run({context,body}) { const host=context.pinory; const lease=await host.locks.acquire('state');
       try { const command=await host.security.runCommand({executable:process.execPath,arguments:['-e','process.stdout.write(process.cwd())'],cwd:'.'});
-        await new Promise(r=>setTimeout(r,30));writeFileSync(join(host.data.default,'result.json'),JSON.stringify({cwd:host.cwd,commandCwd:command.stdout,project:context.projectDir,payload:body.payload})); }
+        await new Promise(r=>setTimeout(r,30));writeFileSync(join(host.data.default,'result.json'),JSON.stringify({cwd:process.cwd(),hostCwd:host.cwd,commandCwd:command.stdout,project:context.projectDir,payload:body.payload})); }
       finally { await host.locks.release(lease); } return {nextRunAt:null}; }`);
   const bg = await import('./extension-background.ts');
   const modules = await import('./extension-module-host.ts');
@@ -31,7 +31,14 @@ test('real scheduled module serves two projects with isolated identity, locks an
     const resource = discoverExtensionResources({cwd:projects[0],agentDir:join(root,'home/.pi'),kind:'app',includeDisabled:true}).find(r=>r.manifest.id==='bg-fixture');
     assert.ok(resource?.enabled, JSON.stringify(resource));
     await bg.startExtensionBackground();
-    for (const [i, projectDir] of projects.entries()) await bg.scheduleExtensionBackground({ projectDir, extensionId: 'bg-fixture', extensionKind: 'app' }, { serviceId: 'work', planId: 'once', dueAt: Date.now(), payload: { index: i } });
+    const disabled = join(root, 'background-disabled');
+    mkdirSync(join(disabled, '.pi'), { recursive: true });
+    writeFileSync(join(disabled, '.pi/settings.json'), JSON.stringify({ apps: { entries: { 'bg-fixture': { backgroundEnabled: false } } } }));
+    const { getPinoryHostApi } = await import('../../resources/extension-runtime/pinory-host.ts');
+    assert.deepEqual(await getPinoryHostApi('bg-fixture', disabled, 'app').background.schedule({ serviceId: 'work', planId: 'never' }),
+      { scheduled: false, reasonCode: 'BACKGROUND_DISABLED' });
+    assert.equal(existsSync(join(disabled, '.pi/pinory/background.sqlite')), false, 'disabled scheduling must not create a plan database');
+    for (const [i, projectDir] of projects.entries()) assert.deepEqual(await bg.scheduleExtensionBackground({ projectDir, extensionId: 'bg-fixture', extensionKind: 'app' }, { serviceId: 'work', planId: 'once', dueAt: Date.now(), payload: { index: i } }), { scheduled: true });
     const files = projects.map(dir => join(dir, '.pi/data/app.bg-fixture/result.json'));
     const end = Date.now() + 15000;
     while (!files.every(existsSync)) {
@@ -45,8 +52,8 @@ test('real scheduled module serves two projects with isolated identity, locks an
       }
       await delay(25);
     }
-    for (const [i, file] of files.entries()) { const value=JSON.parse(readFileSync(file,'utf8'));assert.equal(value.cwd,projects[i]);assert.equal(value.commandCwd,projects[i]);assert.equal(value.project,projects[i]);assert.deepEqual(value.payload,{index:i}); }
-    assert.equal(modules.extensionModuleStatus(pkg).instances.length, 1, 'compatible projects share the scheduled worker');
+    for (const [i, file] of files.entries()) { const value=JSON.parse(readFileSync(file,'utf8'));assert.equal(value.cwd,projects[i]);assert.equal(value.hostCwd,projects[i]);assert.equal(value.commandCwd,projects[i]);assert.equal(value.project,projects[i]);assert.deepEqual(value.payload,{index:i}); }
+    assert.equal(modules.extensionModuleStatus(pkg).instances.length, 2, 'each project owns its scheduled worker');
     await bg.removeExtensionBackground({ projectDir: projects[0] });
   } finally { await bg.stopExtensionBackground(); await modules.disposeExtensionModules(); }
 });
@@ -54,15 +61,15 @@ test('real scheduled module serves two projects with isolated identity, locks an
 test('published scheduled plugin example registers, executes and cancels without any MCP connection', { timeout: 20000 }, async () => {
   const projectDir = join(root, 'example'), packagePath = join(projectDir, '.pi/extensions/scheduled-example');
   cpSync(new URL('../../docs/examples/scheduled-plugin/', import.meta.url), packagePath, { recursive: true });
-  writeFileSync(join(projectDir, '.pi/settings.json'), JSON.stringify({ pinory: { approvalMode: 'trusted' },
+  writeFileSync(join(projectDir, '.pi/settings.json'), JSON.stringify({
     plugins: { entries: { 'scheduled-example': { enabled: true, backgroundEnabled: true, config: { intervalSeconds: 1 } } } } }));
   const { writeProjectRuntimeSettings } = await import('./project-settings.ts');
-  writeProjectRuntimeSettings(projectDir, { executionMode: 'host-unrestricted' });
+  writeProjectRuntimeSettings(projectDir, { executionMode: 'host-unrestricted', approvalMode: 'trusted' });
   const bg = await import('./extension-background.ts'), modules = await import('./extension-module-host.ts');
   try {
     await bg.startExtensionBackground();
     await modules.callExtensionModuleJson({ projectDir, packagePath, extensionId: 'scheduled-example', extensionKind: 'plugin',
-      entry: join(packagePath, 'background.mjs'), handler: 'register', mode: 'json', sharedBackground: true,
+      entry: join(packagePath, 'background.mjs'), handler: 'register', mode: 'json',
       context: { projectDir, background: true } }, {});
     const file = join(projectDir, '.pi/data/plugin.scheduled-example/example.json'), deadline = Date.now() + 10_000;
     while (!existsSync(file)) { assert.ok(Date.now() < deadline, 'documented example must run'); await delay(25); }
@@ -76,7 +83,9 @@ test('published scheduled plugin example registers, executes and cancels without
 test('removing a project during registration leaves no resurrected plan or repair', { timeout: 20000 }, async t => {
   const projectDir=join(root,'registration-race'),packagePath=join(projectDir,'.pi/extensions/scheduled-example');
   cpSync(new URL('../../docs/examples/scheduled-plugin/',import.meta.url),packagePath,{recursive:true});
-  writeFileSync(join(projectDir,'.pi/settings.json'),JSON.stringify({pinory:{approvalMode:'trusted'},plugins:{entries:{'scheduled-example':{enabled:true,backgroundEnabled:true}}}}));
+  const {writeProjectRuntimeSettings}=await import('./project-settings.ts');
+  writeProjectRuntimeSettings(projectDir,{approvalMode:'trusted',executionMode:'host-unrestricted'});
+  writeFileSync(join(projectDir,'.pi/settings.json'),JSON.stringify({plugins:{entries:{'scheduled-example':{enabled:true,backgroundEnabled:true}}}}));
   const bg=await import('./extension-background.ts'),{BackgroundStorage}=await import('./extension-background-storage.ts');
   const {projectBackgroundDb}=await import('./paths.ts');
   let release,entered;const gate=new Promise(resolve=>{release=resolve}),started=new Promise(resolve=>{entered=resolve});

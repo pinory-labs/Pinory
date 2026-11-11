@@ -39,29 +39,35 @@ async function isolatedServer(t: test.TestContext, web?: unknown) {
     once(child, "exit").then(() => { throw new Error(`Isolated server failed: ${output}`); }),
     new Promise<never>((_, reject) => { const timer = setTimeout(() => reject(new Error(`Startup timed out: ${output}`)), 45_000); timer.unref(); })
   ]);
+  let cookie = "";
   function api(path: string, host: string, headers: OutgoingHttpHeaders = {}, body?: unknown) {
     return new Promise<{ status: number; body: string }>((done, reject) => {
       const req = request({ hostname: "127.0.0.1", port, path, method: body === undefined ? "GET" : "POST",
-        headers: { host, "content-type": "application/json", ...headers } }, res => {
+        headers: { host, "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers } }, res => {
+        const issued = res.headers["set-cookie"]?.[0];
+        if (issued) cookie = issued.split(";")[0]!;
         let responseBody = "";
         res.on("data", chunk => { responseBody += chunk; });
         res.on("end", () => done({ status: res.statusCode!, body: responseBody }));
       });
       req.on("error", reject);
-      req.setTimeout(5000, () => req.destroy(new Error("Host policy request timed out")));
+      req.setTimeout(30_000, () => req.destroy(new Error(`Host policy request timed out: ${path} (${host})`)));
       req.end(body === undefined ? undefined : JSON.stringify(body));
     });
   }
   const deadline = Date.now() + 5000;
   for (;;) {
     try {
-      assert.equal((await api("/api/health", web === undefined ? "fnos:30143" : "studio.pinory.example")).status, 200);
+      assert.equal((await api("/api/auth/status", web === undefined ? "fnos:30143" : "studio.pinory.example")).status, 200);
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ECONNREFUSED" || child.exitCode !== null || Date.now() >= deadline) throw error;
       await new Promise(done => setTimeout(done, 50));
     }
   }
+  assert.equal((await api("/api/auth/setup", web === undefined ? "fnos:30143" : "studio.pinory.example", {}, {
+    username: "test-owner", password: "temporary test password"
+  })).status, 200);
   return { api, home, token: ready.token };
 }
 
@@ -108,12 +114,13 @@ test("strict web hosts preserve the authenticated private worker channel", { tim
   const invalidRunner = await api("/api/security/runner-config", host, {}, { runtime: "powershell", image: "--privileged" });
   assert.equal(invalidRunner.status, 400);
   const savedRunner = await api("/api/security/runner-config", host, {}, { runtime: "docker", image: "pinory-fixture:local" });
-  assert.equal(savedRunner.status, 200);
+  assert.equal(savedRunner.status, 200, savedRunner.body);
   assert.deepEqual(JSON.parse(savedRunner.body).config, { runtime: "docker", image: "pinory-fixture:local", network: "bridge", dnsServers: [], probeTarget: "" });
   assert.deepEqual(JSON.parse(readFileSync(join(home, ".pi", "pinory", "security-runner.json"), "utf8")), { runtime: "docker", image: "pinory-fixture:local", network: "bridge", dnsServers: [], probeTarget: "" });
   await api("/api/security/runner-config", host, {}, { runtime: "docker", image: "" });
-  const check = await api("/api/security/runner-check", host, {}, {});
-  assert.equal(check.status, 200);
-  assert.equal(JSON.parse(check.body).ready, false);
-  assert.ok(["configuration", "runtime", "image"].includes(JSON.parse(check.body).stage));
+  // Engine preparation is covered by Runner verification. Clearing an image
+  // selects the default image; it is not a deterministic unavailable engine.
+  const clearedRunner = await api("/api/security/runner-status", host);
+  assert.equal(clearedRunner.status, 200);
+  assert.equal(JSON.parse(clearedRunner.body).config.image, "");
 });

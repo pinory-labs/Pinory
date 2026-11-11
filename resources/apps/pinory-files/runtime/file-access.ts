@@ -36,7 +36,7 @@ export async function searchFilesAuthorized(root: string, query: string, options
     if (scanned >= 20_000 || Date.now() - start > 1500) { truncated = true; break; }
     const path = pending.pop()!;
     try { await access(path); } catch (error) { if (error instanceof Error && error.name === "AbortError") throw error; continue; }
-    let cursor = 0;
+    let cursor: string | undefined;
     for (;;) {
       const page = listProjectDirectory(root, path, { cursor, limit: 500, showHidden: options.showHidden });
       for (const entry of page.entries) {
@@ -46,7 +46,7 @@ export async function searchFilesAuthorized(root: string, query: string, options
         if (entry.type === "folder" && ![".git", "node_modules", "runtime", "userdata", "dist", ".vite"].includes(entry.name)) pending.push(entry.path);
       }
       if (!page.nextCursor) break;
-      cursor = Number(page.nextCursor);
+      cursor = page.nextCursor;
     }
   }
   return { entries, scanned, truncated };

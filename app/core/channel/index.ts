@@ -12,6 +12,9 @@ import { authorizeExecutionAsync } from "../execution-policy.ts";
 import { getSecurityRuntime } from "../security/runtime.ts";
 import { ExecutionRunner, type AuthorizedExecution, type ManagedExecutionProcess } from "../security/runner.ts";
 import { currentSecurityContext } from "../security/context.ts";
+import { defaultProjectAgentId, inProjectAgent, resolveProjectAgent } from "../project-agents.ts";
+import { currentProjectAgent, withProjectAgent, type ProjectAgentContext } from "../agent-context.ts";
+import { projectAgentState } from "../agent-state.ts";
 
 export type ChannelRunRecord = Record<string, unknown>;
 
@@ -69,6 +72,7 @@ export type ChannelNotificationTarget = {
 
 export type ChannelTextReplyOptions = {
   cwd: string;
+  agentId?: string;
   channelId: string;
   participantId: string;
   prompt: string;
@@ -82,6 +86,7 @@ export type ChannelTextReplyOptions = {
 
 export type ChannelControlOptions = {
   cwd: string;
+  agentId?: string;
   channelId: string;
   participantId: string;
   timeoutMs: number;
@@ -124,6 +129,7 @@ type ChannelWorkerResponse = {
 type ChannelWorkerCommand = "prompt" | "compact";
 
 type PendingReply = {
+  owner: ProjectAgentContext;
   resolve: (reply: ChannelReply) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -286,12 +292,25 @@ export function appendChannelRun(dir: string, run: ChannelRunRecord): void {
   })}\n`, "utf8");
 }
 
+function channelAgentId(options: ChannelTextReplyOptions | ChannelControlOptions): string {
+  const project = resolveProjectAgent(options.cwd, options.agentId ?? defaultProjectAgentId(options.cwd));
+  if (!project.projectId) return project.agentId;
+  const sessionId = channelSessionId(options), db = projectAgentState(options.cwd);
+  const key = JSON.stringify(["channel", options.channelId, options.participantId, options.sessionPrefix ?? "", options.sessionScope ?? "", options.agentId ?? "default-route"]);
+  const bound = db.prepare("SELECT agent_id FROM bindings WHERE identity=?").get(key);
+  if (bound) return resolveProjectAgent(options.cwd, String(bound.agent_id)).agentId;
+  const id = resolveProjectAgent(options.cwd, options.agentId ?? defaultProjectAgentId(options.cwd)).agentId;
+  db.prepare("INSERT INTO bindings VALUES (?,?,?,1)").run(key, id, sessionId);
+  return id;
+}
 export async function runChannelTextReply(options: ChannelTextReplyOptions): Promise<string> {
   const reply = await runChannelReply(options);
   return reply.text;
 }
 
 export async function runChannelReply(options: ChannelTextReplyOptions): Promise<ChannelReply> {
+  const agentId = channelAgentId(options);
+  if (currentProjectAgent(options.cwd)?.agentId !== agentId) return inProjectAgent(options.cwd, agentId, () => runChannelReply({ ...options, agentId }));
   const modelPatterns = normalizeModelPatterns(options.modelPatterns);
   const attempts = modelPatterns.length > 0 ? modelPatterns : [undefined];
   const errors: string[] = [];
@@ -315,6 +334,8 @@ async function runChannelReplyAttempt(options: ChannelTextReplyOptions, modelPat
 }
 
 export async function runChannelCompact(options: ChannelControlOptions): Promise<string> {
+  const agentId = channelAgentId(options);
+  if (currentProjectAgent(options.cwd)?.agentId !== agentId) return inProjectAgent(options.cwd, agentId, () => runChannelCompact({ ...options, agentId }));
   const modelPatterns = normalizeModelPatterns(options.modelPatterns);
   const attempts = modelPatterns.length > 0 ? modelPatterns : [undefined];
   const errors: string[] = [];
@@ -334,6 +355,8 @@ export async function runChannelCompact(options: ChannelControlOptions): Promise
 }
 
 export async function resetChannelSession(options: ChannelControlOptions): Promise<boolean> {
+  const agentId = channelAgentId(options);
+  if (currentProjectAgent(options.cwd)?.agentId !== agentId) return inProjectAgent(options.cwd, agentId, () => resetChannelSession({ ...options, agentId }));
   shutdownChannelReplyWorkers(options.cwd, options.workerEnv);
   const sessionId = channelSessionId({
     cwd: options.cwd,
@@ -506,7 +529,8 @@ function sendChannelWorkerRequest(
       worker.pending.delete(id);
       void stopChannelReplyWorker(worker).then(() => rejectPromise(new Error("channel 回复超时")), rejectPromise);
     }, options.timeoutMs);
-    worker.pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer, sessionId });
+    const owner = currentProjectAgent(options.cwd) ?? resolveProjectAgent(options.cwd, channelAgentId(options));
+    worker.pending.set(id, { owner, resolve: resolvePromise, reject: rejectPromise, timer, sessionId });
     abort = () => {
       clearTimeout(timer); worker.pending.delete(id);
       // Only acknowledge cancellation after this managed process has exited.
@@ -519,6 +543,7 @@ function sendChannelWorkerRequest(
       id,
       command,
       cwd: options.cwd,
+      agentId: owner.agentId,
       sessionId,
       ...("prompt" in options ? { prompt: options.prompt, systemPrompt: options.systemPrompt } : {}),
       modelPattern
@@ -563,10 +588,11 @@ function handleChannelWorkerLine(worker: ChannelReplyWorker, line: string): void
   if (!pending) return;
 
   if (isRecord(response.event)) {
-    notifySessionRuntimeEvent({
+    const event = response.event;
+    withProjectAgent(pending.owner, () => notifySessionRuntimeEvent({
       sessionId: pending.sessionId,
-      event: response.event
-    });
+      event
+    }));
     return;
   }
 
@@ -575,7 +601,7 @@ function handleChannelWorkerLine(worker: ChannelReplyWorker, line: string): void
   scheduleChannelReplyWorkerIdle(worker);
 
   if (response.ok === true) {
-    notifySessionFileChanged({ sessionId: pending.sessionId, reason: "channel" });
+    withProjectAgent(pending.owner, () => notifySessionFileChanged({ sessionId: pending.sessionId, reason: "channel" }));
     pending.resolve({
       text: typeof response.text === "string" ? response.text : "",
       attachments: normalizeChannelAttachments(response.attachments)

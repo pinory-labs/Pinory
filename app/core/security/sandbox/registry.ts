@@ -55,22 +55,17 @@ export function resolveBackend(requested: RunnerBackend, constraints: ExecutionC
   if (requested !== "isolated-strict") { getSandboxAdapter(requested); return requested; }
   const selected = effectiveRunnerConfig().backend;
   if (selected && selected !== "auto") {
+    if (selected !== "container")
+      throw new RunnerUnavailableError(selected, "三端项目隔离统一使用 Docker 容器，请将隔离后端设为 container");
     const adapter = getSandboxAdapter(selected);
     if (!isStrictSandbox(selected)) throw new RunnerUnavailableError(selected, "项目要求隔离环境，此适配器无法提供文件和网络隔离");
     assertSandboxConstraints(adapter, constraints);
     return selected;
   }
-  const reasons: string[] = [];
-  for (const adapter of [...adapters.values()].sort((a, b) => a.priority - b.priority)) {
-    if (!isStrictSandbox(adapter.id) || !adapter.platforms.includes(process.platform)) continue;
-    if (adapter.requiresCwd && !cwd) { reasons.push(`${adapter.label}：未指定项目工作目录`); continue; }
-    try { assertSandboxConstraints(adapter, constraints); return adapter.id; }
-    catch (error) {
-      if (!(error instanceof RunnerUnavailableError)) throw error;
-      reasons.push(`${adapter.label}：${error.reason ?? adapter.setup}`);
-    }
-  }
-  throw new RunnerUnavailableError("isolated-strict", `没有可用的隔离环境。${reasons.length ? reasons.join("；") : "当前系统没有已接入的隔离环境"}。请按隔离环境设置中的说明准备后重新检测`);
+  const adapter = getSandboxAdapter("container");
+  if (adapter.requiresCwd && !cwd) throw new RunnerUnavailableError("container", "容器 Runner 要求指定项目工作目录");
+  assertSandboxConstraints(adapter, constraints);
+  return adapter.id;
 }
 
 export function getRunnerCapabilities(): RunnerCapability[] {
@@ -87,6 +82,6 @@ export function getRunnerCapabilities(): RunnerCapability[] {
   catch (error) { reason = error instanceof Error ? error.message : String(error); }
   return [...capabilities,
     { backend: "windows-sandbox", label: "Windows Sandbox", isolation: "sandbox", available: false, selectable: false, enforced: [], platforms: ["win32"], setup: "尚未接入 Windows Sandbox 虚拟桌面。", reason: "未实现此适配器" },
-    { backend: "isolated-strict", label: "自动选择隔离环境", isolation: "sandbox", available, selectable: false, enforced: ["workspace-boundary", "network-boundary"], platforms: ["win32", "darwin", "linux"], setup: "自动选择满足项目要求的隔离环境。", reason }
+    { backend: "isolated-strict", label: "Docker 容器隔离", isolation: "sandbox", available, selectable: false, enforced: ["workspace-boundary", "network-boundary"], platforms: ["win32", "darwin", "linux"], setup: "Windows、Linux 和 macOS 的项目隔离统一使用 Docker 容器。", reason }
   ];
 }

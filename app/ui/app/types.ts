@@ -1,8 +1,10 @@
 import type { ExecutionMode } from "../../shared/execution-mode.ts";
 import type { ApprovalMode } from "../../shared/permission-categories.ts";
+import type { ExtensionDataScope } from "../../shared/extension-scope.ts";
 import type { MediaTaskSummary } from "../../shared/media-task-summary";
+import type { ProjectAgent, WorkspaceShellPolicy } from "../../shared/agents.ts";
 
-export type SettingsPageKey = "modelManager" | "skillManager" | "general" | "permissions";
+export type SettingsPageKey = "modelManager" | "skillManager" | "account" | "appearance" | "agent" | "applications" | "permissions";
 
 export type DialogKey =
   | "newSession"
@@ -20,6 +22,7 @@ export type Project = {
 };
 
 export type Session = {
+  agentId?: string;
   id: string;
   projectId: string;
   title: string;
@@ -93,6 +96,7 @@ export type ResourceItem = {
   scope: "builtin" | "global" | "project";
   type: "skill" | "prompt" | "extension";
   path: string;
+  displayPath?: string;
   enabled: boolean;
   extensionLevel?: "system" | "global" | "project";
   canEnableGlobally?: boolean;
@@ -122,6 +126,7 @@ export type McpWorker = {
 
 export type PluginManifest = {
   id: string;
+  dataScopes?: ExtensionDataScope[];
   name?: string;
   description?: string;
   version?: string;
@@ -241,9 +246,12 @@ export type PluginConfigUiHint = import("../../shared/extension-config").Extensi
 export type PluginConfigState = import("../../shared/extension-config").ExtensionConfigState;
 
 export type SkillItem = {
+  ownerExtensionId?: string;
+  id: string;
   name: string;
   description: string;
   filePath: string;
+  displayPath?: string;
   baseDir: string;
   disableModelInvocation: boolean;
   sourceInfo: {
@@ -253,8 +261,9 @@ export type SkillItem = {
 };
 
 export type CapabilityItem = {
+  extensionKind?: "app" | "plugin";
   id: string;
-  kind: "skill" | "plugin" | "tool-set";
+  kind: "skill" | "plugin" | "app" | "tool-set";
   label: string;
   description: string;
   skillName?: string;
@@ -510,6 +519,7 @@ export type AgentState = {
 };
 
 export type SessionStats = {
+  cacheCoverage?: import("../../shared/cache-usage").CacheCoverage;
   cacheStatus?: import("../../shared/cache-usage").CacheStatus;
   sessionFile?: string;
   sessionId: string;
@@ -631,6 +641,7 @@ export type ChatMessageBlock =
   | ChatToolCallContent;
 
 export type ChatMessageUsage = {
+  cacheCoverage?: import("../../shared/cache-usage").CacheCoverage;
   cacheStatus?: import("../../shared/cache-usage").CacheStatus;
   input: number;
   output: number;
@@ -665,6 +676,9 @@ export type Attachment = {
 };
 
 export type BootstrapData = {
+  agents: ProjectAgent[];
+  agentId: string;
+  shellPolicy: WorkspaceShellPolicy;
   health: AgentHealth;
   projects: Project[];
   projectId: string;

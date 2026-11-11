@@ -62,15 +62,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\start-pinory.ps1 -De
 
 ## 登录
 
-本机访问 `127.0.0.1` / `localhost` 默认免登录。非本机访问默认使用 Token 登录，配置文件在：
+首次启动先设置本机所有者账号和密码（至少 6 个字符）。本机与远程访问都使用同一登录会话，没有默认账号、固定口令或本机免登录入口。身份、会话摘要和项目登记保存在：
 
 ```text
-userdata\.pi\web-auth.json
+userdata\.pi\pinory\control.sqlite
 ```
 
-`mode` 支持三种：`none`、`token`、`password`。`none` 表示非本机访问也不限制；`token` 使用明文 token；`password` 使用账号和密码哈希。
+从远程页面首次初始化时，还需输入 Pinory 所在机器上 `userdata/.pi/pinory/owner-setup-code` 中的一次性初始化码。直接在服务所在机器的回环地址访问可完成初始化；经代理访问仍需要初始化码。设置完成后该文件自动删除。
 
-远程登录状态通过持久 Cookie 保留 30 天，正常访问会自动续期。关闭浏览器、手机切到后台或服务重启后，使用同一浏览器和访问域名/IP 仍可保持登录。清除 Cookie、主动退出或超过 30 天没有访问时需要重新登录。认证接口暂时连接失败时显示“重试连接”，不会直接切换到登录表单。
+登录 Cookie 有效期为 30 天；关闭页面或重启服务不使它失效，主动退出、撤销设备会话或修改密码会使对应会话失效。设置中的“本机账号”可查看和撤销登录会话。临时网络断开不清空已打开的工作区。
+
+忘记密码时，在服务所在机器运行 `node build/tools/recover-owner.js`，按提示输入账号和新密码；此命令会撤销全部旧会话。命令使用与服务相同的 `PINORY_HOME`，默认是安装目录下的 `userdata`。身份库应连同整个用户数据目录一起备份；运行中的 SQLite 数据库不能只复制主文件而漏掉 WAL。
 
 ## 文档
 

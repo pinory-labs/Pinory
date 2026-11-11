@@ -1,33 +1,28 @@
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { pathKey } from "./path-utils.ts";
+import { projectAgentState, indexAgentSession } from "./agent-state.ts";
+import { defaultProjectAgentId, resolveProjectAgent } from "./project-agents.ts";
 
-type Owner = { projectDir: string; extensionId: string; extensionKind: "app" | "plugin" };
-export type AppSessionBinding = { file: string; sessionId: string; initialized: boolean };
-/** The business key is scoped by project and package, never by the selected host chat or view. */
+type Owner = { projectDir: string; extensionId: string; extensionKind: "app" | "plugin"; agentId?: string; installation?: string };
+export type AppSessionBinding = { projectDir: string; identity: string; agentId: string; sessionId: string; initialized: boolean };
+/** UI selection never changes the owner of a durable application conversation. */
 export function reserveAppAgentSession(owner: Owner, key: string): AppSessionBinding {
-  const identity = JSON.stringify([pathKey(owner.projectDir), owner.extensionKind, owner.extensionId, key]);
-  const dir = join(owner.projectDir, ".pi", "app-agent-sessions");
-  mkdirSync(dir, { recursive: true });
-  const file = join(dir, `${createHash("sha256").update(identity).digest("hex")}.json`);
-  const binding = { identity, sessionId: randomUUID(), initialized: false };
-  try { writeFileSync(file, JSON.stringify(binding), { flag: "wx" }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-  const saved = JSON.parse(readFileSync(file, "utf8"));
-  if (saved.identity !== identity || typeof saved.sessionId !== "string" || typeof saved.initialized !== "boolean") throw new Error("应用对话记录损坏");
-  return { file, sessionId: saved.sessionId, initialized: saved.initialized };
+  const route = JSON.stringify([pathKey(owner.projectDir), owner.extensionKind, owner.extensionId, owner.agentId ?? "default-route", key, owner.installation ? pathKey(owner.installation) : ""]);
+  const db = projectAgentState(owner.projectDir);
+  const existing = db.prepare("SELECT agent_id FROM bindings WHERE identity=?").get(route);
+  const agentId = resolveProjectAgent(owner.projectDir, existing ? String(existing.agent_id) : owner.agentId ?? defaultProjectAgentId(owner.projectDir)).agentId;
+  const identity = route;
+  db.prepare("INSERT OR IGNORE INTO bindings VALUES (?,?,?,0)").run(identity, agentId, randomUUID());
+  const saved = db.prepare("SELECT agent_id,session_id,initialized FROM bindings WHERE identity=?").get(identity)!;
+  indexAgentSession(owner.projectDir, agentId, String(saved.session_id), "app", owner.extensionId);
+  return { projectDir: owner.projectDir, identity, agentId, sessionId: String(saved.session_id), initialized: Boolean(saved.initialized) };
 }
 export function markAppAgentSessionInitialized(binding: AppSessionBinding): void {
-  if (!existsSync(binding.file)) throw new Error("应用对话记录丢失");
-  const saved = JSON.parse(readFileSync(binding.file, "utf8"));
-  if (saved.initialized) return;
-  const temporary = `${binding.file}.${randomUUID()}.tmp`;
-  writeFileSync(temporary, JSON.stringify({ ...saved, initialized: true }));
-  renameSync(temporary, binding.file);
+  const changed = projectAgentState(binding.projectDir).prepare("UPDATE bindings SET initialized=1 WHERE identity=? AND session_id=?").run(binding.identity, binding.sessionId);
+  if (!changed.changes) throw new Error("应用会话记录丢失");
 }
 export function appAgentSessionInitialized(binding: AppSessionBinding): boolean {
-  const saved = JSON.parse(readFileSync(binding.file, "utf8"));
-  if (saved.sessionId !== binding.sessionId || typeof saved.initialized !== "boolean") throw new Error("应用对话记录已改变");
-  return saved.initialized;
+  const saved = projectAgentState(binding.projectDir).prepare("SELECT initialized FROM bindings WHERE identity=? AND session_id=?").get(binding.identity, binding.sessionId);
+  if (!saved) throw new Error("应用会话记录已改变");
+  return Boolean(saved.initialized);
 }

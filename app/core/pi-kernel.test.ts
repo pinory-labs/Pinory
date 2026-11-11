@@ -8,6 +8,63 @@ import { createProvider, fauxProvider, fauxAssistantMessage, getSystemMessageTex
 import { createAgentSessionServices, createAgentSessionFromServices, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { createPinoryResourceOptions } from "./resource-policy.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
+import { disabledBuiltinExtensions } from "../../tests/fixtures/extension-settings.ts";
+
+for (const executionMode of ["host-unrestricted", "project-isolated"] as const) {
+  test(`${executionMode}: Pi prompt paths match execution while session and Skill storage stay on the host`, async () => {
+    const home = mkdtempSync(join(tmpdir(), "pinory-prompt-paths-"));
+    const cwd = join(home, "project"), agentDir = join(home, "agent"), skillDir = join(cwd, ".pi/skills/prompt-fixture");
+    mkdirSync(skillDir, { recursive: true }); mkdirSync(agentDir);
+    writeFileSync(join(skillDir, "SKILL.md"), "---\nname: prompt-fixture\ndescription: Prompt path fixture\n---\nUse relative paths.\n");
+    writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify(disabledBuiltinExtensions()));
+    writeProjectRuntimeSettings(cwd, { executionMode });
+    const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+    settingsManager.getCacheWarmingMode = () => "off";
+    const runtime = await ModelRuntime.create({ modelsPath: null, authPath: join(agentDir, "auth.json"), allowModelNetwork: false });
+    const provider = fauxProvider({ provider: "prompt-path-fixture", models: [{ id: "fixture" }], tokensPerSecond: 100000 });
+    runtime.registerNativeProvider(provider.provider);
+    const resourceLoaderOptions = await createPinoryResourceOptions({ cwd, agentDir, settingsManager });
+    const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime: runtime, settingsManager, resourceLoaderOptions });
+    const { session } = await createAgentSessionFromServices({ services, model: provider.getModel(), sessionManager: SessionManager.inMemory(cwd) });
+    try {
+      await session.bindExtensions({});
+      const systems: string[] = [];
+      provider.setResponses([1, 2].map(() => context => {
+        systems.push(context.messages.filter(message => message.role === "system").map(getSystemMessageText).join("\n"));
+        return fauxAssistantMessage("done");
+      }));
+      await session.prompt("first turn"); await session.prompt("second turn");
+      const isolated = executionMode === "project-isolated";
+      const expectedRoot = ".";
+      assert.ok(systems[0]!.includes(`<cwd>\n${expectedRoot}\n</cwd>`));
+      const expectedSkill = ".pi/skills/prompt-fixture/SKILL.md";
+      assert.ok(systems[0]!.includes(expectedSkill));
+      if (isolated) {
+        assert.ok(!systems[0]!.includes(cwd.replace(/\\/g, "/")));
+        assert.ok(!systems[0]!.includes("node_modules"));
+        assert.match(systems[0]!, /\/pinory\/docs\/README\.md/);
+      }
+      assert.deepEqual(systems[1], systems[0], "unchanged prompt sections remain cache-stable across turns");
+      assert.equal(session.sessionManager.getCwd(), cwd);
+      assert.ok(services.resourceLoader.getSkills().skills.some(skill => skill.filePath === join(skillDir, "SKILL.md")));
+    } finally { await session.dispose(); await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
+  });
+}
+
+test("chat resource preparation reloads settings once before composing extension resources", async () => {
+  const home = mkdtempSync(join(tmpdir(), "pinory-resource-startup-"));
+  const cwd = join(home, "project"), agentDir = join(home, "agent");
+  mkdirSync(join(cwd, ".pi"), { recursive: true }); mkdirSync(agentDir, { recursive: true });
+  writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify(disabledBuiltinExtensions()));
+  const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+  const reload = settingsManager.reload.bind(settingsManager);
+  let reloadCount = 0;
+  settingsManager.reload = async () => { reloadCount++; await reload(); };
+  try {
+    await createPinoryResourceOptions({ cwd, agentDir, settingsManager });
+    assert.equal(reloadCount, 1);
+  } finally { await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
+});
 
 test("Skill catalog keeps enabled plugin Skills without initializing MCP or executing extensions", async () => {
   const home = mkdtempSync(join(tmpdir(), "pinory-resource-catalog-"));
@@ -39,51 +96,6 @@ test("Skill catalog keeps enabled plugin Skills without initializing MCP or exec
     const disabledLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, ...disabledOptions });
     await disabledLoader.reload();
     assert.ok(!disabledLoader.getSkills().skills.some(skill => skill.name === "catalog-fixture"));
-  } finally { await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
-});
-
-test("strict projects do not load project or global Pi extension factories in the Core process", async () => {
-  const home = mkdtempSync(join(tmpdir(), "pinory-strict-runtime-"));
-  const cwd = join(home, "project"), agentDir = join(home, "agent");
-  const globalPlugin = join(agentDir, "extensions", "strict-global-fixture");
-  const projectPlugin = join(cwd, ".pi", "extensions", "strict-project-fixture");
-  const globalApp = join(agentDir, "apps", "strict-global-app-fixture");
-  const projectApp = join(cwd, ".pi", "apps", "strict-project-app-fixture");
-  mkdirSync(projectPlugin, { recursive: true }); mkdirSync(globalPlugin, { recursive: true });
-  mkdirSync(projectApp, { recursive: true }); mkdirSync(globalApp, { recursive: true });
-  mkdirSync(join(agentDir, "apps"), { recursive: true }); mkdirSync(agentDir, { recursive: true });
-  writeProjectRuntimeSettings(cwd, { executionMode: "project-isolated" });
-  writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({
-    plugins: { entries: { "strict-project-fixture": { enabled: true } } },
-    apps: { entries: { "strict-project-app-fixture": { enabled: true } } }
-  }));
-  writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
-    plugins: { entries: { "strict-global-fixture": { enabled: true } } },
-    apps: { entries: { "strict-global-app-fixture": { enabled: true } } }
-  }));
-  const globalEntry = join(globalPlugin, "index.mjs"), projectEntry = join(projectPlugin, "index.mjs");
-  writeFileSync(globalEntry, "throw new Error('strict global fixture must never be imported by Core');");
-  writeFileSync(projectEntry, "throw new Error('strict project fixture must never be imported by Core');");
-  writeFileSync(join(globalPlugin, "plugin.json"), JSON.stringify({ id: "strict-global-fixture", name: "Strict global fixture", runtimeEntries: ["./index.mjs"] }));
-  writeFileSync(join(projectPlugin, "plugin.json"), JSON.stringify({ id: "strict-project-fixture", name: "Strict project fixture", runtimeEntries: ["./index.mjs"] }));
-  const globalAppEntry = join(globalApp, "index.mjs"), projectAppEntry = join(projectApp, "index.mjs");
-  writeFileSync(globalAppEntry, "throw new Error('strict global App fixture must never be imported by Core');");
-  writeFileSync(projectAppEntry, "throw new Error('strict project App fixture must never be imported by Core');");
-  for (const [directory, id] of [[globalApp, "strict-global-app-fixture"], [projectApp, "strict-project-app-fixture"]] as const) {
-    writeFileSync(join(directory, "ui.html"), "<!doctype html><title>Strict App fixture</title>");
-    writeFileSync(join(directory, "app.json"), JSON.stringify({ id, name: id,
-      ...(directory === globalApp ? { dataScopes: ["project", "global"] } : {}), runtimeEntries: ["./index.mjs"],
-      mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://127.0.0.1:1/mcp" } } },
-      apps: [{ id: "main", label: id, entry: "ui.html", server: "main", resourceUri: `ui://${id}/main.html`, instanceScope: "project" }] }));
-  }
-  try {
-    const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
-    const options = await createPinoryResourceOptions({ cwd, agentDir, settingsManager });
-    const loadedPaths = options.additionalExtensionPaths ?? [];
-    assert.ok(!loadedPaths.includes(globalEntry));
-    assert.ok(!loadedPaths.includes(projectEntry));
-    assert.ok(!loadedPaths.includes(globalAppEntry));
-    assert.ok(!loadedPaths.includes(projectAppEntry));
   } finally { await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
 });
 

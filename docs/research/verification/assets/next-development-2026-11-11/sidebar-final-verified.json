@@ -1,0 +1,13 @@
+{
+  "checks": [
+    "App owns sharing form; save does not repeat listing; iframe and host navigation remain stable",
+    "Real compiled host and Files App continue opaque native directory cursors without overlap or replay",
+    "Pending invitation has no directory; accepted source groups by owner and edits original",
+    "Disconnect removes source from tree and invalidates an existing file reference",
+    "390px App dialog fits viewport without horizontal overflow"
+  ],
+  "errors": [],
+  "release": "E:/pinory-next-validation/20261111/release-independent",
+  "platform": "win32",
+  "scope": "Temporary compiled host + real Files App; Chromium responsive, not Safari/physical device"
+}

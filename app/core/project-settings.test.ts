@@ -13,7 +13,7 @@ test("project approval timeout defaults to one minute and persists per project",
   const saved = writeProjectRuntimeSettings(projectDir, { approvalTimeoutMs: 120_000 });
   assert.equal(saved.approvalTimeoutMs, 120_000);
   assert.equal(readProjectRuntimeSettings(projectDir).approvalTimeoutMs, 120_000);
-  assert.equal(JSON.parse(readFileSync(join(projectDir, ".pi", "settings.json"), "utf8")).pinory.approvalTimeoutMs, 120_000);
+  mkdirSync(join(projectDir, ".pi"), { recursive: true });
   writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ pinory: { approvalTimeoutMs: 120_000, unrelatedSetting: true } }));
   writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
   assert.equal(JSON.parse(readFileSync(join(projectDir, ".pi", "settings.json"), "utf8")).pinory.unrelatedSetting, true);
@@ -25,7 +25,7 @@ test("execution mode is host-owned and project settings cannot override it", () 
     mkdirSync(join(project, ".pi"));
     writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify({ pinory: { executionMode: "host-unrestricted", approvalMode: "manual" } }));
     assert.equal(readProjectRuntimeSettings(project).executionMode, "project-isolated");
-    assert.equal(readProjectRuntimeSettings(project).approvalMode, "manual");
+    assert.equal(readProjectRuntimeSettings(project).approvalMode, "smart");
     assert.equal(writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" }).executionMode, "host-unrestricted");
     assert.equal(writeProjectRuntimeSettings(project, { executionMode: "project-isolated" }).executionMode, "project-isolated");
     assert.throws(() => writeProjectRuntimeSettings(project, { executionMode: "invalid" as never }), /执行模式/);
@@ -40,6 +40,6 @@ test("project approval timeout rejects values outside the supported range", t =>
   assert.equal(isApprovalTimeoutMs(MIN_APPROVAL_TIMEOUT_MS - 1), false);
   assert.equal(isApprovalTimeoutMs(MAX_APPROVAL_TIMEOUT_MS + 1), false);
   assert.equal(isApprovalTimeoutMs(60_000.5), false);
-  assert.equal(writeProjectRuntimeSettings(projectDir, { approvalTimeoutMs: 1 }).approvalTimeoutMs, 60_000);
+  assert.throws(() => writeProjectRuntimeSettings(projectDir, { approvalTimeoutMs: 1 }), /审批等待时间/);
   assert.equal(readProjectRuntimeSettings(projectDir).approvalTimeoutMs, 60_000);
 });

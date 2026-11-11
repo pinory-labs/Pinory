@@ -1,7 +1,12 @@
-import { shallowRef } from "vue";
-
 // A UI refresh signal only. Authorization remains in the host's permission store.
-export const permissionChanges=shallowRef({projectId:'',revision:0});
-export function notifyPermissionChange(projectId:string){
-  permissionChanges.value={projectId,revision:permissionChanges.value.revision+1};
+type PermissionChange = { projectId: string; revision: number };
+let current: PermissionChange = { projectId: "", revision: 0 };
+const listeners = new Set<(change: PermissionChange) => void>();
+export function subscribePermissionChanges(listener: (change: PermissionChange) => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+export function notifyPermissionChange(projectId: string) {
+  current = { projectId, revision: current.revision + 1 };
+  for (const listener of listeners) listener(current);
 }

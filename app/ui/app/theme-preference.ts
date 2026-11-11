@@ -1,4 +1,5 @@
 import { readLocalStorage } from "./local-storage.ts";
+import { defaultUiTheme, uiThemeColorKeys, uiThemeCssVariables, type UiTheme as PinoryUiTheme } from "../../shared/ui-theme.ts";
 
 export type UiTheme = "light" | "dark";
 
@@ -29,9 +30,11 @@ export function persistThemePreference(theme: UiTheme): void {
   }
 }
 
-export function applyDocumentTheme(theme: UiTheme): void {
-  document.documentElement.dataset.theme = theme;
-  document.documentElement.style.colorScheme = theme;
+export function applyDocumentTheme(mode: UiTheme, theme: PinoryUiTheme = defaultUiTheme): void {
+  const root = document.documentElement;
+  root.dataset.theme = mode;
+  root.style.colorScheme = mode;
+  for (const key of uiThemeColorKeys) root.style.setProperty(uiThemeCssVariables[key], theme.colors[mode][key]);
   const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  themeColor?.setAttribute("content", theme === "dark" ? "#0f141d" : "#f7f8fa");
+  themeColor?.setAttribute("content", theme.colors[mode].canvas);
 }

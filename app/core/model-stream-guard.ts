@@ -57,7 +57,7 @@ export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
         await options?.onResponse?.(response, responseModel);
       },
       onProviderStreamEvent: async (event: unknown, eventModel: Model<string>) => {
-        timeline.provider();
+        timeline.provider(event);
         cacheReported ||= providerReportsCache(event);
         recordProviderStreamEvent(eventModel, options?.sessionId, event);
         await options?.onProviderStreamEvent?.(event, eventModel);

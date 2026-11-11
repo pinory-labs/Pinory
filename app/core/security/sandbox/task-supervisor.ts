@@ -17,9 +17,7 @@ export function supervisorMountTargetParents(target: string, maskedRoots: string
   return parents.reverse();
 }
 
-/** Build mount operations before entering the task namespace. Never create
- * placeholders in shared sources: readonly shares cannot supply them, and
- * writable shares must not acquire fake .pi or .git directories. */
+/** Build mount operations before entering the task namespace. */
 export function supervisorMountPlan(
   mounts: Array<{ source: string; target: string; access: "read" | "write" }>,
   hiddenPaths: string[],
@@ -29,16 +27,22 @@ export function supervisorMountPlan(
     lstatSync(path: string): { isDirectory(): boolean; isSymbolicLink(): boolean };
   }
 ): { arguments: string[]; sourcePaths: string[] } {
+  if (mounts.some(mount => ["/pinory/shared", "/pinory/host-roots"].some(root =>
+    mount.source === root || mount.source.startsWith(root + "/") || mount.target === root || mount.target.startsWith(root + "/"))))
+    throw new Error("Shared files must use the Core file service; host-root mounts are forbidden");
   const protectedMounts = new Map(mounts.map(mount => [mount.target, mount]));
-  for (const hidden of hiddenPaths) {
-    const boundary = mounts.filter(mount => hidden.startsWith(mount.target + "/"))
+  for (const protectedPath of new Set([...hiddenPaths, ...mounts.map(mount => mount.target)])) {
+    const boundary = mounts.filter(mount => protectedPath.startsWith(mount.target + "/"))
       .sort((a, b) => b.target.length - a.target.length)[0];
     if (!boundary || boundary.access !== "write") continue;
-    // A mask protects its own mountpoint, but Linux still permits renaming an
-    // ordinary ancestor directory. Pin intermediate ancestors as mountpoints
-    // too, so replacing .pi cannot redirect Core's authority-file path.
-    for (let target = hidden.slice(0, hidden.lastIndexOf("/")); target.length > boundary.target.length;
+    // A bind or mask protects its own mountpoint, but Linux permits renaming
+    // ordinary ancestors. Pin those ancestors even when project.configure
+    // exposes .pi: replacing it must not redirect an allocated data path.
+    for (let target = protectedPath.slice(0, protectedPath.lastIndexOf("/")); target.length > boundary.target.length;
       target = target.slice(0, target.lastIndexOf("/"))) {
+      // Descendants of a mask are synthetic directories. Binding their real
+      // sources back would reveal siblings that the mask deliberately hides.
+      if (hiddenPaths.some(hidden => target === hidden || target.startsWith(hidden + "/"))) continue;
       if (protectedMounts.has(target)) continue;
       const source = boundary.source + target.slice(boundary.target.length);
       if (!filesystem.existsSync(source)) continue;
@@ -51,29 +55,32 @@ export function supervisorMountPlan(
   const args: string[] = [];
   const masks = new Map<string, "directory" | "file">();
   for (const target of hiddenPaths) {
-    if (!target.startsWith("/pinory/shared/")) { masks.set(target, "directory"); continue; }
-    const mount = mounts.filter(item => target.startsWith(item.target + "/"))
+    const boundary = mounts.filter(mount => target === mount.target || target.startsWith(mount.target + "/"))
       .sort((a, b) => b.target.length - a.target.length)[0];
-    if (!mount) throw new Error("Shared private path has no authorized source: " + target);
-    try {
-      const entry = filesystem.lstatSync(mount.source + target.slice(mount.target.length));
-      if (entry.isSymbolicLink()) throw new Error("Shared private project state must not be a symbolic link: " + target);
-      masks.set(target, entry.isDirectory() ? "directory" : "file");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+    const source = boundary ? boundary.source + target.slice(boundary.target.length) : target;
+    // Native Linux projects need no dependency backing volume. An absent
+    // private root exposes nothing; creating it would write into the sealed
+    // container root. Resolve through the selected mount, not the outer view.
+    if (!filesystem.existsSync(source) && !mounts.some(mount => mount.target.startsWith(target + "/"))) continue;
+    masks.set(target, "directory");
   }
   const paths = [...masks.keys()];
-  const dynamicRoots = ["/pinory/packages", "/pinory/data", "/pinory/shared"];
+  const dynamicRoots = ["/pinory/packages", "/pinory/data"];
   const maskedRoots = ["/tmp", ...dynamicRoots, ...paths];
-  const sourcePaths = [...new Set(mounts.filter(mount => maskedRoots.some(root =>
-    mount.source === root || mount.source.startsWith(root + "/"))).map(mount => mount.source))];
+  const descriptorMounts = mounts.filter(mount => maskedRoots.some(root =>
+    mount.source === root || mount.source.startsWith(root + "/")));
+  const sourcePaths = descriptorMounts.map(mount => mount.source);
   const bind = (m: typeof mounts[number], directory = filesystem.statSync(m.source).isDirectory()) => {
     for (const p of supervisorMountTargetParents(m.target, maskedRoots, filesystem.existsSync)) args.push("--dir", p);
     if (directory) args.push("--dir", m.target);
-    const sourceIndex = sourcePaths.indexOf(m.source);
-    if (sourceIndex < 0) args.push(m.access === "write" ? "--bind" : "--ro-bind", m.source, m.target);
-    else args.push(m.access === "write" ? "--bind-fd" : "--ro-bind-fd", String(4 + sourceIndex), m.target);
+    const sourceIndex = descriptorMounts.indexOf(m);
+    if (sourceIndex < 0) {
+      args.push(m.access === "write" ? "--bind" : "--ro-bind", m.source, m.target);
+    } else {
+      // bwrap consumes each bind-fd. Two authorized aliases of the same source
+      // need independent descriptors, each closed before the task starts.
+      args.push(m.access === "write" ? "--bind-fd" : "--ro-bind-fd", String(4 + sourceIndex), m.target);
+    }
   };
   const hide = (p: string) => {
     if (masks.get(p) === "file") args.push("--ro-bind", "/dev/null", p);
@@ -85,8 +92,8 @@ export function supervisorMountPlan(
   for (const root of dynamicRoots) args.push("--tmpfs", root);
   // Exact sources are retained through bwrap's consumed bind-fd descriptors.
   // Unlike raw /proc/self/fd paths, these are closed before the App starts.
-  // Target operations follow one parent-before-child order: bind a share,
-  // then hide its private state; hide .pi, then restore only owned data.
+  // Target operations follow one parent-before-child order: hide .pi, then
+  // restore only data explicitly owned by this extension.
   // Rebinding sources after masking would undo a child's security boundary.
   const operations = [
     ...mounts.map(mount => ({ target: mount.target, mount, kind: "bind" as const })),
@@ -199,7 +206,7 @@ async function configure() {
   args = ['--die-with-parent', '--new-session',
     ...(rootSupervisor
       ? ['--unshare-pid', '--unshare-ipc', '--unshare-uts', ...(policy.network === 'deny' ? ['--unshare-net'] : [])]
-      : ['--unshare-all', '--uid', '65532', '--gid', '65532']),
+      : ['--unshare-all']),
     '--cap-drop', 'ALL', ...(rootSupervisor ? ['--cap-add', 'CAP_SETPCAP'] : []),
     '--seccomp', '3', '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev'];
 
@@ -219,6 +226,15 @@ async function configure() {
   if (!rootSupervisor && policy.network === 'allow') args.push('--share-net');
   args.push('--tmpfs', '/tmp');
   const plan = supervisorMountPlan(policy.mounts, policy.hiddenPaths, fs);
+  if (policy.nativeSourceOwner !== undefined) {
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(policy.nativeSourceOwner)) throw Error('Invalid native source owner');
+    const ownerPath = '/tmp/pinory-native-owners/' + policy.nativeSourceOwner;
+    fs.mkdirSync(ownerPath, { mode: 0o755 });
+    // The management parent is a shared mount. Its concrete children carry
+    // their own access flags. /tmp is masked and bwrap consumes the descriptor.
+    plan.arguments.push('--ro-bind-fd', String(4 + plan.sourcePaths.length), '/pinory/shared');
+    plan.sourcePaths.push(ownerPath);
+  }
   for (const source of plan.sourcePaths) sourceFds.push(fs.openSync(source, 'r'));
   args.push(...plan.arguments);
   args.push('--chdir', policy.cwd);
@@ -297,6 +313,9 @@ process.stdin.resume();
 `;
 
 export const containerTaskCleanup = [
+  // An unused owner has no mounts or root-owned children. Remove its empty
+  // directory in this existing task cleanup, avoiding another Docker/Node start.
+  "const nativeOwner=process.argv[2]==='empty-native-owner'?process.argv[1]:undefined;if(nativeOwner){if(!/^[a-f0-9-]{36}$/.test(nativeOwner))throw Error('Invalid native owner');process.on('exit',()=>{try{require('node:fs').rmdirSync('/tmp/pinory-native-owners/'+nativeOwner)}catch(e){if(e.code!=='ENOENT')throw e}})}",
   "const fs=require('node:fs'),id=process.argv[1],dir='/tmp/pinory-tasks',shm='/dev/shm/pinory-tasks/'+id;fs.mkdirSync(dir,{recursive:true});const file=dir+'/'+id+'.json',cancel=dir+'/'+id+'.cancel',done=dir+'/'+id+'.done';if(fs.existsSync(done)){for(const f of [file,cancel,done])try{fs.unlinkSync(f)}catch(e){if(e.code!=='ENOENT')throw e}try{fs.rmSync(shm,{recursive:true,force:true})}catch{}process.exit(0)}fs.writeFileSync(cancel,'');",
   "let p;try{p=JSON.parse(fs.readFileSync(file,'utf8'))}catch(e){if(e.code==='ENOENT')process.exit(0);throw e}",
   "if(!Number.isInteger(p.pid)||p.pid<2||!Number.isInteger(p.supervisor)||p.supervisor<2)throw Error('Invalid task process');try{process.kill(p.supervisor,'SIGTERM')}catch(e){if(e.code!=='ESRCH')throw e}",

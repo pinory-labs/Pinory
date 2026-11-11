@@ -1,0 +1,22 @@
+{
+  "passed": true,
+  "observations": [
+    {
+      "name": "live",
+      "id": "stream-1794318486702",
+      "textBottom": 177.59375,
+      "groupTop": 185.59375,
+      "toolCount": 1
+    },
+    {
+      "name": "reloaded",
+      "id": "37b772de",
+      "textBottom": 177.59375,
+      "groupTop": 185.59375,
+      "toolCount": 1
+    }
+  ],
+  "modelCalls": 2,
+  "paidRequests": 0,
+  "errors": []
+}

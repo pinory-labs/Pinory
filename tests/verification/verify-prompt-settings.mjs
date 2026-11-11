@@ -1,3 +1,5 @@
+import { provisionProjects, ownerClient } from "./control-plane.mjs";
+let fetch = globalThis.fetch;
 // Real packaged host + UI, with isolated data and no model-generation requests.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -10,7 +12,8 @@ import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { build as bundle } from "esbuild";
 import { build as buildUi } from "vite";
-import vue from "@vitejs/plugin-vue";
+import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
+import { verificationBrowserExecutable } from "./context.mjs";
 import { chromium, devices } from "playwright";
 import { pathKey } from "../../resources/extension-runtime/path.ts";
 
@@ -31,8 +34,7 @@ const globalFile = join(home, ".pi/AGENTS.md"), projectFile = join(projects[0].p
 writeFileSync(globalFile, "GLOBAL_ORIGINAL"); writeFileSync(projectFile, "PROJECT_ORIGINAL");
 const disabled = Object.fromEntries(readdirSync(join(source, "resources/extensions"), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => [entry.name, { enabled: false }]));
 writeFileSync(join(home, ".pi/settings.json"), JSON.stringify({ plugins: { entries: disabled } }));
-writeFileSync(join(home, ".pi/web-auth.json"), JSON.stringify({ mode: "none" }));
-writeFileSync(join(home, "projects.json"), JSON.stringify({ projects }));
+
 let origin;
 try {
   for (const item of ["resources", "docs", "package.json", "README.md"]) cpSync(join(source, item), join(release, item), {
@@ -40,10 +42,11 @@ try {
   });
   symlinkSync(join(source, "node_modules"), join(release, "node_modules"), process.platform === "win32" ? "junction" : "dir");
   const bundleOptions = { bundle: true, platform: "node", target: "node22", format: "esm", packages: "external", logLevel: "warning" };
-  await bundle({ ...bundleOptions, entryPoints: { server: join(source, "app/server/server.ts"), "background-store": join(source, "app/core/extension-background-store-worker.ts") }, outdir: join(release, "build/server") });
+  await bundle({ ...bundleOptions, entryPoints: { "control-plane": join(source, "app/core/control-plane/index.ts"), server: join(source, "app/server/server.ts"), "background-store": join(source, "app/core/extension-background-store-worker.ts") }, outdir: join(release, "build/server") });
   await bundle({ ...bundleOptions, entryPoints: { "security-worker": join(source, "app/core/security/worker-entry.ts") }, splitting: true, chunkNames: "worker-[name]-[hash]", outdir: join(release, "build/server") });
-  await buildUi({ configFile: false, root: source, plugins: [vue()], logLevel: "warn", build: { outDir: join(release, "dist"), emptyOutDir: true } });
+  await buildUi({ configFile: false, root: source, plugins: hostUiPlugins(), logLevel: "warn", build: { outDir: join(release, "dist"), emptyOutDir: true } });
   check("Production frontend and server build successfully");
+  await provisionProjects(home, projects.map(project => ({ ...project, executionMode: "host-unrestricted" })), release);
   const socket = createServer(); socket.listen(0, "127.0.0.1"); await once(socket, "listening");
   const port = socket.address().port; await new Promise(done => socket.close(done)); origin = `http://127.0.0.1:${port}`;
   child = spawn(process.execPath, [join(release, "build/server/server.js")], { cwd: release, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
@@ -52,12 +55,14 @@ try {
   child.stdout.on("data", data => { logs += data; }); child.stderr.on("data", data => { logs += data; });
   const deadline = Date.now() + 40000;
   for (;;) {
-    try { if ((await fetch(origin + "/api/health", { signal: AbortSignal.timeout(1000) })).ok) break; } catch {}
+    try { if ((await fetch(origin + "/api/auth/status", { signal: AbortSignal.timeout(1000) })).ok) break; } catch {}
     assert.ok(child.exitCode === null && Date.now() < deadline, logs || "Host startup timed out"); await delay(100);
   }
-  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_TEST_CHROME ? { executablePath: process.env.PINORY_TEST_CHROME } : {}) });
+  fetch = await ownerClient(origin);
+  browser = await chromium.launch({ headless: true, executablePath: verificationBrowserExecutable() });
   async function visit(options = {}, mobile = false) {
     const context = await browser.newContext(options);
+  await fetch.addBrowserSession(context);
     page = await context.newPage();
     page.on("pageerror", error => errors.push(error.message));
     page.on("request", request => {
@@ -74,12 +79,13 @@ try {
     if (mobile) await page.getByRole("button", { name: "打开设置导航", exact: true }).click();
     await page.locator(".sidebar-footer").getByRole("button", { name: "设置", exact: true }).click();
     assert.equal(settingsReads.length, readCount, "prompt editing must not add requests to workspace startup");
-    await page.locator(".sidebar-footer").getByRole("button", { name: "通用", exact: true }).click();
-    await page.getByRole("button", { name: "角色与工作规则", exact: true }).waitFor();
+    await page.locator(".sidebar-footer").getByRole("button", { name: "Agent", exact: true }).click();
+    await page.getByRole("button", { name: "公共规则", exact: true }).click();
+    await page.getByRole("button", { name: "公共工作规则", exact: true }).waitFor();
     return page;
   }
   page = await visit({ viewport: { width: 1440, height: 1000 } });
-  const dialog = page.locator(".settings-page"), editor = dialog.getByRole("textbox", { name: "角色与工作规则", exact: true });
+  const dialog = page.locator(".settings-page"), editor = dialog.getByRole("textbox", { name: "公共工作规则", exact: true });
   const scope = dialog.getByRole("combobox", { name: "规则适用范围", exact: true });
   assert.deepEqual(await scope.locator("option").allTextContents(), ["当前项目", "全局"]);
   assert.equal(await dialog.locator("textarea").count(), 0);
@@ -105,31 +111,30 @@ try {
     assert.equal(await dialog.locator("textarea").count(), 1);
     assert.equal(await dialog.locator('.prompt-row[aria-expanded="true"]').count(), 1);
     assert.equal(await dialog.locator(".prompt-preview-content").count(), 0);
-    assert.equal(await dialog.locator(".file-association-settings").isVisible(), true);
     await stableDialog();
   }
-  await editRule("角色与工作规则");
+  await editRule("公共工作规则");
   assert.equal(await dialog.locator(".prompt-editor-title .prompt-note").count(), 0);
-  assert.equal(await dialog.locator(".prompt-panel > .prompt-note").innerText(), "修改后保存到当前项目；清空使用全局规则，全局也留空时使用系统默认。");
-  assert.ok((await dialog.getByRole("button", { name: "角色与工作规则", exact: true }).innerText()).includes("当前项目"));
+  assert.ok((await dialog.locator(".prompt-panel > p.prompt-note").innerText()).includes("只编辑当前范围"));
+  assert.ok((await dialog.getByRole("button", { name: "公共工作规则", exact: true }).innerText()).includes("当前项目"));
   assert.equal((await dialog.locator(".prompt-settings").innerText()).includes("删除"), false);
   assert.equal(await dialog.locator(".prompt-file-info > code").isVisible(), true);
-  assert.equal(pathKey(await dialog.locator(".prompt-file-info > code").innerText()), pathKey(projectFile));
+  assert.equal(await dialog.locator(".prompt-file-info > code").innerText(), ".pi/AGENTS.md");
   assert.equal(await dialog.locator(".prompt-file-info > summary").count(), 0);
   await page.screenshot({ path: join(report, "desktop.png") });
   assert.equal(await editor.inputValue(), "PROJECT_ORIGINAL");
   assert.equal(await dialog.getByRole("button", { name: "保存设置", exact: true }).count(), 1);
   await editor.fill("PROJECT_DRAFT");
-  await dialog.getByRole("button", { name: "角色与工作规则", exact: true }).click();
+  await dialog.getByRole("button", { name: "公共工作规则", exact: true }).click();
   assert.equal(await dialog.locator("textarea").count(), 0);
   await stableDialog();
   await editRule("基础系统规则");
-  await editRule("角色与工作规则");
+  await editRule("公共工作规则");
   assert.equal(await editor.inputValue(), "PROJECT_DRAFT");
   await scope.selectOption("global");
-  assert.equal(await dialog.locator(".prompt-panel > .prompt-note").innerText(), "修改后保存到全局；清空使用系统默认。");
+  assert.ok((await dialog.locator(".prompt-panel > p.prompt-note").innerText()).includes("只编辑当前范围"));
   assert.equal(await editor.inputValue(), "GLOBAL_ORIGINAL"); await editor.fill("GLOBAL_DRAFT");
-  await dialog.getByRole("navigation", { name: "设置页面导航" }).getByRole("button", { name: "权限", exact: true }).click(); await dialog.getByRole("navigation", { name: "设置页面导航" }).getByRole("button", { name: "通用", exact: true }).click();
+  await dialog.getByRole("navigation", { name: "设置页面导航" }).getByRole("button", { name: "权限", exact: true }).click(); await dialog.getByRole("navigation", { name: "设置页面导航" }).getByRole("button", { name: "Agent", exact: true }).click();
   assert.equal(await scope.inputValue(), "global"); assert.equal(await editor.inputValue(), "GLOBAL_DRAFT");
   await scope.selectOption("project");
   assert.equal(await editor.inputValue(), "PROJECT_DRAFT");
@@ -146,34 +151,36 @@ try {
   check("One footer Save writes both scopes through the host and preserves lowercase files");
   await editor.fill("");
   assert.equal(await editor.inputValue(), "");
-  assert.ok((await dialog.getByRole("button", { name: "角色与工作规则", exact: true }).innerText()).includes("保存后继承"));
+  assert.ok((await dialog.getByRole("button", { name: "公共工作规则", exact: true }).innerText()).includes("保存后留空"));
   await save(); assert.equal(existsSync(projectFile), false);
-  assert.equal(await editor.inputValue(), "GLOBAL_DRAFT");
-  assert.ok((await dialog.getByRole("button", { name: "角色与工作规则", exact: true }).innerText()).includes("继承全局"));
+  assert.equal(await editor.inputValue(), "");
+  assert.ok((await dialog.getByRole("button", { name: "公共工作规则", exact: true }).innerText()).includes("本层未设置"));
+  await dialog.getByText("查看上层规则（只读）", { exact: true }).click();
+  assert.ok((await dialog.locator("details pre").innerText()).includes("GLOBAL_DRAFT"));
   await page.screenshot({ path: join(report, "desktop-inherited.png") });
   const savesBeforeViewing = updates.length;
-  await dialog.getByRole("button", { name: "角色与工作规则", exact: true }).click();
-  await editRule("角色与工作规则");
+  await dialog.getByRole("button", { name: "公共工作规则", exact: true }).click();
+  await editRule("公共工作规则");
   await editor.fill("");
   assert.equal(await editor.inputValue(), "");
-  await dialog.getByRole("button", { name: "保存设置", exact: true }).click();
-  await page.waitForFunction(() => document.querySelector(".prompt-panel textarea")?.value === "GLOBAL_DRAFT");
+  assert.equal(await dialog.getByRole("button", { name: "保存设置", exact: true }).isDisabled(), true);
+  await page.waitForFunction(() => document.querySelector(".prompt-panel textarea")?.value === "");
   assert.equal(updates.length, savesBeforeViewing);
   assert.equal(existsSync(projectFile), false);
-  assert.equal(await editor.inputValue(), "GLOBAL_DRAFT");
-  check("Clearing restores inherited content in the same editor; viewing and no-op Save never recreate the project file");
-  await editor.fill("GLOBAL_DRAFT\nPROJECT_FROM_INHERITED"); await save();
-  assert.equal(readFileSync(projectFile, "utf8"), "GLOBAL_DRAFT\nPROJECT_FROM_INHERITED");
+  assert.equal(await editor.inputValue(), "");
+  check("Cleared layers stay empty; readonly upper-layer previews and no-op Save never copy rules");
+  await editor.fill("PROJECT_ADDITION"); await save();
+  assert.equal(readFileSync(projectFile, "utf8"), "PROJECT_ADDITION");
   assert.equal(updates.at(-1).changes.length, 1);
   assert.equal(updates.at(-1).changes[0].scope, "project");
   assert.equal(readFileSync(globalFile, "utf8"), "GLOBAL_DRAFT");
   await editor.fill(""); await save();
-  check("Editing inherited text creates only the selected project's rules");
+  check("Editing a project layer saves only its own addition and preserves global rules");
   await scope.selectOption("global"); await editor.fill(" \n\t"); await save();
   assert.equal(existsSync(globalFile), false);
-  assert.ok((await editor.inputValue()).includes("提醒用户初始化"));
-  assert.ok((await dialog.getByRole("button", { name: "角色与工作规则", exact: true }).innerText()).includes("继承系统默认"));
-  check("Whitespace global save deletes its file and reveals builtin defaults");
+  assert.equal(await editor.inputValue(), "");
+  assert.ok((await dialog.getByRole("button", { name: "公共工作规则", exact: true }).innerText()).includes("未设置"));
+  check("Whitespace global save deletes its file; builtin public rules are also empty");
   await scope.selectOption("project"); await editRule("基础系统规则");
   await dialog.getByRole("textbox", { name: "基础系统规则", exact: true }).fill("SYSTEM_REPLACEMENT");
   await editRule("补充系统规则");
@@ -186,7 +193,7 @@ try {
   assert.equal(await dialog.getByRole("textbox", { name: "基础系统规则", exact: true }).inputValue(), "SYSTEM_REPLACEMENT");
   await stableDialog();
   check("Saved system rules appear directly in the editor; all rules share Save without moving the page or footer");
-  await editRule("角色与工作规则");
+  await editRule("公共工作规则");
   await editor.fill("UNSAVED_DRAFT");
   writeFileSync(projectFile, "EXTERNAL_CHANGE");
   const rejected = page.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/api/prompt-settings"));
@@ -206,9 +213,9 @@ try {
   const overflow = await phoneDialog.evaluate(node => ({ width: node.clientWidth, scroll: node.scrollWidth })); assert.ok(overflow.scroll <= overflow.width + 1, JSON.stringify(overflow));
   assert.equal(await phoneDialog.getByRole("button", { name: "保存设置", exact: true }).isVisible(), true);
   await page.screenshot({ path: join(report, "iphone-default.png") });
-  const phoneToggle = phoneDialog.getByRole("button", { name: "角色与工作规则", exact: true });
+  const phoneToggle = phoneDialog.getByRole("button", { name: "公共工作规则", exact: true });
   await phoneToggle.click();
-  assert.equal(await phoneDialog.getByRole("textbox", { name: "角色与工作规则", exact: true }).inputValue(), "EXTERNAL_CHANGE");
+  assert.equal(await phoneDialog.getByRole("textbox", { name: "公共工作规则", exact: true }).inputValue(), "EXTERNAL_CHANGE");
   const expandedOverflow = await phoneDialog.evaluate(node => ({ width: node.clientWidth, scroll: node.scrollWidth })); assert.ok(expandedOverflow.scroll <= expandedOverflow.width + 1, JSON.stringify(expandedOverflow));
   const phoneFooter = await phoneDialog.getByRole("button", { name: "保存设置", exact: true }).boundingBox();
   assert.ok(phoneFooter.y >= 0 && phoneFooter.y + phoneFooter.height <= 844, JSON.stringify(phoneFooter));

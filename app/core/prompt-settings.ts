@@ -49,7 +49,7 @@ function writeAtomic(path: string, content: string): void {
 }
 
 /** Paths are always host-selected; validate the entire batch before changing any file. */
-export function savePromptSettings(directories: PromptDirectories, input: unknown): { files: PromptSettingsFile[]; globalChanged: boolean; changed: boolean } {
+export function savePromptSettings(directories: PromptDirectories, input: unknown, options: { allowGlobal?: boolean } = {}): { files: PromptSettingsFile[]; globalChanged: boolean; changed: boolean } {
   if (!Array.isArray(input) || input.length > 6) throw new PromptSettingsError(400, "规则修改列表无效。");
   const keys = new Set<string>();
   const changes = input.map(value => {
@@ -57,6 +57,7 @@ export function savePromptSettings(directories: PromptDirectories, input: unknow
     const { kind, scope, content, revision } = value;
     if (!promptKinds.includes(kind) || !["global", "project"].includes(scope)
       || typeof content !== "string" || typeof revision !== "string") throw new PromptSettingsError(400, "只能修改项目或全局的指定规则文件。");
+    if (scope === "global" && options.allowGlobal === false) throw new PromptSettingsError(403, "隔离项目只能修改当前项目规则。");
     if (Buffer.byteLength(content, "utf8") > promptFileMaxBytes) throw new PromptSettingsError(413, "每份规则最多 256 KB，请精简后保存。");
     const key = `${scope}:${kind}`;
     if (keys.has(key)) throw new PromptSettingsError(400, "同一规则不能重复提交。");

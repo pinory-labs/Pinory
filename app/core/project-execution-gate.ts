@@ -5,6 +5,7 @@ import { pathKey } from "./path-utils.ts";
 
 type ProjectGate = {
   projectDir: string;
+  generation: number;
   active: number;
   idleWaiters: Array<() => void>;
   transitionTail: Promise<void>;
@@ -30,10 +31,14 @@ function gateFor(projectDir: string): ProjectGate {
   const key = pathKey(projectDir);
   let gate = gates.get(key);
   if (!gate) {
-    gate = { projectDir, active: 0, idleWaiters: [], transitionTail: resolved };
+    gate = { projectDir, generation: 0, active: 0, idleWaiters: [], transitionTail: resolved };
     gates.set(key, gate);
   }
   return gate;
+}
+
+export function currentProjectExecutionGeneration(projectDir: string): number {
+  return gates.get(pathKey(projectDir))?.generation ?? 0;
 }
 
 export function registerProjectTaskActivityListener(listener: (projectDir: string, active: boolean) => void): () => void {
@@ -137,7 +142,7 @@ export function beginProjectTransition(projectDir: string): ProjectTransition {
   const previous = gate.transitionTail;
   let releaseTail!: () => void;
   const tail = new Promise<void>(resolve => { releaseTail = resolve; });
-  const ready = previous.then(() => waitForIdle(gate));
+  const ready = previous.then(() => waitForIdle(gate)).then(() => { gate.generation++; });
   const queued = ready.then(() => tail);
   gate.transitionTail = queued;
   let released = false;
@@ -147,7 +152,7 @@ export function beginProjectTransition(projectDir: string): ProjectTransition {
       if (released) return;
       released = true;
       releaseTail();
-      // Do not retain an idle gate forever after all transitions and tasks end.
+      // Preserve the generation while idle so old execution-path grants remain stale.
     }
   };
 }

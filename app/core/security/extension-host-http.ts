@@ -1,3 +1,4 @@
+import { sharedHostMethod } from "../extension-host-dispatch.ts";
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PinoryHostApi, SecurityCommandHandle } from "../extension-host-api.ts";
@@ -16,6 +17,8 @@ export function createExtensionHostHttp(options: {
   const clients = new Set<ServerResponse>();
   const commands = new Map<string, SecurityCommandHandle>();
   const startingCommands = new Set<string>();
+  const pendingRequests = new Set<AbortController>();
+  let activeUploads = 0;
   const replay: Array<{ id: number; text: string }> = [];
   let serial = 0, replayBytes = 0, closed = false, activeCalls = 0;
   const writeEvent = (response: ServerResponse, event: string, value: unknown, id?: number) => {
@@ -33,39 +36,20 @@ export function createExtensionHostHttp(options: {
     }
   };
   const invoke = async (method: string, value: any, signal: AbortSignal, text: (value: string) => void) => {
+    const shared=sharedHostMethod(method);
+    if(shared)return await shared(api,value);
     switch (method) {
+      case "files.path": return api.files.path(value);
       case "files.request": return api.files.request(value);
-      case "collaboration.start": return api.collaboration.start(value);
-      case "collaboration.read": return api.collaboration.read(value.taskId);
-      case "collaboration.dispatch": return api.collaboration.dispatch(value.taskId,value.assignments);
-      case "collaboration.cancel": return api.collaboration.cancel(value.taskId,value.branchId);
       case "locks.acquire": return api.locks.acquire(value.key, { signal, wait: value.wait });
       case "locks.release": return api.locks.release(value.lease);
-      case "platform.capabilities": return api.capabilities();
       case "config.read": return api.extensions.readConfigState(api.cwd, api.extensionId, undefined, api.extensionKind);
-      case "data.changed": return api.extensions.notifyDataChanged(value);
       case "activity.update": return api.activity.update(value.item, value.cancellationId ? { onCancel: () => emit("activity.cancel", { id: value.cancellationId }) } : undefined);
-      case "activity.list": return api.activity.list();
-      case "activity.read": return api.activity.markRead(value.key);
-      case "activity.cancel": return api.activity.cancel(value.key);
-      case "background.schedule": return api.background.schedule(value);
-      case "background.cancel": return api.background.cancel(value);
-      case "background.bindAccount": return api.background.bindAccount(value);
-      case "background.unbindAccount": return api.background.unbindAccount(value);
-      case "agent.capture": return api.agent.capture(value);
-      case "agent.release": return api.agent.release(value.originId);
       case "agent.start": return api.agent.start({ ...value, onUpdate: work => emit("agent.update", work) });
-      case "agent.read": return api.agent.read(value.requestId);
-      case "agent.cancel": return api.agent.cancel(value.requestId);
-      case "ai.capture": return api.ai.capture(value);
       case "ai.generate": return api.ai.generate({ ...value, signal, onText: text });
       case "ai.fork": return api.ai.fork({ ...value, signal });
       case "browser.call": return api.browser.call(value.name, value.args, { ...value.options, signal });
       case "browser.panel": return api.browser.panel(value.action, value.viewerId, value.payload, { signal });
-      case "browser.openDisplay": return api.browser.openDisplay(value.ticket);
-      case "browser.readDisplay": return api.browser.readDisplay(value.id);
-      case "browser.writeDisplay": return api.browser.writeDisplay(value.id, value.data);
-      case "browser.closeDisplay": return api.browser.closeDisplay(value.id);
       case "interaction.request": return api.interaction.request({ ...value, signal });
       case "secrets.unlock": return api.secrets.unlock({ ...value, signal });
       case "command.run": return api.security.runCommand({ ...value, projectDir: api.cwd, signal });
@@ -97,6 +81,7 @@ export function createExtensionHostHttp(options: {
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
     activeCalls++; options.onActivity?.();
     const controller = new AbortController();
+    pendingRequests.add(controller);
     response.once("close", () => { if (!response.writableFinished) controller.abort(); });
     try {
       const expected = Buffer.from(`Bearer ${options.token}`), actual = Buffer.from(request.headers.authorization ?? "");
@@ -120,6 +105,14 @@ export function createExtensionHostHttp(options: {
         const abort = () => response.destroy(); signal.addEventListener("abort", abort, { once: true });
         response.once("close", () => { clearInterval(timer); clients.delete(response); signal.removeEventListener("abort", abort); }); return;
       }
+      if(request.method==='POST'&&url.pathname==='/v1/files/upload'){
+        if (activeUploads >= 8) throw Object.assign(new Error('Too many active upload streams'), { status: 429 });
+        activeUploads++;
+        try {
+          const result=await withSecurityContext({...context,signal},()=>api.files.upload({path:url.searchParams.get('path')??'',body:request.iterator({destroyOnReturn:false}),contentLength:request.headers['content-length']===undefined?undefined:Number(request.headers['content-length']),signal}));
+          response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({result}));return;
+        } finally { activeUploads--; }
+      }
       if (request.method !== "POST" || !/^\/v1\/call\/[a-zA-Z.]+$/.test(url.pathname)) { response.writeHead(404).end(); return; }
       const chunks: Buffer[] = []; let length = 0;
       for await (const chunk of request) { length += chunk.length; if (length > 4 * 1024 * 1024) throw new Error("Host API input exceeds limit"); chunks.push(Buffer.from(chunk)); }
@@ -135,9 +128,10 @@ export function createExtensionHostHttp(options: {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Host API request failed";
       if (response.headersSent) { writeEvent(response, "error", { message }); response.end(); }
-      else response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: { message } }));
-    } finally { activeCalls--; options.onActivity?.(); }
+      else response.writeHead([413,429].includes((error as {status?:number}).status??0)?(error as {status:number}).status:400, { "content-type": "application/json" }).end(JSON.stringify({ error: { message } }));
+    } finally { pendingRequests.delete(controller); activeCalls--; options.onActivity?.(); }
   };
   return { handle, busy: () => activeCalls > 0 || commands.size > 0, async stop() { closed = true; for (const client of clients) client.destroy(); clients.clear();
+    for (const controller of pendingRequests) controller.abort(new Error('Host API stopped')); pendingRequests.clear();
     await Promise.allSettled([...commands.values()].map(command => withSecurityContext(options.context(undefined), () => command.terminate()))); commands.clear(); replay.length = 0; } };
 }

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -8,7 +8,7 @@ export { DEFAULT_SUPERVISOR_IMAGE } from "../runner-config.ts";
 import { RunnerUnavailableError, type SandboxAdapter, type SandboxStartContext } from "./types.ts";
 import { startManagedProcess, createProcessGroupControl, combineControls } from "./process.ts";
 import { containerInvocation, isContainerEngineUnavailable, resolveContainerEngine, pathInWsl, type ContainerEngine } from "./container-engine.ts";
-import { projectContainers, projectExtensionDataVolumeName } from "./project-containers.ts";
+import { projectContainers, projectExtensionDataVolumeName, PROJECT_CONTAINER_READY_FILE } from "./project-containers.ts";
 import { containerTaskSupervisor, containerTaskCleanup } from "./task-supervisor.ts";
 import { extensionDataVolumeRoot } from "./extension-data-storage.ts";
 import { extensionDependencyStorage } from "./filesystem-capabilities.ts";
@@ -20,11 +20,13 @@ import { assertContainerEngineReady, runContainerCommand } from "./container-com
 import type { RunContainerCommand } from "./container-command.ts";
 import { createSupervisorPolicy, encodeSupervisorInput } from "./supervisor-policy.ts";
 import { invalidateWslEngine } from "./wsl-engine.ts";
+import { DockerNativeSources } from '../../system/docker-native-sources.ts';
+import { nativeSourceOwnerPath } from '../../system/native-source-view.ts';
 
 export const resolveContainerRuntime = resolveContainerEngine;
 /** Image contract required by the in-container Supervisor architecture. */
 export const SUPERVISOR_IMAGE_LABEL = "io.pinory.supervisor";
-export const SUPERVISOR_IMAGE_VERSION = "4";
+export const SUPERVISOR_IMAGE_VERSION = "5";
 // Chromium and other browser workloads use shared memory for renderer
 // processes. Docker's 64 MiB default can exhaust independently of the
 // container's overall memory budget. Increase the demand-allocated limit as a
@@ -76,6 +78,8 @@ export function runnerImageBuildArguments(env: NodeJS.ProcessEnv = process.env):
   for (const [argument, variable] of [
     ["NODE_IMAGE", "PINORY_DOCKER_NODE_IMAGE"],
     ["RUNNER_BASE_IMAGE", "PINORY_DOCKER_RUNNER_BASE_IMAGE"],
+    ["FILE_PROTOCOL_BUILDER_IMAGE", "PINORY_DOCKER_FILE_PROTOCOL_BUILDER_IMAGE"],
+    ["FILE_PROTOCOL_GOPROXY", "PINORY_DOCKER_GO_PROXY"],
     ["DEBIAN_MIRROR", "PINORY_DOCKER_DEBIAN_MIRROR"],
     ["DEBIAN_SECURITY_MIRROR", "PINORY_DOCKER_DEBIAN_SECURITY_MIRROR"]
   ]) {
@@ -189,24 +193,42 @@ export const dockerAdapter: SandboxAdapter = {
     const lease = await projectContainers.acquire(command.project, command.runtime, command.specification, context.signal,
       context.persistentService ? "service" : "task");
     const task = randomUUID();
+    const nativeSources = context.persistentService ? new DockerNativeSources({ engine: command.runtime, container: lease.name,
+      node: containerNodeRuntime().target, image: image!, owner: task, hostPath: hostDockerSource,
+      stop: async () => { await execution.terminate(); } }) : undefined;
+    if (nativeSources) policy.nativeSourceOwner = task;
     const invocation = await containerInvocation(command.runtime, ["exec", "--interactive", "--workdir", "/workspace",
       "--user", command.user, lease.name, containerNodeRuntime().target,
       "-e", containerTaskSupervisor, task]);
     const cleanup = async () => {
+      const usedNativeView = nativeSources?.beginClose();
       const result = await runContainerCommand(command.runtime, ["exec", "--user", command.user, lease.name,
-        containerNodeRuntime().target, "-e", containerTaskCleanup, task], 10000);
+        containerNodeRuntime().target, "-e", containerTaskCleanup, task,
+        ...(nativeSources && !usedNativeView ? ['empty-native-owner'] : [])], 10000);
+      let containerStopped = false;
       if (result.code !== 0 || result.timedOut) {
         const state = await runContainerCommand(command.runtime, ["inspect", "--format", "{{.State.Running}}", lease.name], 5000);
-        if (!(state.code === 0 && state.stdout?.trim() === "false") && !/no such (?:container|object)/i.test(state.stderr))
+        containerStopped = state.code === 0 && state.stdout?.trim() === "false" || /no such (?:container|object)/i.test(state.stderr);
+        if (!containerStopped)
           throw new RunnerUnavailableError("container", "无法确认任务进程已停止：" + (result.timedOut ? "任务清理超时" : result.stderr));
+      }
+      await nativeSources?.close();
+      if (usedNativeView && !containerStopped) {
+        const ownerPath = nativeSourceOwnerPath(task);
+        const script = "const fs=require('node:fs'),cp=require('node:child_process'),p=process.argv[1];const targets=fs.readFileSync('/proc/self/mountinfo','utf8').split('\\n').map(l=>l.split(' ')[4]).filter(t=>t&&t.startsWith(p+'/')).sort((a,b)=>b.length-a.length);for(const t of targets)cp.execFileSync('umount',['-l',t]);if(fs.existsSync(p)){fs.chownSync(p,0,0);fs.rmSync(p,{recursive:true,force:true})}";
+        const removed = await runContainerCommand(command.runtime, ['exec', '--user', '0:0', lease.name, containerNodeRuntime().target, '-e', script, ownerPath], 10_000);
+        if (removed.code !== 0 || removed.timedOut) throw new RunnerUnavailableError('container', '不能确认原生来源视图已释放：'
+          + (removed.timedOut ? '清理命令超时' : removed.stderr.trim() || `exit ${removed.code}`));
       }
       lease.release();
     };
+    let execution: import('./types.ts').SandboxExecution;
     try {
       // The task cwd may exist only in a container volume. Docker/WSL itself
       // must start from the real host project; policy.cwd controls the child.
-      return await startManagedProcess({ ...context, cwd: command.project }, { ...invocation, shell: false, stdin: encodeSupervisorInput(policy, context.stdin), keepStdinOpen: context.stdin === undefined }, { control: child =>
+      execution = await startManagedProcess({ ...context, cwd: command.project }, { ...invocation, shell: false, stdin: encodeSupervisorInput(policy, context.stdin), keepStdinOpen: context.stdin === undefined }, { control: child =>
         process.platform !== "win32" && child.pid ? combineControls({ cleanup }, createProcessGroupControl(child.pid)) : { cleanup } });
+      return { ...execution, nativeSources };
     } catch (error) { await cleanup().catch(() => {}); throw error; }
     } catch (error) {
       if (engine && image && isContainerImageUnavailable(error)) invalidateContainerImage(engine, image);
@@ -230,25 +252,24 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
   const projectDir = request.projectDir ? resolve(request.projectDir) : undefined;
   const executionCwd = resolve(cwd);
   const workspaceRoot = projectDir ?? executionCwd;
-  const user = resolveContainerUser(constraints), config = effectiveRunnerConfig();
+  const user = resolveContainerUser(constraints, workspaceRoot), config = effectiveRunnerConfig();
   if (config.network.toLowerCase() === "host") throw new RunnerUnavailableError("container", "隔离项目不能使用宿主网络，请选择 bridge 或项目专用网络");
   if (config.network.toLowerCase() === "none" && constraints.network === "allow")
     throw new RunnerUnavailableError("container", "容器网络设为 none，无法为联网任务提供网络");
   const rootSupervisor = user.split(":", 1)[0] === "0";
-  // CHOWN is used by the trusted host-side Supervisor to initialize the
-  // persistent project cache volume for UID 65532. Inner tasks drop it.
-  const args = ["--init", "--pull=never", "--read-only", "--cap-drop=ALL", "--cap-add=CHOWN",
-    ...(rootSupervisor ? ["--cap-add=SYS_ADMIN", "--cap-add=NET_ADMIN", "--cap-add=SETPCAP"] : []), "--security-opt=no-new-privileges",
+  // CHOWN lets the trusted init own the private volume parent before chmod;
+  // root without FOWNER cannot chmod a directory owned by another UID.
+  const args = ["--init", "--pull=never", "--read-only", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=SYS_ADMIN", "--device=/dev/fuse",
+    ...(rootSupervisor ? ["--cap-add=NET_ADMIN", "--cap-add=SETPCAP"] : []), "--security-opt=no-new-privileges",
     // Bubblewrap is the trusted in-container Supervisor. Docker's default
     // seccomp profile blocks the namespace syscalls it must use; the outer
-    // container has no capabilities in the normal deployment. Host-socket
-    // deployments give the trusted Supervisor namespace capabilities; tasks drop them.
+    // trusted management layer owns these capabilities; every task drops them.
     "--security-opt=seccomp=unconfined",
     // Project ceilings stay fixed for the lifetime of the environment. Per
     // task limits belong to the Supervisor policy and do not rebuild Docker.
     "--pids-limit", "1024",
     "--shm-size", String(DEFAULT_CONTAINER_SHARED_MEMORY_BYTES),
-    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev", "--user", user,
+    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev", "--user", "0:0",
     // The configured project network is infrastructure. Per-task allow/deny
     // is enforced in bubblewrap and therefore does not replace this container.
     "--network", config.network];
@@ -266,18 +287,17 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
   }
   const taskMounts = [...(request.readOnlyMounts ?? []), ...(request.writableMounts ?? [])]
     .map(mount => [mount.target, { source: mount.source }] as const);
-  // Host-root mounts are only Supervisor source material. They must never
-  // make an arbitrary host cwd executable; cwd remains project or explicitly
-  // authorized package/data/share only.
+  // A task can only use resources already mounted into this project container.
+  // Shared originals are not added to this fixed pool. The execution-owned
+  // protocol view is published separately after Core authorization.
   const cwdMapper = new ExecutionPathMapper("mapped", [
     { source: workspaceRoot, target: "/workspace" },
     ...taskMounts.map(([target, mount]) => ({ source: mount.source, target }))
   ]);
   const workdir = cwdMapper.mapPath(executionCwd, "either", "execution");
   if (!workdir) throw new RunnerUnavailableError("container", "执行目录不在项目或已授权挂载内");
-  // Only fixed project resources become Docker binds. Per-task mounts are
-  // re-exposed by Supervisor from the host-root pool, so adding or removing a
-  // share never changes the long-lived project's Docker specification.
+  // Only project-owned and explicitly required runtime resources become
+  // Docker binds. Per-task grants may select from these roots, not the host.
   for (const [target, mount] of [...mounts].sort(([a], [b]) => a.localeCompare(b))) {
     const dockerSource = hostDockerSource(mount.source);
     assertDockerMountSource(dockerSource);
@@ -286,9 +306,15 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
     if (!redundant) args.push("--mount", "type=bind,source=" + dockerSource + ",target=" + target + (mount.readonly ? ",readonly" : ""));
   }
   const extensionDataRoots = [projectDir ?? workspaceRoot, join(agentDir, "data"), runtimeDir].filter(existsSync);
-  if (extensionDataRoots.some(root => extensionDependencyStorage(root) === "private-linux-volume"))
+  const privateDependencyVolume = extensionDataRoots.some(root => extensionDependencyStorage(root) === "private-linux-volume");
+  if (privateDependencyVolume)
     args.push("--mount", `type=volume,source=${projectExtensionDataVolumeName(projectDir ?? workspaceRoot)},target=${extensionDataVolumeRoot}`);
-  args.push("--entrypoint", "/bin/sh", image, "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done");
+  // Init owns permissions once per start, before publishing readiness. Only
+  // the parent changes; extension subtrees and their files are never scanned.
+  // Every task still sees only its authorized subtree, with no init capability.
+  args.push("--entrypoint", "/bin/sh", image, "-ec", (privateDependencyVolume ? `chown 0:0 ${extensionDataVolumeRoot}; chmod 1777 ${extensionDataVolumeRoot}; ` : '')
+    + "mkdir -m 1777 /tmp/pinory-native-owners; mount --bind /tmp/pinory-native-owners /tmp/pinory-native-owners; mount --make-rshared /tmp/pinory-native-owners; "
+    + `touch ${PROJECT_CONTAINER_READY_FILE}; trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done`);
   const task = request.shell ? ["/bin/sh", "-c", [request.executable, ...(request.arguments ?? []).map(shellQuote)].join(" ")] : [request.executable, ...(request.arguments ?? [])];
   return { runtime, project: projectDir ?? workspaceRoot, specification: args, workdir, user, task };
 }
@@ -312,32 +338,13 @@ function fixedProjectMounts(project: string): Array<{ source: string; target: st
   add(runtimeDir, "/pinory/runtime", true);
   add(runtimeDir, "/pinory/shared-runtime", true);
   // Do not bind the whole userdata tree into every project container. Project
-  // and global data already enter through their specific fixed roots; other
-  // approved host paths use the host-root pool and are rebound per task.
+  // and global data already enter through their specific fixed roots. Other
+  // host paths are not in the container. Authorized shared originals enter
+  // lazily through the execution-owned native protocol view.
   add(join(buildDir, "server"), "/pinory/worker");
   add(join(resourcesDir, "extension-runtime"), "/pinory/sdk");
   add(join(resourcesDir, "extension-runtime"), "/pinory/extension-runtime");
-  for (const [source, target] of hostRootMounts()) add(source, target, false);
   return [...mounts.values()];
-}
-
-/**
- * The outer project container receives stable host roots as Supervisor source
- * material. They are hidden from every task and only an explicitly granted
- * file/share is rebound into the task namespace. This is what lets a new
- * project share appear without recreating the project container.
- */
-function hostRootMounts(): Array<[string, string]> {
-  if (process.platform === "win32") {
-    const roots: Array<[string, string]> = [];
-    for (let code = 65; code <= 90; code++) {
-      const letter = String.fromCharCode(code);
-      const source = letter + ":\\";
-      if (existsSync(source)) roots.push([resolve(source), "/pinory/host-roots/" + letter.toLowerCase()]);
-    }
-    return roots;
-  }
-  return [["/", "/pinory/host-roots/root"]];
 }
 
 /** Convert an approved host path to the equivalent path in the project pool. */
@@ -350,15 +357,11 @@ export function containerSourcePath(source: string, project: string): string {
     [resolve(project), "/workspace"], [resolve(join(agentDir, "skills")), "/pinory/global-skills"],
     [resolve(join(resourcesDir, "extension-runtime")), "/pinory/sdk"], [resolve(agentDir), "/pinory/global-agent"],
     [resolve(resourcesDir), "/pinory/resources"], [resolve(docsDir), "/pinory/docs"],
-    [resolve(runtimeDir), "/pinory/runtime"], [resolve(buildDir, "server"), "/pinory/worker"],
-    // The project and global roots above have stable aliases. All other
-    // userdata paths must use the per-drive/root source pool; there is no
-    // broad /pinory/userdata bind in the outer container.
-    ...hostRootMounts()
+    [resolve(runtimeDir), "/pinory/runtime"], [resolve(buildDir, "server"), "/pinory/worker"]
   ];
   const mapped = new ExecutionPathMapper("mapped", roots.map(([source, target]) => ({ source, target })))
     .mapPath(source, "host", "execution");
-  if (!mapped) throw new RunnerUnavailableError("container", "目录尚未进入项目资源池");
+  if (!mapped) throw new RunnerUnavailableError("container", "目录不属于当前项目容器已挂载的项目或运行资源；共享文件请通过 Pinory 文件接口访问");
   return mapped;
 }
 
@@ -405,14 +408,23 @@ export function resolveContainerImage(constraints: ExecutionConstraints): string
   const image = (constraints.containerImage ?? effectiveRunnerConfig().image)?.trim();
   return image && /^[a-zA-Z0-9][a-zA-Z0-9._/@:-]*$/.test(image) ? image : undefined;
 }
-function resolveContainerUser(constraints: ExecutionConstraints): string {
+export function resolveContainerUser(constraints: ExecutionConstraints, project = process.cwd(), platform = process.platform,
+  ownerStat: (path: string) => { uid: number; gid: number } = statSync): string {
   // NAS deployments run Docker through the host socket. Their persistent
-  // project directories may be 0700 root-owned, which UID 65532 cannot even
-  // traverse. The container still receives only the explicitly authorized
-  // mounts, so use container root for this host-socket transport only.
+  // project directories may be 0700 root-owned, so use container root there.
   const hostSocketDeployment = Boolean(process.env.PINORY_HOST_DATA_DIR)
     || (existsSync("/var/run/docker.sock") && process.env.PINORY_RUNTIME_DIR === "/app/runtime");
-  const defaultUser = hostSocketDeployment ? "0:0" : "65532:65532";
+  let projectOwner: string | undefined;
+  if (platform === "linux" || platform === "darwin") {
+    try {
+      const owner = ownerStat(project);
+      if (Number.isSafeInteger(owner.uid) && Number.isSafeInteger(owner.gid)) projectOwner = `${owner.uid}:${owner.gid}`;
+    } catch { /* Fall back to the established unprivileged container identity. */ }
+  }
+  // Native POSIX binds retain numeric ownership. Running the Supervisor as the
+  // project owner lets the child keep normal filesystem semantics without
+  // chowning or copying the project. Windows WSL mounts keep their fixed UID.
+  const defaultUser = hostSocketDeployment ? "0:0" : projectOwner ?? "65532:65532";
   const user = (constraints.containerUser ?? process.env.PINORY_CONTAINER_USER ?? defaultUser).trim();
   return /^\d+(?::\d+)?$/.test(user) ? user : "65532:65532";
 }

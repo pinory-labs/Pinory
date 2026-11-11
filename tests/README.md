@@ -9,4 +9,18 @@
 
 完整检查入口：`node tests/verification/verify-project.mjs`，依次执行类型检查、前后端构建与自动测试，结果默认写入 `userdata/runtime-home/Temp` 下的临时目录并在进程结束时删除；传入输出目录参数才会保留。其他验证默认使用夹具或临时数据；名称带 `live` 的脚本涉及现有服务或会话，运行前查看参数和作用范围。
 
-本目录不进入 Windows 或 Docker 运行包。正式发布只带所需构建产物与运行资源，规则见 [发布说明](../docs/research/release-packaging.md)。
+本目录不进入 Windows 或 Docker 运行包。正式发布只带所需构建产物与运行资源，规则见 [发布说明](../docs/releasing.md)。
+
+成品App的反复重载与资源采样可独立执行：
+
+    node tests/verification/verify-production-apps.mjs --runtime-root <独立成品目录> --reloads 32 --resource-report <输出JSON>
+
+该脚本使用临时账号、项目和业务文件，不操作现有部署。资源选项只给验证子进程启用回环Inspector，记录Core实际内存、CPU、活动资源及系统进程树的RSS/句柄；不强制GC，退出后检查已观察到的App子进程。不传资源选项时不启用Inspector。多轮重载不等于长时间空闲、断网或真实发行验收。
+
+真实空闲回收需另行等待生产默认周期，不改计时器：
+
+    node tests/verification/verify-production-apps.mjs --runtime-root <独立成品目录> --idle-wait-ms 360000 --resource-report <输出JSON>
+
+`--idle-wait-ms` 允许0至900000毫秒，非零时必须提供资源报告；每30秒采样，要求App新增子进程退出且Core仍存活。失败时只打开诊断视图读取已有运行状态，不为取证发起MCP业务。Linux还向同一临时宿主连续发送两次停止信号，要求不强杀、退出码0且已观察子进程全部消失。Windows停止机制不同，单独记录真实信号/退出结果，不冒充Linux优雅停止证明。清理先等待子进程实际退出，再删除本次临时数据；失败保留并输出绝对路径。
+
+需要把临时数据放到其它盘时，显式设置 `PINORY_RUNTIME_HOME`；临时目录位于其 `Temp` 下。`PINORY_VERIFY_TEMP` 不是本工具支持的配置。

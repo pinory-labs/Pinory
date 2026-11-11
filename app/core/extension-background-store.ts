@@ -15,14 +15,14 @@ export type StoredBackgroundPlan = {
   registration?: boolean;
 };
 export type StoredBackgroundExecution = StoredBackgroundPlan & { executionId: string; scheduledAt: number; attempt: number; continuation?: BackgroundContinuation };
-export type BackgroundAgentReceipt = { id: string; executionId: string; stepId: string; projectKey: string; extensionId: string; extensionKind: "app" | "plugin";
+export type BackgroundAgentReceipt = { id: string; agentId: string; executionId: string; stepId: string; projectKey: string; extensionId: string; extensionKind: "app" | "plugin";
   fingerprint: string; state: Record<string, unknown>; work: AgentWork };
 const terminal = (work: AgentWork) => ["completed", "failed", "cancelled"].includes(work.status);
 
 /** Only the storage worker opens this connection in production. */
 export class ExtensionBackgroundStore {
   private readonly db: DatabaseSync;
-  constructor(file: string) {
+  constructor(file: string, recoverHost = true) {
     mkdirSync(dirname(file), { recursive: true }); this.db = new DatabaseSync(file);
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS owner (id INTEGER PRIMARY KEY CHECK(id=1), pid INTEGER NOT NULL)");
     let claimed = false;
@@ -32,18 +32,23 @@ export class ExtensionBackgroundStore {
         if (owner) {
           let alive = true;
           try { process.kill(Number(owner.pid), 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") alive = false; }
-          if (alive) throw new Error("Background registry is already owned by another live host");
+          if (alive && (recoverHost || Number(owner.pid) !== process.pid)) throw new Error("Background registry is already owned by another live host");
         }
         this.db.prepare("INSERT OR REPLACE INTO owner VALUES (1,?)").run(process.pid);
       });
-      claimed = true; this.initialize();
+      claimed = true; this.initialize(recoverHost);
     } catch (error) {
       if (claimed) try { this.db.prepare("DELETE FROM owner WHERE id=1 AND pid=?").run(process.pid); } catch { /* Keep the original storage error. */ }
       this.db.close(); throw error;
     }
   }
-  private initialize(): void {
-    if (Number(this.db.prepare("PRAGMA user_version").get()!.user_version) > 2) throw new Error("Background registry was written by a newer host");
+  private initialize(recoverHost: boolean): void {
+    const version = Number(this.db.prepare("PRAGMA user_version").get()!.user_version);
+    if (version > 3) throw new Error("Background registry was written by a newer host");
+    if (version !== 0 && version !== 3) throw new Error("Background registry requires an explicit offline data upgrade");
+    // An idle storage connection reopening is not a host restart. Its Agent
+    // streams and business executions may still be running in this host.
+    if (!recoverHost && version === 3) return;
     this.transaction(() => { this.db.exec(`
       CREATE TABLE IF NOT EXISTS plans (key TEXT PRIMARY KEY, value TEXT NOT NULL, due INTEGER, generation INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS plan_due ON plans(due) WHERE due IS NOT NULL;
@@ -56,7 +61,8 @@ export class ExtensionBackgroundStore {
       INSERT OR IGNORE INTO metadata VALUES ('generation',0);
       CREATE TABLE IF NOT EXISTS agent_receipts (id TEXT PRIMARY KEY, execution TEXT NOT NULL, step TEXT NOT NULL, value TEXT NOT NULL,
         terminal INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, UNIQUE(execution,step));
-      PRAGMA user_version=2;`);
+      `);
+      this.db.exec("PRAGMA user_version=3");
     });
     // A dead host cannot keep a local Agent stream running. Preserve the
     // accepted ID and report interruption; never silently submit it again.
@@ -180,7 +186,7 @@ export class ExtensionBackgroundStore {
       const active = this.db.prepare("SELECT r.value FROM agent_receipts r WHERE terminal=0").all().map(row => JSON.parse(String(row.value)) as BackgroundAgentReceipt);
       if (active.filter(row => row.projectKey === input.projectKey).length >= 4) throw new Error("Project background Agent capacity reached");
       if (Buffer.byteLength(JSON.stringify(input.state)) > 16 * 1024) throw new Error("Agent continuation state exceeds 16 KiB");
-      const id = randomUUID(), receipt: BackgroundAgentReceipt = { ...input, id, work: { id, temporary: false, output: "final", status: "queued", context: {}, text: "", sequence: 0 } };
+      const id = randomUUID(), receipt: BackgroundAgentReceipt = { ...input, id, work: { id, agentId: input.agentId, temporary: false, output: "final", status: "queued", context: {}, text: "", sequence: 0 } };
       this.db.prepare("INSERT INTO agent_receipts VALUES (?,?,?,?,0,?)").run(id, input.executionId, input.stepId, JSON.stringify(receipt), Date.now());
       return { created: true, receipt };
     });
@@ -194,11 +200,11 @@ export class ExtensionBackgroundStore {
   }
   updateReceipt(id: string, work: AgentWork): void {
     const receipt = this.receipt(id); if (!receipt || terminal(receipt.work)) return;
-    if (work.id !== id) throw new Error("Agent receipt identity changed");
+    if (work.id !== id || work.agentId !== receipt.agentId) throw new Error("Agent receipt identity changed");
     // Full results remain in the conversation. The scheduler keeps bounded
     // final text only, without thoughts, tool payloads or a duplicate prompt.
     const text = work.text.slice(0, 65_536);
-    receipt.work = { id, sessionId: work.sessionId, temporary: work.temporary, output: work.output, status: work.status,
+    receipt.work = { id, agentId: receipt.agentId, sessionId: work.sessionId, temporary: work.temporary, output: work.output, status: work.status,
       context: {}, text, sequence: work.sequence, error: work.error?.slice(0, 2048), result: terminal(work) ? { text, truncated: text.length < work.text.length } : undefined };
     this.db.prepare("UPDATE agent_receipts SET value=?,terminal=?,updated=? WHERE id=?").run(JSON.stringify(receipt), terminal(work) ? 1 : 0, Date.now(), id);
   }
@@ -264,5 +270,5 @@ export class ExtensionBackgroundStore {
   status() { return this.db.prepare("SELECT state,count(*) AS count FROM executions GROUP BY state").all(); }
   attention(projectDir:string) {return this.db.prepare("SELECT id,value,error FROM executions WHERE state='needs_attention' ORDER BY updated LIMIT 1000").all().map(row=>({id:String(row.id),plan:JSON.parse(String(row.value)) as StoredBackgroundPlan,error:String(row.error??"")})).filter(row=>row.plan.projectDir===projectDir);}
   retryAttention(projectDir:string,id?:string,safeOnly=true) {let count=0;for(const row of this.attention(projectDir)){if(id&&row.id!==id)continue;if(safeOnly&&!row.plan.registration&&row.plan.retry!=="safe")continue;if(this.get(row.plan.key)?.generation!==row.plan.generation)continue;count+=Number(this.db.prepare("UPDATE executions SET state='queued',updated=? WHERE id=? AND state='needs_attention'").run(Date.now(),row.id).changes);}return count;}
-  close(): void { this.db.prepare("DELETE FROM owner WHERE id=1 AND pid=?").run(process.pid); this.db.close(); }
+  close(retainOwnership = false): void { if (!retainOwnership) this.db.prepare("DELETE FROM owner WHERE id=1 AND pid=?").run(process.pid); this.db.close(); }
 }

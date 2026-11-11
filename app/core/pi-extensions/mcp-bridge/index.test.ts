@@ -1,3 +1,4 @@
+import { projectMcpPlanDir } from "../../paths.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -35,7 +36,7 @@ type RegisteredTool = {
 
 test("MCP bridge package calls keep connection and per-invocation budgets separate", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-package-budget-"));
-  const planDir = join(root, ".pi", "pinory", "mcp-plans"), serverFile = join(root, "unused.mjs");
+  const planDir = projectMcpPlanDir(root), serverFile = join(root, "unused.mjs");
   mkdirSync(planDir, { recursive: true }); writeRuntimePlan(planDir, root, serverFile);
   const planFile = join(planDir, createHash("sha1").update(pathKey(root)).digest("hex").slice(0, 16) + ".json");
   const plan = JSON.parse(readFileSync(planFile, "utf8")), item = plan.servers[0], entry = join(item.pluginPath, "handler.mjs");
@@ -67,7 +68,7 @@ test("MCP bridge package calls keep connection and per-invocation budgets separa
 
 test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts sensitive values", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-bridge-"));
-  const planDir = join(root, ".pi", "pinory", "mcp-plans");
+  const planDir = projectMcpPlanDir(root);
   const serverFile = join(root, "server.mjs");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   mkdirSync(planDir, { recursive: true });
@@ -157,7 +158,7 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
 
 test("two extension instances share one worker during concurrent first tool calls", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-shared-start-"));
-  const planDir = join(root, ".pi", "pinory", "mcp-plans");
+  const planDir = projectMcpPlanDir(root);
   const serverFile = join(root, "server.mjs");
   const startMarker = join(root, "worker-starts.log");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
@@ -206,7 +207,7 @@ test("two extension instances share one worker during concurrent first tool call
 
 test("registry stop reconnects the current session on its next tool call", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-registry-restart-"));
-  const planDir = join(root, ".pi", "pinory", "mcp-plans");
+  const planDir = projectMcpPlanDir(root);
   const serverFile = join(root, "server.mjs");
   const startMarker = join(root, "worker-starts.log");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
@@ -246,7 +247,7 @@ test("registry stop reconnects the current session on its next tool call", async
 
 test("deferred search activates native MCP tools without starting a worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-deferred-bridge-"));
-  const planDir = join(root, ".pi", "pinory", "mcp-plans");
+  const planDir = projectMcpPlanDir(root);
   const serverFile = join(root, "server.mjs");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const extension = createTestExtension();
@@ -318,7 +319,7 @@ test("deferred search activates native MCP tools without starting a worker", asy
 
 test("a project stdio worker receives broker identity without a SecretRef declaration", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-secret-broker-"));
-  const planDir = join(root, ".pi", "pinory", "mcp-plans");
+  const planDir = projectMcpPlanDir(root);
   const serverFile = join(root, "server.mjs");
   const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const previousBrokerUrl = process.env.PINORY_SECRET_BROKER_URL;

@@ -8,11 +8,15 @@ import { extensionDataVolumeRoot } from "./extension-data-storage.ts";
 import { RunnerUnavailableError } from "./types.ts";
 import { isProjectTaskActive, registerProjectTaskActivityListener, suspendCurrentProjectTask, transitionProjectContainer } from "../../project-execution-gate.ts";
 import { extensionDependencyStorage } from "./filesystem-capabilities.ts";
+import { normalizeProjectResourceBudget, projectResourceBudgetArgs, projectResourceBudgetKey,
+  type ProjectResourceBudget, type ProjectResourceBudgetProvider } from "./project-resource-budget.ts";
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 20);
 export const PROJECT_CONTAINER_IDLE_STOP_MS = 30 * 60 * 1000;
 const PROJECT_CONTAINER_IDLE_RETRY_MS = 5 * 60 * 1000;
 export const PROJECT_CONTAINER_RUNNING_CHECK_MS = 60 * 1000;
+export const PROJECT_CONTAINER_READY_FILE = "/tmp/pinory-project-ready";
+const projectContainerReadyCommand = `until test -f ${PROJECT_CONTAINER_READY_FILE}; do sleep 0.05; done`;
 const installation = digest(projectRoot);
 const managedNetworkPrefix = `pinory-${installation.slice(0, 8)}-`;
 export const projectContainerNetworkName = `${managedNetworkPrefix}shared-net`;
@@ -30,6 +34,7 @@ export function projectContainerName(project: string): string {
 }
 type Entry = {
   key: string; project: string; runtime: ContainerEngine; name: string; dataVolume?: string; active: number; activeTasks: number; projectTaskActive: boolean; specificationHash: string; specification: string[]; network?: string;
+  budget: ProjectResourceBudget; budgetKey: string; budgetApplied: boolean; budgetUpdate?: Promise<void>;
   ready: Promise<void>; running: boolean; runningCheckedAt: number; runningCheck?: Promise<boolean>; retiring?: Promise<void>; transition?: Promise<void>; idleStopping?: Promise<void>; idleTimer?: ReturnType<typeof setTimeout>;
   transitionTarget?: { specificationHash: string; runtimeHash: string }; idleWaiters: Array<() => void>;
   releaseEngine: () => void;
@@ -40,20 +45,24 @@ export type ContainerLeaseKind = "task" | "service";
 /** One fixed outer environment per project; each execution's grant is enforced by its Supervisor policy. */
 export class ProjectContainerPool {
   private entries = new Map<string, Entry>();
-  private legacyNetworkCleanup = new Map<string, Promise<void>>();
+  private managedNetworkPreparation = new Map<string, Promise<void>>();
   private owner = randomUUID().slice(0, 8);
   private closed = false;
   private run: RunContainerCommand;
   private requiresPrivateDependencyStorage: (project: string) => boolean;
+  private resourceBudgetProvider: ProjectResourceBudgetProvider;
+  private readonly engineCpuCounts = new Map<string, Promise<number>>();
   private readonly unregisterTaskActivity: () => void;
   constructor(run: RunContainerCommand = runContainerCommand, options: {
     requiresPrivateDependencyStorage?: (project: string) => boolean;
+    resourceBudgetProvider?: ProjectResourceBudgetProvider;
     idleStopMs?: number;
     runningCheckIntervalMs?: number;
   } = {}) {
     this.run = run;
     this.requiresPrivateDependencyStorage = options.requiresPrivateDependencyStorage
       ?? (project => extensionDependencyStorage(project) === "private-linux-volume");
+    this.resourceBudgetProvider = options.resourceBudgetProvider ?? (() => undefined);
     this.unregisterTaskActivity = registerProjectTaskActivityListener((project, active) => {
       const entry = this.entries.get(projectKey(project));
       if (!entry) return;
@@ -66,14 +75,18 @@ export class ProjectContainerPool {
     this.runningCheckIntervalMs = options.runningCheckIntervalMs ?? PROJECT_CONTAINER_RUNNING_CHECK_MS;
     if (!Number.isFinite(this.runningCheckIntervalMs) || this.runningCheckIntervalMs < 0) throw new Error("Invalid project container health-check interval");
   }
+  setResourceBudgetProvider(provider: ProjectResourceBudgetProvider): void {
+    this.resourceBudgetProvider = provider;
+  }
   private readonly idleStopMs: number;
   private readonly runningCheckIntervalMs: number;
 
   async acquire(project: string, runtime: ContainerEngine, specification: string[], signal?: AbortSignal, kind: ContainerLeaseKind = "task"): Promise<ContainerLease> {
     const normalizedProject = process.platform === "win32" ? resolve(project).toLowerCase() : resolve(project);
     const key = projectKey(normalizedProject);
+    const budget = normalizeProjectResourceBudget(await this.resourceBudgetProvider(resolve(project)));
     return await this.acquireInOrder(project, runtime,
-      normalizeProjectNetwork(this.withPrivateDependencyStorage(project, specification), runtime), signal, key, kind);
+      normalizeProjectNetwork(this.withPrivateDependencyStorage(project, specification), runtime), budget, signal, key, kind);
   }
 
   private withPrivateDependencyStorage(project: string, specification: string[]): string[] {
@@ -89,7 +102,8 @@ export class ProjectContainerPool {
     return args;
   }
 
-  private async acquireInOrder(project: string, runtime: ContainerEngine, specification: string[], signal: AbortSignal | undefined, key: string, kind: ContainerLeaseKind): Promise<ContainerLease> {
+  private async acquireInOrder(project: string, runtime: ContainerEngine, specification: string[], budget: ProjectResourceBudget,
+    signal: AbortSignal | undefined, key: string, kind: ContainerLeaseKind): Promise<ContainerLease> {
     // A project is the container trust boundary. The specification is the
     // fixed boundary of that project, not a second pool key. If a later task
     // asks for a wider or different boundary, reject it instead of silently
@@ -131,7 +145,9 @@ export class ProjectContainerPool {
           && specification[index + 1]?.includes("target=" + extensionDataVolumeRoot));
         entry = { key, project: resolve(project), runtime, name,
           ...(hasPrivateStorage ? { dataVolume: projectExtensionDataVolumeName(project) } : {}),
-          active: 0, activeTasks: 0, projectTaskActive: isProjectTaskActive(project), specificationHash, specification: [...specification], ready: Promise.resolve(), running: false, runningCheckedAt: 0, idleWaiters: [], releaseEngine: holdContainerEngine(runtime) };
+          active: 0, activeTasks: 0, projectTaskActive: isProjectTaskActive(project), specificationHash, specification: [...specification],
+          budget, budgetKey: projectResourceBudgetKey(budget), budgetApplied: false,
+          ready: Promise.resolve(), running: false, runningCheckedAt: 0, idleWaiters: [], releaseEngine: holdContainerEngine(runtime) };
         this.entries.set(key, entry);
         const created = entry;
         entry.ready = this.create(entry, specification).catch(error => {
@@ -150,6 +166,7 @@ export class ProjectContainerPool {
           this.release(entry, kind);
           continue;
         }
+        await this.ensureBudget(entry, budget);
         if (entry.retiring) throw new RunnerUnavailableError("container", "项目执行环境已关闭，请重新执行");
       } catch (error) { this.release(entry, kind); throw error; }
       this.scheduleIdleStop(entry);
@@ -182,12 +199,30 @@ export class ProjectContainerPool {
         if (!started.timedOut && isMissingContainerResource(started.stderr)) return false;
         throw new RunnerUnavailableError("container", "无法启动已保存的项目环境：" + (started.timedOut ? "引擎超时" : started.stderr));
       }
+      await this.waitForStartup(entry);
       entry.running = true;
       entry.runningCheckedAt = Date.now();
       return true;
     })().finally(() => { if (entry.runningCheck === check) entry.runningCheck = undefined; });
     entry.runningCheck = check;
     return check;
+  }
+
+  /** One bounded handshake per actual start, never per task or warm lease. */
+  private async waitForStartup(entry: Entry): Promise<void> {
+    const ready = await this.run(entry.runtime, ["exec", entry.name, "/bin/sh", "-ec", projectContainerReadyCommand], 10000);
+    if (ready.code === 0 && !ready.timedOut) return;
+    // Capture the init failure before cleanup removes Docker's stderr and exit
+    // state. A successful `docker start` only means PID 1 was launched.
+    const diagnostics = await Promise.allSettled([
+      this.run(entry.runtime, ["inspect", "--format", "exitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} {{.State.Error}}", entry.name], 5000),
+      this.run(entry.runtime, ["logs", "--tail", "20", entry.name], 5000)
+    ]);
+    const detail = diagnostics.flatMap(result => result.status === "fulfilled" && result.value.code === 0
+      ? [result.value.stdout?.trim(), result.value.stderr.trim()].filter(Boolean) : []).join("; ").slice(0, 2048);
+    await this.removeResources(entry).catch(error => console.warn("[Pinory] failed initialization cleanup", error));
+    const cause = ready.timedOut ? "就绪确认超时" : ready.stderr.trim() || "就绪确认失败";
+    throw new RunnerUnavailableError("container", "项目环境初始化失败：" + cause + (detail ? "; " + detail : ""));
   }
 
   private async create(entry: Entry, specification: string[]): Promise<void> {
@@ -204,7 +239,7 @@ export class ProjectContainerPool {
       const labels = projectExtensionDataLabels(entry.project);
       if (volumeOwner.code !== 0 || volumeOwner.timedOut
         || volumeOwner.stdout?.trim() !== `${labels.installation} ${labels.project}`)
-        throw new RunnerUnavailableError("container", "项目扩展数据存储身份不匹配");
+        throw new RunnerUnavailableError("container", `项目扩展数据存储身份不匹配：${volumeOwner.timedOut ? "引擎检查超时" : volumeOwner.code !== 0 ? volumeOwner.stderr : volumeOwner.stdout?.trim() || "引擎未返回存储身份"}`);
     }
     const bridge = args.findIndex((value, index) => value === "--network=bridge" || value === "--network" && args[index + 1] === "bridge");
     if (entry.runtime.name === "docker" && usesManagedProjectNetwork(args)) {
@@ -249,7 +284,11 @@ export class ProjectContainerPool {
         const started = await this.run(entry.runtime, ["start", entry.name], 15000);
         if (started.code !== 0 || started.timedOut)
           throw new RunnerUnavailableError("container", "无法启动已保存的项目环境：" + (started.timedOut ? "引擎超时" : started.stderr));
+        await this.waitForStartup(entry);
       }
+      // Existing containers do not carry the desired budget in the fixed
+      // boundary label. Apply it in place before the first lease is released.
+      await this.updateBudget(entry, entry.budget);
       entry.running = true;
       entry.runningCheckedAt = Date.now();
       return;
@@ -271,29 +310,67 @@ export class ProjectContainerPool {
       await this.removeResources(entry).catch(error => console.warn("[Pinory] failed startup cleanup", error));
       throw new RunnerUnavailableError("container", "无法启动项目环境：" + (started.timedOut ? "引擎超时" : started.stderr));
     }
+    await this.waitForStartup(entry);
     entry.running = true;
     entry.runningCheckedAt = Date.now();
-    if (entry.dataVolume) {
-      const dataAccess = await this.run(entry.runtime, ["exec", "--user", "0", entry.name, "/bin/sh", "-lc",
-        "chown 65532:65532 " + extensionDataVolumeRoot], 10000);
-      if (dataAccess.code !== 0 || dataAccess.timedOut) {
-        await this.removeResources(entry).catch(error => console.warn("[Pinory] failed extension-data startup cleanup", error));
-        throw new RunnerUnavailableError("container", "无法初始化项目扩展数据目录：" + (dataAccess.timedOut ? "引擎超时" : dataAccess.stderr));
+    if (entry.budgetKey === projectResourceBudgetKey({})) entry.budgetApplied = true;
+    else {
+      try { await this.updateBudget(entry, entry.budget); }
+      catch (error) {
+        await this.removeResources(entry).catch(cleanupError => console.warn("[Pinory] failed budget startup cleanup", cleanupError));
+        throw error;
       }
     }
   }
 
-  private ensureManagedNetwork(runtime: ContainerEngine): Promise<void> {
+  /** Serialize budget changes per project without entering the boundary transition queue. */
+  private ensureBudget(entry: Entry, budget: ProjectResourceBudget): Promise<void> {
+    const key = projectResourceBudgetKey(budget);
+    if (entry.budgetApplied && entry.budgetKey === key && !entry.budgetUpdate) return Promise.resolve();
+    const previous = entry.budgetUpdate ?? Promise.resolve();
+    let current!: Promise<void>;
+    current = previous.catch(() => {}).then(async () => {
+      if (entry.budgetApplied && entry.budgetKey === key) return;
+      await this.updateBudget(entry, budget);
+    }).finally(() => { if (entry.budgetUpdate === current) entry.budgetUpdate = undefined; });
+    entry.budgetUpdate = current;
+    return current;
+  }
+
+  private async updateBudget(entry: Entry, budget: ProjectResourceBudget): Promise<void> {
+    const engineCpuCount = budget.cpuCores === undefined ? await this.getEngineCpuCount(entry.runtime) : budget.cpuCores;
+    const updated = await this.run(entry.runtime, ["update", ...projectResourceBudgetArgs(budget, engineCpuCount), entry.name], 15000);
+    if (updated.code !== 0 || updated.timedOut)
+      throw new RunnerUnavailableError("container", "无法原位更新项目资源配额：" + (updated.timedOut ? "引擎超时" : updated.stderr));
+    entry.budget = budget;
+    entry.budgetKey = projectResourceBudgetKey(budget);
+    entry.budgetApplied = true;
+  }
+
+  private getEngineCpuCount(runtime: ContainerEngine): Promise<number> {
     const key = JSON.stringify(runtime);
-    let cleanup = this.legacyNetworkCleanup.get(key);
-    if (!cleanup) {
-      cleanup = this.cleanupLegacyNetworks(runtime).catch(error => {
-        this.legacyNetworkCleanup.delete(key);
+    let pending = this.engineCpuCounts.get(key);
+    if (!pending) {
+      const format = runtime.name === "podman" ? "{{.Host.CPUs}}" : "{{.NCPU}}";
+      pending = this.run(runtime, ["info", "--format", format], 10000).then(result => {
+        const count = Number(result.stdout?.trim());
+        if (result.code !== 0 || result.timedOut || !Number.isSafeInteger(count) || count < 1)
+          throw new RunnerUnavailableError("container", "无法读取容器引擎 CPU 容量：" + (result.timedOut ? "引擎超时" : result.stderr || result.stdout));
+        return count;
+      }).catch(error => {
+        this.engineCpuCounts.delete(key);
         throw error;
       });
-      this.legacyNetworkCleanup.set(key, cleanup);
+      this.engineCpuCounts.set(key, pending);
     }
-    return cleanup.then(async () => {
+    return pending;
+  }
+
+  private ensureManagedNetwork(runtime: ContainerEngine): Promise<void> {
+    const key = JSON.stringify(runtime);
+    const pending = this.managedNetworkPreparation.get(key);
+    if (pending) return pending;
+    const preparation = (async () => {
       const inspect = () => this.run(runtime, ["network", "inspect", "--format",
         '{{index .Labels "com.pinory.installation"}} {{index .Options "com.docker.network.bridge.enable_icc"}}', projectContainerNetworkName], 5000);
       const existing = await inspect();
@@ -317,32 +394,12 @@ export class ProjectContainerPool {
       if (raced.code === 0 && raced.stdout?.trim() === `${installation} false`) return;
       const detail = created.timedOut ? "引擎超时" : created.stderr;
       const hint = /address pools have been fully subnetted/i.test(detail)
-        ? "；旧项目网络已尝试回收，但 Docker 地址池仍无可用网段，请检查仍连接旧网络的项目容器"
+        ? "；Docker 地址池没有可用网段，请检查引擎网络配置"
         : "";
       throw new RunnerUnavailableError("container", "无法创建 Pinory 共用项目网络：" + detail + hint);
-    });
-  }
-
-  private async cleanupLegacyNetworks(runtime: ContainerEngine): Promise<void> {
-    const listed = await this.run(runtime, ["network", "ls", "--filter", "label=com.pinory.installation=" + installation, "--format", "{{.Name}}"], 10000);
-    if (listed.code !== 0 || listed.timedOut)
-      throw new RunnerUnavailableError("container", "无法清理旧项目网络：" + (listed.timedOut ? "引擎超时" : listed.stderr));
-    for (const name of (listed.stdout ?? "").split(/\r?\n/).map(value => value.trim()).filter(Boolean)) {
-      if (name === projectContainerNetworkName || !name.startsWith(managedNetworkPrefix)) continue;
-      const inspect = await this.run(runtime, ["network", "inspect", "--format",
-        '{{index .Labels "com.pinory.installation"}} {{len .Containers}}', name], 5000);
-      if (inspect.code !== 0) {
-        if (!inspect.timedOut && isMissingContainerResource(inspect.stderr)) continue;
-        throw new RunnerUnavailableError("container", "无法检查旧项目网络：" + (inspect.timedOut ? "引擎超时" : inspect.stderr));
-      }
-      const [owner, attached] = (inspect.stdout ?? "").trim().split(/\s+/);
-      if (owner !== installation || attached !== "0") continue;
-      const removed = await this.run(runtime, ["network", "rm", name], 10000);
-      if (removed.code !== 0 && !isMissingContainerResource(removed.stderr)) {
-        if (/active endpoints|has active endpoints|in use/i.test(removed.stderr)) continue;
-        throw new RunnerUnavailableError("container", "无法回收未使用的旧项目网络：" + (removed.timedOut ? "引擎超时" : removed.stderr));
-      }
-    }
+    })().finally(() => { this.managedNetworkPreparation.delete(key); });
+    this.managedNetworkPreparation.set(key, preparation);
+    return preparation;
   }
 
   private async ensureProjectNetwork(entry: Entry, projectHash: string): Promise<void> {
@@ -362,24 +419,25 @@ export class ProjectContainerPool {
       throw new RunnerUnavailableError("container", "无法创建项目网络：" + (created.timedOut ? "引擎超时" : created.stderr));
   }
 
-  private async removeLegacyProjectNetwork(project: string, runtime: ContainerEngine): Promise<void> {
+  private async removeProjectNetwork(project: string, runtime: ContainerEngine): Promise<void> {
     const labels = projectExtensionDataLabels(project);
     const name = projectContainerName(project) + "-net";
     const inspected = await this.run(runtime, ["network", "inspect", "--format",
       '{{index .Labels "com.pinory.installation"}} {{index .Labels "com.pinory.project"}}', name], 5000);
     if (inspected.code !== 0 && !isMissingContainerResource(inspected.stderr))
-      throw new RunnerUnavailableError("container", "无法确认旧项目网络身份：" + (inspected.timedOut ? "引擎超时" : inspected.stderr));
+      throw new RunnerUnavailableError("container", "无法确认项目网络身份：" + (inspected.timedOut ? "引擎超时" : inspected.stderr));
     if (inspected.code === 0 && inspected.stdout?.trim() !== `${labels.installation} ${labels.project}`)
-      throw new RunnerUnavailableError("container", "拒绝删除身份不匹配的旧项目网络");
+      throw new RunnerUnavailableError("container", "拒绝删除身份不匹配的项目网络");
     if (inspected.code !== 0) return;
     const result = await this.run(runtime, ["network", "rm", name], 10000);
     if ((result.code !== 0 || result.timedOut) && !/no such network|network .* not found/i.test(result.stderr))
-      throw new RunnerUnavailableError("container", "无法回收旧项目网络：" + (result.timedOut ? "引擎超时" : result.stderr));
+      throw new RunnerUnavailableError("container", "无法回收项目网络：" + (result.timedOut ? "引擎超时" : result.stderr));
   }
 
   private async removeResources(entry: Entry): Promise<void> {
     await removeContainer(entry.runtime, entry.name, this.run);
-    await this.removeLegacyProjectNetwork(entry.project, entry.runtime);
+    if (entry.network && entry.network !== projectContainerNetworkName)
+      await this.removeProjectNetwork(entry.project, entry.runtime);
   }
 
   private retain(entry: Entry, kind: ContainerLeaseKind): void {
@@ -473,7 +531,7 @@ export class ProjectContainerPool {
     return entry.retiring;
   }
 
-  /** Replace this project's container and any legacy per-project network. */
+  /** Replace this project's container and its current engine-specific network. */
   async replaceProjectEnvironment(project: string, runtimeOverride?: ContainerEngine): Promise<void> {
     const entries = this.entriesForProject(project);
     const runtime = runtimeOverride ?? entries[0]?.runtime ?? await resolveContainerEngineAsync();
@@ -492,7 +550,7 @@ export class ProjectContainerPool {
       throw new RunnerUnavailableError("container", "无法检查项目容器：" + (container.timedOut ? "引擎超时" : container.stderr));
     }
 
-    await this.removeLegacyProjectNetwork(project, runtime);
+    if (runtime.name !== "docker") await this.removeProjectNetwork(project, runtime);
   }
 
   /** Delete a project and its private extension-data backing volume, even after a server restart. */
@@ -599,7 +657,7 @@ export class ProjectContainerPool {
     const failure = results.find(result => result.status === "rejected");
     if (failure?.status === "rejected") throw failure.reason;
   }
-  status() { return [...this.entries.values()].map(entry => ({ project: entry.project, name: entry.name, active: entry.active, activeTasks: entry.activeTasks })); }
+  status() { return [...this.entries.values()].map(entry => ({ project: entry.project, name: entry.name, active: entry.active, activeTasks: entry.activeTasks, budget: entry.budget })); }
 }
 
 function projectKey(project: string): string {

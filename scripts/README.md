@@ -11,4 +11,4 @@
 - 测试入口是 `pnpm test`（`tests/run.mjs`）；验证、基准测量和测试夹具放在 `tests`，不混入此目录。
 - Windows 发布包只保留启动、停止需要的 `stop-pinory.ps1`，不整目录复制开发脚本。
 
-常用入口：`build-apps.mjs` 构建 App UI；`build-windows-job.mjs` 编译 Core 的 Windows 原生组件；`package-app.mjs` 打包单个 App；`package-release.ps1` 打包 Pinory；`update-nas.ps1` 执行固定 NAS 镜像更新；`deploy-nas.ps1` 是底层 Docker 部署脚本。完整目录与发布规则见 [目录规范](../docs/directories.md) 和 [发布说明](../docs/research/release-packaging.md)。
+常用入口：`build-apps.mjs` 构建 App UI；`build-windows-job.mjs` 编译 Core 的 Windows 原生组件；`package-app.mjs` 打包单个 App；`package-release.ps1` 打包 Pinory；`update-nas.ps1` 执行固定 NAS 镜像更新；`deploy-nas.ps1` 是底层 Docker 部署脚本。完整目录与发布规则见 [目录规范](../docs/directories.md) 和 [发布说明](../docs/releasing.md)。

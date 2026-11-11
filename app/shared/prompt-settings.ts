@@ -9,7 +9,7 @@ export const promptFileNames: Record<PromptKind, readonly string[]> = {
   append: ["APPEND_SYSTEM.md", "append_system.md"]
 };
 export const promptLabels: Record<PromptKind, string> = {
-  agents: "角色与工作规则", system: "基础系统规则", append: "补充系统规则"
+  agents: "公共工作规则", system: "基础系统规则", append: "补充系统规则"
 };
 export const promptFileMaxBytes = 256 * 1024;
 export interface PromptSettingsFile {

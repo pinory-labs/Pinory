@@ -11,9 +11,12 @@ import type { AgentRequestOptions, AgentSessionTarget, AgentWork } from "../../r
 import { reserveAppAgentSession, markAppAgentSessionInitialized, appAgentSessionInitialized, type AppSessionBinding } from "./extension-agent-sessions.ts";
 import { listProjects } from "./project-store.ts";
 import { listPlatformActivity, updatePlatformActivity } from "./platform-activity.ts";
+import { defaultProjectAgentId, inProjectAgent, resolveProjectAgent } from "./project-agents.ts";
+import { currentProjectAgent } from "./agent-context.ts";
+import { findExtensionResource } from "./extension-index.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
 
-export type ExtensionInferenceOptions = { prompt: string; systemPrompt?: string; provider?: string; modelId?: string; maxTokens?: number; yieldToSession?: string; signal?: AbortSignal; onText?: (text: string) => void };
+export type ExtensionInferenceOptions = { agentId?: string; prompt: string; systemPrompt?: string; provider?: string; modelId?: string; maxTokens?: number; yieldToSession?: string; signal?: AbortSignal; onText?: (text: string) => void };
 export async function generateExtensionText(projectDir: string, options: ExtensionInferenceOptions, authorizeModel?: (url: string) => Promise<void>): Promise<{ text: string; model: { provider: string; id: string }; usage: unknown }> {
   if (options.yieldToSession) {
     const { withBackgroundInference } = await import("./outbound-snapshot.ts");
@@ -42,9 +45,9 @@ export async function generateExtensionText(projectDir: string, options: Extensi
   } catch (error) { if (!started) throw new Error(`[INFERENCE_NOT_STARTED] ${String(error)}`); throw error; }
 }
 
-export type ExtensionWorkOwner = { projectDir: string; extensionId: string; extensionKind: "app" | "plugin"; instanceId?: string };
+export type ExtensionWorkOwner = { projectDir: string; extensionId: string; extensionKind: "app" | "plugin"; instanceId?: string; installation?: string };
 export type ExtensionOriginOptions = ExtensionWorkOwner & AgentRequestOptions & { sessionId?: string; createSession?: boolean };
-export type ExtensionAgentOrigin = { id: string; sessionId: string };
+export type ExtensionAgentOrigin = { id: string; agentId: string; sessionId: string };
 export type ExtensionWorkOptions = ExtensionOriginOptions & import("../../resources/extension-runtime/agent-contract.ts").AgentStartOptions & { /** Host-reserved durable identity. */ workId?: string };
 export type ExtensionWork = ExtensionWorkOwner & AgentWork;
 type Origin = ExtensionOriginOptions & ExtensionAgentOrigin & { context: unknown; parent: ReturnType<typeof currentSecurityContext>; binding?: AppSessionBinding };
@@ -53,6 +56,9 @@ const works = new Map<string, Work>(), origins = new Map<string, Origin>(), acti
 const active = (work: Work) => ["queued", "running", "cancelling"].includes(work.status);
 export function hasActiveExtensionWork(extensionId: string, extensionKind: "app" | "plugin", projectDir?: string): boolean {
   return [...works.values()].some(work => active(work) && work.extensionId === extensionId && work.extensionKind === extensionKind && (!projectDir || pathKey(projectDir) === pathKey(work.projectDir)));
+}
+export function hasActiveAgentWork(projectDir: string, agentId: string): boolean {
+  return [...works.values()].some(work => active(work) && pathKey(work.projectDir) === pathKey(projectDir) && work.agentId === agentId);
 }
 function snapshotOrigin(options: ExtensionOriginOptions): Origin {
   if ((options.sessionId !== undefined && (typeof options.sessionId !== "string" || !options.sessionId.trim())) ||
@@ -77,11 +83,15 @@ function snapshotOrigin(options: ExtensionOriginOptions): Origin {
     if (!encoded || encoded.length > 256_000) throw new Error();
     context = JSON.parse(encoded);
   } catch { throw new Error("Invalid Agent context"); }
-  const binding = target?.mode === "app" ? reserveAppAgentSession(options, target.key) : undefined;
+  const inheritedAgentId = inheritedSession && parent?.agentId ? parent.agentId : inheritedSession ? currentProjectAgent(options.projectDir)?.agentId : undefined;
+  if (target?.mode === "current" && options.agentId && options.agentId !== inheritedAgentId) throw new Error("不能把当前会话转给另一位 Agent");
+  const installation = options.installation ?? findExtensionResource({ cwd: options.projectDir, agentDir, kind: options.extensionKind, id: options.extensionId })?.path;
+  const binding = target?.mode === "app" ? reserveAppAgentSession({ ...options, installation }, target.key) : undefined;
+  const agentId = binding?.agentId ?? resolveProjectAgent(options.projectDir, options.agentId ?? (target?.mode === "current" || !target && !options.createSession ? inheritedAgentId : undefined) ?? defaultProjectAgentId(options.projectDir)).agentId;
   const sessionId = binding?.sessionId ?? (target?.mode === "existing" ? target.id : target?.mode === "temporary" ? randomUUID() : target?.mode === "current" ? inheritedSession! : options.sessionId || (options.createSession === true ? undefined : inheritedSession) || randomUUID());
   const createSession = target ? target.mode === "temporary" || (target.mode === "app" && !binding!.initialized) : options.createSession ?? !(options.sessionId || inheritedSession);
   const { projectDir, extensionId, extensionKind, instanceId } = options;
-  return { projectDir, extensionId, extensionKind, instanceId, id: randomUUID(), sessionId, createSession, binding, session: target ? structuredClone(target) : undefined,
+  return { projectDir, extensionId, extensionKind, instanceId, installation, agentId, id: randomUUID(), sessionId, createSession, binding, session: target ? structuredClone(target) : undefined,
     output: options.output ?? "full", tools: options.tools === false ? false : options.tools?.slice(), context,
     parent: parent ? { ...parent, agentToolNames: parent.agentToolNames?.slice(), chain: parent.chain?.map(item => ({ ...item })), constraints: parent.constraints ? structuredClone(parent.constraints) : undefined } : undefined };
 }
@@ -94,7 +104,7 @@ function ownOrigin(owner: ExtensionWorkOwner, id: string): Origin {
 export function captureExtensionOrigin(options: ExtensionOriginOptions): ExtensionAgentOrigin {
   if (origins.size >= 256) throw new Error("Too many pending Agent origins; release abandoned operations");
   const origin = snapshotOrigin(options); origins.set(origin.id, origin);
-  return { id: origin.id, sessionId: origin.sessionId };
+  return { id: origin.id, agentId: origin.agentId, sessionId: origin.sessionId };
 }
 export function releaseExtensionOrigin(owner: ExtensionWorkOwner, id: string): void {
   ownOrigin(owner, id); origins.delete(id);
@@ -117,15 +127,16 @@ export async function cancelExtensionWork(projectDir: string, id: string) {
 }
 export function startExtensionWork(options: ExtensionWorkOptions, notify: (work: ExtensionWork) => void = () => {}) {
   if (typeof options.text !== "string" || !options.text.trim() || options.text.length > 100_000) throw new Error("Invalid Agent request");
-  if (options.originId !== undefined && (typeof options.originId !== "string" || !options.originId.trim() || [options.sessionId, options.createSession, options.context, options.session, options.output, options.tools].some(value => value !== undefined))) throw new Error("A captured Agent origin cannot be retargeted");
+  if (options.originId !== undefined && (typeof options.originId !== "string" || !options.originId.trim() || [options.agentId, options.sessionId, options.createSession, options.context, options.session, options.output, options.tools].some(value => value !== undefined))) throw new Error("A captured Agent origin cannot be retargeted");
   if (works.size >= 256) { for (const [id, work] of works) if (!active(work)) works.delete(id); }
   if (works.size >= 256) throw new Error("Too many active Agent requests");
   const origin = options.originId ? ownOrigin(options, options.originId) : snapshotOrigin(options);
-  const { projectDir, extensionId, extensionKind, instanceId, sessionId: requested, context, parent } = origin;
+  resolveProjectAgent(origin.projectDir, origin.agentId);
+  const { projectDir, extensionId, extensionKind, instanceId, agentId, sessionId: requested, context, parent } = origin;
   const text = options.text, id = options.workId ?? randomUUID();
   if (works.has(id)) return readExtensionWork(projectDir, id);
   const temporary = origin.session?.mode === "temporary";
-  const work: Work = { projectDir, extensionId, extensionKind, instanceId, sessionId: temporary ? undefined : requested, temporary, output: origin.output!, text: "", sequence: 0, originId: options.originId, id, status: "queued", context, controller: new AbortController(), emit: () => {} };
+  const work: Work = { projectDir, extensionId, extensionKind, instanceId, agentId, sessionId: temporary ? undefined : requested, temporary, output: origin.output!, text: "", sequence: 0, originId: options.originId, id, status: "queued", context, controller: new AbortController(), emit: () => {} };
   works.set(id, work);
   if (options.originId) origins.delete(options.originId);
   let activityStatus = "";
@@ -140,14 +151,14 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
           const status = work.status === "completed" || work.status === "failed" || work.status === "cancelled" ? work.status : "running";
           updatePlatformActivity(projectDir, {projectId:project.id,packageId:extensionId,kind:extensionKind}, {
             ...previous, id:`agent:${id}`, agentWorkId:id, title:previous?.title ?? text.slice(0,100), status,
-            unread:status === "running" ? previous?.unread : true, target:previous?.target ?? (work.sessionId ? {sessionId:work.sessionId} : undefined),
+            unread:status === "running" ? previous?.unread : true, target:previous?.target ?? (work.sessionId ? {sessionId:work.sessionId,agentId:work.agentId} : undefined),
           }, status === "running" ? async () => { await cancelExtensionWork(projectDir,id); } : undefined);
         } catch (error) { console.error("Unable to update Agent activity", error); }
       }
     }
     try { notify(readExtensionWork(projectDir, id)); } catch { /* A detached UI does not stop accepted work. */ }
   }; work.emit = emit;
-  void (async () => {
+  void inProjectAgent(projectDir, agentId, async () => {
     work.controller.signal.throwIfAborted();
     await withSecurityContext({ ...currentSecurityContext(), projectDir, signal: work.controller.signal }, () => createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId, extensionKind })({
       projectDir, source: extensionKind, capability: "agent-invoke", operation: "agent.start",
@@ -156,24 +167,24 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
     }));
     work.controller.signal.throwIfAborted();
     const { agentWorkLimits } = await import("./agent-work-limits.ts");
-    const releaseSlot = await agentWorkLimits.acquire(projectDir, work.controller.signal);
-    try {
+    await agentWorkLimits.run(projectDir, work.controller.signal, async () => {
     const { startRpcSession, getRpcSession } = await import("./rpc-manager.ts");
     const { resolveSessionPath } = await import("./session-reader.ts");
-    if (activeSessions.has(requested)) throw new Error("该会话已有 App 工作正在执行");
-    activeSessions.add(requested);
+    const sessionKey = `${pathKey(projectDir)}\0${agentId}\0${requested}`;
+    if (activeSessions.has(sessionKey)) throw new Error("该会话已有 App 工作正在执行");
+    activeSessions.add(sessionKey);
     let unsubscribe: (() => void) | undefined;
     let session: Awaited<ReturnType<typeof startRpcSession>>["session"] | undefined;
     let originalTools: string[] | undefined;
     try {
       work.controller.signal.throwIfAborted();
       const live = temporary ? undefined : getRpcSession(requested), file = temporary ? null : await resolveSessionPath(requested, projectDir);
-      if (origin.binding && !file && !live?.isAlive() && appAgentSessionInitialized(origin.binding)) throw new Error("应用对话已删除，请使用新的业务会话标识");
+      if (origin.binding && !file && !live?.isAlive() && appAgentSessionInitialized(origin.binding)) throw new Error("应用会话已删除，请使用新的业务会话标识");
       if (!file && !live?.isAlive() && !origin.createSession) throw new Error("目标会话不存在");
       if ((file && pathKey(SessionManager.open(file).getCwd()) !== pathKey(projectDir)) ||
           (live?.isAlive() && pathKey(live.inner.sessionManager.getCwd()) !== pathKey(projectDir))) throw new Error("目标会话属于其它项目");
       work.controller.signal.throwIfAborted();
-      const started = await startRpcSession(requested, file ?? "", projectDir, temporary && origin.tools === false ? [] : undefined, { newSessionId: requested, temporary });
+      const started = await startRpcSession(requested, file ?? "", projectDir, temporary && origin.tools === false ? [] : undefined, { newSessionId: requested, temporary, agentId });
       session = started.session;
       const { realSessionId } = started;
       if (realSessionId !== requested) throw new Error("Agent session identity changed");
@@ -226,7 +237,7 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       const encodedContext = JSON.stringify(work.context);
       const prompt = encodedContext === "{}" || encodedContext === "[]" || encodedContext === '""' || encodedContext === "null"
         ? text : `${text}\n\n[扩展上下文]\n${encodedContext}`;
-      await withSecurityContext({ ...parent, projectDir, sessionId: realSessionId, agentToolNames: toolCeiling, chain: [...(parent?.chain ?? []).filter(item => !(item.kind === extensionKind && item.id === extensionId)), { kind: "session", id: realSessionId }, { kind: extensionKind, id: extensionId }], parentRequestId: id, signal: work.controller.signal },
+      await withSecurityContext({ ...parent, projectDir, agentId, sessionId: realSessionId, agentToolNames: toolCeiling, chain: [...(parent?.chain ?? []).filter(item => !(item.kind === extensionKind && item.id === extensionId)), { kind: "session", id: realSessionId }, { kind: extensionKind, id: extensionId }], parentRequestId: id, signal: work.controller.signal },
         () => session!.inner.prompt(prompt, { source: "extension", expandPromptTemplates: false }));
       const result = session.inner.messages.slice(firstMessage).filter(message => message.role === "assistant").at(-1);
       work.text = result?.content.filter(item => item.type === "text").map(item => item.text).join("") ?? "";
@@ -244,11 +255,14 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
         }
       } finally {
         try { if (session && originalTools) session.inner.setActiveToolsByName(originalTools); }
-        finally { try { if (temporary) await session?.destroy(); } finally { activeSessions.delete(requested); work.abort = undefined; } }
+        finally { try { if (temporary) await session?.destroy(); } finally { activeSessions.delete(sessionKey); work.abort = undefined; } }
       }
     }
-    } finally { releaseSlot(); }
-  })().catch(error => { work.status = work.controller.signal.aborted ? "cancelled" : "failed"; if (work.status === "failed") work.error = error instanceof Error ? error.message : String(error); }).finally(() => { if (temporary) work.expiresAt = Date.now() + 15 * 60_000; emit(); });
+    });
+  }).catch(error => { work.status = work.controller.signal.aborted ? "cancelled" : "failed"; if (work.status === "failed") work.error = error instanceof Error ? error.message : String(error); }).finally(() => {
+    if (temporary) work.expiresAt = Date.now() + 15 * 60_000;
+    try { emit(); } finally { work.emit = () => {}; work.abort = undefined; }
+  });
   return readExtensionWork(projectDir, id);
 }
 

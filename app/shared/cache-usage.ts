@@ -1,5 +1,21 @@
 export type CacheStatus = "reported" | "partial" | "unknown";
-type CacheUsage = { input?: number; cacheRead?: number; cacheWrite?: number; cacheStatus?: unknown };
+export type CacheCoverage = { reported: number; missing: number; input: number; cacheRead: number; cacheWrite: number };
+type CacheUsage = { input?: number; cacheRead?: number; cacheWrite?: number; cacheStatus?: unknown; cacheCoverage?: CacheCoverage };
+
+/** Only reported requests contribute to the cache-rate denominator. */
+export function aggregateCacheCoverage(usages: readonly CacheUsage[]): CacheCoverage {
+  const result: CacheCoverage = { reported: 0, missing: 0, input: 0, cacheRead: 0, cacheWrite: 0 };
+  for (const usage of usages) {
+    if (usage.cacheCoverage) {
+      for (const key of Object.keys(result) as Array<keyof CacheCoverage>) result[key] += usage.cacheCoverage[key];
+    } else if ((usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) > 0) {
+      if (cacheStatus(usage) !== "reported") { result.missing++; continue; }
+      result.reported++; result.input += usage.input ?? 0;
+      result.cacheRead += usage.cacheRead ?? 0; result.cacheWrite += usage.cacheWrite ?? 0;
+    }
+  }
+  return result;
+}
 
 /** Legacy positive counts prove reporting; a normalized zero does not. */
 export function cacheStatus(usage: CacheUsage): CacheStatus {
@@ -8,23 +24,22 @@ export function cacheStatus(usage: CacheUsage): CacheStatus {
 }
 
 export function aggregateCacheStatus(usages: readonly CacheUsage[]): CacheStatus {
-  let known = false, unknown = false;
-  for (const usage of usages) {
-    if ((usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) <= 0) continue;
-    const status = cacheStatus(usage);
-    known ||= status !== "unknown";
-    unknown ||= status !== "reported";
-  }
-  return known ? unknown ? "partial" : "reported" : "unknown";
+  return coverageStatus(aggregateCacheCoverage(usages));
+}
+
+export function coverageStatus(value: CacheCoverage): CacheStatus {
+  return value.reported ? value.missing ? "partial" : "reported" : "unknown";
 }
 
 export function formatCacheRate(usage: CacheUsage): string {
-  const total = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+  const measured = usage.cacheCoverage ?? usage;
+  const total = (measured.input ?? 0) + (measured.cacheRead ?? 0) + (measured.cacheWrite ?? 0);
+  if (usage.cacheCoverage && !usage.cacheCoverage.reported) return usage.cacheCoverage.missing ? "未提供统计" : "—";
   if (total <= 0) return "—";
   const status = cacheStatus(usage);
   if (status === "unknown") return "未提供统计";
-  if (status === "partial") return "部分统计缺失";
-  return `${Math.round(((usage.cacheRead ?? 0) / total) * 100)}%`;
+  if (status === "partial" && !usage.cacheCoverage) return "未提供统计";
+  return `${Math.round(((measured.cacheRead ?? 0) / total) * 100)}%`;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -48,6 +63,10 @@ export function providerReportsCache(event: unknown): boolean {
 
 /** Same population as Pi getSessionStats: includes branches and compacted history. */
 export function sessionCacheStatus(entries: readonly unknown[]): CacheStatus {
+  return coverageStatus(sessionCacheCoverage(entries));
+}
+
+export function sessionCacheCoverage(entries: readonly unknown[]): CacheCoverage {
   const usages: CacheUsage[] = [];
   for (const value of entries) {
     const entry = record(value);
@@ -58,5 +77,5 @@ export function sessionCacheStatus(entries: readonly unknown[]): CacheStatus {
       : entry.type === "message" && (message?.role === "assistant" || message?.role === "toolResult") ? record(message.usage) : undefined;
     if (usage) usages.push(usage as CacheUsage);
   }
-  return aggregateCacheStatus(usages);
+  return aggregateCacheCoverage(usages);
 }

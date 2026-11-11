@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildAssistantRenderProjection,
+  assistantSnapshotIdentity,
+  projectLiveAssistant,
   buildConversationTurnProjection,
   formatTurnDuration,
   hasPersistedUserClientMessageIds,
@@ -115,7 +117,7 @@ test("aggregates model usage once for the whole turn", () => {
   ];
 
   const meta = buildConversationTurnProjection(messages).get("a2");
-  assert.deepEqual(meta?.usage, { input: 130, output: 30, cacheRead: 95, cacheWrite: 5, cacheStatus: "reported" });
+  assert.deepEqual(meta?.usage, { input: 130, output: 30, cacheRead: 95, cacheWrite: 5, cacheStatus: "reported", cacheCoverage: {reported:2,missing:0,input:130,cacheRead:95,cacheWrite:5} });
   assert.equal(meta?.usageCalls, 2);
 });
 
@@ -186,6 +188,27 @@ test("keeps a settled assistant tool loop in one rendered bubble", () => {
     ["text", "toolCall", "toolCall", "thinking", "text"]
   );
   assert.equal(turns.get("a3")?.lastAssistantId, "a1");
+});
+
+test("live tool continuation retains the settled bubble anchor and block order", () => {
+  const history = [message("u", "user"), message("a", "assistant", {
+    blocks: [{ type: "text", text: "Before" }, { type: "toolCall", toolCallId: "call", toolName: "read", input: {} }]
+  })];
+  const live = message("live", "assistant", { blocks: [{ type: "thinking", thinking: "Checking" }] });
+  const projection = buildAssistantRenderProjection(history);
+  const active = projectLiveAssistant(history, projection, live)!;
+  const complete = buildAssistantRenderProjection([...history, live]);
+  assert.equal(active.id, complete.renderAnchorByAssistantId.get(live.id));
+  assert.deepEqual(active.blocks, complete.blocksByAssistantId.get("a"));
+  assert.equal(projection.blocksByAssistantId.get("a")?.length, 2, "cached history is not mutated by a delta");
+  assert.equal(projectLiveAssistant([...history, message("next", "user")], projection, live), live);
+});
+
+test("replayed partial identity is independent of content and persisted entry id", () => {
+  const partial = message("live", "assistant", { timestamp: "2026-11-10T01:00:00.123Z", provider: "p", model: "m", text: "half" });
+  assert.equal(assistantSnapshotIdentity(partial), assistantSnapshotIdentity({ ...partial, id: "saved", text: "complete" }));
+  assert.notEqual(assistantSnapshotIdentity(partial), assistantSnapshotIdentity({ ...partial, timestamp: "2026-11-10T01:00:00.124Z" }));
+  assert.equal(assistantSnapshotIdentity(message("a", "assistant")), "id:a");
 });
 
 test("preserves thinking and tool order inside a merged assistant tool loop", () => {

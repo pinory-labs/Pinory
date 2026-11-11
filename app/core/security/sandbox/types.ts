@@ -56,6 +56,7 @@ export type SandboxStartContext = {
 export type SandboxExecution = {
   process: SandboxProcess;
   processPid?: number;
+  nativeSources?: import('../../system/native-source-view.ts').NativeExecutionSources;
   /** Stop the actual workload and descendants, including a remote workload. Idempotent. */
   terminate(): Promise<void>;
   /** Release remaining workload resources after exit. Idempotent. */

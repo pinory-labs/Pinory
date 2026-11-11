@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { aggregateCacheStatus, cacheStatus, formatCacheRate, providerReportsCache, sessionCacheStatus } from "./cache-usage.ts";
+import { aggregateCacheStatus, aggregateCacheCoverage, cacheStatus, formatCacheRate, providerReportsCache, sessionCacheStatus } from "./cache-usage.ts";
 
 test("recognizes explicit cache zeros across provider protocols, not normalized zeros", () => {
   for (const event of [
@@ -25,7 +25,10 @@ test("distinguishes unknown, explicit zero and partial session cache rates", () 
   assert.equal(formatCacheRate({ input: 0 }), "—");
   assert.equal(cacheStatus({ ...zero, cacheStatus: "unknown" }), "unknown");
   assert.equal(aggregateCacheStatus([zero, hit]), "partial");
-  assert.equal(formatCacheRate({ ...hit, cacheStatus: "partial" }), "部分统计缺失");
+  const cacheCoverage = aggregateCacheCoverage([zero, hit]);
+  assert.deepEqual(cacheCoverage, {reported:1,missing:1,input:20,cacheRead:80,cacheWrite:0});
+  assert.equal(formatCacheRate({ input:120,cacheRead:80,cacheStatus:"partial",cacheCoverage }), "80%");
+  assert.equal(formatCacheRate({input:100,cacheCoverage:aggregateCacheCoverage([zero])}), "未提供统计");
   assert.equal(aggregateCacheStatus([{ input: 0 }, hit]), "reported");
 });
 

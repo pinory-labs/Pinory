@@ -1,0 +1,192 @@
+[
+  {
+    "file": "full-smb-closeout.log",
+    "sha256": "47AADDD6AF1A3D945DFFD1600FF4E236A060645C39CCDD216354BAB372498204",
+    "bytes": 532029
+  },
+  {
+    "file": "smb-agent-diagnosis.log",
+    "sha256": "10A69AB95ACEEE7BAD90A98CF8229AAB476966ED5FA240CD9FFEBBAE0A787169",
+    "bytes": 755
+  },
+  {
+    "file": "smb-boundaries-final.log",
+    "sha256": "24AC86FD28A0473A1AF197E3A136F6617B5685AEF91DD79E952DEC6BF6F77751",
+    "bytes": 50
+  },
+  {
+    "file": "smb-browser-current-host-driver.log",
+    "sha256": "2EDB46C926BB2D8C4BADA900E27673DD9F1459CB42443B43547CC270272EFD3A",
+    "bytes": 1712
+  },
+  {
+    "file": "smb-browser-final-driver.log",
+    "sha256": "39752312B59CDB2A60CF6245D74FEB17DE7E32A3623E2DFB0BB653804A9BDB2C",
+    "bytes": 1712
+  },
+  {
+    "file": "smb-browser-idle-failure.log",
+    "sha256": "B5D19AFD2859931B0480C7CDADBC4653B1ABE707B6C661B249F6CEE0B860A5D4",
+    "bytes": 13518
+  },
+  {
+    "file": "smb-browser-result.json",
+    "sha256": "D45E7364A93B7C3D0ADEDB371D7B0A7C4EDCCCA97033E1A0249C3ED04200253C",
+    "bytes": 828
+  },
+  {
+    "file": "smb-browser-server.log",
+    "sha256": "FE7585A3AC7A1B643CB5C970F444C4B3E425BAA11F9C75DF5CD0C3E4A031DBDE",
+    "bytes": 2197
+  },
+  {
+    "file": "smb-cleanup-final.json",
+    "sha256": "54CECEF124F30B7C0B3CABE7975BA8AF83F3D184431D535864C5FCDCAA247412",
+    "bytes": 2019
+  },
+  {
+    "file": "smb-connect-desktop-day.png",
+    "sha256": "05E107A1361D8FC543BDE7C4882BF31841FF5EFE054420C1A61082DC31A8C43D",
+    "bytes": 49598
+  },
+  {
+    "file": "smb-current-unit.log",
+    "sha256": "ED641B80218B18252D73AB860F9E74E1C6A2A3E1523D5E93B6E8138EBC7CBA9A",
+    "bytes": 5151
+  },
+  {
+    "file": "smb-dependencies-final.log",
+    "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+    "bytes": 0
+  },
+  {
+    "file": "smb-diff-check.log",
+    "sha256": "4545C5C027A950BA9CD29E0748F20194F22EFD8540DD746D923AE0563097A815",
+    "bytes": 3626
+  },
+  {
+    "file": "smb-docker-enabled-files.txt",
+    "sha256": "68CBD9576696775C982C0BBAEC82BF41E606F4B93CC5D8E643557B18BA5F85DC",
+    "bytes": 351
+  },
+  {
+    "file": "smb-docker-enabled-final.log",
+    "sha256": "BE71EC66FCE66E0B0A5A72562D02F261AC724334FBE53D1D49C67259C5991234",
+    "bytes": 22743
+  },
+  {
+    "file": "smb-docs-closeout.log",
+    "sha256": "9BA5BCE8413881CB86FF856C9F205ED51FDCACFE7AC66C8E9D2D26AFE667A5D8",
+    "bytes": 94
+  },
+  {
+    "file": "smb-docs-final.log",
+    "sha256": "66484F2CF03AB9E871EA6F35BDCE05D001F3C0408F1BF02CEB060C787F0CB379",
+    "bytes": 94
+  },
+  {
+    "file": "smb-full-current.log",
+    "sha256": "8A48AD5FEB6C113E16889FAE4EBD87C75B0F8A2335363A043F7C5651AAE828ED",
+    "bytes": 552355
+  },
+  {
+    "file": "smb-host-ui-final.log",
+    "sha256": "AC3B29EDFCC148018D57688B3444E3B46378619FEDC07A0D0E7D1FAFFB38CB85",
+    "bytes": 365
+  },
+  {
+    "file": "smb-image-cleanup.json",
+    "sha256": "F043FD3245C39A8ACB34651501952D1B9665EB6D54CEF5301F121072301C4858",
+    "bytes": 1313
+  },
+  {
+    "file": "smb-image-fixed.log",
+    "sha256": "BD2BE32EA44DB09AEE58708882140C7B61FCA4E2ECC33C9A21BAA5B38DA24A1C",
+    "bytes": 19555
+  },
+  {
+    "file": "smb-integration-retry.log",
+    "sha256": "FC9B1924185E6109DC5E948410DFE42A3FB2E314E8F232DEDCA2DE61D62E60E2",
+    "bytes": 2007
+  },
+  {
+    "file": "smb-inventory-closeout.json",
+    "sha256": "A0A4E110892097B93179FB637F9117EB4FA3C42AA8900BDBB1964134229840C7",
+    "bytes": 4005
+  },
+  {
+    "file": "smb-inventory-final.json",
+    "sha256": "76CE63117C1A56C5AEDDBC2EAA88CD62920251BEF787AFC20A9F8E9222CAECC0",
+    "bytes": 7723
+  },
+  {
+    "file": "smb-native-final.log",
+    "sha256": "DF27D4A8B204901BB36C6C9A053E08B0305D27774E6AED9E2F30A32F3E59BC76",
+    "bytes": 11980
+  },
+  {
+    "file": "smb-original-after.txt",
+    "sha256": "8CDFBF0CCE2C27722B7C7E41E233E8E98779D02FDD25CAA4DAE8C47183E9AFBF",
+    "bytes": 25
+  },
+  {
+    "file": "smb-sdk-cleanup-final.log",
+    "sha256": "9100630C45AAAAB133013035241B73205362E5820E1BB2B04E7FB11A10E22950",
+    "bytes": 4131
+  },
+  {
+    "file": "smb-sdk-orphan-cleanup.json",
+    "sha256": "A8F62C70E967ECE2E24E7E7628B5F0B8AC5864B8598EBEAE5CBE4CD226D3A35E",
+    "bytes": 717
+  },
+  {
+    "file": "smb-targeted-final.log",
+    "sha256": "EEE291D8B43112C9F1CC73610FEDE982F3864137CD4F0E30544A05A17AA9E6DA",
+    "bytes": 4014
+  },
+  {
+    "file": "smb-test-environment-audit.json",
+    "sha256": "D41E21E38D7D1EC56D0D3489A0C03318D0F3DE51500AA15C65414D473F3B1179",
+    "bytes": 3237
+  },
+  {
+    "file": "smb-tree-desktop-day.png",
+    "sha256": "61326C820B9F0DE365F63CC7A997633DB22A5EE4C1DFC00AD3AC987C4A76E6D7",
+    "bytes": 29670
+  },
+  {
+    "file": "smb-tree-desktop-night.png",
+    "sha256": "52F65EA0C0EF622E5EDAC04110871129E15DE28C13BBF67DB598A68D0CCE9171",
+    "bytes": 47861
+  },
+  {
+    "file": "smb-tree-mobile-day.png",
+    "sha256": "E93140435631DDB70D8C2A00719452EE4605E34C2AFF7970761518831DBF65BD",
+    "bytes": 21675
+  },
+  {
+    "file": "smb-tree-mobile-night.png",
+    "sha256": "9EC22912E2304452A6CC0672888661842686A505324371BDA2B5E4A8B2E658DB",
+    "bytes": 21835
+  },
+  {
+    "file": "smb-types-closeout.log",
+    "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+    "bytes": 0
+  },
+  {
+    "file": "smb-types-final.log",
+    "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+    "bytes": 0
+  },
+  {
+    "file": "smb-types-sdk-closeout.log",
+    "sha256": "2EB965EC4B1E55205554114720788330D64FA4CC8349DB458A0C00EBFB91F4A0",
+    "bytes": 25
+  },
+  {
+    "file": "smb-types-ui-final.log",
+    "sha256": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+    "bytes": 0
+  }
+]

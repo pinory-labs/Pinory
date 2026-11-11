@@ -1,4 +1,4 @@
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, extname, join, resolve } from 'node:path';
 import { existsSync, mkdirSync, renameSync, utimesSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { projectSessionDir, projectSessionTrashDir } from './paths.ts';
@@ -7,11 +7,15 @@ import { invalidateSessionPathCache, resolveSessionPath, getSessionEntries } fro
 import { clearSessionReplayEvents } from './session-events.ts';
 import { forgetSessionMetadata } from './session-metadata.ts';
 import { pruneSessionTrash } from './session-trash.ts';
+import { sessionLocation } from './session-location.ts';
+import { inProjectAgent } from './project-agents.ts';
+import { currentProjectAgent } from './agent-context.ts';
 
 /** Shared deletion path for normal chats and cooperation work records. */
-export async function archiveSessionFile(sessionId:string,file:string,destroy?:()=>Promise<void>) {
+export async function archiveSessionFile(sessionId:string,file:string,destroy?:()=>Promise<void>):Promise<string> {
   const path=resolve(file);
-  const directory=dirname(path), projectDir=basename(directory)==='sessions'&&basename(dirname(directory))==='.pi'?dirname(dirname(directory)):'';
+  const owner=sessionLocation(path),projectDir=owner?.projectDir??'';
+  if(owner&&!currentProjectAgent(projectDir))return inProjectAgent(projectDir,owner.agentId,()=>archiveSessionFile(sessionId,file,destroy));
   if(!projectDir||!pathInside(projectSessionDir(projectDir),path)||!path.toLowerCase().endsWith('.jsonl')||!existsSync(path))throw new Error('会话文件无效');
   await destroy?.();
   await forgetSessionMetadata(path);

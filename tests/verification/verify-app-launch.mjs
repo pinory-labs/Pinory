@@ -1,8 +1,10 @@
+import { provisionProjects, ownerClient } from "./control-plane.mjs";
+let fetch = globalThis.fetch;
 // Exercise dedicated App entrances through the real authentication and iframe bridge.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createSocket } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,18 +20,16 @@ const root = mkdtempSync(join(tmpdir(), "pinory-launch-browser-"));
 const env = isolatedEnvironment(root), home = env.PINORY_HOME;
 const reportDir = resolve(process.argv[2] ?? join(root, "report"));
 mkdirSync(reportDir, { recursive: true });
-const projects = ["a", "b"].map(label => { const path = join(root, label); return { id: "project-" + createHash("sha256").update(pathKey(path)).digest("hex"), name: "Project " + label, path, summary: "" }; });
+const projects = ["a", "b"].map(label => { const path = join(root, label); return { id: "project-" + createHash("sha256").update(pathKey(path)).digest("hex"), name: "Project " + label, path, summary: "", executionMode: "host-unrestricted" }; });
 for (const project of projects) mkdirSync(project.path, { recursive: true });
-mkdirSync(join(home, ".pi/pinory"), { recursive: true });
+mkdirSync(join(projects[1].path, ".pi/pinory"), { recursive: true });
 const disabled = Object.fromEntries(readdirSync(join(workspace, "resources/extensions"), { withFileTypes: true }).filter(item => item.isDirectory()).map(item => [item.name, { enabled: false }]));
 writeFileSync(join(home, ".pi/settings.json"), JSON.stringify({ plugins: { entries: disabled } }));
-const loginToken = randomBytes(24).toString("hex");
-writeFileSync(join(home, ".pi/web-auth.json"), JSON.stringify({ mode: "token", token: loginToken }));
-writeFileSync(join(home, "projects.json"), JSON.stringify({ projects }));
+await provisionProjects(home, projects);
 const sessionId = randomUUID(), launchId = createHash("sha256").update(JSON.stringify([projects[1].id, "launch-fixture", "main", sessionId])).digest("hex").slice(0, 32), launchPath = `/launch/${launchId}/`;
 const launch = { id: launchId, projectId: projects[1].id, packageId: "launch-fixture", viewId: "main", name: "Launch fixture", url: launchPath, sessionId, sessionPending: false };
-writeFileSync(join(home, ".pi/pinory/app-launches.json"), JSON.stringify({ [launchId]: launch }));
-const sessionsDir = join(home, ".pi/sessions"); mkdirSync(sessionsDir, { recursive: true });
+writeFileSync(join(projects[1].path, ".pi/pinory/app-launches.json"), JSON.stringify({ [launchId]: launch }));
+const sessionsDir = join(projects[1].path, ".pi/sessions"); mkdirSync(sessionsDir, { recursive: true });
 const sessionFile = join(sessionsDir, `2026-10-25T01-00-00-000Z_${sessionId}.jsonl`);
 const stamp = new Date().toISOString();
 writeFileSync(sessionFile, [
@@ -42,11 +42,12 @@ const fixture = join(projects[1].path, ".pi/apps/launch-fixture"); mkdirSync(fix
 const businessDir = join(projects[1].path, ".pi/data/app.launch-fixture"); mkdirSync(businessDir, { recursive: true });
 const writesFile = join(businessDir, "writes.json"), enteredFile = join(businessDir, "entered"), gateFile = join(businessDir, "gate");
 writeFileSync(writesFile, "0");
-writeFileSync(join(fixture, "api.mjs"), `import {randomUUID} from 'node:crypto';import {readFileSync,writeFileSync,existsSync} from 'node:fs';
+writeFileSync(join(fixture, "api.mjs"), `import {randomUUID} from 'node:crypto';import {readFileSync,writeFileSync,existsSync} from 'node:fs';import {join} from 'node:path';
+const dataFile=(context,name)=>join(context.pinory.data.default,name);
 const generation=randomUUID();export async function value({context}) {
  const chunks=[];for await(const chunk of context.request)chunks.push(Buffer.from(chunk));const raw=Buffer.concat(chunks).toString();const body=raw?JSON.parse(raw):{};
- if(body.hold){writeFileSync(${JSON.stringify(enteredFile)},'yes');while(!existsSync(${JSON.stringify(gateFile)}))await new Promise(r=>setTimeout(r,10));}
- let writes=JSON.parse(readFileSync(${JSON.stringify(writesFile)},'utf8'));if(body.write)writeFileSync(${JSON.stringify(writesFile)},JSON.stringify(++writes));
+ if(body.hold){writeFileSync(dataFile(context,'entered'),'yes');while(!existsSync(dataFile(context,'gate')))await new Promise(r=>setTimeout(r,10));}
+ let writes=JSON.parse(readFileSync(dataFile(context,'writes.json'),'utf8'));if(body.write)writeFileSync(dataFile(context,'writes.json'),JSON.stringify(++writes));
  context.response.writeHead(200,{'content-type':'application/json'});context.response.end(JSON.stringify({result:{generation,writes}}));
 }`);
 await build({ stdin: { contents: `import {McpServer,createMcpHandler} from '@modelcontextprotocol/server';
@@ -71,7 +72,7 @@ async function waitFor(test, description, ms = 40_000) { const deadline = Date.n
 async function contextOf(page) { return JSON.parse(await page.frameLocator('iframe[title="Launch fixture"]').locator("#context").innerText()); }
 async function ready(page) { await page.frameLocator('iframe[title="Launch fixture"]').locator('body[data-ready="true"]').waitFor({ timeout: 40_000 }); const context = await contextOf(page); assert.equal(context.project.id, projects[1].id); assert.equal(context.sessionId, sessionId); return context; }
 async function menu(page, name) { await page.getByRole("button", { name: "更多选项", exact: true }).click(); if (name) await page.getByRole("menuitem", { name, exact: true }).click(); }
-async function login(page) { await page.getByLabel("Token", { exact: true }).fill(loginToken); await page.getByRole("button", { name: "登录", exact: true }).click(); }
+async function login(page) { await page.getByLabel("账号", { exact: true }).fill("test-owner"); await page.getByLabel("密码", { exact: true }).fill("temporary test password"); await page.getByRole("button", { name: "登录", exact: true }).click(); }
 async function newPage(options = {}) {
   const context = await browser.newContext({ ...options, extraHTTPHeaders: { "x-forwarded-for": "192.0.2.10" } });
   const page = await context.newPage(); page.on("pageerror", error => errors.push(String(error)));
@@ -87,12 +88,13 @@ async function newPage(options = {}) {
 try {
   child = spawn(process.execPath, ["build/server/server.js"], { cwd: workspace, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...env, NODE_ENV: "production", PINORY_HOST: "127.0.0.1", PINORY_PORT: String(port), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" } });
   child.stdout.on("data", chunk => { output += chunk; }); child.stderr.on("data", chunk => { output += chunk; });
-  await waitFor(async () => { try { return (await fetch(origin + "/api/health")).ok; } catch { return false; } }, "server startup");
+  await waitFor(async () => { try { return (await fetch(origin + "/api/auth/status")).ok; } catch { return false; } }, "server startup");
+  fetch = await ownerClient(origin);
   browser = await chromium.launch({ headless: true, ...(process.env.PINORY_TEST_CHROME ? { executablePath: process.env.PINORY_TEST_CHROME } : {}) });
   page = await newPage({ viewport: { width: 1440, height: 1000 } });
   const target = launchPath + "?exclusive=1";
   await page.goto(origin + target);
-  const auth = await (await page.request.get(origin + "/api/auth/status")).json(); assert.equal(auth.localBypass, false); assert.equal(auth.authenticated, false);
+  const auth = await (await page.request.get(origin + "/api/auth/status")).json(); assert.equal(auth.required, true); assert.equal(auth.authenticated, false);
   assert.equal(await page.title(), "Launch fixture");
   const manifestUrl = await page.locator('link[rel="manifest"]').getAttribute("href");
   const manifest = await (await page.request.get(origin + manifestUrl)).json(); assert.equal(manifest.start_url, target);
@@ -233,7 +235,7 @@ try {
   const opened = await (await fetch(origin + "/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId: projects[1].id, key: "launch-fixture:main" }) })).json();
   assert.ok(opened.token);
   async function subscribe() {
-    const ws = new WebSocket(devOrigin.replace("http:", "ws:") + "/api/apps/events/ws", { origin: devOrigin });
+    const ws = new WebSocket(devOrigin.replace("http:", "ws:") + "/api/apps/events/ws", { origin: devOrigin, headers: { cookie: fetch.cookie } });
     await once(ws, "open", { signal: AbortSignal.timeout(10_000) });
     const message = once(ws, "message", { signal: AbortSignal.timeout(10_000) }); ws.send(JSON.stringify({ token: opened.token }));
     assert.equal(JSON.parse(String((await message)[0])).type, "ready"); return ws;

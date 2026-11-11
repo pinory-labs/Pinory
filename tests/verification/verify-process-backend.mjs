@@ -5,9 +5,9 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, r
 import { join, resolve } from "node:path";
 import { build as bundle } from "esbuild";
 import { build as buildHost } from "vite";
-import vue from "@vitejs/plugin-vue";
+import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { chromium } from "playwright";
-import { verificationTemp } from "./context.mjs";
+import { verificationTemp, verificationReport, verificationBrowserExecutable } from "./context.mjs";
 import { packageApp } from "../../scripts/package-app.mjs";
 
 const workspace = resolve(import.meta.dirname, "../..");
@@ -25,6 +25,7 @@ const { writeProjectRuntimeSettings } = await import("../../app/core/project-set
 writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
 let origin, browser, page, mcpRequests = 0;
 const checks = [], errors = [], timings = {};
+const failedResponses = [];
 const check = name => { checks.push(name); console.log("PASS", name); };
 const server = createServer(async (request, response) => {
   try {
@@ -32,10 +33,13 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/api/apps/mcp") mcpRequests++;
     if (await handleAppApi({ request, response, url, findProject: id => id === "test" ? { id, path: project } : undefined,
       readBody: readJsonBody })) return;
-    if (url.pathname === "/") { response.writeHead(200, { "content-type": "text/html" }).end('<div id="root"></div><script type="module" src="/host.js"></script>'); return; }
-    if (url.pathname === "/host.js") { response.writeHead(200, { "content-type": "text/javascript" }).end(readFileSync(join(root, "host/host.js"))); return; }
+    if (url.pathname === "/") { response.writeHead(200, { "content-type": "text/html" }).end('<link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
+    if (["/host.js", "/host.css"].includes(url.pathname)) { response.writeHead(200, { "content-type": url.pathname.endsWith(".css") ? "text/css" : "text/javascript" }).end(readFileSync(join(root, "host", url.pathname.slice(1)))); return; }
     response.writeHead(404).end();
-  } catch (error) { if (!response.headersSent) response.writeHead(500); response.end(String(error)); }
+  } catch (error) {
+    failedResponses.push({ url: request.url, failure: String(error) });
+    if (!response.headersSent) response.writeHead(500); response.end(String(error));
+  }
 });
 server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
 try {
@@ -50,11 +54,15 @@ try {
   assert.doesNotMatch(readFileSync(join(installed, "client.mjs"), "utf8"), /(?:from\s*["']|import\s*["'])\.\.\//);
   assert.equal(JSON.parse(readFileSync(join(workspace, "docs/schemas/host-api-v1.openapi.json"))).openapi, "3.1.0");
   check("The example packages and moves outside the repository without runtime glue or source imports");
-  await buildHost({ configFile: false, plugins: [vue()], build: { outDir: join(root, "host"),
-    rollupOptions: { input: join(workspace, "tests/fixtures/app-recovery-host.ts"), output: { entryFileNames: "host.js" } } }, logLevel: "warn" });
+  await buildHost({ configFile: false, plugins: hostUiPlugins(), build: { outDir: join(root, "host"),
+    rollupOptions: { input: join(workspace, "tests/fixtures/app-recovery-host.ts"), output: { entryFileNames: "host.js", assetFileNames: "host.[ext]" } } }, logLevel: "warn" });
   await new Promise(done => server.listen(0, "127.0.0.1", done)); origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
+  const executablePath = verificationBrowserExecutable();
+  browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   page = await browser.newPage(); page.on("pageerror", error => errors.push(error.message));
+  page.on("response", async response => {
+    if (response.status() >= 400) failedResponses.push({ status: response.status(), url: response.url(), body: await response.text().catch(() => "") });
+  });
   await page.goto(origin); await page.waitForFunction(() => window.recoveryHost);
   const started = Date.now();
   const connection = await page.evaluate(() => window.recoveryHost.open("http-process-example:main"));
@@ -67,9 +75,22 @@ try {
   const counter = join(project, ".pi/data/app.http-process-example/starts.txt");
   assert.equal(existsSync(counter), false); assert.equal(mcpRequests, 0);
   check("The packaged UI initializes through the official bridge without starting business or connecting MCP");
+  await frame.evaluate(() => {
+    const request = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await request(...args);
+      if (!response.ok) window.__failedHttp = { status: response.status, body: await response.clone().text() };
+      return response;
+    };
+  });
   let begin = Date.now();
   await frame.getByRole("button", { name: "计算" }).click(); await frame.locator("output").filter({ hasText: "300 分" }).waitFor();
   timings.firstBusinessMs = Date.now() - begin;
+  const businessState = await frame.evaluate(async () => {
+    const request = performance.getEntriesByType("resource").find(item => item.name.includes("/business/calculate"));
+    return (await fetch(request.name.replace(/calculate$/, "state"))).json();
+  });
+  assert.equal(businessState.cwd, "/workspace", "The foreign process inherits the execution project's root");
   assert.equal(readFileSync(counter, "utf8"), "1"); assert.equal(mcpRequests, 0);
   begin = Date.now();
   await frame.locator("#quantity").fill("4"); await frame.getByRole("button", { name: "计算" }).click();
@@ -90,14 +111,29 @@ try {
     const url = performance.getEntriesByType("resource").find(item => item.name.includes("/business/calculate")).name;
     return (await fetch(url.replace(/calculate$/, "host"))).json();
   });
-  assert.equal(context.extensionId, "http-process-example"); assert.equal(context.data.project, join(project, ".pi/data/app.http-process-example"));
+  assert.equal(context.extensionId, "http-process-example");
+  assert.equal(context.data.project, "/workspace/.pi/data/app.http-process-example");
   assert.deepEqual(errors, []);
   check("The foreign backend uses the bound Host API; browser execution reports no uncaught errors");
   const report = { passed: true, checks, timings, mcpRequests, errors, platform: process.platform, arch: process.arch };
-  writeFileSync(join(workspace, "reports/polyglot-app-browser-2026-10-24.json"), JSON.stringify(report, null, 2) + "\n");
+  const outputArg = process.argv.indexOf("--output");
+  writeFileSync(outputArg < 0 ? verificationReport("process-backend.json") : resolve(process.argv[outputArg + 1]), JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify(report, null, 2));
+} catch (error) {
+  const outputArg = process.argv.indexOf("--output");
+  const failure = { passed: false, checks, timings, errors, failure: error.stack ?? String(error), failedResponses,
+    frames: await Promise.all((page?.frames() ?? []).map(async frame => ({
+      body: await frame.locator("body").innerText().catch(() => ""),
+      failedHttp: await frame.evaluate(() => window.__failedHttp).catch(() => undefined)
+    }))) };
+  writeFileSync(outputArg < 0 ? verificationReport("process-backend.json") : resolve(process.argv[outputArg + 1]), JSON.stringify(failure, null, 2) + "\n");
+  throw error;
 } finally {
   invalidateAppConnections(); await browser?.close(); await disposeExtensionModules(); clearSecurityRuntime();
   server.closeAllConnections(); if (server.listening) await new Promise(done => server.close(done));
+  const { projectContainers } = await import("../../app/core/security/sandbox/project-containers.ts");
+  await projectContainers.removeProject(project);
+  const { closeControlPlane } = await import("../../app/core/control-plane/index.ts");
+  closeControlPlane();
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

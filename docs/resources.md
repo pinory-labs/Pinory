@@ -18,6 +18,8 @@ userdata\.pi         用户全局
 
 `resources` 只提供默认值，不写用户数据。
 
+设置页的全局编辑权限取决于当前项目的执行模式：本机完整访问可编辑全局设置，项目隔离只可修改项目设置。Agent 规则页始终可选择“当前项目”或“全局”；隔离模式下全局规则只读，可查看和复制，不能编辑或保存到全局。全局规则仍参与正常继承，主题选择也遵循全局不可写的边界。
+
 默认情况下，扩展和隔离运行中的代码不能修改随 Pinory 发布的资源。执行模式为“本机完整访问”时，项目 Agent 可直接修改本机文件，包括 `resources`；文件写入和命令仍遵循审批设置。App、插件和 Agent 共用项目执行边界；本机完整访问模式沿用系统账号的文件权限。
 
 ## 扩展数据作用域
@@ -133,10 +135,10 @@ $ARGUMENTS
 
 ## Themes
 
-内置：
+内置主题以每主题一个目录保存，目录中使用 `theme.json`：
 
 ```text
-resources\themes
+resources\themes\<theme-id>\theme.json
 ```
 
 用户全局：
@@ -151,7 +153,29 @@ userdata\.pi\themes
 <cwd>\.pi\themes
 ```
 
-主题属于界面或终端表现，不应该影响会话逻辑。
+用户全局主题和项目主题也使用相同目录结构：
+
+```text
+userdata\.pi\themes\<theme-id>\theme.json
+<cwd>\.pi\themes\<theme-id>\theme.json
+```
+
+每份 `theme.json` 是一套完整皮肤，包含 `schemaVersion: 1`、目录同名的 `id`、`name`，以及同时定义 `colors.light` 和 `colors.dark` 的 `colors`。每种模式都必须提供主题合同中的全部颜色字段，包括侧栏表面、文字、悬停和选中颜色。主题选择和界面模式是两个独立设置：选择主题只确定使用哪套皮肤，当前日间/夜间模式再决定使用该皮肤里的哪组颜色；切换主题不会改变模式。
+
+主题以 `id` 合并显示：项目目录中的同 ID 主题覆盖全局，全局覆盖内置；不同 ID 的主题同时列出。主题设置展示一份合并列表，并在每个主题项标明“系统内置”“全局”或“项目”来源；全局范围不能选择仅存在于当前项目的主题。当前项目显式选中的主题优先于全局选择；项目选择“跟随全局”时继承全局选中的 ID，主题文件仍按项目、全局、内置的优先级解析；全局也未选择时使用 `default`。隔离项目只提供项目主题选择，服务端同时拒绝修改全局选择。主题列表和范围选择位于宿主“设置 > 外观”。
+
+每种模式的颜色字段如下，值均为六位十六进制颜色（如 `#3568c6`）：
+
+| 用途 | 必需字段 |
+| --- | --- |
+| 文字、表面与边界 | `text`、`textMuted`、`surface`、`surfaceSoft`、`canvas`、`hover`、`border` |
+| 强调色 | `accent`、`accentStrong`、`accentSoft`、`accentText` |
+| 危险操作 | `danger`、`dangerSoft`、`dangerHover` |
+| 侧栏 | `sidebarSurface`、`sidebarText`、`sidebarTextMuted`、`sidebarHover`、`sidebarActive`、`sidebarActiveText` |
+
+当前只加载各主题目录中的 `theme.json`，不会递归扫描或执行目录内的其他文件。未来的图片、字体或其他设计资源可以在主题目录内扩展，但本版尚不提供这些资源的加载合同，不应提前依赖。
+
+主题不影响会话逻辑。App 不读取主题文件，也不接收整份 Pinory 主题；仅在声明可选 `theme` 能力后，Host 才会把当前日间/夜间模式和精简 MCP 标准颜色变量发送给 App，见[App 主题接口](apps.md#可选宿主主题)。主题文件组织方式不进入 App 接口，后续扩展主题资源无需 App 跟随修改目录处理代码。
 
 ## 资源启用声明
 

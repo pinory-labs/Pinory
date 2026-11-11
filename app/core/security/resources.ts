@@ -5,7 +5,7 @@ import type { CapabilityRequest, PrincipalRef } from "./types.ts";
 import { permissionOwnerFromChain } from "../../shared/permission-categories.ts";
 
 // Resolve existing ancestors too: new files behind a symlink/junction still need a real boundary.
-export function canonicalPath(path: string, base?: string): string {
+export function nativeCanonicalPath(path: string, base?: string): string {
   let candidate = resolve(base ?? process.cwd(), path);
   const suffix: string[] = [];
   while (!existsSync(candidate) && dirname(candidate) !== candidate) {
@@ -13,7 +13,12 @@ export function canonicalPath(path: string, base?: string): string {
     candidate = dirname(candidate);
   }
   try { candidate = realpathSync.native(candidate); } catch { /* Nonexistent roots stay lexical. */ }
-  const result = join(candidate, ...suffix);
+  return join(candidate, ...suffix);
+}
+
+/** Comparison key only. Never use a case-folded key as a Linux file binding. */
+export function canonicalPath(path: string, base?: string): string {
+  const result = nativeCanonicalPath(path, base);
   return process.platform === "win32" ? result.toLowerCase() : result;
 }
 

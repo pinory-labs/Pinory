@@ -1,0 +1,485 @@
+{
+  "passed": true,
+  "mode": "project-isolated",
+  "checks": [
+    "Starbreaker connects",
+    "First-time installation explicitly approved: extension.dependencies.install",
+    "星环弹球 real MCP started",
+    "Starbreaker plays",
+    "星环弹球 real MCP started",
+    "Reopened after actual six-minute Worker retirement",
+    "Reload reconnects"
+  ],
+  "errors": [],
+  "requests": [
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/catalog",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/catalog",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/open",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/p1U4DO8-rgHDFRGoqAeDqP8it064KXQPjgwq2cfManQ/assets/index-BHJCNrDB.css",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/p1U4DO8-rgHDFRGoqAeDqP8it064KXQPjgwq2cfManQ/assets/index-NCjsZ7gt.js",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/close",
+      "failed": "net::ERR_ABORTED"
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/open",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/p1U4DO8-rgHDFRGoqAeDqP8it064KXQPjgwq2cfManQ/assets/index-BHJCNrDB.css",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/p1U4DO8-rgHDFRGoqAeDqP8it064KXQPjgwq2cfManQ/assets/index-NCjsZ7gt.js",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/activity",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/reload",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/open",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/p1U4DO8-rgHDFRGoqAeDqP8it064KXQPjgwq2cfManQ/assets/index-BHJCNrDB.css",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/assets/p1U4DO8-rgHDFRGoqAeDqP8it064KXQPjgwq2cfManQ/assets/index-NCjsZ7gt.js",
+      "status": 200,
+      "body": ""
+    },
+    {
+      "url": "/api/apps/ui",
+      "status": 200,
+      "body": ""
+    }
+  ]
+}

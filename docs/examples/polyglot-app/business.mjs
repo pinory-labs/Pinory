@@ -1,5 +1,7 @@
 import { join } from "node:path";
 import { z } from "zod/v4";
+import { randomUUID } from "node:crypto";
+import { withHistory } from "./history.mjs";
 
 export const calculateInput = z.object({
   quantity: z.number().int().min(0).max(1_000_000),
@@ -8,7 +10,7 @@ export const calculateInput = z.object({
 
 // HTTP and Agent tools share the same validation, configuration and backend.
 // The business module does not import either protocol implementation.
-export async function calculate(context, input) {
+export async function calculate(context, input, operationId = randomUUID()) {
   const values = calculateInput.parse(input);
   const config = context.pinory.extensions.readConfigState(
     context.projectDir, context.extensionId, undefined, "app"
@@ -26,5 +28,12 @@ export async function calculate(context, input) {
     constraints: { timeoutMs: 15_000, maxOutputBytes: 65_536 },
   });
   if (result.code !== 0 || result.timedOut) throw Error(result.stderr || "Business backend failed");
-  return JSON.parse(result.stdout);
+  const value = JSON.parse(result.stdout);
+  return withHistory(context, state => {
+    const existing = state.results.find(item => item.id === operationId);
+    if (existing) return existing;
+    const record = { ...value, ...values, id: operationId, completedAt: Date.now() };
+    state.results = [...state.results.slice(-99), record];
+    return record;
+  });
 }

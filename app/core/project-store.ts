@@ -1,21 +1,20 @@
 import { defaultExecutionMode, isExecutionMode } from "../shared/execution-mode.ts";
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { cacheStatus } from "../shared/cache-usage.ts";
 import { forgetSessionMetadata, sessionListMetadata } from "./session-metadata.ts";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from "node:fs";
-import { writeJsonAtomic } from "./json-file.ts";
+import { controlPlane } from "./control-plane/index.ts";
+import { adoptHostApprovalPolicy } from "./control-plane/security.ts";
 import { basename, join, parse, resolve } from "node:path";
 import { isAbortMessage } from "../shared/abort-message.ts";
 import { parseMediaTaskSummary } from "../shared/media-task-summary.ts";
 import { mediaTaskCustomType } from "./media-task-registry.ts";
 import { appHomeDir, defaultProjectDir, projectRoot, projectsFile, projectSessionDir } from "./paths.ts";
-import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, pathKey, pathsEqual } from "./path-utils.ts";
+import { projectAgentState, closeAgentStateAt } from "./agent-state.ts";
+import { currentProjectAgent } from "./agent-context.ts";
+import { inProjectAgent } from "./project-agents.ts";
+import { isPathInsideDirectory, isSameOrInsideDirectory, normalizePathInput, pathKey } from "./path-utils.ts";
 import type { JsonValue, UiMessage, UiMessageBlock, UiMessageContent, UiMessageContentBlock, UiMessageImageContent, UiProject, UiProjectFile, UiSession } from "./types.ts";
-
-type StoredProjects = {
-  schemaVersion?: number;
-  projects: UiProject[];
-};
 
 export type ProjectSecuritySettings = Required<Pick<UiProject, "executionMode">>;
 
@@ -33,13 +32,6 @@ type SessionListItem = UiSession & {
   parentSessionId?: string;
   parentSessionPath?: string;
   modifiedMs: number;
-};
-
-type ProjectsCache = {
-  exists: boolean;
-  mtimeMs: number;
-  size: number;
-  projects: UiProject[];
 };
 
 type SessionListCache = {
@@ -69,81 +61,51 @@ const sessionInfoScanChunkBytes = 64 * 1024;
 const sessionInfoLineLookbehindBytes = 8 * 1024;
 const sessionInfoLineMaxBytes = 256 * 1024;
 const sessionInfoMarker = Buffer.from('"session_info"');
-let projectsCache: ProjectsCache | undefined;
 const sessionsCache = new Map<string, SessionListCache>();
 const sessionInfoLineCache = new Map<string, SessionInfoLineCache>();
 const transientProjectSecuritySettings = new Map<string, ProjectSecuritySettings>();
-const projectsSchemaVersion = 4;
 const defaultProjectSecuritySettings: ProjectSecuritySettings = {
   executionMode: defaultExecutionMode
 };
 
 export function listProjects(): UiProject[] {
   ensureUserdata();
-  if (!existsSync(projectsFile)) {
-    const projects = [createDefaultProject()];
-    writeProjects(projects);
-    return projects;
+  const { database, projects } = controlPlane();
+  if (!database.sql.prepare("SELECT 1 FROM metadata WHERE key='projects_initialized'").get()) {
+    database.transaction(() => {
+      if (database.sql.prepare("SELECT 1 FROM metadata WHERE key='projects_initialized'").get()) return;
+      if (existsSync(projectsFile)) throw new Error("检测到旧项目登记文件；请先人工核对并导入控制库，不自动读取或覆盖旧数据");
+      if (!projects.list().length) projects.create(createDefaultProject());
+      database.sql.exec("INSERT INTO metadata VALUES ('projects_initialized','1')");
+    });
   }
-
-  const stats = statSync(projectsFile);
-  if (projectsCache && projectsCache.exists && projectsCache.mtimeMs === stats.mtimeMs && projectsCache.size === stats.size) {
-    return projectsCache.projects;
-  }
-
-  const raw = stripJsonBom(readFileSync(projectsFile, "utf8"));
-  const parsed = JSON.parse(raw) as StoredProjects;
-  const normalized = normalizeStoredProjects(parsed.projects);
-  const projects = normalized.map((project) => ({ ...project, ...withDefaultProjectSecuritySettings(project) }));
-  const projectMetadataChanged = parsed.projects.length !== projects.length || parsed.projects.some((project, index) => {
-    const normalizedProject = projects[index];
-    return !normalizedProject
-      || project.id !== normalizedProject.id
-      || project.name !== normalizedProject.name
-      || project.path !== normalizedProject.path
-      || project.summary !== normalizedProject.summary;
-  });
-  if (projectMetadataChanged) {
-    writeProjects(projects);
-  } else {
-    projectsCache = readProjectsCacheEntry(projects);
-  }
-  return projects;
+  return projects.list();
 }
 
 export function addProject(path: string, name?: string): UiProject {
   const projectPath = normalizeProjectPath(path);
-  const projects = listProjects();
-  const existing = projects.find((project) => pathsEqual(project.path, projectPath));
+  listProjects();
+  const { database, projects } = controlPlane();
   const projectName = normalizeAssistantName(name);
-  if (existing) {
-    if (projectName && existing.name !== projectName) {
-      const updatedProject = { ...existing, name: projectName };
-      writeProjects(projects.map((project) => (project.id === existing.id ? updatedProject : project)));
-      return updatedProject;
+  return database.transaction(() => {
+    const existing = projects.findByPath(projectPath);
+    if (existing) {
+      return projectName && existing.name !== projectName ? projects.update(existing.id, { name: projectName }) : existing;
     }
-    return existing;
-  }
-
-  const transientSettings = transientProjectSecuritySettings.get(pathKey(projectPath));
-  const project: UiProject = {
-    id: createProjectId(projectPath),
-    ...defaultProjectSecuritySettings,
-    ...(transientSettings ?? {}),
-    name: projectName || basename(projectPath) || "项目助手",
-    path: projectPath,
-    summary: "项目助手"
-  };
-  transientProjectSecuritySettings.delete(pathKey(projectPath));
-  writeProjects([project, ...projects]);
-  return project;
+    const transientSettings = transientProjectSecuritySettings.get(pathKey(projectPath));
+    const project = projects.create({
+      id: randomUUID(), ...defaultProjectSecuritySettings, ...(transientSettings ?? {}),
+      name: projectName || basename(projectPath) || "项目助手", path: projectPath, summary: "项目助手"
+    });
+    transientProjectSecuritySettings.delete(pathKey(projectPath));
+    adoptHostApprovalPolicy(projectPath);
+    return project;
+  });
 }
 
 export function readProjectSecuritySettings(projectPath: string): ProjectSecuritySettings {
   const normalizedPath = normalizeProjectPath(projectPath);
-  const project = existsSync(projectsFile)
-    ? listProjects().find((item) => pathsEqual(item.path, normalizedPath))
-    : undefined;
+  const project = controlPlane().projects.findByPath(normalizedPath);
   if (project) return withDefaultProjectSecuritySettings(project);
   return transientProjectSecuritySettings.get(pathKey(normalizedPath)) ?? { ...defaultProjectSecuritySettings };
 }
@@ -156,21 +118,20 @@ export function writeProjectSecuritySettings(
   const current = readProjectSecuritySettings(normalizedPath);
   if (patch.executionMode !== undefined && !isExecutionMode(patch.executionMode)) throw new Error("执行模式无效");
   const next: ProjectSecuritySettings = { executionMode: patch.executionMode ?? current.executionMode };
-  const projects = existsSync(projectsFile) ? listProjects() : [];
-  const index = projects.findIndex((item) => pathsEqual(item.path, normalizedPath));
-  if (index < 0) {
+  const project = controlPlane().projects.findByPath(normalizedPath);
+  if (!project) {
     // Unregistered transient contexts must not create or rewrite host project registrations.
     transientProjectSecuritySettings.set(pathKey(normalizedPath), next);
     return next;
   }
 
   transientProjectSecuritySettings.delete(pathKey(normalizedPath));
-  writeProjects(projects.map((project, projectIndex) => projectIndex === index ? { ...project, ...next } : project));
+  controlPlane().projects.update(project.id, next);
   return next;
 }
 
 export function findProject(projectId: string): UiProject | undefined {
-  return listProjects().find((project) => project.id === projectId);
+  return controlPlane().projects.find(projectId);
 }
 
 /** Only an omitted project ID selects a default; unknown IDs must fail. */
@@ -179,16 +140,13 @@ export function findProjectOrDefault(projectId?: string | null): UiProject | und
 }
 
 export function findProjectNameByPath(projectPath: string): string | undefined {
-  return listProjects().find((project) => pathsEqual(project.path, projectPath))?.name;
+  return controlPlane().projects.findByPath(projectPath)?.name;
 }
 
 export function renameProject(projectId: string, name: string): UiProject[] {
   const projectName = normalizeAssistantName(name);
-  const nextProjects = listProjects().map((project) =>
-    project.id === projectId && projectName ? { ...project, name: projectName } : project
-  );
-  writeProjects(nextProjects);
-  return nextProjects;
+  if (projectName) controlPlane().projects.update(projectId, { name: projectName });
+  return listProjects();
 }
 
 export function deleteProject(projectId: string, mode: DeleteProjectMode): UiProject[] {
@@ -200,10 +158,11 @@ export function deleteProject(projectId: string, mode: DeleteProjectMode): UiPro
     deleteProjectData(target.path);
   }
 
-  const nextProjects = projects.filter((project) => project.id !== projectId);
-  const finalProjects = nextProjects.length > 0 ? nextProjects : [createDefaultProject()];
-  writeProjects(finalProjects);
-  return finalProjects;
+  controlPlane().database.transaction(() => {
+    controlPlane().projects.remove(projectId);
+  });
+  sessionsCache.clear();
+  return listProjects();
 }
 
 function normalizeAssistantName(name: string | undefined): string {
@@ -223,6 +182,7 @@ export function listProjectFiles(projectId: string): UiProjectFile[] {
 export function listSessions(projectId: string): UiSession[] {
   const project = listProjects().find((item) => item.id === projectId);
   if (!project) return [];
+  if (!currentProjectAgent(project.path)) return inProjectAgent(project.path, undefined, () => listSessions(projectId));
 
   const projectPath = pathKey(project.path);
   const directory = projectSessionDir(project.path);
@@ -230,8 +190,10 @@ export function listSessions(projectId: string): UiSession[] {
     .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
     .map((entry) => join(directory, entry.name)) : [];
   if (!sessionFiles.length) return [];
-  const signature = sessionFilesSignature(sessionFiles);
-  const cacheKey = `${project.id}|${projectPath}`;
+  const owner = currentProjectAgent(project.path)!;
+  const workSessions = new Set(projectAgentState(project.path).prepare("SELECT session_id FROM session_index WHERE agent_id=? AND kind='collaboration'").all(owner.agentId).map(row => String(row.session_id)));
+  const signature = sessionFilesSignature(sessionFiles) + JSON.stringify([...workSessions].sort());
+  const cacheKey = `${project.id}|${currentProjectAgent(project.path)!.agentId}|${projectPath}`;
   const cached = sessionsCache.get(cacheKey);
   if (cached && cached.signature === signature && cached.projectPathKey === projectPath) {
     return cached.sessions;
@@ -273,13 +235,14 @@ export function listSessions(projectId: string): UiSession[] {
       modifiedMs: record.modifiedMs
     };
   });
-  const result = flattenSessionTree(sessions);
+  const result = flattenSessionTree(sessions.filter(session => !workSessions.has(session.id))).map(session => ({ ...session, agentId: owner.agentId }));
   sessionsCache.set(cacheKey, {
     projectId: project.id,
     projectPathKey: projectPath,
     signature,
     sessions: result
   });
+  while (sessionsCache.size > 512) sessionsCache.delete(sessionsCache.keys().next().value!);
   return result;
 }
 
@@ -335,27 +298,6 @@ function ensureUserdata(): void {
   mkdirSync(defaultProjectDir, { recursive: true });
 }
 
-function writeProjects(projects: UiProject[]): void {
-  ensureUserdata();
-  const normalizedProjects = projects.map(normalizeStoredProject);
-  writeJsonAtomic(projectsFile, { schemaVersion: projectsSchemaVersion, projects: normalizedProjects });
-  projectsCache = readProjectsCacheEntry(normalizedProjects);
-  sessionsCache.clear();
-}
-
-function readProjectsCacheEntry(projects: UiProject[]): ProjectsCache {
-  if (!existsSync(projectsFile)) {
-    return { exists: false, mtimeMs: 0, size: 0, projects };
-  }
-  const stats = statSync(projectsFile);
-  return {
-    exists: true,
-    mtimeMs: stats.mtimeMs,
-    size: stats.size,
-    projects
-  };
-}
-
 function sessionFilesSignature(filePaths: string[]): string {
   return filePaths
     .map((filePath) => {
@@ -364,31 +306,6 @@ function sessionFilesSignature(filePaths: string[]): string {
     })
     .sort()
     .join("|");
-}
-
-function normalizeStoredProjects(rawProjects: UiProject[]): UiProject[] {
-  const projects: UiProject[] = [];
-  const seenPaths = new Set<string>();
-  for (const rawProject of rawProjects) {
-    const project = normalizeStoredProject(rawProject);
-    const currentPathKey = pathKey(project.path);
-    if (seenPaths.has(currentPathKey)) continue;
-    seenPaths.add(currentPathKey);
-    projects.push(project);
-  }
-  return projects.length > 0 ? projects : [createDefaultProject()];
-}
-
-function normalizeStoredProject(project: UiProject): UiProject {
-  const projectPath = normalizeProjectPath(project.path);
-  const isDefault = isDefaultProjectPath(projectPath);
-  return {
-    ...withDefaultProjectSecuritySettings(project),
-    id: createProjectId(projectPath),
-    name: normalizeAssistantName(project.name) || (isDefault ? "默认项目" : basename(projectPath) || "项目助手"),
-    path: projectPath,
-    summary: project.summary || (isDefault ? "默认工作目录" : "项目助手")
-  };
 }
 
 function withDefaultProjectSecuritySettings(project: UiProject): ProjectSecuritySettings {
@@ -403,6 +320,7 @@ export function deleteProjectData(projectPath: string): void {
   const resolvedPath = resolve(projectPath);
   assertDeletableProjectPath(resolvedPath);
   deleteProjectSessions(resolvedPath);
+  closeAgentStateAt(join(resolvedPath, ".pi", "pinory"));
   if (existsSync(resolvedPath)) {
     rmSync(resolvedPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
@@ -412,13 +330,16 @@ export function deleteProjectData(projectPath: string): void {
 }
 
 function deleteProjectSessions(projectPath: string): void {
-  const directory = projectSessionDir(projectPath);
-  if (!existsSync(directory)) return;
+  const agents = join(projectPath, ".pi", "agents");
+  const directories = existsSync(agents) ? readdirSync(agents, { withFileTypes: true }).filter(entry => entry.isDirectory() && !entry.isSymbolicLink()).map(entry => projectSessionDir(projectPath, entry.name)) : [];
+  for (const directory of directories) {
+  if (!existsSync(directory)) continue;
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
     const filePath = join(directory, entry.name);
     sessionInfoLineCache.delete(filePath);
     void forgetSessionMetadata(filePath).catch(error => console.warn("Could not remove session metadata", error));
+  }
   }
 }
 
@@ -454,17 +375,9 @@ function isSameOrParent(candidatePath: string, targetPath: string): boolean {
   return isSameOrInsideDirectory(candidatePath, targetPath);
 }
 
-function isDefaultProjectPath(projectPath: string): boolean {
-  return pathsEqual(projectPath, defaultProjectDir);
-}
-
-function stripJsonBom(value: string): string {
-  return value.charCodeAt(0) === 0xfeff ? value.slice(1) : value;
-}
-
 function createDefaultProject(): UiProject {
   return {
-    id: "default",
+    id: randomUUID(),
     ...defaultProjectSecuritySettings,
     name: "默认项目",
     path: defaultProjectDir,
@@ -1018,12 +931,6 @@ function readTimestamp(value: unknown): Date | undefined {
 
 function createTemporaryId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-function createProjectId(projectPath: string): string {
-  const normalizedPath = normalizeProjectPath(projectPath);
-  if (isDefaultProjectPath(normalizedPath)) return "default";
-  return `project-${createHash("sha256").update(pathKey(normalizedPath)).digest("hex")}`;
 }
 
 function formatTime(date: Date): string {

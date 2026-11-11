@@ -32,7 +32,7 @@ test("request diagnostics forward native callbacks and persist timing and usage 
   const sessionId = `timeline-${crypto.randomUUID()}`;
   const secret = `private-${crypto.randomUUID()}`, callbacks: string[] = [], stages: unknown[] = [], requestIds = new Set<string>();
   const payload = { messages: [{ content: secret }] }, transformed = { ...payload, extra: true };
-  const response = { status: 200, headers: {} }, raw = { usage: { prompt_tokens_details: { cached_tokens: 5 } }, text: secret };
+  const response = { status: 200, headers: {} }, raw = { type: "response.created", usage: { prompt_tokens_details: { cached_tokens: 5 } }, text: secret };
   const message = createMessage({ content: [{ type: "text", text: secret }], totalTokens: 10 });
   const unsubscribe = onSessionRuntimeEvent(event => {
     if (event.sessionId !== sessionId) return;
@@ -45,6 +45,7 @@ test("request diagnostics forward native callbacks and persist timing and usage 
       await options?.onResponse?.(response, model);
       await options?.onProviderStreamEvent?.(raw, model);
       return createEventStream([
+        { type: "thinking_delta", contentIndex: 0, delta: secret, partial: createMessage({ content: [{ type: "thinking", thinking: secret }], totalTokens: 10 }) },
         { type: "text_delta", contentIndex: 0, delta: secret, partial: message },
         { type: "done", reason: "stop", message }
       ]);
@@ -57,16 +58,17 @@ test("request diagnostics forward native callbacks and persist timing and usage 
     })).result();
     await flushModelStreamDiagnostics();
     assert.deepEqual(callbacks, ["payload", "response", "provider"]);
-    assert.deepEqual(stages, ["payload_ready", "response_headers", "provider_first_event"]);
+    assert.deepEqual(stages, ["payload_ready", "response_headers", "provider_first_event", "first_thinking_delta"]);
     const records = readFileSync(join(hostStateDir, "diagnostics/model-stream.jsonl"), "utf8").trim().split("\n")
       .map(line => JSON.parse(line)).filter(row => requestIds.has(row.requestId));
     assert.equal(records.length, 1);
     const record = records[0];
     assert.equal(Object.hasOwn(record, "sessionId"), false);
     assert.equal(record.type, "request_timeline"); assert.equal(record.status, 200);
-    assert.equal(record.providerEvents, 1); assert.equal(record.normalizedEvents, 2);
+    assert.equal(record.providerEvents, 1); assert.equal(record.normalizedEvents, 3);
+    assert.equal(record.firstProviderEventType, "response.created");
     assert.equal(record.usage.input, 10); assert.equal(record.usage.cacheStatus, "reported");
-    assert.deepEqual(Object.keys(record.timing), ["payload_ready", "response_headers", "provider_first_event", "normalized_first_delta", "finished"]);
+    assert.deepEqual(Object.keys(record.timing), ["payload_ready", "response_headers", "provider_first_event", "normalized_first_delta", "first_thinking_delta", "first_text_delta", "finished"]);
     assert.equal(JSON.stringify(records).includes(secret), false);
   } finally { unsubscribe(); }
 });

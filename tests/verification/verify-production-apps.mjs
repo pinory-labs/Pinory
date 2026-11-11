@@ -1,3 +1,5 @@
+import { provisionProjects, ownerClient } from "./control-plane.mjs";
+let fetch = globalThis.fetch;
 import { verificationReport } from "./context.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -7,6 +9,17 @@ import { createServer } from "node:net";
 import { verificationTemp as tmpdir } from "./context.mjs";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { processTreeResources, runtimeResourceProbe } from './process-resource-probe.mjs';
+
+const reloadIndex = process.argv.indexOf('--reloads'), reportIndex = process.argv.indexOf('--resource-report');
+const reloads = reloadIndex < 0 ? 1 : Number(process.argv[reloadIndex + 1]);
+if (!Number.isSafeInteger(reloads) || reloads < 1 || reloads > 500) throw new Error('--reloads must be from 1 to 500');
+const resourceReport = reportIndex < 0 ? undefined : resolve(process.argv[reportIndex + 1]);
+if (resourceReport) mkdirSync(dirname(resourceReport), { recursive: true });
+const idleIndex = process.argv.indexOf('--idle-wait-ms');
+const idleWaitMs = idleIndex < 0 ? 0 : Number(process.argv[idleIndex + 1]);
+if (!Number.isSafeInteger(idleWaitMs) || idleWaitMs < 0 || idleWaitMs > 900000 || idleWaitMs && !resourceReport)
+  throw new Error('--idle-wait-ms requires --resource-report and must be from 0 to 900000');
 
 // Use an isolated release layout locally, or the final image filesystem during Docker build.
 const temporary = mkdtempSync(join(tmpdir(), "pinory-production-apps-"));
@@ -15,12 +28,26 @@ const runtime = argument < 0 ? join(temporary, "release") : resolve(process.argv
 const home = join(temporary, "home"), projectDir = join(home, "project");
 // A Node-only release must not borrow a system interpreter or download one
 // while opening its first App. Register the bootstrap distribution explicitly.
-const nodeRuntimeDirectory = join(temporary, "runtime", "node", "22.21.1", `${process.platform}-${process.arch}`);
+const nodeRuntimeDirectory = join(temporary, "runtime", "node", process.versions.node, `${process.platform}-${process.arch}`);
 mkdirSync(dirname(nodeRuntimeDirectory), { recursive: true });
 symlinkSync(process.platform === "win32" ? dirname(process.execPath) : dirname(dirname(process.execPath)),
   nodeRuntimeDirectory, process.platform === "win32" ? "junction" : "dir");
-let child, output = "";
+let child, probe, output = "";
+const samples = [], knownChildren = new Set();
+let observedAppProcessesAfterIdle;
+const idleDiagnostics = [];
+const samplingErrors = [];
+let forcedHostKill = false;
+let shutdownSignalsSent = 0;
+let runFailure;
+const sample = async stage => {
+  if (!probe) return;
+  const [core, tree] = await Promise.all([probe.snapshot(), processTreeResources(child.pid)]);
+  for (const entry of tree) if (entry.pid !== child.pid) knownChildren.add(entry.pid);
+  samples.push({ stage, timestamp: new Date().toISOString(), core, tree, treeRssBytes: tree.reduce((sum, entry) => sum + entry.rssBytes, 0) });
+};
 const verifyUi = process.argv.includes("--verify-ui");
+console.log(`Runtime: ${process.version} ${process.platform}-${process.arch}`);
 try {
   if (argument < 0) {
     const source = resolve(import.meta.dirname, "../..");
@@ -38,15 +65,14 @@ try {
   const plugins = Object.fromEntries(readdirSync(join(runtime, "resources/extensions"), { withFileTypes: true })
     .filter(entry => entry.isDirectory()).map(entry => [entry.name, { enabled: false }]));
   writeFileSync(join(home, ".pi/settings.json"), JSON.stringify({ plugins: { entries: plugins } }));
-  writeFileSync(join(home, ".pi/web-auth.json"), JSON.stringify({ mode: "none" }));
   writeFileSync(join(projectDir, ".pi/settings.json"), JSON.stringify({ pinory: { approvalMode: "trusted" } }));
-  writeFileSync(join(home, "projects.json"), JSON.stringify({ projects: [{ id: "release-test", name: "Release verification", path: projectDir, summary: "Test", executionMode: "host-unrestricted" }] }));
+  await provisionProjects(home, [{ id: "release-test", name: "Release verification", path: projectDir, summary: "Test", executionMode: "host-unrestricted" }], runtime);
   const text = "Production preview 中文", filename = "release-preview.txt";
   writeFileSync(join(projectDir, filename), text);
   const socket = createServer(); socket.listen(0, "127.0.0.1"); await once(socket, "listening");
   const port = socket.address().port; await new Promise(done => socket.close(done));
   const origin = `http://127.0.0.1:${port}`;
-  child = spawn(process.execPath, [join(runtime, "build/server/server.js")], { cwd: runtime, windowsHide: true,
+  child = spawn(process.execPath, [...(resourceReport ? ['--inspect=127.0.0.1:0'] : []), join(runtime, "build/server/server.js")], { cwd: runtime, windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NODE_ENV: "production", PINORY_HOME: home,
       PINORY_RUNTIME_HOME: join(temporary, "runtime-home"), PINORY_RUNTIME_DIR: join(temporary, "runtime"), PINORY_CACHE_DIR: join(temporary, "cache"),
       PINORY_HOST: "127.0.0.1", PINORY_PORT: String(port), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" } });
@@ -55,12 +81,18 @@ try {
   child.on("error", error => { output += String(error); });
   const deadline = Date.now() + 30000;
   for (;;) {
-    try { if ((await (await fetch(origin + "/api/health", { signal: AbortSignal.timeout(1000) })).json()).ok) break; } catch {}
+    try { if ((await (await fetch(origin + "/api/auth/status", { signal: AbortSignal.timeout(1000) })).json()).required) break; } catch {}
     assert.ok(child.exitCode === null && Date.now() < deadline, output || "Server did not become healthy");
     await delay(50);
   }
+  fetch = await ownerClient(origin);
+  if (resourceReport) {
+    const inspector = output.split('Debugger listening on ')[1]?.split(String.fromCharCode(10))[0].trim();
+    assert.ok(inspector?.startsWith('ws://127.0.0.1:'), 'Verification inspector did not start on loopback');
+    probe = await runtimeResourceProbe(inspector); await sample('host-ready');
+  }
   // The shipped launcher must work without the source files excluded from releases.
-  const readiness = spawn(process.execPath, [join(runtime, "build/server/readiness-check.js"), origin + "/api/health", "5000"], {
+  const readiness = spawn(process.execPath, [join(runtime, "build/server/readiness-check.js"), origin + "/api/auth/status", "5000"], {
     cwd: runtime, env: { ...process.env, PINORY_HOME: home }, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
   let readinessError = "";
   readiness.stderr.on("data", chunk => { readinessError += chunk; });
@@ -94,18 +126,42 @@ try {
         assert.ok(created.structuredContent.tasks.some(task => task.title === "Release verification todo"));
         assert.ok(readFileSync(join(projectDir, ".pi/data/app.pinory-tasks/custom-tasks.json"), "utf8").includes("Release verification todo"));
       }
-      const before = await post("/api/apps/diagnostics", {}, connection.token);
-      await post("/api/apps/reload", {}, connection.token);
-      connection = await post("/api/apps/open", { projectId: project.id, key: `${id}:${view}` });
-      const retained = await mcp("tools/call", { name: tool, arguments: {} });
-      assert.notEqual(retained.isError, true, JSON.stringify(retained));
-      if (id === "pinory-files") assert.ok(retained.structuredContent.entries.some(entry => entry.name === filename));
-      else assert.ok(retained.structuredContent.tasks.some(task => task.title === "Release verification todo"));
-      const after = await post("/api/apps/diagnostics", {}, connection.token);
-      assert.ok(before.runtimes.length && after.runtimes.length);
-      assert.notEqual(after.runtimes[0].id, before.runtimes[0].id, "Full reload must replace the module graph");
+      for (let cycle = 1; cycle <= reloads; cycle++) {
+        const before = await post("/api/apps/diagnostics", {}, connection.token);
+        await post("/api/apps/reload", {}, connection.token);
+        connection = await post("/api/apps/open", { projectId: project.id, key: `${id}:${view}` });
+        const retained = await mcp("tools/call", { name: tool, arguments: {} });
+        assert.notEqual(retained.isError, true, JSON.stringify(retained));
+        if (id === "pinory-files") assert.ok(retained.structuredContent.entries.some(entry => entry.name === filename));
+        else assert.ok(retained.structuredContent.tasks.some(task => task.title === "Release verification todo"));
+        const after = await post("/api/apps/diagnostics", {}, connection.token);
+        assert.ok(before.runtimes.length && after.runtimes.length);
+        assert.notEqual(after.runtimes[0].id, before.runtimes[0].id, "Full reload must replace the module graph");
+        if (cycle === 1 || cycle % 8 === 0 || cycle === reloads) await sample(id + '/reload-' + cycle);
+      }
       console.log(`PASS ${id}: release MCP, business operations and data persistence after full module reload`);
-    } finally { await post("/api/apps/close", {}, connection.token); }
+    } finally { await post("/api/apps/close", {}, connection.token); await sample(id + '/view-closed'); }
+  }
+  if (idleWaitMs) {
+    const started = Date.now();
+    while (Date.now() - started < idleWaitMs) {
+      await delay(Math.min(30000, idleWaitMs - (Date.now() - started)));
+      await sample('idle/' + Math.round((Date.now() - started) / 1000) + 's');
+    }
+    const baseline = new Set(samples[0].tree.map(entry => entry.pid));
+    observedAppProcessesAfterIdle = samples.at(-1).tree.filter(entry => !baseline.has(entry.pid)).map(entry => entry.pid);
+    // Opening a view and reading diagnostics must not start MCP or a Worker.
+    // Preserve ownership evidence before cleanup when the idle assertion fails.
+    if (observedAppProcessesAfterIdle.length) {
+      for (const key of ['pinory-files:files', 'pinory-tasks:tasks']) {
+        const view = await post('/api/apps/open', { projectId: project.id, key });
+        try { idleDiagnostics.push({ key, value: await post('/api/apps/diagnostics', {}, view.token) }); }
+        finally { await post('/api/apps/close', {}, view.token); }
+      }
+      console.error('Idle ownership diagnostics:', JSON.stringify(idleDiagnostics));
+    }
+    assert.deepEqual(observedAppProcessesAfterIdle, [], 'App descendants must retire while their host remains alive after the natural idle period');
+    console.log('PASS natural idle expiry: App descendants exited while the host stays alive; no timer override or forced GC');
   }
   if (verifyUi) {
     const scenarioFile = join(temporary, "tasks-scenario.json");
@@ -124,16 +180,48 @@ try {
     ] }));
     const verifier = spawn(process.execPath, [resolve(import.meta.dirname, "verify-installed-app.mjs"), "--url", origin,
       "--project", project.id, "--key", "pinory-tasks:tasks", "--scenario", scenarioFile,
-      "--output", verificationReport('app-runtime-ui-verification')], { stdio: "inherit", windowsHide: true });
+      "--output", verificationReport('app-runtime-ui-verification')], { stdio: "inherit", windowsHide: true, env: { ...process.env, PINORY_VERIFY_COOKIE: fetch.cookie } });
     const [code] = await once(verifier, "exit"); assert.equal(code, 0, "Installed App UI scenario failed");
   }
 } catch (error) {
+  runFailure = String(error);
   console.error(output); throw error;
 } finally {
-  if (child && child.exitCode === null) {
-    const exited = once(child, "exit"); child.kill();
-    await Promise.race([exited, delay(5000)]);
-    if (child.exitCode === null) { child.kill("SIGKILL"); await exited; }
+  probe?.close();
+  // Windows terminates the host before the project process handles pipe EOF.
+  // Track this verification's descendants before losing their parent identity,
+  // then wait for actual exit in every run, not only resource-report runs.
+  if (child?.pid && child.exitCode === null) {
+    try { for (const entry of await processTreeResources(child.pid)) if (entry.pid !== child.pid) knownChildren.add(entry.pid); }
+    catch (error) { samplingErrors.push(String(error)); console.error('Could not sample verification descendants before shutdown; continuing owner cleanup:', error); }
   }
-  rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  if (child && child.exitCode === null) {
+    const exited = once(child, "exit"); if (child.kill()) shutdownSignalsSent++;
+    // Exercise repeated service-stop signals against the real release.
+    const repeated = process.platform === 'win32' ? undefined : setTimeout(() => {
+      if (child.exitCode === null && child.kill()) shutdownSignalsSent++;
+    }, 10);
+    let timer;
+    try { await Promise.race([exited, new Promise(resolve => { timer = setTimeout(resolve, 10000); })]); }
+    finally { clearTimeout(timer); clearTimeout(repeated); }
+    if (child.exitCode === null) { forcedHostKill = true; child.kill("SIGKILL"); await exited; }
+  }
+  try {
+    const deadline = Date.now() + 10000;
+    const alive = () => [...knownChildren].filter(pid => { try { process.kill(pid, 0); return true; } catch { return false; } });
+    let survivors = alive(); while (survivors.length && Date.now() < deadline) { await delay(100); survivors = alive(); }
+    if (resourceReport) {
+      writeFileSync(resourceReport, JSON.stringify({ passed: !runFailure && !samplingErrors.length && !survivors.length && (process.platform === 'win32' || !forcedHostKill && child?.exitCode === 0),
+        ...(runFailure ? { failure: runFailure } : {}), platform: process.platform, node: process.version, reloadsPerApp: reloads, idleWaitMs, observedAppProcessesAfterIdle,
+        hostExit: { code: child?.exitCode, signal: child?.signalCode, forced: forcedHostKill, shutdownSignalsSent }, idleDiagnostics, samplingErrors,
+        scope: 'Temporary independent release; Core and real child-process snapshots, no forced GC; not a long-duration or remote-I/O proof', samples, survivingObservedChildren: survivors }, null, 2));
+    }
+    assert.deepEqual(survivors, [], 'Observed App processes must exit after their verification host');
+    assert.deepEqual(samplingErrors, [], 'Resource sampling failures must be reported, even when process cleanup succeeds');
+    if (process.platform !== 'win32' && child) {
+      assert.equal(forcedHostKill, false, 'The release must shut down on SIGTERM without a forced kill');
+      assert.equal(child.exitCode, 0, 'The release must finish every shutdown phase successfully');
+    }
+    rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (error) { console.error(`Verification cleanup incomplete; retained temporary directory: ${temporary}`); throw error; }
 }

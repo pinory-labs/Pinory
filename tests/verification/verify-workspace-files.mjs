@@ -1,3 +1,5 @@
+import { ownerClient } from "./control-plane.mjs";
+let fetch = globalThis.fetch;
 // Real release UI and server, synthetic project data, no model requests.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -29,9 +31,10 @@ try{
  child=spawn(process.execPath,['build/server/server.js'],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...isolatedEnvironment(root),PINORY_HOST:'127.0.0.1',PINORY_PORT:String(port),PI_OFFLINE:'1',PI_SKIP_VERSION_CHECK:'1'}});
  child.stdout.on('data',data=>output+=data);child.stderr.on('data',data=>output+=data);
  const deadline=Date.now()+25000;
- while(true){try{if((await(await fetch(origin+'/api/health')).json()).ok)break;}catch{}assert.ok(Date.now()<deadline&&child.exitCode===null,output);await pause(50);}
+ while(true){try{if((await(await fetch(origin+'/api/auth/status')).json()).required)break;}catch{}assert.ok(Date.now()<deadline&&child.exitCode===null,output);await pause(50);}
+  fetch = await ownerClient(origin);
  const post=async(path,body)=>{const response=await fetch(origin+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const data=await response.json();assert.equal(response.status,200,JSON.stringify(data));return data;};
- const permissionProjectId=await grantProjectManagementScope(origin);
+ const permissionProjectId=await grantProjectManagementScope(origin, fetch);
  const {project:registered}=await post('/api/projects',{path:project,name:'File fixture',permissionProjectId});
  const initialPolicy=await fetch(origin+'/api/project-runtime-settings',{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:registered.id,executionMode: 'project-isolated',approvalMode:'trusted'})});assert.equal(initialPolicy.status,200);
  const deniedCreate=await fetch(origin+'/api/projects',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({path:join(root,'denied-project'),name:'Denied fixture',permissionProjectId:registered.id})});assert.equal(deniedCreate.status,403);
@@ -52,6 +55,7 @@ try{
  const sessionId=session.getSessionId();
  browser=await chromium.launch({headless:true,executablePath:process.env.PINORY_CHROME_PATH??'C:/Program Files/Google/Chrome/Application/chrome.exe'});
  const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'});
+ await fetch.addBrowserSession(context);
  await context.addInitScript(projectId=>{if(window!==window.top)return;localStorage.setItem('pinory.activeProjectId',projectId);Object.defineProperty(navigator,'standalone',{value:true});},registered.id);
  page=await context.newPage();page.setDefaultTimeout(20000);page.on('pageerror',error=>errors.push(error.message));
  let historyStarted=false,historyFinished=false;

@@ -9,10 +9,10 @@ import { findExtensionResource } from "./extension-index.ts";
 import { readExtensionBackgroundState } from "./extension-settings.ts";
 import { extensionRevision } from "./extension-diagnostics.ts";
 import { ExtensionBackgroundScheduler } from "./extension-background-scheduler.ts";
-import { BackgroundStorage } from "./extension-background-storage.ts";
+import { BackgroundStorage, retireIdleBackgroundStorage } from "./extension-background-storage.ts";
 import type { StoredBackgroundExecution, StoredBackgroundPlan } from "./extension-background-store.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
-import type { BackgroundPlanInput, BackgroundPlanResult, BackgroundAccountInput, BackgroundAccountBinding } from "../../resources/extension-runtime/background-contract.ts";
+import type { BackgroundPlanInput, BackgroundPlanResult, BackgroundScheduleResult, BackgroundAccountInput, BackgroundAccountBinding } from "../../resources/extension-runtime/background-contract.ts";
 import type { ExtensionWork, ExtensionWorkOptions } from "./extension-ai.ts";
 import { BackgroundRegistrationRepairs } from "./extension-background-repairs.ts";
 
@@ -102,7 +102,7 @@ async function execute(work: StoredBackgroundExecution, signal: AbortSignal): Pr
     return await readServiceResponse(response);
   }
   return await callExtensionModuleJson({ ...work, entry: join(work.packagePath, service.entry), handler: work.registration ? service.start : service.run!,
-    mode: "json", sharedBackground: true, context }, body);
+    mode: "json", context }, body);
 }
 /** Enqueue preparation before running extension code. Failure remains durable
  * and retries with bounded backoff, including across a host restart. */
@@ -177,16 +177,18 @@ export async function startBackgroundAgent(owner: Owner, executionId: string, op
   notify?: (work: ExtensionWork) => void): Promise<ExtensionWork> {
   const step = options.background!;
   const stepId = identifier(step.stepId), fingerprint = createHash("sha256").update(JSON.stringify({
-    text: options.text, session: options.session, sessionId: options.sessionId, createSession: options.createSession,
+    text: options.text, agentId: options.agentId, session: options.session, sessionId: options.sessionId, createSession: options.createSession,
     tools: options.tools, context: options.context, output: options.output, state: step.state
   })).digest("hex");
   const scheduler = current(owner.projectDir);
+  const { captureExtensionOrigin, releaseExtensionOrigin, startExtensionWork } = await import("./extension-ai.ts");
+  const origin = captureExtensionOrigin(options);
+  try {
   const { receipt, created } = await scheduler.storage.call("reserveReceipt", { executionId, stepId, projectKey: pathKey(owner.projectDir),
-    extensionId: owner.extensionId, extensionKind: owner.extensionKind, fingerprint, state: step.state ?? {} });
+    agentId: origin.agentId, extensionId: owner.extensionId, extensionKind: owner.extensionKind, fingerprint, state: step.state ?? {} });
   if (!created) return { ...receipt.work, ...owner };
   try {
-    const { startExtensionWork } = await import("./extension-ai.ts");
-    const work = startExtensionWork({ ...options, workId: receipt.id }, value => {
+    const work = startExtensionWork({ ...owner, installation: options.installation, originId: origin.id, text: options.text, workId: receipt.id }, value => {
       if (["completed", "failed", "cancelled"].includes(value.status)) {
         void scheduler.storage.call("updateReceipt", receipt.id, value).then(() => scheduler.pulse()).catch(error => console.warn("[Pinory] Agent receipt persistence failed", error));
       }
@@ -198,12 +200,13 @@ export async function startBackgroundAgent(owner: Owner, executionId: string, op
     await scheduler.storage.call("updateReceipt", receipt.id, { ...receipt.work, status: "failed", error: String(error) });
     throw error;
   }
+  } finally { try { releaseExtensionOrigin(options, origin.id); } catch { /* Accepted work consumed the captured address. */ } }
 }
-export async function scheduleExtensionBackground(owner: Owner, input: BackgroundPlanInput): Promise<void> {
+export async function scheduleExtensionBackground(owner: Owner, input: BackgroundPlanInput): Promise<BackgroundScheduleResult> {
   if ([...removingOwners].some(selector => matchesOwner(owner, selector))) throw new Error("Extension background execution is stopping");
   const resource = resourceFor(owner), serviceId = identifier(input.serviceId), planId = identifier(input.planId);
   if (!resource?.enabled || resource.error) throw new Error("Extension is disabled");
-  if (!extensionBackgroundEnabled(owner)) return;
+  if (!extensionBackgroundEnabled(owner)) return { scheduled: false, reasonCode: "BACKGROUND_DISABLED" };
   if (input.account && !await currentAccount(owner, input.account)) throw new Error("Account binding expired or belongs to another project");
   if ([...removingOwners].some(selector => matchesOwner(owner, selector))) throw new Error("Extension background execution is stopping");
   if (resource.manifest.projectServices[serviceId]?.mode !== "scheduled") throw new Error("Background entry is not declared as scheduled");
@@ -218,6 +221,7 @@ export async function scheduleExtensionBackground(owner: Owner, input: Backgroun
     await requestExtensionRegistration(owner).catch(repairError => { repair = "repair could not be saved"; console.warn("[Pinory] background repair could not be persisted", repairError); });
     throw new Error(`Business data may be saved, but background scheduling is not synchronized; ${repair}`, { cause: error });
   }
+  return { scheduled: true };
 }
 export async function cancelExtensionBackground(owner: Owner, input: { serviceId: string; planId: string }): Promise<void> {
   try { await schedulers.get(schedulerKey(owner.projectDir))?.remove([planKey(owner, input.serviceId, input.planId)]); }
@@ -248,9 +252,11 @@ export async function startExtensionBackground(): Promise<void> {
 }
 export async function stopExtensionBackground(): Promise<void> {
   await Promise.all([...registrationRepairs.values()].map(outbox => outbox.stop()));
+  registrationRepairs.clear();
   hostStopping = true;
   await Promise.all([...schedulers.values()].map(scheduler => scheduler.stop()));
   schedulers.clear();
+  await retireIdleBackgroundStorage();
 }
 const accountKey = (owner: Owner, input: BackgroundAccountInput) => JSON.stringify([owner.extensionKind, owner.extensionId, identifier(input.namespace), identifier(input.accountId)]);
 async function currentAccount(owner: Owner, binding: BackgroundAccountBinding) {

@@ -393,6 +393,11 @@
     }
 
     function applyHostHints(data) {
+      if (data && data.host && data.host.configPatch) {
+        window.parent.postMessage({
+          type: "pinory:config-panel-patch", kind: "plugin", path, patch: data.host.configPatch
+        }, location.origin);
+      }
       if (data && data.host && data.host.needsReload === true) {
         notifyParentNeedsReload();
       }

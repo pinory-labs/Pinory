@@ -20,7 +20,7 @@ const { runLoop } = await import("../../../resources/apps/pinory-tasks/runtime/l
 const manifest = JSON.parse(readFileSync(new URL("../../../resources/apps/pinory-tasks/app.json", import.meta.url), "utf8"));
 const agentDir = join(process.env.PINORY_HOME, ".pi");
 const writeJson = (file, value) => {
-  if(file.endsWith("settings.json") && file.includes(".pi")){value.apps??={};value.apps.entries??={};value.apps.entries["pinory-tasks"]??={};value.apps.entries["pinory-tasks"].backgroundEnabled=false;}
+  if(file.endsWith("settings.json") && file.includes(".pi")){value.apps??={};value.apps.entries??={};value.apps.entries["pinory-tasks"]??={};value.apps.entries["pinory-tasks"].enabled??=true;value.apps.entries["pinory-tasks"].backgroundEnabled=false;}
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, JSON.stringify(value));
 };

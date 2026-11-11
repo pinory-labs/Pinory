@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,8 +15,15 @@ import { handleMcp } from "../../docs/examples/polyglot-app/runtime.mjs";
 const packageDir = fileURLToPath(new URL("../../docs/examples/polyglot-app/", import.meta.url));
 async function fixture(t, backend = "python") {
   const commands = [];
+  const directory = await mkdtemp(join(tmpdir(), "polyglot-example-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let lock = Promise.resolve();
   const context = { projectDir: packageDir, packageDir, extensionId: "pinory-polyglot-example", pinory: {
-    data: { default: join(packageDir, "test-data") },
+    data: { default: directory },
+    locks: {
+      async acquire() { const previous = lock; let release; lock = new Promise(done => { release = done; }); await previous; return { release }; },
+      async release(lease) { lease.release(); },
+    },
     extensions: { readConfigState(project, id, _, kind) {
       assert.equal(project, context.projectDir); assert.equal(id, context.extensionId); assert.equal(kind, "app");
       return { effective: { backend } };
@@ -40,7 +49,9 @@ for (const backend of ["python", "native"]) {
     const http = await fetch(f.url, { method: "POST", body: JSON.stringify(input) });
     assert.equal(http.status, 200);
     const { result } = await http.json();
-    assert.deepEqual(result, { totalCents: 3750, backend });
+    assert.equal(result.totalCents, 3750); assert.equal(result.backend, backend);
+    assert.equal(result.quantity, 3); assert.equal(result.unitPriceCents, 1250);
+    assert.ok(result.id && result.completedAt);
     assert.equal(f.commands.length, 1);
     const client = new Client({ name: "polyglot-test", version: "1" }, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
     t.after(() => client.close());
@@ -48,7 +59,11 @@ for (const backend of ["python", "native"]) {
       fetch: (input, init) => handleMcp(new Request(input, init), f.context),
     }));
     const mcp = await client.callTool({ name: "calculate", arguments: input });
-    assert.notEqual(mcp.isError, true); assert.deepEqual(mcp.structuredContent, result);
+    assert.notEqual(mcp.isError, true);
+    assert.equal(mcp.structuredContent.totalCents, result.totalCents);
+    assert.equal(mcp.structuredContent.backend, backend);
+    const history = await (await fetch(f.url, { method: "POST", body: JSON.stringify({ action: "read" }) })).json();
+    assert.equal(history.result.results.length, 2, "HTTP and Agent calls persist in the same project history");
     assert.deepEqual(f.commands[0], f.commands[1]);
     assert.equal(f.commands[0].cwd, f.context.pinory.data.default);
     if (backend === "python") assert.deepEqual(f.commands[0].environment, { language: "python", version: "3.12" });
@@ -73,12 +88,22 @@ test("polyglot example: actual UI calculates over HTTP when MCP is unavailable",
         async close() {}
       }` }));
     } }] });
-  const form = { elements: { quantity: { value: "2" }, price: { value: "1250" } } };
-  const output = { textContent: "" }, button = { disabled: false };
+  const button = { disabled: false }, queue = {}, refresh = {}, jobs = {};
+  const form = { elements: { quantity: { value: "2" }, price: { value: "1250" } },
+    reportValidity: () => true, querySelectorAll: () => [button, queue] };
+  const output = { textContent: "" }, history = { children: [], replaceChildren(...children) { this.children = children; } };
   const scope = vm.createContext({ URL, fetch, httpBaseUrl: new URL("/", f.url).href, mcpCalls: 0,
-    document: { querySelector: selector => ({ form, output, button })[selector] }, window: { addEventListener() {} } });
+    document: { querySelector: selector => ({ form, output, button, ul: history, "#queue": queue, "#refresh": refresh, "#jobs": jobs })[selector],
+      createElement: () => ({ textContent: "" }) }, window: { addEventListener() {} } });
   await vm.runInContext(`(async () => { ${bundle.outputFiles[0].text}\n })()`, scope);
-  await form.onsubmit({ preventDefault() {} });
+  assert.equal(output.textContent, "可以计算");
+  form.onsubmit({ preventDefault() {} });
+  await new Promise((done, reject) => {
+    const deadline = Date.now() + 3000;
+    const poll = () => button.disabled ? Date.now() >= deadline ? reject(Error("UI calculation did not complete")) : setTimeout(poll, 5) : done();
+    poll();
+  });
   assert.equal(output.textContent, "2500 分 · python");
+  assert.equal(history.children[0].textContent, "2500 分 · python");
   assert.equal(button.disabled, false); assert.equal(scope.mcpCalls, 0); assert.equal(f.commands.length, 1);
 });

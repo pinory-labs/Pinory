@@ -4,7 +4,6 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-// @ts-expect-error Shared verification setup is also plain JavaScript.
 import { isolatedEnvironment } from "../verification/context.mjs";
 import { replaceFileAtomic, fileVersion } from "../../resources/extension-runtime/server-files.ts";
 import { appOpensFile, fileAssociationType } from "../../app/shared/file-associations.ts";
@@ -22,6 +21,8 @@ const { agentDir } = await import("../../app/core/paths.ts");
 const { createExtensionHostApi }=await import("../../app/core/extension-host-api.ts");
 const { workspaceAccess } = await import("../../app/core/workspace-access.ts");
 const { workspaceFiles } = await import("../../app/core/workspace-files.ts");
+const { addProject } = await import("../../app/core/project-store.ts");
+const { setSourcePermission } = await import("../../app/core/security/permission-settings.ts");
 after(async () => { clearSecurityRuntime(); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); });
 function fixture() {
   const project = mkdtempSync(join(root, "project-")), appDir = join(project, ".pi/apps/document-test");
@@ -29,9 +30,10 @@ function fixture() {
   writeFileSync(join(appDir, "app.json"), JSON.stringify({ id: "document-test", name: "Document test", apps: [{ id: "view", label: "Document test", connection: "page", entry: "ui.html", instanceScope: "project", acceptsFiles: true, fileOpenMode: "reference", fileTypes: [".md", ".txt"] }] }));
   writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({ apps: { entries: { "document-test": { enabled: true } } } }));
   writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
+  const registered = addProject(project);
   const definition = discoverApps(project).find(app => app.packageId === "document-test")!;
   assert.ok(definition);
-  return { project, definition };
+  return { project, definition, projectId: registered.id };
 }
 test("associations persist patches without replacing other settings and format declarations do not imply access", () => {
   const settings = join(root, "associations.json");
@@ -57,10 +59,13 @@ test("third-party and built-in Apps obey project scope; unrestricted allows the 
   const builtin = discoverApps(project).find(app => app.key === "pinory-files:files")!;
   for (const app of [definition, builtin]) await assert.rejects(appProjectFiles({ projectDir: project, definition: app, action: "read", path: outside }), /超出|权限|denied|根目录|当前项目/i);
   const projectFiles = await appProjectFiles({ projectDir: project, definition, action: "list" }) as { entries: Array<{ name: string }> };
-  assert.equal(projectFiles.entries.some(entry => entry.name === ".pi"), true);
+  assert.equal(projectFiles.entries.some(entry => entry.name === ".pi"), false);
   writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
   const followingFiles = await appProjectFiles({ projectDir: project, definition, action: "list" }) as { entries: Array<{ name: string }> };
-  assert.equal(followingFiles.entries.some(entry => entry.name === ".pi"), true);
+  assert.equal(followingFiles.entries.some(entry => entry.name === ".pi"), false);
+  setSourcePermission(project, { kind: "app", id: definition.packageId }, "project-config", "allow");
+  const grantedFiles = await appProjectFiles({ projectDir: project, definition, action: "list" }) as { entries: Array<{ name: string }> };
+  assert.equal(grantedFiles.entries.some(entry => entry.name === ".pi"), true);
   const opened = await appProjectFiles({ projectDir: project, definition, action: "read", path: outside });
   assert.ok("file" in opened && opened.file);
   assert.equal(opened.file.mimeType, "text/markdown");
@@ -70,7 +75,7 @@ test("third-party and built-in Apps obey project scope; unrestricted allows the 
   assert.equal(readFileSync(outside, "utf8"), "changed original");
   assert.equal(readdirSync(project).includes("Attachments"), false);
   writeProjectRuntimeSettings(project, { executionMode: "project-isolated" });
-  await assert.rejects(appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: "YWJj", expectedVersion: "version" in saved ? saved.version : undefined }), /超出|权限|denied|根目录/i);
+  await assert.rejects(appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: "YWJj", expectedVersion: "version" in saved ? saved.version : undefined }), /超出|权限|denied|根目录|当前项目/i);
 });
 test("atomic saves reject stale versions and exclusive creation leaves both original and staged files intact on failure", () => {
   const file = join(root, "atomic.txt"), original = Buffer.from("first"); writeFileSync(file, original);
@@ -109,7 +114,7 @@ test("Files HTTP/MCP access adapter uses the host App identity and checks outsid
 });
 
 test("Files locations include only shared roots granted to this project and reflect read or edit access", async () => {
-  const { project, definition } = fixture();
+  const { project, definition, projectId } = fixture();
   const shared = join(root, "shared-documents"); mkdirSync(shared, { recursive: true });
   writeFileSync(join(shared, "quote.md"), "shared quote");
   const identity = { source: "app" as const, extensionId: definition.packageId, extensionKind: "app" as const,
@@ -119,14 +124,14 @@ test("Files locations include only shared roots granted to this project and refl
     locations: Array<{ id: string; name: string; access: string }>;
   }).locations;
   const resource = await workspaceAccess.save(project, { name: "Shared quotes", path: shared,
-    participants: [{ projectId: "fixture", projectPath: project, access: "read" }] });
+    participants: [{ projectId, projectPath: project, access: "read" }] });
 
   let locations = await listLocations();
   let location = locations.find(item => item.id === resource.id);
   assert.ok(location); assert.equal(location.name, "Shared quotes"); assert.equal(location.access, "read");
 
   const editable = await workspaceAccess.save(project, { ...resource,
-    participants: [{ projectId: "fixture", projectPath: project, access: "edit" }] });
+    participants: [{ projectId, projectPath: project, access: "edit" }] });
   locations = await listLocations();
   location = locations.find(item => item.id === editable.id);
   assert.ok(location); assert.equal(location.name, "Shared quotes"); assert.equal(location.access, "edit");

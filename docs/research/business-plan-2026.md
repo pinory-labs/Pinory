@@ -64,12 +64,15 @@ Pinory 不应首先销售某个固定行业系统，而应销售一套持续产�
 | AI 应用与 Agent 平台 | Dify、FastGPT、阿里云百炼、Coze | Agent、知识库、工作流、模型接入 |
 | 自动化与工作流平台 | n8n、Zapier、Make | 连接器、自动化和任务执行 |
 | AI 编程与生成式部署 | Replit、Bolt、Lovable、Firebase Studio | 生成代码、在线预览和快速上线 |
+| AI 工作台内的原生 App 插件 | DeepSeek Harness | Agent 可生成持久安装的 Host/Client 全栈插件；React Slots 把同一 App 的界面与状态编排进会话、输入区、侧栏和全局页 |
 | 数据与后端平台 | Supabase、Firebase、Appwrite | 数据库、身份、存储、实时能力和后端 API |
 | 低代码与内部工具平台 | Retool、Appsmith、Microsoft Power Apps、Mendix | 表单、数据库和企业内部应用 |
 | 通用云部署平台 | Vercel、Render、Railway、Fly.io | 部署任意 Web 服务和运行时 |
 | 本地 AI 客户端 | TypingMind、Cherry Studio、AnythingLLM | 多模型、本地化和低成本 |
 
-其中，Replit、Bolt、Lovable 和 Firebase Studio 是“生成式开发与预览”的直接注意力竞争者；Retool、Power Apps、Mendix 和 Appsmith 是“业务应用交付”的替代方案；Supabase、Firebase、Appwrite 是“数据后端和身份基础设施”的替代方案；Dify、FastGPT、Coze、n8n、Zapier 和 Make 是“Agent 或自动化工作流”的替代方案；Vercel、Render、Railway 和 Fly.io 是“通用运行和部署”的替代方案。Pinory 不应试图在每个类别里都正面击败对手，而应把这些能力组合成一个可迁移的 App 运行契约。
+其中，**DeepSeek Harness 已是本地/工作台 App 的直接竞争者**，不能把它当成只提供聊天或简单页面的 Agent 框架。其 Infinite Canvas 第三方插件已经把 Agent 操作、画布界面、宿主输入区绑定与本地持久数据组合在一起；Pinory 也已有 App 与 Agent 并排、右侧辅助面板、现场开发和独立 App 入口。差异不在“能否生成 App”，而在 DeepSeek 的跨宿主区域原生 UI 组合，与 Pinory 的隔离界面、独立入口、业务运行合同及未来跨环境交付。两者的同任务开发效率和生产级多用户能力都不能凭功能清单推定，详见 [DeepSeek Harness 竞争审计](deepseek-harness-competitive-audit-2026-11-07.md)。
+
+Replit、Bolt、Lovable 和 Firebase Studio 是“生成式开发与预览”的直接注意力竞争者；Retool、Power Apps、Mendix 和 Appsmith 是“业务应用交付”的替代方案；Supabase、Firebase、Appwrite 是“数据后端和身份基础设施”的替代方案；Dify、FastGPT、Coze、n8n、Zapier 和 Make 是“Agent 或自动化工作流”的替代方案；Vercel、Render、Railway 和 Fly.io 是“通用运行和部署”的替代方案。Pinory 不应试图在每个类别里都正面击败对手，而应把这些能力组合成一个可迁移的 App 运行契约。
 
 公开产品页面显示，Dify 同时提供 Cloud、Community 和 Enterprise；n8n 同时提供 Cloud、自托管和按执行量计费；Microsoft Power Apps、Mendix、Supabase、Firebase Studio 和 Vercel 分别覆盖低代码业务应用、企业应用开发、数据后端、AI 原型开发和通用部署：
 
@@ -114,7 +117,7 @@ Dify 更偏 AI 应用构建，n8n 更偏工作流，Replit/Bolt/Firebase Studio 
 
 当前 Pinory 的本机 Windows 模式没有完整文件和网络隔离，严格模式需要容器或其它 Runner，见[安全与执行隔离](../security.md)。这适合个人本地使用，但不能直接作为公共多租户 SaaS 的安全边界。
 
-当前项目已经有统一 Runner 结构，但最新隔离调研明确指出，公网运行互不信任的多租户代码还不是现有系统默认能力：[Pinory 项目执行隔离方案调研](sandbox-comparison-2026-10-27.md)。
+当前项目已经有统一 Runner 结构，但最新隔离调研明确指出，公网运行互不信任的多租户代码还不是现有系统默认能力：[Pinory 项目执行隔离方案调研](verification/phase-1-status.md#运行与隔离选型记录)。
 
 在线版至少需要：
 

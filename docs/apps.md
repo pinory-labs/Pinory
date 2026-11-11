@@ -4,9 +4,46 @@
 
 App 包含插件的扩展能力，增加主工作区界面和界面交互。App 与插件共用发现、配置、Skill、原生 Pi hooks、项目服务、目录和执行策略；身份、安装目录和设置命名空间独立。总边界见 [扩展合同](extension-contract.md)。
 
+同项目多 Agent 共用 App 安装、配置和业务数据；Agent 的扩展名单按整包收窄工具和附属 Skill，不复制安装或创建每 Agent 后端。AppHost 的 `pinory.agentId` 表示当前界面选择，变化通过上下文通知传入并保留 iframe。已接受工作、捕获来源和业务会话绑定不会跟随界面切换。独占快捷入口固定项目、Agent 与会话。见 [多 Agent 合同](agents.md)。
+
 [完整笔记示例](examples/notes-app/README.md) 可独立构建和安装，展示官方 SDK 接入、配置、资源订阅、UI 工具、Agent 请求和版本冲突；不会自动加载为内置 App。
 
 ## 独立包与依赖
+
+### 业务数据加载状态
+
+宿主连接就绪和业务数据就绪是两件事。首次读取业务数据时，用 `createAppClient` 返回的 `withLoading` 包住初始化读取；宿主在数据未就绪时显示遮罩，避免把空列表或默认值误当成真实状态。无需为了加载数据提前建立 MCP 连接。
+
+```ts
+const client = createAppClient({ name: "my-app" });
+await client.ready;
+try {
+  await client.withLoading(async () => {
+    const state = await client.request("business", { action: "read" });
+    renderState(state);
+  });
+} catch (error) {
+  showLoadError(error); // 提供明确错误与用户主动重试入口
+}
+```
+
+`withLoading` 在 iframe 与 AppHost 之间通过现有前端消息通道发送 `pinory/notifications/loading`，参数只有 `{ loading: boolean }`，不经后端或容器，不轮询。重叠或嵌套调用合并为一次开始、一次结束。失败也会结束遮罩；App 负责呈现业务错误，不能伪装成空数据。后台静默刷新通常不加遮罩。独立 SDK 可发送相同通知，自行维护并发计数；方法和通知均与 UI 框架无关。
+
+### 可选宿主主题
+
+App 只需在对应的 `app.json` App 声明中加入 `"hostCapabilities": { "optional": ["theme"] }`。这是唯一开关；使用 Pinory `createAppClient` 时，SDK 会在 App 自己的 iframe 内应用宿主主题，不需要额外选项。直接使用官方 MCP Apps SDK 时，App 在连接后通过 `applyDocumentTheme` 和 `applyHostStyleVariables` 应用标准主题值。未声明的 App 不会收到主题或样式变量，可以完全使用自己的配色。Host 按用户选择的皮肤与浅/深模式解析当前颜色，App 只收到当前明暗模式及下方精简变量，不接收皮肤 ID、另一种模式的颜色或主题文件。
+
+主题合同刻意保持精简，只提供明暗模式和以下 15 个 MCP 标准语义颜色变量：`--color-background-primary`、`--color-background-secondary`、`--color-background-tertiary`、`--color-background-ghost`、`--color-text-primary`、`--color-text-secondary`、`--color-border-primary`、`--color-background-info`、`--color-text-info`、`--color-border-info`、`--color-ring-info`、`--color-background-danger`、`--color-text-danger`、`--color-border-danger`、`--color-ring-danger`。它们覆盖基础表面、文字、边框、强调状态和危险状态；字体、字号、间距、圆角、阴影、组件结构和业务颜色仍由 App 自己决定。App 应保留本地 CSS fallback，例如：
+
+```css
+.app-shell {
+  color: var(--color-text-primary, #1f2937);
+  background: var(--color-background-primary, #ffffff);
+  border-color: var(--color-border-primary, #dfe5ee);
+}
+```
+
+Host 从 Pinory 明确的 `--ui-*` 主题变量生成这组颜色，不读取任意宿主样式，也不传入 React 实例、整张 CSS 表或内部组件。MCP `AppBridge` 只在 HostContext 字段变化时发送差量；SDK 只在主题或颜色值变化时更新 iframe 样式，项目路径、活动状态、视口和工具活动等更新不会重复发送不变的颜色。SDK、主题合同和 manifest 不依赖 React，Vue、React、原生 DOM App 都可采用。App 若要使用组件库，仍随自己的构建产物打包；主题复用只发生在前端，不增加容器、后台进程或项目文件访问。
 
 **包内代码和导入路径不依赖安装层；同一份构建产物可以分别安装到清单声明允许的层级，无需为路径差异维护三份代码。** 每份安装的可见范围、配置和可声明的数据层上限由实际安装目录决定；项目安装只属于当前项目，不能向上变成全局或系统应用。宿主注入实际的包目录、项目目录和数据目录。
 
@@ -64,9 +101,11 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
     "id": "notes", "label": "笔记", "icon": "document",
     "entry": "./ui/dist/index.html", "instanceScope": "project",
     "server": "main", "resourceUri": "ui://my-notes/main.html",
+    "hostCapabilities": {"optional": ["theme"]},
     "runtime": {
-      "contractVersion": "1.0", "preferred": ["web"], "minimum": "web",
-      "requiredCapabilities": ["viewport", "pauseResume"]
+      "contractVersion": "1.1", "preferred": ["web"], "minimum": "web",
+      "requiredCapabilities": ["viewport", "pauseResume"],
+      "optionalCapabilities": ["wasm", "dedicatedWorker"]
     },
     "presentation": {
       "layout": "safe",
@@ -89,7 +128,11 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 
 `adapterVersion`、`storageVersion`、`stateSchema`、`initialState`、`actions` 和旧 `capabilities` 字段已移除，出现时拒绝清单。宿主不要求业务采用统一 JSON 状态快照。业务数据、草稿存储、事务和版本冲突由 App 所有。
 
-`runtime` 是可选的 App 运行时合同。当前只支持 `contractVersion: "1.0"`、`minimum: "web"` 和 `preferred: ["web"]`；`requiredCapabilities` 目前可声明 `viewport` 与 `pauseResume`。未知字段、版本、平台或必需能力会报清晰的清单错误，不会静默降级。旧清单没有 `runtime` 和 `presentation` 时继续使用工作区视图；声明 `runtime` 但省略 `presentation` 时，手机默认使用沉浸视图、桌面仍使用工作区。是否进入手机沉浸视图由 App 开发者在 `presentation.mobile` 中明确决定：文件、任务等尚未为宿主胶囊和安全区适配的普通 App 应声明 `workspace`；只有完成适配的 App 才声明 `mobile-immersive`。声明 `presentation.mobile: "workspace"` 可让 App 在手机保留工作区；`preferredOrientation` 只通知当前方向偏好，不会锁定屏幕方向。
+`runtime` 是可选的 App 运行时合同。当前只支持 `contractVersion: "1.1"`、`minimum: "web"` 和 `preferred: ["web"]`。`requiredCapabilities` 和 `optionalCapabilities` 可声明 `viewport`、`pauseResume`、`wasm`、`dedicatedWorker`、`webgl2`、`webgpu`、`persistentBrowserStorage`、`crossOriginIsolated`；同一能力不能重复或同时出现在两组中。打开 App 前，宿主会先在相同 `sandbox` 和 CSP 的临时 iframe 中检测所声明的能力，再加载 App 页面。必需能力缺失时页面脚本不会运行；可选能力缺失时仍会打开，App 应检查查询结果后降级。探测只对清单中声明的能力执行，Worker、图形上下文和临时 IndexedDB 会在检测后释放/删除，不启动业务后台或 MCP。旧清单未声明 `runtime` 时不执行这些探测。
+
+页面通过 `client.runtimeCapabilities()` 取得本次打开的运行快照；它只读取宿主已经生成的结果，不会重新探测。快照仅包含 `requiredCapabilities` 和 `optionalCapabilities` 中列出的能力。`supported` 表示浏览器/宿主实现认识该能力，`available` 表示当前 iframe 沙箱、设备和配置实际能使用；例如不透明来源下 `persistentBrowserStorage` 不可用，当前 CSP 未开放 Blob Worker 时 `dedicatedWorker` 不可用。各项可带 `reasonCode`、面向开发者的 `reason` 和 `limits`。`client.capabilities()` 仍只查询 Pinory 平台服务，不能代替 `runtimeCapabilities()`。
+
+未知字段、版本、平台、能力，重复声明和 required/optional 冲突会在清单校验时报错，不会静默降级。旧清单没有 `runtime` 和 `presentation` 时继续使用工作区视图；声明 `runtime` 但省略 `presentation` 时，手机默认使用沉浸视图、桌面仍使用工作区。是否进入手机沉浸视图由 App 开发者在 `presentation.mobile` 中明确决定：文件、任务等尚未为宿主胶囊和安全区适配的普通 App 应声明 `workspace`；只有完成适配的 App 才声明 `mobile-immersive`。声明 `presentation.mobile: "workspace"` 可让 App 在手机保留工作区；`preferredOrientation` 只通知当前方向偏好，不会锁定屏幕方向。
 
 `presentation.layout` 决定页面如何占用宿主区域，和 `presentation.mobile` 的工作区/手机沉浸切换是两个独立选项。省略时为 `immersive`：iframe 占满宿主区域，胶囊悬浮在内容上方，应用根据 `viewport.safeArea`、`viewport.capsule` 和 `viewport.usableRect` 排布内容，避免按钮被遮挡。普通表单页面可以显式声明 `"layout": "safe"`：宿主将 iframe 放在安全区及胶囊下方，页面无需重复留白。完整接入方式见[布局与手机安全区](app-platform.md#布局与手机安全区)；内置星环弹球采用铺满布局，笔记和多语言示例显式采用安全布局。
 
@@ -156,7 +199,7 @@ export async function handleMcp(request, context) {
 
 上例使用官方 `createMcpHandler`、`legacy: "reject"` 和每请求 Server 工厂。`notes.mjs` 的持久化与冲突检查由包实现，完整可运行实现见笔记示例。业务状态存放在业务层。视图初始工具输入发送一次，持续数据变化使用资源订阅。自写服务器也必须遵守这些标准边界，无需使用共享 helper。
 
-包内 Node handler 在 `host-unrestricted` 下属于本机信任边界，可以直接使用 `fs`、网络和子进程；使用宿主托管的能力时，由对应能力入口检查策略。在 `project-isolated` 下，宿主先建立项目沙箱和数据挂载，再在沙箱内导入并执行 handler；沙箱不可用时直接拒绝，不回退到宿主进程。Agent 可访问项目 `.pi`；App 和插件默认只能访问业务文件、自己的包和分配的数据。宿主的“修改项目配置”权限可开放本项目 `.pi`，但不开放 `.pi/pinory` 中的授权及宿主控制记录。传输认证不等于逐次审批内部系统调用。
+包内 Node handler 在 `host-unrestricted` 下属于本机信任边界，可以直接使用 `fs`、网络和子进程；使用宿主托管的能力时，由对应能力入口检查策略。在 `project-isolated` 下，宿主先建立项目沙箱和数据挂载，再在沙箱内导入并执行 handler；沙箱不可用时直接拒绝，不回退到宿主进程。Agent 可访问项目 `.pi`；App 和插件默认只能访问业务文件、自己的包和分配的数据。宿主的“修改项目配置”权限开放当前项目整个 `.pi`，包含项目本地 `.pi/pinory` 状态；授权真值保存在项目目录外的宿主控制数据库，不会挂入项目容器。传输认证不等于逐次审批内部系统调用。
 
 ## MCP Apps 界面
 
@@ -280,7 +323,7 @@ await client.shareFile({ path: selected.relativePath });
 
 ### 原文件与默认打开方式
 
-文件 App 统一在侧栏展示项目、共享及最近访问，当前地点的文件夹树直接放在该地点下方；App 内部数据不作为浏览位置或移动目标列出。窄窗口和手机通过左上角“浏览位置与文件夹”打开同一侧栏，不再另设根目录弹出列表。顶部面包屑展示同一层级，点击地点名回到该地点的根目录；返回按钮仅回上一级，到地点根目录时禁用。每项目恢复上次有效位置，“路径”用于输入服务器目录。预览优先正文，打开方式、另存和共享原件在更多菜单；发送副本与共享原件分开。并发保存及 SDK 的 `selectCollaboration/manageSharedFiles/startCollaboration` 见 [共享原件与 Agent 合作](collaboration.md)。最近位置和默认 App 不增加权限。
+文件 App 统一在侧栏展示项目、共享及最近访问；共享按“小白的共享”等来源分组，文件夹树位于对应来源下。待接收邀请不混入可用目录。App 内部数据不作为浏览位置或移动目标列出。窄窗口和手机通过左上角“浏览位置与文件夹”打开同一侧栏。顶部面包屑展示同一层级；返回仅回上一级，到地点根目录禁用。每项目恢复上次有效位置，“路径”用于输入服务器目录。预览优先正文，打开方式、另存和共享原件在更多菜单；发送副本与共享原件分开。共享管理表单属于文件 App，后端调用所有已授权扩展均可使用的 `files.sources`，不由 Core 实现专用页面。并发保存和合作见[共享原件与 Agent 合作](collaboration.md)。最近位置和默认 App 不增加权限。
 
 “打开”与“发送副本”是两个动作。聊天、文件列表和 Markdown 链接打开服务器原件，调用 `client.openDocument(path, { fragment?, line?, chooseApp? })`；有有效关联直接打开，没有关联则选择支持格式的 App，可勾选以后默认使用。`chooseApp: true` 强制重新选择。选择器也提供下载。文件 App 没有特殊优先级，不会自动导入 Attachments。
 
@@ -332,8 +375,13 @@ App 之间的 `shareFile()` 继续通过 `onFile` 交付内容，即使接收方
 MCP 工具参数、结果和 UI 上下文使用 JSON 数据。薄封装在发送时生成 JSON 快照，支持 Vue 等框架的响应式表单；函数、循环引用和其它非 JSON 值不得作为消息数据传递。
 
 ```ts
-import { App } from "@modelcontextprotocol/ext-apps";
+import { App, applyDocumentTheme, applyHostStyleVariables } from "@modelcontextprotocol/ext-apps";
 const app = new App({name: "my-notes", version: "1.0.0"}, {tools: {}}, {autoResize: false});
+function applyHostAppearance() {
+  const host = app.getHostContext();
+  if (host.theme) applyDocumentTheme(host.theme);
+  if (host.styles?.variables) applyHostStyleVariables(host.styles.variables);
+}
 app.onlisttools = async () => ({tools: [{
   name: "read_view_context", description: "Read selection and unsaved draft",
   inputSchema: {type: "object"}
@@ -345,6 +393,7 @@ app.oncalltool = async input => {
 };
 app.onhostcontextchanged = () => {
   const host = app.getHostContext();
+  applyHostAppearance();
   renderProject(host.pinory.project, host.theme);
 };
 app.setNotificationHandler("notifications/resources/updated", () => { void refresh().catch(showError); });
@@ -364,6 +413,7 @@ async function refresh() {
   renderDataWithoutReplacingDirtyDraft(payload.result);
 }
 await app.connect();
+applyHostAppearance();
 renderProject(app.getHostContext().pinory.project, app.getHostContext().theme);
 await refresh();
 // 普通保存按钮调用 HTTP 业务接口，不启动模型。
@@ -379,6 +429,8 @@ UI 运行在不允许同源访问的 iframe 内。SDK 与脚本、样式随包�
 UI 工具是可选能力，与 App 后端提供的工具独立。只调用后端工具的界面可以使用 `new App(info, {})`，无需实现 UI 的 `tools/list` 或提供占位工具。需要让 Agent 操作界面时，UI 声明 `tools` 能力并实现工具列表和调用；宿主仅在 UI 声明该能力时通过标准 `tools/list` 发现、通过 `tools/call` 执行。工具应在真实界面应用操作后返回回执，目标不存在或草稿阻止操作时报告失败。
 
 HTML 资源的 `_meta.ui.csp` 可声明 `resourceDomains`、`connectDomains`、`frameDomains`、`baseUriDomains`。宿主在 srcdoc 内应用 CSP，默认只允许当前视图资产、本包 HTTP 地址和 data/blob 媒体；额外来源必须声明，不能通过修改 HTML base 绕过。inline 模块由宿主 nonce 允许；不默认开放 unsafe-eval。
+
+宿主设置的 HTML `base` 用于加载包资源。页面内的普通 `href="#片段"` 链接仍在当前文档内导航，不会重新加载 iframe、清空界面状态或重建连接；App 已接管的点击保持由 App 路由处理。声明其它目标窗口、下载或带组合键的点击保持浏览器语义。依赖服务器回退的 History 路由需要单独适配，不能据此假定支持。
 
 UI 的持久化业务操作与后台 Agent 工具应复用业务函数；草稿、选择和当前购物车等页面状态操作由 UI 自己实现，不要求为它们增加后台 MCP 工具。Core 不实现文件、任务或其它 App 的业务方法。`app_ui` 是 Pi 的通用视图发现和调用工具：`list` 返回当前项目的实例、工具 schema 和上下文，`call` 必须指定 `instanceId`、`tool`、`arguments`。该入口代理标准 UI 工具，不针对固定 App。
 
@@ -458,7 +510,7 @@ App 使用与插件相同的 `configSchema`、`uiHints`、可选 `configPanel`�
 | 宿主扩展配置 | 扩展管理页的通用表单或包声明的 `configPanel` | `apps.entries.<id>.config`，由共享配置合同校验、合并 |
 | App 内部设置和业务数据 | App 自己的 UI 或工具 | 包声明的私有数据层，由 App 自己定义结构、默认值、校验和读写 |
 
-宿主配置管理安装、启停、接入和运行默认参数，例如服务地址、凭据引用、调度服务检查间隔、并发上限。启用状态为 `apps.entries.<id>.enabled`。扩展管理页只有当前项目配置：按清单默认值、全局默认值、项目覆盖读取，保存只写项目差异，不提供项目／全局编辑切换。读取有效配置使用共享 Host SDK，不能另行合并 settings 文件。`configSchema` 定义这些配置的结构、默认值和校验规则，`uiHints` 控制表单展示。设置面板合同独立于主工作区 MCP Apps UI；配置面板绑定当前项目（`scope=project`），业务数据的层级选择由面板自己表达。停用时不加载业务面板，通用配置仍可维护。
+宿主配置管理安装、启停、接入和运行默认参数，例如服务地址、凭据引用、调度服务检查间隔、并发上限。启用状态为 `apps.entries.<id>.enabled`。扩展管理页只有当前项目配置：按清单默认值、全局默认值、项目覆盖读取，保存只写项目差异，不提供项目／全局编辑切换。配置面板从 Core 收到已保存的有效 `config`，不能另行合并 settings 文件；修改普通配置时用与插件共用的补丁协议交给宿主草稿，由统一保存入口持久化。`configSchema` 定义这些配置的结构、默认值和校验规则，`uiHints` 控制表单展示。设置面板合同独立于主工作区 MCP Apps UI；配置面板绑定当前项目（`scope=project`），业务数据的层级选择由面板自己表达。停用时不加载业务面板，通用配置仍可维护。
 
 App 内部设置管理用户在业务界面维护的状态，例如具体计划的执行周期、提示词、执行条件。它们属于 App 数据，不能为了复用宿主表单校验而放进宿主配置，再隐藏重复的编辑入口。UI 通过业务 HTTP 读写，Agent 通过 MCP 调用同一业务实现；界面自身的数据操作不等待 MCP。保存内部设置不得顺带写回未编辑的宿主配置。字段、面板上下文、RPC 与保存通知见[配置表单与自定义面板](configuration-panels.md)。
 
@@ -481,7 +533,7 @@ App 内部设置管理用户在业务界面维护的状态，例如具体计划�
 
 | 清单字段 | 用途 | 何时运行 |
 | --- | --- | --- |
-| `runtimeEntries` | Pi 工具、命令和会话事件 | Pi 会话扩展加载时 |
+| `runtimeEntries` | 系统可信入口可使用 Pi 原生能力；第三方当前支持可序列化工具声明与异步执行 | Pi 会话扩展加载时 |
 | `serverApis` | 界面数据读写、上传下载等业务 HTTP | 收到业务请求时，不等待 MCP |
 | `projectServices` 配合 `lifecycle: "project"` | 定时工作或持续监听 | 扩展有效启用且用户开启后台运行后 |
 | `mcp.servers` | 向 Agent 提供工具和资源 | 按 [MCP 规则](mcp.md#加载原则)连接 |
@@ -526,11 +578,13 @@ Pinory 启动后为已登记项目协调后台计划，启停、配置变化、�
 
 ## 开发、重载与诊断
 
+SDK 界面加载后，需要在 30 秒内完成与宿主的界面初始化；脚本崩溃或始终没有握手时，宿主显示启动失败，并提供重载和具体错误详情，不无限显示加载中。该期限不要求后台 MCP 提前连接，也不适用于无需 SDK 握手的普通页面模式（connection: page）。失败后不会自动重放业务操作，手动重载会创建新的界面连接。
+
 使用 `createAppServer` 时，`watchPaths` 的监听在独立 Worker 中异步建立。默认不递归进入 `.pi`、`.git`、`node_modules`、`dependencies`、`runtime-home` 和 `__pycache__`，防止安装依赖或缓存写入触发业务刷新。显式列在 `watchPaths` 的目录仍会监听，包括扩展自己的 `.pi/data/...`；新增业务子目录会自动接入。确有其它监听要求时可通过 `watchIgnoredDirectories` 指定要跳过的目录名称。不要用整个项目或依赖树的变动代替准确的业务数据通知。
 
 Pinory 的主窗口始终以对话和应用使用为主，不提供常驻开发面板。应用菜单提供“刷新界面”“重载应用”和“查看详情”；版本、请求耗时和连接标识只在详情中显示。错误先用简明状态提示，不把堆栈或开发日志铺在工作区。
 
-刷新界面只重新建立当前视图，不停止项目后台服务。重载应用检查未保存修改和正在执行的工作，重启业务实例、清理模块依赖并刷新工具与后台服务。包修订未变化时保留其它设备的页面连接、资源地址和内容；后台恢复后派发新请求，不重放已发送写操作。包内容变化、停用或卸载仍会使旧页面失效，处理草稿后再刷新。Agent 重载不自动打开界面；共享包重载可能影响其它项目的后台实例。
+刷新界面只重新建立当前视图，不停止项目后台服务。重载应用检查未保存修改和正在执行的工作，停止该包业务实例、清理模块依赖并失效工具缓存；MCP 由下一次真实调用按需启动，不为刷新元数据而探测所有项目。显式开启的该包项目后台服务单独恢复，后台权限请求不阻塞重载响应。包修订未变化时保留其它设备的页面连接、资源地址和内容；后台恢复后派发新请求，不重放已发送写操作。包内容变化、停用或卸载仍会使旧页面失效，处理草稿后再刷新。Agent 重载不自动打开界面；共享包重载可能影响其它项目的后台实例。
 
 当前视图主动刷新或重载时显示进行中状态，关闭旧连接属于正常替换过程；替换失败才显示操作失败。事件通道连接期间，视图不会因没有点击、输入或业务请求而失效。最后一个事件通道断开后保留 90 秒重连窗口；失联视图遗弃的请求不能无限延长回收期限，超期清理仍保留前端页面供用户处理草稿。停用、卸载或包绑定改变会立即使连接失效，不受重连窗口影响。重连恢复原页面的读取、通知和上下文，不重放写操作。
 
@@ -538,9 +592,9 @@ App 应通过 MCP Apps `ui/update-model-context` 的 `structuredContent.dirty` �
 
 包内 MCP、JSON、HTTP handler 和项目服务在相同项目、安装包路径、扩展类型及执行约束内，共用一个可销毁的 Worker 与模块依赖图；插件和 App 使用同一机制。执行位置、工作目录、目录范围、网络策略或数据作用域不同，可以使用不同 Worker。不能依赖跨项目、跨执行边界的模块全局变量共享业务状态，应把需要持久保存或跨边界共享的数据写入自己的存储。
 
-可信本机模式使用宿主 Node 进程中的 Worker 线程，独立加载模块并保留缓存，不为每个请求另启动一个 Node 进程；它用于模块生命周期管理，不是安全沙箱。严格隔离模式下模块图运行在受管 Runner 内，Runner 不可用就失败关闭。严格项目不会把第三方 `runtimeEntries` 直接加入宿主 Pi 进程；需要原生 Pi 扩展能力的包应改为声明 MCP、JSON 或 HTTP 入口，或在可信本机模式运行。宿主 SDK 调用保留每次请求的项目、会话、调用链和取消信号。业务事务、备份、幂等和审计仍由扩展实现。
+当前可信本机模式按活跃项目惰性启动 Node 进程，在进程内复用扩展 Worker；项目进程的工作目录固定为项目根。严格隔离模式中，扩展进程由 Runner 在项目容器内按扩展身份启动，工作目录为 /workspace。第三方 runtimeEntries 通过 Pi 可信代理注册可序列化工具、异步命令及限定事件，支持执行、进度更新和取消；工厂及回调在授权 Worker 中运行，本机和隔离模式使用同一包入口。具体 JSON 子集及未支持的同步状态和终端 UI 能力见[Pi 运行合同](pi-runtime.md#新版入口取舍)，不能把代理子集当成完整 Pi API。系统随 Pinory 发布的可信入口仍按系统组件加载。扩展可用相对路径访问项目文件，无需拼接 PINORY_PROJECT_DIR；包内资源和私有数据分别使用其分配路径。详见[项目级 AI 系统运行与路径合同](project-paths.md)。
 
-宿主按需加载执行能力：网络 MCP Worker 不加载 App 发现和业务容器，纯项目服务不预先监听 HTTP 端口，首次业务请求才创建内部监听。页面、调用和持续服务分别持有运行环境；普通模块调用全部释放后，App 的空闲模块最多保留 5 分钟，插件最多 60 秒，空闲模块缓存总上限为八个。App 的热 MCP 租约会同时持有其模块 Worker，连续 5 分钟无业务调用后释放；真正运行的后台服务仍有独立所有者。重开页面可以复用尚存的 MCP 和模块；缓存已回收时正常重新加载。扩展不需要为这些优化增加清单开关或创建自己的宿主 Worker。`runtimeEntries` 继续使用 Pi 原生加载流程，外部 stdio MCP 则运行自己声明的命令，两者不等同于包内 handler 的 Worker。
+宿主按需加载执行能力：网络 MCP Worker 不加载 App 发现和业务容器，纯项目服务不预先监听 HTTP 端口，首次业务请求才创建内部监听。页面、调用和持续服务分别持有运行环境；普通模块调用全部释放后，App 的空闲模块最多保留 5 分钟，插件最多 60 秒，空闲模块缓存总上限为八个。App 的热 MCP 租约会同时持有其模块 Worker，连续 5 分钟无业务调用后释放；真正运行的后台服务仍有独立所有者。重开页面可以复用尚存的 MCP 和模块；缓存已回收时正常重新加载。Pi runtimeEntries 的工具注册代理按会话启动和停止，与包内 handler 和外部 stdio MCP 的生命周期不同。
 
 打开页面、连接后台 MCP 和建立业务数据库连接是独立环节。静态界面通过页面桥与宿主通信，不因此连接后台 MCP；业务 HTTP 请求可单独启动业务入口。MCP 在真正使用时才连接，动态 HTML 资源入口则需要先连接 MCP 取得页面。数据库连接由扩展业务代码决定，宿主提供执行环境及已授权网络，不统一建立或预热扩展的数据库连接。
 
@@ -577,7 +631,7 @@ node tests/verification/verify-installed-app.mjs --url http://127.0.0.1:30142 --
 }
 ```
 
-选择器应匹配被测 App 的真实界面。需认证时在环境变量 `PINORY_VERIFY_COOKIE` 或 `PINORY_VERIFY_BEARER` 提供登录凭据；可选 `--session` 指定测试会话。报告记录步骤、页面错误类型、失败请求的状态与路径、元数据诊断和截图，不记录请求正文。默认输出到用户数据根目录的 `runtime-home/Temp/pinory-verification-<随机值>`，进程结束时删除；需要保存报告和截图时，显式传入 `--output <保存目录>`。截图仍可能包含界面内容，应只对独立测试数据运行；涉及 Agent 的点击可能实际启动模型。无场景时只验证挂载，不能当作业务功能通过。业务验证至少覆盖一次创建与删除的确认流程，不需要在正式窗口添加测试工具栏。
+选择器应匹配被测 App 的真实界面。需认证时在环境变量 `PINORY_VERIFY_COOKIE` 提供登录凭据；可选 `--session` 指定测试会话。报告记录浏览器版本、步骤目标、失败阶段与原因码、关联编号、页面错误类型、失败请求的状态与路径、运行时元数据诊断和截图，不记录 Cookie 或请求正文。默认输出到用户数据根目录的 `runtime-home/Temp/pinory-verification-<随机值>`，进程结束时删除；需要保存报告和截图时，显式传入 `--output <保存目录>`。截图仍可能包含界面内容，应只对独立测试数据运行；涉及 Agent 的点击可能实际启动模型。无场景时只验证挂载，不能当作业务功能通过。业务验证至少覆盖一次创建与删除的确认流程，不需要在正式窗口添加测试工具栏。
 
 
 App 和插件的定时工作、持续监听、项目身份及资源回收统一遵循[后台工作](extension-background.md)。页面保活与 MCP 协作连接分别管理。

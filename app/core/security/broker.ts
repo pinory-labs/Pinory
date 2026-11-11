@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { currentRequestIdentity } from "../request-identity.ts";
 import { evaluateCapabilityRequest, createDefaultSecurityPolicy } from "./policy.ts";
 import { redactSecurityResource, redactSecurityText } from "./audit.ts";
 import type {
@@ -158,13 +159,15 @@ function isPersistentGrant(grant: SecurityGrant): boolean {
 
 export function createSystemPrincipal(overrides: Partial<PrincipalContext> = {}): PrincipalContext {
   const now = new Date().toISOString();
+  const identity = currentRequestIdentity();
   const runtime = { kind: "runtime" as const, id: "pinory-runtime", label: "Pinory Runtime" };
   return {
     requestId: randomUUID(),
     root: runtime,
     chain: [runtime],
     createdAt: now,
-    ...overrides
+    ...overrides,
+    ...(identity ? { instanceId: identity.instanceId, userId: identity.userId, ownerSessionId: identity.ownerSessionId } : {})
   };
 }
 

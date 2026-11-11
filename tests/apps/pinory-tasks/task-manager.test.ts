@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effectScope, ref } from "vue";
-import { useTaskManager } from "../../../resources/apps/pinory-tasks/ui/task-manager.ts";
+import { createTaskManager } from "../../../resources/apps/pinory-tasks/ui/task-manager.ts";
 import type { TasksConfig, TaskConditions, TaskItem, TaskRun } from "../../../resources/apps/pinory-tasks/ui/types.ts";
 
 function config(maxDuePerTick = 1): TasksConfig {
@@ -20,8 +19,7 @@ function task(id: "heartbeat", conditions: TaskConditions): TaskItem {
 }
 
 test("accepted or approval-blocked runs never display successful delivery", () => {
-  const scope = effectScope();
-  const manager = scope.run(() => useTaskManager({ panelVisible: ref(false), callApi: async <T>() => config() as T }))!;
+  const manager = createTaskManager({ panelVisible: () => false, callApi: async <T>() => config() as T });
   try {
     for (const executionMode of ["single", "loop"] as const) {
       const run = { status: "queued", executionMode, finishedAt: "", loopControl: "", delivery: "new-session" } as TaskRun;
@@ -31,19 +29,19 @@ test("accepted or approval-blocked runs never display successful delivery", () =
       assert.equal(manager.runStatusLabel({ ...run, status: "skipped" }), "跳过");
       assert.equal(manager.runStatusLabel({ ...run, status: "success" }), "成功");
     }
-  } finally { scope.stop(); }
+  } finally { manager.dispose(); }
 });
 
 test("App condition edits preserve other settings, avoid mutating loaded data, and reject invalid times", async () => {
-  const scope = effectScope(), requests: Record<string, unknown>[] = [];
+  const requests: Record<string, unknown>[] = [];
   const latest = { ...config(), tasks: [task("heartbeat", { daysOfWeek: [1], timeWindows: [{ start: "22:00", end: "06:00" }] })] };
-  const manager = scope.run(() => useTaskManager({ panelVisible: ref(false), callApi: async <T>(body: Record<string, unknown>) => {
+  const manager = createTaskManager({ panelVisible: () => false, callApi: async <T>(body: Record<string, unknown>) => {
     requests.push(body); return latest as T;
-  } }))!;
+  } });
   try {
     await manager.loadTasksConfig();
-    manager.planForm.value.heartbeat.conditions.daysOfWeek!.push(3);
-    assert.equal(manager.hasUnsavedChanges.value, true);
+    manager.planForm.heartbeat.conditions.daysOfWeek!.push(3);
+    assert.equal(manager.hasUnsavedChanges, true);
     assert.deepEqual(latest.tasks[0]!.conditions.daysOfWeek, [1]);
     await manager.saveTasksConfig();
     const saved = requests.at(-1)!;
@@ -53,83 +51,80 @@ test("App condition edits preserve other settings, avoid mutating loaded data, a
     }
     assert.deepEqual((saved.heartbeat as { conditions: TaskConditions }).conditions.daysOfWeek, [1, 3]);
     assert.equal(saved.dream, undefined);
-    manager.planForm.value.heartbeat.conditions.timeWindows = [{ start: "", end: "06:00" }];
+    manager.planForm.heartbeat.conditions.timeWindows = [{ start: "", end: "06:00" }];
     const count = requests.length;
     await manager.saveTasksConfig();
     assert.equal(requests.length, count);
-    assert.match(manager.planError.value, /执行时段/);
-    assert.equal(manager.hasUnsavedChanges.value, true);
-  } finally { scope.stop(); }
+    assert.match(manager.planError, /执行时段/);
+    assert.equal(manager.hasUnsavedChanges, true);
+  } finally { manager.dispose(); }
 });
 
 test("task reads ignore older responses, mutations supersede reads, and disposal ignores late results", async () => {
   const pending: Array<{ resolve: (value: TasksConfig) => void; reject: (error: Error) => void }> = [];
-  const scope = effectScope();
-  const manager = scope.run(() => useTaskManager({ panelVisible: ref(false),
-    callApi: <T>() => new Promise<T>((resolve, reject) => pending.push({ resolve: value => resolve(value as T), reject })) }))!;
+  const manager = createTaskManager({ panelVisible: () => false,
+    callApi: <T>() => new Promise<T>((resolve, reject) => pending.push({ resolve: value => resolve(value as T), reject })) });
   try {
     const old = manager.loadTasksConfig(), current = manager.loadTasksConfig();
     pending[1]!.resolve(config(5)); await current;
     pending[0]!.reject(new Error("old failure")); await old;
-    assert.equal(manager.tasksConfig.value?.maxDuePerTick, 5);
-    assert.equal(manager.planError.value, "");
+    assert.equal(manager.tasksConfig?.maxDuePerTick, 5);
+    assert.equal(manager.planError, "");
     const refresh = manager.loadTasksConfig({ silent: true });
-    manager.newTaskText.value = "task";
+    manager.newTaskText = "task";
     const creation = manager.createUserTask();
     pending[3]!.resolve(config(10)); await creation;
     pending[2]!.resolve(config(9)); await refresh;
-    assert.equal(manager.tasksConfig.value?.maxDuePerTick, 10);
-    assert.equal(manager.newTaskText.value, "");
+    assert.equal(manager.tasksConfig?.maxDuePerTick, 10);
+    assert.equal(manager.newTaskText, "");
     const disposed = manager.loadTasksConfig();
-    scope.stop(); pending[4]!.reject(new Error("disposed failure")); await disposed;
-    assert.equal(manager.planError.value, "");
-    assert.equal(manager.tasksConfig.value?.maxDuePerTick, 10);
-  } finally { scope.stop(); }
+    manager.dispose(); pending[4]!.reject(new Error("disposed failure")); await disposed;
+    assert.equal(manager.planError, "");
+    assert.equal(manager.tasksConfig?.maxDuePerTick, 10);
+  } finally { manager.dispose(); }
 });
 
 test("refresh preserves dirty forms, updates clean forms, and saves through the App API", async () => {
-  const scope = effectScope();
   const requests: Record<string, unknown>[] = [];
   let latest = { ...config(), tasks: [task("heartbeat", {})] };
-  const manager = scope.run(() => useTaskManager({ panelVisible: ref(false), callApi: async <T>(body: Record<string, unknown>) => {
+  const manager = createTaskManager({ panelVisible: () => false, callApi: async <T>(body: Record<string, unknown>) => {
     requests.push(body); return latest as T;
-  } }))!;
+  } });
   try {
     await manager.loadTasksConfig();
-    assert.equal(manager.hasUnsavedChanges.value, false);
-    manager.planForm.value.heartbeat.intervalMs = 9;
+    assert.equal(manager.hasUnsavedChanges, false);
+    manager.planForm.heartbeat.intervalMs = 9;
     latest = { ...latest, maxDuePerTick: 5 }; await manager.loadTasksConfig({ silent: true });
-    assert.equal(manager.planForm.value.heartbeat.intervalMs, 9);
-    assert.equal(manager.hasUnsavedChanges.value, true);
+    assert.equal(manager.planForm.heartbeat.intervalMs, 9);
+    assert.equal(manager.hasUnsavedChanges, true);
     await manager.saveTasksConfig();
     assert.equal(requests.at(-1)?.action, "write-settings");
     assert.equal(requests.at(-1)?.maxDuePerTick, undefined);
-    assert.equal(manager.hasUnsavedChanges.value, false);
+    assert.equal(manager.hasUnsavedChanges, false);
     latest = { ...latest, maxDuePerTick: 10 }; await manager.loadTasksConfig({ silent: true });
-    assert.equal(manager.planForm.value.heartbeat.intervalMs, 60000);
-    assert.equal(manager.hasUnsavedChanges.value, false);
-    assert.equal(manager.tasksConfig.value?.maxDuePerTick, 10);
-    manager.newTaskText.value = "unfinished";
-    assert.equal(manager.hasUnsavedChanges.value, true);
+    assert.equal(manager.planForm.heartbeat.intervalMs, 60000);
+    assert.equal(manager.hasUnsavedChanges, false);
+    assert.equal(manager.tasksConfig?.maxDuePerTick, 10);
+    manager.newTaskText = "unfinished";
+    assert.equal(manager.hasUnsavedChanges, true);
     latest = { ...config(), channels: [{ id: "test", label: "Test" }] };
     await manager.loadTasksConfig({ silent: true });
-    assert.deepEqual(manager.taskChannelOptions.value, latest.channels);
-  } finally { scope.stop(); }
+    assert.deepEqual(manager.taskChannelOptions, latest.channels);
+  } finally { manager.dispose(); }
 });
 
 test("refresh recovers from errors without discarding drafts", async () => {
-  const scope = effectScope();
   let fails = true;
-  const manager = scope.run(() => useTaskManager({ panelVisible: ref(false), callApi: async <T>() => {
+  const manager = createTaskManager({ panelVisible: () => false, callApi: async <T>() => {
     if (fails) throw new Error("temporary failure"); return config() as T;
-  } }))!;
+  } });
   try {
-    await manager.loadTasksConfig(); assert.match(manager.planError.value, /temporary/);
-    manager.newTaskText.value = "draft"; fails = false;
+    await manager.loadTasksConfig(); assert.match(manager.planError, /temporary/);
+    manager.newTaskText = "draft"; fails = false;
     await manager.loadTasksConfig({ silent: true });
-    assert.equal(manager.planError.value, "");
-    assert.equal(manager.newTaskText.value, "draft");
-    assert.equal(manager.planForm.value.heartbeat.intervalMs, 15 * 60000);
-    assert.equal(manager.isLoadingPlan.value, false);
-  } finally { scope.stop(); }
+    assert.equal(manager.planError, "");
+    assert.equal(manager.newTaskText, "draft");
+    assert.equal(manager.planForm.heartbeat.intervalMs, 15 * 60000);
+    assert.equal(manager.isLoadingPlan, false);
+  } finally { manager.dispose(); }
 });

@@ -14,6 +14,7 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
   const definitions = new Map<string, import("@modelcontextprotocol/client").Tool>();
   const listeners = new Set<(notification: { method: string; params?: Record<string, unknown> }) => void>();
   const subscriptions = new Set<() => Promise<void>>();
+  let closing: Promise<void> | undefined;
   for (const method of ["notifications/resources/updated", "notifications/resources/list_changed", "notifications/tools/list_changed"] as const) {
     client.setNotificationHandler(method, notification => {
       for (const listener of listeners) listener(notification as { method: string; params?: Record<string, unknown> });
@@ -43,6 +44,7 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
       return capabilities && !capabilities.resources ? { resources: [] } : await client.listResources({}, options);
     },
     async listen(uris) {
+      if (closing) return async () => {};
       const capabilities = client.getServerCapabilities();
       if (capabilities && !capabilities.resources?.subscribe) return async () => {};
       const controller = new AbortController();
@@ -51,7 +53,11 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
       const open = async () => {
         if (controller.signal.aborted) return;
         try {
-          subscription = await client.listen({ resourceSubscriptions: uris }, { signal: controller.signal, timeout: 10_000 });
+          const opened = await client.listen({ resourceSubscriptions: uris }, { signal: controller.signal, timeout: 10_000 });
+          // A transport may finish opening after cancellation. Never publish or
+          // retry that subscription; it belongs to the retired connection.
+          if (controller.signal.aborted || closing) { await opened.close(); return; }
+          subscription = opened;
           delay = 1000;
           void subscription.closed.then(cause => { if (cause === "remote") schedule(); });
         } catch { schedule(); }
@@ -62,7 +68,18 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
       return stop;
     },
     onNotification(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    async close() { listeners.clear(); await Promise.allSettled([...subscriptions].map(stop => stop())); try { await client.close(); } finally { await transport.close(); } },
+    close() {
+      return closing ??= Promise.resolve().then(async () => {
+        listeners.clear(); definitions.clear();
+        // Abort in-flight HTTP requests before graceful subscription teardown.
+        // An unsubscribe must not wait for a Worker being retired by this close.
+        try { await transport.close(); }
+        finally {
+          await Promise.allSettled([...subscriptions].map(stop => stop()));
+          await client.close();
+        }
+      });
+    },
   };
   // The SDK's close hook carries no error argument. Transport adapters that
   // know an exit reason report it separately; keep this callback compatible

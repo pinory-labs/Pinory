@@ -1,0 +1,68 @@
+{
+  "checkedAtUtc": "2026-11-11T08:41:53.1284656Z",
+  "priorBlockedPaths": [
+    {
+      "path": "D:/Pinory-capabilities-tests",
+      "exists": true
+    },
+    {
+      "path": "D:/Pinory-core-review-2ix6pk",
+      "exists": true
+    },
+    {
+      "path": "D:/Pinory-core-review-5NXM2L",
+      "exists": true
+    },
+    {
+      "path": "D:/Pinory-core-review-checks-s2n8ky",
+      "exists": true
+    },
+    {
+      "path": "D:/Pinory-core-review-EX10VF",
+      "exists": true
+    },
+    {
+      "path": "E:/pinory-next-validation/20261111/runtime/Temp/pinory-test-data-c6lqkw",
+      "exists": true
+    }
+  ],
+  "newBlockedPaths": [
+    {
+      "path": "E:/pinory-next-validation/20261111/smb/unpacked",
+      "exists": true
+    },
+    {
+      "path": "E:/pinory-next-validation/20261111/smb/current",
+      "exists": true
+    },
+    {
+      "path": "E:/pinory-next-validation/20261111/smb/rclone",
+      "exists": true
+    },
+    {
+      "path": "E:/pinory-next-validation/20261111/smb/rclone.zip",
+      "exists": true
+    },
+    {
+      "path": "E:/pinory-next-validation/20261111/production-store",
+      "exists": true
+    },
+    {
+      "path": "E:/pinory-next-validation/20261111/corepack-cache",
+      "exists": true
+    }
+  ],
+  "reason": "Automatic approval rejected the cleanup command with blocked by policy. The command did not execute; no retry or alternative deletion was attempted.",
+  "previouslyBlockedTestVolume": "pinory-extension-data-daa0613f-e401a1b782200f021a23",
+  "retainedUnknownVolume": "pinory-extension-data-daa0613f-63ce3b5e70a87a1add73",
+  "retainedIndependentRelease": "E:/pinory-next-validation/20261111/release-independent",
+  "protectedData": "F:/Pinory/userdata",
+  "deletedImages": [
+    "pinory-next-smb:20261111",
+    "pinory-next-smb:20261111-cifs",
+    "pinory-next-smb:20261111-rclone176",
+    "pinory-protocol-source:20261111",
+    "pinory-next-smb:20261111-fixed",
+    "pinory-next-native:20261111"
+  ]
+}

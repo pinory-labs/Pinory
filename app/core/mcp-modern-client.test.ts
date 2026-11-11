@@ -138,3 +138,28 @@ test("modern subscriptions renew remote closure and stop retrying when the owner
   t.mock.timers.tick(30000); await nextTurn(); assert.equal(opens, 2); assert.equal(closes, 1);
   await connection.close();
 });
+
+test("closing aborts transport before unsubscribe and coalesces concurrent close requests", async () => {
+  const order:string[]=[];
+  let transportClosed=false;
+  const client={setNotificationHandler(){},getServerCapabilities:()=>({resources:{subscribe:true}}),
+    async listen(){return{closed:new Promise(()=>{}),close:async()=>{assert.equal(transportClosed,true);order.push("unsubscribe");}};},
+    async close(){order.push("client");}};
+  const connection=modernMcpConnection(client as any,{close:async()=>{transportClosed=true;order.push("transport");}} as any);
+  await connection.listen!(["fixture://data"]);
+  await Promise.all([connection.close(),connection.close()]);
+  assert.deepEqual(order,["transport","unsubscribe","client"]);
+});
+
+test("subscription arriving after connection close is retired without retries", async t => {
+  let deliver!:(value:any)=>void,closed=0,opened=0;
+  const client={setNotificationHandler(){},getServerCapabilities:()=>({resources:{subscribe:true}}),
+    listen(){opened++;return new Promise(resolve=>{deliver=resolve;});},async close(){}};
+  const connection=modernMcpConnection(client as any,{close:async()=>{}} as any);
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const listening=connection.listen!(["fixture://data"]);
+  await connection.close();
+  deliver({closed:Promise.resolve("remote"),close:async()=>{closed++;}});
+  await listening;t.mock.timers.tick(60000);await nextTurn();
+  assert.equal(opened,1);assert.equal(closed,1);
+});

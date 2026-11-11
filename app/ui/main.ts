@@ -1,139 +1,118 @@
-import { applyDocumentTheme, readThemePreference } from "./app/theme-preference";
+import { createElement, lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { ownerPasswordMinLength } from "../shared/identity";
 import { readAuthStatus, type AuthStatus } from "./app/auth-status";
+import { applyDocumentTheme, readThemePreference } from "./app/theme-preference";
+import "./styles.css";
+
+const ReactWorkspaceRoot = lazy(() => import("./react/ReactWorkspaceRoot").then(module => ({ default: module.ReactWorkspaceRoot })));
 
 applyDocumentTheme(readThemePreference());
 
-const rootElement = document.querySelector<HTMLElement>("#app");
-if (!rootElement) throw new Error("Pinory app root is missing");
-const root: HTMLElement = rootElement;
+type BootState =
+  | { type: "loading"; message: string }
+  | { type: "error"; message: string }
+  | { type: "login"; status: AuthStatus }
+  | { type: "workspace"; status: AuthStatus };
 
-function showLoading(message: string) {
-  const screen = document.createElement("div");
-  screen.className = "boot-screen";
-  screen.setAttribute("role", "status");
-  screen.setAttribute("aria-live", "polite");
-  const title = document.createElement("strong");
-  title.textContent = "Pinory｜元栖";
-  const status = document.createElement("span");
-  status.textContent = message;
-  screen.append(title, status);
-  root.replaceChildren(screen);
-}
+function AuthRoot({ initialState }: { initialState?: BootState }) {
+  const [state, setState] = useState<BootState>(initialState ?? { type: "loading", message: "正在检查登录状态..." });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const submitting = useRef(false);
+  const expireSession = useCallback((status: AuthStatus) => setState({ type: "login", status }), []);
 
-function showAuthError(message: string) {
-  root.replaceChildren();
-  const screen = document.createElement("section");
-  screen.className = "auth-screen";
-  const card = document.createElement("div");
-  card.className = "auth-card";
-  const title = document.createElement("strong");
-  title.textContent = "Pinory｜元栖";
-  const error = document.createElement("p");
-  error.className = "auth-error";
-  error.textContent = message;
-  const retry = document.createElement("button");
-  retry.className = "primary";
-  retry.type = "button";
-  retry.textContent = "重试连接";
-  retry.addEventListener("click", () => { void initialize(); });
-  card.append(title, error, retry);
-  screen.append(card);
-  root.append(screen);
-}
+  const initialize = async () => {
+    setState({ type: "loading", message: "正在检查登录状态..." });
+    try {
+      const status = await readAuthStatus({
+        onRetry: () => setState({ type: "loading", message: "连接较慢，正在重新检查登录状态..." }),
+      });
+      setState(status.required && !status.authenticated ? { type: "login", status } : { type: "workspace", status });
+    } catch (cause) {
+      setState({ type: "error", message: `认证状态读取失败：${cause instanceof Error ? cause.message : String(cause)}` });
+    }
+  };
 
-function showLogin(status: AuthStatus) {
-  root.replaceChildren();
-  const screen = document.createElement("section");
-  screen.className = "auth-screen";
-  const form = document.createElement("form");
-  form.className = "auth-card";
-  const heading = document.createElement("div");
-  heading.className = "auth-head";
-  const title = document.createElement("strong");
-  title.textContent = "Pinory｜元栖";
-  const mode = document.createElement("span");
-  mode.textContent = status.mode === "password" ? "账号密码登录" : "访问令牌登录";
-  heading.append(title, mode);
-  form.append(heading);
+  useEffect(() => {
+    if (initialState) return;
+    void initialize();
+  }, []);
 
-  let username: HTMLInputElement | undefined;
-  if (status.mode === "password") {
-    username = document.createElement("input");
-    username.type = "text";
-    username.autocomplete = "username";
-    appendField(form, "账号", username);
+  if (state.type === "loading") {
+    return createElement("div", { className: "boot-screen", role: "status", "aria-live": "polite" },
+      createElement("strong", null, "Pinory｜元栖"),
+      createElement("span", null, state.message),
+    );
   }
-  const secret = document.createElement("input");
-  secret.type = "password";
-  secret.autocomplete = status.mode === "password" ? "current-password" : "off";
-  appendField(form, status.mode === "password" ? "密码" : "Token", secret);
 
-  const error = document.createElement("p");
-  error.className = "auth-error";
-  error.hidden = true;
-  const submit = document.createElement("button");
-  submit.className = "primary";
-  submit.type = "submit";
-  submit.textContent = "登录";
-  form.append(error, submit);
-  form.addEventListener("submit", event => {
+  if (state.type === "error") {
+    return createElement("section", { className: "auth-screen" },
+      createElement("div", { className: "auth-card" },
+        createElement("strong", null, "Pinory｜元栖"),
+        createElement("p", { className: "auth-error", role: "alert" }, state.message),
+        createElement("button", { className: "primary", type: "button", onClick: () => void initialize() }, "重试连接"),
+      ),
+    );
+  }
+
+  if (state.type === "workspace") return createElement(Suspense,
+    { fallback: createElement("div", { className: "boot-screen", role: "status" }, "正在打开工作区…") },
+    createElement(ReactWorkspaceRoot, { initialAuthStatus: state.status, onSessionExpired: expireSession }));
+
+  const setup = !state.status.initialized;
+  const handleSubmit = async (event: SubmitEvent) => {
     event.preventDefault();
-    submit.disabled = true;
-    submit.textContent = "登录中";
-    error.hidden = true;
-    void (async () => {
-      try {
-        const response = await fetch("/api/auth/login", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(status.mode === "password"
-            ? { username: username?.value.trim() ?? "", password: secret.value }
-            : { token: secret.value.trim() }),
-          signal: AbortSignal.timeout(15_000)
-        });
-        const result = await response.json().catch(() => ({})) as { error?: string };
-        if (!response.ok || result.error) throw new Error(result.error ?? `HTTP ${response.status}`);
-        const nextStatus = await readAuthStatus();
-        if (nextStatus.required && !nextStatus.authenticated) throw new Error("登录未生效，请重试。");
-        await mountApp(nextStatus);
-      } catch (cause) {
-        error.textContent = cause instanceof Error ? cause.message : String(cause);
-        error.hidden = false;
-        submit.disabled = false;
-        submit.textContent = "登录";
-      }
-    })();
-  });
-  screen.append(form);
-  root.append(screen);
+    if (submitting.current) return;
+    submitting.current = true;
+    const form = event.currentTarget as HTMLFormElement;
+    const data = new FormData(form);
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch(setup ? "/api/auth/setup" : "/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: String(data.get("username") ?? "").trim(),
+          password: String(data.get("password") ?? ""),
+          setupCode: String(data.get("setupCode") ?? "").trim() || undefined,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const result = await response.json().catch(() => ({})) as { error?: string };
+      if (!response.ok || result.error) throw new Error(result.error ?? `HTTP ${response.status}`);
+      const status = await readAuthStatus();
+      if (status.required && !status.authenticated) throw new Error("登录未生效，请重试。");
+      setState({ type: "workspace", status });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
+  };
+
+  return createElement("section", { className: "auth-screen" },
+    createElement("form", { className: "auth-card", onSubmit: handleSubmit },
+      createElement("div", { className: "auth-head" },
+        createElement("strong", null, "Pinory｜元栖"),
+        createElement("span", null, setup ? "设置本机所有者" : "账号密码登录"),
+      ),
+      createElement("label", null, "账号", createElement("input", { name: "username", required: true, autoComplete: "username" })),
+      createElement("label", null, "密码",
+        createElement("input", { name: "password", type: "password", required: true, minLength: setup ? ownerPasswordMinLength : undefined, autoComplete: setup ? "new-password" : "current-password" }),
+      ),
+      setup && state.status.setupCodeRequired
+        ? createElement("label", null, "初始化码（在 Pinory 所在机器获取）", createElement("input", { name: "setupCode", type: "password", autoComplete: "off" }))
+        : null,
+      error ? createElement("p", { className: "auth-error", role: "alert" }, error) : null,
+      createElement("button", { className: "primary", type: "submit", disabled: busy }, busy ? "处理中" : setup ? "创建所有者" : "登录"),
+    ),
+  );
 }
 
-function appendField(form: HTMLFormElement, labelText: string, input: HTMLInputElement) {
-  const label = document.createElement("label");
-  label.append(document.createTextNode(labelText), input);
-  form.append(label);
-}
+const root = document.querySelector<HTMLElement>("#app");
+if (!root) throw new Error("Pinory app root is missing");
 
-async function mountApp(initialAuthStatus: AuthStatus) {
-  showLoading("正在加载工作区...");
-  try {
-    const [{ createApp }, appModule] = await Promise.all([import("vue"), import("./App.vue")]);
-    root.replaceChildren();
-    createApp(appModule.default, { initialAuthStatus }).mount(root);
-  } catch (error) {
-    showAuthError(`应用加载失败：${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-async function initialize() {
-  showLoading("正在检查登录状态...");
-  try {
-    const status = await readAuthStatus({ onRetry: () => showLoading("连接较慢，正在重新检查登录状态...") });
-    if (status.required && !status.authenticated) showLogin(status);
-    else await mountApp(status);
-  } catch (error) {
-    showAuthError(`认证状态读取失败：${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-void initialize();
+createRoot(root).render(createElement(AuthRoot));

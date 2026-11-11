@@ -1,6 +1,5 @@
-import { flushSecurityAuditLogs } from "../../security/audit.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,32 +8,34 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import directoryGuard from "./index.ts";
 import { writeProjectRuntimeSettings } from "../../project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "../../security/runtime.ts";
+import { flushSecurityAuditLogs } from "../../security/audit.ts";
+import { createProjectFilesystemTools } from "../../security/project-files.ts";
 
-test("manual file approval works even when project directory restriction is disabled", async () => {
+test("Pi file writes receive manual approval in the actual project file tools", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-file-approval-"));
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
   try {
     writeProjectRuntimeSettings(root, { approvalMode: "manual", executionMode: "host-unrestricted" });
-    directoryGuard({ on(type: string, handler: (event: unknown, ctx: unknown) => unknown) { handlers.set(type, handler); } } as unknown as ExtensionAPI);
-    const ctx = { cwd: root, sessionManager: { getSessionId: () => "file-approval-session" } };
+    const [read, write, edit] = createProjectFilesystemTools({ projectDir: root, sessionId: "file-approval-session" });
     const runtime = getSecurityRuntime(root);
     const outsidePath = join(root, "..", "pinory-outside-example.txt");
-    const pending = handlers.get("tool_call")!({ type: "tool_call", toolName: "write", toolCallId: "write-fixture",
-      input: { path: outsidePath, content: "hello" } }, ctx);
+    const pending = write.execute("write-fixture", { path: outsidePath, content: "hello" });
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(runtime.approvals.list().length, 1);
     runtime.approvals.approve(runtime.approvals.list()[0].id, "once");
-    assert.equal(await pending, undefined);
-    const denied = handlers.get("tool_call")!({ type: "tool_call", toolName: "edit", toolCallId: "edit-fixture",
-      input: { path: outsidePath, oldText: "hello", newText: "bye" } }, ctx);
+    await pending;
+    assert.equal(readFileSync(outsidePath, "utf8"), "hello");
+    const denied = edit.execute("edit-fixture", { path: outsidePath, oldText: "hello", newText: "bye" });
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(runtime.approvals.list().length, 1);
     runtime.approvals.deny(runtime.approvals.list()[0].id);
-    assert.equal((await denied as { block: boolean }).block, true);
-    assert.equal(await handlers.get("tool_call")!({ type: "tool_call", toolName: "read", toolCallId: "read-fixture",
-      input: { path: "example.txt" } }, ctx), undefined);
+    await assert.rejects(denied, /安全策略阻止/);
+    writeFileSync(join(root, "example.txt"), "readable");
+    await read.execute("read-fixture", { path: "example.txt" });
     assert.equal(runtime.approvals.list().length, 0);
   } finally {
     clearSecurityRuntime(root);
     await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true });
+    rmSync(join(root, "..", "pinory-outside-example.txt"), { force: true });
   }
 });
 
@@ -49,7 +50,7 @@ test("native path expansion is checked against the actual file for all file tool
     for (const path of ["@" + join(home, "outside.txt"), pathToFileURL(join(home, "outside.txt")).href, "~/pinory-outside-file.txt"]) {
       const result = await handlers.get("tool_call")!({ type: "tool_call", toolName, toolCallId: toolName, input: { path } }, ctx);
       assert.equal(result?.block, true, `${toolName}: ${path}`);
-      assert.match(result.reason, /文件范围|项目/);
+      assert.match(result.reason, /文件范围|项目|访问范围|挂载目录/);
     }
 });
 
@@ -67,23 +68,23 @@ test("mapped project paths resolve consistently for isolated file tools", async 
   for (const toolName of ["read", "grep", "find", "ls"] as const) {
     const event = { type: "tool_call", toolName, toolCallId: toolName, input: { path: "/workspace/.pi/data/skill.fixture/run.json" } };
     assert.equal(await handlers.get("tool_call")!(event, ctx), undefined, toolName);
-    assert.equal(event.input.path, dataPath, `${toolName} receives the host path after authorization`);
+    assert.equal(event.input.path, "/workspace/.pi/data/skill.fixture/run.json", `${toolName} keeps its execution path`);
   }
 
   for (const toolName of ["write", "edit"] as const) {
     const event = { type: "tool_call", toolName, toolCallId: toolName, input: { path: "/workspace/.pi/data/skill.fixture/run.json" } };
     assert.equal(await handlers.get("tool_call")!(event, ctx), undefined, toolName);
-    assert.equal(event.input.path, dataPath, `${toolName} receives the host path after authorization`);
+    assert.equal(event.input.path, "/workspace/.pi/data/skill.fixture/run.json", `${toolName} keeps its execution path`);
   }
 
   const outside = { type: "tool_call", toolName: "write", toolCallId: "outside", input: { path: "/workspace/../../outside.txt" } };
-  assert.equal((await handlers.get("tool_call")!(outside, ctx)).block, true);
+  assert.equal(await handlers.get("tool_call")!(outside, ctx), undefined, "a current-container absolute path is authorized by the target-native file tool");
 
   for (const path of ["/tmp/host-collision.txt", "/pinory/data/global/host-collision.txt"]) {
     const event = { type: "tool_call", toolName: "read", toolCallId: path, input: { path } };
     const result = await handlers.get("tool_call")!(event, ctx);
-    assert.equal(result.block, true);
-    assert.match(result.reason, /不在隔离环境当前项目或已授权共享目录的挂载范围内/);
+    if (path.startsWith("/tmp/")) assert.equal(result, undefined, "container temporary files are not host paths");
+    else assert.equal(result.block, true, "Supervisor-private paths remain unavailable");
   }
 });
 

@@ -1,7 +1,10 @@
-import { App } from "@modelcontextprotocol/ext-apps";
+import { App, applyDocumentTheme, applyHostStyleVariables, type McpUiStyles, type McpUiTheme } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod/v4";
 import { runAppCall, AppCallError, type AppCallOptions } from "./app-operation.ts";
+import { selectHostThemeVariables, type HostThemeVariables } from "./app-theme.ts";
 import type { AppRuntimeLifecycleEvent, AppRuntimePauseReason } from "./app-runtime-lifecycle.ts";
+import type { AppRuntimeSnapshot } from "./app-runtime-contract.ts";
+export type * from "./app-runtime-contract.ts";
 import type { AgentRequestOptions, AgentWork } from "./agent-contract.ts";
 import type { AppLayout, PlatformCapabilities, AppOpenTarget, AppLaunch, FileSelection, FileSaveResult, PlatformFile, ActivityInput, ActivityItem } from "./platform-contract.ts";
 import { applyAppLayout } from "./app-layout.ts";
@@ -11,14 +14,15 @@ export type * from "./platform-contract.ts";
 export type { AgentRequestOptions, AgentSessionTarget, AgentWork, AgentToolCall, AgentWorkProgress } from "./agent-contract.ts";
 export { AppCallError, type AppCallOptions, type AppCallState } from "./app-operation.ts";
 export type AppHostContext = {
-  project: { id: string; path: string }; packageId: string; instanceId: string; sessionId?: string; sessionPending?: boolean;
+  project: { id: string; path: string }; packageId: string; instanceId: string; agentId?: string; sessionId?: string; sessionPending?: boolean;
   config: Record<string, unknown>; platform?: "desktop" | "mobile"; presentation?: "workspace" | "mobile-immersive";
   active: boolean; obscured?: boolean; visible?: boolean; browserFullscreen?: boolean;
   viewport?: AppLayout;
+  styles?: { variables?: HostThemeVariables };
   capabilities?: PlatformCapabilities;
   /** Dedicated launch: the host fixes the current conversation for foreground Agent work. */
   exclusive?: { agentPanel: boolean };
-  runtime?: { contractVersion: "1.0"; adapter: "web"; capabilities: ("viewport" | "pauseResume")[]; state: "starting" | "running" | "paused" | "closing" | "closed" | "failed"; pauseReason?: AppRuntimePauseReason };
+  runtime?: { contractVersion: "1.1"; adapter: "web"; capabilities: ("viewport" | "pauseResume")[]; snapshot?: AppRuntimeSnapshot; state: "starting" | "running" | "paused" | "closing" | "closed" | "failed"; pauseReason?: AppRuntimePauseReason };
   navigation?: Record<string, unknown>; refreshKey?: number; httpBaseUrl: string;
 };
 export type { AppRuntimeLifecycleEvent, AppRuntimePauseReason };
@@ -30,7 +34,7 @@ export type OutsideFileHandoff = FileHandoffFile & { origin: "outside"; content:
 export type AppShareFileInput = File | ProjectFileReference | ProjectFileHandoff | OutsideFileHandoff;
 export type FileHandoffContent = { name: string; mimeType: string; size: number; contentBase64: string };
 export type AppShareFileResult = { cancelled: true } | { cancelled: false; targetKey: string; name: string; mimeType: string; size: number };
-export type UiTool = { name: string; description: string; inputSchema: { type: "object"; properties?: Record<string, import("../../app/core/types.ts").JsonValue>; required?: string[] }; execute: (args: Record<string, unknown>, options: { signal: AbortSignal }) => unknown | Promise<unknown> };
+export type UiTool = { name: string; description: string; inputSchema: { type: "object"; properties?: Record<string, import("./host-api-contract.ts").JsonValue>; required?: string[] }; execute: (args: Record<string, unknown>, options: { signal: AbortSignal }) => unknown | Promise<unknown> };
 const fileHandoffMaxBytes = 15 * 1024 * 1024;
 async function encodeFileContent(content: OutsideFileHandoff["content"]): Promise<string> {
   const size = content instanceof Blob ? content.size : content.byteLength;
@@ -85,7 +89,7 @@ const hostLifecycleEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("closed") }).passthrough(),
   z.object({ type: z.literal("error"), error: z.string() }).passthrough(),
 ]);
-export function createAppClient(options: { name: string; uiTools?: boolean; layoutCss?: boolean; init: (context: AppHostContext, theme: string) => void; changed?: (context: AppHostContext, theme: string) => void; onFile?: (file: File) => void | Promise<void>; onOpenDocument?: (document: { path: string; type: "file" | "folder"; fragment?: string; line?: number }, signal: AbortSignal) => void | Promise<void>; lifecycle?: (event: AppRuntimeLifecycleEvent) => void | Promise<void>; resourcesChanged?: () => void; workChanged?: (work: AgentWork) => void }) {
+export function createAppClient(options: { name: string; uiTools?: boolean; layoutCss?: boolean; init: (context: AppHostContext, theme: McpUiTheme) => void; changed?: (context: AppHostContext, theme: McpUiTheme) => void; onFile?: (file: File) => void | Promise<void>; onOpenDocument?: (document: { path: string; type: "file" | "folder"; fragment?: string; line?: number }, signal: AbortSignal) => void | Promise<void>; lifecycle?: (event: AppRuntimeLifecycleEvent) => void | Promise<void>; resourcesChanged?: () => void; fileSourcesChanged?: () => void; workChanged?: (work: AgentWork) => void }) {
   const app = new App({ name: options.name, version: "1.0.0" }, options.uiTools === false ? {} : { tools: {} }, { autoResize: false });
   let context: AppHostContext | undefined, tools: UiTool[] = [], modelContext: Record<string, unknown> = {}, disposed = false, closeRequested = false, closed = false;
   const lifecycleListeners = new Set<(event: AppRuntimeLifecycleEvent) => void | Promise<void>>();
@@ -114,10 +118,24 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
   const workListeners = new Set<(work: AgentWork) => void>();
   let backHandler: (() => boolean | Promise<boolean>) | undefined;
   app.setRequestHandler("pinory/navigation-back", { params: z.object({}) }, async () => ({ handled: await backHandler?.() === true }));
+  let appliedHostTheme = "";
   const updateContext = () => {
     const host = app.getHostContext();
     if (!host) return;
-    context = host.pinory as unknown as AppHostContext;
+    const variables = selectHostThemeVariables(host.styles?.variables);
+    context = {
+      ...(host.pinory as unknown as AppHostContext),
+      ...(variables ? { styles: { variables } } : {}),
+    };
+    if (variables) {
+      const theme = host.theme ?? "light";
+      const signature = JSON.stringify([theme, variables ?? {}]);
+      if (signature !== appliedHostTheme) {
+        applyDocumentTheme(theme);
+        applyHostStyleVariables(variables as unknown as McpUiStyles);
+        appliedHostTheme = signature;
+      }
+    }
     if (options.layoutCss !== false && context.viewport) applyAppLayout(context.viewport);
     return host;
   };
@@ -161,6 +179,7 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
   app.onhostcontextchanged = () => { const host = updateContext(); if (host && context) options.changed?.(context, host.theme ?? "light"); };
   app.setNotificationHandler("notifications/resources/updated", () => options.resourcesChanged?.());
   app.setNotificationHandler("pinory/notifications/data-changed", { params: z.object({}) }, () => options.resourcesChanged?.());
+  app.setNotificationHandler('pinory/notifications/file-sources-changed', { params:z.object({}) }, () => options.fileSourcesChanged?.());
   app.setNotificationHandler("pinory/notifications/agent-work", { params: z.record(z.string(), z.unknown()) }, params => {
     const work = params as AgentWork;
     for (const listener of [options.workChanged, ...workListeners]) {
@@ -177,6 +196,16 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     options.init(context!, host.theme ?? "light");
   }).catch(error => { void dispatchLifecycle({ type: "error", error: error instanceof Error ? error.message : String(error) }); throw error; });
   void ready.catch(() => {});
+  let loadingCount = 0;
+  // UI state uses the existing iframe bridge; it never traverses the backend.
+  const publishLoading = (loading: boolean) => ready.then(() => {
+    if (!disposed) return app.notification({ method: "pinory/notifications/loading", params: { loading } });
+  }).catch(() => {});
+  async function withLoading<T>(operation: () => Promise<T>): Promise<T> {
+    if (++loadingCount === 1) void publishLoading(true);
+    try { return await operation(); }
+    finally { if (--loadingCount === 0) void publishLoading(false); }
+  }
   async function call<T>(name: string, args: Record<string, unknown> = {}, options?: AppCallOptions): Promise<T> {
     const snapshot = json(args);
     return runAppCall(ready, async requestOptions => {
@@ -213,7 +242,7 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     return stop;
   }
   return {
-    app, ready, call,
+    app, ready, call, withLoading,
     async request<T>(apiId: string, body: Record<string, unknown> = {}, options?: AppCallOptions): Promise<T> {
       const snapshot = json(body);
       return runAppCall(ready, request => {
@@ -267,6 +296,7 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
       }), options, lifetime.signal);
     },
     async capabilities(options?: AppCallOptions) { return call<PlatformCapabilities>("pinory.platform.capabilities", {}, options); },
+    async runtimeCapabilities(options?: AppCallOptions) { return call<AppRuntimeSnapshot>("pinory.runtime.capabilities", {}, options); },
     async openApp(target: AppOpenTarget, options?: AppCallOptions) { return call("pinory.navigation.open", target, options); },
     async openLink(url: string, options?: AppCallOptions) {
       return runAppCall(ready, async request => {
@@ -275,7 +305,7 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
         return result;
       }, options, lifetime.signal);
     },
-    async openAgent(sessionId?: string, options?: AppCallOptions) { return call("pinory.navigation.agent", { sessionId }, options); },
+    async openAgent(sessionId?: string, options?: AppCallOptions & { agentId?: string }) { return call("pinory.navigation.agent", { sessionId, ...(options?.agentId ? { agentId: options.agentId } : {}) }, options); },
     async setBackHandler(handler?: () => boolean | Promise<boolean>, options?: AppCallOptions) {
       backHandler = handler;
       return call("pinory.navigation.backState", { canGoBack: Boolean(handler) }, options);
@@ -284,12 +314,10 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     async shareApp(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.share", {}, options); },
     async installApp(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.install", {}, options); },
     async openFile(accept?: string, options?: AppCallOptions) { return call<FileSelection>("pinory.files.open", { accept }, options); },
-    async fileLocations(options?:AppCallOptions){return call<{locations:Array<{id:string;name:string;path:string;type:string;access:string}>}>("pinory.files.locations",{},options);},
-    async selectCollaboration(options?:AppCallOptions){return call<{cancelled?:boolean;grantId?:string;selection?:import("./collaboration-contract.ts").CollaborationSelection}>("pinory.collaboration.select",{},{timeout:900_000,...options});},
-    async manageSharedFiles(path?:string,options?:AppCallOptions){return call("pinory.files.manageShared",{path},{timeout:900_000,...options});},
-    async startCollaboration(input:{messageId:string;instruction:string;projects:import("./collaboration-contract.ts").CollaborationSelection["projects"];grantId?:string},options?:AppCallOptions){return call<import("./collaboration-contract.ts").CollaborationTask>("pinory.collaboration.start",input,options);},
+    async fileLocations(options?:AppCallOptions){return call<{locations:Array<{id:string;name:string;path:string;type:string;access:string;originId?:string;originName?:string}>}>("pinory.files.locations",{},options);},
+    async startCollaboration(input:{messageId:string;instruction:string;agents:import("./collaboration-contract.ts").CollaborationSelection["agents"]},options?:AppCallOptions){return call<import("./collaboration-contract.ts").CollaborationTask>("pinory.collaboration.start",input,options);},
     async readCollaboration(taskId:string,options?:AppCallOptions){return call<import("./collaboration-contract.ts").CollaborationTask>("pinory.collaboration.read",{taskId},options);},
-    async dispatchCollaboration(taskId:string,assignments:Array<{key:string;projectId:string;instruction:string;dependsOn?:string[];continueBranchId?:string;files?:string[]}>,options?:AppCallOptions){return call("pinory.collaboration.dispatch",{taskId,assignments},options);},
+    async dispatchCollaboration(taskId:string,assignments:import("./collaboration-contract.ts").CollaborationAssignment[],options?:AppCallOptions){return call("pinory.collaboration.dispatch",{taskId,assignments},options);},
     async cancelCollaboration(taskId:string,branchId?:string,options?:AppCallOptions){return call("pinory.collaboration.cancel",{taskId,branchId},options);},
     async openDocument(path: string, location: { fragment?: string; line?: number; chooseApp?: boolean } = {}, options?: AppCallOptions) { return call("pinory.files.openDocument", { path, ...location }, options); },
     async readFile(path: string, options?: AppCallOptions) { return (await call<{ file: PlatformFile }>("pinory.files.read", { path }, options)).file; },
