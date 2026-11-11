@@ -18,7 +18,7 @@ Use `chrome` mode for ordinary tasks, preferring the managed runtime browser bef
 
 ## fingerprint
 
-Use fingerprint-chromium for fixed account identities and as the project default backend. The saved `default` account is selected when launch omits both `accountId` and `mode`. Each account must retain the same profile and 32-bit seed. On Windows, test both default GPU spoofing and `gpuMode=real`; use the mode with the most internally consistent WebGL/WebGPU results.
+Use fingerprint-chromium for fixed account identities. The saved `default` account is selected when launch omits both `accountId` and `mode`. With `accountScope` omitted, lookup searches project first, then available global data; an explicit scope searches only that layer. Account scope is independent of the execution backend. Each account must retain the same profile and 32-bit seed. On Windows, test both default GPU spoofing and `gpuMode=real`; use the mode with the most internally consistent WebGL/WebGPU results.
 
 Use `fingerprint_seed_search` before freezing the default seed. It launches only temporary profiles against an ephemeral `127.0.0.1` calibration page, ranks CPU/memory/locale/timezone/Canvas/WebGL consistency against the host, and removes temporary data. Use `browser_identity_probe` to inspect an active session locally without contacting a public detection site.
 

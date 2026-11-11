@@ -31,6 +31,8 @@ Worker 是“接收并执行任务的工作单元”的统称。普通 App 模�
 
 `browser_launch` 的交互模式按本次参数、账号设置、默认 `humanized` 的顺序选择。`headed=false` 使用无头模式；Windows 省略时默认有头，其他系统按显示环境选择。Linux / Docker 有头模式使用会话专属虚拟桌面，可通过 App 查看和接管。后台任务不需要先打开 App。
 
+浏览器账号的 `accountScope` 表示账号/Profile 的存储层，与本机/隔离执行模式、`skillScope` 无关。启动和查询省略该参数时按项目、当前可用的全局层查找，同名账号项目优先；明确 `project` 或 `global` 时只查该层，不会自动跨层切换。保存或删除账号省略范围时只修改项目层。按业务 Skill 执行时应保留其原定参数，不因项目隔离而自行补上 `accountScope="project"`。找不到账号会返回 `BROWSER_ACCOUNT_NOT_CONFIGURED`、账号查找阶段和实际查找层，不启动浏览器，也不读取旧会话页面或自动创建账号。
+
 `chrome` 模式依次选择明确路径、runtime 中的 Chromium、系统 Chrome / Chromium。`fingerprint` 模式使用固定版本且经过 SHA-256 校验的 Fingerprint Chromium。程序按 `runtime/browsers/<浏览器>/<版本>/<系统>-<架构>` 安装，例如 `runtime/browsers/fingerprint-chromium/150.0.7871.186/win32-x64`；普通 Chromium 使用当前 Playwright 锁定版本。安装下载缓存位于 `runtime/downloads/pinory-browser`。App 包提供代码与界面；常规发布包不携带本机已下载的大型浏览器。账号 Profile、截图、任务记录和使用锁位于 App 数据目录，不混入程序目录。
 
 普通启动只使用已安装程序，缺少时提示安装。`browser_install` 安装普通 Chromium，`fingerprint_install` 安装或更新指纹版本，也可从 App 的设置界面操作。有权限的本机模式优先安装到共享 runtime；隔离模式及无共享安装权限的本机调用安装到浏览器 App 自己的 `data/dependencies/runtimes`，沿用相同的组件/版本/平台目录。普通 Worker 依次查找共享与本项目的私有程序，不自行下载；准备 Worker 只获得选定位置的安装权限，完成后退出。目录写入、只读上限、来源拒绝及联网限制继续生效。`confirm=true` 只表达安装意图，不代替权限检查；扩展的 npm/Python 依赖不因浏览器程序可共享而进入共享 runtime。

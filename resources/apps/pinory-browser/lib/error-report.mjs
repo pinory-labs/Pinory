@@ -35,6 +35,10 @@ export function formatToolError(report) {
     `阶段：${phaseLabel(report.phase)}`
   ];
   if (report.session) lines.push(`会话：${report.session}`);
+  if (report.accountLookup) {
+    const lookup = report.accountLookup;
+    lines.push(`账号查找：${lookup.accountId}；请求范围：${lookup.requestedScope ?? "自动"}；已查找：${lookup.searchedScopes.join(", ") || "无可用层"}`);
+  }
   if (report.runId) lines.push(`运行编号：${report.runId}`);
   if (report.completedSteps !== undefined) lines.push(`已完成步骤：${report.completedSteps}/${report.totalSteps}`);
   if (report.cancellationSource) lines.push(`取消来源：${report.cancellationSource}`);
@@ -74,6 +78,7 @@ export function formatToolError(report) {
 
 async function buildToolErrorReport(error, { tool, args = {}, manager } = {}) {
   const report = buildToolErrorReportSync(error, { tool, args });
+  if (report.phase === "account_resolution") return report;
   const page = report.page ?? await readPageContext(manager, args?.session);
   if (page) report.page = page;
   return report;
@@ -101,6 +106,11 @@ function buildToolErrorReportSync(error, { tool, args = {} } = {}) {
     ...(Number.isSafeInteger(error?.totalSteps) && error.totalSteps >= 0 ? { totalSteps: error.totalSteps } : {}),
     ...(["timeout", "upstream", "revocation", "shutdown"].includes(error?.cancellationSource) ? { cancellationSource: error.cancellationSource } : {}),
     ...(workflowHashMismatch ?? {}),
+    ...(code === "BROWSER_ACCOUNT_NOT_CONFIGURED" && error?.accountLookup ? { accountLookup: {
+      accountId: safeIdentifier(error.accountLookup.accountId),
+      requestedScope: ["project", "global"].includes(error.accountLookup.requestedScope) ? error.accountLookup.requestedScope : null,
+      searchedScopes: Array.isArray(error.accountLookup.searchedScopes) ? [...new Set(error.accountLookup.searchedScopes.filter(scope => ["project", "global"].includes(scope)))].slice(0, 2) : []
+    } } : {}),
     ...(error?.workflowStep ? { workflowStep: sanitizeWorkflowStep(error.workflowStep) } : {}),
     ...(error?.workflowPage ? { page: sanitizeFailurePage(error.workflowPage) } : {}),
     ...(Array.isArray(error?.locatorDiagnostics) ? { locatorDiagnostics: sanitizeLocatorDiagnostics(error.locatorDiagnostics) } : {}),
@@ -159,6 +169,7 @@ async function readPageContext(manager, session) {
 }
 
 function inferPhase(error, code) {
+  if (code === "BROWSER_ACCOUNT_NOT_CONFIGURED") return "account_resolution";
   if (code === "BROWSER_PAGE_CRASHED") return "browser_runtime";
   if (["BROWSER_PAGE_EVALUATION_FAILED", "CDP_CONNECTION_FAILED", "CDP_CONNECTION_CLOSED", "CDP_SEND_FAILED", "CDP_PROTOCOL_ERROR"].includes(code)) return "browser_runtime";
   if (["CDP_HTTP_REQUEST_FAILED", "CDP_HTTP_STATUS", "CDP_HTTP_INVALID_JSON"].includes(code)) return "browser_runtime";
@@ -174,6 +185,7 @@ function inferPhase(error, code) {
 }
 
 function failureSuggestion(report) {
+  if (report.code === "BROWSER_ACCOUNT_NOT_CONFIGURED") return "当前查找范围内未找到指定账号，浏览器尚未启动。这是账号登记查找失败，不是浏览器进程故障。显式 accountScope 只查指定层，不代表执行模式；先核对任务原定参数，不自动切换范围、创建账号或重放业务。";
   if (report.code === "BROWSER_PAGE_CRASHED") return "当前页面的渲染进程已崩溃；账号数据仍保留。确认业务执行情况后，可明确导航或新开标签页尝试恢复。若新页面也无法响应，应先停止受影响的浏览器任务，再处理共享浏览器环境。不会自动刷新、重新登录、重放业务动作或重启其他会话共用的浏览器。";
   if (report.code === "BROWSER_PAGE_EVALUATION_FAILED") return "浏览器已响应，但页面脚本执行时报错；这不是定位器未命中。先查看当前页面和事件，确认站点页面自身的状态后，再决定是否继续。";
   if (["CDP_CONNECTION_FAILED", "CDP_CONNECTION_CLOSED", "CDP_SEND_FAILED", "CDP_PROTOCOL_ERROR"].includes(report.code)) return "Pinory 与浏览器页面之间的 CDP 连接失败；这是浏览器运行故障，不是定位器未命中。查看页面和浏览器会话状态；若先前工作流含有写入步骤，确认页面结果后再决定是否重放。";
@@ -362,6 +374,7 @@ function positiveInteger(value) {
 
 function phaseLabel(phase) {
   return {
+    account_resolution: "账号查找",
     resolve_locator: "定位器解析",
     actionability: "元素可交互性检查",
     postcondition: "动作结果验证",

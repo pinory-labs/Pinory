@@ -14,7 +14,7 @@ import { installedFingerprintVersion } from "./fingerprint-installation.mjs";
 import { listRuntimeInstallations } from "../../../extension-runtime/runtime-environment.mjs";
 import { assertAgentControl, clearControlHandoff, clearControlState, isAgentMutationMethod, noteAgentBrowserInput, readControlHandoff } from "./manual-control.mjs";
 import { resolveAccountProxy } from "./proxy-gateway.mjs";
-import { accountProfileDir, accountProfileLocksDir, assertSessionName, ensureDataDirs, findAccount, isInside, normalizeViewport, readJson, withDataLock, writeJson } from "./storage.mjs";
+import { accountProfileDir, accountProfileLocksDir, assertSessionName, ensureDataDirs, findAccount, requireAccount, isInside, normalizeViewport, readJson, withDataLock, writeJson } from "./storage.mjs";
 import { sleep } from "./timing.mjs";
 import { startDisplay, stopDisplay, suspendSharedDisplay } from "./display-runtime.mjs";
 import { spawnWithinRunner, terminateWithinRunner } from "./runner-boundary.mjs";
@@ -152,8 +152,7 @@ export class BrowserManager {
     const { session, accountId, accountScope, transientAccount, signal } = options;
     assertSessionName(session);
     throwIfAborted(signal);
-    const account = transientAccount ?? (accountId ? findAccount(accountId, accountScope) : null);
-    if (accountId && !account) throw new Error(`unknown browser account: ${accountId}`);
+    const account = transientAccount ?? (accountId ? requireAccount(accountId, accountScope) : null);
     if (account?.browserPath && !existsSync(account.browserPath)) throw new Error(`configured browserPath does not exist: ${account.browserPath}`);
     validateBrowserUrl(options.url ?? "about:blank", account);
     const key = account ? accountProfileDir(account) : join(paths.profilesDir, `session-${session}`);
@@ -268,8 +267,7 @@ export class BrowserManager {
     assertSessionName(session);
     throwIfAborted(signal);
     if (this.sessions.has(session)) throw sessionExists(sessionName ?? session);
-    const account = transientAccount ?? (accountId ? findAccount(accountId, accountScope) : null);
-    if (accountId && !account) throw new Error(`unknown browser account: ${accountId} (searched ${accountScope ?? "project, global"})`);
+    const account = transientAccount ?? (accountId ? requireAccount(accountId, accountScope) : null);
     const selectedMode = mode === "chrome" ? "chrome" : mode === "fingerprint" ? "fingerprint" : account?.mode ?? "chrome";
     if (selectedMode === "fingerprint" && !fingerprintBuild()) {
       throw new Error(`fingerprint-chromium is unavailable for ${process.platform} ${process.arch}; use mode=chrome or install a supported Windows x64/Linux x64 build`);

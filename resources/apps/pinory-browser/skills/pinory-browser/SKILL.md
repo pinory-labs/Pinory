@@ -25,6 +25,7 @@ Recurring work defaults to Workflow. Read [workflow-modes.md](references/workflo
 ## Workflow
 
 - Before replay, call every named lifecycle and Workflow tool required by the procedure. In particular, project Skills should name both `browser_launch` and `workflow_replay` when they require them.
+- Preserve the procedure's identity parameters. `accountScope` selects Account/Profile storage, not local/container execution or Skill scope: omit it when the procedure omits it (project first, then available global data); an explicit scope searches only that layer. A missing account is not a browser crash; do not switch identity scope or create an account as an automatic recovery.
 - Verify the requested session is live before replay. An unknown session needs an explicit launch with a configured account, not repeated replay attempts.
 - Verify business completion with observable waits; ordinary clicks only deliver input. See [workflow-modes.md](references/workflow-modes.md) for action postconditions.
 - Replay a known local or hash-pinned Skill Workflow once with `workflow_replay`; read `workflow_run_result` only on failure.

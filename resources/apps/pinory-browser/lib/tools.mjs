@@ -27,7 +27,7 @@ import { probeWorkflowLocator } from "./workflow-runner.mjs";
 import { WORKFLOW_HASH_ALGORITHM } from "./workflow-schema.mjs";
 import { acquireSecretLease, assertSecretBrokerAvailable, createTaskSecretResolver, normalizeSecretField, normalizeSecretRef, redactSensitiveError } from "./secret-broker-client.mjs";
 import { readSecretOrigin } from "./secret-origin.mjs";
-import { deleteAccount, findAccount, getAccount, listAccounts, normalizeAccount, saveAccount } from "./storage.mjs";
+import { deleteAccount, findAccount, getAccount, listAccounts, normalizeAccount, requireAccount, saveAccount } from "./storage.mjs";
 import {
   exportWorkflowSkill,
   importWorkflowSkill,
@@ -55,7 +55,8 @@ export const jobs = new JobManager();
 const objectSchema = (properties, required = []) => ({ type: "object", additionalProperties: false, properties, ...(required.length ? { required } : {}) });
 const sessionProperty = { type: "string", description: "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name." };
 const confirmProperty = { type: "boolean", description: "Explicit user confirmation for a sensitive operation." };
-const accountScopeProperty = { type: "string", enum: ["project", "global"], description: "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict." };
+const accountScopeProperty = { type: "string", enum: ["project", "global"], description: "Account/Profile storage layer, independent of host or container execution. Omit to search available layers project first, then global. An explicit scope is strict; do not add one when the task or Skill omits it." };
+const accountWriteScopeProperty = { type: "string", enum: ["project", "global"], description: "Account/Profile storage layer to modify. Omit for project; global must be explicit. Independent of host or container execution." };
 const viewportProperty = {
   type: "object",
   additionalProperties: false,
@@ -136,7 +137,7 @@ export const tools = [
   },
   {
     name: "account_list",
-    description: "List browser account identities in one explicit scope without exposing credentials. Omit the scope for project accounts; use global explicitly when managing that layer.",
+    description: "List visible browser identities without credentials. Omit accountScope for layered lookup (project first, then global, same ID shown once). An explicit scope lists only that layer.",
     inputSchema: objectSchema({ accountScope: accountScopeProperty })
   },
   {
@@ -144,7 +145,7 @@ export const tools = [
     description: "Create or update a fixed browser identity, including its persistent default viewport. On fingerprint-chromium 148 for Windows, Canvas spoofing triggered Pixelscan masking detection; disableSpoofing=[canvas] avoids that signal but exposes the real host Canvas across accounts. Proxy credentials may only come from the uppercase environment variable named by proxyRef and are routed through a loopback gateway.",
     inputSchema: objectSchema({
       accountId: { type: "string" },
-      accountScope: accountScopeProperty,
+      accountScope: accountWriteScopeProperty,
       mode: { type: "string", enum: ["chrome", "fingerprint"] },
       profileName: { type: "string" },
       fingerprintSeed: { type: "integer", minimum: 0, maximum: 4294967295 },
@@ -169,7 +170,7 @@ export const tools = [
   {
     name: "account_delete",
     description: "Delete an account registry entry. Browser profile data is retained unless removed manually.",
-    inputSchema: objectSchema({ accountId: { type: "string" }, accountScope: accountScopeProperty, confirm: confirmProperty }, ["accountId", "confirm"])
+    inputSchema: objectSchema({ accountId: { type: "string" }, accountScope: accountWriteScopeProperty, confirm: confirmProperty }, ["accountId", "confirm"])
   },
   {
     name: "fingerprint_install",
@@ -183,7 +184,7 @@ export const tools = [
   },
   {
     name: "browser_launch",
-    description: "Launch an already installed browser session without downloading or updating programs. Repeating the same launch for the same caller-owned session and settings returns that session's current state with reused=true; it never navigates an existing page. Use browser_open to navigate. A settings mismatch is reported explicitly. The optional viewport overrides the saved account default only until this session stops. With no accountId or mode, use the fixed project default fingerprint identity. mode=chrome uses configured browserPath, then runtime/browsers/chromium, then system Chrome/Chromium. If missing, ask someone with runtime write access to run fingerprint_install or browser_install first. Use browser_connect with an explicit cdpUrl to attach to an external browser.",
+    description: "Launch an installed browser without downloading or updating it. Repeating the same caller-owned session and settings returns reused=true without navigation; use browser_open to navigate. Settings mismatches fail explicitly. viewport overrides the saved default for this session. Omit accountScope unless the task explicitly selects a storage layer: lookup is project first, then available global data, independent of execution mode. With no accountId or mode, use configured account default. mode=chrome selects configured browserPath, then managed Chromium, then system Chrome/Chromium. Missing programs require an authorized browser_install or fingerprint_install. Use browser_connect with cdpUrl for external browsers.",
     inputSchema: objectSchema({
       session: sessionProperty,
       accountId: { type: "string" },
@@ -737,11 +738,7 @@ function resolveProbeStructure(value, definitions, supplied) {
 function resolveLaunchArguments(args) {
   if (args.mode === "chrome" && !args.accountId) return args;
   const accountId = args.accountId ?? "default";
-  const account = findAccount(accountId, args.accountScope);
-  if (!account) {
-    const scopeText = args.accountScope ? `${args.accountScope} ` : "";
-    throw new Error(`${scopeText}browser account is not configured: ${accountId}`);
-  }
+  const account = requireAccount(accountId, args.accountScope);
   return {
     ...args,
     accountId,

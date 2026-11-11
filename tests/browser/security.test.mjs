@@ -84,6 +84,32 @@ test("implicit launch requires the fixed default fingerprint identity", async ()
   }), /browser account is not configured: default/);
 });
 
+test("launch preserves layered identity lookup and never widens an explicit account scope", async () => {
+  const originalLaunch = manager.launch;
+  const launches = [];
+  manager.launch = async options => { launches.push(options.accountScope); return { accountId: options.accountId, mode: options.mode }; };
+  try {
+    await callTool("account_save", { accountId: "scope-fixture", accountScope: "global", mode: "chrome", confirm: true });
+    await callTool("browser_launch", { session: "scope-fixture", accountId: "scope-fixture", confirm: true });
+    assert.deepEqual(launches, ["global"]);
+    await assert.rejects(callTool("browser_launch", { session: "scope-fixture", accountId: "scope-fixture", accountScope: "project", confirm: true }), error => {
+      assert.equal(error.code, "BROWSER_ACCOUNT_NOT_CONFIGURED");
+      assert.equal(error.toolReport.phase, "account_resolution");
+      assert.deepEqual(error.toolReport.accountLookup, { accountId: "scope-fixture", requestedScope: "project", searchedScopes: ["project"] });
+      assert.equal(error.toolReport.page, undefined);
+      assert.match(error.toolReport.suggestion, /不自动切换范围/);
+      return true;
+    });
+    assert.deepEqual(launches, ["global"], "a missing explicit identity must not launch or fall back");
+    await callTool("account_save", { accountId: "scope-fixture", mode: "chrome", confirm: true });
+    await callTool("browser_launch", { session: "scope-fixture", accountId: "scope-fixture", confirm: true });
+    await callTool("browser_launch", { session: "scope-fixture", accountId: "scope-fixture", accountScope: "global", confirm: true });
+    assert.deepEqual(launches, ["global", "project", "global"]);
+  } finally {
+    manager.launch = originalLaunch;
+  }
+});
+
 test("Canvas consistency probe requires explicit confirmation", async () => {
   await assert.rejects(() => callTool("canvas_consistency_probe", {
     fingerprintSeed: 1,

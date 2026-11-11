@@ -1,6 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatToolError, getToolErrorReport } from "../../resources/apps/pinory-browser/lib/error-report.mjs";
+import { enrichToolError, formatToolError, getToolErrorReport } from "../../resources/apps/pinory-browser/lib/error-report.mjs";
+
+test("account lookup failures report only searched layers without inspecting an old page", async () => {
+  let pageReads = 0;
+  const error = Object.assign(new Error("project browser account is not configured: default"), {
+    code: "BROWSER_ACCOUNT_NOT_CONFIGURED",
+    accountLookup: { accountId: "default", requestedScope: "project", searchedScopes: ["project", "project", "private-path"], credentials: "must-not-appear" }
+  });
+  await enrichToolError(error, { tool: "browser_launch", args: { session: "old-session" }, manager: {
+    get() { pageReads += 1; return null; }
+  } });
+  assert.equal(pageReads, 0, "account lookup must not inspect a preexisting session");
+  const report = getToolErrorReport(error);
+  assert.equal(report.phase, "account_resolution");
+  assert.deepEqual(report.accountLookup, { accountId: "default", requestedScope: "project", searchedScopes: ["project"] });
+  assert.equal(report.page, undefined);
+  const text = formatToolError(report);
+  assert.match(text, /阶段：账号查找/);
+  assert.match(text, /请求范围：project；已查找：project/);
+  assert.equal(JSON.stringify(report).includes("must-not-appear"), false);
+});
 
 test("workflow timeouts expose bounded wait observations and the page feedback captured at failure", () => {
   const report = getToolErrorReport(Object.assign(new Error("save confirmation timed out"), {

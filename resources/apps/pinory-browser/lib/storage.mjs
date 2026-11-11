@@ -107,6 +107,16 @@ export function findAccount(accountId, scope) {
   return null;
 }
 
+export function requireAccount(accountId, scope) {
+  const account = findAccount(accountId, scope);
+  if (account) return account;
+  const searchedScopes = extensionDataSearchScopes({ project: paths.dataRoot, global: paths.globalDataRoot }, scope);
+  throw Object.assign(new Error(`${scope ? `${scope} ` : ""}browser account is not configured: ${accountId}`), {
+    code: "BROWSER_ACCOUNT_NOT_CONFIGURED",
+    accountLookup: { accountId, requestedScope: scope ?? null, searchedScopes }
+  });
+}
+
 /** List the visible identities using the same precedence as launch. */
 export function listAccounts(scope) {
   const accounts = new Map();
