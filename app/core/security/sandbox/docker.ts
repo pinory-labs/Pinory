@@ -265,6 +265,10 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
     // seccomp profile blocks the namespace syscalls it must use; the outer
     // trusted management layer owns these capabilities; every task drops them.
     "--security-opt=seccomp=unconfined",
+    // Docker's default AppArmor profile also denies the mount operations used
+    // to create task namespaces. The trusted outer Supervisor creates them;
+    // task processes remain confined by their own bubblewrap policy.
+    "--security-opt=apparmor=unconfined",
     // Project ceilings stay fixed for the lifetime of the environment. Per
     // task limits belong to the Supervisor policy and do not rebuild Docker.
     "--pids-limit", "1024",

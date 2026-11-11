@@ -157,6 +157,8 @@ test("root socket deployments grant namespace capabilities only to the Superviso
     ]);
     assert.equal(args.includes("--cap-drop=ALL"), true);
     assert.equal(args.includes("--security-opt=no-new-privileges"), true);
+    assert.equal(args.includes("--security-opt=apparmor=unconfined"), true,
+      "the trusted supervisor must be able to create task mount namespaces on AppArmor hosts");
 
     const previous = process.env.PINORY_CONTAINER_USER;
     process.env.PINORY_CONTAINER_USER = "0:0";
