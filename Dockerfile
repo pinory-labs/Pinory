@@ -10,7 +10,9 @@ RUN node scripts/pnpm.mjs install --frozen-lockfile --ignore-scripts
 FROM deps AS build
 COPY . .
 RUN test ! -e /app/docs/research && test ! -e /app/.pi \
-    && node scripts/pnpm.mjs run check
+    && node scripts/install-bundled-extension-dependencies.mjs \
+    && node scripts/pnpm.mjs run check \
+    && find /app/resources -type d -name node_modules -prune -exec rm -rf -- {} +
 RUN node scripts/pnpm.mjs run build
 RUN bash -o pipefail -c 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - build resources docs | sha256sum | cut -d " " -f1 > /app/.pinory-image-assets-id'
 
@@ -74,6 +76,7 @@ COPY docker/entrypoint.sh /usr/local/bin/pinory-entrypoint
 
 RUN --mount=type=bind,from=build,source=/app/tests/verification,target=/app/tests/verification \
     test ! -e /app/docs/research \
+    && test -z "$(find /app/resources -type d -name node_modules -print -quit)" \
     && node /app/tests/verification/verify-production-apps.mjs --runtime-root /app
 
 RUN chmod +x /usr/local/bin/pinory-entrypoint \
