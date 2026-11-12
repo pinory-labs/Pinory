@@ -6,7 +6,8 @@ import { extensionPackageLockIssues } from "./check-bundled-extension-locks.mjs"
 
 /** Source-development setup only. Deployed packages use their existing runtime installer. */
 export function installBundledExtensionDependencies(root, { development = true, cache = process.env.NPM_CONFIG_CACHE } = {}) {
-  const npm = join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js");
+  const npm = join(dirname(process.execPath), process.platform === "win32"
+    ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js");
   if (!existsSync(npm)) throw new Error("Use the bundled Node runtime with npm to install extension dependencies");
   for (const parent of ["resources/apps", "resources/extensions"]) {
     const directory = join(root, parent);
