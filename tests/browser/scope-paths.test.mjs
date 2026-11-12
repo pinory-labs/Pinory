@@ -35,10 +35,7 @@ test("project and global accounts are explicit while browser runtime is installa
     assert.equal(result.paths.workflowInputsDir, join(result.paths.dataRoot, "workflow-inputs"));
     assert.equal(result.paths.panelsDir, join(result.paths.dataRoot, "ui-panels"));
     assert.equal(result.paths.browsersDir, join(runtimeDir, "browsers"));
-    const chromiumRuntimePath = relative(runtimeDir, result.paths.chromiumDir).split(/[\\/]/);
-    assert.deepEqual(chromiumRuntimePath.slice(0, 2), ["browsers", "chromium"]);
-    assert.match(chromiumRuntimePath[2], /^\d+\.\d+\.\d+$/);
-    assert.equal(chromiumRuntimePath[3], `${process.platform}-${process.arch}`);
+    assert.equal(result.paths.fingerprintInstallLock, join(runtimeDir, "browsers", "fingerprint-install.lock"));
     assert.equal(result.paths.fingerprintDir, join(runtimeDir, "browsers", "fingerprint-chromium", "150.0.7871.186", `${process.platform}-${process.arch}`));
     assert.equal(result.project.mode, "chrome");
     assert.equal(result.project.accountScope, "project");
@@ -53,15 +50,26 @@ test("project and global accounts are explicit while browser runtime is installa
   }
 });
 
-test("managed Chromium discovery only selects executables below its runtime directory", async () => {
+test("managed Chromium discovery only selects registered executables below its runtime directory", async () => {
   const root = mkdtempSync(join(tmpdir(), "pi-managed-chromium-"));
   try {
-    const executable = join(root, "chromium-1169", "chrome-win", "chrome.exe");
+    const previous = { project: process.env.PINORY_PROJECT_DIR, runtime: process.env.PINORY_RUNTIME_DIR };
+    process.env.PINORY_PROJECT_DIR = join(root, "project"); process.env.PINORY_RUNTIME_DIR = join(root, "runtime");
+    const directory = join(root, "runtime", "browsers", "chromium", "157.0.8103.50", `${process.platform}-${process.arch}`);
+    const executable = join(directory, process.platform === "win32" ? "chrome.exe" : "chrome");
     mkdirSync(dirname(executable), { recursive: true });
     writeFileSync(executable, "", { encoding: "utf8" });
+    writeFileSync(join(directory, ".pinory-runtime.json"), JSON.stringify({ language: "chromium", version: "157.0.8103.50", platform: process.platform, arch: process.arch, executable: process.platform === "win32" ? "chrome.exe" : "chrome" }));
     const { discoverManagedChromium } = await import("../../resources/apps/pinory-browser/lib/managed-chromium.mjs");
-    assert.equal(discoverManagedChromium(root), executable);
-    assert.equal(discoverManagedChromium(join(root, "missing")), null);
+    const { withBrowserContext } = await import("../../resources/apps/pinory-browser/lib/paths.mjs");
+    try {
+      assert.equal(withBrowserContext({ projectDir: process.env.PINORY_PROJECT_DIR }, () => discoverManagedChromium()), executable);
+      rmSync(directory, { recursive: true });
+      assert.equal(withBrowserContext({ projectDir: process.env.PINORY_PROJECT_DIR }, () => discoverManagedChromium()), null);
+    } finally {
+      if (previous.project === undefined) delete process.env.PINORY_PROJECT_DIR; else process.env.PINORY_PROJECT_DIR = previous.project;
+      if (previous.runtime === undefined) delete process.env.PINORY_RUNTIME_DIR; else process.env.PINORY_RUNTIME_DIR = previous.runtime;
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

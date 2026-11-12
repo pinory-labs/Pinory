@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
 import { Server, createMcpHandler } from "@modelcontextprotocol/server";
 import type { AppMcpContext } from "../../../extension-runtime/app-server.ts";
+import { browserServerInfo } from "../lib/app-info.mjs";
 
 const tools = JSON.parse(readFileSync(new URL("../tools.json", import.meta.url), "utf8"));
 // The MCP facade owns no browser process. Views and every Agent share the
 // project owner through the SDK, including when this facade is disconnected.
 export async function handleMcp(request: Request, context: AppMcpContext): Promise<Response> {
   const handler = createMcpHandler(() => {
-    const server = new Server({ name: "pinory-browser", version: "0.22.4" }, {
+    const server = new Server(browserServerInfo, {
       supportedProtocolVersions: ["2026-07-28"], capabilities: { tools: {} }
     });
     server.setRequestHandler("tools/list", async () => ({ tools }));

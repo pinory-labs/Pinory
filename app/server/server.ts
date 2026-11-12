@@ -1,157 +1,143 @@
-import { agentAllowsCapability } from "../shared/agents.ts";
-import { projectSecretAuthorization } from "../core/security/secret-authorization.ts";
-import { closeControlPlane } from "../core/control-plane/index.ts";
-import { findProjectOrDefault } from "../core/project-store.ts";
-import { HttpError, readJsonBody, readRequiredQueryString, sendJson, sendText, sendHtml, contentType, readIntegerQuery, readString, readOptionalString, readBoolean, readOptionalBoolean, readStringArray } from "./http.ts";
-import { PromptSettingsError, readPromptSettings, savePromptSettings } from "../core/prompt-settings.ts";
-import { listUiThemes, readUiThemeSelection, writeUiThemeSelection } from "../core/ui-themes.ts";
+import type { SessionEntry,Skill } from "@earendil-works/pi-coding-agent";
+import { createHash,randomUUID } from "node:crypto";
+import { createReadStream,existsSync,mkdirSync,readdirSync,readFileSync,rmSync,statSync,writeFileSync } from "node:fs";
+import { createServer,type IncomingMessage,type OutgoingHttpHeaders,type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { basename,dirname,extname,isAbsolute,join,normalize,resolve } from "node:path";
+import { gzipSync } from "node:zlib";
+import { installBuiltinBrowserService } from "../builtin-apps/browser/host-port.ts";
+import { invalidateBrowserViewers } from "../builtin-apps/browser/panel.ts";
+import { revokeBrowserPlugin,stopBrowserServices } from "../builtin-apps/browser/service.ts";
+import { currentProjectAgent } from "../core/agent-context.ts";
+import { agentResources } from "../core/agent-resources.ts";
+import { readFileAssociations,updateFileAssociations } from "../core/apps/file-associations.ts";
+import { decorateAppLaunchHtml } from "../core/apps/launch.ts";
+import { discoverApps } from "../core/apps/registry.ts";
+import { getAppConnectionById,invalidateAppConnections } from "../core/apps/service.ts";
+import { appUiNavigation,appUiScope,withAppUiOrigin } from "../core/apps/ui-navigation.ts";
+import { collectCapabilityCatalog,publicCapability,type CapabilityCatalogEntry } from "../core/capability-catalog.ts";
+import { closeControlPlane,controlPlane } from "../core/control-plane/index.ts";
+import { destroyAllRpcSessions,forceRefreshProjectMcpToolCaches,initializeExecutionLifecycle,invalidateRpcSessions,invalidateRpcSessionsForProject,quiesceProjectExecutionServices,refreshExtensionAfterMutation,refreshProjectMcpToolCaches,stopExtensionResourcesForMutation } from "../core/execution-lifecycle.ts";
+import { authorizeExecutionAsync } from "../core/execution-policy.ts";
+import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
 import { extensionPackageDisplayPath } from "../core/extension-display-path.ts";
-import { readSettingsRecord, readExtensionBackgroundState, setExtensionEntry } from "../core/extension-settings.ts";
-import { writeJsonAtomic } from "../core/json-file.ts";
-import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
-import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
-import { gzipSync } from "node:zlib";
-import { invalidateBrowserViewers } from "../builtin-apps/browser/panel.ts";
-import { handleAttachmentApi } from "./attachment-api.ts";
-import { readFileAssociations, updateFileAssociations } from "../core/apps/file-associations.ts";
-import { appOpensFile } from "../shared/file-associations.ts";
-import { clearFileHandoffs } from "../core/apps/file-handoffs.ts";
-import { discoverApps } from "../core/apps/registry.ts";
-import { handleSpeechApi } from "./speech-api.ts";
-import { handleAppApi } from "./app-api.ts";
-import { createRequestLifetime } from "./request-lifecycle.ts";
-import { handleLaunchMetadata } from "./platform-api.ts";
-import { decorateAppLaunchHtml } from "../core/apps/launch.ts";
-import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
-import { getAppConnectionById, invalidateAppConnections, assertAppPackageReloadable, reloadAppConnections, suspendProjectAppRuntimes } from "../core/apps/service.ts";
-import { hasActiveExtensionWork } from "../core/extension-ai.ts";
-import { currentSecurityContext } from "../core/security/context.ts";
-import { upgradeAppEvents } from "./app-event-bridge.ts";
-import { upgradeExtensionBusiness } from "./extension-websocket-bridge.ts";
-import { revokeBrowserPlugin, stopBrowserServices } from "../builtin-apps/browser/service.ts";
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, normalize, resolve } from "node:path";
-import type { SessionEntry, Skill } from "@earendil-works/pi-coding-agent";
-import { dispatchAgentCommand } from "./agent-command.ts";
-import { readCapabilityModelDetails } from "../shared/media-capabilities.ts";
-import { fetchProviderModelCatalog, saveDefaultChatModel } from "../core/model-config.ts";
-import { registerConfiguredVirtualModels } from "../core/model-routing.ts";
-import { assertCapabilityModelProtocols, deleteProviderConfig, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeRuntimeModelInput, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readModelsConfig, saveCapabilityModelsConfig, saveProviderConfig, testProviderModel, type ModelConfigScope, type UiCapabilityModelConfig, type UiModelCapabilityGroups, type UiModelCapabilityKind, type UiModelConfigModel, type UiModelsConfig } from "../core/model-config.ts";
-import { inputCountingStatuses } from "../core/input-counting-status.ts";
-import { SseWriter } from "./sse-writer.ts";
-import { flushSecurityAuditLogs } from "../core/security/audit.ts";
-import {
-  agentDir,
-  appHomeDir,
-  globalModelsFile,
-  globalSettingsFile,
-  hostStateDir,
-  projectRoot,
-  resourceExtensionsDir,
-  resourcePromptsDir,
-  resourcesDir,
-  resourceSkillsDir,
-  resourceThemesDir,
-  piCli,
-  piPackageDir,
-  projectSessionDir
-} from "../core/paths.ts";
-import {
-  addProject,
-  deleteProject,
-  findProject,
-  listProjectFiles,
-  listProjects,
-  listSessions,
-  readSessionFileInfo,
-  renameProject
-} from "../core/project-store.ts";
-import {
-  extensionPluginName,
-  isExtensionAllowedByPluginSettings,
-  readPluginConfigState,
-  readPluginEnableState,
-  readPluginManifest,
-  normalizePluginConfigPatch,
-  setPluginEnabled,
-  setPluginConfig
-} from "../core/plugin-manifest.ts";
-import { discoverPluginResources } from "../core/plugin-discovery.ts";
-import type { McpServerPlan } from "../core/mcp-plan.ts";
-import { isExecutionMode } from "../shared/execution-mode.ts";
-import { isApprovalMode, isApprovalTimeoutMs, readProjectRuntimeSettings, writeProjectRuntimeSettings } from "../core/project-settings.ts";
-import { assertResourceScopeAllowed } from "../core/resource-scope.ts";
-import { previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "../core/resource-import.ts";
-import { PluginTransactionError } from "../core/plugin-transaction.ts";
-import { importManagedResource, setExtensionLifecycleCoordinator } from "../core/extension-lifecycle-coordinator.ts";
-import { cleanupOrphanedMcpWorkers, listMcpRuntimes, stopMcpRuntimes } from "../core/mcp-runtime-registry.ts";
-import { controlPlane } from "../core/control-plane/index.ts";
-import { withRequestIdentity } from "../core/request-identity.ts";
-import { inProjectAgent, listProjectAgents, readProjectAgent, resolveProjectAgent } from "../core/project-agents.ts";
-import { workspaceShellPolicy } from "../core/workspace-policy.ts";
-import { handleProjectAgentsApi } from "./project-agents-api.ts";
-import { currentProjectAgent } from "../core/agent-context.ts";
-import { OwnerAuthentication } from "./owner-auth.ts";
-import { isSameOrInsideDirectory, normalizePathInput, pathKey } from "../core/path-utils.ts";
-import { pathInside } from "../core/security/resources.ts";
-import { createPinoryEnvironment, ensurePinoryRuntimeDirs } from "../core/runtime-env.ts";
-import { agentResources } from "../core/agent-resources.ts";
-import { ExecutionPathContext } from "../core/security/execution-path-context.ts";
-import { getSessionReplayEvents, sessionEventCursor, onSequencedSessionEvent, type SequencedSessionEvent } from "../core/session-events.ts";
-import type { BootstrapResponse, HealthResponse, JsonValue, UiConfigSummary, UiMessagePage, UiProject, UiPromptFile, UiResourceItem, UiSkillItem } from "../core/types.ts";
-import { projectSessionTreeForTransport } from "../core/history-images.ts";
-import {
-  loadedRpcManager,
-  loadMcpCache,
-  loadMcpPlan,
-  loadPiAi,
-  loadPiCodingAgent,
-  loadResourcePolicy,
-  loadRpcManager,
-  loadSessionReader,
-  preloadFoundationReady,
-  preloadRuntime
-} from "./runtime-loader.ts";
-import {
-  reconcileProjectPluginServices,
-  scheduleProjectEntryServices,
-  scheduleExtensionServices,
-  scheduleProjectPluginServicesReconcile,
-  stopAllProjectPluginServices,
-  stopProjectExtensionServices,
-  stopProjectPluginServicesForProject
-} from "./plugin-supervisor.ts";
+import { importManagedResource } from "../core/extension-lifecycle-coordinator.ts";
 import { disposeExtensionModules } from "../core/extension-module-host.ts";
-import { callExtensionServerApi, callExtensionHttpApi, invalidateExtensionServerApiModules } from "./extension-server-api.ts";
-import { createMessagePage, prepareSessionPathMessageProjection, projectSessionPathMessagePage, type SessionPathMessageProjection } from "./session-message-projection.ts";
-import { SessionReadCache } from "./session-read-cache.ts";
-import { findEnabledExtensionUiPanel, resolveExtensionUiPanelMedia } from "../core/extension-ui-panels.ts";
-import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
-import type { ExtensionKind } from "../shared/extension-runtime.ts";
-import { isAppSandboxPath, requiresApiAuthentication } from "./api-auth-policy.ts";
-import { applyGitReviewAction, readGitReviewDiff, readGitReviewSummary, type GitReviewAction } from "../core/git-review.ts";
-import { emptyTurnReview, readLatestTurnReview, readLatestTurnReviewDiff } from "../core/turn-review.ts";
-import { SecretBroker, SecretBrokerError, configureSecretBroker, secretBroker } from "../core/secret-broker.ts";
-import { SecretUnlockRequests, SecretUnlockError, configureSecretUnlocks, secretUnlocks } from "../core/secret-unlock.ts";
+import {
+reconcileProjectPluginServices,
+scheduleProjectEntryServices,
+scheduleProjectPluginServicesReconcile,
+stopAllProjectPluginServices,
+stopProjectExtensionServices
+} from "../core/extension-service-supervisor.ts";
+import { readExtensionBackgroundState,readSettingsRecord,setExtensionEntry } from "../core/extension-settings.ts";
+import { findEnabledExtensionUiPanel,resolveExtensionUiPanelMedia } from "../core/extension-ui-panels.ts";
+import { invalidateFileConnectionCredentials,setFileConnectionCredentialResolver } from '../core/file-connections.ts';
+import { applyGitReviewAction,readGitReviewDiff,readGitReviewSummary,type GitReviewAction } from "../core/git-review.ts";
+import { projectSessionTreeForTransport } from "../core/history-images.ts";
+import { inputCountingStatuses } from "../core/input-counting-status.ts";
+import { writeJsonAtomic } from "../core/json-file.ts";
+import { cleanupOrphanedMcpWorkers,listMcpRuntimes } from "../core/mcp-runtime-registry.ts";
+import { fetchProviderModelCatalog } from "../core/model-catalog.ts";
+import { assertCapabilityModelProtocols,deleteProviderConfig,normalizeDeveloperRoleMode,normalizeMaxTokensField,normalizeRuntimeModelInput,normalizeSessionAffinityFormat,normalizeThinkingCompatFormat,normalizeThinkingLevelMap,readModelsConfig,saveCapabilityModelsConfig,saveDefaultChatModel,saveProviderConfig,type ModelConfigScope,type UiCapabilityModelConfig,type UiModelCapabilityGroups,type UiModelCapabilityKind,type UiModelConfigModel,type UiModelsConfig } from "../core/model-config.ts";
+import { testProviderModel } from "../core/model-connection-probe.ts";
+import { registerConfiguredVirtualModels } from "../core/model-routing.ts";
+import { isSameOrInsideDirectory,normalizePathInput,pathKey } from "../core/path-utils.ts";
+import {
+agentDir,
+appHomeDir,
+globalModelsFile,
+globalSettingsFile,
+hostStateDir,
+piCli,
+piPackageDir,
+projectRoot,
+projectSessionDir,
+resourceExtensionsDir,
+resourcePromptsDir,
+resourcesDir,
+resourceSkillsDir,
+resourceThemesDir
+} from "../core/paths.ts";
+import { discoverPluginResources } from "../core/plugin-discovery.ts";
+import {
+extensionPluginName,
+isExtensionAllowedByPluginSettings,
+normalizePluginConfigPatch,
+readPluginConfigState,
+readPluginEnableState,
+readPluginManifest,
+setPluginConfig,
+setPluginEnabled
+} from "../core/plugin-manifest.ts";
+import { PluginTransactionError } from "../core/plugin-transaction.ts";
+import { inProjectAgent,listProjectAgents,readProjectAgent,resolveProjectAgent } from "../core/project-agents.ts";
+import { beginProjectTransition } from "../core/project-execution-gate.ts";
+import { isApprovalMode,isApprovalTimeoutMs,readProjectRuntimeSettings,writeProjectRuntimeSettings } from "../core/project-settings.ts";
+import { addProject,deleteProject,findProject,findProjectOrDefault,listProjectFiles,listProjects,renameProject } from "../core/project-store.ts";
+import { PromptSettingsError,readPromptSettings,savePromptSettings } from "../core/prompt-settings.ts";
+import { withRequestIdentity } from "../core/request-identity.ts";
+import { previewResourceImport,type ResourceImportKind,type ResourceImportScope } from "../core/resource-import.ts";
+import { assertResourceScopeAllowed } from "../core/resource-scope.ts";
+import { createPinoryEnvironment,ensurePinoryRuntimeDirs } from "../core/runtime-env.ts";
+import {
+loadedRpcManager,
+loadPiAi,
+loadPiCodingAgent,
+loadResourcePolicy,
+loadRpcManager,
+loadSessionReader,
+preloadFoundationReady,
+preloadRuntime
+} from "../core/runtime-loader.ts";
+import { configureSecretBroker,SecretBroker,secretBroker,SecretBrokerError } from "../core/secret-broker.ts";
+import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
+import { configureSecretUnlocks,SecretUnlockError,SecretUnlockRequests,secretUnlocks } from "../core/secret-unlock.ts";
+import { flushSecurityAuditLogs } from "../core/security/audit.ts";
+import { currentSecurityContext } from "../core/security/context.ts";
+import { ExecutionPathContext } from "../core/security/execution-path-context.ts";
+import { decideExtensionPermission } from "../core/security/permission-settings.ts";
+import { pathInside } from "../core/security/resources.ts";
+import { runnerConfigStore,validateRunnerConfig } from "../core/security/runner-config.ts";
+import { checkSandboxRunner,runnerConfigurationStatus } from "../core/security/runner-probe.ts";
+import { ExecutionRunner,stopManagedExecutions } from "../core/security/runner.ts";
+import { getSecurityRuntime } from "../core/security/runtime.ts";
+import { projectContainers } from "../core/security/sandbox/project-containers.ts";
+import { projectSecretAuthorization } from "../core/security/secret-authorization.ts";
+import { getSessionReplayEvents,onSequencedSessionEvent,sessionEventCursor,type SequencedSessionEvent } from "../core/session-events.ts";
+import { listSessions,readSessionFileInfo } from "../core/session-store.ts";
+import { emptyTurnReview,readLatestTurnReview,readLatestTurnReviewDiff } from "../core/turn-review.ts";
+import type { BootstrapResponse,HealthResponse,JsonValue,UiConfigSummary,UiMessagePage,UiProject,UiPromptFile,UiResourceItem,UiSkillItem } from "../core/types.ts";
+import { listUiThemes,readUiThemeSelection,writeUiThemeSelection } from "../core/ui-themes.ts";
 import { userInputs } from "../core/user-input.ts";
 import { UserWaitError } from "../core/user-wait.ts";
-import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
-import { setFileConnectionCredentialResolver, invalidateFileConnectionCredentials } from '../core/file-connections.ts';
-import { collectCapabilityCatalog, publicCapability, type CapabilityCatalogEntry } from "../core/capability-catalog.ts";
 import { readWebAccessSettings } from "../core/web-settings.ts";
-import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./web-host-policy.ts";
-import { getSecurityRuntime } from "../core/security/runtime.ts";
-import { decideExtensionPermission } from "../core/security/permission-settings.ts";
-import { authorizeExecutionAsync } from "../core/execution-policy.ts";
-import { ExecutionRunner, stopManagedExecutions } from "../core/security/runner.ts";
-import { runnerConfigStore, validateRunnerConfig } from "../core/security/runner-config.ts";
-import { projectContainers } from "../core/security/sandbox/project-containers.ts";
-import { runnerConfigurationStatus, checkSandboxRunner } from "../core/security/runner-probe.ts";
-import { invalidateSharedMcpRuntimesForScope } from "../core/mcp-runtime-coordinator.ts";
-import { beginProjectTransition, registerProjectContainerTransitionHandler } from "../core/project-execution-gate.ts";
+import { workspaceShellPolicy } from "../core/workspace-policy.ts";
+import { agentAllowsCapability } from "../shared/agents.ts";
+import { chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
+import { isExecutionMode } from "../shared/execution-mode.ts";
+import type { ExtensionKind } from "../shared/extension-runtime.ts";
+import { appOpensFile } from "../shared/file-associations.ts";
+import { readCapabilityModelDetails } from "../shared/media-capabilities.ts";
+import { dispatchAgentCommand } from "./agent-command.ts";
+import { isAppSandboxPath,requiresApiAuthentication } from "./api-auth-policy.ts";
+import { handleAppApi } from "./app-api.ts";
+import { upgradeAppEvents } from "./app-event-bridge.ts";
+import { handleAttachmentApi } from "./attachment-api.ts";
+import { callExtensionHttpApi,callExtensionServerApi } from "./extension-server-api.ts";
+import { upgradeExtensionBusiness } from "./extension-websocket-bridge.ts";
+import { contentType,HttpError,readBoolean,readIntegerQuery,readJsonBody,readOptionalBoolean,readOptionalString,readRequiredQueryString,readString,readStringArray,sendHtml,sendJson,sendText } from "./http.ts";
+import { OwnerAuthentication } from "./owner-auth.ts";
+import { handleLaunchMetadata } from "./platform-api.ts";
+import { handleProjectAgentsApi } from "./project-agents-api.ts";
+import { createRequestLifetime } from "./request-lifecycle.ts";
+import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
+import { createMessagePage,prepareSessionPathMessageProjection,projectSessionPathMessagePage,type SessionPathMessageProjection } from "./session-message-projection.ts";
+import { SessionReadCache } from "./session-read-cache.ts";
+import { handleSpeechApi } from "./speech-api.ts";
+import { SseWriter } from "./sse-writer.ts";
+import { rejectDisallowedWebHost,rejectDisallowedWebUpgrade } from "./web-host-policy.ts";
 
 const host = process.env.PINORY_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PINORY_PORT ?? "30143", 10);
@@ -207,37 +193,8 @@ setFileConnectionCredentialResolver(async(projectDir,reference,signal)=>{
   signal?.throwIfAborted();return {username,password};
 });
 
-setExtensionLifecycleCoordinator({
-  async assertReloadable(options) {
-    assertAppPackageReloadable(options.extensionPath);
-    if (hasActiveExtensionWork(options.extensionId, options.extensionKind, options.scope === "project" ? options.projectDir : undefined)) throw new Error("扩展发起的 Agent 工作尚未结束");
-    const projects = options.scope === "global" ? listProjects() : listProjects().filter(project => pathKey(project.path) === pathKey(options.projectDir));
-    const { hasBusyRpcSessions } = await loadRpcManager();
-    if (hasBusyRpcSessions(projects.map(project => project.path), currentSecurityContext()?.sessionId)) throw new Error("相关项目有正在运行的对话或任务，请完成后重载");
-  },
-  stop: (options) => stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind, options.reason),
-  async refresh(options) {
-    if (options.reason === "reload") {
-      // Reload retires code and metadata. The next real caller discovers tools
-      // under its own project identity; reloading is not a cross-project probe.
-      const { invalidateMcpToolCaches } = await loadMcpCache();
-      invalidateMcpToolCaches({ pluginPath: options.extensionPath, pluginId: options.extensionId,
-        extensionKind: options.extensionKind, projectPath: options.scope === "project" ? options.projectDir : undefined });
-      const projects = options.scope === "global" ? listProjects() : listProjects().filter(project => pathKey(project.path) === pathKey(options.projectDir));
-      for (const project of projects) scheduleExtensionServices(project, options.extensionId, options.extensionKind);
-      return;
-    }
-    return refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
-  },
-  async restore(options) {
-    await stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind);
-    await refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
-  },
-  async refreshResourceCatalog(options) {
-    if (options.scope === "global") await invalidateRpcSessions();
-    else await invalidateRpcSessionsForProject(options.projectDir);
-  }
-});
+installBuiltinBrowserService();
+initializeExecutionLifecycle({ invalidateSecrets: (id, kind, projectDir) => secretProviderRegistry.invalidate(id, kind, projectDir) });
 
 ensurePinoryRuntimeDirs();
 Object.assign(process.env, createPinoryEnvironment());
@@ -372,65 +329,6 @@ function scheduleStartupProjectPluginServices(): void {
       .then(() => { if (!shuttingDown) scheduleProjectPluginServicesReconcile(listProjects(), "startup"); });
   }, projectPluginStartupDelayMs);
   timer.unref();
-}
-
-async function destroyAllRpcSessions(): Promise<void> {
-  const managerPromise = loadedRpcManager();
-  if (!managerPromise) return;
-  const { destroyAllRpcSessions: destroySessions } = await managerPromise;
-  await destroySessions();
-}
-
-async function invalidateRpcSessions(): Promise<void> {
-  const managerPromise = loadedRpcManager();
-  if (!managerPromise) return;
-  const { invalidateRpcSessions: invalidateSessions } = await managerPromise;
-  await invalidateSessions();
-}
-
-/** Stop idle project services only after submitted work has drained at the gate. */
-async function quiesceProjectExecutionServices(projectDir: string, options: {
-  closing?: boolean;
-  retireActiveContainer?: boolean;
-  preservePendingStarts?: boolean;
-} = {}): Promise<void> {
-  const { closing = false, retireActiveContainer = false, preservePendingStarts = false } = options;
-  if (closing) clearFileHandoffs(projectDir);
-  if (preservePendingStarts) await suspendProjectAppRuntimes(projectDir);
-  else invalidateAppConnections(undefined, projectDir);
-  await invalidateSharedMcpRuntimesForScope(pathKey(projectDir), { preservePendingStarts });
-  await stopBrowserServices(projectDir, preservePendingStarts);
-  await stopProjectPluginServicesForProject(projectDir, "reload", { preservePendingStarts });
-  await disposeExtensionModules(undefined, projectDir, { preservePendingStarts });
-  await invalidateRpcSessionsForProject(projectDir);
-  await stopManagedExecutions(projectDir, { preservePendingStarts });
-  // Retire only this process's active generation. A retained container is
-  // checked against the new boundary when acquired; saving settings must not
-  // start an engine merely to inspect a project that has never used Docker.
-  if (retireActiveContainer) await projectContainers.closeProject(projectDir);
-}
-
-registerProjectContainerTransitionHandler(async (projectDir, apply, reason) => {
-  if (reason === "idle-stop") {
-    // Idle stop is admitted only after project work and container leases drain.
-    // Keep host-side sessions and extension registrations intact; the retained
-    // container can be started in place when the next task needs it.
-    await apply();
-    return;
-  }
-  // Configuration changes must drain long-lived workers before the old
-  // boundary is removed.
-  await quiesceProjectExecutionServices(projectDir, { preservePendingStarts: true });
-  await apply();
-  const project = listProjects().find(item => pathKey(item.path) === pathKey(projectDir));
-  if (project) scheduleProjectPluginServicesReconcile([project], "reload");
-});
-
-async function invalidateRpcSessionsForProject(projectDir: string): Promise<void> {
-  const managerPromise = loadedRpcManager();
-  if (!managerPromise) return;
-  const { invalidateRpcSessionsForCwd: invalidateSessions } = await managerPromise;
-  await invalidateSessions(projectDir);
 }
 
 async function applyModelConfigChange(before: ReturnType<typeof readModelsConfig>, after: ReturnType<typeof readModelsConfig>, projectDir?: string) {
@@ -2519,7 +2417,7 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
       if (filePath && (existing.isStaleWithSessionFile(filePath) || existing.shouldReloadBeforeCommand())) {
         await existing.destroy();
       } else {
-        sendJson(response, 200, { success: true, data: await dispatchAgentCommand(existing, body) ?? null });
+        sendJson(response, 200, { success: true, data: await withAppUiOrigin(appUiScope(sessionId, request.headers["x-pinory-ui-client"]), () => dispatchAgentCommand(existing, body)) ?? null });
         return;
       }
     }
@@ -2531,7 +2429,7 @@ async function handleAgentSessionRequest(request: IncomingMessage, response: Ser
 
     const cwd = project.path;
     const { session } = await startRpcSession(sessionId, filePath, cwd);
-    sendJson(response, 200, { success: true, data: await dispatchAgentCommand(session, body) ?? null });
+    sendJson(response, 200, { success: true, data: await withAppUiOrigin(appUiScope(sessionId, request.headers["x-pinory-ui-client"]), () => dispatchAgentCommand(session, body)) ?? null });
   } catch (error) {
     sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
   }
@@ -2574,6 +2472,10 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
   writer.send("retry: 1000\n\n");
   const cursor = sessionEventCursor(sessionId);
   const eventOwner = currentProjectAgent();
+  const uiScope = appUiScope(sessionId, url.searchParams.get("uiClientId"));
+  const unsubscribeUi = uiScope ? appUiNavigation.register(uiScope, event => {
+    writer.send(`data: ${JSON.stringify(event)}\n\n`);
+  }) : () => {};
 
   const unsubscribeEvents = onSequencedSessionEvent((event) => {
     if (event.sessionId !== sessionId) return;
@@ -2598,6 +2500,7 @@ async function handleAgentSessionEvents(sessionId: string, request: IncomingMess
     closed = true;
     clearInterval(heartbeat);
     unsubscribeEvents();
+    unsubscribeUi();
     writer.dispose();
     response.end();
   };
@@ -3460,51 +3363,6 @@ function displayPromptSettingPaths(projectDir: string, files: ReturnType<typeof 
   return files.map(file => ({ ...file, path: paths.settingsPath(file.path) }));
 }
 
-async function refreshProjectMcpToolCaches(projectDir: string, extensionPaths?: string[], force = false) {
-  const { SettingsManager } = await loadPiCodingAgent();
-  const { collectMcpServerPlans } = await loadMcpPlan();
-  const { refreshMcpToolCaches } = await loadMcpCache();
-  const settingsManager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
-  const plans = await collectMcpServerPlans({
-    cwd: projectDir,
-    agentDir,
-    settingsManager,
-    includeCachedTools: false
-  });
-  const changedPlans = filterMcpPlansByExtensionPaths(plans, extensionPaths);
-  return refreshMcpToolCaches(changedPlans, { force });
-}
-
-async function forceRefreshProjectMcpToolCaches(projectDir: string) {
-  const { SettingsManager } = await loadPiCodingAgent();
-  const { collectMcpServerPlans } = await loadMcpPlan();
-  const { refreshMcpToolCaches } = await loadMcpCache();
-  const settingsManager = SettingsManager.create(projectDir, agentDir, { projectTrusted: true });
-  const plans = await collectMcpServerPlans({
-    cwd: projectDir,
-    agentDir,
-    settingsManager,
-    includeCachedTools: false
-  });
-  for (const plan of plans) {
-    const stopped = await stopMcpRuntimes(
-      { cwd: projectDir, pluginId: plan.pluginId, pluginPath: plan.pluginPath },
-      "mcp-tools-refresh"
-    );
-    const failed = stopped.filter((worker) => worker.status === "crashed");
-    if (failed.length > 0) {
-      throw new Error(`Failed to stop MCP workers before refresh: ${failed.map((worker) => `${worker.serverName}: ${worker.lastError ?? "unknown error"}`).join("; ")}`);
-    }
-  }
-  return refreshMcpToolCaches(plans, { force: true });
-}
-
-function filterMcpPlansByExtensionPaths(plans: McpServerPlan[], extensionPaths: string[] | undefined): McpServerPlan[] {
-  if (!extensionPaths || extensionPaths.length === 0) return plans;
-  const changedPathKeys = new Set(extensionPaths.map((path) => pathKey(path)));
-  return plans.filter((plan) => changedPathKeys.has(pathKey(plan.pluginPath)));
-}
-
 function createResourceEnabledChecker(enabledPaths: string[], projectDir: string): (path: string) => boolean {
   return (path: string) => {
     const pathEnabled = enabledPaths.some((enabledPath) =>
@@ -3516,66 +3374,6 @@ function createResourceEnabledChecker(enabledPaths: string[], projectDir: string
 
 function isUnderDirectory(filePath: string, dir: string): boolean {
   return isSameOrInsideDirectory(dir, filePath);
-}
-
-async function stopExtensionResourcesForMutation(
-  projectDir: string,
-  scope: ResourceImportScope,
-  pluginId: string,
-  pluginPath: string,
-  extensionKind: "app" | "plugin" = "plugin",
-  reason?: "reload"
-): Promise<void> {
-  if (extensionKind === "app") {
-    if (reason === "reload") await reloadAppConnections(pluginPath);
-    else invalidateAppConnections(pluginId, scope === "global" ? undefined : projectDir);
-  }
-  const stoppedWorkers = await stopMcpRuntimes({ pluginId, pluginPath, extensionKind, cwd: scope === "project" ? projectDir : undefined }, "extension-replace");
-  const failedWorkers = stoppedWorkers.filter((worker) => worker.status === "crashed");
-  if (failedWorkers.length > 0) {
-    throw new Error(`Failed to stop MCP workers: ${failedWorkers.map((worker) => `${worker.serverName}: ${worker.lastError ?? "unknown error"}`).join("; ")}`);
-  }
-  const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
-  for (const project of projects) await revokeBrowserPlugin(project.path, pluginId, extensionKind);
-  await Promise.all(projects.map((project) => stopProjectExtensionServices(project.path, pluginId, extensionKind, "reload")));
-  await invalidateExtensionServerApiModules(pluginPath, scope === "project" ? projectDir : undefined);
-  secretUnlocks().cancelRequester(pluginId, scope === "project" ? projectDir : undefined);
-  userInputs.cancelWhere(request => request.extensionId === pluginId && request.extensionKind === extensionKind && projects.some(project => project.id === request.projectId));
-  await secretProviderRegistry.invalidate(pluginId, extensionKind, scope === "project" ? projectDir : undefined);
-  await Promise.all(projects.map(project => invalidateRpcSessionsForProject(project.path)));
-}
-
-async function refreshExtensionAfterMutation(
-  projectDir: string,
-  scope: ResourceImportScope,
-  pluginId: string,
-  pluginPath: string,
-  requireMcpSuccess = false,
-  extensionKind: ExtensionKind = "plugin"
-) {
-  await invalidateExtensionServerApiModules(pluginPath, scope === "project" ? projectDir : undefined);
-  const projects = scope === "global" ? listProjects() : listProjects().filter((project) => pathKey(project.path) === pathKey(projectDir));
-  const cacheResults = (await Promise.all(projects.map((project) => refreshProjectMcpToolCaches(project.path, [pluginPath], true)))).flat();
-  if (cacheResults.length === 0) {
-    const { invalidateMcpToolCaches } = await loadMcpCache();
-    invalidateMcpToolCaches({
-      projectPath: scope === "project" ? projectDir : undefined,
-      pluginId,
-      pluginPath,
-      extensionKind
-    });
-  }
-  if (requireMcpSuccess) assertMcpRefreshSucceeded(cacheResults);
-  await Promise.all(projects.map(project => invalidateRpcSessionsForProject(project.path)));
-  await reconcileProjectPluginServices(projects, "reload");
-  for (const project of projects) scheduleProjectEntryServices(project, "reload");
-  return cacheResults;
-}
-
-function assertMcpRefreshSucceeded(results: Awaited<ReturnType<typeof refreshProjectMcpToolCaches>>): void {
-  const failed = results.filter((result) => !result.success);
-  if (failed.length === 0) return;
-  throw new Error(failed.map((result) => `${result.pluginId}/${result.serverName}: ${result.error ?? "MCP tools/list failed"}`).join("; "));
 }
 
 type RequestProjectResolution = {

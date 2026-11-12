@@ -32,11 +32,13 @@ export function createRequestTimeline(model: Model<string>, sessionId?: string) 
   const started = Date.now(), requestId = randomUUID();
   const timing: Record<string, number> = {};
   let providerEvents = 0, normalizedEvents = 0, firstProviderEventType: string | undefined;
+  let toolArgumentDeltaEvents = 0, emptyToolArgumentDeltas = 0, toolArgumentChars = 0;
+  let lastProviderEventType: string | undefined, lastNormalizedEventType: string | undefined;
   let status: number | undefined, finished = false;
   const mark = (stage: string) => {
     if (stage in timing) return;
     timing[stage] = Date.now() - started;
-    if (sessionId && ["payload_ready", "response_headers", "provider_first_event", "first_thinking_delta"].includes(stage)) {
+    if (sessionId && ["payload_ready", "response_headers", "provider_first_event", "first_thinking_delta", "first_toolcall_delta"].includes(stage)) {
       notifySessionRuntimeEvent({ sessionId, event: { type: "model_request_stage", requestId, stage, elapsedMs: timing[stage] } });
     }
   };
@@ -46,6 +48,9 @@ export function createRequestTimeline(model: Model<string>, sessionId?: string) 
     recordModelStreamDiagnostic({ type: "request_timeline", requestId, sessionId,
       model: { api: model.api, provider: model.provider, id: model.id }, timing, status, providerEvents, normalizedEvents,
       ...(firstProviderEventType ? { firstProviderEventType } : {}), outcome,
+      ...(lastProviderEventType ? { lastProviderEventType } : {}),
+      ...(toolArgumentDeltaEvents ? { toolArgumentDeltaEvents, emptyToolArgumentDeltas, toolArgumentChars } : {}),
+      ...(lastNormalizedEventType ? { lastNormalizedEventType } : {}),
       ...(usage ? { usage: { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, cacheStatus: usage.cacheStatus } } : {}) });
   };
   return {
@@ -53,6 +58,12 @@ export function createRequestTimeline(model: Model<string>, sessionId?: string) 
     response: (response: ProviderResponse) => { status = response.status; mark("response_headers"); },
     provider: (event?: unknown) => {
       providerEvents++;
+      if (isRecord(event) && event.type === "response.function_call_arguments.delta" && typeof event.delta === "string") {
+        toolArgumentDeltaEvents++;
+        toolArgumentChars += event.delta.length;
+        if (!event.delta.trim()) emptyToolArgumentDeltas++;
+      }
+      if (isRecord(event) && typeof event.type === "string" && /^[a-zA-Z0-9_.:-]{1,80}$/.test(event.type)) lastProviderEventType = event.type;
       if (providerEvents === 1) {
         const type = isRecord(event) && typeof event.type === "string" ? event.type : undefined;
         if (type && /^[a-zA-Z0-9_.:-]{1,80}$/.test(type)) firstProviderEventType = type;
@@ -61,6 +72,7 @@ export function createRequestTimeline(model: Model<string>, sessionId?: string) 
     },
     event: (event: AssistantMessageEvent) => {
       normalizedEvents++;
+      lastNormalizedEventType = event.type;
       if (event.type === "text_delta") { mark("normalized_first_delta"); mark("first_text_delta"); }
       if (event.type === "thinking_delta") { mark("normalized_first_delta"); mark("first_thinking_delta"); }
       if (event.type === "toolcall_delta") { mark("normalized_first_delta"); mark("first_toolcall_delta"); }

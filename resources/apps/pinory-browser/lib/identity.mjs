@@ -5,30 +5,10 @@ import { acquireDirectoryLock } from "./file-lock.mjs";
 import { paths } from "./paths.mjs";
 import { accountProfileDir, deleteAccount, getAccount, removePath, saveAccount } from "./storage.mjs";
 import { sleep } from "./timing.mjs";
+import { probeRendering } from "./rendering-probe.mjs";
 
 const identityExpression = String.raw`(async () => {
-  const fnv1a = (value) => {
-    let hash = 2166136261;
-    for (let index = 0; index < value.length; index += 1) hash = Math.imul(hash ^ value.charCodeAt(index), 16777619);
-    return (hash >>> 0).toString(16).padStart(8, '0');
-  };
-  const canvas = document.createElement('canvas');
-  canvas.width = 320;
-  canvas.height = 80;
-  const ctx = canvas.getContext('2d');
-  ctx.textBaseline = 'top';
-  ctx.font = '18px Arial';
-  ctx.fillStyle = '#f60';
-  ctx.fillRect(12, 8, 180, 42);
-  ctx.fillStyle = '#069';
-  ctx.fillText('Pi identity baseline 012345', 16, 14);
-  ctx.strokeStyle = 'rgba(30, 80, 170, .7)';
-  ctx.arc(245, 38, 24, 0, Math.PI * 2);
-  ctx.stroke();
-  const canvasData = canvas.toDataURL();
-
-  const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
-  const debug = gl?.getExtension('WEBGL_debug_renderer_info');
+  const rendering = (${probeRendering.toString()})(document);
   const uaData = navigator.userAgentData?.getHighEntropyValues
     ? await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'model', 'platformVersion', 'fullVersionList']).catch(() => null)
     : null;
@@ -62,14 +42,8 @@ const identityExpression = String.raw`(async () => {
       pixelDepth: screen.pixelDepth,
       devicePixelRatio
     },
-    canvas: { hash: fnv1a(canvasData), length: canvasData.length },
-    webgl: gl ? {
-      version: gl.getParameter(gl.VERSION),
-      vendor: debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
-      renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
-      extensionCount: gl.getSupportedExtensions()?.length || 0,
-      maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE)
-    } : null,
+    canvas: rendering.canvas,
+    webgl: rendering.webgl,
     audio
   };
 })()`;
@@ -101,9 +75,6 @@ export async function probeIdentity(manager, session) {
   if (account?.locale && !String(browser.language).toLowerCase().startsWith(account.locale.toLowerCase())) {
     warnings.push(`language ${browser.language} does not match account ${account.locale}`);
   }
-  if (runtime.mode === "fingerprint" && !account?.disableSpoofing?.includes("canvas")) {
-    warnings.push("Canvas spoofing is enabled; controlled Pixelscan testing detected masking on this configuration");
-  }
   if (!browser.webgl) warnings.push("WebGL is unavailable");
 
   const score = Math.max(0, 100 - warnings.length * 20 - coreDistancePenalty(browser.hardwareConcurrency, host.logicalProcessors));
@@ -114,6 +85,8 @@ export async function probeIdentity(manager, session) {
     interactionMode: runtime.interactionMode ?? "humanized",
     host,
     browser,
+    renderingPolicy: { gpu: runtime.mode !== "fingerprint" || account?.gpuMode === "real" || account?.disableSpoofing?.includes("gpu") ? "real" : "seed",
+      canvas: runtime.mode !== "fingerprint" || account?.disableSpoofing === undefined || account.disableSpoofing.includes("canvas") ? "real" : "seed" },
     consistency: { score, warnings }
   };
 }

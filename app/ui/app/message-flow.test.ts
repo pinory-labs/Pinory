@@ -62,6 +62,24 @@ test("a replayed PiAgent message matches its REST history copy", () => {
   assert.equal(merged[0].seq, 7);
 });
 
+test("nearby tool calls keep separate history identities when both have no text", () => {
+  const call = (id: string, toolCallId: string, timestamp: string, entryId?: string) => message(id, "assistant", {
+    text: "", entryId, timestamp, provider: "fixture", model: "fixture",
+    blocks: [{ type: "toolCall", toolCallId, toolName: "app_ui", input: {} }]
+  });
+  const first = call("first", "call-first", "2026-11-12T01:00:00.000Z", "entry-first");
+  const second = call("second", "call-second", "2026-11-12T01:00:00.100Z");
+  const separate = appendRuntimeMessageToList([first], second);
+  assert.deepEqual(separate, [first, second]);
+  const replayed = appendRuntimeMessageToList(separate, { ...second, id: "replayed-second" });
+  assert.equal(replayed.length, 2);
+  const page = { messages: [first, { ...second, id: "saved-second", entryId: "entry-second" }], total: 2, limit: 100, hasMoreBefore: false };
+  const settled = applyMessagePageToList(replayed, page, "replace", true);
+  assert.equal(new Set(settled.map(item => item.id)).size, 2);
+  const tool = message("result", "tool", { toolCallId: "call-first", timestamp: first.timestamp, text: "ok" });
+  assert.equal(appendRuntimeMessageToList([tool], { ...tool, id: "second-result", toolCallId: "call-second" }).length, 2);
+});
+
 test("stopping preserves partial replies, thinking, tool calls, media and real errors", () => {
   const replies = [
     message("partial", "assistant", { stopReason: "aborted", text: "Partial reply" }),

@@ -44,6 +44,9 @@ test("summarizes, previews, stages, unstages, and reverts a repository", async (
     writeFileSync(join(root, "tracked.txt"), "after\nsecond\n", "utf8");
     writeFileSync(join(root, "new.txt"), "new\nfile\n", "utf8");
     mkdirSync(join(root, ".pi", "session-index"), { recursive: true });
+    // Execution authority lives outside the project. Create a real project
+    // configuration fixture instead of assuming writing authority creates it.
+    writeFileSync(join(root, ".pi", "settings.json"), "{}\n", "utf8");
     writeFileSync(join(root, ".pi", "session-index", "session.json"), "{}\n", "utf8");
     const initial = await readGitReviewSummary(root);
     assert.equal(initial.repository, true);

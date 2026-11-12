@@ -138,11 +138,15 @@ export class ProjectExtensionWorker {
   close(): Promise<void> {
     this.intentionalClose = true;
     return this.closing ??= (async () => {
-      if (!this.pool.closing) await this.pool.rpc.call("project.worker.close", { id: this.id }, { timeoutMs: 10000 }).catch(() => {});
+      if (!this.pool.closing) await this.pool.rpc.call("project.worker.close", { id: this.id }, { timeoutMs: 10000 }).catch(error => {
+        // A failed control message is not evidence that a thread in a still
+        // live shared project process exited. Keep ownership for retry.
+        if (this.pool.child.exitCode === null && this.pool.child.signalCode === null) throw error;
+      });
       this.pool.workers.delete(this.id);
       if (this.pool.closing) await this.pool.closing;
       else if (!this.pool.workers.size) await this.pool.close();
       else this.pool.syncReferences();
-    })();
+    })().catch(error => { this.closing = undefined; throw error; });
   }
 }

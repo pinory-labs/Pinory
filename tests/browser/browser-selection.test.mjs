@@ -11,12 +11,19 @@ process.env.PINORY_RUNTIME_DIR = join(root, "runtime");
 const { BrowserManager, discoverChrome, discoverFingerprint, discoverSystemChrome } = await import("../../resources/apps/pinory-browser/lib/browser-manager.mjs");
 const executableName = process.platform === "win32" ? "chrome.exe" : process.platform === "darwin" ? "Chromium" : "chrome";
 const { paths } = await import("../../resources/apps/pinory-browser/lib/paths.mjs");
-const runtimeExecutable = join(paths.chromiumDir, executableName);
+const chromiumDir = join(paths.browsersDir, "chromium", "150.0.7871.186", `${process.platform}-${process.arch}`);
+const runtimeExecutable = join(chromiumDir, executableName);
+function seedChromium() {
+  mkdirSync(dirname(runtimeExecutable), { recursive: true });
+  writeFileSync(runtimeExecutable, "runtime selection fixture");
+  writeFileSync(join(chromiumDir, ".pinory-runtime.json"), JSON.stringify({ language: "chromium", version: chromiumDir.split(/[\\/]/).at(-2),
+    platform: process.platform, arch: process.arch, executable: executableName }));
+}
 const manager = new BrowserManager();
 
 test("missing fingerprint browser and direct installers never download from a normal Worker", async () => {
   if (process.arch === "x64" && ["win32", "linux"].includes(process.platform)) {
-    await assert.rejects(manager.launch({ session: "missing-fingerprint", mode: "fingerprint", headed: false }), /not installed.*runtime write access/);
+    await assert.rejects(manager.launch({ session: "missing-fingerprint", mode: "fingerprint", headed: false }), { code: "BROWSER_PROGRAM_UNAVAILABLE" });
   }
   const { installFingerprintChromium } = await import("../../resources/apps/pinory-browser/lib/fingerprint-installer.mjs");
   const { installManagedChromium } = await import("../../resources/apps/pinory-browser/lib/managed-chromium.mjs");
@@ -28,8 +35,7 @@ test("missing fingerprint browser and direct installers never download from a no
 test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 test("Chrome discovery and environment prefer the runtime browser over system Chrome", () => {
-  mkdirSync(dirname(runtimeExecutable), { recursive: true });
-  writeFileSync(runtimeExecutable, "runtime selection fixture");
+  seedChromium();
   try {
     assert.equal(discoverChrome(), runtimeExecutable);
     const environment = manager.environment();
@@ -65,8 +71,7 @@ test("fingerprint discovery resolves an executable nested in its versioned runti
 });
 
 test("an explicit invalid browserPath fails instead of falling back to runtime or system", async () => {
-  mkdirSync(dirname(runtimeExecutable), { recursive: true });
-  writeFileSync(runtimeExecutable, "runtime selection fixture");
+  seedChromium();
   try {
     const configuredPath = join(root, "explicit-missing-browser");
     await assert.rejects(manager.launch({

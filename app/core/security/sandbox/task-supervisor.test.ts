@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import { containerTaskCleanup, supervisorProcessStart } from "./task-supervisor.ts";
+
+const stat = (pid: number, start: string, state = "S") => `${pid} (worker ) with spaces) ${[state, ...Array(18).fill("0"), start].join(" ")}`;
+
+test("Supervisor process identity parses kernel start ticks and fails closed on unreadable identity", () => {
+  assert.equal(supervisorProcessStart(42, { readFileSync: () => stat(42, "12345") }), "12345");
+  assert.equal(supervisorProcessStart(42, { readFileSync: () => stat(42, "12345", "Z") }), undefined);
+  for (const code of ["ENOENT", "ESRCH"]) assert.equal(supervisorProcessStart(42, { readFileSync() { throw Object.assign(new Error(code), { code }); } }), undefined);
+  assert.throws(() => supervisorProcessStart(42, { readFileSync() { throw Object.assign(new Error("denied"), { code: "EACCES" }); } }), /denied/);
+  assert.throws(() => supervisorProcessStart(42, { readFileSync: () => "invalid" }), /Invalid process identity/);
+});
+
+function cleanupFixture(options: { supervisor?: string; child?: string; recordChild?: boolean; afterTerm?: (processes: Map<number, string>) => void; denied?: boolean }) {
+  const id = "12345678-1234-1234-1234-123456789012";
+  const file = `/tmp/pinory-tasks/${id}.json`;
+  const processes = new Map<number, string>();
+  if (options.supervisor) processes.set(42, options.supervisor);
+  if (options.child) processes.set(43, options.child);
+  const signals: Array<[number, string]> = [];
+  let clock = 0;
+  const record = { supervisor: 42, supervisorStart: "100", ...(options.recordChild === false ? {} : { pid: 43, childStart: "200" }) };
+  const fs = {
+    mkdirSync() {}, writeFileSync() {}, unlinkSync() {}, rmSync() {}, existsSync: () => false,
+    readFileSync(path: string) {
+      if (path === file) return JSON.stringify(record);
+      if (options.denied) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      const pid = Number(/^\/proc\/(\d+)\/stat$/.exec(path)?.[1]);
+      if (!processes.has(pid)) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+      return stat(pid, processes.get(pid)!);
+    }
+  };
+  const run = () => runInNewContext(containerTaskCleanup, {
+    require(name: string) { assert.equal(name, "node:fs"); return fs; },
+    process: { argv: ["node", id], kill(pid: number, signal: string) { signals.push([pid, signal]); if (signal === "SIGTERM") options.afterTerm?.(processes); } },
+    Date: { now: () => clock += 1000 }, Atomics: { wait() {} }, Int32Array, SharedArrayBuffer
+  });
+  return { signals, run };
+}
+
+test("stale task cleanup never signals unrelated processes that reused its PIDs", () => {
+  const f = cleanupFixture({ supervisor: "999", child: "888" });
+  f.run(); assert.deepEqual(f.signals, []);
+});
+
+test("task cleanup terminates only the verified supervisor and child process group", () => {
+  const f = cleanupFixture({ supervisor: "100", child: "200" });
+  f.run(); assert.deepEqual(f.signals, [[42, "SIGTERM"], [-43, "SIGKILL"], [42, "SIGKILL"]]);
+});
+
+test("forced cleanup rechecks identities after graceful shutdown", () => {
+  const f = cleanupFixture({ supervisor: "100", child: "200", afterTerm(processes) { processes.set(42, "999"); processes.set(43, "888"); } });
+  f.run(); assert.deepEqual(f.signals, [[42, "SIGTERM"]]);
+});
+
+test("startup cancellation works before the child PID has been published", () => {
+  const f = cleanupFixture({ supervisor: "100", recordChild: false });
+  f.run(); assert.deepEqual(f.signals, [[42, "SIGTERM"], [42, "SIGKILL"]]);
+});
+
+test("unreadable task process identity cannot authorize a kill", () => {
+  const f = cleanupFixture({ supervisor: "100", child: "200", denied: true });
+  assert.throws(f.run, /denied/); assert.deepEqual(f.signals, []);
+});

@@ -14,6 +14,15 @@ export type AgentPhase =
 
 type AgentEvent = Record<string, unknown> & { type?: string };
 
+/** A streamed tool block is only a proposal until execution actually starts. */
+export function pendingToolActivity(phase: AgentPhase, id: string, streaming: boolean, now = Date.now()): {
+  state: "running" | "waiting"; status: string;
+} {
+  const active = phase?.kind === "running_tools" ? phase.tools.find(tool => tool.id === id) : undefined;
+  return active ? { state: "running", status: `${active.status === "cancelling" ? "正在取消" : "运行中"} · ${Math.max(0, Math.floor((now - active.startedAt) / 1000))}s` }
+    : { state: "waiting", status: streaming ? "等待执行" : "未返回结果" };
+}
+
 /** Project PiAgent lifecycle events into the single status shown by the chat UI. */
 export function transitionAgentPhase(current: AgentPhase, event: AgentEvent, now = Date.now(), hiddenToolName?: string): AgentPhase {
   switch (event.type) {

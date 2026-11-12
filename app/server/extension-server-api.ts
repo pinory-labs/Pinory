@@ -1,16 +1,16 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage,ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import { agentDir } from "../core/paths.ts";
 import { resolveExecutionContext } from "../core/execution-policy.ts";
-import { readProjectRuntimeSettings } from "../core/project-settings.ts";
 import { resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
-import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../core/security/context.ts";
-import { runProjectTask } from "../core/project-execution-gate.ts";
-import type { ExtensionDataScope } from "../shared/extension-scope.ts";
-import { callExtensionModuleJson, forwardExtensionHttp, forwardExtensionWebSocket, disposeExtensionModules } from "../core/extension-module-host.ts";
 import { extensionUnavailableError } from "../core/extension-discovery.ts";
 import { findExtensionResource } from "../core/extension-index.ts";
+import { callExtensionModuleJson,forwardExtensionHttp,forwardExtensionWebSocket } from "../core/extension-module-host.ts";
+import { agentDir } from "../core/paths.ts";
+import { runProjectTask } from "../core/project-execution-gate.ts";
+import { readProjectRuntimeSettings } from "../core/project-settings.ts";
+import { currentSecurityContext,withSecurityContext,type SecurityExecutionContext } from "../core/security/context.ts";
 import type { JsonValue } from "../core/types.ts";
+import type { ExtensionDataScope } from "../shared/extension-scope.ts";
 
 export async function callExtensionServerApi(options: {
   projectDir: string;
@@ -119,8 +119,4 @@ function findExtensionServerApi(projectDir: string, id: string, apiId: string, k
   const api = manifest.serverApis[apiId];
   if (!api) throw new Error('Extension server API not found: ' + kind + ':' + id + '.' + apiId);
   return { api, packagePath: resource.path, extensionName: manifest.name, dataScopes: manifest.dataScopes, installationScope: resource.scope, entryPath: resolveExtensionRuntimeEntry(resource.path, api.entry).entryPath };
-}
-
-export async function invalidateExtensionServerApiModules(extensionPath: string, projectDir?: string): Promise<void> {
-  await disposeExtensionModules(extensionPath, projectDir);
 }

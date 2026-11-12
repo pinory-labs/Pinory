@@ -13,6 +13,8 @@ import { RfbClientFilter } from "./rfb-input-filter.mjs";
 
 const launcher = join(dirname(fileURLToPath(import.meta.url)), "..", "display", "launcher.sh");
 const desktops = new Map(), streams = new Map();
+let onHumanInput = () => {};
+export function setDisplayActivityListener(listener) { onHumanInput = listener; }
 export function displaySupport() {
   const commands = ["Xvnc", "xauth", "xdpyinfo", "dbus-run-session", "xfsettingsd", "xfwm4", "xfdesktop", "xfce4-panel"];
   const missing = commands.filter(c => !["/usr/bin", "/bin", "/usr/local/bin"].some(dir => existsSync(join(dir, c))));
@@ -23,7 +25,9 @@ export function displaySupport() {
 export async function startDisplay(session, viewport) {
   const support = displaySupport();
   if (!support.ready) throw new Error(`Linux 可见浏览器缺少环境：${support.missing.join(", ")}。${support.install}`);
-  if (desktops.has(session)) return desktops.get(session);
+  const previous = desktops.get(session);
+  if (previous?.stopping) { await previous.stopping; return startDisplay(session, viewport); }
+  if (previous) return previous;
   const key = createHash("sha256").update(`${paths.projectRoot}\0${session}`).digest("hex").slice(0, 16);
   const directory = `/tmp/pinory-display-${process.getuid()}-${key}`;
   mkdirSync(directory, { recursive: true, mode: 0o700 }); chmodSync(directory, 0o700);
@@ -43,7 +47,10 @@ export async function startDisplay(session, viewport) {
   let stderr = ""; child.stderr.on("data", b => { stderr = (stderr + String(b)).slice(-3000); });
   const desktop = { child, socket, directory, lock, env: null, backend: "rfb" };
   desktops.set(session, desktop);
-  child.once("exit", () => { lock.release(); if (desktops.get(session) === desktop) desktops.delete(session); });
+  child.once("exit", () => {
+    try { releaseDesktop(session, desktop); }
+    catch (error) { console.error("Pinory browser desktop cleanup failed:", String(error)); }
+  });
   try {
     const deadline = Date.now() + 20000;
     while (!existsSync(envFile) || !existsSync(socket)) {
@@ -61,11 +68,22 @@ export async function startDisplay(session, viewport) {
 }
 export async function stopDisplay(session) {
   sharedDisplays.delete(session);
-  const desktop = desktops.get(session); if (!desktop) return;
-  desktops.delete(session);
   for (const [id, stream] of streams) if (stream.session === session) closeDisplayStream(id);
-  await terminateWithinRunner(desktop.child); desktop.lock.release();
-  rmSync(desktop.socket, { force: true });
+  const desktop = desktops.get(session); if (!desktop) return;
+  return desktop.stopping ??= (async () => {
+    await terminateWithinRunner(desktop.child);
+    releaseDesktop(session, desktop);
+  })();
+}
+function releaseDesktop(session, desktop) {
+  if (desktop.cleaned) return;
+  for (const [id, stream] of streams) if (stream.session === session) closeDisplayStream(id);
+  desktop.lock.release();
+  // This directory contains only this desktop's temporary socket, Xauthority
+  // and published environment. Persistent display preferences live in dataRoot.
+  rmSync(desktop.directory, { recursive: true, force: true });
+  desktop.cleaned = true;
+  if (desktops.get(session) === desktop) desktops.delete(session);
 }
 export async function openDisplayStream({ id, session, viewer }, send) {
   if (sharedDisplays.has(session)) throw new Error("并发会话使用各自页面的截图显示");
@@ -73,7 +91,7 @@ export async function openDisplayStream({ id, session, viewer }, send) {
   const desktop = desktops.get(session); if (!desktop) throw new Error("此会话使用截图兼容方式");
   const socket = connect(desktop.socket);
   const owner = `panel-${createHash("sha256").update(`${paths.projectRoot}\0${viewer}`).digest("hex").slice(0, 32)}`;
-  const filter = new RfbClientFilter(() => readManualControlLease(session)?.owner === owner);
+  const filter = new RfbClientFilter(() => readManualControlLease(session)?.owner === owner, () => onHumanInput(session));
   const stream = { socket, filter, session, viewer, send }; streams.set(id, stream);
   socket.on("data", data => {
     // Bounded chunks keep the authenticated stdin/stdout tunnel below its framing limit.

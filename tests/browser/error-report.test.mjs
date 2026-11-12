@@ -1,6 +1,73 @@
 import test from "node:test";
+
+test("Profile configuration errors name safe differences without probing or exposing private values", async () => {
+  const error = Object.assign(new Error("Profile launch settings conflict"), { code: "BROWSER_PROFILE_CONFIGURATION_MISMATCH", launchSettingsDifferences: [
+    { field: "headed", running: true, requested: false },
+    { field: "viewport", running: { width: 1368, height: 872, secret: "hidden" }, requested: { width: 1920, height: 1080 } },
+    { field: "proxyServer", running: "http://user:password@old", requested: "http://user:password@new" },
+    { field: "arbitrary", requested: "hidden" }
+  ] });
+  await enrichToolError(error, { tool: "browser_launch", args: { session: "order" }, manager: { get() { assert.fail("configuration errors must not read browser pages"); } } });
+  const report = getToolErrorReport(error), text = formatToolError(report);
+  assert.equal(report.phase, "session_selection");
+  assert.deepEqual(report.launchSettingsDifferences, [
+    { field: "headed", running: true, requested: false },
+    { field: "viewport", running: { width: 1368, height: 872 }, requested: { width: 1920, height: 1080 } },
+    { field: "proxyServer" }
+  ]);
+  assert.match(text, /启动差异.*headed.*true.*false.*1368.*1920/);
+  assert.match(report.suggestion, /共享一个浏览器进程/);
+  assert.doesNotMatch(JSON.stringify(report), /password|hidden|arbitrary/);
+});
+
+test("Profile ownership errors never inspect unrelated pages or suggest replaying a workflow", async () => {
+  let reads = 0;
+  const error = Object.assign(new Error("browser Profile default is locked; 归属尚无法确认"), { code: "BROWSER_PROFILE_BUSY" });
+  await enrichToolError(error, { tool: "browser_launch", args: { session: "baidu" }, manager: { get() { reads++; } } });
+  const report = getToolErrorReport(error);
+  assert.equal(reads, 0); assert.equal(report.phase, "profile_ownership");
+  assert.match(formatToolError(report), /账号 Profile 归属/);
+  assert.doesNotMatch(report.suggestion, /定位器|修正页面/);
+});
 import assert from "node:assert/strict";
 import { enrichToolError, formatToolError, getToolErrorReport } from "../../resources/apps/pinory-browser/lib/error-report.mjs";
+
+test("session selection failures do not inspect another identity's page", async () => {
+  for (const code of ["BROWSER_SESSION_BUSY", "BROWSER_SESSION_CONFIGURATION_MISMATCH", "BROWSER_JOB_OWNER_UNAVAILABLE"]) {
+    let reads = 0;
+    const error = Object.assign(new Error("selection failed"), { code });
+    await enrichToolError(error, { tool: "browser_open", args: { session: "existing" }, manager: { get() { reads++; } } });
+    assert.equal(reads, 0);
+    const report = getToolErrorReport(error);
+    assert.notEqual(report.phase, "browser_runtime");
+    assert.doesNotMatch(report.suggestion, /修正定位器/);
+  }
+});
+
+test("browser update and extraction errors guide runtime preparation without reading a page", async () => {
+  for (const error of [Object.assign(new Error("official metadata is offline"), { code: "BROWSER_UPDATE_UNAVAILABLE" }),
+    Object.assign(new Error("extract permission denied"), { code: "EACCES" })]) {
+    let pageReads = 0;
+    await enrichToolError(error, { tool: "browser_install", args: { session: "old" }, manager: { get() { pageReads++; } } });
+    const report = getToolErrorReport(error);
+    assert.equal(report.phase, "browser_installation"); assert.equal(pageReads, 0);
+    assert.doesNotMatch(report.suggestion, /修正定位器/);
+    assert.match(report.suggestion, /无需/);
+  }
+});
+
+test("account parameter and program discovery failures do not suggest page or locator retries", async () => {
+  for (const [code, phase] of [["BROWSER_ACCOUNT_INVALID", "account_configuration"], ["BROWSER_PROGRAM_UNAVAILABLE", "browser_discovery"]]) {
+    const error = Object.assign(new Error("fixture"), { code });
+    let pageReads = 0;
+    await enrichToolError(error, { args: { session: "old" }, manager: { get() { pageReads++; } } });
+    const report = getToolErrorReport(error);
+    assert.equal(report.phase, phase); assert.equal(pageReads, 0);
+    assert.doesNotMatch(report.suggestion, /修正定位器/);
+    if (code === "BROWSER_PROGRAM_UNAVAILABLE") assert.match(report.suggestion, /只有确认确实缺少才安装/);
+    else assert.match(report.suggestion, /自动生成/);
+  }
+});
 
 test("account lookup failures report only searched layers without inspecting an old page", async () => {
   let pageReads = 0;

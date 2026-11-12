@@ -1,11 +1,12 @@
 import { Server } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { handleTool, shutdownBrowser, tools } from "./handlers.mjs";
+import { browserServerInfo } from "../lib/app-info.mjs";
 
 // Public MCP uses the official modern transport; Core's display/secret callbacks
 // are private worker messages and never participate in MCP negotiation.
 await serveStdio(() => {
-  const server = new Server({ name: "pinory-browser", version: "0.22.4" }, {
+  const server = new Server(browserServerInfo, {
     supportedProtocolVersions: ["2026-07-28"], capabilities: { tools: {} }
   });
   server.setRequestHandler("tools/list", async () => ({ tools }));

@@ -1,15 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  normalizeModelCost,
-  normalizeDeveloperRoleMode,
-  normalizeMaxTokensField,
-  normalizeSessionAffinityFormat,
-  normalizeThinkingCompatFormat,
-  normalizeThinkingLevelMap,
-  readUiModelCost,
-  resolveModelStrictToolSupport
-} from "./model-config.ts";
+import { normalizeModelCost, normalizeDeveloperRoleMode, normalizeMaxTokensField, normalizeSessionAffinityFormat, normalizeThinkingCompatFormat, normalizeThinkingLevelMap, readUiModelCost, resolveModelStrictToolSupport } from "./model-config.ts";
 
 test("round-trips model token pricing and keeps unset pricing empty", () => {
   assert.deepEqual(readUiModelCost({

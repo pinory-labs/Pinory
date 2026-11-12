@@ -73,6 +73,8 @@ openDocument={v.openDocument}
 openTarget={v.openPlatformApp}
 openAgent={v.openPlatformAgent}
 onClose={() => { void v.closeApp(tab.definition.key); }}
+onReady={() => { tab.connection && v.markAppReady(tab.connection.token, tab.viewRevision ?? 0); }}
+onStartupError={message => { tab.connection && v.markAppReady(tab.connection.token, tab.viewRevision ?? 0, message); }}
 onDirty={event => { v.setAppDirty(tab.id, event); }}
 onInvalidated={event => { tab.connection && v.handleAppInvalidated(tab.connection, event); }}
 onConnectionRecovered={v.replaceAppConnection}

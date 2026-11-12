@@ -10,7 +10,7 @@ import { extensionEntry, readSettingsRecord } from "./extension-settings.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 
 type IndexedResource = (AppResource & { kind: "app"; enabled: boolean }) | (ExtensionResource & { kind: "plugin" });
-type PackageRecord = { installation: ExtensionInstallation; files: string[]; revision: string; resource?: IndexedResource };
+type PackageRecord = { installation: ExtensionInstallation; files: string[]; revision: string; identityRevision: string; resource?: IndexedResource };
 type Index = { topology: string; packages: PackageRecord[]; settingsRevision: string; resources: Map<string, IndexedResource> };
 const indexes = new Map<string, Index>();
 function signature(file: string): string {
@@ -48,12 +48,21 @@ function installationFiles(item: ExtensionInstallation, kind: ExtensionKind): st
  * external edits synchronously, including disabled installations shadowing a lower layer. */
 export function indexedExtensionResources<K extends ExtensionKind>(cwd: string, agentDir: string, kind: K): Map<string, Extract<IndexedResource, { kind: K }>>;
 export function indexedExtensionResources(cwd: string, agentDir: string, kind: ExtensionKind): Map<string, IndexedResource> {
+  return resolveIndex(cwd, agentDir, kind).resources;
+}
+
+function resolveIndex(cwd: string, agentDir: string, kind: ExtensionKind, targetId?: string): Index {
+  const revisions = new Map<string, string>();
+  const revisionFor = (files: string[]) => files.map(file => {
+    let value = revisions.get(file);
+    if (value === undefined) { value = signature(file); revisions.set(file, value); }
+    return value;
+  }).join("|");
   const key = JSON.stringify([pathKey(cwd), pathKey(agentDir), kind]);
   const folder = kind === "app" ? "apps" : "extensions";
   const roots = [kind === "app" ? resourceAppsDir : resourceExtensionsDir, join(agentDir, folder), join(cwd, ".pi", folder)];
-  const topology = roots.map(signature).join("|");
+  const topology = revisionFor(roots);
   const old = indexes.get(key);
-  const revisionFor = (files: string[]) => files.map(signature).join("|");
   const previous = new Map(old?.packages.map(item => [pathKey(item.installation.path), item]));
   // Enumerate installation roots only when entries change. Package edits do
   // not invalidate unrelated parsed manifests, even across startup stages.
@@ -61,7 +70,11 @@ export function indexedExtensionResources(cwd: string, agentDir: string, kind: E
   let changed = old?.topology !== topology;
   const packages = candidates.map(installation => {
     const cached = previous.get(pathKey(installation.path));
-    if (cached && cached.revision === revisionFor(cached.files)) return cached;
+    // IDs may differ from folder names and external manifest edits can create
+    // a new override. Check identity metadata, but do not walk unrelated assets.
+    const identityRevision = revisionFor([installation.path, join(installation.path, kind === "app" ? "app.json" : "plugin.json")]);
+    if (cached && cached.identityRevision === identityRevision
+      && (targetId !== undefined && cached.resource?.manifest.id !== targetId || cached.revision === revisionFor(cached.files))) return cached;
     changed = true;
     const files = installationFiles(installation, kind);
     let resource: IndexedResource | undefined;
@@ -69,10 +82,10 @@ export function indexedExtensionResources(cwd: string, agentDir: string, kind: E
       const app = readAppResource(installation.path, installation.scope);
       if (app) resource = { ...app, kind: "app", enabled: false };
     } else resource = { ...readPluginResource(installation, true), kind: "plugin" };
-    return { installation, files, revision: revisionFor(files), resource } satisfies PackageRecord;
+    return { installation, files, revision: revisionFor(files), identityRevision, resource } satisfies PackageRecord;
   });
   const settingsRevision = revisionFor([join(agentDir, "settings.json"), join(cwd, ".pi", "settings.json")]);
-  if (old && !changed && old.settingsRevision === settingsRevision) return old.resources;
+  if (old && !changed && old.settingsRevision === settingsRevision) return old;
   const documents = new Map<string, Record<string, unknown>>();
   const document = (file: string) => {
     let value = documents.get(file);
@@ -91,16 +104,17 @@ export function indexedExtensionResources(cwd: string, agentDir: string, kind: E
       resources.set(id, { ...resource, enabled });
     }
   }
-  indexes.delete(key); indexes.set(key, { topology, packages, settingsRevision, resources });
+  const index = { topology, packages, settingsRevision, resources };
+  indexes.delete(key); indexes.set(key, index);
   while (indexes.size > 64) indexes.delete(indexes.keys().next().value!);
-  return resources;
+  return index;
 }
 
 /** Known-ID runtime operations share one live installation index. Listing all
  * extensions belongs to catalog UIs, not to every data or Worker request. */
 export function findExtensionResource<K extends ExtensionKind>(options: { cwd: string; agentDir: string; kind: K; id: string; includeDisabled?: boolean }): Extract<IndexedResource, { kind: K }> | undefined;
 export function findExtensionResource(options: { cwd: string; agentDir: string; kind: ExtensionKind; id: string; includeDisabled?: boolean }): IndexedResource | undefined {
-  const resource = indexedExtensionResources(options.cwd, options.agentDir, options.kind).get(options.id);
+  const resource = resolveIndex(options.cwd, options.agentDir, options.kind, options.id).resources.get(options.id);
   return resource && (options.includeDisabled || resource.enabled) ? resource : undefined;
 }
 

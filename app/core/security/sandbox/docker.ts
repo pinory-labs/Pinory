@@ -228,7 +228,8 @@ export const dockerAdapter: SandboxAdapter = {
       // must start from the real host project; policy.cwd controls the child.
       execution = await startManagedProcess({ ...context, cwd: command.project }, { ...invocation, shell: false, stdin: encodeSupervisorInput(policy, context.stdin), keepStdinOpen: context.stdin === undefined }, { control: child =>
         process.platform !== "win32" && child.pid ? combineControls({ cleanup }, createProcessGroupControl(child.pid)) : { cleanup } });
-      return { ...execution, nativeSources };
+      return { ...execution, nativeSources, processTarget: { kind: "container", engine: command.runtime,
+        container: lease.name, taskId: task, user: command.user, node: containerNodeRuntime().target } };
     } catch (error) { await cleanup().catch(() => {}); throw error; }
     } catch (error) {
       if (engine && image && isContainerImageUnavailable(error)) invalidateContainerImage(engine, image);

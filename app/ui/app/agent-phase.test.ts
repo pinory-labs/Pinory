@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { transitionAgentPhase, type AgentPhase } from "./agent-phase.ts";
+import { pendingToolActivity, transitionAgentPhase, type AgentPhase } from "./agent-phase.ts";
 
 test("PiAgent low-level run completion does not settle the session-level turn", () => {
   const waiting = transitionAgentPhase(null, { type: "agent_start" }, 10);
@@ -33,6 +33,17 @@ test("provider start events keep waiting status until actual streamed content ar
   assert.deepEqual(transitionAgentPhase(waiting, { type: "message_update", assistantMessageEvent: { type: "start" } }, 1), waiting);
   assert.deepEqual(transitionAgentPhase(waiting, { type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "reasoning" } }, 2), waiting);
   assert.deepEqual(transitionAgentPhase(null, { type: "message_end", message: { role: "assistant" } }, 3), { kind: "waiting_model" });
+});
+
+test("a partially generated tool call stays waiting until its own execution starts", () => {
+  const waiting = transitionAgentPhase({ kind: "waiting_model" }, {
+    type: "model_request_stage", stage: "first_toolcall_delta"
+  });
+  assert.deepEqual(pendingToolActivity(waiting, "account-list", true), { state: "waiting", status: "等待执行" });
+  const running = transitionAgentPhase(waiting, { type: "tool_execution_start", toolCallId: "environment", toolName: "browser_environment" }, 100);
+  assert.deepEqual(pendingToolActivity(running, "account-list", true), { state: "waiting", status: "等待执行" });
+  assert.deepEqual(pendingToolActivity(running, "environment", true, 2100), { state: "running", status: "运行中 · 2s" });
+  assert.deepEqual(pendingToolActivity(null, "account-list", false), { state: "waiting", status: "未返回结果" });
 });
 
 test("tool and custom messages do not change the PiAgent model/tool phase", () => {

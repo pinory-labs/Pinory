@@ -220,14 +220,18 @@ test("session events are bounded and drainable", () => {
   }
 });
 
-test("fingerprint identities surface the Canvas masking tradeoff", async () => {
+test("fingerprint identities preserve explicit Canvas choices and explain known crash risk", async () => {
   const masked = await callTool("account_save", {
     accountId: "masked-canvas",
     mode: "fingerprint",
     fingerprintSeed: 2,
+    gpuMode: "seed",
+    disableSpoofing: [],
     confirm: true
   });
-  assert.match(masked.warnings[0], /Masking detected/);
+  assert.match(masked.warnings[0], /seed-based spoofing/);
+  assert.match(masked.warnings[0], /崩溃/);
+  assert.deepEqual(masked.disableSpoofing, []);
 
   const exposed = await callTool("account_save", {
     accountId: "real-canvas",

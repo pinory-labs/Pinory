@@ -25,8 +25,9 @@ const rpc = new WorkerRpc(process.stdin, process.stdout, async (method, { value,
     return { threadId: worker.threadId };
   }
   const worker = workers.get(value?.id);
+  // A lost close acknowledgement may be retried without replaying business work.
+  if (method === "project.worker.close") { await worker?.close(); workers.delete(value.id); return; }
   if (!worker) throw new Error("Worker identity is no longer active");
-  if (method === "project.worker.close") { await worker.close(); workers.delete(value.id); return; }
   if (method === "project.worker.call") {
     const release = worker.retain();
     try { return await worker.rpc.call(value.method, value.value, { signal, timeoutMs: null }); }

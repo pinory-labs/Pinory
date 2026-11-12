@@ -56,6 +56,8 @@ export type SandboxStartContext = {
 export type SandboxExecution = {
   process: SandboxProcess;
   processPid?: number;
+  /** Immutable workload identity for ProcessManager; no platform query callbacks. */
+  processTarget?: import("../../processes/types.ts").ProcessTarget;
   nativeSources?: import('../../system/native-source-view.ts').NativeExecutionSources;
   /** Stop the actual workload and descendants, including a remote workload. Idempotent. */
   terminate(): Promise<void>;

@@ -23,9 +23,17 @@ export async function handleBrowserSocket({ context, signal }: ExtensionServerAp
   if (!request || !socket || !url) throw new Error("Browser display context unavailable");
   const display = await pinory.browser.openDisplay(url.searchParams.get("display_ticket") ?? "");
   const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024, perMessageDeflate: false });
-  const close = () => { socket.destroy(); void pinory.browser.closeDisplay(display.id).catch(() => {}); };
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    signal?.removeEventListener("abort", close);
+    socket.destroy();
+    wss.close();
+    void pinory.browser.closeDisplay(display.id).catch(() => {});
+  };
   signal?.addEventListener("abort", close, { once: true });
-  socket.once("close", () => { signal?.removeEventListener("abort", close); void pinory.browser.closeDisplay(display.id).catch(() => {}); });
+  socket.once("close", close);
   if (signal?.aborted) { close(); return; }
   try {
     wss.handleUpgrade(request, socket, head ?? Buffer.alloc(0), ws => {
@@ -34,16 +42,17 @@ export async function handleBrowserSocket({ context, signal }: ExtensionServerAp
       ws.on("message", (data, binary) => {
         if (!binary || data instanceof Array || ++pending > 32) { ws.close(1008); return; }
         void pinory.browser.writeDisplay(display.id, Buffer.from(data as Buffer).toString("base64"))
-          .catch(() => ws.close(4003, "permission-revoked")).finally(() => { pending--; });
+          .catch(() => ws.close(1012, "display-input-closed")).finally(() => { pending--; });
       });
       void (async () => {
         while (ws.readyState === ws.OPEN) {
           const chunk = await pinory.browser.readDisplay(display.id);
-          if (chunk.done) { ws.close(4003, "display-closed"); return; }
+          if (ws.readyState !== ws.OPEN) return;
+          if (chunk.done) { ws.close(1012, "display-closed"); return; }
           if (ws.bufferedAmount > 4 * 1024 * 1024) { ws.close(1013, "slow-viewer"); return; }
           await new Promise<void>((resolve, reject) => ws.send(Buffer.from(chunk.data!, "base64"), { binary: true }, error => error ? reject(error) : resolve()));
         }
-      })().catch(() => ws.close(4003, "display-closed"));
+      })().catch(() => ws.close(1012, "display-closed"));
     });
   } catch (error) { close(); throw error; }
 }

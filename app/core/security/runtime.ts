@@ -80,7 +80,7 @@ export function createProjectSecurityPolicy(projectDir: string, settings: Projec
   const policy = createDefaultSecurityPolicy(settings.executionMode === "project-isolated" ? [...projectBusinessRoots(projectDir), agentDir, resourcesDir] : []);
   policy.approvalMode = settings.approvalMode;
   policy.sourcePermissions = readSourcePermissions(projectDir);
-  for (const capability of ["process.exec", "fs.write", "mcp.connect", "mcp.invoke", "plugin.load", "app.load", "browser.control", "codemode.run"] as const) {
+  for (const capability of ["process.exec", "process.signal", "fs.write", "mcp.connect", "mcp.invoke", "plugin.load", "app.load", "browser.control", "codemode.run"] as const) {
     policy.defaults[capability] = settings.approvalMode === "manual" ? "ask" : "allow";
   }
   if (settings.executionMode === "project-isolated") policy.runner = { ...policy.runner, defaultBackend: "isolated-strict" };

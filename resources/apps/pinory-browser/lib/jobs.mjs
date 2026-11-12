@@ -3,6 +3,8 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { paths } from "./paths.mjs";
 import { ensureDataDirs, readJson, writeJson } from "./storage.mjs";
+import { executionNamespace, isProcessAlive, namespaceWasRemoved } from "./file-lock.mjs";
+import { getToolErrorReport } from "./error-report.mjs";
 
 export class JobManager {
   constructor() {
@@ -16,6 +18,7 @@ export class JobManager {
     const now = new Date().toISOString();
     const job = {
       version: 1,
+      owner: { pid: process.pid, namespace: executionNamespace() },
       id,
       type,
       status: "queued",
@@ -30,7 +33,10 @@ export class JobManager {
     const controller = new AbortController();
     const promise = this.run(job, controller, runner);
     this.active.set(id, { controller, promise });
-    promise.finally(() => this.active.delete(id));
+    const settled = () => { this.active.delete(id); if (!this.active.size) this.onIdle?.(); };
+    // A persistence failure may reject run(); cleanup must not create another
+    // unobserved rejected promise while the Worker is shutting down.
+    void promise.then(settled, settled);
     return publicJob(job, false);
   }
 
@@ -57,6 +63,9 @@ export class JobManager {
     if (["completed", "failed", "cancelled", "interrupted"].includes(job.status)) return publicJob(job, false);
     const active = this.active.get(id);
     if (!active) {
+      if (!namespaceWasRemoved(job.owner?.namespace) && (job.owner?.namespace !== executionNamespace() || isProcessAlive(job.owner?.pid))) {
+        throw Object.assign(new Error("This job belongs to another running or unverified Browser Worker; it was not cancelled."), { code: "BROWSER_JOB_OWNER_UNAVAILABLE" });
+      }
       job.status = "interrupted";
       job.message = "Worker no longer owns this job";
       job.updatedAt = new Date().toISOString();
@@ -108,7 +117,9 @@ export class JobManager {
         job.cancelledAt = new Date().toISOString();
       } else {
         job.status = "failed";
-        job.message = error instanceof Error ? error.message.slice(0, 1000) : String(error).slice(0, 1000);
+        const report = getToolErrorReport(error, { tool: job.type });
+        job.failure = { code: report.code, phase: report.phase, message: report.message, suggestion: report.suggestion };
+        job.message = report.message;
         job.failedAt = new Date().toISOString();
       }
     } finally {
@@ -120,6 +131,9 @@ export class JobManager {
   markInterruptedJobs() {
     for (const job of this.listRaw()) {
       if (!["queued", "running", "cancelling"].includes(job.status)) continue;
+      // Installers and the project Worker may share job storage. A new Worker
+      // must never mark another live owner's work interrupted on startup.
+      if (!namespaceWasRemoved(job.owner?.namespace) && (job.owner?.namespace !== executionNamespace() || isProcessAlive(job.owner?.pid))) continue;
       job.status = "interrupted";
       job.message = "MCP worker exited before the job completed";
       job.updatedAt = new Date().toISOString();
@@ -161,6 +175,12 @@ function publicJob(job, includeResult) {
     failedAt: job.failedAt
   };
   if (includeResult && job.status === "completed") value.result = job.result;
+  if (job.status === "failed" && job.failure) value.failure = job.failure;
+  if (["queued", "running", "cancelling"].includes(job.status) && job.owner?.namespace !== executionNamespace()) {
+    value.recordedStatus = job.status;
+    value.status = namespaceWasRemoved(job.owner?.namespace) ? "interrupted" : "unverified";
+    value.message = value.status === "interrupted" ? "原 Worker 已退出；未重放任务" : "原 Worker 的运行归属尚未确认；未取消或重放任务";
+  }
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined));
 }
 

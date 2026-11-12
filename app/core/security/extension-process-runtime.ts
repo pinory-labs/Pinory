@@ -11,10 +11,11 @@ import { currentSecurityContext, withSecurityContext, type SecurityExecutionCont
 import { createExtensionHostHttp } from "./extension-host-http.ts";
 import { openBusinessSocket } from "./extension-socket.ts";
 import { readServiceResponse } from "./extension-service-response.ts";
+import { APP_WORKER_IDLE_MS } from "../../shared/extension-runtime.ts";
 
 /** Lives inside the chosen Runner. Business and Host HTTP loopback never cross its boundary. */
 export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi) {
-  type Instance = { child: ChildProcessWithoutNullStreams; origin: string; contexts: Map<string, SecurityExecutionContext>; pins: Set<string>; touch: () => void; stop: () => Promise<void>; busy: () => boolean };
+  type Instance = { child: ChildProcessWithoutNullStreams; origin: string; contexts: Map<string, SecurityExecutionContext>; pins: Set<string>; touch: () => void; stop: () => Promise<void>; busy: () => boolean; idleExpired: () => boolean };
   const instances = new Map<string, Promise<Instance>>();
   const retiring = new Map<string, Promise<void>>();
   let stopped = false;
@@ -32,10 +33,11 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
     const pins = new Set<string>();
     const token = randomUUID();
     let idle: ReturnType<typeof setTimeout> | undefined;
-    const touch = () => { clearTimeout(idle); if (lifetime.signal.aborted) return; idle = setTimeout(() => {
+    let idleDeadline = 0;
+    const touch = () => { clearTimeout(idle); if (lifetime.signal.aborted) return; idleDeadline = Date.now() + APP_WORKER_IDLE_MS; idle = setTimeout(() => {
       if (contexts.size || pins.size || gateway.busy()) { touch(); return; }
       void retire(apiId, stop).catch(() => {});
-    }, 5 * 60 * 1000); idle.unref(); };
+    }, APP_WORKER_IDLE_MS); idle.unref(); };
     const gateway = createExtensionHostHttp({ api, token, onActivity: touch, context(key) {
       if (!key) return background;
       const context = contexts.get(key); if (!context) throw new Error("Business request context has expired"); return context;
@@ -103,7 +105,7 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
         void stop();
       });
       touch();
-      return { child: childProcess, origin, contexts, pins, touch, stop, busy: () => contexts.size > 0 || pins.size > 0 || gateway.busy() };
+      return { child: childProcess, origin, contexts, pins, touch, stop, busy: () => contexts.size > 0 || pins.size > 0 || gateway.busy(), idleExpired: () => Date.now() >= idleDeadline };
     } catch (error) { await stop(); throw error; }
   };
   const ensure = async (apiId: string) => {
@@ -145,7 +147,7 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
     async releaseIdle() {
       for (const [apiId, promise] of instances) {
         const instance = await promise.catch(() => undefined);
-        if (instance && !instance.busy() && instances.get(apiId) === promise) await retire(apiId, instance.stop);
+        if (instance && !instance.busy() && instance.idleExpired() && instances.get(apiId) === promise) await retire(apiId, instance.stop);
       }
     },
     async handle(apiId: string, request: IncomingMessage, response: ServerResponse, signal: AbortSignal) {

@@ -1,7 +1,7 @@
 [
   {
     "name": "browser_environment",
-    "description": "Inspect system Chrome, managed Chromium, fingerprint-chromium, plugin data paths, and active browser sessions.",
+    "description": "Diagnose installed browsers, execution paths and live sessions. Use for troubleshooting or finding a specific session; ordinary browser_open does not require this check.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -176,7 +176,7 @@
   },
   {
     "name": "account_list",
-    "description": "List browser account identities in one explicit scope without exposing credentials. Omit the scope for project accounts; use global explicitly when managing that layer.",
+    "description": "List configured browser identities for account selection or management. Not a prerequisite for opening a URL: browser_open resolves the configured default. Omit accountScope for project-first layered lookup; an explicit scope lists only that layer.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -187,14 +187,19 @@
             "project",
             "global"
           ],
-          "description": "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict."
+          "description": "Account/Profile storage layer, independent of host or container execution. Omit to search available layers project first, then global. An explicit scope is strict; do not add one when the task or Skill omits it."
+        },
+        "includeShadowed": {
+          "type": "boolean",
+          "default": false,
+          "description": "Account management only: include same-ID global accounts hidden by a project account."
         }
       }
     }
   },
   {
     "name": "account_save",
-    "description": "Create or update a fixed browser identity, including its persistent default viewport. On fingerprint-chromium 148 for Windows, Canvas spoofing triggered Pixelscan masking detection; disableSpoofing=[canvas] avoids that signal but exposes the real host Canvas across accounts. Proxy credentials may only come from the uppercase environment variable named by proxyRef and are routed through a loopback gateway.",
+    "description": "Create or update a fixed browser identity and default viewport. The user independently chooses real runtime GPU/Canvas or seed spoofing; no strategy guarantees website acceptance. fingerprintReference stores a client probe for comparison only, not a rendering override. Proxy credentials come only from the uppercase environment variable named by proxyRef through a loopback gateway.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -208,7 +213,7 @@
             "project",
             "global"
           ],
-          "description": "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict."
+          "description": "Account/Profile storage layer to modify. Omit for project; global must be explicit. Independent of host or container execution."
         },
         "mode": {
           "type": "string",
@@ -223,7 +228,30 @@
         "fingerprintSeed": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 4294967295
+          "maximum": 4294967295,
+          "description": "Omit on creation to generate and persist a random seed. Omit on update to preserve the existing identity. Seed search is optional and is not needed to create an account."
+        },
+        "fingerprintPlatform": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "windows",
+            "linux",
+            "macos",
+            null
+          ],
+          "description": "Fingerprint identity OS, independent of the execution OS. Null resets to the execution OS; omission preserves an existing value."
+        },
+        "hardwareConcurrency": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 256,
+          "description": "Fingerprint CPU core count. Null resets to seed-derived values; omission preserves an existing value."
         },
         "browserPath": {
           "type": "string"
@@ -247,6 +275,94 @@
           "enum": [
             "seed",
             "real"
+          ],
+          "description": "seed uses fingerprint spoofing; real exposes the browser execution machine's actual GPU, which may differ from the visiting client."
+        },
+        "fingerprintReference": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Optional client rendering reference, not an imported GPU/Canvas identity. Omit to preserve, null to clear.",
+          "additionalProperties": false,
+          "properties": {
+            "platform": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "capturedAt": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "canvas": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "probe": {
+                  "type": "string",
+                  "maxLength": 32
+                },
+                "hash": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "length": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1073741824
+                }
+              },
+              "required": [
+                "probe",
+                "hash",
+                "length"
+              ]
+            },
+            "webgl": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "version": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "vendor": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "renderer": {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                "extensionCount": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1073741824
+                },
+                "maxTextureSize": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1073741824
+                }
+              },
+              "required": [
+                "version",
+                "vendor",
+                "renderer",
+                "extensionCount",
+                "maxTextureSize"
+              ]
+            }
+          },
+          "required": [
+            "platform",
+            "capturedAt"
           ]
         },
         "interactionMode": {
@@ -260,7 +376,7 @@
         "viewport": {
           "type": "object",
           "additionalProperties": false,
-          "description": "固定浏览器窗口尺寸。账号中保存的是默认值，启动参数只覆盖当前浏览器会话。",
+          "description": "账号保存的默认窗口尺寸；省略时新账号使用 1920×1080，更新账号保留原值。不调整正在运行的浏览器窗口。",
           "required": [
             "width",
             "height"
@@ -291,7 +407,7 @@
               "gpu"
             ]
           },
-          "description": "Fingerprint surfaces to leave unmodified. For fingerprint-chromium 148 on Windows, [canvas] avoids observed Pixelscan masking detection but makes accounts on the same host more linkable."
+          "description": "Surfaces to leave real on the execution machine. Omit on creation for real Canvas; omit on update to preserve settings. Explicit [] enables Canvas spoofing with a known crash risk in the pinned engine."
         },
         "allowedDomains": {
           "type": "array",
@@ -329,7 +445,7 @@
             "project",
             "global"
           ],
-          "description": "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict."
+          "description": "Account/Profile storage layer to modify. Omit for project; global must be explicit. Independent of host or container execution."
         },
         "confirm": {
           "type": "boolean",
@@ -344,7 +460,7 @@
   },
   {
     "name": "fingerprint_install",
-    "description": "Install fingerprint-chromium 150.0.7871.186 into the shared runtime with pinned SHA-256 verification. Requires runtime directory write and download permission; confirm=true alone does not grant installation permission.",
+    "description": "Install or update fingerprint-chromium to the App-pinned 150.0.7871.186 in shared runtime with SHA-256 verification; reuse an already matching program. Requires local mode, runtime write and download permission. Isolated projects cannot install or update through this tool; confirm=true alone grants no permission.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -361,7 +477,7 @@
   },
   {
     "name": "browser_install",
-    "description": "Install managed Chromium into the shared runtime. Requires runtime directory write and download permission; launching an installed browser never installs or updates it.",
+    "description": "Explicitly check Google's official Stable channel and install/update Chrome for Testing (Chromium engine) in shared runtime, independently of Playwright. Reuse an already matching program; keep active browser tasks on their original version. Does not update system Google Chrome. Requires local mode, runtime write and download permission; isolated projects cannot install/update. Launch and environment inspection never check updates or download.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -378,7 +494,7 @@
   },
   {
     "name": "browser_launch",
-    "description": "Launch an already installed browser session without downloading or updating programs. Repeating the same launch for the same caller-owned session and settings returns that session's current state with reused=true; it never navigates an existing page. Use browser_open to navigate. A settings mismatch is reported explicitly. The optional viewport overrides the saved account default only until this session stops. With no accountId or mode, use the fixed project default fingerprint identity. mode=chrome uses configured browserPath, then runtime/browsers/chromium, then system Chrome/Chromium. If missing, ask someone with runtime write access to run fingerprint_install or browser_install first. Use browser_connect with an explicit cdpUrl to attach to an external browser.",
+    "description": "Launch or share an installed browser without downloading or updating it. Sessions using the same account/Profile share one browser process and own separate tabs. Omit headed and viewport to reuse the running browser's settings; explicit conflicting settings return named differences without restarting other tasks. Repeating the same caller-owned session returns reused=true without navigation; use browser_open to navigate. Omit accountScope unless the task explicitly selects a storage layer: lookup is project first, then available global data, independent of execution mode. With no accountId or mode, use configured account default. mode=chrome selects configured browserPath, then managed Chromium, then system Chrome/Chromium. Missing programs require an authorized browser_install or fingerprint_install. Use browser_connect with cdpUrl for external browsers.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -396,7 +512,7 @@
             "project",
             "global"
           ],
-          "description": "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict."
+          "description": "Account/Profile storage layer, independent of host or container execution. Omit to search available layers project first, then global. An explicit scope is strict; do not add one when the task or Skill omits it."
         },
         "mode": {
           "type": "string",
@@ -410,7 +526,7 @@
         },
         "headed": {
           "type": "boolean",
-          "description": "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。Linux/Docker 显式设为 true 时启动会话独立的虚拟桌面，可通过右侧浏览器面板查看和接管。"
+          "description": "省略时优先沿用同 Profile 已运行浏览器的模式；首次启动时 Windows 默认有头，Linux/Docker 按显示环境选择。显式 true/false 为启动要求，与已运行模式冲突时返回具体差异，不关闭其他任务。Linux/Docker 显式 true 启动虚拟桌面，可在浏览器 App 查看和接管。"
         },
         "interactionMode": {
           "type": "string",
@@ -418,12 +534,12 @@
             "humanized",
             "direct"
           ],
-          "description": "可省略：沿用账号保存的交互模式，没有账号设置时默认 humanized。显式指定只覆盖本次浏览器会话，不修改账号设置；与有头/无头模式相互独立。"
+          "description": "省略时已有会话保留原模式，新会话沿用账号设置或默认 humanized。显式指定只作用于该逻辑会话；同名已运行会话不允许静默变更。与有头/无头模式相互独立。"
         },
         "viewport": {
           "type": "object",
           "additionalProperties": false,
-          "description": "固定浏览器窗口尺寸。账号中保存的是默认值，启动参数只覆盖当前浏览器会话。",
+          "description": "进程的固定窗口尺寸。省略时复用同 Profile 已运行进程的尺寸，首次启动使用账号默认值；显式值与已运行尺寸冲突时返回差异，不调整其他任务的窗口。",
           "required": [
             "width",
             "height"
@@ -511,7 +627,8 @@
               "clientrects",
               "gpu"
             ]
-          }
+          },
+          "description": "Omit for real Canvas. Explicit [] enables seed-based Canvas spoofing with a known crash risk in the pinned engine."
         },
         "allowedDomains": {
           "type": "array",
@@ -540,7 +657,7 @@
         "viewport": {
           "type": "object",
           "additionalProperties": false,
-          "description": "固定浏览器窗口尺寸。账号中保存的是默认值，启动参数只覆盖当前浏览器会话。",
+          "description": "浏览器窗口尺寸（宽、高），单位为像素。",
           "required": [
             "width",
             "height"
@@ -594,7 +711,7 @@
             "project",
             "global"
           ],
-          "description": "Account/Profile scope. Omit for layered lookup (project first, then global); an explicit scope is strict."
+          "description": "Account/Profile storage layer, independent of host or container execution. Omit to search available layers project first, then global. An explicit scope is strict; do not add one when the task or Skill omits it."
         },
         "interactionMode": {
           "type": "string",
@@ -716,7 +833,7 @@
   },
   {
     "name": "browser_open",
-    "description": "Navigate the active tab or open a new tab. Prefer visible in-page navigation for normal site workflows; use direct URLs for initial entry, explicit targets, public diagnostics, or recovery. Account domain allowlists are enforced.",
+    "description": "Open a URL in one call. Reuse this caller-owned session, or start it with confirm=true using the configured default account; no environment/account-list preflight. Explicit account/mode never silently switches an existing session. Omit accountScope for project-first lookup. Does not create accounts, install programs or retry failed navigation. Use direct URLs for initial entry or explicit targets; prefer visible in-page navigation within site workflows. Account domain allowlists and manual control remain enforced.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -731,6 +848,33 @@
         "newTab": {
           "type": "boolean",
           "default": false
+        },
+        "accountId": {
+          "type": "string",
+          "description": "Optional configured identity for a new session; existing sessions must match."
+        },
+        "accountScope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "global"
+          ],
+          "description": "Account/Profile storage layer, independent of host or container execution. Omit to search available layers project first, then global. An explicit scope is strict; do not add one when the task or Skill omits it."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "chrome",
+            "fingerprint"
+          ]
+        },
+        "headed": {
+          "type": "boolean",
+          "description": "New session display policy. true enables the Linux/Docker virtual desktop. A running session keeps its current display policy."
+        },
+        "confirm": {
+          "type": "boolean",
+          "description": "Explicit user confirmation for a sensitive operation."
         }
       },
       "required": [

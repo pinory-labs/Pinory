@@ -6,8 +6,9 @@ import { paths } from "./paths.mjs";
 import { discoverFingerprint } from "./browser-manager.mjs";
 import { fingerprintBuild, fingerprintVersion } from "./fingerprint-build.mjs";
 import { spawnWithinRunner } from "./runner-boundary.mjs";
-import { acquireDirectoryLock, isProcessAlive } from "./file-lock.mjs";
+import { acquireDirectoryLock } from "./file-lock.mjs";
 import { installedFingerprintVersion } from "./fingerprint-installation.mjs";
+import { publishBrowserDirectory } from "./install-directory.mjs";
 
 export const pinnedFingerprintBuild = fingerprintBuild();
 const fingerprintDownloadTimeoutMs = 8 * 60_000;
@@ -25,8 +26,8 @@ async function installVerified({ confirm, stagingDir }) {
   if (!build) throw new Error(`fingerprint-chromium is not available for ${process.platform} ${process.arch}; supported targets are Windows x64 and Linux x64`);
   const existing = discoverFingerprint();
   const previousVersion = installedFingerprintVersion();
-  if (existing && previousVersion === build.version) return { installed: true, path: existing, reused: true, version: previousVersion };
-  assertFingerprintIdle();
+  if (existing) return { installed: true, path: existing, reused: true, version: build.version };
+  if (existsSync(paths.fingerprintDir)) throw new Error("当前版本目录存在但未通过安装识别；请先确认没有使用该版本的任务，再整理该目录。不会覆盖可能仍被其他项目使用的程序。");
   const downloadsDir = stagingDir || paths.runtimeDownloadsDir;
   mkdirSync(downloadsDir, { recursive: true });
   const archivePath = join(downloadsDir, `fingerprint-chromium-${build.version}-${build.platform}-${build.arch}.${build.archiveExtension}`);
@@ -47,40 +48,25 @@ async function installVerified({ confirm, stagingDir }) {
     renameSync(tempArchive, archivePath);
   }
   const installDir = paths.fingerprintDir;
-  rmSync(join(downloadsDir, `fingerprint-${build.version}.extracting`), { recursive: true, force: true });
-  rmSync(`${installDir}.extracting`, { recursive: true, force: true });
-  rmSync(`${installDir}.ready`, { recursive: true, force: true });
-  rmSync(installDir, { recursive: true, force: true });
-  mkdirSync(installDir, { recursive: true });
+  const stage = `${installDir}.extracting`;
+  rmSync(stage, { recursive: true, force: true });
+  mkdirSync(stage, { recursive: true });
   try {
-    await extractBuild(build, archivePath, installDir);
-    const extractedExecutable = findExecutable(installDir);
+    await extractBuild(build, archivePath, stage);
+    const extractedExecutable = findExecutable(stage);
     if (!extractedExecutable) throw new Error(`archive extracted but ${executableName()} was not found`);
-    const executable = relative(installDir, extractedExecutable).replaceAll("\\", "/");
+    const executable = relative(stage, extractedExecutable).replaceAll("\\", "/");
     if (!executable || executable === ".." || executable.startsWith("../") || executable.startsWith("/")) throw new Error("browser executable escaped its runtime directory");
-    writeFileSync(join(installDir, "pinory-build.json"), JSON.stringify({ version: build.version, sha256: actual, platform: build.platform, installedAt: new Date().toISOString() }));
-    writeFileSync(join(installDir, ".pinory-runtime.json"), JSON.stringify({ language: "fingerprint-chromium", version: build.version,
+    writeFileSync(join(stage, "pinory-build.json"), JSON.stringify({ version: build.version, sha256: actual, platform: build.platform, installedAt: new Date().toISOString() }));
+    writeFileSync(join(stage, ".pinory-runtime.json"), JSON.stringify({ language: "fingerprint-chromium", version: build.version,
       platform: build.platform, arch: build.arch, executable }) + "\n");
-  } catch (error) {
-    try { rmSync(installDir, { recursive: true, force: true }); } catch { /* Preserve the original installation error. */ }
-    throw error;
-  }
-  assertFingerprintIdle();
+    // Each release has its own directory. Publishing this new version does
+    // not alter executable files used by browsers running an older version.
+    publishBrowserDirectory(stage, installDir);
+  } finally { rmSync(stage, { recursive: true, force: true }); }
   const executable = discoverFingerprint();
   if (!executable || !existsSync(executable)) throw new Error(`archive extracted but ${executableName()} was not found`);
   return { installed: true, path: executable, reused: false, version: build.version, previousVersion, sha256: actual };
-}
-
-function assertFingerprintIdle() {
-  const usersDir = paths.fingerprintUsersDir;
-  if (existsSync(usersDir)) for (const file of readdirSync(usersDir)) {
-    try { const user = JSON.parse(readFileSync(join(usersDir, file), "utf8")); if (isProcessAlive(user.pid)) throw new Error(`fingerprint-chromium is in use (PID ${user.pid}); finish its browser task before updating`); }
-    catch (error) { if (error.message.includes("is in use")) throw error; }
-  }
-  try {
-    const registry = JSON.parse(readFileSync(paths.runtimesFile, "utf8"));
-    for (const runtime of Object.values(registry.runtimes ?? {})) if (runtime.mode === "fingerprint" && isProcessAlive(runtime.pid)) throw new Error("fingerprint-chromium has an active browser task; update after it finishes");
-  } catch (error) { if (error.message.includes("active browser task")) throw error; }
 }
 
 async function downloadBuild(build, outputPath) {

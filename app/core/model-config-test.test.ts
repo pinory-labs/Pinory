@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { testProviderModel, type TestProviderModelInput } from "./model-config.ts";
+import { testProviderModel, type TestProviderModelInput } from "./model-connection-probe.ts";
 
 test("model test uses the selected Chat Completions API and probes strict tools", async () => {
   let requestUrl = "";

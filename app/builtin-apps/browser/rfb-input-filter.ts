@@ -5,7 +5,8 @@ export class RfbClientFilter {
   private buffer = Buffer.alloc(0);
   private handshakeLeft = 14;
   private readonly allowInput: () => boolean;
-  constructor(allowInput: () => boolean) { this.allowInput = allowInput; }
+  private readonly onInput: () => void;
+  constructor(allowInput: () => boolean, onInput: () => void = () => {}) { this.allowInput = allowInput; this.onInput = onInput; }
   feed(chunk: Buffer): Buffer {
     this.buffer = Buffer.concat([this.buffer, chunk]);
     const output: Buffer[] = [];
@@ -20,7 +21,8 @@ export class RfbClientFilter {
       const length = this.messageLength();
       if (length === undefined || this.buffer.length < length) break;
       const message = this.buffer.subarray(0, length); this.buffer = this.buffer.subarray(length);
-      if (!inputTypes.has(message[0]!) || this.allowInput()) output.push(message);
+      if (!inputTypes.has(message[0]!)) output.push(message);
+      else if (this.allowInput()) { this.onInput(); output.push(message); }
     }
     return Buffer.concat(output);
   }

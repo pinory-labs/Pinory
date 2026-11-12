@@ -1,5 +1,7 @@
 import type { ExtensionDataScope, ExtensionInstallationScope } from "./extension-scope.ts";
 
+export const APP_WORKER_IDLE_MS = 5 * 60_000;
+
 export type ExtensionKind = "app" | "plugin";
 export type ExtensionPrincipal = { kind: ExtensionKind; id: string; label?: string };
 export type ExtensionServiceDeclaration = {

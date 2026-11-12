@@ -15,7 +15,7 @@ import { createProjectPrincipal } from "../core/security/project-principal.ts";
 import { isBundledInstallation, markBuiltin } from "../core/builtin-trust.ts";
 import type { Capability } from "../core/security/types.ts";
 import { withExtensionExecutionPolicyChange } from "../core/extension-module-host.ts";
-import { stopProjectExtensionServices, scheduleProjectEntryServices } from "./plugin-supervisor.ts";
+import { stopProjectExtensionServices, scheduleProjectEntryServices } from "../core/extension-service-supervisor.ts";
 
 /** Called only after host authentication and opaque-frame checks. No authority-setting
  * operation is exported through an extension's business or Host API. */

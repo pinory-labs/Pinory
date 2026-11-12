@@ -61,6 +61,8 @@ runtime/
 
 所有随 Pinory 管理的运行程序使用同一目录格式：`runtime/<名称>/<版本>/<系统>-<架构>/`。例如 Node 为 `runtime/node/22.21.1/win32-x64/`，Python 为 `runtime/python/3.12.15/win32-x64/`，Bash 为 `runtime/bash/5.3.20/win32-x64/`；搜索工具和浏览器也按此方式放置，不同系统、架构或版本互不覆盖。每个程序目录包含 `.pinory-runtime.json`，写明名称、版本和目标平台。`runtime/commands` 是稳定的命令入口，不是某个语言版本。宿主临时工作放在 `PINORY_HOME/runtime-home/Temp`，不放进解释器目录；扩展仍使用自己获分配的临时目录。Git 不随 Pinory runtime 提供，Git 功能使用系统 PATH 中的 Git。
 
+浏览器也只通过上述清单发现受管程序，不回退执行平铺的 `browsers/<名称>/chrome`。普通浏览器使用 Google 官方 Chrome for Testing 稳定版（Chromium 内核），目录填写实际浏览器版本，独立于开发测试用的 Playwright；主动安装或更新时才查询官方 Stable 渠道。指纹浏览器使用 App 固定发布版本和预期 SHA-256。包内可执行文件保留上游归档的子目录，由清单指定相对位置。浏览器使用锁、Profile 和账号配置属于 App 数据，不能放入程序目录。浏览器 App 的安装、更新入口要求本机模式及共享 runtime 写入权限，不向无权限项目开放私有安装回退；复用现有程序不需要安装权限，详见[浏览器 App](browser.md)。这不改变一般扩展在自己依赖目录内按权限准备环境的合同。
+
 启动器、Core、Agent、App、插件、Skill 与容器 Worker 共用运行时清单和选择器。Windows 启动脚本在 JavaScript 可运行前只找一个兼容 Node 来引导；启动后由同一解析器选择并切换到实际使用的最高兼容版本。显式 `PINORY_NODE` 覆盖仍优先。Agent shell 的 `node` 使用启动 Pinory 的 Node；沙箱使用为该沙箱选择并挂载的 Node。App、插件与 Skill 的 Node/Python 命令通过同一解析器选择最高兼容版本。缺少时按权限下载到对应版本目录；已安装程序以只读方式供项目使用。不会从未版本化的 `runtime/node`、`runtime/python` 或 `runtime/bash` 根目录回退查找。
 
 Agent 的 `python`、`python3`、`pip`、`pip3`、`go`、`cargo`、`rustc`、`rustdoc` 通过 `runtime/commands` 的按需入口使用同一解析器。版本化环境不全部加入公共 PATH，每次操作只把选中的工具目录加入自己的环境。其它语言可通过 `pinory-runtime <language> ...` 使用 `runtime/catalog/<language>.json` 中的环境声明；不自动借用不明来源的系统解释器，已安装的系统环境可用 `executable` 明确指定。

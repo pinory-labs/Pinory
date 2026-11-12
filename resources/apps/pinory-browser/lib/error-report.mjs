@@ -1,4 +1,5 @@
 import { evaluate } from "./cdp.mjs";
+import { runtimeFailureContext } from "./runtime-diagnostics.mjs";
 
 const MAX_TEXT = 500;
 const MAX_SELECTOR = 500;
@@ -35,6 +36,14 @@ export function formatToolError(report) {
     `阶段：${phaseLabel(report.phase)}`
   ];
   if (report.session) lines.push(`会话：${report.session}`);
+  if (report.launchSettingsDifferences?.length) lines.push(`启动差异：${report.launchSettingsDifferences.map(item =>
+    "running" in item ? `${item.field} 当前 ${JSON.stringify(item.running)}，请求 ${JSON.stringify(item.requested)}` : `${item.field} 已变更`).join("；")}`);
+  if (report.browserRuntime) {
+    const runtime = report.browserRuntime;
+    lines.push(`运行环境：${runtime.platform}${runtime.version ? `，Chromium ${runtime.version}` : ""}${runtime.processAlive === undefined ? "" : runtime.processAlive ? "，浏览器主进程仍在运行" : "，浏览器主进程已退出"}`);
+    if (runtime.knownIssue) lines.push(`已知内核问题：${runtime.knownIssue.message} ${runtime.knownIssue.url}`);
+  }
+  if (report.sessionRetained) lines.push("浏览器会话已保留，可查看崩溃状态；未重新加载网页或重放任务。");
   if (report.accountLookup) {
     const lookup = report.accountLookup;
     lines.push(`账号查找：${lookup.accountId}；请求范围：${lookup.requestedScope ?? "自动"}；已查找：${lookup.searchedScopes.join(", ") || "无可用层"}`);
@@ -77,8 +86,11 @@ export function formatToolError(report) {
 }
 
 async function buildToolErrorReport(error, { tool, args = {}, manager } = {}) {
+  if (error && !error.browserRuntime && manager && args?.session && inferPhase(error, String(error.code), tool) === "browser_runtime") {
+    try { error.browserRuntime = runtimeFailureContext(manager.get(args.session)); } catch { /* The session may already be gone. */ }
+  }
   const report = buildToolErrorReportSync(error, { tool, args });
-  if (report.phase === "account_resolution") return report;
+  if (["account_resolution", "account_configuration", "browser_discovery", "browser_installation", "profile_ownership", "session_selection", "background_job"].includes(report.phase)) return report;
   const page = report.page ?? await readPageContext(manager, args?.session);
   if (page) report.page = page;
   return report;
@@ -93,13 +105,16 @@ function buildToolErrorReportSync(error, { tool, args = {} } = {}) {
     tool: safeIdentifier(tool),
     session: safeIdentifier(args?.session),
     code,
-    phase: inferPhase(error, code),
+    phase: inferPhase(error, code, tool),
     message,
     error: message,
     ...(typeof error?.cdpPath === "string" && /^\/json\/(?:list|version)$/.test(error.cdpPath) ? { cdpPath: error.cdpPath } : {}),
     ...(typeof error?.networkCode === "string" && /^[A-Z0-9_]{1,80}$/i.test(error.networkCode) ? { networkCode: error.networkCode.toUpperCase() } : {}),
     ...(Number.isInteger(error?.httpStatus) && error.httpStatus >= 100 && error.httpStatus <= 599 ? { httpStatus: error.httpStatus } : {}),
     ...(typeof error?.method === "string" ? { cdpMethod: safeIdentifier(error.method) } : {}),
+    ...(error?.sessionRetained === true ? { sessionRetained: true } : {}),
+    ...(Array.isArray(error?.launchSettingsDifferences) ? { launchSettingsDifferences: sanitizeLaunchDifferences(error.launchSettingsDifferences) } : {}),
+    ...(error?.browserRuntime ? { browserRuntime: sanitizeBrowserRuntime(error.browserRuntime) } : {}),
     ...(error?.operationMayHaveCompleted === true ? { operationMayHaveCompleted: true } : {}),
     ...(typeof error?.runId === "string" && /^[a-f0-9]{32}$/.test(error.runId) ? { runId: error.runId } : {}),
     ...(Number.isSafeInteger(error?.completedSteps) && error.completedSteps >= 0 ? { completedSteps: error.completedSteps } : {}),
@@ -111,6 +126,13 @@ function buildToolErrorReportSync(error, { tool, args = {} } = {}) {
       requestedScope: ["project", "global"].includes(error.accountLookup.requestedScope) ? error.accountLookup.requestedScope : null,
       searchedScopes: Array.isArray(error.accountLookup.searchedScopes) ? [...new Set(error.accountLookup.searchedScopes.filter(scope => ["project", "global"].includes(scope)))].slice(0, 2) : []
     } } : {}),
+    ...(code === "BROWSER_PROGRAM_UNAVAILABLE" && error?.browserDiscovery ? { browserDiscovery: {
+      status: safeIdentifier(error.browserDiscovery.status),
+      platform: safeIdentifier(error.browserDiscovery.platform),
+      arch: safeIdentifier(error.browserDiscovery.arch),
+      requiredVersion: safeIdentifier(error.browserDiscovery.requiredVersion),
+      checked: (error.browserDiscovery.checked ?? []).slice(0, 8).map(item => ({ path: cleanText(item.path, 400), status: safeIdentifier(item.status) }))
+    } } : {}),
     ...(error?.workflowStep ? { workflowStep: sanitizeWorkflowStep(error.workflowStep) } : {}),
     ...(error?.workflowPage ? { page: sanitizeFailurePage(error.workflowPage) } : {}),
     ...(Array.isArray(error?.locatorDiagnostics) ? { locatorDiagnostics: sanitizeLocatorDiagnostics(error.locatorDiagnostics) } : {}),
@@ -120,6 +142,37 @@ function buildToolErrorReportSync(error, { tool, args = {} } = {}) {
   };
   report.suggestion = failureSuggestion(report);
   return report;
+}
+
+function sanitizeBrowserRuntime(value) {
+  const issue = value.knownIssue;
+  return {
+    platform: ["win32", "linux", "darwin"].includes(value.platform) ? value.platform : "unknown",
+    ...(typeof value.version === "string" && /^\d+\.\d+\.\d+\.\d+$/.test(value.version) ? { version: value.version } : {}),
+    ...(["fingerprint", "chrome", "attached"].includes(value.mode) ? { mode: value.mode } : {}),
+    ...(typeof value.processAlive === "boolean" ? { processAlive: value.processAlive } : {}),
+    ...(issue?.id === "fingerprint-150-canvas-readback" ? { knownIssue: {
+      id: issue.id, message: "当前指纹内核存在 Canvas 像素读取崩溃的上游缺陷；此提示不代替本次崩溃的原生诊断。",
+      url: "https://github.com/adryfish/fingerprint-chromium/issues/104"
+    } } : {})
+  };
+}
+
+function sanitizeLaunchDifferences(value) {
+  const fields = new Set(["accountId", "accountScope", "profileName", "mode", "headed", "viewport", "browserPath", "proxyServer", "proxyRef", "locale", "timezone", "fingerprintSeed", "fingerprintPlatform", "hardwareConcurrency", "disableSpoofing", "allowedDomains", "interactionMode"]);
+  const visible = new Set(["mode", "locale", "timezone", "fingerprintPlatform", "interactionMode"]);
+  const cleanValue = (field, item) => {
+    if (field === "headed") return typeof item === "boolean" ? item : null;
+    if (field === "hardwareConcurrency") return Number.isInteger(item) && item > 0 && item <= 256 ? item : null;
+    if (field === "viewport") return Number.isInteger(item?.width) && Number.isInteger(item?.height)
+      ? { width: Math.min(7680, Math.max(320, item.width)), height: Math.min(4320, Math.max(240, item.height)) } : null;
+    if (field === "disableSpoofing") return Array.isArray(item) ? [...new Set(item.filter(part => ["canvas", "gpu", "audio", "font", "clientrects"].includes(part)))] : null;
+    return visible.has(field) ? cleanText(item, 100) : undefined;
+  };
+  return value.slice(0, fields.size).filter(item => fields.has(item?.field)).map(item => {
+    const running = cleanValue(item.field, item.running), requested = cleanValue(item.field, item.requested);
+    return { field: item.field, ...(running !== undefined && requested !== undefined ? { running, requested } : {}) };
+  });
 }
 
 function sanitizeFailurePage(page) {
@@ -156,7 +209,7 @@ async function readPageContext(manager, session) {
     title: cleanText(runtime.target?.title, 200),
     frame: runtime.activeFrameLocator ? cleanText(JSON.stringify(runtime.activeFrameLocator), 300) : "main"
   };
-  if (runtime.connection && !runtime.connection.isCrashed?.()) {
+  if (runtime.connection?.socket && !runtime.connection.isCrashed?.() && !runtime.browser?.connectionFailed) {
     try {
       const current = await evaluate(runtime.connection, "({ url: location.href, title: document.title })", { timeoutMs: 500 });
       if (current?.url) page.url = safeUrl(current.url);
@@ -168,8 +221,14 @@ async function readPageContext(manager, session) {
   return Object.fromEntries(Object.entries(page).filter(([, value]) => value));
 }
 
-function inferPhase(error, code) {
+function inferPhase(error, code, tool) {
+  if (["BROWSER_SESSION_BUSY", "BROWSER_SESSION_CONFIGURATION_MISMATCH", "BROWSER_PROFILE_CONFIGURATION_MISMATCH"].includes(code)) return "session_selection";
+  if (code === "BROWSER_JOB_OWNER_UNAVAILABLE") return "background_job";
+  if (code === "BROWSER_PROFILE_BUSY") return "profile_ownership";
+  if (code === "BROWSER_UPDATE_UNAVAILABLE" || ["browser_install", "fingerprint_install"].includes(tool)) return "browser_installation";
   if (code === "BROWSER_ACCOUNT_NOT_CONFIGURED") return "account_resolution";
+  if (["BROWSER_ACCOUNT_INVALID", "BROWSER_GLOBAL_ACCOUNT_READ_ONLY"].includes(code)) return "account_configuration";
+  if (code === "BROWSER_PROGRAM_UNAVAILABLE") return "browser_discovery";
   if (code === "BROWSER_PAGE_CRASHED") return "browser_runtime";
   if (["BROWSER_PAGE_EVALUATION_FAILED", "CDP_CONNECTION_FAILED", "CDP_CONNECTION_CLOSED", "CDP_SEND_FAILED", "CDP_PROTOCOL_ERROR"].includes(code)) return "browser_runtime";
   if (["CDP_HTTP_REQUEST_FAILED", "CDP_HTTP_STATUS", "CDP_HTTP_INVALID_JSON"].includes(code)) return "browser_runtime";
@@ -185,6 +244,17 @@ function inferPhase(error, code) {
 }
 
 function failureSuggestion(report) {
+  if (report.code === "BROWSER_SESSION_BUSY") return "同一会话已有打开请求执行中，请等待其结果，不并发导航或重复提交。";
+  if (report.code === "BROWSER_SESSION_CONFIGURATION_MISMATCH") return "当前会话使用了不同的账号或启动设置；沿用当前身份，或明确选择新的会话。不会切换账号、覆盖原会话或重放操作。";
+  if (report.code === "BROWSER_PROFILE_CONFIGURATION_MISMATCH") return "同账号可并发使用独立标签页，但共享一个浏览器进程。省略 headed、viewport 可沿用当前进程；显式启动要求的差异见上方。指纹、代理或程序设置变更需结束该 Profile 的所有会话后重新启动，不能只换会话名。关闭 App 界面不等于停止后台浏览器；不会强停其他任务、切换 Profile 或重放业务。";
+  if (report.code === "BROWSER_JOB_OWNER_UNAVAILABLE") return "任务属于另一运行中或归属尚未确认的 Worker，未取消或标记中断；通过原运行环境管理该任务。";
+  if (report.code === "BROWSER_PROFILE_BUSY") return "该账号的 Profile 暂不能被另一个浏览器进程打开。同一项目的会话应复用项目浏览器服务；跨项目并行请使用各自的项目账号。先核实占用实例，不删除锁、不强制关闭其他会话，也不重放业务。";
+  if (report.code === "BROWSER_PAGE_CRASHED" && report.sessionRetained) return "当前页面的渲染进程已崩溃，会话和 Profile 仍保留；无需重新 browser_launch。可查看画面与 browser_events，确认业务状态后明确导航或新开标签。不会自动刷新、重放或修改指纹策略。当前内核有 Canvas 已知问题时，可由用户选择 Canvas 使用运行环境真实值，再停止并启动该账号使策略生效。";
+  if (report.code === "BROWSER_UPDATE_UNAVAILABLE") return "无法查询官方稳定渠道。检查网络后再主动更新；已安装程序可继续使用，无需重装或重放网页任务。";
+  if (report.phase === "browser_installation") return "浏览器安装准备失败；按原始错误检查下载网络、解压工具、平台依赖及 runtime 权限。准备未完成不会发布新版本；无需检查页面定位器或重放业务。";
+  if (report.code === "BROWSER_ACCOUNT_INVALID") return "修正账号参数后重新保存。新建指纹账号省略 fingerprintSeed 会自动生成并保存；已有账号省略时保留原 seed。无需启动浏览器、探测页面或安装程序。";
+  if (report.code === "BROWSER_GLOBAL_ACCOUNT_READ_ONLY") return "全局账号可继续使用；修改全局配置需要本机模式权限，也可创建独立的项目账号。";
+  if (report.code === "BROWSER_PROGRAM_UNAVAILABLE") return "先检查 browser_environment 返回的当前执行平台、路径与发现诊断。发现现有程序时先验证版本和权限，通过账号 browserPath 使用已验证的程序，或由有权限者整理到规范 runtime 目录；宿主已有程序但隔离环境不可见时检查挂载。只有确认确实缺少才安装，不自动下载或重放业务。";
   if (report.code === "BROWSER_ACCOUNT_NOT_CONFIGURED") return "当前查找范围内未找到指定账号，浏览器尚未启动。这是账号登记查找失败，不是浏览器进程故障。显式 accountScope 只查指定层，不代表执行模式；先核对任务原定参数，不自动切换范围、创建账号或重放业务。";
   if (report.code === "BROWSER_PAGE_CRASHED") return "当前页面的渲染进程已崩溃；账号数据仍保留。确认业务执行情况后，可明确导航或新开标签页尝试恢复。若新页面也无法响应，应先停止受影响的浏览器任务，再处理共享浏览器环境。不会自动刷新、重新登录、重放业务动作或重启其他会话共用的浏览器。";
   if (report.code === "BROWSER_PAGE_EVALUATION_FAILED") return "浏览器已响应，但页面脚本执行时报错；这不是定位器未命中。先查看当前页面和事件，确认站点页面自身的状态后，再决定是否继续。";
@@ -374,12 +444,18 @@ function positiveInteger(value) {
 
 function phaseLabel(phase) {
   return {
+    session_selection: "会话选择",
+    background_job: "后台任务归属",
     account_resolution: "账号查找",
+    account_configuration: "账号配置",
+    browser_discovery: "浏览器程序发现",
+    browser_installation: "浏览器安装与更新",
     resolve_locator: "定位器解析",
     actionability: "元素可交互性检查",
     postcondition: "动作结果验证",
     wait: "等待页面状态",
     browser_runtime: "浏览器运行时",
+    profile_ownership: "账号 Profile 归属",
     timeout: "超时",
     cancellation: "取消",
     action: "执行动作"

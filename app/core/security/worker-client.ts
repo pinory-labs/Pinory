@@ -154,6 +154,7 @@ export class RunnerWorker {
     return this.disconnectedError();
   }
   get pid(): number | undefined { return this.managed.processPid ?? this.managed.child.pid; }
+  get processControl() { return this.managed.control; }
   get nativeSources() { return this.managed.nativeSources; }
   static async start(broker: CapabilityBroker, authorization: AuthorizedExecution, plan: WorkerPlan, handler: RpcHandler): Promise<RunnerWorker> {
     const constraints = { ...authorization.result.snapshot.effectiveConstraints, runner: plan.backend };

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { authorizeExecutionAsync, evaluateExecutionRequest, resolveExecutionContext } from "./execution-policy.ts";
 import { agentDir, resourcesDir, resourceExtensionsDir } from "./paths.ts";
@@ -29,8 +29,16 @@ function fixture(t: test.TestContext, scope: "project" | "global" = "project") {
   mkdirSync(join(project, ".pi"), { recursive: true });
   writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({ apps: { entries: { [id]: { enabled: true } } } }));
   writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
-  t.after(async () => { if (testSupervisorImage) await projectContainers.removeProject(project); await flushSecurityAuditLogs(); clearSecurityRuntime(project); rmSync(root, { recursive: true, force: true }); if (scope === "global") rmSync(pkg, { recursive: true, force: true }); });
-  return { root, project, pkg, id };
+  const fixture = { root, project, pkg, id, usesContainer: false };
+  t.after(async () => {
+    try { if (fixture.usesContainer) await projectContainers.removeProject(project); }
+    finally {
+      await flushSecurityAuditLogs(); clearSecurityRuntime(project);
+      rmSync(root, { recursive: true, force: true });
+      if (scope === "global") rmSync(pkg, { recursive: true, force: true });
+    }
+  });
+  return fixture;
 }
 
 test("global installed code reads stay read-only for Agent, user inspect and App", async t => {
@@ -101,12 +109,14 @@ test("verified MCP package cwd is executable without widening business roots", a
     skip: testSupervisorImage && getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available)
       ? false : "Set PINORY_TEST_SUPERVISOR_IMAGE and configure an isolated Runner to execute a real container test"
   }, async () => {
+    f.usesContainer = true;
     const plan = await prepareExtensionCommand({ projectDir: f.project, extensionId: plugin, extensionKind: "plugin",
       packageRoot: packagePath, command: "node", args: ["-e", "process.stdout.write(process.cwd())"], cwd: packagePath, authorization });
     const result = await new ExecutionRunner(getSecurityRuntime(f.project).broker).run(extensionExecutionRequest(plan));
     assert.equal(result.code, 0, result.stderr);
-    const expected = plan.env.PINORY_PROJECT_DIR!.replaceAll("\\", "/") + "/" + relative(f.project, packagePath).replaceAll("\\", "/");
-    assert.equal(result.stdout.replaceAll("\\", "/").toLowerCase(), expected.toLowerCase());
+    const packageMount = plan.readOnlyMounts.find(mount => resolve(mount.source) === resolve(packagePath));
+    assert.ok(packageMount, "the verified package must have an execution-owned read-only mount");
+    assert.equal(result.stdout.replaceAll("\\", "/"), packageMount.target.replaceAll("\\", "/"));
   });
   await assert.rejects(authorize({ ...request, constraints: { cwd: resourceExtensionsDir } }), /工作目录/);
   const packageWrite = { ...request, capability: "file-write" as const, resourceKind: "path" as const, resource: join(packagePath, "runtime.mjs") };

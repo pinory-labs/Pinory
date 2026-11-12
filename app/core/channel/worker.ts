@@ -10,6 +10,7 @@ import { assertPathAllowedByDirectoryRestriction } from "../directory-guard.ts";
 import { runWithChannelTurnContext } from "./context.ts";
 import type { ChannelAttachment, ChannelReply } from "./index.ts";
 import { inProjectAgent } from "../project-agents.ts";
+import { installBuiltinBrowserService } from "../../builtin-apps/browser/host-port.ts";
 
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
@@ -27,6 +28,7 @@ type ChannelWorkerRequest = {
 const thinkingLevels = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 async function main(): Promise<void> {
+  installBuiltinBrowserService();
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   let queue = Promise.resolve();
 

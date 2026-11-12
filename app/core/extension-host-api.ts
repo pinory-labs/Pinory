@@ -1,41 +1,41 @@
-import { createFilePaths, extensionDataReferenceMounts } from "../../resources/extension-runtime/file-paths.ts";
-import { getBackgroundServiceHandle, startBackgroundService, stopBackgroundService, stopBackgroundServices } from "./background-service-host.ts";
-import { appendChannelRun, channelDataDir, channelMessageKey, claimMessageForProcessing, parseChannelSlashCommand, readChannelNotificationTarget, registerChannelNotifyHandler, resetChannelSession, runChannelReply, runChannelCompact, runChannelTextReply, sendChannelNotification, shutdownChannelReplyWorkers, unregisterChannelNotifyHandler, writeChannelNotificationTarget } from "./channel/index.ts";
-import { getChannelTurnContext } from "./channel/context.ts";
-import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
-import { agentDir, globalModelsFile } from "./paths.ts";
-import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
-import { findExtensionResource, indexedExtensionResources } from "./extension-index.ts";
+import { createFilePaths,extensionDataReferenceMounts } from "../../resources/extension-runtime/file-paths.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
+import { getBackgroundServiceHandle,startBackgroundService,stopBackgroundService,stopBackgroundServices } from "./background-service-host.ts";
+import { browserService } from "./browser-service-port.ts";
+import { getChannelTurnContext } from "./channel/context.ts";
+import { appendChannelRun,channelDataDir,channelMessageKey,claimMessageForProcessing,parseChannelSlashCommand,readChannelNotificationTarget,registerChannelNotifyHandler,resetChannelSession,runChannelCompact,runChannelReply,runChannelTextReply,sendChannelNotification,shutdownChannelReplyWorkers,unregisterChannelNotifyHandler,writeChannelNotificationTarget } from "./channel/index.ts";
+import { discoverExtensionResources,extensionConfigState } from "./extension-discovery.ts";
+import { resolveHostExtensionPaths } from "./extension-file-service.ts";
+import { findExtensionResource,indexedExtensionResources } from "./extension-index.ts";
+import { isSameOrInsideDirectory,pathKey } from "./path-utils.ts";
+import { agentDir,globalModelsFile } from "./paths.ts";
 
 
-import { currentSecurityContext } from "./security/context.ts";
-import { workspaceAccess } from './workspace-access.ts';
-import { parseSharedFileReference } from '../../resources/extension-runtime/file-references.mjs';
-import { readProjectRuntimeSettings } from './project-settings.ts';
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
+import { readProjectRuntimeSettings } from './project-settings.ts';
+import { currentSecurityContext } from "./security/context.ts";
 import { ExecutionRunner } from "./security/runner.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 
-import { createMcpConnection } from "./mcp-client.ts";
 import { createExtensionDataDirectories } from "./extension-data-context.ts";
+import { createMcpConnection } from "./mcp-client.ts";
 
-import { secretUnlocks } from "./secret-unlock.ts";
-import { listProjects } from "./project-store.ts";
 import { randomUUID } from "node:crypto";
-import { extensionExecutionRequest, prepareExtensionCommand } from "./extension-environment.ts";
+import { controlPlane } from "./control-plane/index.ts";
+import { extensionExecutionRequest,prepareExtensionCommand } from "./extension-environment.ts";
 import { readRuntimeEnvironment } from "./plugin-manifest.ts";
+import { secretUnlocks } from "./secret-unlock.ts";
 import { userInputs } from "./user-input.ts";
 
-import { platformCapabilities } from "./platform-capabilities.ts";
-import { notifyExtensionDataChanged } from "./extension-data-events.ts";
-import { updatePlatformActivity, listPlatformActivity, markPlatformActivityRead, cancelPlatformActivity } from "./platform-activity.ts";
 import type { PlatformOwner } from "../../resources/extension-runtime/platform-contract.ts";
+import { notifyExtensionDataChanged } from "./extension-data-events.ts";
+import { cancelPlatformActivity,listPlatformActivity,markPlatformActivityRead,updatePlatformActivity } from "./platform-activity.ts";
+import { platformCapabilities } from "./platform-capabilities.ts";
 
 
 
-import type { PinoryHostApi, PinoryHostApiRegistry } from '../../resources/extension-runtime/host-api-contract.ts';
-export type { PinoryHostApi, PinoryHostApiRegistry, ExtensionProjectServiceStartRequest, ExtensionProjectServiceStopRequest, ExtensionServerApiRequest, ExtensionServerApiHandler, SecurityCommandRequest, SecurityCommandResult, SecurityCommandHandle } from '../../resources/extension-runtime/host-api-contract.ts';
+import type { PinoryHostApi,PinoryHostApiRegistry } from '../../resources/extension-runtime/host-api-contract.ts';
+export type { ExtensionProjectServiceStartRequest,ExtensionProjectServiceStopRequest,ExtensionServerApiHandler,ExtensionServerApiRequest,PinoryHostApi,PinoryHostApiRegistry,SecurityCommandHandle,SecurityCommandRequest,SecurityCommandResult } from '../../resources/extension-runtime/host-api-contract.ts';
 
 declare global {
   var __pinoryExtensionHostApi: PinoryHostApiRegistry | undefined;
@@ -65,7 +65,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
   };
   const activityOwner = (): PlatformOwner => {
     available();
-    const project = listProjects().find(item => pathKey(item.path) === pathKey(cwd));
+    const project = controlPlane().projects.findByPath(cwd);
     if (!project) throw new Error("工作所属项目已不存在");
     return {projectId:project.id,packageId:options.extensionId,kind:extensionKind};
   };
@@ -119,28 +119,11 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
         const signal=context?.signal&&input.signal?AbortSignal.any([context.signal,input.signal]):context?.signal??input.signal;
         return (await import('./workspace-files.ts')).uploadWorkspaceFile(cwd,{...input,signal},authorizeExtensionExecution,{source:extensionKind,extensionId:options.extensionId,extensionKind,extensionAgentDir:agentDir,extensionInstallationScope:resource.scope,extensionDataScopes:resource.manifest.dataScopes??['project'],chain:[...(context?.chain??[{kind:'project' as const,id:cwd}]),{kind:extensionKind,id:options.extensionId}]});
       },
-      path: async input => {
-        if (!input || (input.direction !== "native" && input.direction !== "reference") || !Array.isArray(input.paths)
-          || input.paths.length > 1000 || input.paths.some(path => typeof path !== "string")) throw new Error("Invalid extension file path request");
-        const paths = extensionFilePaths();
-        return { paths: await Promise.all(input.paths.map(async path => {
-          if (parseSharedFileReference(path) && input.direction === 'native') {
-            available();
-            if (readProjectRuntimeSettings(cwd).executionMode !== 'host-unrestricted')
-              throw Object.assign(new Error('Native shared paths must be requested from the bound execution'), { code: 'SOURCE_UNSUPPORTED' });
-            const original = workspaceAccess.resolveFileReference(cwd, path, true);
-            await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, extensionId: options.extensionId, extensionKind,
-              capability: 'file-read', resourceKind: 'path', resource: original, operation: 'files.path.native' });
-            return original;
-          }
-          if (input.direction === 'reference' && readProjectRuntimeSettings(cwd).executionMode === 'host-unrestricted') {
-            const hostPath = paths.hostPath(path);
-            return workspaceAccess.fileReference(cwd, hostPath, { extensionId: options.extensionId, extensionKind });
-          }
-          const hostPath = paths.hostPath(path);
-          return input.direction === "native" ? paths.nativePath(hostPath) : paths.referencePath(hostPath);
-        })) };
-      },
+      path: input => resolveHostExtensionPaths({
+        projectDir: cwd, extensionId: options.extensionId, extensionKind,
+        filePaths: extensionFilePaths, hostFilesystem: readProjectRuntimeSettings(cwd).executionMode === 'host-unrestricted',
+        authorize: authorizeExtensionExecution
+      }, input),
       request: async input => {
       void api.data;
       const resource=available();
@@ -170,7 +153,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     get data() { return createExtensionDataDirectories({ projectDir: cwd, extensionId: options.extensionId, extensionKind }); },
     interaction: { request: async value => {
       available();
-      const project = listProjects().find(item => pathKey(item.path) === pathKey(cwd));
+      const project = controlPlane().projects.findByPath(cwd);
       if (!project) throw new Error("Input request project is unavailable");
       const context = currentSecurityContext();
       if (value.sessionId && context?.sessionId && value.sessionId !== context.sessionId) throw new Error("Input request belongs to another session");
@@ -180,7 +163,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       const resource = available();
       if (!/^[a-z][a-z0-9-]{0,63}$/.test(value.scope)) throw new Error("Invalid Secret Provider unlock scope");
       if (resource?.manifest.secretProvider?.provider !== value.provider) throw new Error("Extension does not own this Secret Provider");
-      const project = listProjects().find(item => pathKey(item.path) === pathKey(cwd));
+      const project = controlPlane().projects.findByPath(cwd);
       if (!project) throw new Error("Secret unlock project is unavailable");
       const context = currentSecurityContext();
       if (value.sessionId && context?.sessionId && value.sessionId !== context.sessionId) throw new Error("Secret unlock belongs to another session");
@@ -323,33 +306,12 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
         });
       }
     },
-    browser: { call: async (name, args, callOptions) => {
-      const { browserCall } = await import("../builtin-apps/browser/service.ts");
-      const context = currentSecurityContext();
-      if (callOptions?.sessionId && context?.sessionId && callOptions.sessionId !== context.sessionId) throw new Error("Browser call belongs to another session");
-      return browserCall(cwd, name, args, { extensionId: options.extensionId, extensionKind, sessionId: context?.sessionId ?? callOptions?.sessionId, taskId: callOptions?.taskId ?? context?.taskId }, { signal: callOptions?.signal ?? context?.signal, onprogress: callOptions?.onprogress });
-    },
-      panel: async (action, viewerId, payload, callOptions) => {
-        const { browserPanel } = await import("../builtin-apps/browser/panel.ts");
-        return browserPanel(cwd, { extensionId: options.extensionId, extensionKind, connectionId: currentSecurityContext()?.appConnectionId }, action, viewerId, payload, callOptions?.signal ?? currentSecurityContext()?.signal);
-      },
-      openDisplay: async ticket => {
-        const { openBrowserDisplay } = await import("../builtin-apps/browser/panel.ts");
-        return openBrowserDisplay(cwd, { extensionId: options.extensionId, extensionKind, connectionId: currentSecurityContext()?.appConnectionId }, ticket, currentSecurityContext()?.signal);
-      },
-      readDisplay: async id => {
-        const { readBrowserDisplay } = await import("../builtin-apps/browser/panel.ts");
-        return readBrowserDisplay(cwd, { extensionId: options.extensionId, extensionKind, connectionId: currentSecurityContext()?.appConnectionId }, id, currentSecurityContext()?.signal);
-      },
-      writeDisplay: async (id, data) => {
-        const { writeBrowserDisplay } = await import("../builtin-apps/browser/panel.ts");
-        await writeBrowserDisplay(cwd, { extensionId: options.extensionId, extensionKind, connectionId: currentSecurityContext()?.appConnectionId }, id, data, currentSecurityContext()?.signal);
-      },
-      closeDisplay: async id => {
-        const { closeBrowserDisplay } = await import("../builtin-apps/browser/panel.ts");
-        closeBrowserDisplay(cwd, { extensionId: options.extensionId, extensionKind, connectionId: currentSecurityContext()?.appConnectionId }, id);
-      }
-    },
+    browser: { call: (...args) => browserService().forExtension(cwd, options.extensionId, extensionKind).call(...args),
+      panel: (...args) => browserService().forExtension(cwd, options.extensionId, extensionKind).panel(...args),
+      openDisplay: (...args) => browserService().forExtension(cwd, options.extensionId, extensionKind).openDisplay(...args),
+      readDisplay: (...args) => browserService().forExtension(cwd, options.extensionId, extensionKind).readDisplay(...args),
+      writeDisplay: (...args) => browserService().forExtension(cwd, options.extensionId, extensionKind).writeDisplay(...args),
+      closeDisplay: (...args) => browserService().forExtension(cwd, options.extensionId, extensionKind).closeDisplay(...args) },
     channel: {
       dataDir: (projectDir, id, channelId) => {
         if (id !== options.extensionId || pathKey(projectDir) !== pathKey(cwd)) throw new Error("Channel data identity mismatch");

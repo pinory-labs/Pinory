@@ -3,6 +3,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { indexedExtensionResources, findExtensionResource } from "./extension-index.ts";
 import { findAppPackage } from "./apps/registry.ts";
 
@@ -31,6 +33,40 @@ test("parsed extension index observes disabling, broken shadows, replacement and
     assert.equal(getApp()?.error, undefined);
     rmSync(join(app, "ui/index.html")); assert.ok(getApp()?.error);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("known-ID lookup checks identities without scanning unrelated declared assets", t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-index-target-")), agent = join(root, "agent"), project = join(root, "project");
+  const apps = join(project, ".pi/apps"), target = join(apps, "a"), other = join(apps, "z");
+  for (const [folder, id] of [[target, "target"], [other, "other"]]) {
+    mkdirSync(join(folder, "ui"), { recursive: true });
+    writeFileSync(join(folder, "ui/index.html"), "<html>OK</html>");
+    writeFileSync(join(folder, "app.json"), JSON.stringify({ id, apps: [{ id: "main", label: id, connection: "page", entry: "ui/index.html", instanceScope: "project" }] }));
+  }
+  const get = () => findExtensionResource({ cwd: project, agentDir: agent, kind: "app", id: "target", includeDisabled: true });
+  let unrelatedAssets = 0, manifestReads = 0;
+  const originalStat = fs.lstatSync, originalRead = fs.readFileSync;
+  try {
+    assert.equal(get()?.path, target);
+    t.mock.method(fs, "lstatSync", (file: Parameters<typeof fs.lstatSync>[0], ...args: unknown[]) => {
+      if (String(file).startsWith(join(other, "ui"))) unrelatedAssets++;
+      return (originalStat as Function)(file, ...args);
+    });
+    t.mock.method(fs, "readFileSync", (file: Parameters<typeof fs.readFileSync>[0], ...args: unknown[]) => {
+      if (String(file).endsWith("app.json")) manifestReads++;
+      return (originalRead as Function)(file, ...args);
+    });
+    syncBuiltinESMExports();
+    for (let index = 0; index < 10; index++) assert.equal(get()?.path, target);
+    assert.equal(unrelatedAssets, 0); assert.equal(manifestReads, 0);
+    const manifest = JSON.parse(originalRead(join(other, "app.json"), "utf8")); manifest.id = "target";
+    writeFileSync(join(other, "app.json"), JSON.stringify(manifest));
+    assert.equal(get()?.path, other, "an external identity edit immediately creates the higher-priority override");
+    assert.ok(manifestReads > 0);
+  } finally {
+    t.mock.restoreAll(); syncBuiltinESMExports();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("the live index reuses unchanged manifests and resolves renamed packages with current settings", () => {

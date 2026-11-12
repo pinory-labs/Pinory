@@ -1,20 +1,20 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { createExtensionModuleService } from "../core/extension-module-host.ts";
-import { agentDir } from "../core/paths.ts";
-import { authorizeExecutionAsync } from "../core/execution-policy.ts";
-import { readProjectRuntimeSettings } from "../core/project-settings.ts";
-import { RunnerUnavailableError } from "../core/security/runner.ts";
-import { discoverExtensionResources, extensionConfigState } from "../core/extension-discovery.ts";
-import { findExtensionResource } from "../core/extension-index.ts";
-import type { UiExtensionProjectService, UiProject } from "../core/types.ts";
-import { createExtensionServiceWorker, type ExtensionServiceWorker } from "./extension-service-worker.ts";
-import { getRunnerCapabilities } from "../core/security/runner.ts";
-import type { AuthorizedExecution } from "../core/security/runner.ts";
+import { createExtensionModuleService } from "./extension-module-host.ts";
+import { agentDir } from "./paths.ts";
+import { authorizeExecutionAsync } from "./execution-policy.ts";
+import { readProjectRuntimeSettings } from "./project-settings.ts";
+import { RunnerUnavailableError } from "./security/runner.ts";
+import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
+import { findExtensionResource } from "./extension-index.ts";
+import type { UiExtensionProjectService, UiProject } from "./types.ts";
+import { createExtensionServiceWorker, type ExtensionServiceWorker } from "./extension-worker-host.ts";
+import { getRunnerCapabilities } from "./security/runner.ts";
+import type { AuthorizedExecution } from "./security/runner.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
-import { pathKey } from "../core/path-utils.ts";
-import { extensionBackgroundEnabled, reconcileExtensionBackground, removeExtensionBackground, requestExtensionRegistration } from "../core/extension-background.ts";
-import { extensionRevision } from "../core/extension-diagnostics.ts";
+import { pathKey } from "./path-utils.ts";
+import { extensionBackgroundEnabled, reconcileExtensionBackground, removeExtensionBackground, requestExtensionRegistration } from "./extension-background.ts";
+import { extensionRevision } from "./extension-diagnostics.ts";
 
 export type ProjectPluginServiceReason = "startup" | "reload" | "permission-change" | "shutdown" | "project-delete";
 

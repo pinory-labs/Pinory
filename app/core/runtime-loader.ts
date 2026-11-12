@@ -1,10 +1,10 @@
 import type * as PiAiModule from "@earendil-works/pi-ai";
 import type * as PiCodingAgentModule from "@earendil-works/pi-coding-agent";
-import type * as McpCacheModule from "../core/mcp-cache.ts";
-import type * as McpPlanModule from "../core/mcp-plan.ts";
-import type * as ResourcePolicyModule from "../core/resource-policy.ts";
-import type * as RpcManagerModule from "../core/rpc-manager.ts";
-import type * as SessionReaderModule from "../core/session-reader.ts";
+import type * as McpCacheModule from "./mcp-cache.ts";
+import type * as McpPlanModule from "./mcp-plan.ts";
+import type * as ResourcePolicyModule from "./resource-policy.ts";
+import type * as RpcManagerModule from "./rpc-manager.ts";
+import type * as SessionReaderModule from "./session-reader.ts";
 
 let piAiPromise: Promise<typeof PiAiModule> | undefined;
 let piCodingAgentPromise: Promise<typeof PiCodingAgentModule> | undefined;
@@ -39,7 +39,7 @@ export function loadPiCodingAgent(): Promise<typeof PiCodingAgentModule> {
 
 export function loadMcpCache(): Promise<typeof McpCacheModule> {
   if (!mcpCachePromise) {
-    mcpCachePromise = import("../core/mcp-cache.ts").catch((error: unknown) => {
+    mcpCachePromise = import("./mcp-cache.ts").catch((error: unknown) => {
       mcpCachePromise = undefined;
       throw error;
     });
@@ -49,7 +49,7 @@ export function loadMcpCache(): Promise<typeof McpCacheModule> {
 
 export function loadMcpPlan(): Promise<typeof McpPlanModule> {
   if (!mcpPlanPromise) {
-    mcpPlanPromise = import("../core/mcp-plan.ts").catch((error: unknown) => {
+    mcpPlanPromise = import("./mcp-plan.ts").catch((error: unknown) => {
       mcpPlanPromise = undefined;
       throw error;
     });
@@ -59,7 +59,7 @@ export function loadMcpPlan(): Promise<typeof McpPlanModule> {
 
 export function loadResourcePolicy(): Promise<typeof ResourcePolicyModule> {
   if (!resourcePolicyPromise) {
-    resourcePolicyPromise = import("../core/resource-policy.ts").catch((error: unknown) => {
+    resourcePolicyPromise = import("./resource-policy.ts").catch((error: unknown) => {
       resourcePolicyPromise = undefined;
       throw error;
     });
@@ -69,7 +69,7 @@ export function loadResourcePolicy(): Promise<typeof ResourcePolicyModule> {
 
 export function loadRpcManager(): Promise<typeof RpcManagerModule> {
   if (!rpcManagerPromise) {
-    rpcManagerPromise = import("../core/rpc-manager.ts").catch((error: unknown) => {
+    rpcManagerPromise = import("./rpc-manager.ts").catch((error: unknown) => {
       rpcManagerPromise = undefined;
       throw error;
     });
@@ -83,7 +83,7 @@ export function loadedRpcManager(): Promise<typeof RpcManagerModule> | undefined
 
 export function loadSessionReader(): Promise<typeof SessionReaderModule> {
   if (!sessionReaderPromise) {
-    sessionReaderPromise = import("../core/session-reader.ts").catch((error: unknown) => {
+    sessionReaderPromise = import("./session-reader.ts").catch((error: unknown) => {
       sessionReaderPromise = undefined;
       throw error;
     });

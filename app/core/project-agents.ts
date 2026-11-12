@@ -120,6 +120,11 @@ export function listProjectAgents(projectDir: string): ProjectAgent[] {
   return plane.agents.list(identity.projectId).map(agent => ({ ...readConfiguration(projectDir, agent.id), id: agent.id,
     projectId: identity.projectId, isDefault: agent.id === defaultId, instructions: "" }));
 }
+/** Cached preferences without reading the Agent's instruction file. */
+export function readProjectAgentPreferences(projectDir: string, agentId?: string): AgentPreferences | undefined {
+  const identity = resolveProjectAgent(projectDir, agentId);
+  return identity.projectId ? readConfiguration(projectDir, identity.agentId) : undefined;
+}
 export function readProjectAgent(projectDir: string, agentId?: string): ProjectAgent | undefined {
   const identity = resolveProjectAgent(projectDir, agentId);
   if (!identity.projectId) return;

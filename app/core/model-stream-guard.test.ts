@@ -3,9 +3,10 @@ import test from "node:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getEventListeners } from "node:events";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { cacheStatus } from "../shared/cache-usage.ts";
-import { normalizeRpcMessages } from "./project-store.ts";
+import { normalizeRpcMessages } from "./session-message-projection.ts";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -110,6 +111,118 @@ test("passes through a normal Responses completion", async () => {
   assert.equal(events.at(-1)?.type, "done");
   assert.equal((events.at(-1) as Extract<AssistantMessageEvent, { type: "done" }>).message, message);
 });
+
+test("stalled tool generation aborts transport, drops provisional calls and ignores late completion", async () => {
+  const source = createAssistantMessageEventStream();
+  const partial = createMessage({ content: [{ type: "text", text: "Before" }, validCall()], totalTokens: 0, stopReason: "pending" });
+  let signal: AbortSignal | undefined;
+  const guarded = createModelStreamGuard(async (_model, _context, options) => {
+    signal = options!.signal;
+    source.push({ type: "toolcall_delta", contentIndex: 1, delta: "{}", partial });
+    return source;
+  });
+  const message = await bounded((await guarded(responsesModel(), context, { timeoutMs: 35 })).result());
+  assert.equal(signal!.aborted, true);
+  assert.equal(message.stopReason, "error");
+  assert.match(message.errorMessage!, /Model stream idle timeout/);
+  assert.match(message.errorMessage!, /没有执行/);
+  assert.deepEqual(message.content, [{ type: "text", text: "Before" }]);
+  partial.content[0] = { type: "text", text: "Late modification" };
+  source.push({ type: "done", reason: "toolUse", message: { ...partial, stopReason: "toolUse" } });
+  assert.deepEqual(message.content, [{ type: "text", text: "Before" }]);
+});
+
+test("setup that never returns is bounded even when an adapter ignores its signal", async () => {
+  let signal: AbortSignal | undefined;
+  const guarded = createModelStreamGuard(async (_model, _context, options) => {
+    signal = options!.signal;
+    return new Promise<ReturnType<typeof createAssistantMessageEventStream>>(() => {});
+  });
+  await assert.rejects(bounded(Promise.resolve(guarded(responsesModel(), context, { timeoutMs: 35 }))), /Model stream idle timeout/);
+  assert.equal(signal!.aborted, true);
+});
+
+test("manual stop releases a stalled non-cooperative stream immediately", async () => {
+  const source = createAssistantMessageEventStream(), controller = new AbortController();
+  const guarded = createModelStreamGuard(async () => source);
+  const output = await guarded(responsesModel(), context, { signal: controller.signal });
+  controller.abort(new Error("User stopped"));
+  const message = await bounded(output.result());
+  assert.equal(message.stopReason, "aborted");
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("provider reasoning events refresh the idle budget even without visible text", async () => {
+  const source = createAssistantMessageEventStream();
+  const controller = new AbortController();
+  let transportSignal: AbortSignal | undefined, ticks = 0;
+  const guarded = createModelStreamGuard(async (model, _context, options) => {
+    transportSignal = options!.signal;
+    const timer = setInterval(() => {
+      void options!.onProviderStreamEvent!({ type: "response.reasoning.delta", delta: "thinking" }, model);
+      if (++ticks === 8) {
+        clearInterval(timer);
+        source.push({ type: "done", reason: "stop", message: createMessage({ content: [{ type: "text", text: "OK" }], totalTokens: 1 }) });
+      }
+    }, 15);
+    return source;
+  });
+  const message = await bounded((await guarded(responsesModel(), context, { timeoutMs: 65, signal: controller.signal })).result());
+  assert.equal(ticks, 8);
+  assert.equal(message.stopReason, "stop");
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal(transportSignal!.aborted, false, "a finished request must not retain an idle timer");
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("empty and whitespace tool deltas cannot extend a stalled response", async () => {
+  for (const delta of ["", " ", "\n\t"]) {
+    const source = createAssistantMessageEventStream();
+    const partial = createMessage({ content: [validCall()], totalTokens: 0, stopReason: "pending" });
+    let timer: ReturnType<typeof setInterval>, signal: AbortSignal | undefined;
+    const guarded = createModelStreamGuard(async (model, _context, options) => {
+      signal = options!.signal;
+      source.push({ type: "toolcall_delta", contentIndex: 0, delta: "{}", partial });
+      timer = setInterval(() => {
+        void Promise.resolve(options!.onProviderStreamEvent!({ type: "response.function_call_arguments.delta", delta }, model)).catch(() => {});
+        source.push({ type: "toolcall_delta", contentIndex: 0, delta, partial });
+      }, 5);
+      return source;
+    });
+    try {
+      const output = await guarded(responsesModel(), context, { timeoutMs: 60 });
+      const events: AssistantMessageEvent[] = [];
+      for await (const event of output) events.push(event);
+      const message = await output.result();
+      assert.equal(signal!.aborted, true);
+      assert.equal(message.stopReason, "error");
+      assert.match(message.errorMessage!, /有效模型内容/);
+      assert.equal(message.content.some(block => block.type === "toolCall"), false);
+      assert.equal(events.filter(event => event.type === "toolcall_delta").length, 1);
+    } finally { clearInterval(timer!); }
+  }
+});
+
+test("repeated provider lifecycle events do not count as content progress", async () => {
+  const source = createAssistantMessageEventStream();
+  let timer: ReturnType<typeof setInterval>;
+  const guarded = createModelStreamGuard(async (model, _context, options) => {
+    timer = setInterval(() => { void Promise.resolve(options!.onProviderStreamEvent!({ type: "response.in_progress" }, model)).catch(() => {}); }, 5);
+    return source;
+  });
+  try {
+    const message = await bounded((await guarded(responsesModel(), context, { timeoutMs: 60 })).result());
+    assert.equal(message.stopReason, "error");
+    assert.match(message.errorMessage!, /Model stream idle timeout/);
+  } finally { clearInterval(timer!); }
+});
+
+function bounded<T>(promise: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([promise, new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("Test waited too long")), 2000);
+  })]).finally(() => clearTimeout(timer));
+}
 
 test("allows a valid zero-content completion when usage confirms completion", async () => {
   const message = createMessage({ content: [], totalTokens: 1 });

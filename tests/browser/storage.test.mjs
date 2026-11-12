@@ -12,6 +12,36 @@ const workflow = await import(`../../resources/apps/pinory-browser/lib/workflow.
 
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
+test("new fingerprint identities generate a persistent seed without running a browser", () => {
+  const saved = storage.saveAccount({ accountId: "auto-seed", mode: "fingerprint" });
+  assert.equal(Number.isInteger(saved.fingerprintSeed), true);
+  assert.ok(saved.fingerprintSeed >= 0 && saved.fingerprintSeed <= 0xffffffff);
+  assert.deepEqual(saved.disableSpoofing, ["canvas"]);
+  assert.equal(saved.gpuMode, "seed");
+  const updated = storage.saveAccount({ accountId: "auto-seed", mode: "fingerprint", locale: "zh-CN" });
+  assert.equal(updated.fingerprintSeed, saved.fingerprintSeed);
+  const requested = storage.saveAccount({ accountId: saved.id, disableSpoofing: ["audio"] });
+  assert.deepEqual(requested.disableSpoofing, ["audio"]);
+  assert.equal(requested.fingerprintSeed, saved.fingerprintSeed);
+  storage.saveAccount({ accountId: saved.id, gpuMode: "seed", disableSpoofing: [] });
+  const preserved = storage.saveAccount({ accountId: saved.id, locale: "zh-CN" });
+  assert.equal(preserved.gpuMode, "seed"); assert.deepEqual(preserved.disableSpoofing, []);
+  assert.throws(() => storage.saveAccount({ accountId: "invalid-seed", mode: "fingerprint", fingerprintSeed: -1 }), { code: "BROWSER_ACCOUNT_INVALID" });
+  assert.throws(() => storage.saveAccount({ accountId: "invalid-window", mode: "chrome", viewport: { width: 0, height: 600 } }), { code: "BROWSER_ACCOUNT_INVALID" });
+});
+
+test("read-only global accounts remain usable while registry mutations are rejected", () => {
+  const account = storage.saveAccount({ accountId: "global-read-only", mode: "chrome" }, "global");
+  process.env.PINORY_BROWSER_GLOBAL_ACCOUNT_WRITE_ALLOWED = "0";
+  try {
+    assert.equal(storage.findAccount(account.id).accountScope, "global");
+    assert.ok(storage.accountProfileDir(account));
+    assert.throws(() => storage.saveAccount({ accountId: account.id, mode: "chrome" }, "global"), { code: "BROWSER_GLOBAL_ACCOUNT_READ_ONLY" });
+    assert.throws(() => storage.deleteAccount(account.id, "global"), { code: "BROWSER_GLOBAL_ACCOUNT_READ_ONLY" });
+    assert.equal(storage.saveAccount({ accountId: "still-project", mode: "chrome" }).accountScope, "project");
+  } finally { delete process.env.PINORY_BROWSER_GLOBAL_ACCOUNT_WRITE_ALLOWED; }
+});
+
 test("account registry saves fixed fingerprint identity without credentials", () => {
   const saved = storage.saveAccount({
     accountId: "shop-a",
@@ -30,6 +60,19 @@ test("account registry saves fixed fingerprint identity without credentials", ()
   assert.deepEqual(storage.getAccount("shop-a").disableSpoofing, ["font", "canvas"]);
   assert.equal(storage.getAccount("shop-a").interactionMode, "humanized");
   assert.deepEqual(storage.getAccount("shop-a").viewport, { width: 1920, height: 1080 });
+});
+
+test("device rendering references remain diagnostic and preserve the chosen GPU and Canvas policy", () => {
+  const fingerprintReference = { platform: "Win32", capturedAt: "2026-11-12T00:00:00.000Z",
+    canvas: { probe: "pinory-canvas-v1", hash: "1234abcd", length: 1200 },
+    webgl: { version: "WebGL 2.0", vendor: "Example", renderer: "Reference GPU", extensionCount: 20, maxTextureSize: 16384 } };
+  const saved = storage.saveAccount({ accountId: "rendering-choice", mode: "fingerprint", gpuMode: "real", disableSpoofing: ["canvas"], fingerprintReference });
+  assert.deepEqual(saved.fingerprintReference, fingerprintReference);
+  const updated = storage.saveAccount({ accountId: saved.id, mode: "fingerprint", locale: "en-US" });
+  assert.equal(updated.gpuMode, "real"); assert.deepEqual(updated.disableSpoofing, ["canvas"]);
+  assert.deepEqual(updated.fingerprintReference, fingerprintReference);
+  assert.equal(storage.saveAccount({ accountId: saved.id, mode: "fingerprint", fingerprintReference: null }).fingerprintReference, undefined);
+  assert.throws(() => storage.saveAccount({ accountId: "bad-reference", mode: "fingerprint", fingerprintReference: { ...fingerprintReference, platform: "x".repeat(129) } }), { code: "BROWSER_ACCOUNT_INVALID" });
 });
 
 test("account registry persists and validates the default viewport", () => {
@@ -55,6 +98,7 @@ test("account lookup falls back from project to global and reports the matched l
   assert.equal(matches.length, 1);
   assert.equal(matches[0].accountScope, "project");
   assert.equal(storage.listAccounts("global").find(account => account.id === "layered-default").mode, "chrome");
+  assert.equal(storage.listAccounts(undefined, true).filter(account => account.id === "layered-default").length, 2);
 });
 
 test("account registry rejects unknown spoofing surfaces", () => {

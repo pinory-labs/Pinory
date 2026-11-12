@@ -8,6 +8,8 @@ appClasses,
 useAppController
 } from "../../../extension-runtime/react-controller";
 import "./Browser.css";
+import { BrowserDisplayConnection } from "./display-connection.mjs";
+import { detectClientEnvironment } from "./client-environment.mjs";
 import { browserRequest,browserTool,screenWsUrl,withBrowserLoading } from "./client.ts";
 
 type Props = {
@@ -38,11 +40,26 @@ function createBrowserController(props: Props) {
       settings: false,
       accounts: [] as any[],
       accountId: "default",
+      accountKey: "project:default",
+      accountScope: "project",
+      newAccount: false,
+      timezone: "",
+      locale: "",
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      fingerprintPlatform: "",
+      hardwareConcurrency: "",
+      gpuMode: "seed",
+      canvasMode: "real",
+      fingerprintReference: null as any,
+      detected: null as any,
+      settingsLoading: false,
       mode: "fingerprint",
       seed: "",
       browserPath: "",
       environment: null as any,
       installing: false,
+      installStatus: "",
       addressEditing: false,
     },
     { screen: observableRef, image: observableRef },
@@ -58,7 +75,9 @@ function createBrowserController(props: Props) {
       );
     },
     get heading() {
-      return derived.pageCrashed
+      return ui.state.runtime?.pageStatus === "disconnected"
+        ? "浏览器连接已断开 · 任务未自动重跑"
+        : derived.pageCrashed
         ? "页面已崩溃 · 任务未自动重跑"
         : derived.held
           ? "你正在操作 · Agent 已暂停"
@@ -67,29 +86,27 @@ function createBrowserController(props: Props) {
             : "正在观看 · Agent 可以继续";
     },
   });
-  let rfb: any,
-    disposed = false,
+  let disposed = false,
     polling = false,
-    streamConnecting = false,
     timer: ReturnType<typeof setTimeout>,
     renewTimer: ReturnType<typeof setInterval>,
     generation = 0,
-    streamGeneration = 0,
-    lastLeaseEpoch = -1,
-    reconnects = 0,
-    dialedAt = 0;
+    lastLeaseEpoch = -1;
   let actionQueue = Promise.resolve(),
     pollRequest: Promise<any> | undefined,
     pendingActions = 0,
     keyTimer: ReturnType<typeof setTimeout>;
   const pendingKeys: Record<string, unknown>[] = [];
   function apply(value: any) {
+    // Lease epochs belong to one browser session. A stopped or replaced
+    // session must be able to clear the previous session's view and control.
+    if (Object.hasOwn(value, "session") && value.session !== ui.state.session) lastLeaseEpoch = -1;
     const epoch = Number(value.lease?.epoch ?? 0);
     if (epoch < lastLeaseEpoch) return;
     lastLeaseEpoch = epoch;
     ui.state = { ...ui.state, ...value };
     if (value.view?.url && !ui.addressEditing) ui.address = value.view.url;
-    if (rfb) rfb.viewOnly = !derived.held;
+    if (display.client) display.client.viewOnly = !derived.held;
   }
   async function run(action: string, payload?: Record<string, unknown>) {
     if (disposed || pendingActions >= 16) return;
@@ -116,11 +133,7 @@ function createBrowserController(props: Props) {
           if (action === "select_session") lastLeaseEpoch = -1;
           apply(value);
           if (action === "select_session") {
-            ++streamGeneration;
-            rfb?.disconnect();
-            rfb = undefined;
-            reconnects = 0;
-            await attach();
+            await display.connect();
           }
         } catch (e) {
           ui.error = e instanceof Error ? e.message : String(e);
@@ -133,15 +146,12 @@ function createBrowserController(props: Props) {
     return actionQueue;
   }
   async function connect() {
-    if (!props.projectId || disposed) return;
+    if (!props.projectId || disposed || ui.connecting) return;
     ui.connecting = true;
     ui.error = "";
     const seq = ++generation;
     try {
-      ++streamGeneration;
-      rfb?.disconnect();
-      rfb = undefined;
-      reconnects = 0;
+      display.reset();
       const value = await browserRequest(
         props.projectId,
         "observe",
@@ -154,77 +164,30 @@ function createBrowserController(props: Props) {
       ui.viewer = value.viewerId;
       lastLeaseEpoch = -1;
       apply(value);
-      await attach(value.ticket);
+      await display.connect(value.ticket);
     } catch (e) {
-      ui.error = e instanceof Error ? e.message : String(e);
+      if (!disposed && seq === generation) ui.error = e instanceof Error ? e.message : String(e);
     } finally {
-      ui.connecting = false;
+      if (seq === generation) ui.connecting = false;
     }
   }
-  async function attach(ticket?: string) {
-    if (
-      ui.state.display?.backend !== "rfb" ||
-      !ui.screen ||
-      disposed ||
-      streamConnecting
-    )
-      return;
-    streamConnecting = true;
-    try {
-      ticket ??= (await browserRequest(props.projectId, "ticket", ui.viewer))
-        .ticket;
-      // noVNC is loaded only while watching a Linux visible session. The task viewport stays fixed.
+  const display = new BrowserDisplayConnection({
+    target: () => ui.state.display?.backend === "rfb" ? ui.screen : undefined,
+    ticket: async () => (await browserRequest(props.projectId, "ticket", ui.viewer)).ticket,
+    url: screenWsUrl,
+    load: async () => {
       // @ts-ignore noVNC publishes ES modules without TypeScript declarations.
-      const { default: RFB } = await import("@novnc/novnc");
-      if (disposed) return;
-      const seq = ++streamGeneration,
-        ws = new WebSocket(screenWsUrl(ticket!));
-      ws.binaryType = "arraybuffer";
-      let closeCode = 0;
-      ws.addEventListener("close", (event) => {
-        closeCode = event.code;
-      });
-      const client = new RFB(ui.screen, ws, { shared: true });
-      rfb = client;
+      return (await import("@novnc/novnc")).default;
+    },
+    ready: (client: any) => {
       client.scaleViewport = true;
       client.resizeSession = false;
       client.viewOnly = !derived.held;
       client.focusOnClick = true;
       client.qualityLevel = 7;
-      dialedAt = Date.now();
-      client.addEventListener("connect", () => {
-        if (seq === streamGeneration) ui.error = "";
-      });
-      client.addEventListener("disconnect", () => {
-        if (rfb === client) rfb = undefined;
-        if (disposed || seq !== streamGeneration) return;
-        if (closeCode === 4000) {
-          ui.state.lease = { ...ui.state.lease, heldByCurrentPanel: false };
-          ui.error = "另一个窗口已接管，正在恢复观看";
-        }
-        if (closeCode === 4003) {
-          ui.error = "观看授权已撤销，请重新连接";
-          return;
-        }
-        reconnects = Date.now() - dialedAt < 5000 ? reconnects + 1 : 1;
-        if (reconnects > 3) {
-          ui.error = "画面连接已断开，请点重新连接";
-          return;
-        }
-        setTimeout(
-          () => {
-            if (!disposed && seq === streamGeneration)
-              void attach().catch((e) => {
-                ui.error = String(e);
-              });
-          },
-          Math.min(1000 * reconnects, 3000),
-        );
-      });
-    } finally {
-      streamConnecting = false;
-    }
-  }
+    },
+    error: (message: string) => { ui.error = message; },
+  });
   async function poll() {
     if (
       !disposed &&
@@ -244,8 +207,7 @@ function createBrowserController(props: Props) {
           if (!disposed) apply(value);
         });
         await pollRequest;
-        if (!rfb && reconnects <= 3 && ui.state.display?.backend === "rfb")
-          await attach();
+        await display.ensure();
       } catch (e) {
         ui.error = e instanceof Error ? e.message : String(e);
       } finally {
@@ -316,49 +278,94 @@ function createBrowserController(props: Props) {
     });
   }
   function paste(event: ClipboardEvent) {
-    if (!derived.held || !rfb) return;
+    if (!derived.held || !display.client) return;
     const text = event.clipboardData?.getData("text");
     if (text) {
       event.preventDefault();
-      rfb.clipboardPasteFrom(text);
+      display.client.clipboardPasteFrom(text);
     }
   }
   async function configure() {
     ui.settings = !ui.settings;
     if (!ui.settings) return;
+    ui.settingsLoading = true;
+    ui.error = "";
     try {
-      const result = await browserTool(props.projectId, "account_list");
-      ui.accounts = result.accounts ?? result.items ?? [];
-      ui.environment = await browserTool(
-        props.projectId,
-        "browser_environment",
-      );
+      await loadAccounts();
+      ui.newAccount = ui.accounts.length === 0;
+      if (!ui.accounts.some(a => `${a.accountScope}:${a.id}` === ui.accountKey)) {
+        const first = ui.accounts.find(a => a.id === "default") ?? ui.accounts[0];
+        ui.accountKey = first ? `${first.accountScope}:${first.id}` : "project:default";
+      }
       chooseAccount();
     } catch (e) {
       ui.error = String(e);
+    } finally {
+      ui.settingsLoading = false;
     }
   }
+  async function loadAccounts() {
+    const [environment, result] = await Promise.all([
+      browserTool(props.projectId, "browser_environment"),
+      browserTool(props.projectId, "account_list", { includeShadowed: true }),
+    ]);
+    ui.environment = environment;
+    ui.accounts = (result.accounts ?? result.items ?? []).filter((account: any) => account.accountScope !== "global" || environment.accountCapabilities?.globalReadable !== false);
+  }
+  function currentAccount() {
+    return ui.newAccount ? undefined : ui.accounts.find(a => `${a.accountScope}:${a.id}` === ui.accountKey);
+  }
+  function accountWritable() {
+    return ui.accountScope !== "global" || ui.environment?.accountCapabilities?.globalWritable === true;
+  }
   function chooseAccount() {
-    const account = ui.accounts.find(
-      (a) => (a.id ?? a.accountId) === ui.accountId,
-    );
+    const account = currentAccount();
+    ui.accountId = account?.id ?? "default";
+    ui.accountScope = account?.accountScope ?? "project";
     ui.mode = account?.mode ?? "fingerprint";
     ui.seed =
       account?.fingerprintSeed === undefined
         ? ""
         : String(account.fingerprintSeed);
     ui.browserPath = account?.browserPath ?? "";
+    ui.timezone = account?.timezone ?? "";
+    ui.locale = account?.locale ?? "zh-CN";
+    ui.viewportWidth = account?.viewport?.width ?? 1920;
+    ui.viewportHeight = account?.viewport?.height ?? 1080;
+    ui.fingerprintPlatform = account?.fingerprintPlatform ?? "";
+    ui.hardwareConcurrency = account?.hardwareConcurrency === undefined ? "" : String(account.hardwareConcurrency);
+    ui.gpuMode = account?.gpuMode === "real" || account?.disableSpoofing?.includes("gpu") ? "real" : "seed";
+    ui.canvasMode = account?.disableSpoofing === undefined || account.disableSpoofing.includes("canvas") ? "real" : "seed";
+    ui.fingerprintReference = account?.fingerprintReference ?? null;
+    ui.detected = null;
+    ui.installStatus = "";
+  }
+  function createAccount() {
+    ui.newAccount = true;
+    chooseAccount();
+    ui.accountId = "";
+  }
+  function applyDetected() {
+    if (!accountWritable() || !ui.detected) return;
+    ui.timezone = ui.detected.timezone;
+    ui.locale = ui.detected.locale;
+    ui.viewportWidth = ui.detected.viewport.width;
+    ui.viewportHeight = ui.detected.viewport.height;
+    if (ui.detected.fingerprintPlatform) ui.fingerprintPlatform = ui.detected.fingerprintPlatform;
+    if (Number.isInteger(ui.detected.cores) && ui.detected.cores >= 1 && ui.detected.cores <= 256) ui.hardwareConcurrency = String(ui.detected.cores);
+    ui.fingerprintReference = { platform: ui.detected.platform, capturedAt: new Date().toISOString(),
+      canvas: ui.detected.rendering.canvas, webgl: ui.detected.rendering.webgl };
   }
   async function save() {
+    if (!accountWritable() || ui.busy) return;
     ui.busy = true;
     try {
-      const current = ui.accounts.find((a) => a.id === ui.accountId) ?? {};
+      if (ui.newAccount && ui.accounts.some(a => a.id === ui.accountId && a.accountScope === ui.accountScope)) throw new Error("这个范围内已有同名账号，请选择已有账号或换一个名称。");
+      const current = currentAccount() ?? {};
       const allowed = [
         "profileName",
         "timezone",
         "locale",
-        "gpuMode",
-        "disableSpoofing",
         "interactionMode",
         "viewport",
         "allowedDomains",
@@ -373,12 +380,21 @@ function createBrowserController(props: Props) {
       await browserTool(props.projectId, "account_save", {
         ...fields,
         accountId: ui.accountId,
-        accountScope: "project",
+        accountScope: ui.accountScope,
         mode: ui.mode,
-        ...(ui.mode === "fingerprint"
+        ...(ui.mode === "fingerprint" && ui.seed.trim() !== ""
           ? { fingerprintSeed: Number(ui.seed) }
           : {}),
         browserPath: ui.browserPath,
+        timezone: ui.timezone,
+        locale: ui.locale,
+        viewport: { width: ui.viewportWidth, height: ui.viewportHeight },
+        fingerprintPlatform: ui.fingerprintPlatform || null,
+        hardwareConcurrency: ui.hardwareConcurrency.trim() === "" ? null : Number(ui.hardwareConcurrency),
+        gpuMode: ui.gpuMode,
+        disableSpoofing: [...(current.disableSpoofing ?? []).filter((surface: string) => !["gpu", "canvas"].includes(surface)),
+          ...(ui.canvasMode === "real" ? ["canvas"] : [])],
+        fingerprintReference: ui.fingerprintReference,
         confirm: true,
       });
       ui.settings = false;
@@ -390,10 +406,12 @@ function createBrowserController(props: Props) {
     }
   }
   async function install() {
+    if (ui.environment?.runtimeCapabilities?.canInstall !== true || ui.installing) return;
     ui.installing = true;
     ui.error = "";
+    ui.installStatus = "";
     try {
-      await browserTool(
+      const result = await browserTool(
         props.projectId,
         ui.mode === "fingerprint" ? "fingerprint_install" : "browser_install",
         { confirm: true },
@@ -402,6 +420,7 @@ function createBrowserController(props: Props) {
         props.projectId,
         "browser_environment",
       );
+      ui.installStatus = `${result.reused ? "已是当前渠道版本" : "已安装"}${result.version ? ` ${result.version}` : ""}。`;
     } catch (e) {
       ui.error = String(e);
     } finally {
@@ -421,7 +440,7 @@ function createBrowserController(props: Props) {
     clearTimeout(timer);
     clearTimeout(keyTimer);
     clearInterval(renewTimer);
-    rfb?.disconnect();
+    display.dispose();
     if (ui.viewer)
       void browserRequest(props.projectId, "close_panel", ui.viewer).catch(
         () => {},
@@ -616,30 +635,33 @@ function createBrowserController(props: Props) {
           ) : null}
           {ui.settings ? (
             <div className={appClasses("browser-screen-settings")}>
-              <label>
-                {"账号"}
-                <select
-                  value={ui.accountId ?? ""}
-                  onChange={(event) => {
-                    (() => {
-                      ui.accountId = event.currentTarget
-                        .value as typeof ui.accountId;
-                    })();
-                    (() => {
+              {ui.settingsLoading ? <p role="status">正在读取账号与运行环境…</p> : null}
+              <div className="browser-screen-account-picker">
+                <label>账号
+                  <select value={ui.newAccount ? "new" : ui.accountKey} disabled={ui.settingsLoading || ui.busy}
+                    onChange={event => {
+                      ui.newAccount = event.currentTarget.value === "new";
+                      ui.accountKey = event.currentTarget.value;
                       chooseAccount();
-                    })();
-                  }}
-                >
-                  <option value="default">{"default（默认）"}</option>
-                  {(ui.accounts.filter((a) => a.id !== "default") ?? []).map(
-                    (a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.id}
-                      </option>
-                    ),
-                  )}
-                </select>
-              </label>
+                    }}>
+                    {ui.newAccount ? <option value="new">新建账号</option> : null}
+                    {ui.accounts.map(a => <option key={`${a.accountScope}:${a.id}`} value={`${a.accountScope}:${a.id}`}>
+                      {a.id}{a.id === "default" ? "（默认）" : ""} · {a.accountScope === "global" ? "全局" : "项目"}
+                    </option>)}
+                  </select>
+                </label>
+                <button disabled={ui.settingsLoading || ui.busy} onClick={createAccount}>新建</button>
+              </div>
+              {ui.newAccount ? <div className="browser-screen-account-picker">
+                <label>账号名称<input value={ui.accountId} maxLength={64} placeholder="英文、数字、点、下划线或连字符"
+                  onChange={event => { ui.accountId = event.currentTarget.value; }} /></label>
+                <label>保存位置<select value={ui.accountScope} onChange={event => { ui.accountScope = event.currentTarget.value; }}>
+                  <option value="project">当前项目</option>
+                  {ui.environment?.accountCapabilities?.globalWritable ? <option value="global">全局</option> : null}
+                </select></label>
+              </div> : null}
+              {!accountWritable() ? <p>此全局账号可正常使用。修改配置请切换到有本机权限的项目；也可新建项目账号。</p> : null}
+              <fieldset disabled={!accountWritable() || ui.settingsLoading || ui.busy || ui.installing}>
               <label>
                 {"使用哪个浏览器"}
                 <select
@@ -647,13 +669,14 @@ function createBrowserController(props: Props) {
                   onChange={(event) => {
                     (() => {
                       ui.mode = event.currentTarget.value as typeof ui.mode;
+                      ui.installStatus = "";
                     })();
                   }}
                 >
                   <option value="fingerprint">
                     {"fingerprint-chromium（固定指纹）"}
                   </option>
-                  <option value="chrome">{"Google Chrome"}</option>
+                  <option value="chrome">{"普通浏览器（Chromium / Chrome）"}</option>
                 </select>
               </label>
               {ui.mode === "fingerprint" ? (
@@ -662,7 +685,7 @@ function createBrowserController(props: Props) {
                   <input
                     value={ui.seed ?? ""}
                     inputMode="numeric"
-                    placeholder="保留已有数值；新账号填 1–4294967295"
+                    placeholder="留空自动生成；已有账号保持原值"
                     onChange={(event) => {
                       (() => {
                         ui.seed = event.currentTarget.value as typeof ui.seed;
@@ -671,6 +694,28 @@ function createBrowserController(props: Props) {
                   />
                 </label>
               ) : null}
+              {ui.mode === "fingerprint" ? <div className="browser-screen-account-picker">
+                <label>指纹系统<select value={ui.fingerprintPlatform} onChange={event => { ui.fingerprintPlatform = event.currentTarget.value; }}>
+                  <option value="">跟随执行环境</option><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option>
+                </select></label>
+                <label>CPU 核数<input type="number" min={1} max={256} value={ui.hardwareConcurrency} placeholder="跟随 seed"
+                  onChange={event => { ui.hardwareConcurrency = event.currentTarget.value; }} /></label>
+              </div> : null}
+              {ui.mode === "fingerprint" ? <>
+                <div className="browser-screen-account-picker">
+                  <label>GPU / WebGL<select aria-label="GPU / WebGL" value={ui.gpuMode} onChange={event => { ui.gpuMode = event.currentTarget.value; }}>
+                    <option value="seed">按固定 seed 伪装</option><option value="real">使用运行端真实值</option>
+                  </select></label>
+                  <label>Canvas<select aria-label="Canvas" aria-describedby={ui.canvasMode === "seed" ? "browser-canvas-risk" : undefined}
+                    className={ui.canvasMode === "seed" ? "browser-screen-risk-input" : undefined}
+                    value={ui.canvasMode} onChange={event => { ui.canvasMode = event.currentTarget.value; }}>
+                    <option value="seed">按固定 seed 伪装</option><option value="real">使用运行端真实值</option>
+                  </select></label>
+                </div>
+                <p>两项独立选择，不自动替你切换。真实值来自浏览器运行的电脑或 NAS；当前内核不支持导入另一台设备的完整 GPU / Canvas 指纹。</p>
+                {ui.canvasMode === "seed" ? <p id="browser-canvas-risk" className="browser-screen-risk-note" role="note">Canvas 伪装存在页面崩溃风险。配套指纹 Chromium 150.0.7871.186 已确认在部分像素读取操作中崩溃；遇到此问题可选择运行端真实值，系统不会自动切换。</p> : null}
+                {ui.fingerprintReference ? <p>已保存设备参考：{ui.fingerprintReference.platform || "未知设备"} · GPU {ui.fingerprintReference.webgl?.renderer || "未公开"} · Canvas {ui.fingerprintReference.canvas?.hash || "未公开"}。参考数据不改变渲染结果。</p> : null}
+              </> : null}
               <label>
                 {"浏览器路径（留空自动查找）"}
                 <input
@@ -684,35 +729,60 @@ function createBrowserController(props: Props) {
                   }}
                 />
               </label>
-              <p>
-                {
-                  "账号保留原 Profile、登录状态和代理。修改浏览器后，在当前任务结束后启动的新会话生效。"
+              <div className="browser-screen-account-picker">
+                <label>语言<input value={ui.locale} onChange={event => { ui.locale = event.currentTarget.value; }} /></label>
+                <label>时区<input value={ui.timezone} placeholder="Asia/Shanghai" onChange={event => { ui.timezone = event.currentTarget.value; }} /></label>
+              </div>
+              <div className="browser-screen-account-picker">
+                <label>窗口宽度<input type="number" min={320} max={7680} value={ui.viewportWidth}
+                  onChange={event => { ui.viewportWidth = Number(event.currentTarget.value); }} /></label>
+                <label>窗口高度<input type="number" min={240} max={4320} value={ui.viewportHeight}
+                  onChange={event => { ui.viewportHeight = Number(event.currentTarget.value); }} /></label>
+              </div>
+              </fieldset>
+              <div className="browser-screen-environment">
+                <button disabled={ui.settingsLoading} onClick={() => { ui.detected = detectClientEnvironment(); }}>探测当前浏览器环境</button>
+                {ui.detected ? <>
+                  <dl>
+                    <dt>当前设备</dt><dd>{ui.detected.platform || "未知"} · {ui.detected.cores ?? "?"} 核 · {ui.detected.memoryGiB ? `${ui.detected.memoryGiB} GiB` : "内存未公开"}</dd>
+                    <dt>语言 / 时区</dt><dd>{ui.detected.locale} · {ui.detected.timezone}</dd>
+                    <dt>屏幕</dt><dd>{ui.detected.screen.width} × {ui.detected.screen.height} · {ui.detected.screen.pixelRatio}×</dd>
+                    <dt>浏览器</dt><dd>{ui.detected.userAgent}</dd>
+                    <dt>GPU / WebGL</dt><dd>{ui.detected.rendering.webgl?.renderer || "浏览器未公开"}</dd>
+                    <dt>Canvas 样本</dt><dd>{ui.detected.rendering.canvas?.hash || "浏览器未公开"}</dd>
+                  </dl>
+                  <p>可复用语言、时区、屏幕尺寸、桌面系统标识和 CPU 核数。GPU / Canvas 样本保存为设备参考；渲染策略由你单独选择，seed、代理和登录状态保持不变。</p>
+                  <button disabled={!accountWritable() || ui.busy || ui.installing} onClick={applyDetected}>应用到当前账号草稿</button>
+                </> : <p>按需探测正在访问 Pinory 的浏览器，仅在当前页面显示；点击应用并保存后才写入账号配置。</p>}
+              </div>
+              <p>账号保留原 Profile、登录状态和代理。修改配置在任务结束后启动的新会话生效。</p>
+              {ui.environment ? <p role="status">
+                执行环境：{ui.environment.platform}-{ui.environment.arch} · {
+                  ui.browserPath.trim() ? "已指定程序路径，启动时检查。" : (ui.mode === "fingerprint" ? ui.environment.fingerprintChromium : ui.environment.chrome)?.available
+                    ? `浏览器已就绪${ui.mode === "fingerprint" ? ` · ${ui.environment.fingerprintChromium.version}` : ""}`
+                    : ui.environment.fingerprintChromium?.status === "unusable-installation" && ui.mode === "fingerprint"
+                      ? "发现浏览器目录但当前环境无法使用，请检查版本、权限和挂载。"
+                      : "当前执行环境未发现可用程序，请先核对路径与挂载。"
                 }
-              </p>
-              <button
-                disabled={ui.installing}
-                onClick={() => {
-                  (() => {
-                    install();
-                  })();
-                }}
-              >
-                {ui.installing
-                  ? "正在校验并安装…"
-                  : ui.mode === "fingerprint"
-                    ? "安装 / 更新指纹浏览器"
-                    : "安装 Chromium"}
-              </button>
-              <button
-                disabled={ui.busy || ui.installing}
-                onClick={() => {
-                  (() => {
-                    save();
-                  })();
-                }}
-              >
-                {"保存"}
-              </button>
+              </p> : null}
+              {ui.environment ? <p>
+                {ui.mode === "fingerprint"
+                  ? `指纹浏览器配套版本：${ui.environment.fingerprintChromium?.availableVersion ?? "当前平台不支持"}。`
+                  : `普通模式使用 Google 官方 Chrome for Testing 稳定版（Chromium 内核）${ui.environment.managedChromium?.browserVersion ? `，已安装 ${ui.environment.managedChromium.browserVersion}` : ""}；电脑上自行安装的 Google Chrome 由原安装方式更新。`}
+                {ui.environment.runtimeCapabilities?.canInstall !== true ? ` ${ui.environment.runtimeCapabilities?.reason ?? "当前项目没有安装或更新浏览器的本机权限。"}` : ui.mode === "fingerprint" ? " 指纹版本随浏览器 App 发布更新，不在后台检查或下载。" : " 仅主动安装或更新时检查官方稳定渠道；正在运行的任务保持原版本。"}
+              </p> : null}
+              <div className="browser-screen-account-actions">
+                <button disabled={ui.environment?.runtimeCapabilities?.canInstall !== true || ui.installing || ui.busy || ui.settingsLoading || Boolean(ui.browserPath.trim()) || (ui.mode === "fingerprint" ? ui.environment?.fingerprintChromium?.status === "unsupported-platform" || ui.environment?.fingerprintChromium?.available : ui.environment?.managedChromium?.supported === false)}
+                  onClick={() => { void install(); }}>
+                  {ui.installing ? "正在检查并安装…" : ui.mode === "chrome"
+                    ? ui.environment?.managedChromium?.available ? "检查并更新" : "安装稳定版浏览器"
+                    : ui.environment?.fingerprintChromium?.available ? "已是配套版本"
+                      : ui.environment?.fingerprintChromium?.checked?.some((item: any) => item.versions?.length) ? "更新至配套版本" : "安装配套浏览器"}
+                </button>
+                <button disabled={ui.busy || ui.installing || ui.settingsLoading || !accountWritable() || !ui.accountId.trim()}
+                  onClick={() => { void save(); }}>保存</button>
+              </div>
+              {ui.installStatus ? <p role="status">{ui.installStatus}</p> : null}
             </div>
           ) : null}
           <div
@@ -751,14 +821,14 @@ function createBrowserController(props: Props) {
                   })();
                 }}
               />
-            ) : !ui.state.session ? (
+            ) : ui.state.display?.backend !== "rfb" && !ui.state.view ? (
               <div className={appClasses("browser-screen-empty")}>
                 <strong>
-                  {ui.connecting ? "正在连接…" : "浏览器尚未启动"}
+                  {ui.state.starting ? "正在启动浏览器…" : ui.connecting ? "正在连接…" : ui.state.runtime?.pageStatus === "disconnected" ? "浏览器连接已断开" : "浏览器尚未启动"}
                 </strong>
                 <p>
                   {
-                    "任务使用浏览器时，画面会显示在这里。需要登录或验证时，点击接管；完成后交还 Agent。"
+                    ui.state.session ? ui.state.message : "任务使用浏览器时，画面会显示在这里。需要登录或验证时，点击接管；完成后交还 Agent。"
                   }
                 </p>
                 <button

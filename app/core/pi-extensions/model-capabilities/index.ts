@@ -4,12 +4,7 @@ import { basename, extname, isAbsolute, join, relative, resolve } from "node:pat
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRastermill, readImageMetadataFromHeader, readImageProbeFromHeader } from "rastermill";
 import { Type, type TSchema } from "typebox";
-import {
-  readModelsConfig,
-  type UiCapabilityModelConfig,
-  type UiModelCapabilityKind,
-  type UiModelConfigProvider
-} from "../../model-config.ts";
+import { readModelsConfig, type UiCapabilityModelConfig, type UiModelCapabilityKind, type UiModelConfigProvider } from "../../model-config.ts";
 import {
   createMediaTaskRequestHash,
   getMediaTaskRegistry,

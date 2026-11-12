@@ -16,6 +16,7 @@ export type WorkspaceAppViewInput = {
 export type WorkspaceAppViewProps = WorkspaceAppViewInput & {
   style?: CSSProperties;
   onReady?: () => void; onClose?: () => void; onCompose?: (text: string) => void; onDirty?: (value: boolean) => void;
+  onStartupError?: (message: string) => void;
   onInvalidated?: (message: string) => void; onConnectionRecovered?: (previous: AppConnection, replacement: AppConnection) => void;
   onDetails?: (message?: string) => void; onAgentWork?: (work: Record<string, unknown>) => void;
   onShareFile?: (prompt: AppSharePrompt) => void; onShareFileCancel?: (requestId: string) => void;
@@ -42,7 +43,7 @@ export function WorkspaceAppView(props: WorkspaceAppViewProps) {
         onRequestDisplayMode={props.requestDisplayMode}
         onOpenDocument={props.openDocument} onOpenTarget={props.openTarget}
         onOpenAgent={props.openAgent} onOpenFileHandoff={props.openFileHandoff}
-        onReady={props.onReady} onClose={props.onClose} onCompose={props.onCompose} onDirty={props.onDirty}
+        onReady={props.onReady} onStartupError={props.onStartupError} onClose={props.onClose} onCompose={props.onCompose} onDirty={props.onDirty}
         onInvalidated={props.onInvalidated} onConnectionRecovered={props.onConnectionRecovered}
         onDetails={props.onDetails} onAgentWork={props.onAgentWork} onShareFile={props.onShareFile}
         onShareFileCancel={props.onShareFileCancel} onChat={props.onChat} onReload={props.onReload}

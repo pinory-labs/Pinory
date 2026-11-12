@@ -22,6 +22,7 @@ await build({
     "pi-extensions/mcp-bridge/index": "app/core/pi-extensions/mcp-bridge/index.ts",
     "pi-extensions/app-interaction/index": "app/core/pi-extensions/app-interaction/index.ts",
     "pi-extensions/resource-management/index": "app/core/pi-extensions/resource-management/index.ts",
+    "pi-extensions/process-management/index": "app/core/pi-extensions/process-management/index.ts",
     "pi-extensions/collaboration/index": "app/core/pi-extensions/collaboration/index.ts",
     "pi-extensions/media-references/index": "app/core/pi-extensions/media-references/index.ts",
     "pi-extensions/model-capabilities/index": "app/core/pi-extensions/model-capabilities/index.ts",

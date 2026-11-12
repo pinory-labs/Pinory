@@ -40,6 +40,41 @@ for (const throws of [false, true]) test(`a deferred browser stop retries cleanu
   } finally { clearInterval(runtime.healthTimer); t.mock.timers.reset(); }
 });
 
+test('100 logical sessions on one browser use one health probe and release it with the last member', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const manager = Object.create(BrowserManager.prototype), browser = { members: new Set() };
+  manager.sessions = new Map();
+  let probes = 0;
+  t.mock.method(globalThis, 'fetch', async () => { probes++; return { ok: true }; });
+  const sessions = Array.from({ length: 100 }, (_, i) => ({ session: `tab-${i}`, browser, cdpUrl: 'http://127.0.0.1:1' }));
+  try {
+    for (const runtime of sessions) { browser.members.add(runtime); manager.sessions.set(runtime.session, runtime); manager.startHealthMonitor(runtime); }
+    const timer = browser.healthTimer;
+    assert.ok(timer);
+    t.mock.timers.tick(1000); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(probes, 1);
+    for (const runtime of sessions.slice(0, -1)) { runtime.cleaned = true; browser.members.delete(runtime); manager.sessions.delete(runtime.session); manager.stopHealthMonitor(runtime); }
+    assert.equal(browser.healthTimer, timer);
+    const last = sessions.at(-1); last.cleaned = true; browser.members.delete(last); manager.sessions.delete(last.session); manager.stopHealthMonitor(last);
+    assert.equal(browser.healthTimer, null);
+    t.mock.timers.tick(3000); await new Promise(resolve => setImmediate(resolve)); assert.equal(probes, 1);
+  } finally { clearInterval(browser.healthTimer); t.mock.timers.reset(); }
+});
+
+test('healthy owned browsers use process/socket events without periodic HTTP probes', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const manager = Object.create(BrowserManager.prototype);
+  const runtime = { session: 'healthy', child: { exitCode: null }, connection: { socket: {} } };
+  manager.sessions = new Map([[runtime.session, runtime]]);
+  t.mock.method(globalThis, 'fetch', () => assert.fail('healthy process must not poll CDP HTTP'));
+  try {
+    manager.startHealthMonitor(runtime);
+    t.mock.timers.tick(10000); await new Promise(resolve => setImmediate(resolve));
+    runtime.cleaned = true; manager.stopHealthMonitor(runtime);
+    assert.equal(runtime.healthTimer, null);
+  } finally { clearInterval(runtime.healthTimer); t.mock.timers.reset(); }
+});
+
 test('Windows Profile cleanup waits for the actual exclusive handle, including a surviving helper process',
   { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
     const root = mkdtempSync(join(tmpdir(), 'browser-profile-handle-'));

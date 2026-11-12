@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync,mkdirSync,writeFileSync,rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { addProject,deleteProject } from './project-store.ts';
+import { addProject, deleteProject } from './project-store.ts';
 import { closeAgentStates } from './agent-state.ts';
 import { changeFileSource,listFileSources,manageFileSources,browseFileSource } from './file-source-management.ts';
 import { workspaceAccess } from './workspace-access.ts';

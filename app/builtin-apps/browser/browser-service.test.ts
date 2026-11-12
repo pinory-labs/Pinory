@@ -10,12 +10,22 @@ import { collectMcpServerPlans } from "../../core/mcp-plan.ts";
 import { browserTools, browserRoot } from "./plan.ts";
 import { RfbClientFilter } from "./rfb-input-filter.ts";
 import { DisplayTickets } from "./display-tickets.ts";
-import { browserCall, revokeBrowserPlugin, authorizeBrowser, resolveBrowserWorkflowSource } from "./service.ts";
+import { browserCall, browserAccountCapabilities, browserRuntimeCapabilities, revokeBrowserPlugin, authorizeBrowser, resolveBrowserWorkflowSource } from "./service.ts";
 import { withSecurityContext } from "../../core/security/context.ts";
 import { getSecurityRuntime } from "../../core/security/runtime.ts";
 import { writeProjectRuntimeSettings } from "../../core/project-settings.ts";
 import { extensionDataPath } from "../../../resources/extension-runtime/extension-data.ts";
 import { RunnerUnavailableError } from "../../core/security/runner.ts";
+
+test("browser SDK rejects hidden Worker options before approval or process startup", async () => {
+  const root = mkdtempSync(join(tmpdir(), "browser-input-boundary-"));
+  try {
+    for (const extra of [{ transientAccount: { browserPath: "untrusted" } }, { resolvedAccount: { browserPath: "untrusted" } }, { sessionOwner: "forged" }, { disposable: true }]) {
+      await assert.rejects(browserCall(root, "browser_launch", { session: "fixture", confirm: true, ...extra }), { code: "BROWSER_TOOL_ARGUMENTS_INVALID" });
+    }
+    await assert.rejects(browserCall(root, "account_list", { accountScope: "project-only" }), { code: "BROWSER_TOOL_ARGUMENTS_INVALID" });
+  } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
 
 test("browser authorization inherits the parent timeout and resource limits", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-limits-"));
@@ -82,12 +92,15 @@ test("multi-project host callers use explicit paths, corrupt leases fail closed,
   const paths = await import(pathToFileURL(join(browserRoot, "lib/paths.mjs")).href);
   const control = await import(pathToFileURL(join(browserRoot, "lib/manual-control.mjs")).href);
   try {
-    for (const name of ["one", "two"]) await paths.withBrowserContext({ projectDir: join(root, name) }, async () => {
-      const epoch = control.assertAgentControl("same");
-      control.acquireManualControl("same", name); assert.throws(() => control.assertAgentControl("same"), /manual/);
-      control.releaseManualControl("same", name); assert.throws(() => control.assertAgentControl("same", epoch), /changed/);
-      const file = join(paths.paths.controlDir, "same.json"); writeFileSync(file, "broken"); assert.throws(() => control.assertAgentControl("same"), /unreadable/);
-    });
+    for (const name of ["one", "two"]) {
+      mkdirSync(join(root, name), { recursive: true });
+      await paths.withBrowserContext({ projectDir: join(root, name) }, async () => {
+        const epoch = control.assertAgentControl("same");
+        control.acquireManualControl("same", name); assert.throws(() => control.assertAgentControl("same"), /manual/);
+        control.releaseManualControl("same", name); assert.throws(() => control.assertAgentControl("same", epoch), /changed/);
+        const file = join(paths.paths.controlDir, "same.json"); writeFileSync(file, "broken"); assert.throws(() => control.assertAgentControl("same"), /unreadable/);
+      });
+    }
     assert.notEqual(paths.browserPathsFor(join(root, "one")).runtimesFile, paths.browserPathsFor(join(root, "two")).runtimesFile);
   } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
 });
@@ -213,5 +226,39 @@ test("global accounts reach the configured isolation backend without a separate 
       () => browserCall(root, "account_list", { accountScope: "global" })),
       (error: unknown) => error instanceof RunnerUnavailableError && error.backend === "container");
     assert.equal(reachedBackend, true, "global account access must reach the ordinary isolation backend");
+  } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("global registry mutations require local mode and cannot bypass inherited read-only constraints", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-browser-global-policy-"));
+  try {
+    writeProjectRuntimeSettings(root, { executionMode: "project-isolated", approvalMode: "trusted" });
+    assert.deepEqual(browserAccountCapabilities(root), { globalReadable: true, globalWritable: false });
+    for (const name of ["account_save", "account_delete"]) {
+      await assert.rejects(browserCall(root, name, { accountId: "default", accountScope: "global", ...(name === "account_save" ? { mode: "chrome" } : {}), confirm: true }), { code: "BROWSER_GLOBAL_ACCOUNT_READ_ONLY" });
+    }
+    writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "trusted" });
+    assert.equal(browserAccountCapabilities(root).globalWritable, true);
+    await assert.rejects(withSecurityContext({ projectDir: root, constraints: { globalAccess: "read" } }, () =>
+      browserCall(root, "account_save", { accountId: "default", accountScope: "global", mode: "chrome", confirm: true })), { code: "BROWSER_GLOBAL_ACCOUNT_READ_ONLY" });
+    await assert.rejects(withSecurityContext({ projectDir: root, constraints: { readOnly: true } }, () =>
+      browserCall(root, "account_delete", { accountId: "default", accountScope: "global", confirm: true })), { code: "BROWSER_GLOBAL_ACCOUNT_READ_ONLY" });
+  } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("browser installation and updates require local permission before starting any Worker", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-browser-install-policy-"));
+  try {
+    writeProjectRuntimeSettings(root, { executionMode: "project-isolated", approvalMode: "off" });
+    assert.equal(browserRuntimeCapabilities(root).canInstall, false);
+    for (const name of ["browser_install", "fingerprint_install"]) {
+      await assert.rejects(browserCall(root, name, { confirm: true }), { code: "BROWSER_RUNTIME_READ_ONLY" });
+    }
+    writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "off" });
+    assert.equal(browserRuntimeCapabilities(root).canInstall, true);
+    for (const constraints of [{ globalAccess: "read" as const }, { readOnly: true }, { runner: "container" as const }]) {
+      await assert.rejects(withSecurityContext({ projectDir: root, constraints }, () =>
+        browserCall(root, "browser_install", { confirm: true })), { code: "BROWSER_RUNTIME_READ_ONLY" });
+    }
   } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
 });

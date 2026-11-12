@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { handlePlatformApi } from "./platform-api.ts";
+import { appUiScope, acknowledgeAppUi } from "../core/apps/ui-navigation.ts";
+import { inProjectAgent } from "../core/project-agents.ts";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
@@ -54,6 +56,22 @@ export async function handleAppApi(options: {
   // Safari does not consistently include ws/wss in connect-src 'self'. Keep
   // socket access on this exact public host, including reverse-proxy HTTPS.
   try {
+    if (url.pathname === "/api/apps/ui-navigation" && request.method === "POST") {
+      const body = await options.readBody(request);
+      const project = options.findProject(typeof body.projectId === "string" ? body.projectId : "");
+      if (!project || typeof body.agentId !== "string" || typeof body.sessionId !== "string" || typeof body.requestId !== "string"
+        || body.instanceId !== undefined && typeof body.instanceId !== "string" || body.error !== undefined && typeof body.error !== "string"
+        || body.status !== undefined && !["closed", "already_closed", "confirmation_required"].includes(body.status as string)) {
+        json(400, { error: "App 界面回执参数不正确" }); return true;
+      }
+      const accepted = inProjectAgent(project.path, body.agentId, () => {
+        const scope = appUiScope(body.sessionId as string, body.clientId);
+        if (!scope) throw new Error("App 界面回执缺少有效的界面来源");
+        return acknowledgeAppUi(scope, { requestId: body.requestId as string, instanceId: body.instanceId as string | undefined,
+          status: body.status as "closed" | "already_closed" | "confirmation_required" | undefined, error: body.error as string | undefined });
+      });
+      json(accepted ? 200 : 409, { accepted }); return true;
+    }
     const publicHost = new URL(`http://${request.headers.host ?? "localhost"}`).host;
     const connectSources = `'self' ws://${publicHost} wss://${publicHost}`;
     const http = url.pathname.match(/^\/api\/apps\/view\/([^/]+)\/_api\/([^/]+)(\/.*)?$/);

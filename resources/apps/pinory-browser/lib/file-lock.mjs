@@ -5,7 +5,13 @@ import { hostname } from "node:os";
 
 const waitArray = new Int32Array(new SharedArrayBuffer(4));
 const removedNamespaces = new Set();
-export function confirmNamespaceRemoved(name) { if (name !== hostname()) removedNamespaces.add(name); }
+export function confirmNamespaceRemoved(name) {
+  if (name === executionNamespace()) return;
+  removedNamespaces.add(name);
+  if (removedNamespaces.size > 256) removedNamespaces.delete(removedNamespaces.values().next().value);
+}
+export function namespaceWasRemoved(name) { return removedNamespaces.has(name); }
+export function executionNamespace() { return process.env.PINORY_EXECUTION_NAMESPACE || hostname(); }
 
 export function acquireDirectoryLock(lockPath, {
   label = "resource",
@@ -18,7 +24,7 @@ export function acquireDirectoryLock(lockPath, {
   const token = randomUUID();
   let lastOwner = null;
 
-  while (Date.now() <= deadline) {
+  for (;;) {
     try {
       mkdirSync(lockPath);
       const owner = ownerRecord(token, metadata);
@@ -31,12 +37,13 @@ export function acquireDirectoryLock(lockPath, {
         rmSync(lockPath, { recursive: true, force: true });
         continue;
       }
-      Atomics.wait(waitArray, 0, 0, 50);
+      if (Date.now() >= deadline) break;
+      Atomics.wait(waitArray, 0, 0, Math.min(50, deadline - Date.now()));
     }
   }
 
   const detail = lastOwner?.session ? ` by session ${lastOwner.session}` : lastOwner?.ownerPid ? ` by process ${lastOwner.ownerPid}` : "";
-  throw new Error(`${label} is locked${detail}`);
+  throw Object.assign(new Error(`${label} is locked${detail}`), { code: "RESOURCE_LOCKED" });
 }
 
 export function adoptDirectoryLock(lockPath, {
@@ -49,7 +56,7 @@ export function adoptDirectoryLock(lockPath, {
   const guard = acquireDirectoryLock(`${lockPath}.adopt`, { label: `${label} adoption`, timeoutMs: 500 });
   try {
     const previous = readOwner(lockPath);
-    if (previous?.ownerHostname !== hostname()) throw new Error(`${label} belongs to another process namespace`);
+    if ((previous?.ownerNamespace ?? previous?.ownerHostname) !== executionNamespace()) throw new Error(`${label} belongs to another process namespace`);
     if (!previous || Number(previous.browserPid) !== Number(expectedBrowserPid)) {
       throw new Error(`${label} ownership does not match the persisted browser`);
     }
@@ -123,7 +130,9 @@ function readOwner(lockPath) {
 
 function isStaleLock(lockPath, owner, staleMs) {
   if (owner) {
-    if (owner.ownerHostname !== hostname()) return removedNamespaces.has(owner.ownerHostname);
+    const namespace = owner.ownerNamespace ?? owner.ownerHostname;
+    if (removedNamespaces.has(namespace)) return true;
+    if (namespace !== (owner.ownerNamespace ? executionNamespace() : hostname())) return false;
     if (isProcessAlive(Number(owner.ownerPid)) || isProcessAlive(Number(owner.browserPid))) return false;
     return true;
   }

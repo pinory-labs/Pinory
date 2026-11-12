@@ -62,7 +62,7 @@ test("project scope uses installed tools and separates runtime maintenance from 
     }
     for (const tool of ["browser_install", "fingerprint_install"]) {
       await assert.rejects(withSecurityContext({ projectDir: root, constraints: { network: "deny" } },
-        () => browserCall(root, tool, { confirm: true })), /禁止直接联网下载/);
+        () => browserCall(root, tool, { confirm: true })), { code: "BROWSER_RUNTIME_READ_ONLY" });
     }
     const environment = await browserCall(root, "browser_environment");
     assert.equal(environment.isError, false);

@@ -4,7 +4,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { addProject, deleteProject, listSessions } from "./project-store.ts";
+import { addProject, deleteProject } from "./project-store.ts";
+import { listSessions } from "./session-store.ts";
 import { createProjectAgent, listProjectAgents, readProjectAgent, updateProjectAgent, archiveProjectAgent, defaultProjectAgentId, setDefaultProjectAgent, ensureProjectAgents, inProjectAgent, validateAgentPreferences, resolveProjectAgent } from "./project-agents.ts";
 import { projectSessionDir } from "./paths.ts";
 import { resolveSessionPath, cacheSessionPath } from "./session-reader.ts";

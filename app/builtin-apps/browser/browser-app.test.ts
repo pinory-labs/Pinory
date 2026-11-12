@@ -17,6 +17,9 @@ import { agentDir } from "../../core/paths.ts";
 import { createMcpConnection } from "../../core/mcp-client.ts";
 import { disposeExtensionModules } from "../../core/extension-module-host.ts";
 import { browserRoot } from "./plan.ts";
+import { installBuiltinBrowserService } from "./host-port.ts";
+
+installBuiltinBrowserService();
 
 test("browser App views bind permissions to the App and closing a view invalidates its viewer", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-app-"));
@@ -33,6 +36,9 @@ test("browser App views bind permissions to the App and closing a view invalidat
     assert.equal(auth.request.principal.chain.at(-1)?.id, "pinory-browser");
     const viewer = await call(() => host.browser.panel("observe"));
     assert.ok(viewer.viewerId); assert.deepEqual(viewer.runtimes, []);
+    assert.equal(viewer.session, null); assert.equal(viewer.runtime, null);
+    assert.equal(viewer.display, null); assert.equal(viewer.view, null);
+    assert.equal(viewer.starting, false);
     assert.equal(listMcpRuntimes({ cwd: root }).length, 0, "opening the UI never starts a browser Worker");
     await assert.rejects(host.browser.panel("refresh", viewer.viewerId), /App/);
     const peer = openAppConnection(root, "fixture", app.key);

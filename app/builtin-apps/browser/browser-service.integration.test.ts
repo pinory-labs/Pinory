@@ -93,11 +93,14 @@ test("App Worker replays a local workflow and resumes manual handoff without dup
     const running = browserCall(root, "browser_wait", { session: "handoff", milliseconds: 10000 });
     const cancelled = assert.rejects(running, /取消/); await new Promise(r => setTimeout(r, 300)); broker.revokeGrant(grant.id); await cancelled;
     await assert.rejects(withSecurityContext({ projectDir: root, constraints: { timeoutMs: 100 } },
-      () => call("browser_wait", { session: "handoff", milliseconds: 10000 })), /取消/);
+      () => call("browser_wait", { session: "handoff", milliseconds: 10000 })), { name: "ExecutionTimeoutError" });
     assert.ok(await call("browser_state", { session: "handoff" }));
     await call("browser_stop", { session: "handoff", confirm: true });
   } finally {
     await stopBrowserServices(root); await new Promise<void>(r => server.close(() => r()));
+    await (await import("../../core/security/audit.ts")).flushSecurityAuditLogs();
+    (await import("../../core/agent-state.ts")).closeAgentStates();
+    (await import("../../core/control-plane/index.ts")).closeControlPlane();
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     if (previousHome === undefined) delete process.env.PINORY_HOME; else process.env.PINORY_HOME = previousHome;
   }
@@ -117,7 +120,7 @@ test("strict Browser Worker inspects a Skill inside the shared project boundary"
   process.env.PINORY_HOME = join(root, "home");
   process.env.PINORY_RUNTIME_DIR = join(process.cwd(), "runtime");
   process.env.PINORY_CONTAINER_RUNTIME = "docker";
-  process.env.PINORY_CONTAINER_IMAGE = "pinory-security-runner:supervisor-v4";
+  process.env.PINORY_CONTAINER_IMAGE = process.env.PINORY_TEST_SUPERVISOR_IMAGE ?? "pinory-security-runner:supervisor-v5";
   const { browserCall, stopBrowserServices } = await import("./service.ts");
   const { writeProjectRuntimeSettings } = await import("../../core/project-settings.ts");
   try {
@@ -133,6 +136,10 @@ test("strict Browser Worker inspects a Skill inside the shared project boundary"
     assert.equal((result.structuredContent as any).skillScope, "project");
   } finally {
     await stopBrowserServices(root);
+    await (await import("../../core/security/sandbox/project-containers.ts")).projectContainers.removeProject(root);
+    await (await import("../../core/security/audit.ts")).flushSecurityAuditLogs();
+    (await import("../../core/agent-state.ts")).closeAgentStates();
+    (await import("../../core/control-plane/index.ts")).closeControlPlane();
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     if (previousHome === undefined) delete process.env.PINORY_HOME; else process.env.PINORY_HOME = previousHome;
     if (previousRuntimeDir === undefined) delete process.env.PINORY_RUNTIME_DIR; else process.env.PINORY_RUNTIME_DIR = previousRuntimeDir;

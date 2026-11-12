@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { ProcessManager } from "./process-manager.ts";
+import { SystemProcessAdapters } from "./processes/platform.ts";
+import type { ProcessRegistration, ProcessUpdate } from "./processes/types.ts";
+import { parsePosixProcessTable } from "./processes/adapters/posix.ts";
+
+const projectDir = process.cwd();
+function registration(patch: Partial<ProcessRegistration> = {}): ProcessRegistration {
+  return { projectDir, kind: "command", label: "owned command", backend: "local", target: { kind: "native", pid: 42 },
+    activity: () => ({ busy: false }), stop: async () => {}, ...patch };
+}
+
+for (const platform of ["win32", "linux", "darwin"] as const) {
+  test(`ProcessManager supplies the same inventory/usage/stop contract on ${platform}`, async () => {
+    let samples = 0, stops = 0;
+    const manager = new ProcessManager(new SystemProcessAdapters(platform, async (command, args) => {
+      samples++;
+      if (platform === "win32") {
+        assert.equal(command, "powershell.exe"); assert.ok(args.includes("-NonInteractive"));
+        assert.ok(args.at(-1)!.includes("ProcessId -eq 42"));
+        assert.ok(!args.at(-1)!.includes("CommandLine"));
+        return JSON.stringify({ state: "running", scope: "task-tree", rssBytes: 4096, cpuTimeMs: 1200 });
+      }
+      assert.equal(command, "ps"); assert.deepEqual(args, ["-axo", "pid=,ppid=,rss=,time=,comm="]);
+      return platform === "darwin" ? "42 1 4 0:01.20 /usr/local/bin/node\n99 1 900 8:00.00 unrelated\n"
+        : "42 1 4 00:00:01.20 /usr/bin/node\n99 1 900 00:08:00 unrelated\n";
+    }));
+    const handle = manager.register(registration({ stop: async () => { stops++; } }));
+    const list = manager.list(projectDir);
+    assert.equal(list.total, 1); assert.equal(list.processes[0]!.namespace, "host");
+    assert.equal(samples, 0, "register/list must not probe the OS");
+    const detail = await manager.inspect(projectDir, handle.id);
+    assert.equal(detail.usage?.rssBytes, 4096); assert.equal(detail.usage?.cpuTimeMs, 1200);
+    assert.equal(samples, 1); assert.equal(stops, 0);
+    await manager.stop(projectDir, handle.id);
+    assert.equal(stops, 1); assert.equal(samples, 1, "stop uses the owned execution controller without an extra OS scan");
+    assert.equal(manager.list(projectDir).total, 0);
+  });
+}
+
+test("container targets never fall back to the native host adapter", async () => {
+  const manager = new ProcessManager(new SystemProcessAdapters("darwin", async () => { throw new Error("queried host processes"); }));
+  let stopped = false;
+  const handle = manager.register(registration({ backend: "container", target: { kind: "container", engine: { name: "docker", executable: "docker" },
+    container: "fixture", taskId: "67b0f22e-df7b-4a2b-865f-a5280808a5b0", node: "/pinory/runtime/node", user: "1000:1000" },
+    stop: async () => { stopped = true; } }));
+  const entry = manager.list(projectDir).processes[0]!;
+  assert.equal(entry.namespace, "container"); assert.equal(entry.pid, undefined);
+  await manager.stop(projectDir, handle.id); assert.equal(stopped, true);
+});
+
+test("unknown remote runtimes explicitly omit sampling, while owned shutdown still works", async () => {
+  const manager = new ProcessManager(); let stopped = false;
+  const handle = manager.register(registration({ target: { kind: "runtime" }, stop: async () => { stopped = true; } }));
+  const value = await manager.inspect(projectDir, handle.id);
+  assert.equal(value.usage, null); assert.ok("usageUnavailable" in value);
+  await manager.stop(projectDir, handle.id); assert.equal(stopped, true);
+});
+
+test("owner updates cannot replace project, backend, PID, thread or container identity", async () => {
+  let firstStops = 0, replacementStops = 0;
+  const manager = new ProcessManager(new SystemProcessAdapters("linux", async () => "42 1 4 00:00:01 node"));
+  const target = { kind: "native" as const, pid: 42 };
+  const handle = manager.register(registration({ target, threadId: 3, stop: async () => { firstStops++; } }));
+  target.pid = 900;
+  handle.update({ label: "updated owner", target: { kind: "runtime" }, projectDir: "elsewhere", backend: "other", pid: 900, threadId: 99,
+    stop: async () => { replacementStops++; } } as ProcessUpdate);
+  const value = manager.list(projectDir).processes[0]!;
+  assert.equal(value.pid, 42); assert.equal(value.backend, "local"); assert.equal(value.threadId, 3);
+  assert.equal(value.namespace, "host"); assert.equal(value.label, "updated owner");
+  assert.equal((await manager.inspect(projectDir, handle.id)).usage?.processes?.[0]!.pid, 42);
+  await manager.stop(projectDir, handle.id);
+  assert.equal(firstStops, 0); assert.equal(replacementStops, 1, "the updated owner cleanup runs inside the bound adapter");
+});
+
+test("unsupported native platforms fail before publishing a runtime", () => {
+  const manager = new ProcessManager(new SystemProcessAdapters("freebsd"));
+  assert.throws(() => manager.register(registration()), /不支持的本机进程平台/);
+  assert.equal(manager.list(projectDir).total, 0);
+});
+
+test("isolated manager instances cannot see each other's runtime handles", async () => {
+  const one = new ProcessManager(), two = new ProcessManager();
+  const handle = one.register(registration());
+  assert.equal(two.list(projectDir).total, 0);
+  await assert.rejects(two.stop(projectDir, handle.id), /已失效/);
+  handle.unregister();
+});
+
+test("concurrent inspection shares one in-flight OS sample and retains no polling cache", async () => {
+  let samples = 0, complete!: (value: string) => void;
+  const gate = new Promise<string>(resolve => { complete = resolve; });
+  const manager = new ProcessManager(new SystemProcessAdapters("darwin", async () => { samples++; return gate; }));
+  const handle = manager.register(registration());
+  const one = manager.inspect(projectDir, handle.id), two = manager.inspect(projectDir, handle.id);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(samples, 1);
+  complete("42 1 4 0:00.12 node");
+  const [a, b] = await Promise.all([one, two]); assert.deepEqual(a.usage, b.usage);
+  await manager.inspect(projectDir, handle.id); assert.equal(samples, 2);
+  handle.unregister();
+});
+
+test("POSIX accounting handles BSD fractional minutes, Linux days and bounded child detail", () => {
+  const table = ["42 1 4 1-02:03:04 /usr/bin/node", ...Array.from({ length: 205 }, (_, index) => `${100 + index} 42 2 0:00.25 /usr/bin/child`),
+    "900 1 9999 03:00:00 /private/unrelated"];
+  const usage = parsePosixProcessTable(table.join("\n"), 42);
+  assert.equal(usage.totalProcesses, 206); assert.equal(usage.truncated, true); assert.equal(usage.processes?.length, 200);
+  assert.equal(usage.rssBytes, (4 + 205 * 2) * 1024); assert.equal(usage.cpuTimeMs, 93_784_000 + 205 * 250);
+  assert.deepEqual(parsePosixProcessTable("", 42), { state: "exited", scope: "task-tree" });
+  assert.throws(() => parsePosixProcessTable("unreadable process data", 42), /无法解析/);
+});

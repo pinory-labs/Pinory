@@ -11,11 +11,11 @@ test("an old or unknown installation is never reported as the download version",
   try {
     assert.equal(installedFingerprintVersion(root), null);
     writeFileSync(join(root, "148.0.7750.1.manifest"), "");
-    assert.equal(installedFingerprintVersion(root), "148.0.7750.1");
-    writeFileSync(join(root, "pinory-build.json"), JSON.stringify({ version: "150.0.7871.186" }));
+    assert.equal(installedFingerprintVersion(root), null);
+    writeFileSync(join(root, ".pinory-runtime.json"), JSON.stringify({ language: "fingerprint-chromium", version: "150.0.7871.186" }));
     assert.equal(installedFingerprintVersion(root), "150.0.7871.186");
-    writeFileSync(join(root, "pinory-build.json"), JSON.stringify({ version: "invalid" }));
-    assert.equal(installedFingerprintVersion(root), "148.0.7750.1");
+    writeFileSync(join(root, ".pinory-runtime.json"), JSON.stringify({ language: "fingerprint-chromium", version: "invalid" }));
+    assert.equal(installedFingerprintVersion(root), null);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

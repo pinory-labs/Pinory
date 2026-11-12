@@ -1,0 +1,26 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { renderAppResource } from "./app-resource.ts";
+
+test("sandbox CSP permits business WebSockets only under the current view and public transport", () => {
+  for (const [http, socket] of [["http", "ws"], ["https", "wss"]]) {
+    const origin = `${http}://pinory.example:30143`;
+    const html = renderAppResource("<html><head></head></html>", `${origin}/api/apps/assets/package/`, {},
+      `${origin}/api/apps/view/live-view/?projectId=fixture`);
+    const connects = html.match(/connect-src ([^;]+)/)![1]!.split(" ");
+    assert.deepEqual(connects, [`${origin}/api/apps/assets/package/`, `${origin}/api/apps/view/live-view/_api/`,
+      `${socket}://pinory.example:30143/api/apps/view/live-view/_api/`]);
+    assert.ok(!connects.includes("'self'") && !connects.includes("*"));
+    assert.doesNotMatch(html, /allow-same-origin|unsafe-eval/);
+  }
+});
+
+test("declared external sockets remain explicit without widening the App's business scope", () => {
+  const html = renderAppResource("<head></head>", "https://pinory.example/assets/app/", {
+    csp: { connectDomains: ["wss://service.example"] }
+  }, "https://pinory.example/api/apps/view/current/");
+  const connects = html.match(/connect-src ([^;]+)/)![1]!.split(" ");
+  assert.ok(connects.includes("wss://service.example"));
+  assert.ok(connects.includes("wss://pinory.example/api/apps/view/current/_api/"));
+  assert.ok(!connects.includes("wss://pinory.example"));
+});

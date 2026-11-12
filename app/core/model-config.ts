@@ -1,34 +1,24 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import type { Api, Model } from "@earendil-works/pi-ai";
-import { globalModelsFile, globalSettingsFile, resourcesDir, systemModelsFile, resourceSettingsFile } from "./paths.ts";
-import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from "./project-settings.ts";
-import type { JsonValue } from "./types.ts";
+import { existsSync,mkdirSync } from "node:fs";
+import { dirname,join } from "node:path";
+import { capabilityMode,resolveCapability,type CapabilityMode,type ChatModelMetadata } from '../shared/chat-model-capabilities.ts';
+import { readCapabilityModelDetails,type CapabilityModelDetails } from "../shared/media-capabilities.ts";
 import {
-  capabilityProtocolKinds,
-  defaultCapabilityProtocols,
-  isSupportedCapabilityProtocol,
-  mediaProtocolCapabilities,
-  supportedCapabilityProtocolIds
+capabilityProtocolKinds,
+defaultCapabilityProtocols,
+isSupportedCapabilityProtocol,
+mediaProtocolCapabilities,
+supportedCapabilityProtocolIds
 } from "../shared/model-capability-protocols.ts";
-
-import { readCapabilityModelDetails, type CapabilityModelDetails } from "../shared/media-capabilities.ts";
-import { writeJsonAtomic } from "./json-file.ts";
-import { readSettingsRecord } from "./extension-settings.ts";
-import { fetchProviderModelCatalog as fetchAdapterModelCatalog, fetchChatModelCatalog } from "./provider-model-catalog.ts";
-import { providerProfiles, providerProfile, recommendedCapabilityApi } from "../shared/provider-profiles.ts";
-import { resolveChatRequestHeaders, chatProtocolDefaults } from "../shared/chat-protocol-defaults.ts";
 import { resolveModelConnection } from '../shared/model-connections.ts';
-import { capabilityMode, resolveCapability, type CapabilityMode, type ChatModelMetadata } from '../shared/chat-model-capabilities.ts';
+import { providerProfile,providerProfiles,recommendedCapabilityApi } from "../shared/provider-profiles.ts";
 import { readChatModelMetadata } from './chat-model-metadata.ts';
-import { pathInside } from "./security/resources.ts";
-
-const supportedApis = new Set([
-  "openai-completions",
-  "openai-responses",
-  "anthropic-messages",
-  "google-generative-ai"
-]);
+import { readSettingsRecord } from "./extension-settings.ts";
+import { writeJsonAtomic } from "./json-file.ts";
+import { mergeModelsConfig,readRawModelsConfigFile,writeModelsConfigFile } from "./model-config-storage.ts";
+import { resolveTemplateConfigValue,strictToolCompatKey,supportedApis } from "./model-config-values.ts";
+import { globalModelsFile,globalSettingsFile,resourceSettingsFile,systemModelsFile } from "./paths.ts";
+import { isCapabilityToolEnabledInProject,readProjectRuntimeSettings } from "./project-settings.ts";
+import type { JsonValue } from "./types.ts";
 
 const capabilityKinds = capabilityProtocolKinds;
 
@@ -142,36 +132,12 @@ export type UiCapabilityModelGroup = {
 
 export type UiModelCapabilityGroups = Record<UiModelCapabilityKind, UiCapabilityModelGroup>;
 
-export type TestProviderModelInput = {
-  testKind?: 'generation' | 'tools';
-  profile?: string;
-  provider: string;
-  baseUrl: string;
-  apiKey: string;
-  modelId: string;
-  api: string;
-  authHeader: boolean;
-  strictTools: boolean;
-  developerRoleMode: UiDeveloperRoleMode;
-  maxTokensField: UiMaxTokensField;
-  sessionAffinityFormat: UiSessionAffinityFormat;
-};
-
-export type TestProviderModelResult = {
-  testKind?: 'generation' | 'tools';
-  checkedAt?: string;
-  ok: boolean;
-  message: string;
-  latencyMs: number;
-  status?: number;
-};
-
-type ModelsConfigFile = {
+export type ModelsConfigFile = {
   providers: Record<string, StoredProviderConfig>;
   pinory?: StoredPinoryConfig;
 };
 
-type StoredPinoryConfig = {
+export type StoredPinoryConfig = {
   providerProfiles?: Record<string, string>;
   chatModelPreferences?: Record<string, Record<string, { reasoningMode?: CapabilityMode; visionMode?: CapabilityMode; inputTokenLimit?: number | null }>>;
   capabilityModels?: Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>>;
@@ -329,7 +295,9 @@ export function hasEnabledCapabilityModels(kinds: UiModelCapabilityKind[] = [...
 }
 
 export function enabledCapabilityKinds<Kind extends UiModelCapabilityKind>(kinds: readonly Kind[], projectDir?: string): Kind[];
+
 export function enabledCapabilityKinds(kinds?: readonly UiModelCapabilityKind[], projectDir?: string): UiModelCapabilityKind[];
+
 export function enabledCapabilityKinds(
   kinds: readonly UiModelCapabilityKind[] = [...capabilityKinds],
   projectDir?: string
@@ -504,280 +472,6 @@ export function assertCapabilityModelProtocols(groups: UiModelCapabilityGroups):
   }
 }
 
-export async function fetchProviderModelCatalog(baseUrlInput: string, apiKeyInput: string, apiInput = "openai-completions") {
-  const baseUrl = baseUrlInput.trim();
-  if (!baseUrl) throw new Error('baseUrl 不能为空');
-  const apiKey = resolveTemplateConfigValue(apiKeyInput.trim()) ?? '', api = apiInput.trim();
-  const catalog = await fetchAdapterModelCatalog(baseUrl, apiKey, api);
-  return catalog ?? fetchChatModelCatalog(baseUrl, apiKey, api, buildModelListHeaders(api, apiKey));
-}
-
-export async function fetchProviderModelIds(baseUrlInput: string, apiKeyInput: string, apiInput = "openai-completions"): Promise<string[]> {
-  const baseUrl = baseUrlInput.trim().replace(/\/+$/, "");
-  const apiKey = resolveTemplateConfigValue(apiKeyInput.trim());
-  const api = apiInput.trim();
-  if (!baseUrl) throw new Error("baseUrl 不能为空");
-
-  if (api === "google-generative-ai" || api === "google-speech") {
-    return fetchGoogleModelIds(baseUrl, apiKey);
-  }
-
-  const response = await fetch(buildModelListUrl(baseUrl, api), {
-    headers: buildModelListHeaders(api, apiKey)
-  });
-  if (!response.ok) {
-    throw new Error(`拉取模型失败：HTTP ${response.status}`);
-  }
-
-  const parsed = (await response.json()) as unknown;
-  return extractModelIds(parsed);
-}
-
-async function fetchGoogleModelIds(baseUrl: string, apiKey: string | undefined): Promise<string[]> {
-  const headers = buildModelListHeaders("google-generative-ai", apiKey);
-  const geminiBaseUrl = normalizeGeminiBaseUrl(baseUrl);
-  const urls = [
-    `${geminiBaseUrl}/v1beta/models`,
-    `${geminiBaseUrl}/v1/models`
-  ];
-  const ids = new Set<string>();
-  let firstFailure = "";
-
-  for (const url of urls) {
-    try {
-      const response = await fetch(url, { headers });
-      if (!response.ok) {
-        if (!firstFailure) firstFailure = `HTTP ${response.status}`;
-        continue;
-      }
-      for (const id of extractModelIds(await response.json() as unknown)) ids.add(id);
-    } catch (error) {
-      if (!firstFailure) firstFailure = error instanceof Error ? error.message : String(error);
-    }
-  }
-
-  if (ids.size === 0) {
-    throw new Error(`拉取模型失败：${firstFailure || "没有返回模型"}`);
-  }
-  return Array.from(ids).sort((a, b) => a.localeCompare(b));
-}
-
-function buildModelListUrl(baseUrl: string, api: string): string {
-  if (api === "google-generative-ai") {
-    const geminiBaseUrl = normalizeGeminiBaseUrl(baseUrl);
-    return `${geminiBaseUrl}/v1beta/models`;
-  }
-  return `${baseUrl}/models`;
-}
-
-function normalizeGeminiBaseUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/v1beta$/i, "").replace(/\/v1$/i, "");
-}
-
-function buildModelListHeaders(api: string, apiKey: string | undefined): HeadersInit | undefined {
-  if (!apiKey) return undefined;
-  if (api === "google-generative-ai") return { "x-goog-api-key": apiKey };
-  return { Authorization: `Bearer ${apiKey}` };
-}
-
-export async function testProviderModel(input: TestProviderModelInput): Promise<TestProviderModelResult> {
-  const baseUrl = input.baseUrl.trim().replace(/\/+$/, "");
-  const apiKey = resolveTemplateConfigValue(input.apiKey.trim());
-  const modelId = input.modelId.trim();
-  const api = input.api.trim();
-  if (!baseUrl) throw new Error("baseUrl 不能为空");
-  if (!modelId) throw new Error("模型 ID 不能为空");
-  if (!supportedApis.has(api)) throw new Error(`api 必须是 ${Array.from(supportedApis).join(" / ")}`);
-
-  const started = Date.now();
-  const testKind = input.testKind ?? (input.strictTools ? 'tools' : 'generation');
-  const resultDetails = { testKind, checkedAt: new Date().toISOString() };
-  const controller = new AbortController();
-  let timedOut = false;
-  let status: number | undefined;
-  const requestFetch = globalThis.fetch;
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, 30000);
-  try {
-    const { completeSimple, Type } = await import("@earendil-works/pi-ai/compat");
-    const compat = buildModelTestCompat(input);
-    const model = {
-      id: modelId,
-      name: modelId,
-      api: api as Api,
-      provider: input.provider.trim() || "pinory-model-test",
-      baseUrl,
-      reasoning: false,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 128000,
-      maxTokens: 64,
-      ...(Object.keys(compat).length > 0 ? { compat } : {})
-    } as Model<Api>;
-    const strictTool = testKind === 'tools'
-      ? {
-          name: "pinory_model_test",
-          description: "Return the requested test value.",
-          parameters: Type.Object({ value: Type.String() }, { additionalProperties: false }),
-          ...(input.strictTools ? { constrainedSampling: { type: "json_schema", strict: "prefer" } as const } : {})
-        }
-      : undefined;
-    const message = await completeSimple(model, {
-      messages: [{
-        role: "user",
-        content: strictTool
-          ? "Call pinory_model_test with value ok. Do not answer with plain text."
-          : "Reply exactly: ok",
-        timestamp: Date.now()
-      }],
-      ...(strictTool ? { tools: [strictTool] } : {})
-    }, {
-      apiKey,
-      headers: resolveChatRequestHeaders(resolveModelConnection({ profile: input.profile, baseUrl, api }), apiKey, input.authHeader && apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-      signal: controller.signal,
-      ...(api === "google-generative-ai"
-        ? { fetch: requestFetch }
-        : {
-            async fetch(request: RequestInfo | URL, init?: RequestInit) {
-              const response = await requestFetch(request, init);
-              status = response.status;
-              return response;
-            }
-          }),
-      maxTokens: testKind === 'tools' ? 64 : 8,
-      maxRetries: 0,
-      timeoutMs: 30000,
-      onResponse(response) {
-        status = response.status;
-      }
-    });
-    const latencyMs = Date.now() - started;
-    if (message.stopReason === "error" || message.stopReason === "aborted") {
-      const errorMessage = message.errorMessage || (timedOut ? "测试超时（30 秒）" : "模型请求失败");
-      status ??= extractHttpStatus(errorMessage);
-      return {
-        ...resultDetails,
-        ok: false,
-        status,
-        latencyMs,
-        message: trimForDisplay(errorMessage)
-      };
-    }
-    const assistantText = message.content
-      .filter((item): item is Extract<typeof item, { type: "text" }> => item.type === "text")
-      .map((item) => item.text)
-      .join(" ");
-    const returnedToolCall = message.content.some((item) => item.type === "toolCall" && item.name === strictTool?.name && item.arguments.value === 'ok');
-    return {
-      ...resultDetails,
-      ok: testKind === 'tools' ? returnedToolCall : !!assistantText.trim(),
-      status,
-      latencyMs,
-      message: testKind === 'tools'
-        ? returnedToolCall ? `${input.strictTools ? '严格工具请求' : '工具调用'}成功，模型返回了有效参数；未执行工具` : '请求已被接受，但模型没有返回符合测试要求的工具参数'
-        : assistantText.trim() ? `文字生成成功：${trimForDisplay(assistantText)}` : '请求已被接受，但没有返回文字内容'
-    };
-  } catch (error) {
-    status ??= extractProviderErrorStatus(error);
-    return {
-      ...resultDetails,
-      ok: false,
-      status,
-      latencyMs: Date.now() - started,
-      message: timedOut ? "测试超时（30 秒）" : error instanceof Error ? trimForDisplay(error.message) : trimForDisplay(String(error))
-    };
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-function extractProviderErrorStatus(error: unknown): number | undefined {
-  if (error instanceof Error) {
-    const status = extractHttpStatus(error.message);
-    if (status !== undefined) return status;
-  }
-  if (!isRecord(error)) return undefined;
-  if (typeof error.status === "number") return error.status;
-  const cause = error.cause;
-  if (isRecord(cause) && typeof cause.status === "number") return cause.status;
-  return cause instanceof Error ? extractHttpStatus(cause.message) : undefined;
-}
-
-function extractHttpStatus(value: string): number | undefined {
-  const match = value.match(/(?:^|\D)([45]\d{2})(?:\D|$)/);
-  return match ? Number(match[1]) : undefined;
-}
-
-function buildModelTestCompat(input: TestProviderModelInput): Record<string, unknown> {
-  const compat: Record<string, unknown> = { ...chatProtocolDefaults({ profile: input.profile, baseUrl: input.baseUrl, api: input.api }, { id: input.modelId, reasoning: false }).compat };
-  if (input.developerRoleMode === "supported") compat.supportsDeveloperRole = true;
-  if (input.developerRoleMode === "unsupported") compat.supportsDeveloperRole = false;
-  if (input.maxTokensField) compat.maxTokensField = input.maxTokensField;
-  if (input.sessionAffinityFormat) compat.sessionAffinityFormat = input.sessionAffinityFormat;
-  if (input.strictTools) compat[strictToolCompatKey(input.api)] = true;
-  else compat[strictToolCompatKey(input.api)] = false;
-  return compat;
-}
-
-function resolveTemplateConfigValue(value: string): string | undefined {
-  if (!value) return undefined;
-  if (value.startsWith("!")) {
-    throw new Error("拉取模型暂不执行命令型 API Key，请填写真实 key 或 $ENV 环境变量。");
-  }
-
-  let resolved = "";
-  let index = 0;
-  while (index < value.length) {
-    const dollarIndex = value.indexOf("$", index);
-    if (dollarIndex < 0) {
-      resolved += value.slice(index);
-      break;
-    }
-
-    resolved += value.slice(index, dollarIndex);
-    const nextChar = value[dollarIndex + 1];
-    if (nextChar === "$" || nextChar === "!") {
-      resolved += nextChar;
-      index = dollarIndex + 2;
-      continue;
-    }
-
-    if (nextChar === "{") {
-      const endIndex = value.indexOf("}", dollarIndex + 2);
-      if (endIndex < 0) {
-        resolved += "$";
-        index = dollarIndex + 1;
-        continue;
-      }
-      const name = value.slice(dollarIndex + 2, endIndex);
-      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-        const envValue = process.env[name];
-        if (!envValue) throw new Error(`环境变量 ${name} 未设置`);
-        resolved += envValue;
-      } else {
-        resolved += value.slice(dollarIndex, endIndex + 1);
-      }
-      index = endIndex + 1;
-      continue;
-    }
-
-    const match = value.slice(dollarIndex + 1).match(/^[A-Za-z_][A-Za-z0-9_]*/);
-    if (match) {
-      const envValue = process.env[match[0]];
-      if (!envValue) throw new Error(`环境变量 ${match[0]} 未设置`);
-      resolved += envValue;
-      index = dollarIndex + 1 + match[0].length;
-      continue;
-    }
-
-    resolved += "$";
-    index = dollarIndex + 1;
-  }
-  return resolved;
-}
-
 function readModelsConfigFile(filePath = globalModelsFile): ModelsConfigFile {
   const parsed = readRawModelsConfigFile(filePath);
   const providers = parsed.providers;
@@ -791,51 +485,6 @@ function readModelsConfigFile(filePath = globalModelsFile): ModelsConfigFile {
   const pinory = normalizeStoredPinory(parsed.pinory);
   if (pinory) result.pinory = pinory;
   return result;
-}
-
-function mergeModelsConfig(globalConfig: ModelsConfigFile, projectConfig: ModelsConfigFile): ModelsConfigFile {
-  const pinory = mergeConfigValues(globalConfig.pinory, projectConfig.pinory) as StoredPinoryConfig | undefined;
-  const providers = { ...globalConfig.providers };
-  for (const [name, override] of Object.entries(projectConfig.providers)) {
-    const base = providers[name];
-    providers[name] = base ? {
-      ...base,
-      ...override,
-      models: override.models ?? base.models,
-      compat: mergeConfigValues(base.compat, override.compat) as JsonValue | undefined,
-      modelOverrides: mergeConfigValues(base.modelOverrides, override.modelOverrides) as Record<string, JsonValue> | undefined
-    } : override;
-  }
-  return {
-    ...globalConfig,
-    ...projectConfig,
-    providers,
-    ...(pinory ? { pinory } : {})
-  };
-}
-
-function mergeConfigValues(base: unknown, override: unknown): unknown {
-  if (!isRecord(base) || !isRecord(override)) return structuredClone(override ?? base);
-  const result: Record<string, unknown> = { ...base };
-  for (const [key, value] of Object.entries(override)) {
-    result[key] = isRecord(result[key]) && isRecord(value) ? mergeConfigValues(result[key], value) : structuredClone(value);
-  }
-  return result;
-}
-
-function readRawModelsConfigFile(filePath = globalModelsFile): Record<string, unknown> & { providers: Record<string, unknown> } {
-  if (!existsSync(filePath)) return { providers: {} };
-  const parsed = JSON.parse(stripJsonComments(stripBom(readFileSync(filePath, "utf8")))) as unknown;
-  if (!isRecord(parsed)) throw new Error("models.json 顶层必须是对象");
-  if (!isRecord(parsed.providers)) throw new Error("models.json 缺少 providers 对象");
-  const config = { ...parsed, providers: parsed.providers };
-  return config;
-}
-
-function writeModelsConfigFile(config: ModelsConfigFile | Record<string, unknown>, filePath = globalModelsFile): void {
-  if (pathInside(resourcesDir, filePath)) throw new Error("System model configuration is read-only; write the global or project configuration instead");
-  mkdirSync(dirname(filePath), { recursive: true });
-  writeJsonAtomic(filePath, config);
 }
 
 function toUiProvider(providerName: string, providerConfig: StoredProviderConfig, profile?: string, preferences?: NonNullable<StoredPinoryConfig['chatModelPreferences']>[string]): UiModelConfigProvider {
@@ -1290,10 +939,6 @@ function mergeModelCompat(
   return Object.keys(base).length > 0 ? base as JsonValue : undefined;
 }
 
-function strictToolCompatKey(api: string | undefined): "supportsStrictMode" | "supportsStrictTools" {
-  return api === "anthropic-messages" ? "supportsStrictTools" : "supportsStrictMode";
-}
-
 function readSupportsDeveloperRole(value: JsonValue | undefined): boolean {
   if (!isRecord(value)) return true;
   return typeof value.supportsDeveloperRole === "boolean" ? value.supportsDeveloperRole : true;
@@ -1313,30 +958,6 @@ function mergeProviderCompat(existing: JsonValue | undefined, supportsDeveloperR
 function normalizeOptionalNumber(value: number | null): number | null {
   if (value === null || !Number.isFinite(value) || value <= 0) return null;
   return Math.floor(value);
-}
-
-function extractModelIds(value: unknown): string[] {
-  const rows = Array.isArray(value)
-    ? value
-    : isRecord(value) && Array.isArray(value.data)
-      ? value.data
-      : isRecord(value) && Array.isArray(value.models)
-        ? value.models
-      : [];
-  const ids = rows
-    .map((row) => {
-      if (typeof row === "string") return row;
-      if (isRecord(row) && typeof row.id === "string") return row.id;
-      if (isRecord(row) && typeof row.name === "string") return row.name.replace(/^models\//, "");
-      return "";
-    })
-    .filter(Boolean);
-  return Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b));
-}
-
-function trimForDisplay(value: string): string {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  return normalized.length > 240 ? `${normalized.slice(0, 240)}...` : normalized;
 }
 
 function readOptionalString(value: unknown): string | undefined {
@@ -1385,51 +1006,6 @@ function readJsonValue(value: unknown): JsonValue | undefined {
     if (jsonValue !== undefined) result[key] = jsonValue;
   }
   return result;
-}
-
-function stripJsonComments(value: string): string {
-  let result = "";
-  let inString = false;
-  let escaped = false;
-  for (let index = 0; index < value.length; index++) {
-    const char = value[index];
-    const next = value[index + 1];
-    if (inString) {
-      result += char;
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (char === "\\") {
-        escaped = true;
-        continue;
-      }
-      if (char === "\"") inString = false;
-      continue;
-    }
-    if (char === "\"") {
-      inString = true;
-      result += char;
-      continue;
-    }
-    if (char === "/" && next === "/") {
-      while (index < value.length && value[index] !== "\n") index++;
-      result += "\n";
-      continue;
-    }
-    if (char === "/" && next === "*") {
-      index += 2;
-      while (index < value.length && !(value[index] === "*" && value[index + 1] === "/")) index++;
-      index++;
-      continue;
-    }
-    result += char;
-  }
-  return result;
-}
-
-function stripBom(content: string): string {
-  return content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -2,7 +2,7 @@
   "id": "pinory-browser",
   "name": "浏览器",
   "description": "查看和接管项目浏览器，管理账号并运行浏览器工具与工作流。",
-  "version": "0.22.4",
+  "version": "0.25.0",
   "lifecycle": "lazy",
   "dataScopes": [
     "project",

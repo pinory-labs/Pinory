@@ -40,8 +40,8 @@ function fixture(name: string) {
 
 async function verifyBackground(f: ReturnType<typeof fixture>) {
   const bg = await import("../../app/core/extension-background.ts");
-  const supervisor = await import("../../app/server/plugin-supervisor.ts");
-  const file = join(f.projectDir, ".pi/settings.json"), settings = JSON.parse(readFileSync(file, "utf8"));
+  const supervisor = await import("../../app/core/extension-service-supervisor.ts");
+  const file = join(f.projectDir, ".pi/settings.json"), settings = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
   settings.apps = { entries: { "http-process-example": { enabled: true, backgroundEnabled: true } } };
   writeFileSync(file, JSON.stringify(settings));
   const projects = [{ id: "fixture", path: f.projectDir }] as any;

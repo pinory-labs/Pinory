@@ -8,7 +8,7 @@ export async function shutdownBrowser() {
   if (result.failures) throw new Error(`Browser shutdown incomplete: ${result.failures} Profile(s) remain locked`);
   return result;
 }
-export async function handleTool(params, context) {
+export async function handleTool(params, context = {}) {
     try {
       const session = params.arguments?.session;
       const epoch = session && manager.sessions.has(session) ? assertAgentControl(session) : undefined;
@@ -28,7 +28,7 @@ export async function handleTool(params, context) {
         isError: false
       };
     } catch (error) {
-      if (error?.name === "AbortError" || context.signal.aborted) throw error;
+      if (error?.name === "AbortError" || context.signal?.aborted) throw error;
       const report = getToolErrorReport(error, { tool: params.name, args: params.arguments ?? {} });
       return {
         content: [{ type: "text", text: formatToolError(report) }],

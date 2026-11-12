@@ -50,6 +50,28 @@ test("launch viewport overrides the account default for one browser session", ()
   assert.equal(args.includes("--start-maximized"), false);
 });
 
+test("GPU and Canvas policy choices independently reach native fingerprint launch flags", () => {
+  for (const gpu of ["real", "seed"]) for (const canvas of ["real", "seed"]) {
+    const args = buildLaunchArgs({ account: { fingerprintSeed: 42, gpuMode: gpu, disableSpoofing: canvas === "real" ? ["font", "canvas"] : ["font"] },
+      selectedMode: "fingerprint", profileDir: process.platform === "win32" ? "F:\\profile" : "/tmp/profile", port: 39993, headed: false });
+    const real = args.find(value => value.startsWith("--disable-spoofing="))?.split("=")[1].split(",") ?? [];
+    assert.equal(real.includes("gpu"), gpu === "real"); assert.equal(real.includes("canvas"), canvas === "real");
+    assert.equal(real.includes("font"), true);
+  }
+});
+
+test("fingerprint launch defaults Canvas to real and leaves the GPU default unchanged", () => {
+  const args = buildLaunchArgs({ account: { fingerprintSeed: 42 }, selectedMode: "fingerprint", profileDir: "/tmp/default-policy", port: 39995, headed: false });
+  assert.ok(args.includes("--disable-spoofing=canvas"));
+});
+
+test("a copied desktop identity configures fingerprint OS and CPU independently of the runtime OS", () => {
+  const args = buildLaunchArgs({ account: { fingerprintSeed: 99, fingerprintPlatform: "macos", hardwareConcurrency: 12 },
+    selectedMode: "fingerprint", profileDir: "/tmp/fingerprint-test", port: 39994, headed: false });
+  assert.ok(args.includes("--fingerprint-platform=macos"));
+  assert.ok(args.includes("--fingerprint-hardware-concurrency=12"));
+});
+
 test("invalid launch viewport fails before browser arguments are built", () => {
   assert.throws(() => buildLaunchArgs({
     viewport: { width: 0, height: 1080 },

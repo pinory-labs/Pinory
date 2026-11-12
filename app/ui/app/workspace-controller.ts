@@ -1,74 +1,80 @@
+import { cloneConfig, sameJsonObject, setNestedConfigValue } from "./extension-config-values.ts";
+import { computed,configure,observable,observableRef,runInAction } from 'mobx';
+import { resolveFileLink } from "../../../resources/extension-runtime/file-links";
+import type { ActivityItem,AppLaunch,AppOpenTarget } from "../../../resources/extension-runtime/platform-contract";
+import { redactMcpValue } from "../../core/mcp-security";
 import { agentAllowsCapability } from "../../shared/agents.ts";
+import { readAppLaunchOptions } from "../../shared/app-launch";
+import type { AppUiNavigationEvent } from "../../shared/app-ui-navigation.ts";
+import type { AppSharePrompt } from "../../shared/apps";
+import { aggregateCacheCoverage,cacheStatus,coverageStatus,formatCacheRate } from "../../shared/cache-usage";
+import type { ContextPruningStats } from "../../shared/context-pruning";
+import { executionModes,type ExecutionMode } from "../../shared/execution-mode.ts";
+import type { ExtensionUninstallRequest } from "../../shared/extension-uninstall";
+import { ownerPasswordMinLength } from "../../shared/identity.ts";
+import { estimateBase64DecodedBytes,mediaInputDefaultMaxDecodeBytes } from "../../shared/media-policy";
+import { providerProfiles } from "../../shared/provider-profiles";
+import { parseTurnPlanResult,turnPlanToolName } from "../../shared/turn-plan";
+import { defaultUiTheme,type UiTheme as ThemeDefinition,type UiThemeSource } from "../../shared/ui-theme";
+import { AgentAppNavigation } from "./agent-app-navigation.ts";
+import { pendingToolActivity,transitionAgentPhase,type AgentPhase } from "./agent-phase";
+import { AgentWorkspaceController } from "./agent-workspace-controller.ts";
+import { currentLaunchId,requestAppBack,setLaunchDialog } from "./app-platform";
+import { AppWorkspaceController } from './app-workspace-controller';
+import { AssistantLiveBlocks } from "./assistant-live-blocks";
+import { assistantOutputStatus } from "./assistant-output-status";
+import { uploadPreparedAttachment } from "./attachment-upload";
+import { readAuthStatus,type AuthStatus } from "./auth-status";
+import { createClientId } from "./client-id";
+import { writeClipboardText } from "./clipboard";
+import { cloneComposerDraft,hasComposerDraft,mergeRejectedComposerDraft,type ComposerDraftSnapshot } from "./composer-draft";
+import { shouldExpandComposer } from "./composer-layout";
+import { thinkingLevels } from "./constants";
+import { ConversationEventsController } from "./conversation-events-controller.ts";
+import { createConversationScroll } from './conversation-scroll';
+import { assistantSnapshotIdentity,buildAssistantRenderProjection,buildConversationTurnProjection,formatTurnDuration,isSettledMessagePageReady,persistedUserEntryId,projectLiveAssistant,unpersistedUserClientMessageIds,type AssistantRenderProjection,type ConversationTurnMeta } from "./conversation-turn";
+import type { ConversationBlockView,ConversationItemView,ConversationMessageView } from "./conversation-view";
+import { conversationPartPageSize,fullConversationPartBudget,fullyRenderedRecentTurnCount,idsOutsideRecentTurns,selectRecentConversationTurns } from "./conversation-window";
+import { mergeConfigPanelPatch,type ExtensionConfigField as PluginSchemaField } from "./extension-config";
+import { refreshExtensionDrafts,type ExtensionDraft } from "./extension-drafts";
+import { ExtensionSettingsController } from "./extension-settings-controller.ts";
+import { readLocalStorage } from "./local-storage";
+import { isImageMediaPath,isVideoMediaPath } from "./markdown-media";
+import { mediaProjectRelativePath,resolveMediaUrl } from "./media-url";
+import type { ClientTurnIds } from "./message-flow";
+import { activeMediaTasks,appendRuntimeMessageToList,applyMessagePageToList,createClientTurnIds as createMessageFlowClientTurnIds,filterResolvedPendingMessages,hasMatchingPendingMessage as hasMatchingPendingMessageInQueue,hasMatchingRealMessageFrom as hasMatchingRealMessageFromList,mediaTaskCustomType,mergeDisplayAndPendingMessages,mergeToolResultMediaBlocks,messageKey } from "./message-flow";
+import { createMobileAppNavigation } from "./mobile-app-navigation";
+import { capabilityManagerTabs } from "./model-capabilities";
+import { attachPromptModelSelection,reconcileRuntimeModelSelection,snapshotPromptModelSelection,type PromptModelSelection } from "./model-selection";
 import { createModelSettingsController } from './model-settings-controller';
 import { observeLayout } from "./observe-layout";
-import {composeView, stateFields, readFields, computedFields} from './workspace-view';
-import { executionModes, type ExecutionMode } from "../../shared/execution-mode.ts";
-import { ownerPasswordMinLength } from "../../shared/identity.ts";
-import { ProjectRequests } from "./project-requests";
-import { AgentWorkspaceController } from "./agent-workspace-controller.ts";
-import { readAuthStatus, type AuthStatus } from "./auth-status";
-import { PromptSettingsController, promptDraftChanged } from "./prompt-settings";
-import { writeClipboardText } from "./clipboard";
-import { createClientId } from "./client-id";
-import { resolveMediaUrl, mediaProjectRelativePath } from "./media-url";
-import { resolveSessionComposerContext, type SessionComposerContext } from "./session-composer";
-import { coverageStatus, aggregateCacheCoverage, cacheStatus, formatCacheRate } from "../../shared/cache-usage";
-import { currentLaunchId, setLaunchDialog, requestAppBack } from "./app-platform";
-import { readAppLaunchOptions } from "../../shared/app-launch";
-import type { AppOpenTarget, AppLaunch, ActivityItem } from "../../../resources/extension-runtime/platform-contract";
-import { refreshExtensionDrafts, type ExtensionDraft } from "./extension-drafts";
-import { createMobileAppNavigation } from "./mobile-app-navigation";
-import { createSettingsPageNavigation } from "./settings-page-navigation";
-import type { ConversationBlockView, ConversationItemView, ConversationMessageView } from "./conversation-view";
-import { resolveFileLink } from "../../../resources/extension-runtime/file-links";
-import type { ExtensionUninstallRequest } from "../../shared/extension-uninstall";
-import { mergeConfigPanelPatch, type ExtensionConfigField as PluginSchemaField } from "./extension-config";
-import type { AppSharePrompt } from "../../shared/apps";
-import { thinkingLevels } from "./constants";
-import { transitionAgentPhase, type AgentPhase } from "./agent-phase";
-import { assistantOutputStatus } from "./assistant-output-status";
-import { StreamingTextProjection } from "./streaming-text-projection";
-import { AssistantLiveBlocks } from "./assistant-live-blocks";
-import { activeMediaTasks, appendRuntimeMessageToList, applyMessagePageToList, createClientTurnIds as createMessageFlowClientTurnIds, filterResolvedPendingMessages, hasMatchingPendingMessage as hasMatchingPendingMessageInQueue, hasMatchingRealMessageFrom as hasMatchingRealMessageFromList, mergeDisplayAndPendingMessages, mergeToolResultMediaBlocks, mediaTaskCustomType, messageKey } from "./message-flow";
-import { isImageMediaPath, isVideoMediaPath } from "./markdown-media";
-import { providerProfiles } from "../../shared/provider-profiles";
-import { capabilityManagerTabs } from "./model-capabilities";
-import { attachPromptModelSelection, reconcileRuntimeModelSelection, snapshotPromptModelSelection, type PromptModelSelection } from "./model-selection";
-import { stripPromptMetadataBlocks } from "./prompt-metadata";
-import { messageCanProvideRecentMedia, recentMediaReferenceMaxItems, recentMediaReferenceMaxTurns } from "./recent-media";
-import { applyDocumentTheme, persistThemePreference, readThemePreference } from "./theme-preference";
-import { defaultUiTheme, type UiTheme as ThemeDefinition, type UiThemeSource } from "../../shared/ui-theme";
-import { readLocalStorage } from "./local-storage";
-import { contextPruningTitle, readContextPruningStats, readSessionContextPruningPreference, writeSessionContextPruningPreference as persistSessionContextPruningPreference } from "./session-context-pruning";
-import type { ContextPruningStats } from "../../shared/context-pruning";
-import { activeRightPanelTab, buildExtensionPanelUrl, collectRightExtensionPanels, type RightPanelTab, type RightExtensionPanel } from "./right-panel";
-import { assistantConversationPartCount, assistantFinalReplyBlocks, buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems, toolActivityPreview, toolActivityStatus, type AssistantDisplayItem, type AssistantProcessViewEntry, type AssistantTurnProcessLayout, type ToolActivityItem, type ToolActivityState } from "./tool-activity";
-import { uploadPreparedAttachment } from "./attachment-upload";
-import { assistantSnapshotIdentity, projectLiveAssistant, buildAssistantRenderProjection, buildConversationTurnProjection, formatTurnDuration, isSettledMessagePageReady, persistedUserEntryId, unpersistedUserClientMessageIds, type AssistantRenderProjection, type ConversationTurnMeta } from "./conversation-turn";
-import { conversationPartPageSize, fullyRenderedRecentTurnCount, fullConversationPartBudget, idsOutsideRecentTurns, selectRecentConversationTurns } from "./conversation-window";
-import { shouldExpandComposer } from "./composer-layout";
-import { assistantSpeechText as extractAssistantSpeechText } from "./speech-text";
-import { estimateTokenBreakdown } from "./token-breakdown";
-import { cloneComposerDraft, hasComposerDraft, mergeRejectedComposerDraft, type ComposerDraftSnapshot } from "./composer-draft";
 import { notifyPermissionChange } from "./permission-changes";
-import type { PendingSecretRequest, SecretApprovalStatus } from "./secret-approval";
-import { parseTurnPlanResult, turnPlanToolName } from "../../shared/turn-plan";
-import { redactMcpValue } from "../../core/mcp-security";
-import { estimateBase64DecodedBytes, mediaInputDefaultMaxDecodeBytes } from "../../shared/media-policy";
-import type { ClientTurnIds } from "./message-flow";
-import type { AgentHealth, AgentState, AppDefinition, Attachment, BootstrapData, CapabilityItem, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageUsage, ConfigSummary, DialogKey, SettingsPageKey, ForkMessage, GitReviewSummary, McpServerConfig, MessagePage, Model, PreparedCapability, Project, ProjectFile, PromptFile, ResourceImportKind, ResourceImportPreview, ResourceImportScope, ResourceItem, Session, SessionStats, SessionTreeNode, SkillItem, ThinkingLevelId, ThinkingLevelMap, ToolEntry, TopPanelKey } from "./types";
-import { observable, observableRef, computed, configure, runInAction } from 'mobx';
-import { WorkspaceLifecycle } from './workspace-lifecycle';
-import { AppWorkspaceController } from './app-workspace-controller';
+import { ProjectRequests } from "./project-requests";
+import { stripPromptMetadataBlocks } from "./prompt-metadata";
+import { PromptSettingsController,promptDraftChanged } from "./prompt-settings";
+import { PromptSubmissionController } from "./prompt-submission-controller.ts";
+import { messageCanProvideRecentMedia,recentMediaReferenceMaxItems,recentMediaReferenceMaxTurns } from "./recent-media";
+import { activeRightPanelTab,buildExtensionPanelUrl,collectRightExtensionPanels,type RightExtensionPanel,type RightPanelTab } from "./right-panel";
+import type { PendingSecretRequest,SecretApprovalStatus } from "./secret-approval";
 import { SecurityApprovalsController } from './security-approvals-controller';
-import { createConversationScroll } from './conversation-scroll';
-import { type VoiceControlsHandle, type ProjectDeleteMode, type SendThinkingLevelId, type ExecutableCapabilityKind, type ImageViewerState, type PluginTransactionSummary, type SendThinkingLevelOption, type TurnPlanView, type RuntimeEventPayload, type StreamingState, type StreamAction, type PreparedPromptImage, type PreparedPromptMessage, type RecentMediaReference, type PromptImageReferenceMatch, type PreparedPromptImageReference, type ImageMessageBlock, type ToolCallMessageBlock } from './workspace-types';
-import { downloadBlob, readDownloadFileName } from './workspace-downloads';
-import { buildActivePath, flattenBranchRows } from './workspace-session-tree';
-import { capabilityDisplayPrefix, normalizeEventMessage, isAssistantAbortMessage, messageDisplayBlocks, contentToMessageBlocks, normalizeLiveAssistantBlocks, blocksToMessageText, createDisplayBlocks, clampImageViewerZoom, messageImageMimeType, messageImageSrc, messageVideoSrc, mediaReferencePathForBlock, stripMediaUrlSuffix, codeBlockId, codeBlockLanguage, formatEventTime, isThinkingLevelId, normalizeToolEntries, isTextMessageBlock, isRecord, displayPromptFileBlocks, extractRecentMediaReferencesFromText, basenameForDisplay, unescapeXmlAttribute, normalizeModelInput, formatAttachmentForPrompt, readInlineAttachmentTextSnippet, escapeXmlAttribute } from './workspace-message-format';
-import { pluginSchemaFields, pluginConfigGroups, pluginFieldRoot, createModelPatternOptions, createCapabilityModelPatternOptions, pluginModelOptionsForField, setNestedConfigValue, cloneConfig, sameJsonObject } from './workspace-extension-fields';
-import { readFileAsBase64, readAttachmentUploadError, hasDraggedFiles, prepareAttachmentFileForUpload } from './workspace-attachments';
-import { activeProjectStorageKey, formatBytes, readStoredNumber, storeActiveProjectId, clampNumber } from './workspace-preferences';
+import { resolveSessionComposerContext,type SessionComposerContext } from "./session-composer";
+import { contextPruningTitle,writeSessionContextPruningPreference as persistSessionContextPruningPreference,readContextPruningStats,readSessionContextPruningPreference } from "./session-context-pruning";
+import { createSettingsPageNavigation } from "./settings-page-navigation";
+import { assistantSpeechText as extractAssistantSpeechText } from "./speech-text";
+import { StreamingTextProjection } from "./streaming-text-projection";
+import { applyDocumentTheme,persistThemePreference,readThemePreference } from "./theme-preference";
+import { estimateTokenBreakdown } from "./token-breakdown";
+import { assistantConversationPartCount,assistantFinalReplyBlocks,buildAssistantTurnProcessLayout,displayToolActivityName,groupAssistantDisplayBlocks,shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems,toolActivityPreview,toolActivityStatus,type AssistantDisplayItem,type AssistantProcessViewEntry,type AssistantTurnProcessLayout,type ToolActivityItem,type ToolActivityState } from "./tool-activity";
+import type { AgentHealth,AgentState,AppDefinition,Attachment,BootstrapData,CapabilityItem,ChatMessage,ChatMessageBlock,ChatMessageContent,ChatMessageUsage,ConfigSummary,DialogKey,ForkMessage,GitReviewSummary,McpServerConfig,MessagePage,Model,PreparedCapability,Project,ProjectFile,PromptFile,ResourceImportKind,ResourceImportPreview,ResourceImportScope,ResourceItem,Session,SessionStats,SessionTreeNode,SettingsPageKey,SkillItem,ThinkingLevelId,ThinkingLevelMap,ToolEntry,TopPanelKey } from "./types";
+import { hasDraggedFiles,prepareAttachmentFileForUpload,readAttachmentUploadError,readFileAsBase64 } from './workspace-attachments';
+import { downloadBlob,readDownloadFileName } from './workspace-downloads';
+import { createCapabilityModelPatternOptions,createModelPatternOptions,pluginConfigGroups,pluginFieldRoot,pluginModelOptionsForField,pluginSchemaFields } from './workspace-extension-fields';
+import { WorkspaceLifecycle } from './workspace-lifecycle';
+import { basenameForDisplay,blocksToMessageText,capabilityDisplayPrefix,clampImageViewerZoom,codeBlockId,codeBlockLanguage,contentToMessageBlocks,createDisplayBlocks,displayPromptFileBlocks,escapeXmlAttribute,extractRecentMediaReferencesFromText,formatAttachmentForPrompt,formatEventTime,isAssistantAbortMessage,isRecord,isTextMessageBlock,isThinkingLevelId,mediaReferencePathForBlock,messageDisplayBlocks,messageImageMimeType,messageImageSrc,messageVideoSrc,normalizeEventMessage,normalizeLiveAssistantBlocks,normalizeModelInput,normalizeToolEntries,readInlineAttachmentTextSnippet,stripMediaUrlSuffix,unescapeXmlAttribute } from './workspace-message-format';
+import { activeProjectStorageKey,clampNumber,formatBytes,readStoredNumber,storeActiveProjectId } from './workspace-preferences';
+import { buildActivePath,flattenBranchRows } from './workspace-session-tree';
+import { type ExecutableCapabilityKind,type ImageMessageBlock,type ImageViewerState,type PluginTransactionSummary,type PreparedPromptImage,type PreparedPromptImageReference,type PreparedPromptMessage,type ProjectDeleteMode,type PromptImageReferenceMatch,type RecentMediaReference,type RuntimeEventPayload,type SendThinkingLevelId,type SendThinkingLevelOption,type StreamAction,type StreamingState,type ToolCallMessageBlock,type TurnPlanView,type VoiceControlsHandle } from './workspace-types';
+import { composeView,computedFields,readFields,stateFields } from './workspace-view';
 
 configure({ enforceActions: 'never' });
 
@@ -98,10 +104,10 @@ function apiUrl(path: string, projectId?: string): string {
   }
 }
 
-function eventStreamUrl(sessionId: string, projectId?: string, afterSeq = 0, streamId?: string, agentId?: string): string {
+function eventStreamUrl(sessionId: string, projectId?: string, afterSeq = 0, streamId?: string, agentId?: string, uiClientId?: string): string {
   const params = (afterSeq > 0 ? `?after=${encodeURIComponent(String(afterSeq))}` : "?replay=active") +
     (streamId ? `&stream=${encodeURIComponent(streamId)}` : "");
-  return apiUrl(`/api/agent/${encodeURIComponent(sessionId)}/events${params}${agentId ? `&agentId=${encodeURIComponent(agentId)}` : ""}`, projectId);
+  return apiUrl(`/api/agent/${encodeURIComponent(sessionId)}/events${params}${agentId ? `&agentId=${encodeURIComponent(agentId)}` : ""}${uiClientId ? `&uiClientId=${encodeURIComponent(uiClientId)}` : ""}`, projectId);
 }
 
 const thinkingLevelDescriptions: Record<string, string> = {
@@ -116,6 +122,7 @@ const thinkingLevelDescriptions: Record<string, string> = {
 
 export function createWorkspaceController(props: {initialAuthStatus:AuthStatus}) {
 const lifecycle = new WorkspaceLifecycle();
+const uiClientId = createClientId();
 const sessionViewKey = (sessionId: string, projectId = workspace.activeProjectId, agentId = agentWorkspace.activeId) => `${projectId}:${agentId}:${sessionId}`;
 const fetch: typeof globalThis.fetch = (input, init) => {
   if (typeof input === "string" && /^\/api\/(?:sessions(?:[/?]|$)|agent\/)/.test(input)) {
@@ -130,7 +137,7 @@ const fetch: typeof globalThis.fetch = (input, init) => {
 async function postAgentCommand<T = unknown>(sessionId: string, command: Record<string, unknown>, projectId?: string, agentId = agentWorkspace.activeId): Promise<T> {
   const response = await fetch(apiUrl(`/api/agent/${encodeURIComponent(sessionId)}?agentId=${encodeURIComponent(agentId)}`, projectId), {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-pinory-ui-client": uiClientId },
     body: JSON.stringify(command)
   });
   const body = (await response.json().catch(() => ({}))) as { success?: boolean; data?: T; error?: string };
@@ -272,49 +279,9 @@ notice: ("正在连接 PiAgent...") as string
 }, {appShareRequests: observableRef,failedDocument: observableRef,pendingSettingsLeave: observableRef,promptSettingsState: observableRef,settingsNav: observableRef,composerPopoverAnchor: observableRef,imageViewerViewport: observableRef,imageViewerImage: observableRef,draftInput: observableRef,voiceController: observableRef,composerForm: observableRef,composerStatusStack: observableRef,apiKeyInput: observableRef,fileInput: observableRef,customProjectInput: observableRef,projectPicker: observableRef,topPanelTriggerGroup: observableRef,topPanelPopover: observableRef,tokenDetails: observableRef});
 const agentViewState = new Map<string, { sessionId: string; draft: ComposerDraftSnapshot; modelId: string; thinking: SendThinkingLevelId; scroll: { top: number; following: boolean } }>();
 const agentWorkspace = new AgentWorkspaceController(fetch, selectProjectAgent);
-const extensionSettings = observable({
-extensionTab: ("apps") as "apps" | "plugins" | "skills",
-selectedAppKey: ("") as string,
-extensionDetailTab: ("settings") as "settings" | "permissions",
-appAvailabilityBusy: (false) as boolean,
-appDrafts: ({}) as Record<string, ExtensionDraft>,
-appAdvancedOpen: (false) as boolean,
-appPanelNeedsReload: (false) as boolean,
-appSaveStatus: ("") as string,
-resources: ([]) as ResourceItem[],
-uninstallRequest: (null) as ExtensionUninstallRequest | null,
-skills: ([]) as SkillItem[],
-selectedSkillPath: ("") as string,
-isLoadingSkills: (false) as boolean,
-skillTogglePath: ("") as string,
-skillError: ("") as string,
-skillAddMode: (false) as boolean,
-skillAddSource: ("search") as "search" | "local",
-skillPluginMode: (false) as boolean,
-skillInstallScope: ("global") as "global" | "project",
-skillSearchQuery: ("") as string,
-skillSearchResults: ([]) as Array<{ package: string; installs: string; url: string }>,
-isSearchingSkills: (false) as boolean,
-skillSearchError: ("") as string,
-installingSkillPackage: ("") as string,
-resourceImportKind: ("skill") as ResourceImportKind,
-resourceImportScope: ("project") as ResourceImportScope,
-resourceImportPath: ("") as string,
-resourceImportPreview: (null) as ResourceImportPreview | null,
-resourceImportOverwrite: (false) as boolean,
-resourceImportError: ("") as string,
-isPreviewingResourceImport: (false) as boolean,
-isApplyingResourceImport: (false) as boolean,
-extensionTogglePath: ("") as string,
-extensionError: ("") as string,
-extensionDrafts: ({}) as Record<string, ExtensionDraft>,
-isSavingExtensions: (false) as boolean,
-extensionSaveStatus: ("") as string,
-extensionPanelNeedsReload: (false) as boolean,
-selectedExtensionPath: ("") as string,
-extensionConfigGroupId: ("") as string,
-extensionAdvancedOpen: (false) as boolean
-}, {});
+const extensionSettingsController = new ExtensionSettingsController(fetch);
+const extensionSettings = extensionSettingsController.state;
+lifecycle.cleanup(extensionSettingsController.dispose);
 const conversation = observable({
 messages: ([]) as ChatMessage[],
 pendingMessages: ([]) as ChatMessage[],
@@ -545,7 +512,7 @@ const activeAppDisplayMode = computed(() => {
     });
 const isMobileAppImmersive = computed(() => workspace.isMobilePlatform && activeAppDisplayMode.get() === "fullscreen"
       && (isExclusiveApp || appWorkspaceState.snapshot.activeAppTab?.definition.presentation?.mobile === "mobile-immersive"));
-async function openPlatformApp(target: AppOpenTarget) {
+async function openPlatformApp(target: AppOpenTarget, signal?: AbortSignal) {
       const locked = workspace.intendedAppLaunch;
       if (isExclusiveApp && locked && (target.projectId && target.projectId !== locked.projectId || target.packageId !== locked.packageId || target.viewId !== locked.viewId)) throw new Error("请在普通工作区打开其它应用");
       if (!target || typeof target.packageId !== "string" || typeof target.viewId !== "string"
@@ -558,10 +525,35 @@ async function openPlatformApp(target: AppOpenTarget) {
         await selectProject(projectId);
         await loadApps(projectId);
       }
-      const app = appWorkspaceState.snapshot.apps.find(item => item.packageId === target.packageId && item.id === target.viewId);
+      const findTarget = () => appWorkspaceState.snapshot.apps.find(item => item.packageId === target.packageId && item.id === target.viewId);
+      if (!findTarget()) await loadApps(projectId);
+      const app = findTarget();
       if (!app || app.available === false) throw new Error("此应用已移除、停用或不可用");
-      if (!await navigateApp(app, target.data ?? {})) throw new Error("未能打开目标应用");
+      signal?.throwIfAborted();
+      if (!await (target.data ? navigateApp(app, target.data, signal) : openApp(app, signal))) throw new Error("未能打开目标应用");
     }
+const agentAppNavigation = new AgentAppNavigation({
+      open: async (target, signal) => {
+        if (target.projectId !== workspace.activeProjectId) throw new Error("App 打开请求不属于当前项目");
+        await openPlatformApp(target, signal);
+        signal.throwIfAborted();
+        return appWorkspace.waitForAppReady(`${target.packageId}:${target.viewId}`, signal);
+      },
+      close: async (target, signal) => {
+        if (target.projectId !== workspace.activeProjectId) throw new Error("App 关闭请求不属于当前项目");
+        if (isExclusiveApp) throw new Error("独占模式中不能关闭当前应用");
+        signal.throwIfAborted();
+        const key = `${target.packageId}:${target.viewId}`;
+        if (appWorkspaceState.snapshot.openingAppKey === key) throw new Error("目标应用正在打开，请等待打开完成后关闭");
+        return closeApp(key);
+      },
+      reply: async (reply, event) => {
+        await fetch("/api/apps/ui-navigation", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...reply, projectId: event.target.projectId, agentId: event.agentId, sessionId: event.sessionId, clientId: uiClientId }),
+          signal: AbortSignal.timeout(10_000) });
+      },
+    });
+lifecycle.cleanup(agentAppNavigation.cancel);
 async function openPlatformAgent(sessionId?: string, agentId?: string) {
       if (isExclusiveApp && !exclusiveAgentPanel) throw new Error("此入口未开启右栏会话，请使用应用内的 Agent 功能");
       if (isExclusiveApp && sessionId && sessionId !== conversation.activeSessionId) throw new Error("独占模式使用此入口绑定的会话");
@@ -660,17 +652,8 @@ lifecycle.cleanup(() => {
       window.removeEventListener("popstate", handleWorkspacePopState);
       mobileAppNavigation.dispose();
     });
-const extensionPanelReloadPaths = new Set<string>();
-lifecycle.react(()=>workspace.activeProjectId, () => {
-      extensionSettings.appDrafts = {};
-      extensionSettings.extensionDrafts = {};
-      extensionSettings.resources = [];
-      extensionSettings.appPanelNeedsReload = false;
-      extensionSettings.extensionPanelNeedsReload = false;
-      extensionPanelReloadPaths.clear();
-      extensionSettings.appSaveStatus = "";
-      extensionSettings.extensionSaveStatus = "";
-    }, false);
+const extensionPanelReloadPaths = extensionSettingsController.reloadPaths;
+lifecycle.react(()=>workspace.activeProjectId, extensionSettingsController.setProject, true);
 let secretConfirmationTimer: number | null = null;
 let secretConfirmationPollBusy = false;
 let secretApprovalRevision = 0;
@@ -757,19 +740,30 @@ let contextLoadRevision = 0;
 
 let compactionOperation: { sessionId: string; viewRevision: number; cancelled: boolean } | null = null;
 let gitReviewRequestSeq = 0;
-let eventSourceSessionId: string | null = null;
-let eventSourceViewRevision = -1;
-const lastEventSeqBySession = new Map<string, number>();
-const eventStreamIds = new Map<string, string>();
+
+
+
+
 let lastEventReceivedAt = Date.now(), lastRuntimeProgressAt = Date.now();
 let nextRuntimeReconcileAt = 0;
 let reconcilingEvents: string | null = null;
-const lifecycleKeyBySession = new Map<string, string>();
-const finalizedLifecycleKeyBySession = new Map<string, string>();
+
+
 let runtimeViewRevision = 0;
 let stopGenerationTimer: number | null = null;
 let stopGenerationRevision = 0;
-let pendingPromptSubmission: { promise: Promise<boolean>; viewRevision: number } | null = null;
+const submissionView = () => ({ projectId: workspace.activeProjectId, agentId: agentWorkspace.activeId, sessionId: conversation.activeSessionId, revision: runtimeViewRevision });
+const promptSubmissions = new PromptSubmissionController(submissionView);
+const conversationEvents = new ConversationEventsController({
+  view: () => ({ key: sessionViewKey(conversation.activeSessionId), sessionId: conversation.activeSessionId, revision: runtimeViewRevision, blank: conversation.isBlankSession, streaming: conversation.isStreaming }),
+  url: (view, seq, stream) => eventStreamUrl(view.sessionId, projectIdForSession(view.sessionId), seq, stream, agentWorkspace.activeId, uiClientId),
+  message: (event, view) => handlePiAgentEvent(event, view.sessionId, view.revision),
+  received: () => { lastEventReceivedAt = Date.now(); },
+  opened: () => { lastEventReceivedAt = Date.now(); lastRuntimeProgressAt = Date.now(); },
+  sourceChanged: source => { conversation.eventSource = source; },
+  disconnected: streaming => { agentAppNavigation.cancel(); if (!streaming) workspace.notice = "PiAgent 事件通道已断开。"; }
+});
+lifecycle.cleanup(() => { conversationEvents.dispose(); promptSubmissions.dispose(); });
 const conversationScroll = createConversationScroll();
 const scrollState = observable({ following: conversationScroll.getSnapshot() });
 lifecycle.cleanup(conversationScroll.subscribe(() => { scrollState.following = conversationScroll.getSnapshot(); }));
@@ -2522,6 +2516,7 @@ function phaseLabel(phase: AgentPhase) {
         if (phase.stage === "response_headers") return "模型服务已接收请求，等待内容...";
         if (phase.stage === "provider_first_event") return "模型正在准备回复...";
         if (phase.stage === "first_thinking_delta") return "模型正在组织回复...";
+        if (phase.stage === "first_toolcall_delta") return "模型正在生成工具调用...";
         return "等待模型回答...";
       }
       return "思考中...";
@@ -2556,14 +2551,7 @@ function toolCallStatus(block: ToolCallMessageBlock) {
       if (isActiveMediaTaskResult(result)) return "后台生成中";
       if (!result) {
         conversation.streamStatsUpdatedAt;
-        const active = conversation.agentPhase?.kind === "running_tools"
-          ? conversation.agentPhase.tools.find((tool) => tool.id === block.toolCallId)
-          : null;
-        if (active) {
-          const elapsed = Math.max(0, Math.floor((Date.now() - active.startedAt) / 1000));
-          return `${active.status === "cancelling" ? "正在取消" : "运行中"} · ${elapsed}s`;
-        }
-        return conversation.isStreaming ? "运行中" : "等待结果";
+        return pendingToolActivity(conversation.agentPhase, block.toolCallId, conversation.isStreaming).status;
       }
       return toolActivityStatus(toolResultText(result), isToolMessageError(result));
     }
@@ -2651,7 +2639,7 @@ function assistantProcessEntries(message: ChatMessage, item: AssistantDisplayIte
 function toolCallActivityState(block: ToolCallMessageBlock): ToolActivityState {
       const result = toolResultForCall(block.toolCallId);
       if (isActiveMediaTaskResult(result)) return "running";
-      if (!result) return conversation.isStreaming ? "running" : "waiting";
+      if (!result) return pendingToolActivity(conversation.agentPhase, block.toolCallId, conversation.isStreaming).state;
       if (!isToolMessageError(result)) return "completed";
       const text = toolResultText(result);
       if (/MCP client timed out/i.test(text)) return "timedOut";
@@ -3042,6 +3030,7 @@ async function loadRuntimeState(options: {
       return data;
     }
 function resetRuntimeView(): void {
+      agentAppNavigation.cancel();
       compactionOperation = null;
       clearCompactError();
       setCompactStatus("", "success");
@@ -3050,10 +3039,7 @@ function resetRuntimeView(): void {
       stopGenerationRevision += 1;
       contextLoadRevision += 1;
       cancelBackgroundMessageLoad();
-      conversation.eventSource?.close();
-      conversation.eventSource = null;
-      eventSourceSessionId = null;
-      eventSourceViewRevision = -1;
+      conversationEvents.disconnect();
       if (workspace.refreshTimer !== null) {
         window.clearTimeout(workspace.refreshTimer);
         workspace.refreshTimer = null;
@@ -3117,44 +3103,7 @@ async function loadSessionTree(sessionId = conversation.activeSessionId, viewRev
         conversation.activeLeafId = null;
       }
     }
-function connectEvents(sessionId = conversation.activeSessionId, force = false) {
-      if (!sessionId || sessionId !== conversation.activeSessionId || conversation.isBlankSession) return;
-      const viewRevision = runtimeViewRevision;
-      const current = conversation.eventSource;
-      if (!force && current && current.readyState !== EventSource.CLOSED
-        && eventSourceSessionId === sessionId && eventSourceViewRevision === viewRevision) return;
-      conversation.eventSource?.close();
-      const source = new EventSource(eventStreamUrl(sessionId, projectIdForSession(sessionId), lastEventSeqBySession.get(sessionViewKey(sessionId)) ?? 0, eventStreamIds.get(sessionViewKey(sessionId)), agentWorkspace.activeId));
-      conversation.eventSource = source;
-      eventSourceSessionId = sessionId;
-      eventSourceViewRevision = viewRevision;
-      lastEventReceivedAt = Date.now();
-      lastRuntimeProgressAt = Date.now();
-      source.onopen = () => {
-        if (conversation.eventSource !== source) return;
-        if (conversation.activeSessionId !== sessionId) return;
-        lastEventReceivedAt = Date.now();
-      };
-      source.onmessage = (event) => {
-        if (conversation.eventSource !== source || conversation.activeSessionId !== sessionId) return;
-        lastEventReceivedAt = Date.now();
-        handlePiAgentEvent(event, sessionId, viewRevision);
-      };
-      source.addEventListener("error", () => {
-        if (conversation.eventSource !== source || conversation.activeSessionId !== sessionId) return;
-        if (conversation.isStreaming) {
-          source.close();
-          conversation.eventSource = null;
-          eventSourceSessionId = null;
-          eventSourceViewRevision = -1;
-          window.setTimeout(() => {
-            if (runtimeViewRevision === viewRevision && conversation.isStreaming && conversation.activeSessionId === sessionId) connectEvents(sessionId);
-          }, 1000);
-        } else {
-          workspace.notice = "PiAgent 事件通道已断开。";
-        }
-      });
-    }
+function connectEvents(sessionId = conversation.activeSessionId, force = false) { conversationEvents.connect(sessionId, force); }
 async function reconcileChatEvents(sessionId = conversation.activeSessionId, viewRevision = runtimeViewRevision, force = false) {
       const key = `${viewRevision}:${sessionId}`;
       if (reconcilingEvents === key || !sessionId || conversation.isBlankSession || conversation.isLoadingMessages) return;
@@ -3166,11 +3115,10 @@ async function reconcileChatEvents(sessionId = conversation.activeSessionId, vie
       try {
         // The stream can open before the prompt POST finishes. Do not treat
         // that earlier idle state as the completion of the pending turn.
-        if (pendingPromptSubmission?.viewRevision === viewRevision) await pendingPromptSubmission.promise;
+        await promptSubmissions.pending(viewRevision);
         if (!isCurrentRuntimeView(sessionId, viewRevision) || conversation.isSubmittingPrompt) return;
-        const cursor = lastEventSeqBySession.get(sessionViewKey(sessionId));
-        const streamId = eventStreamIds.get(sessionViewKey(sessionId));
-        const current = () => isCurrentRuntimeView(sessionId, viewRevision) && !conversation.isSubmittingPrompt && cursor === lastEventSeqBySession.get(sessionViewKey(sessionId)) && streamId === eventStreamIds.get(sessionViewKey(sessionId));
+        const unchanged = conversationEvents.checkpoint(sessionViewKey(sessionId));
+        const current = () => isCurrentRuntimeView(sessionId, viewRevision) && !conversation.isSubmittingPrompt && unchanged();
         const state = await loadRuntimeState({ sessionId, viewRevision, updateSystemPrompt: true, preserveTransientState: true, deferStreamingState: true, guard: current });
         if (!current() || state?.isStreaming || state?.isCompacting) return;
         const page = await loadMessages(workspace.sessions.find(session => session.id === sessionId), {
@@ -3179,8 +3127,8 @@ async function reconcileChatEvents(sessionId = conversation.activeSessionId, vie
         if (!current()) return;
         if (!page) { cooldownMs = 2000; return; }
         applyMessagePage(page, "replace", true); clearResolvedPendingMessages();
-        const lifecycleKey = lifecycleKeyBySession.get(sessionViewKey(sessionId));
-        if (lifecycleKey) finalizedLifecycleKeyBySession.set(sessionViewKey(sessionId), lifecycleKey);
+        const lifecycleKey = conversationEvents.lifecycle(sessionViewKey(sessionId));
+        if (lifecycleKey) conversationEvents.finalize(sessionViewKey(sessionId), lifecycleKey);
         conversation.agentPhase = null; conversation.isCompacting = false;
         finishTurnPlanDisplay(); endStreamingDisplay(); settleGenerationStop();
         if (!force) connectEvents(sessionId, true);
@@ -3223,6 +3171,14 @@ function handlePiAgentEvent(event: Event, sessionId = conversation.activeSession
         return;
       }
       if (typeof data.sessionId === "string" && data.sessionId !== sessionId) return;
+      if (data.type === "app_ui_open" || data.type === "app_ui_close" || data.type === "app_ui_cancel") {
+        const request = data as unknown as AppUiNavigationEvent;
+        if (request.agentId === agentWorkspace.activeId) {
+          if (request.type === "app_ui_cancel") agentAppNavigation.cancelRequest(request.requestId);
+          else if (request.target?.projectId === workspace.activeProjectId) void agentAppNavigation.handle(request);
+        }
+        return;
+      }
       const processEvent = shouldProcessSessionEvent(sessionId, data);
       if (data.type === "connected" && data.replayReset === true) void reconcileChatEvents(sessionId, viewRevision, true);
       if (!processEvent) return;
@@ -3249,19 +3205,18 @@ function handlePiAgentEvent(event: Event, sessionId = conversation.activeSession
           }
           break;
         case "agent_start":
-          lifecycleKeyBySession.set(sessionViewKey(sessionId), `${sessionId}:${typeof data.eventSeq === "number" ? data.eventSeq : Date.now()}`);
+          conversationEvents.beginTurn(sessionViewKey(sessionId), `${sessionId}:${typeof data.eventSeq === "number" ? data.eventSeq : Date.now()}`);
           resetTurnPlanDisplay();
           startStreamingDisplay();
           break;
         case "agent_end": {
-          appendLatestAgentEndMessage(data.messages);
+          appendLatestAgentEndMessage(data.messages, conversationEvents.messageId(sessionViewKey(sessionId), data.eventSeq));
           break;
         }
           break;
         case "agent_settled": {
-          const lifecycleKey = lifecycleKeyBySession.get(sessionViewKey(sessionId)) ?? `${sessionId}:terminal`;
-          if (finalizedLifecycleKeyBySession.get(sessionViewKey(sessionId)) === lifecycleKey) break;
-          finalizedLifecycleKeyBySession.set(sessionViewKey(sessionId), lifecycleKey);
+          const lifecycleKey = conversationEvents.lifecycle(sessionViewKey(sessionId)) ?? `${sessionId}:terminal`;
+          if (!conversationEvents.finalize(sessionViewKey(sessionId), lifecycleKey)) break;
           const fallbackMessages = [...conversation.messages];
           // The live user and assistant messages have already been appended to
           // the local window before `agent_settled`, so messageWindowTotal is
@@ -3309,7 +3264,7 @@ function handlePiAgentEvent(event: Event, sessionId = conversation.activeSession
         }
         case "message_end": {
           if (isRecord(data.message) && data.message.role === "system") break;
-          const completed = normalizeEventMessage(data.message, `stream-${Date.now()}`);
+          const completed = normalizeEventMessage(data.message, conversationEvents.messageId(sessionViewKey(sessionId), data.eventSeq));
           clearStreamingMessage();
           if (completed && (completed.role !== "user" || data.sessionSource === "channel" || hasMatchingPendingMessage(completed))) {
             appendRuntimeMessage(completed);
@@ -3387,31 +3342,12 @@ function isMediaTaskCustomMessage(value: unknown): boolean {
         && value.display !== false;
     }
 function shouldProcessSessionEvent(sessionId: string, data: RuntimeEventPayload): boolean {
-      if (!sessionId) return true;
-      if (data.type === "connected") {
-        if (typeof data.eventStreamId === "string") {
-          const previous = eventStreamIds.get(sessionViewKey(sessionId));
-          if (data.replayReset || previous && previous !== data.eventStreamId || typeof data.latestEventSeq === "number" && (lastEventSeqBySession.get(sessionViewKey(sessionId)) ?? 0) > data.latestEventSeq) {
-            lastEventSeqBySession.set(sessionViewKey(sessionId), 0);
-            lifecycleKeyBySession.delete(sessionViewKey(sessionId)); finalizedLifecycleKeyBySession.delete(sessionViewKey(sessionId));
-          }
-          eventStreamIds.set(sessionViewKey(sessionId), data.eventStreamId);
-        }
-        if (!lastEventSeqBySession.has(sessionViewKey(sessionId))) lastEventSeqBySession.set(sessionViewKey(sessionId), 0);
-        return false;
-      }
-      if (data.type === "heartbeat") return false;
-      const seq = typeof data.eventSeq === "number" ? data.eventSeq : undefined;
-      if (seq === undefined) return true;
-      const lastSeq = lastEventSeqBySession.get(sessionViewKey(sessionId)) ?? 0;
-      if (seq <= lastSeq) return false;
-      lastEventSeqBySession.set(sessionViewKey(sessionId), seq);
-      return true;
-    }
-function appendLatestAgentEndMessage(value: unknown): boolean {
+  return !sessionId || conversationEvents.accept(sessionViewKey(sessionId), data);
+}
+function appendLatestAgentEndMessage(value: unknown, eventId: string): boolean {
       if (!Array.isArray(value)) return false;
       for (let index = value.length - 1; index >= 0; index -= 1) {
-        const message = normalizeEventMessage(value[index], `agent-end-${Date.now()}-${index}`);
+        const message = normalizeEventMessage(value[index], `${eventId}:${index}`);
         if (!message || message.role === "user") continue;
         appendRuntimeMessage(message);
         return true;
@@ -3424,6 +3360,9 @@ async function refreshRuntimeAfterAgentEnd(
       sessionId: string,
       viewRevision: number
     ) {
+      const unchanged = conversationEvents.checkpoint(sessionViewKey(sessionId));
+      const current = () => isCurrentRuntimeView(sessionId, viewRevision) && unchanged()
+        && !conversation.isSubmittingPrompt && !conversation.isStreaming;
       const expectedPersistedUserClientIds = unpersistedUserClientMessageIds(fallbackMessages);
       const preserveTransientState =
         conversation.messages.length > 0 ||
@@ -3434,18 +3373,19 @@ async function refreshRuntimeAfterAgentEnd(
         updateSystemPrompt: true,
         preserveTransientState,
         sessionId,
-        viewRevision
+        viewRevision,
+        guard: current
       });
-      if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
+      if (!current()) return;
       const targetSession = workspace.sessions.find((session) => session.id === sessionId);
       for (let attempt = 0; attempt < 5; attempt += 1) {
         const page = await loadMessages(targetSession, {
           preserveDisplayIds: true,
           deferApply: true,
           viewRevision,
-          guard: () => isCurrentRuntimeView(sessionId, viewRevision)
+          guard: current
         });
-        if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
+        if (!current()) return;
         if (isSettledMessagePageReady(page, minimumMessageCount, expectedPersistedUserClientIds, fallbackMessages)) {
           applyMessagePage(page, "replace", true);
           clearResolvedPendingMessages();
@@ -4454,6 +4394,7 @@ async function openApp(...args: Parameters<typeof openWorkspaceApp>) {
     }
 async function navigateApp(...args: Parameters<typeof navigateWorkspaceApp>) {
       if (workspace.activeSettingsPage && !await closeSettingsPage()) return false;
+      args[2]?.throwIfAborted();
       return navigateWorkspaceApp(...args);
     }
 async function deliverFile(...args: Parameters<typeof deliverWorkspaceFile>) {
@@ -5947,27 +5888,9 @@ async function applyResourceImport() {
         extensionSettings.isApplyingResourceImport = false;
       }
     }
-function resetExtensionDrafts() {
-      const next: Record<string, ExtensionDraft> = {};
-      for (const resource of extensionResources.get()) {
-        next[resource.path] = initialExtensionDraft(resource);
-      }
-      extensionSettings.extensionDrafts = next;
-      if (!extensionSettings.selectedExtensionPath && extensionResources.get().length > 0) {
-        extensionSettings.selectedExtensionPath = extensionResources.get()[0].path;
-      }
-      extensionSettings.extensionPanelNeedsReload = false;
-      extensionPanelReloadPaths.clear();
-      extensionSettings.extensionSaveStatus = "";
-    }
-function initialExtensionDraft(resource: ResourceItem): ExtensionDraft {
-      return { enabled: resource.enabled,
-        backgroundEnabled: resource.projectBackgroundConfigured ? resource.projectBackgroundEnabled ?? false : resource.globalBackgroundEnabled ?? false,
-        config: cloneConfig(resource.config?.effective ?? {}) };
-    }
-function extensionDraft(resource: ResourceItem): ExtensionDraft {
-      return extensionSettings.extensionDrafts[resource.path] ?? initialExtensionDraft(resource);
-    }
+function resetExtensionDrafts() { extensionSettingsController.resetDrafts(); }
+function initialExtensionDraft(resource: ResourceItem): ExtensionDraft { return extensionSettingsController.initialDraft(resource); }
+function extensionDraft(resource: ResourceItem): ExtensionDraft { return extensionSettingsController.draft(resource); }
 function extensionDraftChanged(resource: ResourceItem) {
       const draft = extensionDraft(resource);
       const original = initialExtensionDraft(resource);
@@ -6084,72 +6007,20 @@ function handleExtensionConfigPanelMessage(event: MessageEvent) {
       extensionSettings.extensionAdvancedOpen = false;
     }
 async function saveExtensionChanges() {
-      if (!workspace.activeProjectId || !hasExtensionDraftChanges.get()) return;
-      extensionSettings.isSavingExtensions = true;
-      extensionSettings.extensionTogglePath = "";
-      extensionSettings.extensionError = "";
-      extensionSettings.extensionSaveStatus = "";
-      try {
-        const changes = extensionResources.get().flatMap((resource) => {
-          const draft = extensionDraft(resource);
-          return draft.enabled !== resource.enabled ? [{ path: resource.path, enabled: draft.enabled, targetScope: "project" }] : [];
-        });
-        const configPatches = extensionResources.get().flatMap((resource) => {
-          const draft = extensionDraft(resource);
-          return !sameJsonObject(draft.config, resource.config?.effective ?? {}) ? [{ path: resource.path, config: draft.config, targetScope: "project" }] : [];
-        });
-        const backgroundChanges = extensionResources.get().flatMap(resource => {
-          if (!extensionHasBackground(resource)) return [];
-          const draft = extensionDraft(resource);
-          return draft.backgroundEnabled !== initialExtensionDraft(resource).backgroundEnabled ? [{ path: resource.path, targetScope: "project", backgroundEnabled: draft.backgroundEnabled }] : [];
-        });
-        const response = await fetch("/api/extensions", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            projectId: workspace.activeProjectId,
-            changes,
-            configPatches,
-            backgroundChanges,
-            reload: extensionSettings.extensionPanelNeedsReload,
-            reloadPaths: [...extensionPanelReloadPaths]
-          })
-        });
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        const data = (await response.json()) as {
-          resources?: ResourceItem[];
-          mcpToolCache?: Array<{ pluginId: string; serverName: string; success: boolean; stale?: boolean; error?: string }>;
-        };
-        extensionSettings.resources = data.resources ?? [];
-        resetExtensionDrafts();
-        await Promise.all([loadSkills(), loadTools()]);
-        if (conversation.activeSessionId && !conversation.isBlankSession) {
-          await sendAgentCommand(conversation.activeSessionId, { type: "get_state" });
-          connectEvents(conversation.activeSessionId);
-          await loadRuntimeState();
-        } else {
-          await loadRuntimeState();
-        }
-        const failedMcpRefreshes = (data.mcpToolCache ?? []).filter((item) => !item.success);
-        if (failedMcpRefreshes.length > 0) {
-          const detail = failedMcpRefreshes.map((item) => `${item.pluginId}/${item.serverName}: ${item.error ?? "刷新失败"}${item.stale ? "（仍保留旧缓存）" : ""}`).join("；");
-          extensionSettings.extensionError = `插件设置已保存，但 MCP 工具清单刷新失败：${detail}`;
-          extensionSettings.extensionSaveStatus = "已保存，MCP 刷新失败";
-          workspace.notice = extensionSettings.extensionError;
-        } else {
-          extensionSettings.extensionSaveStatus = "已保存并重载";
-          workspace.notice = "插件设置已保存并重载。";
-        }
-      } catch (error) {
-        extensionSettings.extensionError = error instanceof Error ? error.message : String(error);
-        extensionSettings.extensionSaveStatus = "保存失败";
-      } finally {
-        extensionSettings.isSavingExtensions = false;
-      }
+  if (!workspace.activeProjectId || !hasExtensionDraftChanges.get()) return;
+  const viewRevision = runtimeViewRevision;
+  const notice = await extensionSettingsController.save(async current => {
+    await Promise.all([loadSkills(), loadTools()]);
+    if (!current() || viewRevision !== runtimeViewRevision) return;
+    if (conversation.activeSessionId && !conversation.isBlankSession) {
+      await sendAgentCommand(conversation.activeSessionId, { type: "get_state" });
+      if (!current() || viewRevision !== runtimeViewRevision) return;
+      connectEvents(conversation.activeSessionId);
     }
+    await loadRuntimeState();
+  });
+  if (notice) workspace.notice = notice;
+}
 function skillSourceLabel(skill: SkillItem) {
       if (skill.sourceInfo.scope === "project") return "项目";
       if (skill.sourceInfo.scope === "user") return "全局";
@@ -6423,7 +6294,7 @@ async function stopGeneration() {
       if (!conversation.activeSessionId || conversation.isStoppingGeneration) return;
       const revision = ++stopGenerationRevision;
       const viewRevision = runtimeViewRevision;
-      const submission = pendingPromptSubmission?.viewRevision === viewRevision ? pendingPromptSubmission.promise : null;
+      const submission = promptSubmissions.pending(viewRevision);
       conversation.isStoppingGeneration = true;
       workspace.notice = "正在停止生成...";
       try {
@@ -6451,159 +6322,77 @@ async function stopGeneration() {
       }
     }
 async function submitPrompt() {
-      if (conversation.isStreaming) {
-        await sendSteer();
-        return;
-      }
-      if (conversation.isSubmittingPrompt) return;
-      const rawMessage = buildPromptMessage();
-      if (!rawMessage && conversation.selectedCapabilities.length === 0) return;
-      const submittedDraft = captureComposerDraft();
-      const submissionViewRevision = runtimeViewRevision;
-      let submissionSessionId = conversation.activeSessionId;
-      const submissionProjectId = workspace.activeProjectId;
-      const submissionAgentId = agentWorkspace.activeId;
-      const isSubmissionCurrent = () => isCurrentConversationView(submissionSessionId, submissionViewRevision)
-        && workspace.activeProjectId === submissionProjectId && agentWorkspace.activeId === submissionAgentId;
-      cancelBackgroundMessageLoad();
-      if (!ensureModelReady()) return;
-      conversation.isSubmittingPrompt = true;
-      workspace.notice = "正在准备发送…";
-      const promptModel = snapshotPromptModelSelection(sendModel.get());
-      const promptThinkingLevel = workspace.sendThinkingLevel;
-      closeComposerPopovers();
-      const pendingAttachments = submittedDraft.attachments;
-      let preparedMessage: PreparedPromptMessage;
-      try {
-        preparedMessage = rawMessage
-          ? await preparePromptMessageForSend(rawMessage, promptModel)
-          : { message: "", images: [], optimizedCount: 0, skippedCount: 0, recentMediaCount: 0 };
-      } catch (error) {
-        if (isSubmissionCurrent()) conversation.isSubmittingPrompt = false;
-        if (isSubmissionCurrent()) workspace.notice = `发送准备失败：${error instanceof Error ? error.message : String(error)}`;
-        return;
-      }
-      if (!isSubmissionCurrent()) {
-        if (isSubmissionCurrent()) conversation.isSubmittingPrompt = false;
-        return;
-      }
-      const message = preparedMessage.message;
-      let preparedCapabilities: PreparedCapability[];
-      try {
-        preparedCapabilities = await prepareCapabilitiesForSend(submittedDraft);
-      } catch (error) {
-        if (isSubmissionCurrent()) conversation.isSubmittingPrompt = false;
-        if (isSubmissionCurrent()) workspace.notice = `能力准备失败：${error instanceof Error ? error.message : String(error)}`;
-        return;
-      }
-      if (!isSubmissionCurrent()) {
-        if (isSubmissionCurrent()) conversation.isSubmittingPrompt = false;
-        return;
-      }
-      const clientIds = createClientTurnIds();
-      const editTargetId = conversation.pendingEditTargetId;
-      const promptTargetId = !conversation.isBlankSession ? editTargetId ?? conversation.activeLeafId : null;
-      const existingSessionId = conversation.activeSessionId;
-      let dispatchedSessionId = existingSessionId;
-      const compressForPrompt = workspace.compressOldToolResults;
-      if (editTargetId && existingSessionId && !conversation.isBlankSession && conversation.activeLeafId !== editTargetId) {
-        try {
-          await loadContext(existingSessionId, editTargetId, { syncModelSelection: false });
-        } catch (error) {
-          if (isSubmissionCurrent()) conversation.isSubmittingPrompt = false;
-          if (isSubmissionCurrent()) workspace.notice = `上下文准备失败：${error instanceof Error ? error.message : String(error)}`;
-          return;
+  if (conversation.isStreaming) { await sendSteer(); return; }
+  if (conversation.isSubmittingPrompt) return;
+  const rawMessage = buildPromptMessage();
+  if ((!rawMessage && !conversation.selectedCapabilities.length) || !ensureModelReady()) return;
+  const view = submissionView(), model = snapshotPromptModelSelection(sendModel.get());
+  const clientIds = createClientTurnIds();
+  await promptSubmissions.submit({
+    view, rawMessage, model, draft: captureComposerDraft(), thinking: workspace.sendThinkingLevel,
+    cwd: activeProject.get().path, blank: conversation.isBlankSession,
+    clientSessionId: view.sessionId || conversation.blankSessionId || createClientSessionId(),
+    targetId: !conversation.isBlankSession ? conversation.pendingEditTargetId ?? conversation.activeLeafId : null,
+    contextTargetId: conversation.pendingEditTargetId !== conversation.activeLeafId ? conversation.pendingEditTargetId : null,
+    compressOldToolResults: workspace.compressOldToolResults
+  }, {
+    prepare: { message: preparePromptMessageForSend, capabilities: prepareCapabilitiesForSend,
+      context: (sessionId, targetId) => loadContext(sessionId, targetId, { syncModelSelection: false }) },
+    transport: {
+      async create(request) {
+        const response = await fetch(apiUrl(`/api/agent/new?agentId=${encodeURIComponent(request.view.agentId)}`, request.view.projectId), {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cwd: request.cwd, createOnly: true, sessionId: request.clientSessionId,
+            provider: request.model.provider, modelId: request.model.modelId,
+            ...(request.thinking !== "auto" ? { thinkingLevel: request.thinking } : {}) })
+        });
+        const body = await response.json().catch(() => ({})) as { sessionId?: string; sessionPath?: string; error?: string };
+        if (!response.ok || body.error || !body.sessionId) throw new Error(body.error ?? `HTTP ${response.status}`);
+        return { sessionId: body.sessionId, sessionPath: body.sessionPath };
+      },
+      send: (request, sessionId, prepared, capabilities) => sendAgentCommand(sessionId, {
+        ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message: prepared.message,
+          ...(!request.blank ? { targetId: request.targetId } : {}), ...clientIds }, prepared), request.model, request.thinking), capabilities),
+        compressOldToolResults: request.compressOldToolResults
+      }, request.view.projectId, request.view.agentId)
+    },
+    display: {
+      preparing() { cancelBackgroundMessageLoad(); conversation.isSubmittingPrompt = true; workspace.notice = "正在准备发送…"; closeComposerPopovers(); },
+      preparationFailed(stage, error) { conversation.isSubmittingPrompt = false; workspace.notice = `${stage}失败：${error instanceof Error ? error.message : String(error)}`; },
+      optimistic(request, prepared) {
+        const display = request.draft.capabilities.length
+          ? request.draft.capabilities.map(item => `${capabilityDisplayPrefix(item.kind)} · ${item.label}`).join(" + ") + (rawMessage ? "\n\n" + rawMessage : "") : rawMessage;
+        const local = createLocalUserMessage(display, request.draft.attachments, clientIds);
+        appendRuntimeMessage(local); clearSubmittedComposerDraft(request.draft); startStreamingDisplay();
+        conversation.agentPhase = { kind: "waiting_model" };
+        workspace.notice = formatPreparedPromptNotice(prepared, `正在发送，模型：${model.label || "未配置"}`);
+        scheduleMessagesBottomScroll("instant"); return local.id;
+      },
+      created(request, created, prepared, current) {
+        persistSessionContextPruningPreference(view.projectId, created.sessionId, request.compressOldToolResults);
+        const local: Session = { id: created.sessionId, projectId: view.projectId, agentId: view.agentId,
+          title: trimSessionTitle(prepared.message), time: formatEventTime(Date.now()), branch: "主线", depth: 0,
+          ...(created.sessionPath ? { path: created.sessionPath } : {}) };
+        if (workspace.activeProjectId === view.projectId && agentWorkspace.activeId === view.agentId) {
+          workspace.sessions = workspace.sessions.some(item => item.id === local.id)
+            ? workspace.sessions.map(item => item.id === local.id ? { ...item, ...local } : item) : [local, ...workspace.sessions];
         }
-        if (!isSubmissionCurrent()) {
-          if (isSubmissionCurrent()) conversation.isSubmittingPrompt = false;
-          return;
-        }
-      }
-      const localDisplayMessage = submittedDraft.capabilities.length > 0
-        ? `${submittedDraft.capabilities.map((item) => `${capabilityDisplayPrefix(item.kind)} · ${item.label}`).join(" + ")}${rawMessage ? `\n\n${rawMessage}` : ""}`
-        : rawMessage;
-      const localUserMessage = createLocalUserMessage(localDisplayMessage, pendingAttachments, clientIds);
-      let finishSubmission!: (submitted: boolean) => void;
-      const submission = new Promise<boolean>((resolve) => { finishSubmission = resolve; });
-      pendingPromptSubmission = { promise: submission, viewRevision: submissionViewRevision };
-      let submitted = false;
-      appendRuntimeMessage(localUserMessage);
-      clearSubmittedComposerDraft(submittedDraft);
-      startStreamingDisplay();
-      conversation.agentPhase = { kind: "waiting_model" };
-      workspace.notice = formatPreparedPromptNotice(preparedMessage, `正在发送，模型：${promptModel.label || "未配置"}`);
-      scheduleMessagesBottomScroll("instant");
-      try {
-        if (conversation.isBlankSession) {
-          const clientSessionId = existingSessionId || conversation.blankSessionId || createClientSessionId();
-        const response = await fetch(apiUrl(`/api/agent/new?agentId=${encodeURIComponent(submissionAgentId)}`, submissionProjectId), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              cwd: activeProject.get().path,
-              createOnly: true,
-              sessionId: clientSessionId,
-              provider: promptModel.provider,
-              modelId: promptModel.modelId,
-              ...(promptThinkingLevel !== "auto" ? { thinkingLevel: promptThinkingLevel } : {})
-            })
-          });
-          const body = (await response.json().catch(() => ({}))) as { sessionId?: string; sessionPath?: string; error?: string };
-          if (!response.ok || body.error || !body.sessionId) throw new Error(body.error ?? `HTTP ${response.status}`);
-          dispatchedSessionId = body.sessionId;
-          persistSessionContextPruningPreference(submissionProjectId, body.sessionId, compressForPrompt);
-          const localSession: Session = {
-            id: body.sessionId,
-            projectId: submissionProjectId,
-            agentId: submissionAgentId,
-            title: trimSessionTitle(message),
-            time: formatEventTime(Date.now()),
-            branch: "主线",
-            depth: 0,
-            ...(body.sessionPath ? { path: body.sessionPath } : {})
-          };
-          const existingSession = workspace.sessions.some((item) => item.id === body.sessionId);
-          if (workspace.activeProjectId === submissionProjectId && agentWorkspace.activeId === submissionAgentId) {
-            workspace.sessions = existingSession
-              ? workspace.sessions.map((item) => (item.id === body.sessionId ? { ...item, ...localSession } : item))
-              : [localSession, ...workspace.sessions];
-          }
-          if (isSubmissionCurrent()) {
-            conversation.isBlankSession = false;
-            conversation.blankSessionId = "";
-            conversation.activeSessionId = body.sessionId;
-            submissionSessionId = body.sessionId;
-            connectEvents(body.sessionId);
-          }
-          await sendAgentCommand(body.sessionId, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, ...clientIds }, preparedMessage), promptModel, promptThinkingLevel), preparedCapabilities), compressOldToolResults: compressForPrompt }, submissionProjectId, submissionAgentId);
-        } else {
-          const sid = existingSessionId;
-          if (!sid) throw new Error("No active session");
-          if (isSubmissionCurrent()) connectEvents(sid);
-          await sendAgentCommand(sid, { ...attachPreparedCapabilities(attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, targetId: promptTargetId, ...clientIds }, preparedMessage), promptModel, promptThinkingLevel), preparedCapabilities), compressOldToolResults: compressForPrompt }, submissionProjectId, submissionAgentId);
-          if (isSubmissionCurrent()) conversation.pendingEditTargetId = null;
-        }
-        submitted = true;
-        if (isSubmissionCurrent() && !conversation.isStoppingGeneration) workspace.notice = formatPreparedPromptNotice(preparedMessage, `已发送，模型：${promptModel.label || "未配置"}`);
-        if (isSubmissionCurrent()) conversation.isSubmittingPrompt = false;
-      } catch (error) {
-        if (isSubmissionCurrent()) conversation.isSubmittingPrompt = false;
-        if (!isSubmissionCurrent()) {
-          restoreRejectedDraft(dispatchedSessionId, submittedDraft, sessionViewKey(dispatchedSessionId, submissionProjectId, submissionAgentId));
-          return;
-        }
-        endStreamingDisplay();
-        conversation.agentPhase = null;
-        finishStreamingMessage(null);
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        failLocalMessage(localUserMessage.id, errorMessage);
-        restoreRejectedDraft(dispatchedSessionId, submittedDraft);
-        workspace.notice = `发送失败：${errorMessage}`;
-      } finally {
-        finishSubmission(submitted);
-        if (pendingPromptSubmission?.promise === submission) pendingPromptSubmission = null;
+        if (current) { conversation.isBlankSession = false; conversation.blankSessionId = ""; conversation.activeSessionId = created.sessionId; }
+      },
+      connect: connectEvents,
+      sent(prepared) {
+        conversation.pendingEditTargetId = null; conversation.isSubmittingPrompt = false;
+        if (!conversation.isStoppingGeneration) workspace.notice = formatPreparedPromptNotice(prepared, `已发送，模型：${model.label || "未配置"}`);
+      },
+      failed(request, sessionId, optimisticId, error, current) {
+        if (!current) { restoreRejectedDraft(sessionId, request.draft, sessionViewKey(sessionId, view.projectId, view.agentId)); return; }
+        conversation.isSubmittingPrompt = false; endStreamingDisplay(); conversation.agentPhase = null; finishStreamingMessage(null);
+        const message = error instanceof Error ? error.message : String(error);
+        failLocalMessage(optimisticId, message); restoreRejectedDraft(sessionId, request.draft); workspace.notice = `发送失败：${message}`;
       }
     }
+  });
+}
 function ensureModelReady() {
       if (sendModel.get().provider && sendModel.get().modelId) return true;
       workspace.notice = modelSetupHint.get() || "当前没有可用模型，先在“模型”里保存可用配置。";
@@ -6837,7 +6626,7 @@ lifecycle.cleanup(() => {
       window.removeEventListener("resize", handleImageViewerResize);
       document.removeEventListener("pointerdown", handleTopPanelPointerDown);
       document.removeEventListener("focusin", handleTopPanelFocusIn);
-      conversation.eventSource?.close();
+      conversationEvents.disconnect();
       window.clearInterval(chatEventWatchdog);
       window.removeEventListener("online", resumeChatEvents);
       window.removeEventListener("pageshow", resumeChatEvents);
@@ -6950,6 +6739,7 @@ selectAppShareTarget,
 closeAppShare,
 closeApp:appWorkspace.closeApp,
 handleAppInvalidated:appWorkspace.handleAppInvalidated,
+markAppReady:appWorkspace.markAppReady,
 replaceAppConnection:appWorkspace.replaceAppConnection,
 openPlatformApp,
 openPlatformAgent,

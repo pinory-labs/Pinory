@@ -2,6 +2,7 @@ import type { AppFileDelivery, AppNavigation, AppWorkspaceTab } from "../../shar
 import type { AppConnection, AppDefinition } from "./types";
 import { applyAppLauncherChanges, defaultAppLauncherPreferences, type AppLauncherChange, type AppLauncherPreferences } from "../../shared/app-launcher.ts";
 import { defaultAppCallTimeoutMs } from "../../../resources/extension-runtime/app-operation.ts";
+import type { AppUiCloseStatus } from "../../shared/app-ui-navigation.ts";
 
 export type AppWorkspaceOptions = {
   projectId: string;
@@ -95,6 +96,34 @@ export class AppWorkspaceController {
   setAllAppsOpen = (isAllAppsOpen: boolean) => this.update({ isAllAppsOpen });
   dismissCloseConfirmation = () => this.update({ closeConfirmAppKey: "" });
   dismissDetails = () => this.update({ appDetails: null });
+  markAppReady = (token: string, revision = 0, error?: string) => {
+    const tab = this.current.appTabs.find(tab => tab.connection?.token === token && (tab.viewRevision ?? 0) === revision);
+    if (tab) this.patchTab(tab.id, { uiReady: !error, startupError: error });
+  };
+  /** Observe real AppHost readiness, without polling or retaining closed instances. */
+  waitForAppReady = (key: string, signal: AbortSignal): Promise<string> => {
+    const tab = this.current.appTabs.find(tab => tab.definition.key === key);
+    if (!tab?.connection) return Promise.reject(new Error("目标 App 未打开"));
+    const token = tab.connection.token, revision = tab.viewRevision ?? 0;
+    return new Promise((resolve, reject) => {
+      let stop = () => {};
+      const finish = (error?: Error, instanceId?: string) => {
+        stop(); signal.removeEventListener("abort", check);
+        if (error) reject(error); else resolve(instanceId!);
+      };
+      const check = () => {
+        const current = this.current.appTabs.find(item => item.id === tab.id);
+        if (signal.aborted) finish(new Error("App 打开请求已取消"));
+        else if (this.disposed || !current || current.connection?.token !== token || (current.viewRevision ?? 0) !== revision || current.unavailable || current.transition)
+          finish(new Error("App 已关闭、重载或连接失效"));
+        else if (current.startupError) finish(new Error(current.startupError));
+        else if (current.uiReady) finish(undefined, current.connection!.instanceId);
+      };
+      stop = this.subscribe(check);
+      signal.addEventListener("abort", check, { once: true });
+      check();
+    });
+  };
   setAppDirty = (id: string, dirty: boolean) => {
     if (this.current.appTabs.some(tab => tab.id === id) && this.current.appDirty[id] !== dirty)
       this.update({ appDirty: { ...this.current.appDirty, [id]: dirty } });
@@ -222,9 +251,9 @@ export class AppWorkspaceController {
     return loading;
   };
 
-  private async requestConnection(projectId: string, key: string): Promise<AppConnection> {
+  private async requestConnection(projectId: string, key: string, signal?: AbortSignal): Promise<AppConnection> {
     const response = await this.request("/api/apps/open", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ projectId, key, includeStartup: true }), signal: AbortSignal.timeout(defaultAppCallTimeoutMs) });
+      body: JSON.stringify({ projectId, key, includeStartup: true }), signal: AbortSignal.any([AbortSignal.timeout(defaultAppCallTimeoutMs), ...(signal ? [signal] : [])]) });
     const data = await response.json() as AppConnection & { error?: string };
     if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
     return data;
@@ -236,8 +265,8 @@ export class AppWorkspaceController {
         body: JSON.stringify({ keepWarm: true }), keepalive: true, signal: AbortSignal.timeout(10_000) });
     } catch { /* Revoked sessions and an unavailable host already invalidate the view. */ }
   }
-  openApp = (app: AppDefinition): Promise<boolean> => {
-    if (this.disposed || !app.available || !app.enabled || !this.current.projectId) return Promise.resolve(false);
+  openApp = (app: AppDefinition, signal?: AbortSignal): Promise<boolean> => {
+    if (signal?.aborted || this.disposed || !app.available || !app.enabled || !this.current.projectId) return Promise.resolve(false);
     this.update({ appError: "" });
     const existing = this.current.appTabs.find(tab => tab.definition.key === app.key);
     if (existing) {
@@ -252,8 +281,8 @@ export class AppWorkspaceController {
     this.options.onOpenStarted?.();
     const opening = (async () => {
       try {
-        const connection = await this.requestConnection(projectId, app.key);
-        if (this.disposed || revision !== this.revision) { await this.releaseConnection(connection); return false; }
+        const connection = await this.requestConnection(projectId, app.key, signal);
+        if (signal?.aborted || this.disposed || revision !== this.revision) { await this.releaseConnection(connection); return false; }
         this.update({ appTabs: [...this.current.appTabs, { id: connection.token, definition: connection.definition, connection, viewRevision: 0,
           mobileDisplayMode: connection.definition.presentation?.mobile === "mobile-immersive" ? "fullscreen" : "inline" }], activeAppKey: app.key });
         this.options.onActivate(); return true;
@@ -270,9 +299,9 @@ export class AppWorkspaceController {
     this.opening.set(key, opening);
     return opening;
   };
-  closeApp = async (key: string, discard = false) => {
-    const tab = this.current.appTabs.find(tab => tab.definition.key === key); if (!tab) return;
-    if (this.current.appDirty[tab.id] && !discard) { this.update({ appConfirmAction: "close", closeConfirmAppKey: key }); return; }
+  closeApp = async (key: string, discard = false): Promise<AppUiCloseStatus> => {
+    const tab = this.current.appTabs.find(tab => tab.definition.key === key); if (!tab) return "already_closed";
+    if (this.current.appDirty[tab.id] && !discard) { this.update({ appConfirmAction: "close", closeConfirmAppKey: key }); return "confirmation_required"; }
     const index = this.current.appTabs.indexOf(tab), next = this.current.appTabs.filter(item => item.id !== tab.id);
     this.localErrors.delete(tab.id);
     this.update({ appTabs: next, appDirty: this.withoutDirty(tab.id),
@@ -281,6 +310,7 @@ export class AppWorkspaceController {
     for (const delivery of tab.fileDeliveries ?? []) delivery.complete(new Error("目标应用已关闭，文件未交付"));
     if (!next.length) this.options.onEmpty();
     if (tab.connection) await this.releaseConnection(tab.connection);
+    return "closed";
   };
   setMobileDisplayMode = (key: string, mode: "inline" | "fullscreen"): "inline" | "fullscreen" => {
     const tab = this.current.appTabs.find(tab => tab.definition.key === key);
@@ -327,7 +357,7 @@ export class AppWorkspaceController {
       if (!current()) return;
       replacement = await this.requestConnection(projectId, tab.definition.key);
       if (!current()) return;
-      this.patchTab(tab.id, { connection: replacement, definition: replacement.definition, unavailable: false, viewRevision: (tab.viewRevision ?? 0) + 1 });
+      this.patchTab(tab.id, { connection: replacement, definition: replacement.definition, unavailable: false, uiReady: false, startupError: undefined, viewRevision: (tab.viewRevision ?? 0) + 1 });
       this.update({ appDirty: this.withoutDirty(tab.id) }); this.localErrors.delete(tab.id);
       replacement = undefined;
       if (previous) await this.releaseConnection(previous);
@@ -388,9 +418,9 @@ export class AppWorkspaceController {
       this.patchTab(tab.id, { fileDeliveries: [...(tab.fileDeliveries ?? []), delivery] });
     });
   };
-  navigateApp = async (app: AppDefinition, navigation?: AppNavigation) => {
+  navigateApp = async (app: AppDefinition, navigation?: AppNavigation, signal?: AbortSignal) => {
     const revision = this.revision;
-    if (!await this.openApp(app) || this.disposed || revision !== this.revision || !navigation) return false;
+    if (!await this.openApp(app, signal) || signal?.aborted || this.disposed || revision !== this.revision || !navigation) return false;
     const tab = this.current.appTabs.find(tab => tab.definition.key === app.key); if (!tab) return false;
     this.patchTab(tab.id, { navigation: { ...navigation, revision: (tab.navigation?.revision ?? 0) + 1 } }); return true;
   };

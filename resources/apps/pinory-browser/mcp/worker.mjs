@@ -1,25 +1,29 @@
 import { createInterface } from "node:readline";
-import { manager } from "../lib/tools.mjs";
+import { manager, jobs } from "../lib/tools.mjs";
 import { handleTool, shutdownBrowser } from "./handlers.mjs";
 import { handleBrowserPanelRequest, setBrowserPanelManager } from "../lib/browser-panel.mjs";
-import { openDisplayStream, displayInput, closeDisplayStream, displayMetadata } from "../lib/display-runtime.mjs";
+import { openDisplayStream, displayInput, closeDisplayStream, displayMetadata, setDisplayActivityListener } from "../lib/display-runtime.mjs";
 import { setSecretHostTransport } from "../lib/secret-broker-client.mjs";
 import { usesSecretBrokerHostTransport } from "../lib/secret-broker-transport.mjs";
 import { getToolErrorReport, formatToolError } from "../lib/error-report.mjs";
 import { setProfileNamespaceInspector } from "../lib/profile-ownership.mjs";
+import { browserServerInfo } from "../lib/app-info.mjs";
 
-const serverInfo = { name: "pinory-browser", version: "0.22.4" };
+const serverInfo = browserServerInfo;
 const activeRequests = new Map();
 let shuttingDown = false;
 let shutdownPromise;
 const secretRequests = new Map();
 setBrowserPanelManager(manager);
+manager.onIdle = ({ expired = false } = {}) => send({ jsonrpc: "2.0", method: "pinory/idle", params: { sessions: 0, expired } });
+setDisplayActivityListener(session => manager.noteHumanActivity(session));
+jobs.onIdle = () => { if (!manager.sessions.size) manager.onIdle(); };
 const namespaceRequests = new Map();
-if (process.env.PINORY_BROWSER_CORE_SERVICE === "1") setProfileNamespaceInspector(namespace => new Promise(resolve => {
+if (process.env.PINORY_BROWSER_CORE_SERVICE === "1") setProfileNamespaceInspector((namespace, observedAt) => new Promise(resolve => {
   const id = `namespace-${crypto.randomUUID()}`;
   const timer = setTimeout(() => { namespaceRequests.delete(id); resolve("unknown"); }, 7000);
   namespaceRequests.set(id, state => { clearTimeout(timer); namespaceRequests.delete(id); resolve(state); });
-  send({ jsonrpc: "2.0", method: "pinory/namespace.inspect", params: { id, namespace } });
+  send({ jsonrpc: "2.0", method: "pinory/namespace.inspect", params: { id, namespace, observedAt } });
 }));
 // Only the Core-owned browser Worker has a host callback on this stdio stream.
 // Runner ownership alone must not switch generic MCP workers away from loopback HTTP.
@@ -86,7 +90,7 @@ async function handleRequest(method, params, context) {
   if (method === "pinory/shutdown") return closeBrowsers();
   if (shuttingDown) throw new Error("Browser Worker is shutting down");
   if (method === "pinory/ready") return { serverInfo };
-  if (method === "pinory/idle") return { sessions: manager.sessions.size };
+  if (method === "pinory/idle") return { sessions: manager.sessions.size, jobs: jobs.active.size };
   if (method === "pinory/identity") {
     const runtime = params.session ? manager.sessions.get(params.session) : manager.sessions.values().next().value;
     let origin; try { const url = new URL(runtime?.target?.url); if (["http:", "https:"].includes(url.protocol)) origin = url.origin; } catch {}
@@ -94,7 +98,7 @@ async function handleRequest(method, params, context) {
   }
   if (method === "pinory/panel") {
     const result = await handleBrowserPanelRequest({ projectDir: process.env.PINORY_PROJECT_DIR, ...params });
-    return { ...result, display: displayMetadata(result.session) };
+    return { ...result, display: result.display === null ? null : displayMetadata(result.session) };
   }
   if (method === "pinory/display.open") { await openDisplayStream(params, data => send({jsonrpc:"2.0",method:"pinory/display.data",params:data})); return {}; }
   if (method === "pinory/tool.call") return handleTool(params, {

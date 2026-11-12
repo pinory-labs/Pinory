@@ -37,6 +37,7 @@ export class RunnerPiStdioTransport {
   private readonly messageListeners = new Set<(message: JsonRpcMessage) => void>();
   private readonly errorListeners = new Set<(error: Error) => void>();
   private readonly closeListeners = new Set<(error?: Error) => void>();
+  private readonly pendingRequests = new Set<string>();
 
   constructor(options: RunnerStdioOptions) { this.options = options; }
   get pid(): number | undefined { return this.closed ? undefined : this.managed?.processPid ?? this.managed?.child.pid; }
@@ -50,6 +51,8 @@ export class RunnerPiStdioTransport {
       try {
         const managed = await startRunnerStdio(this.options);
         this.managed = managed;
+        managed.control?.update({ kind: "service", label: "MCP stdio", stop: () => this.close(),
+          activity: () => ({ busy: this.pendingRequests.size > 0, requests: this.pendingRequests.size }) });
         if (this.closed) {
           await managed.terminate();
           this.managed = undefined;
@@ -74,7 +77,12 @@ export class RunnerPiStdioTransport {
     const line = `${JSON.stringify(message)}\n`;
     const max = this.options.maxMessageBytes ?? 10 * 1024 * 1024;
     if (Buffer.byteLength(line) > max) throw new Error("MCP message exceeds the configured limit");
-    await writeStdin(this.managed.child.stdin, line);
+    const id = "id" in message ? message.id : undefined;
+    const key = id !== undefined && id !== null ? JSON.stringify(id) : undefined;
+    const request = "method" in message;
+    if (key) { if (request) this.trackRequest(`out:${key}`); else this.pendingRequests.delete(`in:${key}`); }
+    try { await writeStdin(this.managed.child.stdin, line); }
+    catch (error) { if (key && request) this.pendingRequests.delete(`out:${key}`); throw error; }
   }
 
   async close(): Promise<void> {
@@ -86,6 +94,7 @@ export class RunnerPiStdioTransport {
       await this.starting?.catch(() => {});
       await this.managed?.terminate();
       this.managed = undefined;
+      this.pendingRequests.clear();
       this.emitClose();
     })();
     this.closing = closing;
@@ -97,7 +106,18 @@ export class RunnerPiStdioTransport {
   onError(listener: (error: Error) => void): () => void { this.errorListeners.add(listener); return () => this.errorListeners.delete(listener); }
   onClose(listener: (error?: Error) => void): () => void { this.closeListeners.add(listener); return () => this.closeListeners.delete(listener); }
 
-  private emitMessage(message: JsonRpcMessage): void { for (const listener of this.messageListeners) listener(message); }
+  private emitMessage(message: JsonRpcMessage): void {
+    const id = "id" in message ? message.id : undefined;
+    if (id !== undefined && id !== null) {
+      const key = JSON.stringify(id);
+      if ("method" in message) this.trackRequest(`in:${key}`); else this.pendingRequests.delete(`out:${key}`);
+    }
+    for (const listener of this.messageListeners) listener(message);
+  }
+  private trackRequest(key: string): void {
+    if (key.length > 4096 || this.pendingRequests.size >= 1024 && !this.pendingRequests.has(key)) throw new Error("MCP pending requests exceed the managed transport limit");
+    this.pendingRequests.add(key);
+  }
   private emitError(error: Error): void { for (const listener of this.errorListeners) listener(error); }
   private emitClose(error?: Error): void {
     if (this.closeEmitted) return;

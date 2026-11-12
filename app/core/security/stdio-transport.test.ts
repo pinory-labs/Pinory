@@ -6,6 +6,7 @@ import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
 import { createDefaultSecurityPolicy } from "./policy.ts";
 import { ExecutionRunner, type ManagedExecutionProcess } from "./runner.ts";
 import { RunnerPiStdioTransport } from "./stdio-transport.ts";
+import { processManager as manager } from "../process-manager.ts";
 
 function fixture(terminate: () => Promise<void>) {
   const projectDir = process.cwd();
@@ -83,4 +84,36 @@ test("invalid stdio output follows the same managed cleanup path without replay"
   await transport.close();
   assert.equal(terminateCalls, 1);
   await assert.rejects(transport.send({ jsonrpc: "2.0", id: 1, method: "must-not-replay" } as never), /not running/);
+});
+
+test("process inventory distinguishes pending MCP work from an idle open transport", async t => {
+  const { transport, managed, child } = fixture(async () => {});
+  const control = manager.register({ projectDir: process.cwd(), kind: "command", label: "fixture", backend: "host", target: { kind: "native", pid: 101 },
+    activity: () => ({ busy: true }), stop: async () => {} });
+  managed.control = control;
+  t.after(() => control.unregister());
+  t.mock.method(ExecutionRunner.prototype, "start", async () => managed);
+  const status = () => manager.list(process.cwd()).processes.find(p => p.id === control.id)!.activity;
+  await transport.start();
+  assert.deepEqual(status(), { busy: false, requests: 0 });
+  await transport.send({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {} } as never);
+  assert.deepEqual(status(), { busy: true, requests: 1 });
+  child.stdout.emit("data", '{"jsonrpc":"2.0","id":1,"result":{}}\n');
+  assert.deepEqual(status(), { busy: false, requests: 0 });
+  child.stdout.emit("data", '{"jsonrpc":"2.0","id":1,"method":"sampling/createMessage","params":{}}\n');
+  assert.deepEqual(status(), { busy: true, requests: 1 });
+  await transport.send({ jsonrpc: "2.0", id: 1, result: {} } as never);
+  assert.deepEqual(status(), { busy: false, requests: 0 });
+  await transport.close();
+});
+
+test("pending MCP accounting is bounded even when a server floods unanswered requests", async t => {
+  let stops = 0;
+  const { transport, managed, child } = fixture(async () => { stops++; });
+  t.mock.method(ExecutionRunner.prototype, "start", async () => managed);
+  const errors: Error[] = []; transport.onError(error => errors.push(error));
+  await transport.start();
+  for (let id = 0; id <= 1024; id++) child.stdout.emit("data", JSON.stringify({ jsonrpc: "2.0", id, method: "sampling/createMessage", params: {} }) + "\n");
+  await transport.close();
+  assert.equal(stops, 1); assert.match(errors[0]!.message, /pending requests/);
 });

@@ -1,9 +1,32 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { sessionListMetadata, flushSessionMetadata, forgetSessionMetadata } from "./session-metadata.ts";
+import { sessionListMetadata, flushSessionMetadata, forgetSessionMetadata, forgetProjectSessionMetadata } from "./session-metadata.ts";
+
+test("forgetting queued or running metadata work cannot resurrect deleted indexes or callbacks", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pinory-forget-metadata-"));
+  const files = Array.from({ length: 5 }, (_, index) => join(dir, "sessions", index + ".jsonl"));
+  const { mkdirSync } = await import("node:fs"); mkdirSync(join(dir, "sessions"));
+  let callbacks = 0;
+  try {
+    for (const file of files) {
+      writeFileSync(file, JSON.stringify({ type: "session_info", name: "exact" }) + "\n");
+      sessionListMetadata(file, () => ({ firstMessage: "sample" }), () => { callbacks++; });
+    }
+    const forgotten = forgetSessionMetadata(files[0]);
+    forgetProjectSessionMetadata(dir);
+    await forgotten;
+    await flushSessionMetadata();
+    assert.equal(callbacks, 0);
+    for (const file of files) assert.equal(existsSync(join(dirname(dirname(file)), "session-index", createHash("sha256").update(file).digest("hex") + ".json")), false);
+    sessionListMetadata(files[0], () => ({ firstMessage: "fresh" }), () => { callbacks++; });
+    await flushSessionMetadata(); assert.equal(callbacks, 1);
+  } finally { forgetProjectSessionMetadata(dir); rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("list returns a bounded sample immediately, then caches the exact latest title", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pinory-metadata-")), file = join(dir, "session.jsonl");

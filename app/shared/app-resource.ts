@@ -17,8 +17,12 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
   const apiBase = new URL(apiBaseUrl); apiBase.search = ""; apiBase.hash = "";
   if (!["http:", "https:"].includes(base.protocol) || !["http:", "https:"].includes(apiBase.protocol)) throw new Error("Invalid App asset base");
   const directory = new URL(".", base).href, business = new URL("_api/", new URL(".", apiBase).href).href;
+  // WebSockets do not inherit the HTTP scheme in CSP. Permit only this live
+  // view's business prefix, using the public transport (including HTTPS proxies).
+  const businessSocket = new URL(business);
+  businessSocket.protocol = businessSocket.protocol === "https:" ? "wss:" : "ws:";
   const resources = [directory, ...origins(metadata.csp?.resourceDomains)].join(" ");
-  const connects = [directory, business, ...origins(metadata.csp?.connectDomains)].join(" ");
+  const connects = [directory, business, businessSocket.href, ...origins(metadata.csp?.connectDomains)].join(" ");
   const frames = ["blob:", ...origins(metadata.csp?.frameDomains)].join(" ");
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
   const requested = new Set([...(runtime?.requiredCapabilities ?? []), ...(runtime?.optionalCapabilities ?? [])]);

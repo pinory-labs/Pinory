@@ -3,7 +3,8 @@ import { open, rm, stat } from "node:fs/promises";
 import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readJsonFile, writeJsonAtomic } from "./json-file.ts";
-import type { SessionFileInfo } from "./project-store.ts";
+import type { SessionFileInfo } from "./session-store.ts";
+import { isSameOrInsideDirectory } from "./path-utils.ts";
 
 type Entry = { stamp: string; info: SessionFileInfo };
 const cache = new Map<string, Entry>();
@@ -40,23 +41,29 @@ export function sessionListMetadata(file: string, sample: () => SessionFileInfo,
 
 function pump(): void {
   while (active < 2 && queue.length) {
-    const file = queue.shift()!, work = pending.get(file)!;
+    const file = queue.shift()!, work = pending.get(file);
+    if (!work) continue;
     active++;
-    void latestName(file, work.size).then(async name => {
-      if (stamp(await stat(file)) !== work.stamp) return;
+    const current = () => pending.get(file) === work;
+    void latestName(file, work.size, current).then(async name => {
+      const stats = await stat(file);
+      if (!current() || stamp(stats) !== work.stamp) return;
       const entry = { stamp: work.stamp, info: { ...work.info, name } };
       remember(file, entry);
       writeJsonAtomic(fileFor(file), entry);
     }).catch(() => { /* Missing/changing histories are repaired on the next list request. */ })
-      .finally(() => { pending.delete(file); work.onRefresh(); active--; pump(); });
+      .finally(() => {
+        if (current()) { pending.delete(file); work.onRefresh(); }
+        active--; pump();
+      });
   }
 }
 
-async function latestName(file: string, size: number): Promise<string | undefined> {
+async function latestName(file: string, size: number, current: () => boolean): Promise<string | undefined> {
   const fd = await open(file, "r"), marker = Buffer.from('"session_info"');
   let position = size, carry: Buffer = Buffer.alloc(0);
   try {
-    while (position > 0) {
+    while (position > 0 && current()) {
       const start = Math.max(0, position - 64 * 1024), chunk = Buffer.alloc(position - start);
       await fd.read(chunk, 0, chunk.length, start);
       const searchable = Buffer.concat([chunk, carry]);
@@ -86,5 +93,14 @@ export async function flushSessionMetadata(): Promise<void> {
 
 export async function forgetSessionMetadata(file: string): Promise<void> {
   cache.delete(file);
+  pending.delete(file);
+  for (let index = queue.length - 1; index >= 0; index--) if (queue[index] === file) queue.splice(index, 1);
   await rm(fileFor(file), { force: true });
+}
+
+/** The containing project tree is being deleted; no per-transcript disk I/O is needed. */
+export function forgetProjectSessionMetadata(projectDir: string): void {
+  for (const file of cache.keys()) if (isSameOrInsideDirectory(projectDir, file)) cache.delete(file);
+  for (const file of pending.keys()) if (isSameOrInsideDirectory(projectDir, file)) pending.delete(file);
+  for (let index = queue.length - 1; index >= 0; index--) if (isSameOrInsideDirectory(projectDir, queue[index]!)) queue.splice(index, 1);
 }

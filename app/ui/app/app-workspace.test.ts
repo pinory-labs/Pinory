@@ -6,6 +6,59 @@ import { applyAppLauncherChanges, defaultAppLauncherPreferences, type AppLaunche
 import { defaultAppCallTimeoutMs } from "../../../resources/extension-runtime/app-operation.ts";
 import { WorkspaceLifecycle } from "./workspace-lifecycle.ts";
 
+test("manual and Agent close report actual state, preserve dirty drafts and keep background lifetime independent", async t => {
+  const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
+  let opened = 0, empty = 0;
+  const releases: RequestInit[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).endsWith("/open")) { opened++; return Response.json({ token: "view", definition: app }); }
+    if (String(url).endsWith("/close")) releases.push(init!);
+    return Response.json({});
+  });
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() { empty++; } });
+  try {
+    assert.equal(await workspace.closeApp(app.key), "already_closed"); assert.equal(opened, 0);
+    await workspace.openApp(app); workspace.setAppDirty("view", true);
+    assert.equal(await workspace.closeApp(app.key), "confirmation_required");
+    assert.equal(releases.length, 0); assert.equal(empty, 0);
+    assert.equal(workspace.getSnapshot().closeConfirmAppKey, app.key);
+    workspace.dismissCloseConfirmation();
+    assert.equal(workspace.getSnapshot().appDirty.view, true); assert.equal(workspace.getSnapshot().appTabs.length, 1);
+    assert.equal(await workspace.closeApp(app.key), "confirmation_required");
+    await workspace.confirmAppAction();
+    assert.equal(workspace.getSnapshot().appTabs.length, 0); assert.equal(empty, 1); assert.equal(releases.length, 1);
+    assert.deepEqual(JSON.parse(String(releases[0]!.body)), { keepWarm: true });
+    assert.equal(await workspace.closeApp(app.key), "already_closed"); assert.equal(releases.length, 1);
+    await workspace.openApp(app);
+    assert.equal(await workspace.closeApp(app.key), "closed"); assert.equal(empty, 2);
+  } finally { workspace.dispose(); }
+});
+
+test("Agent opening reuses manual activation and waits for the matching AppHost document", async t => {
+  const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
+  let requests = 0, activated = 0;
+  t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+    if (String(url).endsWith("/open")) { requests++; return Response.json({ token: "view", instanceId: "instance", definition: app }); }
+    return Response.json({});
+  });
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() { activated++; }, onEmpty() {} });
+  try {
+    await workspace.openApp(app); await workspace.openApp(app);
+    assert.equal(requests, 1); assert.equal(activated, 2); assert.equal(workspace.getSnapshot().appTabs.length, 1);
+    let ready = false;
+    const controller = new AbortController();
+    const pending = workspace.waitForAppReady(app.key, controller.signal).then(id => { ready = true; return id; });
+    workspace.markAppReady("wrong-token"); workspace.markAppReady("view", 99);
+    await Promise.resolve(); assert.equal(ready, false);
+    workspace.markAppReady("view"); assert.equal(await pending, "instance");
+    await workspace.changeAppView("refresh");
+    const failed = assert.rejects(workspace.waitForAppReady(app.key, controller.signal), /加载失败/);
+    workspace.markAppReady("view", 1, "加载失败"); await failed;
+    const cancelled = new AbortController(); cancelled.abort();
+    await assert.rejects(workspace.waitForAppReady(app.key, cancelled.signal), /取消/);
+  } finally { workspace.dispose(); }
+});
+
 test("disposing the workspace cancels reads but still sends each App close once", async t => {
   const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
   const closed: RequestInit[] = [];

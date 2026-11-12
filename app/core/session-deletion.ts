@@ -6,6 +6,7 @@ import { pathInside } from './security/resources.ts';
 import { invalidateSessionPathCache, resolveSessionPath, getSessionEntries } from './session-reader.ts';
 import { clearSessionReplayEvents } from './session-events.ts';
 import { forgetSessionMetadata } from './session-metadata.ts';
+import { invalidateSessionFile } from './session-store.ts';
 import { pruneSessionTrash } from './session-trash.ts';
 import { sessionLocation } from './session-location.ts';
 import { inProjectAgent } from './project-agents.ts';
@@ -19,6 +20,7 @@ export async function archiveSessionFile(sessionId:string,file:string,destroy?:(
   if(!projectDir||!pathInside(projectSessionDir(projectDir),path)||!path.toLowerCase().endsWith('.jsonl')||!existsSync(path))throw new Error('会话文件无效');
   await destroy?.();
   await forgetSessionMetadata(path);
+  invalidateSessionFile(path);
   // Other sessions may still be appending. Never rewrite their history to
   // repair a parent link; the session list already treats missing parents as roots.
   const trashDir=projectSessionTrashDir(projectDir);

@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { paths } from "./paths.mjs";
 
@@ -12,9 +12,8 @@ export function installedFingerprintVersion(directory) {
     return null;
   }
   try {
-    const version = JSON.parse(readFileSync(join(directory, "pinory-build.json"), "utf8")).version;
-    if (typeof version === "string" && /^\d+\.\d+\.\d+\.\d+$/.test(version)) return version;
+    const manifest = JSON.parse(readFileSync(join(directory, ".pinory-runtime.json"), "utf8"));
+    if (manifest.language === "fingerprint-chromium" && typeof manifest.version === "string" && /^\d+\.\d+\.\d+\.\d+$/.test(manifest.version)) return manifest.version;
   } catch {}
-  try { return readdirSync(directory).find(name => /^\d+\.\d+\.\d+\.\d+\.manifest$/.test(name))?.replace(/\.manifest$/, "") ?? null; }
-  catch { return null; }
+  return null;
 }

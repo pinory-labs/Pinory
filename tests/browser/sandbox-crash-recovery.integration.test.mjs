@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
 import test from "node:test";
 import { runtimeDir } from "../../app/core/paths.ts";
 import { CapabilityBroker, createSystemPrincipal } from "../../app/core/security/broker.ts";
@@ -37,7 +36,6 @@ test("Linux Fingerprint Chromium recovers crashed pages through the common proje
       readOnlyMounts: [
         { source: join(repo, "resources"), target: "/pinory/source/resources" },
         { source: join(repo, "tests", "browser"), target: "/pinory/source/tests/browser" },
-        { source: dirname(createRequire(import.meta.url).resolve("playwright-core/package.json")), target: "/pinory/source/node_modules/playwright-core" },
         { source: directory, target: "/pinory/test-browser" }
       ]
     });

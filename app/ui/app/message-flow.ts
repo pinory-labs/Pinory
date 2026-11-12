@@ -142,16 +142,28 @@ export function shouldParseMessageTextMedia(message: Pick<ChatMessage, "role" | 
 }
 
 export function messageIdentityMatches(left: ChatMessage, right: ChatMessage): boolean {
+  if (left.role !== right.role) return false;
   if (messagesMatchByClientId(left, right)) return true;
   if (messageKey(left) === messageKey(right)) return true;
+  if (left.toolCallId || right.toolCallId) return Boolean(left.toolCallId && left.toolCallId === right.toolCallId);
+  const leftCalls = assistantToolCallIds(left), rightCalls = assistantToolCallIds(right);
+  if (leftCalls.length || rightCalls.length) {
+    return leftCalls.length > 0 && leftCalls.length === rightCalls.length
+      && leftCalls.every((id, index) => id === rightCalls[index]);
+  }
+  const text = normalizeMessageText(left.text);
+  if (!text) return false;
   const leftTimestamp = left.timestamp ? Date.parse(left.timestamp) : NaN;
   const rightTimestamp = right.timestamp ? Date.parse(right.timestamp) : NaN;
   return Boolean(Number.isFinite(leftTimestamp) && Number.isFinite(rightTimestamp)
     && Math.abs(leftTimestamp - rightTimestamp) <= 2_000
-    && left.role === right.role
     && left.provider === right.provider
     && left.model === right.model
-    && normalizeMessageText(left.text) === normalizeMessageText(right.text));
+    && text === normalizeMessageText(right.text));
+}
+
+function assistantToolCallIds(message: ChatMessage): string[] {
+  return (message.blocks ?? []).flatMap(block => block.type === "toolCall" && block.toolCallId ? [block.toolCallId] : []);
 }
 
 export function hasMatchingRealMessageFrom(sourceMessages: ChatMessage[], pending: ChatMessage): boolean {

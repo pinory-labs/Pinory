@@ -5,13 +5,11 @@ import { createServer } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { basename, join, posix, resolve } from "node:path";
 import { assertNoChallenge, focusPage, taskAwarePause, waitForPageSettled } from "./behavior.mjs";
-import { acquireDirectoryLock, adoptDirectoryLock, isProcessAlive } from "./file-lock.mjs";
+import { acquireDirectoryLock, adoptDirectoryLock, isProcessAlive, namespaceWasRemoved, executionNamespace } from "./file-lock.mjs";
 import { CdpConnection, closePageTarget, connectPage, evaluate, listPageTargets, waitForCdp } from "./cdp.mjs";
 import { paths } from "./paths.mjs";
-import { discoverManagedChromium } from "./managed-chromium.mjs";
+import { discoverManagedChromium, inspectManagedChromium } from "./managed-chromium.mjs";
 import { fingerprintBuild, supportsFingerprintPlatform } from "./fingerprint-build.mjs";
-import { installedFingerprintVersion } from "./fingerprint-installation.mjs";
-import { listRuntimeInstallations } from "../../../extension-runtime/runtime-environment.mjs";
 import { assertAgentControl, clearControlHandoff, clearControlState, isAgentMutationMethod, noteAgentBrowserInput, readControlHandoff } from "./manual-control.mjs";
 import { resolveAccountProxy } from "./proxy-gateway.mjs";
 import { accountProfileDir, accountProfileLocksDir, assertSessionName, ensureDataDirs, findAccount, requireAccount, isInside, normalizeViewport, readJson, withDataLock, writeJson } from "./storage.mjs";
@@ -19,6 +17,10 @@ import { sleep } from "./timing.mjs";
 import { startDisplay, stopDisplay, suspendSharedDisplay } from "./display-runtime.mjs";
 import { spawnWithinRunner, terminateWithinRunner } from "./runner-boundary.mjs";
 import { prepareProfileOwnership, recoverProfileSingletons } from "./profile-ownership.mjs";
+import { inspectFingerprintInstallation, browserInstallationError } from "./browser-discovery.mjs";
+import { fingerprintCanvasIssue, runtimeFailureContext } from "./runtime-diagnostics.mjs";
+import { BrowserActivity } from "./browser-activity.mjs";
+import { browserLaunchSettings, launchSettingsConflict, readLaunchSettings } from "./launch-settings.mjs";
 
 const strictPrivatePermissionMask = 0o077;
 const strictPrivateDirectoryMode = 0o700;
@@ -41,7 +43,7 @@ export class BrowserManager {
     for (const summary of persisted) {
       const browserPid = Number(summary.pid);
       const oldOwnerPid = Number(summary.ownerPid);
-      if (summary.ownerHostname !== hostname()) continue;
+      if ((summary.ownerNamespace ?? summary.ownerHostname) !== executionNamespace()) continue;
       if (summary.mode === "attached" || summary.usesProxyGateway || summary.browserPidVerified !== true) continue;
       if (!isProcessAlive(browserPid) || isProcessAlive(oldOwnerPid)) continue;
       const profileRoot = summary.accountScope === "global" ? paths.globalProfilesDir : paths.profilesDir;
@@ -53,7 +55,7 @@ export class BrowserManager {
           label: `browser Profile ${profileName}`,
           expectedBrowserPid: browserPid,
           expectedOwnerPid: oldOwnerPid,
-          metadata: { session: summary.session, accountId: summary.accountId, profileDir: summary.profileDir }
+          metadata: { session: summary.session, accountId: summary.accountId, profileDir: summary.profileDir, ownerNamespace: executionNamespace() }
         });
         const runtime = {
           ...summary,
@@ -91,10 +93,12 @@ export class BrowserManager {
   }
 
   environment(sessionOwner) {
-    const managedChromiumPath = discoverManagedChromium();
+    const managedChromium = inspectManagedChromium();
+    const managedChromiumPath = managedChromium.path;
     const systemChromePath = discoverSystemChrome();
     const chromePath = managedChromiumPath || systemChromePath;
-    const fingerprintPath = discoverFingerprint();
+    const fingerprintDiscovery = inspectFingerprintInstallation(paths.runtimeRoots);
+    const fingerprintPath = fingerprintDiscovery.path;
     const fingerprintSupport = fingerprintBuild();
     const defaultAccount = findAccount("default");
     return {
@@ -117,12 +121,10 @@ export class BrowserManager {
         ? { available: true, path: chromePath, source: managedChromiumPath ? "runtime" : "system" }
         : { available: false },
       systemChrome: systemChromePath ? { available: true, path: systemChromePath } : { available: false },
-      managedChromium: managedChromiumPath
-        ? { available: true, path: managedChromiumPath }
-        : { available: false, expectedPath: paths.chromiumDir },
+      managedChromium,
       fingerprintChromium: fingerprintPath
-        ? { available: true, path: fingerprintPath, version: installedFingerprintVersion(), availableVersion: fingerprintSupport?.version }
-        : { available: false, expectedPath: join(paths.fingerprintDir, executableName()), version: null, availableVersion: fingerprintSupport?.version },
+        ? { ...fingerprintDiscovery, availableVersion: fingerprintSupport?.version }
+        : { ...fingerprintDiscovery, expectedPath: join(paths.fingerprintDir, executableName()), version: null, availableVersion: fingerprintSupport?.version },
       proxySupport: {
         credentialFreeProtocols: ["http", "https", "socks4", "socks5"],
         authenticatedGatewayProtocols: ["http", "https"],
@@ -143,7 +145,9 @@ export class BrowserManager {
         globalDataRoot: paths.globalDataRoot,
         browserRuntimeRoot: paths.runtimeRoot
       },
-      activeSessions: [...this.sessions.values()].filter(runtime => !sessionOwner || runtime.sessionOwner === sessionOwner).map(runtimeSummary),
+      // A launch owns its Profile immediately, but is not observable until CDP
+      // and the initial page are ready. Panel polling must not probe that gap.
+      activeSessions: this.listSessions(sessionOwner),
       persistedRuntimes: Object.values(readRuntimeRegistry().runtimes ?? {}).filter(runtime => !sessionOwner || runtime.sessionOwner === sessionOwner)
     };
   }
@@ -152,43 +156,49 @@ export class BrowserManager {
     const { session, accountId, accountScope, transientAccount, signal } = options;
     assertSessionName(session);
     throwIfAborted(signal);
-    const account = transientAccount ?? (accountId ? requireAccount(accountId, accountScope) : null);
+    const account = transientAccount ?? options.resolvedAccount ?? (accountId ? requireAccount(accountId, accountScope) : null);
     if (account?.browserPath && !existsSync(account.browserPath)) throw new Error(`configured browserPath does not exist: ${account.browserPath}`);
     validateBrowserUrl(options.url ?? "about:blank", account);
     const key = account ? accountProfileDir(account) : join(paths.profilesDir, `session-${session}`);
-    const signature = JSON.stringify({
-      account, mode: options.mode ?? account?.mode ?? "chrome",
-      headed: process.platform === "linux" && options.headed === true ? true : resolveHeaded(options.headed),
-      viewport: normalizeViewport(options.viewport ?? account?.viewport)
-    });
-    const sessionName = options.sessionName ?? session;
-    const existing = this.sessions.get(session);
-    if (existing) return this.reuseSession(existing, signature, sessionName);
     const starting = this.launchingSessions.get(session);
     if (starting) {
-      if (starting.signature !== signature) throw sessionConfigurationConflict(sessionName);
-      const result = await withAbort(starting.promise, signal);
-      return { ...result, reused: true };
+      await withAbort(starting.promise, signal);
+      return this.reuseSession(this.get(session), options, account);
     }
+    const existing = this.sessions.get(session);
+    if (existing) return this.reuseSession(existing, options, account);
 
-    const promise = this.launchFresh(options, account, key, signature);
-    const pendingSession = { signature, promise };
+    const promise = this.launchFresh(options, account, key);
+    const pendingSession = { promise };
     this.launchingSessions.set(session, pendingSession);
     try {
       return await promise;
     } finally { if (this.launchingSessions.get(session) === pendingSession) this.launchingSessions.delete(session); }
   }
 
-  reuseSession(runtime, signature, sessionName) {
-    if (runtime.browser?.signature !== signature) throw sessionConfigurationConflict(sessionName);
+  launchSettings(options, account, browser) {
+    return browserLaunchSettings(account, options, readLaunchSettings(browser?.signature), () =>
+      process.platform === "linux" && options.headed === true ? true : resolveHeaded(options.headed));
+  }
+
+  reuseSession(runtime, options, account) {
+    this.activityTracker().observe(runtime.browser ?? runtime);
+    if (runtime.stopping || runtime.browser?.stopping) throw new Error("browser Profile is closing; launch again after it has stopped");
+    const requested = this.launchSettings(options, account, runtime.browser);
+    if (runtime.browser?.signature !== JSON.stringify(requested)) throw launchSettingsConflict("BROWSER_SESSION_CONFIGURATION_MISMATCH",
+      options.sessionName ?? runtime.session, readLaunchSettings(runtime.browser?.signature), requested);
+    if (options.interactionMode !== undefined && options.interactionMode !== runtime.interactionMode) throw launchSettingsConflict("BROWSER_SESSION_CONFIGURATION_MISMATCH",
+      options.sessionName ?? runtime.session, { interactionMode: runtime.interactionMode }, { interactionMode: options.interactionMode });
     return { ...runtimeSummary(runtime), reused: true };
   }
 
-  async launchFresh(options, account, key, signature) {
+  async launchFresh(options, account, key) {
     const { session, signal } = options;
     let pending = this.profiles.get(key);
     if (!pending) {
-      pending = this.launchOwned(options).then(() => {
+      const settings = this.launchSettings(options, account);
+      const signature = JSON.stringify(settings);
+      pending = this.launchOwned({ ...options, headed: settings.headed, viewport: settings.viewport, resolvedAccount: account }).then(() => {
         const runtime = this.get(session);
         runtime.browser.key = key;
         runtime.browser.signature = signature;
@@ -198,13 +208,25 @@ export class BrowserManager {
       });
       this.profiles.set(key, pending);
       try { await pending; }
-      catch (error) { if (this.profiles.get(key) === pending) this.profiles.delete(key); throw error; }
+      catch (error) {
+        const retained = this.sessions.get(session);
+        if (error.sessionRetained && retained?.browser) {
+          retained.browser.key = key;
+          retained.browser.signature = signature;
+          retained.browser.promise = Promise.resolve(retained.browser);
+          this.profiles.set(key, retained.browser.promise);
+          persistRuntime(retained);
+        } else if (this.profiles.get(key) === pending) this.profiles.delete(key);
+        throw error;
+      }
       return runtimeSummary(this.get(session));
     }
     const browser = await withAbort(pending, signal);
     throwIfAborted(signal);
     if (browser.stopping || browser.closed) throw new Error("browser Profile is closing; wait for the previous sessions to finish");
-    if (browser.signature !== signature) throw new Error("browser Profile is already running with different launch settings; use the same settings or another Profile");
+    const requested = this.launchSettings(options, account, browser);
+    if (browser.signature !== JSON.stringify(requested)) throw launchSettingsConflict("BROWSER_PROFILE_CONFIGURATION_MISMATCH",
+      options.sessionName ?? session, readLaunchSettings(browser.signature), requested);
     return await this.joinBrowser(browser, options, account);
   }
 
@@ -213,6 +235,7 @@ export class BrowserManager {
     const runtime = {
       session, sessionName, sessionOwner, accountId: owner.accountId, accountScope: owner.accountScope,
       mode: owner.mode, displayBackend: owner.displayBackend,
+      browserVersion: owner.browserVersion, knownIssue: owner.knownIssue,
       interactionMode: interactionMode ?? account?.interactionMode ?? "humanized",
       viewport: owner.viewport, cdpUrl: owner.cdpUrl, executable: owner.executable,
       profileDir: owner.profileDir, pid: owner.pid, browserPid: owner.browserPid,
@@ -245,6 +268,7 @@ export class BrowserManager {
       persistRuntime(runtime);
       return runtimeSummary(runtime);
     } catch (error) {
+      if (this.retainCrashedStartup(runtime, error, signal)) throw error;
       if (this.sessions.has(session)) await this.stop(session, { force: true });
       throw error;
     }
@@ -259,15 +283,34 @@ export class BrowserManager {
   }
 
   async pageTargets(runtime) {
-    const targets = await listPageTargets(runtime.cdpUrl);
-    return targets.filter(target => runtime.ownedTargets?.has(target.id));
+    try {
+      const targets = await listPageTargets(runtime.cdpUrl);
+      if (runtime.browser) runtime.browser.connectionFailed = false;
+      return targets.filter(target => runtime.ownedTargets?.has(target.id));
+    } catch (error) {
+      if (error?.code === "CDP_HTTP_REQUEST_FAILED" && runtime.browser) runtime.browser.connectionFailed = true;
+      error.browserRuntime = runtimeFailureContext(runtime);
+      throw error;
+    }
   }
 
-  async launchOwned({ session, sessionName, sessionOwner, accountId, accountScope, mode, url = "about:blank", headed, interactionMode, viewport, signal, transientAccount, disposable = false }) {
+  retainCrashedStartup(runtime, error, signal) {
+    if (error?.code !== "BROWSER_PAGE_CRASHED" || signal?.aborted || runtime?.disposable ||
+      !runtime?.connection || runtime.cleaned || !isProcessAlive(runtime.pid)) return false;
+    runtime.starting = false;
+    runtime.pageCrashed = true;
+    this.startHealthMonitor(runtime);
+    persistRuntime(runtime);
+    error.sessionRetained = true;
+    error.browserRuntime = runtimeFailureContext(runtime);
+    return true;
+  }
+
+  async launchOwned({ session, sessionName, sessionOwner, accountId, accountScope, mode, url = "about:blank", headed, interactionMode, viewport, signal, transientAccount, resolvedAccount, disposable = false }) {
     assertSessionName(session);
     throwIfAborted(signal);
     if (this.sessions.has(session)) throw sessionExists(sessionName ?? session);
-    const account = transientAccount ?? (accountId ? requireAccount(accountId, accountScope) : null);
+    const account = transientAccount ?? resolvedAccount ?? (accountId ? requireAccount(accountId, accountScope) : null);
     const selectedMode = mode === "chrome" ? "chrome" : mode === "fingerprint" ? "fingerprint" : account?.mode ?? "chrome";
     if (selectedMode === "fingerprint" && !fingerprintBuild()) {
       throw new Error(`fingerprint-chromium is unavailable for ${process.platform} ${process.arch}; use mode=chrome or install a supported Windows x64/Linux x64 build`);
@@ -281,32 +324,38 @@ export class BrowserManager {
     let executable = configuredBrowserPath || (selectedMode === "fingerprint" ? discoverFingerprint() : discoverChrome());
     if (!executable || !existsSync(executable)) {
       if (configuredBrowserPath) throw new Error(`configured browserPath does not exist: ${configuredBrowserPath}`);
-      throw new Error(selectedMode === "fingerprint"
-        ? "fingerprint-chromium is not installed; ask someone with runtime write access to run fingerprint_install, or set browserPath on the account"
-        : "Google Chrome/Chromium was not found; ask someone with runtime write access to run browser_install, or configure an installed browserPath");
+      if (selectedMode === "fingerprint") throw browserInstallationError(inspectFingerprintInstallation(paths.runtimeRoots));
+      throw Object.assign(new Error("当前执行环境未发现 Chrome/Chromium。先检查 browser_environment 的运行平台、runtime 路径与挂载，或指定已安装程序的 browserPath；确认确实缺少后，由有本机模式和 runtime 写入权限的用户运行 browser_install。"), { code: "BROWSER_PROGRAM_UNAVAILABLE" });
     }
     const profileDir = account ? accountProfileDir(account) : join(paths.profilesDir, `session-${session}`);
     const profileName = account?.profileName ?? `session-${session}`;
     const profileLockPath = join(accountProfileLocksDir(account?.accountScope), `${profileName}.lock`);
-    await prepareProfileOwnership(profileLockPath);
-    const profileLock = acquireDirectoryLock(profileLockPath, {
-      label: `browser Profile ${profileName}`,
-      timeoutMs: 500,
-      metadata: { session, accountId: account?.id, profileDir }
-    });
+    const previousOwner = await prepareProfileOwnership(profileLockPath);
+    let profileLock;
+    try {
+      profileLock = acquireDirectoryLock(profileLockPath, {
+        label: `browser Profile ${profileName}`,
+        timeoutMs: 0,
+        metadata: { session, accountId: account?.id, profileDir, ownerNamespace: executionNamespace() }
+      });
+    } catch (error) {
+      if (error.code !== "RESOURCE_LOCKED") throw error;
+      throw Object.assign(new Error(`browser Profile ${profileName} is locked; 该账号正在由另一执行实例使用，或其归属尚无法确认`), {
+        code: "BROWSER_PROFILE_BUSY", accountId: account?.id, accountScope: account?.accountScope
+      });
+    }
+    // Drop only records whose execution namespace Core has positively proved
+    // absent. Other live Workers' persisted sessions remain authoritative.
     let child;
     let runtime;
     let proxyGateway;
     let desktop;
-    let installationLock;
-    const fingerprintStateRoot = isInside(paths.privateRuntimeRoot, executable) ? paths.dataRoot : paths.globalDataRoot ?? paths.dataRoot;
     try {
-      if (selectedMode === "fingerprint" && paths.fingerprintDirs.some(directory => isInside(directory, executable)))
-        installationLock = acquireDirectoryLock(join(fingerprintStateRoot, "locks", "fingerprint-install.lock"), { label: "fingerprint-chromium launch", timeoutMs: 1000 });
+      pruneStaleRuntimes();
       const proxy = await resolveAccountProxy(account);
       proxyGateway = proxy.gateway;
       mkdirSync(profileDir, { recursive: true });
-      if (process.platform === "linux") await recoverProfileSingletons(profileDir);
+      if (process.platform === "linux") await recoverProfileSingletons(profileDir, { previousOwner });
       const port = await allocatePort();
       const cdpUrl = `http://127.0.0.1:${port}`;
       const args = buildLaunchArgs({ account, selectedMode, profileDir, port, headed: resolvedHeaded, proxyServer: proxy.proxyServer, viewport: selectedViewport });
@@ -354,14 +403,11 @@ export class BrowserManager {
         startedAt: new Date().toISOString()
       };
       runtime.browser = { owner: runtime, members: new Set([runtime]), stopping: false, closed: false };
-      if (installationLock) {
-        const usersDir = join(fingerprintStateRoot, "runtime-users", "fingerprint"); mkdirSync(usersDir, { recursive: true });
-        runtime.installUsagePath = join(usersDir, `${child.pid}.json`);
-        writeFileSync(runtime.installUsagePath, JSON.stringify({ pid: child.pid, session, projectDir: paths.projectRoot }));
-      }
       child.once("exit", (code, signal) => void this.handleChildExit(runtime, code, signal));
       this.sessions.set(session, runtime);
-      await withAbort(waitForCdpOrExit(cdpUrl, child, 25000, () => startupStderr), signal);
+      const version = await withAbort(waitForCdpOrExit(cdpUrl, child, 25000, () => startupStderr), signal);
+      runtime.browserVersion = /\b\d+\.\d+\.\d+\.\d+\b/.exec(version.Browser ?? "")?.[0];
+      runtime.knownIssue = fingerprintCanvasIssue({ mode: selectedMode, version: runtime.browserVersion, disableSpoofing: account?.disableSpoofing });
       const browserPid = await browserProcessId(cdpUrl).catch(() => null);
       if (Number.isInteger(browserPid)) {
         runtime.browserPid = browserPid;
@@ -386,6 +432,8 @@ export class BrowserManager {
       persistRuntime(runtime);
       return runtimeSummary(runtime);
     } catch (error) {
+      if (this.retainCrashedStartup(runtime, error, signal)) throw error;
+      if (runtime) error.browserRuntime ??= runtimeFailureContext(runtime);
       if (runtime) {
         runtime.stopping = true;
         runtime.connection?.close();
@@ -400,8 +448,6 @@ export class BrowserManager {
       try { child?.kill(); } catch { /* Best effort. */ }
       await stopDisplay(session);
       throw error;
-    } finally {
-      installationLock?.release();
     }
   }
 
@@ -446,7 +492,39 @@ export class BrowserManager {
     assertSessionName(session);
     const runtime = this.sessions.get(session);
     if (!runtime) throw new Error(`unknown session: ${session}`);
+    this.activityTracker().observe(runtime.browser ?? runtime);
     return runtime;
+  }
+
+  listSessions(sessionOwner) {
+    return [...this.sessions.values()].filter(runtime => !runtime.starting && (!sessionOwner || runtime.sessionOwner === sessionOwner))
+      .map(runtime => ({ ...runtimeSummary(runtime), activity: this.activity?.snapshot(runtime.browser ?? runtime) }));
+  }
+
+  sessionSummary(session) { return runtimeSummary(this.get(session)); }
+
+  activityTracker() {
+    return this.activity ??= new BrowserActivity(async browser => {
+      const members = browser.members ? [...browser.members] : [browser];
+      this.idleClosures = (this.idleClosures ?? 0) + 1;
+      try {
+        for (const runtime of members) {
+          if (this.sessions.get(runtime.session) === runtime && !runtime.cleaned && !runtime.stopping) await this.stop(runtime.session, { force: true });
+        }
+      } finally { this.idleClosures--; }
+    }, { onError: error => { this.idleError = { at: new Date().toISOString(), message: String(error) }; } });
+  }
+
+  withActivity(operation, { session, touch = true } = {}) {
+    return this.activityTracker().run(() => {
+      if (session && this.sessions.has(session)) this.get(session);
+      return operation();
+    }, { touch });
+  }
+
+  noteHumanActivity(session) {
+    const runtime = this.sessions.get(session);
+    if (runtime && !runtime.cleaned && !runtime.stopping) this.activityTracker().touch(runtime.browser ?? runtime);
   }
 
   async ensurePage(session, targetId, { skipHandoff = false } = {}) {
@@ -482,6 +560,7 @@ export class BrowserManager {
       }
     });
     runtime.connection = page.connection;
+    if (runtime.browser) runtime.browser.connectionFailed = false;
     runtime.connectionUnsubscribe = page.connection.onClose(() => void this.handleConnectionClose(runtime, page.connection));
     runtime.target = page.target;
     runtime.refs = new Map();
@@ -573,6 +652,8 @@ export class BrowserManager {
     const downloadStarted = (params) => {
       if (params.frameId !== runtime.mainFrameId && !runtime.frameTreeFrames?.has(params.frameId) && !runtime.frameSessions?.has(params.frameId)) return;
       runtime.downloadGuids ??= new Set(); runtime.downloadGuids.add(params.guid);
+      runtime.downloadLeases ??= new Map();
+      if (!runtime.downloadLeases.has(params.guid)) runtime.downloadLeases.set(params.guid, this.activityTracker().retain(runtime.browser ?? runtime));
       this.pushEvent(runtime, "download_started", {
       guid: params.guid,
       url: safeEventUrl(params.url),
@@ -587,6 +668,10 @@ export class BrowserManager {
       receivedBytes: params.receivedBytes,
       totalBytes: params.totalBytes
       });
+      if (["completed", "canceled"].includes(params.state)) {
+        runtime.downloadLeases?.get(params.guid)?.(); runtime.downloadLeases?.delete(params.guid);
+        runtime.downloadGuids.delete(params.guid);
+      }
     };
     on("Browser.downloadWillBegin", downloadStarted);
     on("Browser.downloadProgress", downloadProgress);
@@ -970,7 +1055,6 @@ export class BrowserManager {
         const owner = browser?.owner ?? runtime;
         await closeBrowser(runtime.cdpUrl);
         await waitForBrowserClosed(runtime.cdpUrl, 5000);
-        await sleep(2500);
         if (owner.child && owner.child.exitCode === null) {
           await waitForChildExit(owner.child, 3000);
           if (owner.child.exitCode === null) {
@@ -1013,39 +1097,60 @@ export class BrowserManager {
     runtime.connectionUnsubscribe = null;
     runtime.connection?.close();
     runtime.connection = null;
-    if (runtime.healthTimer) clearInterval(runtime.healthTimer);
-    runtime.healthTimer = null;
+    this.stopHealthMonitor(runtime);
     for (const unsubscribe of runtime.eventUnsubscribers ?? []) unsubscribe();
     runtime.eventUnsubscribers = [];
     persistRuntime(runtime);
     if (this.sessions.get(runtime.session) === runtime) this.sessions.delete(runtime.session);
+    if (!this.sessions.size) this.onIdle?.({ expired: this.idleClosures > 0 });
   }
 
   startHealthMonitor(runtime) {
-    if (runtime.cleaned || runtime.healthTimer) return;
-    runtime.healthFailures = 0;
-    runtime.healthTimer = setInterval(async () => {
-      if (runtime.cleaned || runtime.healthChecking) return;
-      runtime.healthChecking = true;
+    const monitor = runtime.browser ?? runtime;
+    this.activityTracker().observe(monitor);
+    if (runtime.cleaned || monitor.healthTimer) return;
+    monitor.healthFailures = 0;
+    monitor.healthTimer = setInterval(async () => {
+      if (monitor.healthChecking) return;
+      const members = runtime.browser ? [...monitor.members].filter(member => !member.cleaned) : runtime.cleaned ? [] : [runtime];
+      if (!members.length) { clearInterval(monitor.healthTimer); monitor.healthTimer = null; return; }
+      monitor.healthChecking = true;
       try {
         // Stop can finish before Chromium releases its Profile. Continue cleanup
         // checks without reconnecting or treating the stopping session as usable.
-        if (runtime.stopping) { await this.cleanupRuntime(runtime); return; }
+        for (const member of members.filter(member => member.stopping)) await this.cleanupRuntime(member);
+        const active = members.find(member => !member.cleaned && !member.stopping);
+        if (!active) return;
+        // The child exit event and CDP socket already report liveness. Poll
+        // only recovered/launcher-less or disconnected processes, and pending
+        // cleanup; a healthy owned browser needs no duplicate HTTP request.
+        const owner = monitor.owner ?? active;
+        if (owner.child?.exitCode === null && active.connection?.socket && !monitor.connectionFailed) return;
         try {
-          const response = await fetch(`${runtime.cdpUrl}/json/version`, { signal: AbortSignal.timeout(500) });
-          runtime.healthFailures = response.ok ? 0 : runtime.healthFailures + 1;
-        } catch { runtime.healthFailures += 1; }
-        if (runtime.healthFailures >= 2) {
+          const response = await fetch(`${active.cdpUrl}/json/version`, { signal: AbortSignal.timeout(500) });
+          monitor.healthFailures = response.ok ? 0 : monitor.healthFailures + 1;
+          if (response.ok && active.browser) active.browser.connectionFailed = false;
+          await response.body?.cancel().catch(() => {});
+        } catch { monitor.healthFailures += 1; }
+        if (monitor.healthFailures >= 2) {
           await sleep(2500);
-          await this.cleanupRuntime(runtime);
+          if (!active.cleaned) await this.cleanupRuntime(active);
         }
       } catch (error) {
         runtime.cleanupBlocker = { phase: "cleanup", error: String(error) };
       } finally {
-        runtime.healthChecking = false;
+        monitor.healthChecking = false;
       }
     }, 1000);
-    runtime.healthTimer.unref?.();
+    monitor.healthTimer.unref?.();
+  }
+
+  stopHealthMonitor(runtime) {
+    const monitor = runtime.browser ?? runtime;
+    if (runtime.browser && [...monitor.members].some(member => member !== runtime && !member.cleaned && this.sessions.get(member.session) === member)) return;
+    this.activity?.forget(monitor);
+    if (monitor.healthTimer) clearInterval(monitor.healthTimer);
+    monitor.healthTimer = null;
   }
 
   async handleConnectionClose(runtime, connection) {
@@ -1135,7 +1240,6 @@ export class BrowserManager {
   }
 
   async releaseBrowser(owner) {
-    if (owner.installUsagePath) rmSync(owner.installUsagePath, { force: true });
     await stopDisplay(owner.session);
     owner.proxyGateway?.close();
     owner.proxyGateway = null;
@@ -1147,9 +1251,10 @@ export class BrowserManager {
     runtime.cleaned = true;
     if (this.sessions.get(runtime.session) === runtime) this.sessions.delete(runtime.session);
     runtime.browser?.members.delete(runtime);
+    for (const release of runtime.downloadLeases?.values() ?? []) release();
+    runtime.downloadLeases?.clear();
     clearControlState(runtime.session);
-    if (runtime.healthTimer) clearInterval(runtime.healthTimer);
-    runtime.healthTimer = null;
+    this.stopHealthMonitor(runtime);
     runtime.connectionUnsubscribe?.();
     runtime.connectionUnsubscribe = null;
     runtime.connection?.close();
@@ -1157,6 +1262,7 @@ export class BrowserManager {
     for (const unsubscribe of runtime.eventUnsubscribers ?? []) unsubscribe();
     runtime.eventUnsubscribers = [];
     try { removePersistedRuntime(runtime.session); } catch { /* Best effort during process teardown. */ }
+    if (!this.sessions.size) this.onIdle?.({ expired: this.idleClosures > 0 });
   }
 
   trace(session, clear = false) {
@@ -1322,11 +1428,12 @@ export function buildLaunchArgs({ account, selectedMode, profileDir, port, heade
     if (!Number.isInteger(seed)) throw new Error("fingerprint mode requires an account with fingerprintSeed");
     args.push(
       `--fingerprint=${seed}`,
-      `--fingerprint-platform=${process.platform === "linux" ? "linux" : "windows"}`,
+      `--fingerprint-platform=${account.fingerprintPlatform ?? (process.platform === "linux" ? "linux" : "windows")}`,
       "--fingerprint-brand=Chrome",
       "--disable-non-proxied-udp"
     );
-    const disabledSpoofing = new Set(account.disableSpoofing ?? []);
+    if (account.hardwareConcurrency !== undefined) args.push(`--fingerprint-hardware-concurrency=${account.hardwareConcurrency}`);
+    const disabledSpoofing = new Set(account.disableSpoofing ?? ["canvas"]);
     if (account.gpuMode === "real") disabledSpoofing.add("gpu");
     if (disabledSpoofing.size) args.push(`--disable-spoofing=${[...disabledSpoofing].join(",")}`);
   }
@@ -1480,14 +1587,7 @@ export function discoverSystemChrome() {
 }
 
 export function discoverFingerprint() {
-  const build = fingerprintBuild();
-  if (!build) return null;
-  for (const root of paths.runtimeRoots) {
-    const installed = listRuntimeInstallations(root, "browsers/fingerprint-chromium", process.platform, process.arch)
-      .find(installation => installation.version === build.version);
-    if (installed) return installed.executable;
-  }
-  return null;
+  return inspectFingerprintInstallation(paths.runtimeRoots).path ?? null;
 }
 
 export function resolveHeaded(value, env = process.env) {
@@ -1694,6 +1794,8 @@ function runtimeSummary(runtime) {
     accountId: runtime.accountId,
     accountScope: runtime.accountScope,
     mode: runtime.mode,
+    browserVersion: runtime.browserVersion,
+    knownIssue: runtime.knownIssue,
     disposable: runtime.disposable === true || undefined,
     recovered: runtime.recovered === true || undefined,
     allowedDomains: runtime.disposable ? runtime.allowedDomains ?? [] : undefined,
@@ -1701,11 +1803,12 @@ function runtimeSummary(runtime) {
     interactionMode: runtime.interactionMode ?? "humanized",
     viewport: runtime.viewport,
     actualViewport: runtime.actualViewport,
-    pageStatus: runtime.pageCrashed || runtime.connection?.isCrashed?.() ? "crashed" : runtime.connection ? "connected" : "unverified",
+    pageStatus: runtime.browser?.connectionFailed ? "disconnected" : runtime.pageCrashed || runtime.connection?.isCrashed?.() ? "crashed" : runtime.connection ? "connected" : "unverified",
     cdpUrl: runtime.cdpUrl,
     pid: runtime.pid,
     ownerPid: process.pid,
     ownerHostname: hostname(),
+    ownerNamespace: executionNamespace(),
     browserPidVerified: Number.isInteger(runtime.browserPid),
     executable: runtime.executable ? basename(runtime.executable) : undefined,
     profileDir: runtime.profileDir,
@@ -1720,13 +1823,6 @@ function runtimeSummary(runtime) {
 function sessionExists(session) {
   const error = new Error(`browser session already exists: ${session}`);
   error.code = "BROWSER_SESSION_EXISTS";
-  error.session = session;
-  return error;
-}
-
-function sessionConfigurationConflict(session) {
-  const error = new Error(`browser session ${session} is already running with different launch settings`);
-  error.code = "BROWSER_SESSION_CONFIGURATION_MISMATCH";
   error.session = session;
   return error;
 }
@@ -1757,10 +1853,11 @@ function pruneStaleRuntimes() {
     const registry = readRuntimeRegistry();
     let changed = false;
     for (const [session, runtime] of Object.entries(registry.runtimes ?? {})) {
-      if (runtime.ownerHostname && runtime.ownerHostname !== hostname()) continue;
+      const namespace = runtime.ownerNamespace ?? runtime.ownerHostname;
+      if (namespace && namespace !== executionNamespace() && !namespaceWasRemoved(namespace)) continue;
       const verifiedBrowserAlive = runtime.browserPidVerified === true && isProcessAlive(Number(runtime.pid));
       const ownerAlive = Number.isInteger(runtime.ownerPid) && isProcessAlive(runtime.ownerPid);
-      if (verifiedBrowserAlive || ownerAlive) continue;
+      if (!namespaceWasRemoved(namespace) && (verifiedBrowserAlive || ownerAlive)) continue;
       if (runtime.disposable && runtime.profileDir && isInside(paths.profilesDir, runtime.profileDir)) {
         try { rmSync(runtime.profileDir, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); } catch { /* Leave it for the next prune. */ }
       }

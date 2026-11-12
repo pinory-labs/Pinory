@@ -8,7 +8,7 @@ import type { AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { emptyModelResponseError, installModelStreamGuard } from "./model-stream-guard.ts";
 import type { AgentSessionLike } from "./pi-types.ts";
 
-for (const recover of [true, false]) test(`empty reply after a tool ${recover ? "recovers" : "reports exhausted retries"} without repeating the tool`, async () => {
+for (const failure of ["empty", "idle"]) for (const recover of [true, false]) test(`${failure} reply after a tool ${recover ? "recovers" : "reports exhausted retries"} without repeating the tool`, async () => {
   const originalFetch = globalThis.fetch;
   const root = mkdtempSync(join(tmpdir(), "pinory-tool-continuation-"));
   const cwd = join(root, "project"), agentDir = join(root, "agent"); mkdirSync(cwd); mkdirSync(agentDir);
@@ -18,12 +18,24 @@ for (const recover of [true, false]) test(`empty reply after a tool ${recover ? 
   const requests: { input: unknown[] }[] = [];
   const tool = { type: "function_call", id: "fc_fixture", call_id: "call_fixture", name: "probe_tool", arguments: "{}", status: "completed" };
   let executed = 0;
+  let cancelled = 0;
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
     assert.equal(new URL(request.url).hostname, "fixture.invalid");
     const body = await request.json(); requests.push(body);
     const output = requests.length === 1 ? [tool] : requests.length === 3 && recover ? [{ type: "message", id: "msg_fixture", role: "assistant",
       status: "completed", content: [{ type: "output_text", text: "Recovered", annotations: [] }] }] : [];
+    if (failure === "idle" && !output.length) {
+      // A syntactically complete argument object is still provisional while
+      // the upstream leaves the response open without a terminal event.
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(new TextEncoder().encode([
+          { type: "response.output_item.added", output_index: 0, item: { ...tool, id: "fc_pending", call_id: "call_pending", arguments: "" } },
+          { type: "response.function_call_arguments.delta", output_index: 0, delta: "{}" }
+        ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("")));
+        request.signal.addEventListener("abort", () => { cancelled++; controller.error(request.signal.reason); }, { once: true });
+      } }), { headers: { "content-type": "text/event-stream" } });
+    }
     const events = [];
     if (requests.length === 1) events.push({ type: "response.output_item.added", output_index: 0, item: { ...tool, arguments: "" } },
       { type: "response.output_item.done", output_index: 0, item: tool });
@@ -44,8 +56,11 @@ for (const recover of [true, false]) test(`empty reply after a tool ${recover ? 
     customTools: [{ name: "probe_tool", label: "Probe", description: "Read a fixture", parameters: { type: "object", properties: {} },
       execute: async () => { executed++; return { content: [{ type: "text" as const, text: "tool completed" }], details: {} }; } }] });
   const events: string[] = []; session.subscribe(event => events.push(event.type));
+  const watchdog = setTimeout(() => { void session.abort(); }, 5000);
   try {
     await session.bindExtensions({}); installModelStreamGuard(session as AgentSessionLike);
+    const guarded = session.agent.streamFunction;
+    session.agent.streamFunction = (model, context, options) => guarded(model, context, { ...options, timeoutMs: 75 });
     await session.prompt("Read the fixture and report the result");
     assert.equal(requests.length, 3);
     assert.equal(executed, 1);
@@ -56,8 +71,14 @@ for (const recover of [true, false]) test(`empty reply after a tool ${recover ? 
     assert.equal(session.isStreaming, false);
     const final = session.messages.at(-1) as AssistantMessage;
     assert.equal(final.stopReason, recover ? "stop" : "error");
-    if (!recover) assert.equal(final.errorMessage, emptyModelResponseError);
+    if (!recover && failure === "empty") assert.equal(final.errorMessage, emptyModelResponseError);
+    else if (!recover) assert.match(final.errorMessage!, /Model stream idle timeout/);
     else assert.ok(final.content.some(block => block.type === "text" && block.text === "Recovered"));
+    if (failure === "idle") {
+      assert.equal(cancelled, recover ? 1 : 2);
+      assert.equal(session.messages.some(message => message.role === "assistant"
+        && message.content.some(block => block.type === "toolCall" && block.id === "call_pending|fc_pending")), false);
+    }
     assert.equal(manager.getEntries().filter(entry => entry.type === "message" && entry.message.role === "toolResult").length, 1);
-  } finally { globalThis.fetch = originalFetch; await session.dispose(); rmSync(root, { recursive: true, force: true }); }
+  } finally { clearTimeout(watchdog); globalThis.fetch = originalFetch; await session.dispose(); rmSync(root, { recursive: true, force: true }); }
 });

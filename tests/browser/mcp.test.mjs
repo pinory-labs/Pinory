@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +31,7 @@ test("MCP server initializes and lists browser tools", async () => {
   const mismatch = await call("workflow_replay", { session: "unused", skill: "inspect-mcp", workflowHash: "0".repeat(64) });
 
   assert.equal(initialized.serverInfo.name, "pinory-browser");
-  assert.equal(initialized.serverInfo.version, "0.22.4");
+  assert.equal(initialized.serverInfo.version, JSON.parse(readFileSync(join(pluginRoot, "app.json"), "utf8")).version);
   assert.ok(listed.tools.some((tool) => tool.name === "browser_state"));
   assert.ok(listed.tools.some((tool) => tool.name === "browser_identity_probe"));
   assert.ok(listed.tools.some((tool) => tool.name === "fingerprint_seed_search"));

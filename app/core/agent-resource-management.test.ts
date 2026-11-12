@@ -24,6 +24,8 @@ after(async () => { await flushSecurityAuditLogs(); return rmSync(testHome, { re
 function fixture(t: test.TestContext, kind: "app" | "plugin" | "skill" = "plugin") {
   const root = mkdtempSync(join(tmpdir(), "pinory-agent-install-")), projectDir = join(root, "project"), sourcePath = join(projectDir, "source");
   mkdirSync(sourcePath, { recursive: true });
+  mkdirSync(join(projectDir, ".pi"), { recursive: true });
+  writeFileSync(join(projectDir, ".pi/settings.json"), "{}");
   writeProjectRuntimeSettings(projectDir, { executionMode: "project-isolated", approvalMode: "smart" });
   const events: string[] = [];
   setExtensionLifecycleCoordinator({

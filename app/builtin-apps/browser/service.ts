@@ -1,5 +1,5 @@
 import { sandboxLayout } from "../../core/security/sandbox/registry.ts";
-import { resolveContainerRuntime } from "../../core/security/sandbox/docker.ts";
+import { resolveContainerRuntime, containerNodeRuntime } from "../../core/security/sandbox/docker.ts";
 import { inspectContainerNamespace } from "../../core/security/sandbox/namespace-state.ts";
 import { planRuntimeAssetMounts } from "../../core/security/sandbox/runtime-mounts.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -12,7 +12,7 @@ import { observeUserWait } from "../../core/user-wait.ts";
 import { BrowserWorkerRequests } from "./worker-requests.ts";
 import { browserSessionNamespace, publicBrowserResult } from "./session-routing.ts";
 import { authorizeExecutionAsync } from "../../core/execution-policy.ts";
-import { authorizeDependencyInstallation, authorizeRuntimePreparation, sharedRuntimeInstallationAvailable } from "../../core/runtime-installation.ts";
+import { authorizeRuntimePreparation } from "../../core/runtime-installation.ts";
 import { extensionDependencyStorage } from "../../core/security/sandbox/filesystem-capabilities.ts";
 import { extensionDataStorageSource } from "../../core/security/sandbox/extension-data-storage.ts";
 import { createExtensionAuthorizer } from "../../core/extension-authorization.ts";
@@ -30,6 +30,8 @@ import { browserTools, browserRoot } from "./plan.ts";
 import { packageMountTarget } from "../../core/security/sandbox/mount-identity.ts";
 import { extensionDataPath, extensionDataEnvironment, requireExtensionDataDirectory, prepareExtensionDataDirectories } from "../../../resources/extension-runtime/extension-data.ts";
 import { planExtensionDataAccess } from "../../core/extension-data-context.ts";
+import { APP_MODULE_IDLE_MS } from "../../core/extension-module-host.ts";
+import { checkAppValue } from "../../core/apps/validation.ts";
 import { prepareExtensionPackageForLinuxWorker } from "../../core/extension-environment.ts";
 import { runProjectTask } from "../../core/project-execution-gate.ts";
 import type { HostMcpConnection, McpCallOptions } from "../../core/mcp-client.ts";
@@ -48,7 +50,7 @@ const subscribedBrokers = shared.__pinoryBrowserBrokers ??= new WeakSet();
 export function onBrowserRevoked(callback: (projectDir: string) => void): () => void { revocationListeners.add(callback); return () => revocationListeners.delete(callback); }
 
 /** One project has one owner. MCP facades release a reference; only this service stops the Worker. */
-class BrowserWorker {
+export class BrowserWorker {
   managed?: ManagedExecutionProcess;
   private starting?: Promise<void>;
   private startQueue: Promise<unknown> = Promise.resolve();
@@ -57,11 +59,19 @@ class BrowserWorker {
   private streams = new Map<string, (data: Buffer | null) => void>();
   private settingsFingerprint = "";
   private activeTasks = 0;
+  private idleTimer?: ReturnType<typeof setTimeout>;
+  private browserIdleExpired = false;
+  private lastActivityAt = Date.now();
+  private activityVersion = 0;
+  private idleProbeFailures = 0;
+  private idleRetryAt = 0;
+  private idleProbe?: { managed: ManagedExecutionProcess; reschedule: boolean };
   private registration?: ReturnType<typeof registerMcpRuntime>;
   readonly projectDir: string;
-  private readonly installation?: "shared" | "extension";
-  constructor(projectDir: string, installation?: "shared" | "extension") { this.projectDir = projectDir; this.installation = installation; }
+  private readonly installation?: "shared";
+  constructor(projectDir: string, installation?: "shared") { this.projectDir = projectDir; this.installation = installation; }
   async acquire(authorization: AuthorizedExecution, signal?: AbortSignal): Promise<{ release(): void }> {
+    this.cancelIdle();
     const operation = this.startQueue.then(async () => {
       await this.ensureStarted(authorization, signal);
       return this.retainTask();
@@ -69,10 +79,43 @@ class BrowserWorker {
     this.startQueue = operation.catch(() => {});
     return operation;
   }
-  retainTask(): { release(): void } {
+  retainTask(touch = true): { release(): void } {
+    this.cancelIdle();
+    if (touch) { this.browserIdleExpired = false; this.activityVersion++; this.idleProbeFailures = 0; this.idleRetryAt = 0; }
     this.activeTasks++;
     let released = false;
-    return { release: () => { if (!released) { released = true; this.activeTasks = Math.max(0, this.activeTasks - 1); } } };
+    return { release: () => { if (!released) { released = true; this.activeTasks = Math.max(0, this.activeTasks - 1); if (touch) { this.lastActivityAt = Date.now(); this.activityVersion++; } this.scheduleIdle(); } } };
+  }
+  private cancelIdle() { if (this.idleTimer) clearTimeout(this.idleTimer); this.idleTimer = undefined; }
+  private scheduleIdle() {
+    this.cancelIdle();
+    if (!this.managed || this.installation) return;
+    if (this.idleProbe?.managed === this.managed) { this.idleProbe.reschedule = true; return; }
+    if (this.activeTasks || this.streams.size || this.starting || this.stopping) return;
+    const managed = this.managed;
+    const activityVersion = this.activityVersion;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      const probe = { managed, reschedule: false }; this.idleProbe = probe;
+      let retry = false;
+      void this.request("pinory/idle", {}, { timeout: 5000 }).then(async state => {
+        if (this.managed !== managed || this.activityVersion !== activityVersion) return;
+        this.idleProbeFailures = 0; this.idleRetryAt = 0;
+        if (state.sessions === 0 && state.jobs === 0 && !this.activeTasks && !this.requests.size && !this.streams.size && !this.starting && !this.stopping) await this.stop();
+      }).catch(() => {
+        // A transient response failure must not discard the only retirement
+        // timer. Back off only this idle Worker; no healthy-resource polling.
+        if (this.managed === managed && this.activityVersion === activityVersion) {
+          this.idleRetryAt = Date.now() + Math.min(60_000, 5000 * 2 ** Math.min(4, this.idleProbeFailures++));
+          retry = true;
+        }
+      }).finally(() => {
+        if (this.idleProbe !== probe) return;
+        this.idleProbe = undefined;
+        if (this.managed === managed && (retry || probe.reschedule || this.activityVersion !== activityVersion)) this.scheduleIdle();
+      });
+    }, Math.max(0, this.idleRetryAt - Date.now(), this.browserIdleExpired ? 0 : this.lastActivityAt + APP_MODULE_IDLE_MS - Date.now()));
+    this.idleTimer.unref();
   }
   isStartingWithoutProcess(): boolean { return Boolean(this.starting && !this.managed); }
   private async ensureStarted(authorization: AuthorizedExecution, signal?: AbortSignal): Promise<void> {
@@ -80,7 +123,7 @@ class BrowserWorker {
     if (this.stopping) await this.stopping;
     const limits = authorization.result.snapshot.effectiveConstraints;
     const fingerprint = JSON.stringify([readProjectRuntimeSettings(this.projectDir).executionMode, limits.runner, limits.network,
-      limits.roots, limits.maxMemoryBytes, limits.maxProcesses, limits.containerImage, limits.containerUser,
+      limits.roots, limits.globalAccess, limits.maxMemoryBytes, limits.maxProcesses, limits.containerImage, limits.containerUser,
       limits.runner === "isolated-strict" || limits.runner === "container" ? effectiveRunnerConfig() : undefined]);
     if (this.managed) {
       if (this.settingsFingerprint !== fingerprint) {
@@ -102,8 +145,9 @@ class BrowserWorker {
     const projectPath = mapped ? "/workspace" : this.projectDir;
     const app = discoverExtensionResources({ cwd: this.projectDir, agentDir, kind: "app" }).find(r => r.manifest.id === "pinory-browser");
     if (!app || app.error) throw new Error("浏览器 App 已停用或不可用");
-    const allocated = prepareExtensionDataDirectories({ projectDir: this.projectDir, id: "pinory-browser", kind: "app", agentDir, resourcesDir,
+    const preparedData = prepareExtensionDataDirectories({ projectDir: this.projectDir, id: "pinory-browser", kind: "app", agentDir, resourcesDir,
       dataScopes: app.manifest.dataScopes, installationScope: app.scope });
+    const allocated = constraints.globalAccess === "deny" ? { ...preparedData, global: undefined, globalDefaults: undefined } : preparedData;
     const access = planExtensionDataAccess(allocated, backend, this.projectDir, projectPath);
     const data = access.data;
     const browserDataRoot = requireExtensionDataDirectory(data, "project");
@@ -135,12 +179,12 @@ class BrowserWorker {
       PINORY_RUNTIME_DIR: mapped ? "/pinory/runtime" : runtimeDir,
       ...extensionDataEnvironment("pinory-browser", "app", data),
       PINORY_BROWSER_GLOBAL_ACCOUNTS: data.global ? "1" : "0",
+      PINORY_BROWSER_GLOBAL_ACCOUNT_WRITE_ALLOWED: browserAccountCapabilities(this.projectDir, constraints).globalWritable ? "1" : "0",
       ...(sandboxed ? { PINORY_BROWSER_GLOBAL_SKILLS_DIR: mapped ? "/pinory/global-skills" : join(agentDir, "skills") } : {}),
       PINORY_REQUIRE_RUNNER: "1", PINORY_RUNNER_MANAGED: "1", PINORY_BROWSER_CORE_SERVICE: "1",
       PINORY_SECRET_BROKER_TRANSPORT: "stdio"
     });
     env.PINORY_RUNTIME_INSTALL_ALLOWED = this.installation ? "1" : "0";
-    env.PINORY_BROWSER_RUNTIME_STORAGE = this.installation ?? "shared";
     delete env.PINORY_BROWSER_STAGING_DIR;
     if (sandboxed) {
       const workerHome = workerJoin(browserDataRoot, "worker-home");
@@ -184,25 +228,38 @@ class BrowserWorker {
       readOnlyMounts: sandboxed ? [{ source: browserPackageRoot, target: packageTarget },
         ...(browserDependencyModulesRoot ? [{ source: browserDependencyModulesRoot, target: `${packageTarget}/node_modules` }] : []),
         { source: resourcesDir, target: mapped ? "/pinory/resources" : resourcesDir }, ...access.readOnlyMounts, ...assets!.readOnlyMounts,
-        ...(dependencyMount && this.installation !== "extension" ? [dependencyMount] : []),
+        ...(dependencyMount ? [dependencyMount] : []),
         ...(existsSync(join(agentDir, "skills")) ? [{ source: join(agentDir, "skills"), target: mapped ? "/pinory/global-skills" : join(agentDir, "skills") }] : [])] : undefined,
-      writableMounts: sandboxed ? [...access.writableMounts, ...assets!.writableMounts,
-        ...(dependencyMount && this.installation === "extension" ? [dependencyMount] : [])] : undefined
+      writableMounts: sandboxed ? [...access.writableMounts, ...assets!.writableMounts] : undefined
     });
     this.settingsFingerprint = fingerprint;
     const managed = this.managed;
+    managed.control?.update({ kind: "service", label: "pinory-browser/browser", extension: { kind: "app", id: "pinory-browser" },
+      activity: () => ({ busy: this.activeTasks > 0 || this.requests.size > 0, requests: this.requests.size, streams: this.streams.size }),
+      checkActivity: async () => {
+        // Read-only owner probe, without a request lease or an idle timestamp touch.
+        const state = await this.request("pinory/idle", {}, { timeout: 5000 });
+        return { busy: this.activeTasks > 0 || this.requests.size > 0 || state.jobs > 0,
+          requests: this.requests.size, streams: this.streams.size };
+      }, stop: () => this.stop() });
     if (!this.installation) this.registration = registerMcpRuntime({ id: `pinory-browser:${pathKey(this.projectDir)}`, ownerId: "pinory-browser", cwd: this.projectDir,
       pluginId: "pinory-browser", extensionKind: "app", pluginPath: browserRoot, serverName: "browser", transport: "stdio", executable: process.execPath, stop: () => this.stop() });
     this.registration?.update({ pid: managed.processPid ?? managed.child.pid, status: "running" });
+    const registration = this.registration;
     const lines = createInterface({ input: managed.child.stdout });
     lines.on("line", line => {
       if (Buffer.byteLength(line) > 16 * 1024 * 1024) { void this.stop(); return; }
       try {
         const message = JSON.parse(line);
+        if (message.method === "pinory/idle") {
+          if (message.params?.sessions === 0) { this.browserIdleExpired = message.params.expired === true; this.scheduleIdle(); }
+          return;
+        }
         if (message.method === "pinory/namespace.inspect") {
           const id = message.params?.id, namespace = message.params?.namespace;
           if (typeof id !== "string" || typeof namespace !== "string") return;
-          void (namespaceRuntime ? inspectContainerNamespace(namespaceRuntime, namespace) : Promise.resolve("unknown")).then(state => {
+          const observedAt = typeof message.params.observedAt === "string" ? message.params.observedAt : undefined;
+          void (namespaceRuntime ? inspectContainerNamespace(namespaceRuntime, namespace, undefined, containerNodeRuntime().target, observedAt) : Promise.resolve("unknown")).then(state => {
             if (this.managed === managed) this.write({ jsonrpc: "2.0", method: "pinory/namespace.result", params: { id, state } });
           });
           return;
@@ -210,7 +267,11 @@ class BrowserWorker {
         if (message.method === "pinory/secret.request") {
           void dispatchBrowserSecret(message.params).then(value => this.write({ jsonrpc: "2.0", method: "pinory/secret.result", params: { id: message.params.id, ...value } })); return;
         }
-        if (message.method === "pinory/display.data") { this.streams.get(message.params.id)?.(message.params.closed ? null : Buffer.from(message.params.data, "base64")); return; }
+        if (message.method === "pinory/display.data") {
+          const callback = this.streams.get(message.params.id);
+          if (message.params.closed) { this.streams.delete(message.params.id); this.scheduleIdle(); }
+          callback?.(message.params.closed ? null : Buffer.from(message.params.data, "base64")); return;
+        }
         if (message.method === "notifications/progress") { this.requests.progress(message.params); return; }
         this.requests.receive(message);
       } catch { /* Malformed worker output is never a host command. */ }
@@ -218,10 +279,12 @@ class BrowserWorker {
     // Drain stderr; only sanitized tool error reports are returned to callers.
     managed.child.stderr.on("data", () => {});
     managed.child.once("exit", () => {
+      void managed.cleanup();
+      void registration?.unregister("crashed", "Browser Worker exited");
+      if (this.managed && this.managed !== managed) return;
+      this.cancelIdle();
       if (this.managed === managed) this.managed = undefined;
       this.requests.disconnect(); for (const cb of this.streams.values()) cb(null); this.streams.clear();
-      void managed.cleanup();
-      void this.registration?.unregister("crashed", "Browser Worker exited");
     });
     await this.request("pinory/ready", {}, { timeout: 30000 });
   }
@@ -229,8 +292,8 @@ class BrowserWorker {
     if (!this.managed) return Promise.reject(new Error("浏览器服务未启动"));
     return this.requests.request(method, params, options);
   }
-  async currentRequest(method: string, params: Record<string, unknown>, options: McpCallOptions = {}): Promise<any> {
-    const lease = this.retainTask();
+  async currentRequest(method: string, params: Record<string, unknown>, options: McpCallOptions = {}, touch = true): Promise<any> {
+    const lease = this.retainTask(touch);
     try { return await this.request(method, params, options); } finally { lease.release(); }
   }
   private async waitForRequestsIdle(signal?: AbortSignal): Promise<void> {
@@ -245,12 +308,14 @@ class BrowserWorker {
   }
   private write(value: unknown) { this.managed?.child.stdin.write(`${JSON.stringify(value)}\n`); }
   async openStream(id: string, session: string, viewer: string, callback: (data: Buffer | null) => void) {
+    this.cancelIdle();
     this.streams.set(id, callback);
-    try { await this.currentRequest("pinory/display.open", { id, session, viewer }); } catch (error) { this.streams.delete(id); throw error; }
+    try { await this.currentRequest("pinory/display.open", { id, session, viewer }, {}, false); } catch (error) { this.streams.delete(id); this.scheduleIdle(); throw error; }
   }
   sendStream(id: string, data: Buffer) { this.write({ jsonrpc: "2.0", method: "pinory/display.input", params: { id, data: data.toString("base64") } }); }
-  closeStream(id: string) { this.streams.delete(id); this.write({ jsonrpc: "2.0", method: "pinory/display.close", params: { id } }); }
+  closeStream(id: string) { this.streams.delete(id); this.write({ jsonrpc: "2.0", method: "pinory/display.close", params: { id } }); this.scheduleIdle(); }
   async stop() {
+    this.cancelIdle();
     if (this.stopping) return this.stopping;
     this.stopping = this.finishStop();
     try { await this.stopping; } finally { this.stopping = undefined; }
@@ -307,7 +372,7 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
     chain.push({ kind: "skill", id: source.skill, label: source.skill, fingerprint: source.workflowHash });
   }
   const w = worker(projectDir);
-  const identity = w.managed ? await w.currentRequest("pinory/identity", { session: args.session }) : {};
+  const identity = w.managed ? await w.currentRequest("pinory/identity", { session: args.session }, {}, false) : {};
   const scopedArgs = identity.session && typeof args.session === "string" ? { ...args, accountId: identity.accountId, accountScope: identity.accountScope } : args;
   let origin = identity.origin ?? "";
   if (typeof args.url === "string") {
@@ -356,8 +421,40 @@ export async function browserCall(projectDir: string, name: string, args: Record
   return await runProjectTask(projectDir, () => observeUserWait(() => {}, () => callBrowser(projectDir, name, args, caller, options)), options.signal);
 }
 
+export function browserAccountCapabilities(projectDir: string, constraints = currentSecurityContext()?.constraints) {
+  const globalAccess = constraints?.globalAccess;
+  return {
+    globalReadable: globalAccess !== "deny",
+    globalWritable: readProjectRuntimeSettings(projectDir).executionMode === "host-unrestricted" && !constraints?.readOnly && globalAccess !== "read" && globalAccess !== "deny"
+  };
+}
+export function browserRuntimeCapabilities(projectDir: string, constraints = currentSecurityContext()?.constraints) {
+  const canInstall = browserAccountCapabilities(projectDir, constraints).globalWritable
+    && !constraints?.readOnly && constraints?.runner !== "container" && constraints?.runner !== "isolated-strict";
+  return { canInstall, ...(!canInstall ? { reason: "安装或更新浏览器需要本机模式及共享 runtime 写入权限；当前项目可使用已安装的浏览器。" } : {}) };
+}
+function assertBrowserInstallation(projectDir: string, name: string, constraints = currentSecurityContext()?.constraints) {
+  if (!["browser_install", "fingerprint_install"].includes(name)) return;
+  const capabilities = browserRuntimeCapabilities(projectDir, constraints);
+  if (!capabilities.canInstall) {
+    throw Object.assign(new Error(capabilities.reason), { code: "BROWSER_RUNTIME_READ_ONLY" });
+  }
+}
+function assertAccountMutation(projectDir: string, name: string, args: Record<string, unknown>, constraints = currentSecurityContext()?.constraints) {
+  if (["account_save", "account_delete"].includes(name) && args.accountScope === "global" && !browserAccountCapabilities(projectDir, constraints).globalWritable) {
+    throw Object.assign(new Error("当前项目只能使用全局浏览器账号；创建、修改或删除全局账号需要本机模式权限。可创建项目账号。"), { code: "BROWSER_GLOBAL_ACCOUNT_READ_ONLY" });
+  }
+}
+
 async function callBrowser(projectDir: string, name: string, args: Record<string, unknown>, caller: BrowserCaller, options: McpCallOptions): Promise<CallToolResult> {
-  if (!browserTools().some(t => t.name === name)) throw new Error(`未知浏览器工具：${name}`);
+  const tool = browserTools().find(t => t.name === name);
+  if (!tool) throw new Error(`未知浏览器工具：${name}`);
+  // Both App SDK and MCP facades enter here. Reject hidden Worker options
+  // before authorization, namespace decoration, or starting any process.
+  try { checkAppValue(args, tool.inputSchema); }
+  catch { throw Object.assign(new Error(`浏览器工具 ${name} 的参数不符合工具声明，未执行。`), { code: "BROWSER_TOOL_ARGUMENTS_INVALID" }); }
+  assertAccountMutation(projectDir, name, args);
+  assertBrowserInstallation(projectDir, name);
   caller = { ...caller, sessionId: currentSecurityContext()?.sessionId ?? caller.sessionId };
   const namespace = browserSessionNamespace(caller);
   const publicSession = args.session;
@@ -376,16 +473,14 @@ async function callBrowser(projectDir: string, name: string, args: Record<string
   try {
     const workflowSource = name === "workflow_skill_inspect" ? undefined : await resolveBrowserWorkflowSource(projectDir, name, args);
     let authorization = await authorizeBrowser(projectDir, name, args, caller, signal, workflowSource);
+    assertAccountMutation(projectDir, name, args, authorization.result.snapshot.effectiveConstraints);
+    assertBrowserInstallation(projectDir, name, authorization.result.snapshot.effectiveConstraints);
     const authorizedWorkflowSource = workflowSource ?? await resolveBrowserWorkflowSource(projectDir, name, args);
     if (name === "fingerprint_install" || name === "browser_install") {
       if (args.confirm !== true) throw new Error("安装浏览器需要 confirm=true");
       const directories = ["browsers", "downloads/pinory-browser"];
-      const storage = sharedRuntimeInstallationAvailable(projectDir, directories, authorization) ? "shared" : "extension";
-      authorization = storage === "shared"
-        ? await authorizeRuntimePreparation(projectDir, directories, authorization, signal)
-        : await authorizeDependencyInstallation(projectDir, authorization,
-          { kind: "app", id: "pinory-browser", dataRoot: extensionDataPath(projectDir, "pinory-browser", "app") }, signal);
-      installer = new BrowserWorker(projectDir, storage);
+      authorization = await authorizeRuntimePreparation(projectDir, directories, authorization, signal);
+      installer = new BrowserWorker(projectDir, "shared");
       args = { confirm: true };
     }
     receipts.set(controller, authorization);
@@ -414,6 +509,10 @@ async function callBrowser(projectDir: string, name: string, args: Record<string
     const result = await withSecurityContext({ ...currentSecurityContext(), projectDir, sessionId: caller.sessionId ?? currentSecurityContext()?.sessionId }, () =>
       w.request("pinory/tool.call", { name, arguments: args, ...(authorizedWorkflowSource ? { workflowSource: authorizedWorkflowSource } : {}), _meta: { pinorySecretTaskId: caller.taskId, pinorySecretEnv: secretEnv } },
         { ...options, signal, maxTotalTimeout: Math.min(callTimeout, authorization.result.snapshot.effectiveConstraints.timeoutMs ?? callTimeout) }));
+    if (name === "browser_environment" && result.structuredContent && !result.isError) {
+      result.structuredContent.accountCapabilities = browserAccountCapabilities(projectDir, authorization.result.snapshot.effectiveConstraints);
+      result.structuredContent.runtimeCapabilities = browserRuntimeCapabilities(projectDir, authorization.result.snapshot.effectiveConstraints);
+    }
     return publicBrowserResult(result, typeof publicSession === "string" ? new Map([[String(args.session), publicSession]]) : new Map());
   } finally { workerLease?.release(); await installer?.stop(); receipts.delete(controller); if (secretRegistered) secretBroker().revokeRuntime(secretRuntime); active.delete(controller); if (!active.size) pluginCalls.delete(key); }
 }
@@ -429,15 +528,17 @@ async function runBrowserPanelCall(projectDir: string, viewer: string, action: s
   const w = worker(projectDir);
   // Passive polling never starts a Worker or repeats an approval.
   const passive = ["pointer", "wheel", "key", "navigate", "history", "new_tab", "close_tab", "bootstrap", "refresh", "renew_control", "close_panel", "release_control", "select_session", "switch_tab"].includes(action);
-  if (!w.managed && passive) return { ok: true, runtimes: [], tabs: [], view: null, message: "任务使用浏览器后，画面会显示在这里" };
+  if (!w.managed && passive) return { ok: true, session: null, runtime: null, display: null, starting: w.isStartingWithoutProcess(),
+    lease: { active: false, heldByCurrentPanel: false }, runtimes: [], tabs: [], view: null, message: "任务使用浏览器后，画面会显示在这里" };
   if (!passive) {
-    const metadata = w.managed ? await w.currentRequest("pinory/panel", { sessionId: viewer, action: "metadata" }) : {};
+    const metadata = w.managed ? await w.currentRequest("pinory/panel", { sessionId: viewer, action: "metadata" }, {}, false) : {};
     const authorization = await authorizeBrowser(projectDir, `display.${action}`, { ...payload, session: metadata.session, accountId: metadata.runtime?.accountId }, { ...caller, sessionId: viewer }, signal);
     const lease = await w.acquire(authorization, signal);
     try { return await w.request("pinory/panel", { sessionId: viewer, action, payload }, { signal, timeout: 15000 }); }
     finally { lease.release(); }
   }
-  return w.currentRequest("pinory/panel", { sessionId: viewer, action, payload }, { signal, timeout: 15000 });
+  const touch = ["pointer", "wheel", "key", "navigate", "history", "new_tab", "close_tab", "select_session", "switch_tab"].includes(action);
+  return w.currentRequest("pinory/panel", { sessionId: viewer, action, payload }, { signal, timeout: 15000 }, touch);
 }
 export const browserStreams = {
   open: (projectDir: string, id: string, session: string, viewer: string, cb: (data: Buffer | null) => void) => worker(projectDir).openStream(id, session, viewer, cb),

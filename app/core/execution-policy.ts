@@ -412,7 +412,8 @@ export function findDangerousCommandReason(command: string): string | undefined 
 }
 
 function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntimeSettings, reason?: string): CapabilityRequest {
-  const capability = mapCapability(request.capability);
+  const capability = request.capability === "process-management" && request.operation === "process.stop"
+    ? "process.signal" : mapCapability(request.capability);
   const principal = createProjectPrincipal(request.projectDir, {
     sessionId: request.sessionId,
     taskId: request.taskId,

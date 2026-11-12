@@ -492,8 +492,8 @@ test("releasing an App MCP module lease uses the remaining shared idle window", 
   } finally { context.mock.timers.reset(); await disposeExtensionModules(f.packagePath); }
 });
 
-test("releasing the last module lease while a request is pending preserves its remaining idle deadline", { timeout: 15000 }, async context => {
-  context.mock.timers.enable({ apis: ["setTimeout"] });
+test("releasing the last module lease during business work starts the idle window after completion", { timeout: 15000 }, async context => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const f = fixture("mcp-module-pending-idle", "app");
   writeFileSync(f.entry, "export async function read(){await new Promise(resolve=>setTimeout(resolve,100));return {ok:true};}");
   const release = retainExtensionModules(f.projectDir, f.packagePath);
@@ -503,13 +503,64 @@ test("releasing the last module lease while a request is pending preserves its r
     await waitUntil(async () => extensionModuleStatus(f.packagePath).instances[0]?.active === 1);
     release(0);
     assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1, "an active request still owns its Worker");
+    context.mock.timers.setTime(Date.now() + APP_MODULE_IDLE_MS + 1000);
     await pending;
     await waitUntil(async () => extensionModuleStatus(f.packagePath).instances[0]?.active === 0);
-    context.mock.timers.tick(1);
-    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0, "completion must retain the expired lease deadline instead of adding another five minutes");
+    context.mock.timers.tick(APP_MODULE_IDLE_MS - 1);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1, "time spent working must not consume the idle window");
+    context.mock.timers.tick(2);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0);
   } finally {
     release(); context.mock.timers.reset();
     await pending?.catch(() => {}); await disposeExtensionModules(f.packagePath);
+  }
+});
+
+test("draining an App response remains work after its last module lease is released", { timeout: 15000 }, async context => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const f = fixture("module-response-idle", "app");
+  writeFileSync(f.entry, `export function read({context:{response}}){response.write('first');setTimeout(()=>response.end('last'),150);}`);
+  const release = retainExtensionModules(f.projectDir, f.packagePath);
+  let response: Response | undefined;
+  try {
+    response = await fetchExtensionModule({ projectDir: f.projectDir, packagePath: f.packagePath, extensionId: "fixture", extensionKind: "app", entry: f.entry, handler: "read", mode: "http", context: { projectDir: f.projectDir, background: true } }, new Request("http://pinory.invalid/"));
+    release(0);
+    context.mock.timers.setTime(Date.now() + APP_MODULE_IDLE_MS + 1000);
+    assert.equal(await response.text(), "firstlast");
+    context.mock.timers.tick(APP_MODULE_IDLE_MS - 1);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1);
+    context.mock.timers.tick(2);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0);
+  } finally {
+    release(); context.mock.timers.reset();
+    await response?.body?.cancel().catch(() => {}); await disposeExtensionModules(f.packagePath);
+  }
+});
+
+for (const method of ["GET", "DELETE"] as const) test(`MCP ${method} teardown preserves an expired shared idle window`, { timeout: 15000 }, async context => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const f = fixture("module-passive-idle-" + method, "app");
+  writeFileSync(f.entry, `export function read(request){return request.method==='DELETE'?new Response(null,{status:204}):new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('event: ready\\n\\n'));}}),{headers:{'content-type':'text/event-stream'}});}`);
+  const release = retainExtensionModules(f.projectDir, f.packagePath);
+  let response: Response | undefined;
+  try {
+    const operation = { projectDir: f.projectDir, packagePath: f.packagePath, extensionId: "fixture", extensionKind: "app" as const, entry: f.entry, handler: "read", mode: "mcp" as const, context: { projectDir: f.projectDir, background: true } };
+    if (method === "DELETE") {
+      // The transport starts closing after its idle window has elapsed.
+      await fetchExtensionModule(operation, new Request("http://pinory.invalid/", { method })); release(0);
+      response = await fetchExtensionModule(operation, new Request("http://pinory.invalid/", { method }));
+    } else {
+      response = await fetchExtensionModule(operation, new Request("http://pinory.invalid/", { method }));
+      release(0);
+      assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1);
+      await response.body!.cancel();
+    }
+    await waitUntil(async () => extensionModuleStatus(f.packagePath).instances[0]?.idleSince !== undefined);
+    context.mock.timers.tick(1);
+    assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0, "closing an idle transport must not add another five-minute window");
+  } finally {
+    release(); context.mock.timers.reset();
+    await response?.body?.cancel().catch(() => {}); await disposeExtensionModules(f.packagePath);
   }
 });
 

@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  assertCapabilityModelProtocols,
-  type UiCapabilityModelConfig,
-  type UiModelCapabilityGroups
-} from "./model-config.ts";
+import { assertCapabilityModelProtocols, type UiCapabilityModelConfig, type UiModelCapabilityGroups } from "./model-config.ts";
 import {
   capabilityProtocolKinds,
   capabilityProtocolOptions

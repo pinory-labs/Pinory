@@ -11,6 +11,7 @@ import type { AgentSessionLike } from "./pi-types.ts";
 import { providerReportsCache, type CacheStatus } from "../shared/cache-usage.ts";
 import { createRequestTimeline, recordNormalizedToolCalls, recordProviderStreamEvent } from "./model-stream-diagnostics.ts";
 import { captureOutbound, wantsSnapshot, registerForegroundSession, preemptBackground } from "./outbound-snapshot.ts";
+import { ModelStreamIdleError, ModelStreamLiveness, normalizedContentProgress, providerContentProgress } from "./model-stream-liveness.ts";
 
 type AgentStreamFn = AgentSessionLike["agent"]["streamFunction"];
 
@@ -43,32 +44,46 @@ export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
   return async (model, context, options) => {
     const messages = projectToolTranscript(context.messages);
     const timeline = createRequestTimeline(model, options?.sessionId);
+    const liveness = new ModelStreamLiveness(options?.timeoutMs ?? 120_000, options?.signal);
     let cacheReported = false;
     const diagnosticsOptions = {
       ...options,
+      signal: liveness.controller.signal,
       onPayload: async (payload: unknown, requestModel: Model<string>) => {
+        liveness.controller.signal.throwIfAborted();
         const transformed = await options?.onPayload?.(payload, requestModel);
         timeline.payload();
+        liveness.progress();
         const body = transformed === undefined ? payload : transformed;
         return isResponsesApi(model.api) ? stripResponsesReasoningStatus(body) : body;
       },
       onResponse: async (response: Parameters<typeof timeline.response>[0], responseModel: Model<string>) => {
+        liveness.controller.signal.throwIfAborted();
         timeline.response(response);
+        liveness.progress();
         await options?.onResponse?.(response, responseModel);
       },
       onProviderStreamEvent: async (event: unknown, eventModel: Model<string>) => {
+        liveness.controller.signal.throwIfAborted();
         timeline.provider(event);
+        if (providerContentProgress(event)) liveness.progress();
         cacheReported ||= providerReportsCache(event);
         recordProviderStreamEvent(eventModel, options?.sessionId, event);
         await options?.onProviderStreamEvent?.(event, eventModel);
       }
     };
     let upstream;
-    try { upstream = await streamFn(model, messages === context.messages ? context : { ...context, messages }, diagnosticsOptions); }
-    catch (error) { timeline.finish("setup_error"); throw error; }
+    try {
+      liveness.controller.signal.throwIfAborted();
+      upstream = await liveness.wait(Promise.resolve(streamFn(model, messages === context.messages ? context : { ...context, messages }, diagnosticsOptions)));
+    } catch (error) {
+      liveness.dispose();
+      timeline.finish(error instanceof ModelStreamIdleError ? "idle_timeout" : options?.signal?.aborted ? "aborted" : "setup_error");
+      throw error;
+    }
 
     const guarded = createAssistantMessageEventStream();
-    void forwardModelEvents(upstream, guarded, model, options, () => cacheReported, timeline);
+    void forwardModelEvents(upstream, guarded, model, options, () => cacheReported, timeline, liveness);
     return guarded;
   };
 }
@@ -165,14 +180,20 @@ async function forwardModelEvents(
   upstream: AsyncIterable<AssistantMessageEvent>,
   guarded: AssistantMessageEventStream,
   model: Model<string>,
-  options?: SimpleStreamOptions,
-  cacheReported: () => boolean = () => false,
-  timeline?: ReturnType<typeof createRequestTimeline>
+  options: SimpleStreamOptions | undefined,
+  cacheReported: () => boolean,
+  timeline: ReturnType<typeof createRequestTimeline>,
+  liveness: ModelStreamLiveness
 ): Promise<void> {
   let lastMessage: AssistantMessage | undefined;
+  const iterator = upstream[Symbol.asyncIterator]();
 
   try {
-    for await (const event of upstream) {
+    while (true) {
+      const next = await liveness.wait(iterator.next());
+      if (next.done) break;
+      const event = next.value;
+      if (normalizedContentProgress(event)) liveness.progress();
       lastMessage = messageFromEvent(event) ?? lastMessage;
       if (lastMessage) {
         const usage = lastMessage.usage as AssistantMessage["usage"] & { cacheStatus?: CacheStatus };
@@ -214,17 +235,28 @@ async function forwardModelEvents(
         return;
       }
 
-      guarded.push(event);
+      // Whitespace-only tool fragments still reach the provider parser, but
+      // need not trigger thousands of identical argument previews in the UI.
+      if (event.type !== "toolcall_delta" || event.delta.trim()) guarded.push(event);
     }
 
     guarded.push(createTerminalError(lastMessage ?? createEmptyMessage(model), options?.signal));
   } catch (error) {
-    guarded.push(createTerminalError(
+    if (error instanceof ModelStreamIdleError) timeline.finish("idle_timeout", lastMessage?.usage);
+    const terminal = createTerminalError(
       lastMessage ?? createEmptyMessage(model),
       options?.signal,
       error instanceof Error ? error.message : String(error)
-    ));
+    );
+    // A streamed call is provisional until the model's terminal event. Keep
+    // useful answer text, but never persist it as an executed/queued tool.
+    terminal.error.content = terminal.error.content.filter(block => block.type !== "toolCall");
+    recordNormalizedToolCalls(model, options?.sessionId, terminal.error);
+    guarded.push(terminal);
   } finally {
+    if (liveness.controller.signal.aborted && "end" in upstream && typeof upstream.end === "function") upstream.end();
+    void iterator.return?.().catch(() => {});
+    liveness.dispose();
     timeline?.finish(options?.signal?.aborted ? "aborted" : "incomplete");
   }
 }
@@ -264,6 +296,8 @@ function createTerminalError(
     reason: aborted ? "aborted" : "error",
     error: {
       ...message,
+      content: message.content.map(block => ({ ...block })),
+      usage: { ...message.usage, cost: { ...message.usage.cost } },
       stopReason: aborted ? "aborted" : "error",
       errorMessage
     }

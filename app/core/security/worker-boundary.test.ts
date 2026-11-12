@@ -9,7 +9,7 @@ import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
 import { createDefaultSecurityPolicy } from "./policy.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./runtime.ts";
 import { createRunnerNetworkMcpConnection } from "../mcp-network-worker.ts";
-import { createExtensionServiceWorker } from "../../server/extension-service-worker.ts";
+import { createExtensionServiceWorker } from "../extension-worker-host.ts";
 import { agentDir, resourcesDir } from "../paths.ts";
 import { extensionDataPath } from "../../../resources/extension-runtime/extension-data.ts";
 // @ts-expect-error The network fixture is plain Node JavaScript.

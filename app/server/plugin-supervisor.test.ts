@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { assertProjectPluginServiceExecutionAllowed, reconcileProjectPluginServices, scheduleProjectEntryServices, scheduleExtensionServices, stopProjectPluginServicesForProject, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "./plugin-supervisor.ts";
+import { assertProjectPluginServiceExecutionAllowed, reconcileProjectPluginServices, scheduleProjectEntryServices, scheduleExtensionServices, stopProjectPluginServicesForProject, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "../core/extension-service-supervisor.ts";
 import { createExtensionHostApi } from "../core/extension-host-api.ts";
 import { disposeExtensionModules, extensionModuleStatus } from "../core/extension-module-host.ts";
 import { discoverExtensionResources } from "../core/extension-discovery.ts";

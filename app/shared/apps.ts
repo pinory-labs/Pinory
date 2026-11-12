@@ -37,7 +37,7 @@ export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
 };
 export type AppNavigation = Record<string, unknown> & { revision?: number };
 export type AppFileDelivery = { handoffId: string; document?: { path: string; type: "file" | "folder"; fragment?: string; line?: number }; signal: AbortSignal; complete: (error?: Error) => void };
-export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; viewRevision?: number; navigation?: AppNavigation; fileDeliveries?: AppFileDelivery[]; mobileDisplayMode?: "inline" | "fullscreen"; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" };
+export type AppWorkspaceTab = { id: string; definition: AppDefinition; connection?: AppConnection; viewRevision?: number; uiReady?: boolean; startupError?: string; navigation?: AppNavigation; fileDeliveries?: AppFileDelivery[]; mobileDisplayMode?: "inline" | "fullscreen"; unavailable?: boolean; operationError?: string; transition?: "refresh" | "reload" };
 export type AppConnection = { token: string; instanceId: string; revision?: string; resumeToken?: string; definition: AppDefinition; sourceUrl: string; assetUrl: string;
   startup?: { capabilities: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapabilities; html?: string } };
 export type AppNotification = { method: string; params?: Record<string, unknown> };

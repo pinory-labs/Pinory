@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { deleteProjectData, normalizeRpcMessages, readSessionFileInfo } from "./project-store.ts";
+import { deleteProjectData } from "./project-store.ts";
+import { normalizeRpcMessages } from "./session-message-projection.ts";
+import { readSessionFileInfo } from "./session-store.ts";
 import type { JsonValue } from "./types.ts";
 import { appHomeDir } from "./paths.ts";
 
@@ -16,7 +18,8 @@ test("unknown project queries never fall back to another project's files or sess
       import assert from 'node:assert/strict';
       import { mkdirSync, writeFileSync } from 'node:fs';
       import { join } from 'node:path';
-      import { listProjects, listProjectFiles, listSessions } from ${JSON.stringify(new URL('./project-store.ts', import.meta.url).href)};
+      import { listProjects, listProjectFiles } from ${JSON.stringify(new URL('./project-store.ts', import.meta.url).href)};
+      import { listSessions } from ${JSON.stringify(new URL('./session-store.ts', import.meta.url).href)};
       import { projectSessionDir } from ${JSON.stringify(new URL('./paths.ts', import.meta.url).href)};
       const [project] = listProjects();
       writeFileSync(join(project.path, 'business.txt'), 'project business');

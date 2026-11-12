@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { randomInt } from "node:crypto";
 import { basename, dirname, isAbsolute, join, posix, relative, win32 } from "node:path";
 import { acquireDirectoryLock } from "./file-lock.mjs";
 import { paths } from "./paths.mjs";
@@ -56,12 +57,15 @@ export function readAccounts(scope = "project") {
 
 export function saveAccount(input, scope = input?.accountScope ?? "project") {
   const normalizedScope = accountScope(scope);
+  assertAccountWritable(normalizedScope);
   const scopedPaths = accountPaths(normalizedScope);
   return withDataLock(scopedPaths.accountsLockDir, `${normalizedScope} account registry`, () => {
     const registry = readAccounts(normalizedScope);
     const accountId = String(input?.accountId ?? input?.id ?? "").trim();
     const existing = registry.accounts[accountId] ?? {};
-    const account = normalizeAccount({ ...existing, ...input, accountId, createdAt: existing.createdAt ?? input?.createdAt });
+    let account;
+    try { account = normalizeAccount({ ...existing, ...input, accountId, createdAt: existing.createdAt ?? input?.createdAt }); }
+    catch (error) { throw Object.assign(error, { code: "BROWSER_ACCOUNT_INVALID" }); }
     registry.accounts[account.id] = account;
     registry.revision += 1;
     writeJson(scopedPaths.accountsFile, registry);
@@ -71,6 +75,7 @@ export function saveAccount(input, scope = input?.accountScope ?? "project") {
 
 export function deleteAccount(accountId, scope = "project") {
   const normalizedScope = accountScope(scope);
+  assertAccountWritable(normalizedScope);
   const scopedPaths = accountPaths(normalizedScope);
   assertAccountId(accountId);
   return withDataLock(scopedPaths.accountsLockDir, `${normalizedScope} account registry`, () => {
@@ -118,11 +123,12 @@ export function requireAccount(accountId, scope) {
 }
 
 /** List the visible identities using the same precedence as launch. */
-export function listAccounts(scope) {
+export function listAccounts(scope, includeShadowed = false) {
   const accounts = new Map();
   for (const matchedScope of extensionDataSearchScopes({ project: paths.dataRoot, global: paths.globalDataRoot }, scope)) {
     for (const account of Object.values(readAccounts(matchedScope).accounts)) {
-      if (!accounts.has(account.id)) accounts.set(account.id, { ...account, accountScope: matchedScope });
+      const key = includeShadowed ? `${matchedScope}:${account.id}` : account.id;
+      if (!accounts.has(key)) accounts.set(key, { ...account, accountScope: matchedScope });
     }
   }
   return [...accounts.values()];
@@ -133,7 +139,7 @@ export function normalizeAccount(input) {
   const id = String(input.accountId ?? input.id ?? "").trim();
   assertAccountId(id);
   const mode = input.mode === "chrome" ? "chrome" : "fingerprint";
-  const seed = mode === "fingerprint" ? normalizeSeed(input.fingerprintSeed) : undefined;
+  const seed = mode === "fingerprint" ? normalizeSeed(input.fingerprintSeed === undefined ? randomInt(0x100000000) : input.fingerprintSeed) : undefined;
   const proxyServerValue = optionalString(input.proxyServer);
   const proxyServer = proxyServerValue ? normalizeCredentialFreeProxy(proxyServerValue) : undefined;
   const proxyRef = optionalString(input.proxyRef);
@@ -145,18 +151,25 @@ export function normalizeAccount(input) {
   const gpuMode = input.gpuMode === "real" ? "real" : "seed";
   const interactionMode = input.interactionMode === "direct" ? "direct" : "humanized";
   const viewport = normalizeViewport(input.viewport);
+  const fingerprintPlatform = optionalString(input.fingerprintPlatform);
+  if (fingerprintPlatform && !["windows", "linux", "macos"].includes(fingerprintPlatform)) throw Object.assign(new Error("fingerprintPlatform 必须为 windows、linux 或 macos"), { code: "BROWSER_ACCOUNT_INVALID" });
+  const hardwareConcurrency = input.hardwareConcurrency ?? undefined;
+  if (hardwareConcurrency !== undefined && (!Number.isInteger(hardwareConcurrency) || hardwareConcurrency < 1 || hardwareConcurrency > 256)) throw Object.assign(new Error("hardwareConcurrency 必须为 1–256 的整数"), { code: "BROWSER_ACCOUNT_INVALID" });
   return compactObject({
     id,
     mode,
     profileName,
     fingerprintSeed: seed,
+    fingerprintPlatform,
+    hardwareConcurrency,
+    fingerprintReference: normalizeFingerprintReference(input.fingerprintReference),
     browserPath: optionalString(input.browserPath),
     proxyServer,
     proxyRef,
     timezone: optionalString(input.timezone),
     locale: optionalString(input.locale) ?? "en-US",
     gpuMode,
-    disableSpoofing: normalizeSpoofingSurfaces(input.disableSpoofing),
+    disableSpoofing: normalizeSpoofingSurfaces(input.disableSpoofing ?? (mode === "fingerprint" ? ["canvas"] : [])),
     interactionMode,
     viewport,
     allowedDomains: normalizeDomains(input.allowedDomains),
@@ -206,6 +219,12 @@ function accountPaths(scope) {
   return scope === "global"
     ? { accountsFile: paths.globalAccountsFile, accountsLockDir: paths.globalAccountsLockDir, profilesDir: paths.globalProfilesDir, profileLocksDir: paths.globalProfileLocksDir }
     : { accountsFile: paths.accountsFile, accountsLockDir: paths.accountsLockDir, profilesDir: paths.profilesDir, profileLocksDir: paths.profileLocksDir };
+}
+
+function assertAccountWritable(scope) {
+  if (scope === "global" && process.env.PINORY_BROWSER_GLOBAL_ACCOUNT_WRITE_ALLOWED === "0") {
+    throw Object.assign(new Error("当前项目只能使用全局浏览器账号；创建、修改或删除全局账号需要本机模式权限。可创建项目账号。"), { code: "BROWSER_GLOBAL_ACCOUNT_READ_ONLY" });
+  }
 }
 
 export function workflowPath(name) {
@@ -329,11 +348,28 @@ function assertRunId(value) {
 }
 
 function normalizeSeed(value) {
-  const number = Number(value);
+  const number = value;
   if (!Number.isInteger(number) || number < 0 || number > 0xffffffff) {
-    throw new Error("fingerprintSeed must be a 32-bit unsigned integer");
+    throw Object.assign(new Error("fingerprintSeed 必须是 0–4294967295 的整数；新建账号可省略以自动生成，修改账号可省略以保留原值。"), { code: "BROWSER_ACCOUNT_INVALID" });
   }
   return number;
+}
+
+function normalizeFingerprintReference(value) {
+  if (value == null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("fingerprintReference must be a reference object or null");
+  const text = (value, limit) => {
+    if (typeof value !== "string" || value.length > limit) throw new Error("fingerprintReference contains an invalid or oversized string");
+    return value;
+  };
+  const integer = value => {
+    if (!Number.isSafeInteger(value) || value < 0 || value > 0x40000000) throw new Error("fingerprintReference contains an invalid integer");
+    return value;
+  };
+  const canvas = value.canvas == null ? null : { probe: text(value.canvas.probe, 32), hash: text(value.canvas.hash, 64), length: integer(value.canvas.length) };
+  const webgl = value.webgl == null ? null : { version: text(value.webgl.version, 256), vendor: text(value.webgl.vendor, 512), renderer: text(value.webgl.renderer, 1024),
+    extensionCount: integer(value.webgl.extensionCount), maxTextureSize: integer(value.webgl.maxTextureSize) };
+  return { platform: text(value.platform, 128), capturedAt: text(value.capturedAt, 32), canvas, webgl };
 }
 
 function normalizeSpoofingSurfaces(value) {

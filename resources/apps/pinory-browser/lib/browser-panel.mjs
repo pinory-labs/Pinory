@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, rmSync, writeFileSync, renameSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { hostname } from "node:os";
 import { connectPage, listPageTargets } from "./cdp.mjs";
 import { getAccount, readJson } from "./storage.mjs";
 import { displayMetadata } from "./display-runtime.mjs";
@@ -32,7 +33,7 @@ async function handleScopedPanelRequest({ projectDir, sessionId, action, payload
   assertPanelSessionId(sessionId);
   const owner = panelOwner(projectDir, sessionId);
   const state = getPanelState(projectDir, sessionId);
-  const run = (state.queue ?? Promise.resolve()).catch(() => {}).then(async () => {
+  const execute = async () => {
     switch (String(action ?? "bootstrap")) {
       case "bootstrap": return await bootstrapPanel(state, owner);
       case "metadata": { const runtime = findRuntime(state.runtimeSession); return { session: state.runtimeSession, runtime: runtime ? publicRuntime(runtime) : null }; }
@@ -52,7 +53,11 @@ async function handleScopedPanelRequest({ projectDir, sessionId, action, payload
       case "close_panel": return closePanel(state, owner);
       default: throw new Error(`unknown browser panel action: ${String(action)}`);
     }
-  });
+  };
+  const run = (state.queue ?? Promise.resolve()).catch(() => {}).then(() => browserManager
+    ? browserManager.withActivity(execute, { session: state.runtimeSession,
+      touch: ["take_control", "select_session", "switch_tab", "new_tab", "close_tab", "navigate", "history", "pointer", "wheel", "key"].includes(action) })
+    : execute());
   state.queue = run;
   try {
     return await run;
@@ -88,7 +93,7 @@ async function bootstrapPanel(state, owner) {
     state.runtimeSession = runtimes[0]?.session ?? null;
     state.targetId = null;
   }
-  if (!state.runtimeSession) return panelResponse(state, owner, { runtimes, tabs: [], view: null, message: "没有运行中的浏览器会话" });
+  if (!state.runtimeSession) return emptyPanel(state, owner, runtimes);
   return await refreshPanel(state, owner, { runtimes });
 }
 
@@ -99,10 +104,16 @@ async function refreshPanel(state, owner, extra = {}) {
     closePanelPage(state);
     state.runtimeSession = null;
     state.targetId = null;
-    return panelResponse(state, owner, { runtimes, tabs: [], view: null, message: "没有运行中的浏览器会话" });
+    return emptyPanel(state, owner, runtimes);
   }
   state.runtimeSession = runtime.session;
-  const targets = await sessionTargets(runtime);
+  if (runtime.pageStatus === "disconnected") return disconnectedPanel(state, owner, runtime, runtimes);
+  let targets;
+  try { targets = await sessionTargets(runtime); }
+  catch (error) {
+    if (error?.code !== "CDP_HTTP_REQUEST_FAILED") throw error;
+    return disconnectedPanel(state, owner, runtime, runtimes);
+  }
   const tabs = targets.map((target) => publicTarget(target, target.id === state.targetId));
   const selected = targets.find((target) => target.id === state.targetId) ?? targets.find((target) => target.id === runtime.target?.id) ?? targets.at(-1);
   if (!selected) return panelResponse(state, owner, { runtimes, tabs: [], view: null, message: "当前会话没有可显示的标签页" });
@@ -114,6 +125,20 @@ async function refreshPanel(state, owner, extra = {}) {
     return panelResponse(state, owner, { runtimes, tabs, runtime: { ...publicRuntime(runtime), pageStatus: "connected" }, view: { url: selected.url, title: selected.title, targetId: selected.id }, display: { backend: "rfb" } });
   }
   return await capturePanel(state, owner, runtime, selected, { runtimes, tabs });
+}
+
+function emptyPanel(state, owner, runtimes) {
+  const starting = Boolean(browserManager?.launchingSessions.size);
+  return panelResponse(state, owner, { runtimes, tabs: [], runtime: null, view: null, display: null, starting,
+    message: starting ? "正在启动浏览器…" : "没有运行中的浏览器会话" });
+}
+
+function disconnectedPanel(state, owner, runtime, runtimes) {
+  closePanelPage(state);
+  return panelResponse(state, owner, {
+    runtimes, tabs: [], runtime: { ...publicRuntime(runtime), pageStatus: "disconnected" }, view: null, display: null,
+    message: "浏览器连接已断开，当前画面不可用。主进程状态由运行监测确认；不会自动重启浏览器或重放任务。"
+  });
 }
 
 async function takeControl(state, owner) {
@@ -355,6 +380,7 @@ function crashedPanel(state, owner, runtime, target, extra = {}) {
 function panelResponse(state, owner, value) {
   return {
     ok: true,
+    starting: false,
     session: state.runtimeSession,
     lease: state.runtimeSession ? manualControlStatus(state.runtimeSession, owner) : { active: false, heldByCurrentPanel: false },
     ...value,
@@ -389,9 +415,10 @@ function requireRuntime(state) {
 }
 
 function listRuntimes() {
-  if (browserManager) return browserManager.environment().activeSessions.filter(runtime => !browserManager.sessions.get(runtime.session)?.stopping);
+  if (browserManager) return browserManager.listSessions().filter(runtime => !browserManager.sessions.get(runtime.session)?.stopping);
   const registry = readJson(paths.runtimesFile, { version: 1, runtimes: {} });
   return Object.values(registry.runtimes ?? {})
+    .filter(runtime => runtime.ownerHostname === hostname())
     .filter((runtime) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(String(runtime.session ?? "")))
     .filter((runtime) => isLoopbackCdpUrl(runtime.cdpUrl) && Number.isInteger(Number(runtime.pid)) && isProcessAlive(Number(runtime.pid)))
     .sort((left, right) => String(right.startedAt ?? "").localeCompare(String(left.startedAt ?? "")))
@@ -400,6 +427,10 @@ function listRuntimes() {
 
 function findRuntime(session) {
   if (!session) return null;
+  if (browserManager?.sessions.has(session)) {
+    const runtime = browserManager.get(session);
+    return runtime.starting || runtime.stopping ? null : browserManager.sessionSummary(session);
+  }
   return listRuntimes().find((runtime) => runtime.session === session) ?? null;
 }
 

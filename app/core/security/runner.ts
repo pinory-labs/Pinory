@@ -22,6 +22,8 @@ import { resolveBackend } from "./sandbox/registry.ts";
 import { RunnerUnavailableError, type RunnerBackend, type SandboxProcess } from "./sandbox/types.ts";
 import { runProjectTask } from "../project-execution-gate.ts";
 import { currentSecurityContext } from "./context.ts";
+import { processManager } from "../process-manager.ts";
+import type { ProcessControl } from "../processes/types.ts";
 export { getRunnerCapabilities, resolveBackend, registerSandboxAdapter, sandboxLayout } from "./sandbox/registry.ts";
 export { resolveContainerRuntime } from "./sandbox/docker.ts";
 export { RunnerUnavailableError } from "./sandbox/types.ts";
@@ -77,6 +79,8 @@ export type ManagedExecutionProcess = {
   requestId: string;
   backend: RunnerBackend;
   startedAt: number;
+  /** Trusted lifecycle owners may supply their cleanup/activity adapter. Not exposed over RPC. */
+  control?: ProcessControl;
   /** Stop the process tree and release the platform controller. */
   terminate: () => Promise<void>;
   /** Release the platform controller after the process has exited. */
@@ -318,6 +322,7 @@ export class ExecutionRunner {
       await execution.cleanup();
       request.signal?.removeEventListener("abort", abort);
       managedExecutions.delete(managed);
+      managed.control?.unregister();
     });
     const terminate = retryableCleanup(async () => {
       await execution.terminate();
@@ -325,6 +330,13 @@ export class ExecutionRunner {
     });
     const abort = () => { void terminate().catch(() => {}); };
     managed = { child, processPid, nativeSources: execution.nativeSources, requestId, backend, startedAt, cleanup, terminate };
+    const extension = [...principal.chain].reverse().find(ref => ref.kind === "app" || ref.kind === "plugin");
+    if (projectDir) managed.control = processManager.register({ projectDir, kind: "command", label: capability.operation,
+      backend, startedAt, target: execution.processTarget ?? (adapter.layout.filesystem === "host"
+        ? { kind: "native", pid: processPid ?? child.pid } : { kind: "runtime" }),
+      ...(extension ? { extension: { kind: extension.kind as "app" | "plugin", id: extension.id } } : {}),
+      activity: () => ({ busy: child.exitCode === null && child.signalCode === null }),
+      stop: terminate });
     managedExecutions.set(managed, projectDir ? projectIdentity(projectDir) : undefined);
     request.signal?.addEventListener("abort", abort, { once: true });
     if (request.signal?.aborted) { await terminate(); request.signal.throwIfAborted(); }

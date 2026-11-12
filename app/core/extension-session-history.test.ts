@@ -3,7 +3,7 @@ import test from "node:test";
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync,symlinkSync} from "node:fs";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
-import {addProject,deleteProject} from "./project-store.ts";
+import { addProject, deleteProject } from "./project-store.ts";
 import {defaultProjectAgentId,createProjectAgent} from "./project-agents.ts";
 import {closeAgentStates} from "./agent-state.ts";
 import {projectSessionDir} from "./paths.ts";

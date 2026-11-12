@@ -1,6 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { mediaTaskCustomType } from "../core/media-task-registry.ts";
-import { normalizeRpcMessages } from "../core/project-store.ts";
+import { normalizeRpcMessages } from "../core/session-message-projection.ts";
 import { resolveSessionEntryPath } from "../core/session-path.ts";
 import { isAbortMessage } from "../shared/abort-message.ts";
 import type { JsonValue, UiMessage, UiMessagePage } from "../core/types.ts";

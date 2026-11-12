@@ -43,6 +43,7 @@ type ReactAppHostProps = {
   refreshKey?: number;
   fileDeliveries?: AppFileDelivery[];
   onReady?: () => void;
+  onStartupError?: (message: string) => void;
   onCompose?: (text: string) => void;
   onInvalidated?: (message: string) => void;
   onConnectionRecovered?: (previous: AppConnection, replacement: AppConnection) => void;
@@ -311,6 +312,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
       setError(failure.message);
       runtimeState.current = "failed";
       runtimeLifecycle.fail(failure);
+      latest.current.onStartupError?.(failure.message);
       fileBridgeError = new Error("目标应用打开失败：" + failure.message);
       flushFileDeliveries();
     };
@@ -822,7 +824,10 @@ export function ReactAppHost(props: ReactAppHostProps) {
         }
         frame.current.srcdoc = renderAppResource(content.text, new URL(connection.current.assetUrl, location.origin).href, content._meta?.ui, new URL(connection.current.sourceUrl, location.origin).href, runtime);
         if (connection.current.definition.connection === "page") {
-          if (!readyNotified) { readyNotified = true; callbacks.current.onReady?.(); }
+          const loaded = () => {
+            if (!signal.aborted && !readyNotified) { readyNotified = true; callbacks.current.onReady?.(); }
+          };
+          frame.current.addEventListener("load", loaded, { once: true, signal });
           void watchEvents();
         }
       } catch (caught) {

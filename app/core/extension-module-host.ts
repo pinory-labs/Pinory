@@ -11,6 +11,7 @@ import { createExtensionServiceWorker, type ExtensionServiceWorker } from "./ext
 import { beginExtensionDiagnostic, extensionRevision } from "./extension-diagnostics.ts";
 import { captureSecurityContext, type SecurityExecutionContext } from "./security/context.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
+import { APP_WORKER_IDLE_MS } from "../shared/extension-runtime.ts";
 import { resolveExecutionContext } from "./execution-policy.ts";
 import { authorizeManagedExtensionWorker } from "./extension-managed-authorization.ts";
 import { findExtensionResource } from "./extension-index.ts";
@@ -19,7 +20,7 @@ import { getSecurityRuntime } from "./security/runtime.ts";
 import { withLifecycleDeadline } from "./extension-lifecycle-timeout.ts";
 import { waitForProjectPreparation } from "./project-execution-gate.ts";
 
-type Call = { context: SecurityExecutionContext; streaming: boolean; changed?: () => Promise<void>; done: ReturnType<typeof beginExtensionDiagnostic>; completed: Promise<void>; responseDone: Promise<void>; complete: () => void; requestCompleted?: boolean; release?: () => void; removeAbort?: () => void };
+type Call = { context: SecurityExecutionContext; streaming: boolean; passive: boolean; changed?: () => Promise<void>; done: ReturnType<typeof beginExtensionDiagnostic>; completed: Promise<void>; responseDone: Promise<void>; complete: () => void; requestCompleted?: boolean; release?: () => void; removeAbort?: () => void };
 type Upload = { reader: ReadableStreamDefaultReader<Uint8Array>; pending: Buffer };
 type Slot = { id: string; key: string; path: string; projectDir: string; revision: string; calls: Map<string, Call>; uploads: Map<string, Upload>; responses: Set<string>; responseCompletions: Map<string, () => void>; services: Map<string, SecurityExecutionContext>; worker: Promise<ExtensionServiceWorker>;
   extensionKind: ExtensionKind; preparing: number; started?: boolean; startup?: ExtensionServiceWorker["startup"]; backendContexts: Set<string>; cancellations: Map<string, Promise<void>>; serviceClosures: Map<string, (error?: Error) => void>; idleTimer?: ReturnType<typeof setTimeout>; idleSince?: number; idleChecks?: number; leaseIdleDeadline?: number };
@@ -30,7 +31,7 @@ export type ExtensionWorkerFailure = { at: number; name: string; message: string
 const recentWorkerFailures = new Map<string, ExtensionWorkerFailure>();
 const moduleOwners = new Map<string, number>();
 const stopping = new Map<Slot, Promise<void>>();
-export const APP_MODULE_IDLE_MS = 5 * 60_000;
+export const APP_MODULE_IDLE_MS = APP_WORKER_IDLE_MS;
 const pluginModuleIdleMs = 60_000;
 const maxIdleModules = 8;
 const locks = new Map<string, Promise<void>>();
@@ -82,9 +83,9 @@ function retire(slot: Slot, stop?: () => Promise<void>): Promise<void> {
   return task;
 }
 function scheduleIdle(slot: Slot, retryMs = 0, idleDelayMs?: number): void {
-  // A transport can release its final lease before its closing request sends
-  // the completion notification. Preserve that deadline while the request is
-  // active; only new work or a new owner starts another cache lifetime.
+  // Transports pass their remaining idle window through to the module cache.
+  // Business work still in progress gets a full window after completion;
+  // subscription/transport teardown does not start a second window.
   if (idleDelayMs !== undefined) slot.leaseIdleDeadline = Date.now() + Math.max(0, idleDelayMs);
   const occupied = slot.preparing || slot.calls.size || slot.uploads.size || slot.responses.size || owners(slot) || slot.services.size > slot.backendContexts.size;
   if (slots.get(slot.key) !== slot || occupied) { clearIdle(slot, false); return; }
@@ -127,7 +128,8 @@ export function retainExtensionModules(projectDir: string, packagePath: string):
     moduleOwners.delete(key);
     for (const slot of slots.values()) if (ownerKey(slot.projectDir, slot.path) === key) {
       clearIdle(slot);
-      scheduleIdle(slot, 0, idleDelayMs === undefined ? moduleIdleTimeout(slot) : Math.max(0, idleDelayMs));
+      const working = slot.preparing || [...slot.calls.values()].some(call => !call.passive);
+      scheduleIdle(slot, 0, working ? undefined : idleDelayMs === undefined ? moduleIdleTimeout(slot) : Math.max(0, idleDelayMs));
     }
   };
 }
@@ -249,7 +251,7 @@ function requiresManagedModule(operation: ModuleOperation): boolean {
     || Boolean(runner && !["local", "restricted-local"].includes(runner));
 }
 
-function runtime(operation: ModuleOperation): Slot {
+function runtime(operation: ModuleOperation, passive = false): Slot {
   const path = pathKey(operation.packagePath);
   if (locks.has(path) && reloadContext.getStore() !== path) throw new Error("扩展正在重载，请稍后再试");
   const resource = findExtensionResource({ cwd: operation.projectDir, agentDir, kind: operation.extensionKind, id: operation.extensionId });
@@ -264,7 +266,7 @@ function runtime(operation: ModuleOperation): Slot {
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
   const key = JSON.stringify([pathKey(operation.projectDir), path, operation.extensionKind, managedModule,
     canonical(effective), dataScopes]);
-  const previous = slots.get(key); if (previous) { clearIdle(previous); return previous; }
+  const previous = slots.get(key); if (previous) { clearIdle(previous, !passive); return previous; }
   const slot: Slot = { id: randomUUID(), key, path, projectDir: operation.projectDir, extensionKind: operation.extensionKind, revision: extensionRevision(operation.packagePath), calls: new Map(), uploads: new Map(), responses: new Set(), responseCompletions: new Map(), services: new Map(), backendContexts: new Set(), cancellations: new Map(), serviceClosures: new Map(), preparing: 0, worker: Promise.resolve(undefined!) };
   slot.worker = (async () => {
     const authorization = managedModule ? await authorizeManagedExtensionWorker(operation) : undefined;
@@ -320,7 +322,13 @@ function runtime(operation: ModuleOperation): Slot {
       slot.serviceClosures.clear();
     }
   });
-  })().then(worker => { slot.started = true; slot.startup = worker.startup; return worker; }).catch(error => { if (slots.get(key) === slot) slots.delete(key); throw error; });
+  })().then(worker => {
+    slot.started = true; slot.startup = worker.startup;
+    worker.processControl?.update({ activity: () => ({ busy: !!(slot.preparing || [...slot.calls.values()].some(call => !call.passive)
+      || slot.uploads.size || slot.services.size), requests: slot.calls.size, streams: slot.responses.size,
+      backgroundContexts: slot.services.size, views: owners(slot), idleSince: slot.idleSince }), stop: () => retire(slot) });
+    return worker;
+  }).catch(error => { if (slots.get(key) === slot) slots.delete(key); throw error; });
   slots.set(key, slot); return slot;
 }
 
@@ -335,7 +343,7 @@ export async function prepareExtensionModuleRuntime(operation: ModuleOperation):
   } catch (error) { void cancelOperation(prepared.slot, prepared.id); throw error; }
 }
 
-async function prepare(operation: ModuleOperation, url: string, streaming: boolean) {
+async function prepare(operation: ModuleOperation, url: string, streaming: boolean, passive = false) {
   operation = { ...operation, context: captureSecurityContext(operation.context) };
   operation.context.signal?.throwIfAborted();
   await waitForRetirement(operation.projectDir, operation.packagePath);
@@ -345,7 +353,7 @@ async function prepare(operation: ModuleOperation, url: string, streaming: boole
     await waitForExtensionReload(operation.packagePath, operation.context.signal);
   await waitForPolicyTransition(operation.projectDir, operation.packagePath, operation.context.signal);
   operation.context.signal?.throwIfAborted();
-  const slot = runtime(operation);
+  const slot = runtime(operation, passive);
   const resource = findExtensionResource({cwd:operation.projectDir,agentDir,kind:operation.extensionKind,id:operation.extensionId});
   const constraints = resolveExecutionContext({projectDir:operation.projectDir,extensionId:operation.extensionId,extensionKind:operation.extensionKind,
     extensionDataScopes:operation.boundary?.dataScopes??resource?.manifest.dataScopes,extensionInstallationScope:resource?.scope,constraints:operation.context.constraints}).constraints;
@@ -362,7 +370,7 @@ async function prepare(operation: ModuleOperation, url: string, streaming: boole
   const completed = new Promise<void>(resolve => { complete = resolve; });
   const responseDone = new Promise<void>(resolve => { completeResponse = resolve; });
   slot.responseCompletions.set(id, completeResponse);
-  slot.calls.set(id, { context: operation.context, streaming, changed: operation.onResourcesChanged, done, completed, responseDone, complete, release: worker.retain?.() });
+  slot.calls.set(id, { context: operation.context, streaming, passive, changed: operation.onResourcesChanged, done, completed, responseDone, complete, release: worker.retain?.() });
   const abort = () => { void cancelOperation(slot, id); };
   operation.context.signal?.addEventListener("abort", abort, { once: true });
   slot.calls.get(id)!.removeAbort = () => operation.context.signal?.removeEventListener("abort", abort);
@@ -424,7 +432,8 @@ export async function fetchExtensionModule(operation: ModuleOperation, request: 
   // still block reload until their handlers have finished.
   const streaming = operation.mode === "mcp" && (request.method === "GET" || request.method === "POST" &&
     (await request.clone().json().catch(() => undefined))?.method === "subscriptions/listen");
-  const prepared = await prepare(operation, request.url, streaming);
+  const passive = streaming || operation.mode === "mcp" && request.method === "DELETE";
+  const prepared = await prepare(operation, request.url, streaming, passive);
   prepared.slot.responses.add(prepared.id);
   // Preparation already began this operation's lifetime. Transferring it to
   // a response must not erase a lease deadline released while preparing.

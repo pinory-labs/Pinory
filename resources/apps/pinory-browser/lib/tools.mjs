@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BrowserManager } from "./browser-manager.mjs";
+import { fingerprintCanvasIssue } from "./runtime-diagnostics.mjs";
 import { probeCanvasConsistency } from "./canvas-consistency.mjs";
 import { fingerprintVersion, installFingerprintChromium } from "./fingerprint-installer.mjs";
 import { installManagedChromium } from "./managed-chromium.mjs";
@@ -27,7 +28,7 @@ import { probeWorkflowLocator } from "./workflow-runner.mjs";
 import { WORKFLOW_HASH_ALGORITHM } from "./workflow-schema.mjs";
 import { acquireSecretLease, assertSecretBrokerAvailable, createTaskSecretResolver, normalizeSecretField, normalizeSecretRef, redactSensitiveError } from "./secret-broker-client.mjs";
 import { readSecretOrigin } from "./secret-origin.mjs";
-import { deleteAccount, findAccount, getAccount, listAccounts, normalizeAccount, requireAccount, saveAccount } from "./storage.mjs";
+import { deleteAccount, getAccount, listAccounts, normalizeAccount, requireAccount, saveAccount } from "./storage.mjs";
 import {
   exportWorkflowSkill,
   importWorkflowSkill,
@@ -51,6 +52,7 @@ import {
 
 export const manager = new BrowserManager();
 export const jobs = new JobManager();
+const openingSessions = new Set();
 
 const objectSchema = (properties, required = []) => ({ type: "object", additionalProperties: false, properties, ...(required.length ? { required } : {}) });
 const sessionProperty = { type: "string", description: "Browser session name, unique within the calling Agent conversation. Other conversations may reuse the same name." };
@@ -60,7 +62,7 @@ const accountWriteScopeProperty = { type: "string", enum: ["project", "global"],
 const viewportProperty = {
   type: "object",
   additionalProperties: false,
-  description: "固定浏览器窗口尺寸。账号中保存的是默认值，启动参数只覆盖当前浏览器会话。",
+  description: "浏览器窗口尺寸（宽、高），单位为像素。",
   required: ["width", "height"],
   properties: {
     width: { type: "integer", minimum: 320, maximum: 7680 },
@@ -86,7 +88,7 @@ const canonicalWorkflowHashProperty = {
 export const tools = [
   {
     name: "browser_environment",
-      description: "Inspect system Chrome, managed Chromium, fingerprint-chromium, plugin data paths, and active browser sessions.",
+    description: "Diagnose installed browsers, execution paths and live sessions. Use for troubleshooting or finding a specific session; ordinary browser_open does not require this check.",
     inputSchema: objectSchema({})
   },
   {
@@ -137,31 +139,38 @@ export const tools = [
   },
   {
     name: "account_list",
-    description: "List visible browser identities without credentials. Omit accountScope for layered lookup (project first, then global, same ID shown once). An explicit scope lists only that layer.",
-    inputSchema: objectSchema({ accountScope: accountScopeProperty })
+    description: "List configured browser identities for account selection or management. Not a prerequisite for opening a URL: browser_open resolves the configured default. Omit accountScope for project-first layered lookup; an explicit scope lists only that layer.",
+    inputSchema: objectSchema({ accountScope: accountScopeProperty, includeShadowed: { type: "boolean", default: false, description: "Account management only: include same-ID global accounts hidden by a project account." } })
   },
   {
     name: "account_save",
-    description: "Create or update a fixed browser identity, including its persistent default viewport. On fingerprint-chromium 148 for Windows, Canvas spoofing triggered Pixelscan masking detection; disableSpoofing=[canvas] avoids that signal but exposes the real host Canvas across accounts. Proxy credentials may only come from the uppercase environment variable named by proxyRef and are routed through a loopback gateway.",
+    description: "Create or update a fixed browser identity and default viewport. The user independently chooses real runtime GPU/Canvas or seed spoofing; no strategy guarantees website acceptance. fingerprintReference stores a client probe for comparison only, not a rendering override. Proxy credentials come only from the uppercase environment variable named by proxyRef through a loopback gateway.",
     inputSchema: objectSchema({
       accountId: { type: "string" },
       accountScope: accountWriteScopeProperty,
       mode: { type: "string", enum: ["chrome", "fingerprint"] },
       profileName: { type: "string" },
-      fingerprintSeed: { type: "integer", minimum: 0, maximum: 4294967295 },
+      fingerprintSeed: { type: "integer", minimum: 0, maximum: 4294967295, description: "Omit on creation to generate and persist a random seed. Omit on update to preserve the existing identity. Seed search is optional and is not needed to create an account." },
+      fingerprintPlatform: { type: ["string", "null"], enum: ["windows", "linux", "macos", null], description: "Fingerprint identity OS, independent of the execution OS. Null resets to the execution OS; omission preserves an existing value." },
+      hardwareConcurrency: { type: ["integer", "null"], minimum: 1, maximum: 256, description: "Fingerprint CPU core count. Null resets to seed-derived values; omission preserves an existing value." },
       browserPath: { type: "string" },
       proxyServer: { type: "string", description: "Credential-free HTTP, HTTPS, SOCKS4, or SOCKS5 proxy URL." },
       proxyRef: { type: "string", description: "Uppercase environment variable containing an HTTP(S) authenticated proxy URL or a credential-free supported proxy URL. Missing references fail closed." },
       timezone: { type: "string" },
       locale: { type: "string" },
-      gpuMode: { type: "string", enum: ["seed", "real"] },
+      gpuMode: { type: "string", enum: ["seed", "real"], description: "seed uses fingerprint spoofing; real exposes the browser execution machine's actual GPU, which may differ from the visiting client." },
+      fingerprintReference: { type: ["object", "null"], description: "Optional client rendering reference, not an imported GPU/Canvas identity. Omit to preserve, null to clear.", additionalProperties: false,
+        properties: { platform: { type: "string", maxLength: 128 }, capturedAt: { type: "string", maxLength: 32 },
+          canvas: { type: ["object", "null"], additionalProperties: false, properties: { probe: { type: "string", maxLength: 32 }, hash: { type: "string", maxLength: 64 }, length: { type: "integer", minimum: 0, maximum: 1073741824 } }, required: ["probe", "hash", "length"] },
+          webgl: { type: ["object", "null"], additionalProperties: false, properties: { version: { type: "string", maxLength: 256 }, vendor: { type: "string", maxLength: 512 }, renderer: { type: "string", maxLength: 1024 }, extensionCount: { type: "integer", minimum: 0, maximum: 1073741824 }, maxTextureSize: { type: "integer", minimum: 0, maximum: 1073741824 } }, required: ["version", "vendor", "renderer", "extensionCount", "maxTextureSize"] } },
+        required: ["platform", "capturedAt"] },
       interactionMode: { type: "string", enum: ["humanized", "direct"], default: "humanized" },
-      viewport: viewportProperty,
+      viewport: { ...viewportProperty, description: "账号保存的默认窗口尺寸；省略时新账号使用 1920×1080，更新账号保留原值。不调整正在运行的浏览器窗口。" },
       disableSpoofing: {
         type: "array",
         uniqueItems: true,
         items: { type: "string", enum: ["font", "audio", "canvas", "clientrects", "gpu"] },
-        description: "Fingerprint surfaces to leave unmodified. For fingerprint-chromium 148 on Windows, [canvas] avoids observed Pixelscan masking detection but makes accounts on the same host more linkable."
+        description: "Surfaces to leave real on the execution machine. Omit on creation for real Canvas; omit on update to preserve settings. Explicit [] enables Canvas spoofing with a known crash risk in the pinned engine."
       },
       allowedDomains: { type: "array", uniqueItems: true, items: { type: "string" }, description: "Exact hostnames whose subdomains are also allowed. Empty or omitted means unrestricted; use a non-empty list for sensitive accounts. Wildcards, URLs, ports, and top-level suffixes are rejected." },
       confirm: confirmProperty
@@ -174,26 +183,26 @@ export const tools = [
   },
   {
     name: "fingerprint_install",
-    description: `Install fingerprint-chromium ${fingerprintVersion} into the shared runtime with pinned SHA-256 verification. Requires runtime directory write and download permission; confirm=true alone does not grant installation permission.`,
+    description: `Install or update fingerprint-chromium to the App-pinned ${fingerprintVersion} in shared runtime with SHA-256 verification; reuse an already matching program. Requires local mode, runtime write and download permission. Isolated projects cannot install or update through this tool; confirm=true alone grants no permission.`,
     inputSchema: objectSchema({ confirm: confirmProperty }, ["confirm"])
   },
   {
     name: "browser_install",
-    description: "Install managed Chromium into the shared runtime. Requires runtime directory write and download permission; launching an installed browser never installs or updates it.",
+    description: "Explicitly check Google's official Stable channel and install/update Chrome for Testing (Chromium engine) in shared runtime, independently of Playwright. Reuse an already matching program; keep active browser tasks on their original version. Does not update system Google Chrome. Requires local mode, runtime write and download permission; isolated projects cannot install/update. Launch and environment inspection never check updates or download.",
     inputSchema: objectSchema({ confirm: confirmProperty }, ["confirm"])
   },
   {
     name: "browser_launch",
-    description: "Launch an installed browser without downloading or updating it. Repeating the same caller-owned session and settings returns reused=true without navigation; use browser_open to navigate. Settings mismatches fail explicitly. viewport overrides the saved default for this session. Omit accountScope unless the task explicitly selects a storage layer: lookup is project first, then available global data, independent of execution mode. With no accountId or mode, use configured account default. mode=chrome selects configured browserPath, then managed Chromium, then system Chrome/Chromium. Missing programs require an authorized browser_install or fingerprint_install. Use browser_connect with cdpUrl for external browsers.",
+    description: "Launch or share an installed browser without downloading or updating it. Sessions using the same account/Profile share one browser process and own separate tabs. Omit headed and viewport to reuse the running browser's settings; explicit conflicting settings return named differences without restarting other tasks. Repeating the same caller-owned session returns reused=true without navigation; use browser_open to navigate. Omit accountScope unless the task explicitly selects a storage layer: lookup is project first, then available global data, independent of execution mode. With no accountId or mode, use configured account default. mode=chrome selects configured browserPath, then managed Chromium, then system Chrome/Chromium. Missing programs require an authorized browser_install or fingerprint_install. Use browser_connect with cdpUrl for external browsers.",
     inputSchema: objectSchema({
       session: sessionProperty,
       accountId: { type: "string" },
       accountScope: accountScopeProperty,
       mode: { type: "string", enum: ["chrome", "fingerprint"] },
       url: { type: "string" },
-      headed: { type: "boolean", description: "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。Linux/Docker 显式设为 true 时启动会话独立的虚拟桌面，可通过右侧浏览器面板查看和接管。" },
-      interactionMode: { type: "string", enum: ["humanized", "direct"], description: "可省略：沿用账号保存的交互模式，没有账号设置时默认 humanized。显式指定只覆盖本次浏览器会话，不修改账号设置；与有头/无头模式相互独立。" },
-      viewport: viewportProperty,
+      headed: { type: "boolean", description: "省略时优先沿用同 Profile 已运行浏览器的模式；首次启动时 Windows 默认有头，Linux/Docker 按显示环境选择。显式 true/false 为启动要求，与已运行模式冲突时返回具体差异，不关闭其他任务。Linux/Docker 显式 true 启动虚拟桌面，可在浏览器 App 查看和接管。" },
+      interactionMode: { type: "string", enum: ["humanized", "direct"], description: "省略时已有会话保留原模式，新会话沿用账号设置或默认 humanized。显式指定只作用于该逻辑会话；同名已运行会话不允许静默变更。与有头/无头模式相互独立。" },
+      viewport: { ...viewportProperty, description: "进程的固定窗口尺寸。省略时复用同 Profile 已运行进程的尺寸，首次启动使用账号默认值；显式值与已运行尺寸冲突时返回差异，不调整其他任务的窗口。" },
       confirm: confirmProperty
     }, ["session", "confirm"])
   },
@@ -210,7 +219,7 @@ export const tools = [
       timezone: { type: "string" },
       locale: { type: "string" },
       gpuMode: { type: "string", enum: ["seed", "real"] },
-      disableSpoofing: { type: "array", uniqueItems: true, items: { type: "string", enum: ["font", "audio", "canvas", "clientrects", "gpu"] } },
+      disableSpoofing: { type: "array", uniqueItems: true, items: { type: "string", enum: ["font", "audio", "canvas", "clientrects", "gpu"] }, description: "Omit for real Canvas. Explicit [] enables seed-based Canvas spoofing with a known crash risk in the pinned engine." },
       allowedDomains: { type: "array", minItems: 1, uniqueItems: true, items: { type: "string" }, description: "Required exact-host allowlist for this disposable session." },
       url: { type: "string" },
       headed: { type: "boolean", description: "是否使用有头模式；省略时 Windows 默认有头，Linux/Docker 按显示环境自动选择。Linux/Docker 显式设为 true 时启动会话独立的虚拟桌面，可通过右侧浏览器面板查看和接管。" },
@@ -251,8 +260,12 @@ export const tools = [
   },
   {
     name: "browser_open",
-    description: "Navigate the active tab or open a new tab. Prefer visible in-page navigation for normal site workflows; use direct URLs for initial entry, explicit targets, public diagnostics, or recovery. Account domain allowlists are enforced.",
-    inputSchema: objectSchema({ session: sessionProperty, url: { type: "string" }, newTab: { type: "boolean", default: false } }, ["session", "url"])
+    description: "Open a URL in one call. Reuse this caller-owned session, or start it with confirm=true using the configured default account; no environment/account-list preflight. Explicit account/mode never silently switches an existing session. Omit accountScope for project-first lookup. Does not create accounts, install programs or retry failed navigation. Use direct URLs for initial entry or explicit targets; prefer visible in-page navigation within site workflows. Account domain allowlists and manual control remain enforced.",
+    inputSchema: objectSchema({ session: sessionProperty, url: { type: "string" }, newTab: { type: "boolean", default: false },
+      accountId: { type: "string", description: "Optional configured identity for a new session; existing sessions must match." },
+      accountScope: accountScopeProperty, mode: { type: "string", enum: ["chrome", "fingerprint"] },
+      headed: { type: "boolean", description: "New session display policy. true enables the Linux/Docker virtual desktop. A running session keeps its current display policy." },
+      confirm: confirmProperty }, ["session", "url"])
   },
   {
     name: "browser_state",
@@ -515,7 +528,10 @@ export const tools = [
 export async function callTool(name, args = {}, context = {}) {
   if (process.env.PINORY_BROWSER_GLOBAL_ACCOUNTS === "0" && args.accountScope === "global") throw new Error("严格浏览器 Runner 未挂载全局 Profile，只能使用项目账号");
   try {
-    return await callToolImpl(name, args, context);
+    return await manager.withActivity(() => callToolImpl(name, args, context), {
+      session: args.session,
+      touch: !["browser_environment", "browser_state", "browser_events", "browser_job_status", "browser_job_list", "workflow_run_list", "workflow_run_result"].includes(name)
+    });
   } catch (error) {
     throw await enrichToolError(error, { tool: name, args, manager });
   }
@@ -529,18 +545,18 @@ async function callToolImpl(name, args = {}, context = {}) {
       requireConfirmation(args.confirm, "searching fingerprint seeds");
       return args.background === false
         ? await searchFingerprintSeeds(manager, args, context)
-        : jobs.start("fingerprint-seed-search", args, (jobContext) => searchFingerprintSeeds(manager, args, jobContext));
+        : jobs.start("fingerprint-seed-search", args, (jobContext) => manager.withActivity(() => searchFingerprintSeeds(manager, args, jobContext)));
     case "canvas_consistency_probe":
       requireConfirmation(args.confirm, "probing Canvas consistency");
       return args.background === false
         ? await probeCanvasConsistency(manager, args, context)
-        : jobs.start("canvas-consistency-probe", args, (jobContext) => probeCanvasConsistency(manager, args, jobContext));
+        : jobs.start("canvas-consistency-probe", args, (jobContext) => manager.withActivity(() => probeCanvasConsistency(manager, args, jobContext)));
     case "browser_job_status": return jobs.status(args.jobId, Boolean(args.includeResult));
     case "browser_job_list": return jobs.list();
     case "browser_job_cancel":
       requireConfirmation(args.confirm, "cancelling a browser job");
       return jobs.cancel(args.jobId);
-    case "account_list": return listAccounts(args.accountScope).map(withIdentityWarnings);
+    case "account_list": return listAccounts(args.accountScope, args.includeShadowed === true).map(withIdentityWarnings);
     case "account_save":
       requireConfirmation(args.confirm, "saving a browser identity");
       return withIdentityWarnings(saveAccount(args, args.accountScope));
@@ -550,12 +566,12 @@ async function callToolImpl(name, args = {}, context = {}) {
     case "fingerprint_install": return await installFingerprintChromium(args);
     case "browser_install":
       requireConfirmation(args.confirm, "installing managed Chromium");
-      return await installManagedChromium();
+      return await installManagedChromium(args);
     case "browser_launch": {
       requireConfirmation(args.confirm, "launching a browser identity");
       const launchArgs = resolveLaunchArguments(args);
       const result = await manager.launch({ ...launchArgs, signal: context.signal });
-      return withIdentityWarnings(result, launchArgs.accountId ? findAccount(launchArgs.accountId, launchArgs.accountScope) : null);
+      return withIdentityWarnings(result, launchArgs.resolvedAccount);
     }
     case "browser_disposable_launch": {
       requireConfirmation(args.confirm, "launching a disposable browser");
@@ -576,7 +592,7 @@ async function callToolImpl(name, args = {}, context = {}) {
     case "browser_switch_tab": return await manager.switchTab(args.session, args.targetId);
     case "browser_frames": return await manager.frames(args.session);
     case "browser_switch_frame": return await manager.switchFrame(args.session, args.targetId);
-    case "browser_open": return await manager.open(args.session, args.url, Boolean(args.newTab));
+    case "browser_open": return await openBrowser(args, context);
     case "browser_state": return await state(manager, args.session, args.maxElements);
     case "browser_events": return manager.events(args.session, args.drain !== false);
     case "browser_dialog": {
@@ -736,25 +752,57 @@ function resolveProbeStructure(value, definitions, supplied) {
 }
 
 function resolveLaunchArguments(args) {
-  if (args.mode === "chrome" && !args.accountId) return args;
+  const { session, sessionName, sessionOwner, accountId: requestedAccount, accountScope, mode, url, headed, interactionMode, viewport } = args;
+  const launch = { session, sessionName, sessionOwner, accountId: requestedAccount, accountScope, mode, url, headed, interactionMode, viewport };
+  if (mode === "chrome" && !requestedAccount && !accountScope) return launch;
   const accountId = args.accountId ?? "default";
   const account = requireAccount(accountId, args.accountScope);
   return {
-    ...args,
+    ...launch,
     accountId,
     accountScope: account.accountScope,
-    mode: args.mode ?? account.mode,
-    interactionMode: args.interactionMode ?? account.interactionMode ?? "humanized"
+    resolvedAccount: account,
+    mode: args.mode ?? account.mode
   };
+}
+
+async function openBrowser(args, context) {
+  // Navigation is an action, not an idempotent readiness check. Concurrent
+  // requests must not launch twice or unexpectedly navigate the same page.
+  if (openingSessions.has(args.session)) throw Object.assign(new Error("This browser session is already opening a URL; wait for its result before another navigation."), { code: "BROWSER_SESSION_BUSY" });
+  openingSessions.add(args.session);
+  try {
+    context.signal?.throwIfAborted();
+    const runtime = manager.sessions.get(args.session);
+    if (runtime?.starting || runtime?.stopping || manager.launchingSessions.has(args.session)) {
+      throw Object.assign(new Error("This browser session is starting or closing; wait for its lifecycle operation before navigation."), { code: "BROWSER_SESSION_BUSY" });
+    }
+    if (runtime) {
+      if (args.accountId !== undefined && args.accountId !== runtime.accountId
+        || args.accountScope !== undefined && args.accountScope !== runtime.accountScope
+        || args.mode !== undefined && args.mode !== runtime.mode) {
+        throw Object.assign(new Error("The existing browser session uses a different identity or mode; choose a separate session explicitly."), { code: "BROWSER_SESSION_CONFIGURATION_MISMATCH" });
+      }
+      return await manager.open(args.session, args.url, Boolean(args.newTab));
+    }
+    requireConfirmation(args.confirm, "starting a browser to open a URL");
+    const launchArgs = resolveLaunchArguments(args);
+    const result = await manager.launch({ ...launchArgs, signal: context.signal });
+    // A simultaneous explicit browser_launch may have created this session.
+    // Launch reuse deliberately does not navigate, so finish the open here.
+    if (result.reused) return await manager.open(args.session, args.url, Boolean(args.newTab));
+    return withIdentityWarnings({ ...result, started: true }, launchArgs.resolvedAccount);
+  } finally { openingSessions.delete(args.session); }
 }
 
 function withIdentityWarnings(result, account = result) {
   if ((account?.mode ?? result?.mode) !== "fingerprint") return result;
-  const canvasDisabled = account?.disableSpoofing?.includes("canvas") ?? false;
+  const canvasDisabled = account?.disableSpoofing?.includes("canvas") ?? true;
   const warning = canvasDisabled
-    ? "Canvas spoofing is disabled: observed Pixelscan masking detection is avoided, but the real host Canvas can link accounts on this machine."
-    : "Canvas spoofing is enabled: fingerprint-chromium 148 on Windows triggered Pixelscan Masking detected in controlled testing; use disableSpoofing=[canvas] only if the host-linkability tradeoff is acceptable.";
-  return { ...result, warnings: [warning] };
+    ? "Canvas policy: real execution-machine rendering. It may link accounts on the same machine; acceptance depends on the website. Keep or change this user-selected policy explicitly."
+    : "Canvas policy: seed-based spoofing. Some websites detect modified rendering; acceptance depends on the website. Keep or change this user-selected policy explicitly.";
+  const issue = fingerprintCanvasIssue({ mode: "fingerprint", version: result?.browserVersion ?? (account?.browserPath ? undefined : fingerprintVersion), disableSpoofing: account?.disableSpoofing });
+  return { ...result, warnings: [issue ? `${warning} ${issue.message} ${issue.url}` : warning] };
 }
 
 function requireConfirmation(value, action) {

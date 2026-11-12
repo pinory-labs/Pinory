@@ -1,6 +1,20 @@
 import { withFilesystemLock } from "../../../../resources/extension-runtime/runtime-lock.mjs";
 import { prepareSupervisorInstallerCaches, validRuntimeInstallerCacheMount } from "./installer-cache.ts";
 
+/** Linux process identity survives PID reuse; absence is safe, unreadable is not. */
+export function supervisorProcessStart(pid: number | "self", filesystem: { readFileSync(path: string, encoding: "utf8"): string }): string | undefined {
+  try {
+    const stat = filesystem.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const boundary = stat.lastIndexOf(") ");
+    const fields = stat.slice(boundary + 2).trim().split(/\s+/);
+    if (boundary < 0 || !/^\d+$/.test(fields[19] ?? "")) throw new Error("Invalid process identity");
+    return fields[0] === "Z" ? undefined : fields[19];
+  } catch (error) {
+    if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw error;
+  }
+}
+
 /** Executed by the managed Linux Node. Each task gets a kernel-enforced view
  * through bubblewrap; descendants inherit the same mount/network namespace. */
 export function supervisorMountTargetParents(target: string, maskedRoots: string[], exists: (path: string) => boolean): string[] {
@@ -141,6 +155,7 @@ const unavailablePreparedArtifact=${unavailablePreparedArtifact.toString()};
 const withFilesystemLock=${withFilesystemLock.toString()};
 const validRuntimeInstallerCacheMount=${validRuntimeInstallerCacheMount.toString()};
 const prepareSupervisorInstallerCaches=${prepareSupervisorInstallerCaches.toString()};
+const supervisorProcessStart=${supervisorProcessStart.toString()};
 
 function closeSourceDescriptors() {
   for (const fd of [seccompFd, ...sourceFds]) {
@@ -253,11 +268,18 @@ async function configure() {
 async function launch(initial) {
   if (initial.length) queuedInput.push(initial);
   try {
+    const supervisorStart = supervisorProcessStart('self', fs);
+    // Publish before any App code can acquire a resource in its namespace.
+    fs.writeFileSync(file, JSON.stringify({ supervisor: process.pid, supervisorStart }));
     await configure();
     child = cp.spawn('/usr/bin/bwrap', args, { detached: true,
-      stdio: ['pipe', 'inherit', 'inherit', seccompFd, ...sourceFds], env: policy.env });
+      stdio: ['pipe', 'inherit', 'inherit', seccompFd, ...sourceFds],
+      env: { ...policy.env, PINORY_EXECUTION_NAMESPACE: require('node:os').hostname().slice(0, 12) + '-' + id } });
     closeSourceDescriptors();
-    fs.writeFileSync(file, JSON.stringify({ pid: child.pid, supervisor: process.pid }));
+    // A PID is only meaningful in its namespace and may be reused. The task
+    // identity identifies this execution; start ticks verify its supervisor.
+    const childStart = child.pid && supervisorProcessStart(child.pid, fs);
+    fs.writeFileSync(file, JSON.stringify({ ...(childStart ? { pid: child.pid, childStart } : {}), supervisor: process.pid, supervisorStart }));
     if (fs.existsSync(cancel)) return finish(143);
     child.once('error', error => { process.stderr.write(error.message + '\n'); finish(127); });
     child.once('exit', (code, signal) => finish(code ?? (signal ? 128 : 1)));
@@ -313,12 +335,13 @@ process.stdin.resume();
 `;
 
 export const containerTaskCleanup = [
+  `const supervisorProcessStart=${supervisorProcessStart.toString()};`,
   // An unused owner has no mounts or root-owned children. Remove its empty
   // directory in this existing task cleanup, avoiding another Docker/Node start.
   "const nativeOwner=process.argv[2]==='empty-native-owner'?process.argv[1]:undefined;if(nativeOwner){if(!/^[a-f0-9-]{36}$/.test(nativeOwner))throw Error('Invalid native owner');process.on('exit',()=>{try{require('node:fs').rmdirSync('/tmp/pinory-native-owners/'+nativeOwner)}catch(e){if(e.code!=='ENOENT')throw e}})}",
   "const fs=require('node:fs'),id=process.argv[1],dir='/tmp/pinory-tasks',shm='/dev/shm/pinory-tasks/'+id;fs.mkdirSync(dir,{recursive:true});const file=dir+'/'+id+'.json',cancel=dir+'/'+id+'.cancel',done=dir+'/'+id+'.done';if(fs.existsSync(done)){for(const f of [file,cancel,done])try{fs.unlinkSync(f)}catch(e){if(e.code!=='ENOENT')throw e}try{fs.rmSync(shm,{recursive:true,force:true})}catch{}process.exit(0)}fs.writeFileSync(cancel,'');",
   "let p;try{p=JSON.parse(fs.readFileSync(file,'utf8'))}catch(e){if(e.code==='ENOENT')process.exit(0);throw e}",
-  "if(!Number.isInteger(p.pid)||p.pid<2||!Number.isInteger(p.supervisor)||p.supervisor<2)throw Error('Invalid task process');try{process.kill(p.supervisor,'SIGTERM')}catch(e){if(e.code!=='ESRCH')throw e}",
-  "const wait=new Int32Array(new SharedArrayBuffer(4)),deadline=Date.now()+2000;while(!fs.existsSync(done)&&Date.now()<deadline)Atomics.wait(wait,0,0,20);if(!fs.existsSync(done)){try{process.kill(-p.pid,'SIGKILL')}catch(e){if(e.code!=='ESRCH')throw e}try{process.kill(p.supervisor,'SIGKILL')}catch(e){if(e.code!=='ESRCH')throw e}}",
+  "if(!Number.isInteger(p.supervisor)||p.supervisor<2||!/^\\d+$/.test(p.supervisorStart)||(p.pid!==undefined&&(!Number.isInteger(p.pid)||p.pid<2||!/^\\d+$/.test(p.childStart))))throw Error('Invalid task process');const matches=(pid,start)=>pid&&supervisorProcessStart(pid,fs)===start;const signal=(pid,start,kind,group=false)=>{if(matches(pid,start))try{process.kill(group?-pid:pid,kind)}catch(e){if(e.code!=='ESRCH')throw e}};signal(p.supervisor,p.supervisorStart,'SIGTERM');",
+  "const wait=new Int32Array(new SharedArrayBuffer(4)),deadline=Date.now()+2000;while(!fs.existsSync(done)&&Date.now()<deadline&&(matches(p.supervisor,p.supervisorStart)||matches(p.pid,p.childStart)))Atomics.wait(wait,0,0,20);if(!fs.existsSync(done)){signal(p.pid,p.childStart,'SIGKILL',true);signal(p.supervisor,p.supervisorStart,'SIGKILL')}",
   "for(const f of [file,cancel,done])try{fs.unlinkSync(f)}catch(e){if(e.code!=='ENOENT')throw e}try{fs.rmSync(shm,{recursive:true,force:true})}catch{}"
 ].join("");
