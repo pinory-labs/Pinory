@@ -4,6 +4,7 @@ import {
   buildAssistantRenderProjection,
   assistantSnapshotIdentity,
   projectLiveAssistant,
+  reconcileConversationTurnKeys,
   buildConversationTurnProjection,
   formatTurnDuration,
   hasPersistedUserClientMessageIds,
@@ -158,6 +159,35 @@ test("keeps adjacent user turns independent", () => {
   assert.equal(projection.get("a1")?.key, "u1");
   assert.equal(projection.get("a2")?.key, "u2");
   assert.equal(projection.get("a2")?.modelLabel, "fallback");
+});
+
+test("keeps turn state attached when a submitted user message receives its persisted id", () => {
+  const user = message("local-user-1", "user", { clientMessageId: "submitted-1" });
+  const live = buildConversationTurnProjection([user, message("live-assistant", "assistant")]);
+  const saved = buildConversationTurnProjection([
+    { ...user, id: "saved-user", entryId: "saved-user" }, message("saved-assistant", "assistant")
+  ]);
+  assert.equal(live.get("live-assistant")?.key, saved.get("saved-assistant")?.key);
+  const next = buildConversationTurnProjection([
+    { ...user, id: "next-user", clientMessageId: "submitted-2" }, message("next-assistant", "assistant")
+  ]);
+  assert.notEqual(live.get("live-assistant")?.key, next.get("next-assistant")?.key);
+});
+
+test("attaches replayed process choices to history only through the same tool call", () => {
+  const tool = message("replayed-assistant", "assistant", {
+    blocks: [{ type: "toolCall", toolCallId: "read-1", toolName: "read", input: {} }]
+  });
+  const before = [tool];
+  const after = [message("saved-user", "user", { clientMessageId: "submitted-1" }), { ...tool, id: "saved-assistant" }];
+  const previous = buildConversationTurnProjection(before);
+  const next = buildConversationTurnProjection(after);
+  const key = previous.get(tool.id)!.key;
+  assert.deepEqual([...reconcileConversationTurnKeys(before, after, previous, next, [key])], [[key, next.get("saved-assistant")!.key]]);
+  const unrelated = [message("other-user", "user"), message("other-assistant", "assistant", {
+    blocks: [{ type: "toolCall", toolCallId: "read-2", toolName: "read", input: {} }]
+  })];
+  assert.equal(reconcileConversationTurnKeys(before, unrelated, previous, buildConversationTurnProjection(unrelated), [key]).size, 0);
 });
 
 test("keeps a settled assistant tool loop in one rendered bubble", () => {

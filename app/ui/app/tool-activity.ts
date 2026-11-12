@@ -56,7 +56,24 @@ export type ToolActivityItem = {
   hasResult: boolean;
   resultEmpty: boolean;
   expanded: boolean;
+  collaboration?: CollaborationActivity;
 };
+
+export type CollaborationActivity = { callId: string; taskId?: string; agentIds: string[]; keys: string[]; instruction: string };
+
+/** UI-only reference derived from the existing tool call/result, never added to model history. */
+export function collaborationActivity(block: ChatToolCallContent, resultText = ""): CollaborationActivity | undefined {
+  if (block.toolName !== "collaborate" || block.input.action !== "dispatch") return;
+  const assignments = Array.isArray(block.input.assignments) ? block.input.assignments : [];
+  let taskId = typeof block.input.taskId === "string" ? block.input.taskId : undefined;
+  if (!taskId && resultText) {
+    try { const result = JSON.parse(resultText); if (typeof result?.taskId === "string") taskId = result.taskId; } catch { /* Error text remains visible in the ordinary tool panel. */ }
+  }
+  return { callId: block.toolCallId, taskId,
+    keys: assignments.flatMap(item => item && typeof item.key === "string" ? [item.key] : []),
+    agentIds: [...new Set(assignments.flatMap(item => item && typeof item.agentId === "string" ? [item.agentId] : []))],
+    instruction: typeof block.input.instruction === "string" ? block.input.instruction : toolActivityPreview(assignments.map(item => item?.instruction), 120) };
+}
 
 export function toolActivityPreview(input: unknown, maxLength = 120): string {
   const text = previewValue(input, 0).replace(/\s+/g, " ").trim();

@@ -17,8 +17,6 @@ export type SessionListProps = {
   onSessionNameDraftChange: (value: string) => void;
   onApplyRename: () => void;
   onCancelRename: () => void;
-  workSessionCount?: number;
-  onOpenWorkSessions?: (anchor: HTMLButtonElement) => void;
 };
 
 function RenameIcon() {
@@ -40,7 +38,7 @@ export function SessionList(props: SessionListProps) {
         onClick={() => props.onSelect(session.id)}
       >
         {props.deletingSessionId === session.id ? <>
-          <span className="session-delete-text">删除“{session.title}”？</span>
+          <span className="session-delete-text" title="同时停止并删除本会话的分工及专属工作记录；项目文件保留">删除“{session.title}”及其分工？</span>
           <span className="session-inline-actions" onClick={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}>
             <button type="button" onClick={event => { event.stopPropagation(); props.onConfirmDelete(session.id); }}>删除</button>
             <button type="button" onClick={event => { event.stopPropagation(); props.onCancelDelete(); }}>取消</button>
@@ -85,6 +83,5 @@ export function SessionList(props: SessionListProps) {
         </>}
       </div>)}
     </div>
-    {!!props.workSessionCount && <button className="work-sessions-link" type="button" onClick={event => props.onOpenWorkSessions?.(event.currentTarget)}>工作会话</button>}
   </section>;
 }

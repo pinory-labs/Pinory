@@ -20,3 +20,12 @@ test("queued cancellation and errors return capacity without another model run",
   await assert.rejects(limits.run(process.cwd(), new AbortController().signal, async () => { throw new Error("failed model"); }), /failed model/);
   assert.deepEqual(limits.status(), { running: 0, queued: 0 });
 });
+
+test("detached background waits never release the coordinator's lease", async () => {
+  const limits = new AgentWorkLimits(2, 2), signal = new AbortController().signal;
+  await limits.run(process.cwd(), signal, async () => {
+    await limits.detached(() => limits.yieldWhile(async () => { assert.equal(limits.status().running, 1); }));
+    assert.equal(limits.status().running, 1);
+  });
+  assert.equal(limits.status().running, 0);
+});

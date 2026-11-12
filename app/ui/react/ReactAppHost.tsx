@@ -693,7 +693,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
           }
           if (params.name === "pinory.files.read") return result(await request("platform", { action: "files", operation: "read", path: args.path }, requestSignal));
           if (params.name === "pinory.files.locations") return result(await request("platform", { action: "files", operation: "locations" }, requestSignal));
-          if (["pinory.collaboration.start", "pinory.collaboration.read", "pinory.collaboration.dispatch", "pinory.collaboration.cancel"].includes(params.name)) {
+          if (["pinory.collaboration.start", "pinory.collaboration.read", "pinory.collaboration.dispatch", "pinory.collaboration.wait", "pinory.collaboration.cancel"].includes(params.name)) {
             return result(await request("platform", { ...args, action: params.name.slice(7) }, requestSignal));
           }
           if (["pinory.activity.update", "pinory.activity.list", "pinory.activity.read", "pinory.activity.cancel"].includes(params.name)) {

@@ -2,124 +2,145 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CollaborationController, type CollaborationContext, type CollaborationTaskSummary } from "./collaboration-controller.ts";
 import type { CollaborationTask } from "../../shared/collaboration.ts";
-const context = (projectId = "a", view: CollaborationContext["view"] = null): CollaborationContext => ({ projectId, view, sessionId: "s" });
-const summary = { id: "task", sourceProjectId: "a", sourceSessionId: "s", title: "合作", members: [], status: "running" } as unknown as CollaborationTaskSummary;
-const task = { ...summary, branches: [{ sessionId: "work-session" }] } as unknown as CollaborationTask;
+const context = (sessionId = "s", hasActivities = true): CollaborationContext => ({ projectId: "p", agentId: "a", sessionId, hasActivities, agentRunning: false });
+const summary = { id: "task", sourceProjectId: "p", sourceAgentId: "a", sourceSessionId: "s", messageId: "call", status: "running" } as CollaborationTaskSummary;
+const task = { ...summary, branches: [] } as unknown as CollaborationTask;
+const activity = { callId: "call", agentIds: [], keys: ["check"], instruction: "check" };
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 
-test("cooperation renders Agent model preferences as labels for local and API data", async () => {
-  const agents = [{ id: "one", name: "默认", model: { mode: "inherit" as const } },
-    { id: "two", name: "指定", model: { mode: "select" as const, provider: "provider", modelId: "model" } }];
-  for (const supplied of [true, false]) {
-    const controller = new CollaborationController(() => {}, (async () => Response.json({ agents })) as typeof fetch);
-    try {
-      controller.start(); controller.setContext({ ...context("a", "tasks"), ...(supplied ? { agents } : {}) });
-      await flush();
-      assert.deepEqual(controller.getSnapshot().agents.map(agent => agent.modelLabel), ["使用项目默认模型", "provider / model"]);
-    } finally { controller.stop(); }
-  }
-});
-
-test("one context update loads each resource once and unchanged renders do not reload", async () => {
+test("no collaboration makes no requests; current session uses one filtered query and no Agent discovery", async () => {
   const calls: string[] = [];
-  const controller = new CollaborationController(() => {}, (async url => {
-    calls.push(String(url));
-    return Response.json(String(url).includes("/tasks?") ? { tasks: [] } : { agents: [{ id: "a", name: "A" }] });
-  }) as typeof fetch);
-  controller.start(); controller.setContext(context());
-  await controller.refresh(); await flush();
-  assert.equal(calls.length, 2);
-  controller.setContext({ ...context() });
-  await flush(); assert.equal(calls.length, 2);
-  controller.stop();
-});
-
-test("switching Agents on the same project refreshes ownership; more history loads only on request", async () => {
-  const calls: string[] = [];
-  const controller = new CollaborationController(() => {}, (async url => {
-    const target = String(url); calls.push(target);
-    const count = Number(new URL(target, "http://fixture").searchParams.get("limit")) || 64;
-    return Response.json(target.includes("/tasks?") ? { tasks: Array.from({ length: count }, (_, n) => ({ ...summary, id: String(n) })) } : { agents: [] });
-  }) as typeof fetch);
+  const controller = new CollaborationController((async url => { calls.push(String(url)); return Response.json({ tasks: [] }); }) as typeof fetch);
   try {
-    controller.start(); controller.setContext({ ...context("a", "tasks"), agentId: "one" }); await controller.refresh();
-    assert.equal(controller.getSnapshot().tasks.length, 64); assert.equal(controller.getSnapshot().hasMore, true);
-    controller.loadMore(); await controller.refresh(); assert.equal(controller.getSnapshot().tasks.length, 128);
-    controller.setContext({ ...context("a", "tasks"), agentId: "two" }); await controller.refresh();
-    assert.equal(controller.getSnapshot().tasks.length, 64);
-    assert.ok(calls.some(url => url.includes("agentId=two")));
+    controller.start(); controller.setContext(context("s", false)); await flush(); assert.equal(calls.length, 0);
+    controller.setContext(context()); await controller.refresh();
+    assert.equal(calls.length, 1);
+    const query = new URL(calls[0], "http://fixture").searchParams;
+    assert.equal(query.get("sessionId"), "s"); assert.equal(query.get("agentId"), "a");
+    controller.setContext({ ...context() }); await flush(); assert.equal(calls.length, 1);
   } finally { controller.stop(); }
 });
 
-test("project switches abort old requests and discard even late successful responses", async () => {
-  const pending: Array<{ url: string; signal: AbortSignal; respond: (value: Response) => void }> = [];
-  const controller = new CollaborationController(() => {}, ((url, options) => new Promise<Response>(respond => {
-    pending.push({ url: String(url), signal: options!.signal as AbortSignal, respond });
-  })) as typeof fetch);
-  controller.start(); controller.setContext(context("a"));
-  controller.setContext(context("b"));
-  assert.equal(pending.slice(0, 2).every(request => request.signal.aborted), true);
-  for (const request of pending.slice(2)) request.respond(Response.json(request.url.includes("/tasks?") ? { tasks: [] } : { agents: [{ id: "b", name: "B" }] }));
-  await controller.refresh(); await flush();
-  for (const request of pending.slice(0, 2)) request.respond(Response.json(request.url.includes("/tasks?") ? { tasks: [summary] } : { agents: [{ id: "a", name: "A" }] }));
-  await flush();
-  assert.equal(controller.getSnapshot().agents[0].id, "b");
-  assert.deepEqual(controller.getSnapshot().tasks, []);
-  controller.stop();
+test("details are read only on click, then collapse drops them and does not reload the list", async () => {
+  const calls: string[] = [];
+  const controller = new CollaborationController((async url => { calls.push(String(url)); return Response.json(String(url).includes("&id=") ? { task } : { tasks: [summary] }); }) as typeof fetch);
+  try {
+    controller.start(); controller.setContext(context()); await controller.refresh();
+    assert.deepEqual(controller.getSnapshot().details, {}); assert.equal(calls.length, 1);
+    await controller.openActivity(activity);
+    assert.equal(calls.length, 2); assert.equal(controller.getSnapshot().details.call.task?.id, "task");
+    controller.closeDetail("call"); assert.deepEqual(controller.getSnapshot().details, {});
+    await controller.openActivity({ ...activity, taskId: "task" }); assert.equal(calls.length, 3);
+  } finally { controller.stop(); }
 });
 
-
-
-test("delete confirmation dispatches once and late results cannot delete sessions in another project", async () => {
-  let finish!: (value: Response) => void, writes = 0;
-  const deleted: string[][] = [];
-  const controller = new CollaborationController(sessions => deleted.push(sessions), (async (url, options) => {
-    if (options?.method === "POST") { writes++; return new Promise<Response>(resolve => { finish = resolve; }); }
-    return Response.json(String(url).includes("&id=") ? { task } : String(url).includes("/tasks?") ? { tasks: [] } : { agents: [] });
-  }) as typeof fetch);
-  controller.start(); controller.setContext(context("a", "tasks"));
-  await controller.openTask(summary);
-  const deleting = controller.remove(); await controller.remove();
-  assert.equal(writes, 1);
-  controller.setContext(context("b")); finish(Response.json({ ok: true })); await deleting;
-  assert.deepEqual(deleted, []); assert.equal(controller.getSnapshot().busy, false);
-  controller.stop();
+test("a conversation switch aborts old requests and ignores late detail responses", async () => {
+  let respond!: (response: Response) => void;
+  let signal!: AbortSignal;
+  const controller = new CollaborationController((async (url, options) => String(url).includes("&id=")
+    ? new Promise<Response>(resolve => { respond = resolve; signal = options!.signal as AbortSignal; }) : Response.json({ tasks: [] })) as typeof fetch);
+  try {
+    controller.start(); controller.setContext(context()); await controller.refresh();
+    const pending = controller.openActivity({ ...activity, taskId: "task" });
+    controller.setContext(context("other")); assert.equal(signal.aborted, true);
+    respond(Response.json({ task })); await pending;
+    assert.deepEqual(controller.getSnapshot().details, {});
+  } finally { controller.stop(); }
 });
 
-test("polling stops while hidden and on disposal; restarting keeps one active generation", async t => {
+test("record ownership is checked before presenting a detail", async () => {
+  const controller = new CollaborationController((async url => Response.json(String(url).includes("&id=")
+    ? { task: { ...task, sourceSessionId: "other" } } : { tasks: [] })) as typeof fetch);
+  try {
+    controller.start(); controller.setContext(context()); await controller.openActivity({ ...activity, taskId: "task" });
+    assert.equal(controller.getSnapshot().details.call.task, null); assert.match(controller.getSnapshot().details.call.error, /不属于当前会话/);
+  } finally { controller.stop(); }
+});
+
+test("only unfinished visible work polls; closing, hiding, finishing and disposal release reads", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  let reads = 0;
-  const controller = new CollaborationController(() => {}, (async url => {
-    reads++; return Response.json(String(url).includes("/tasks?") ? { tasks: [summary] } : { agents: [] });
-  }) as typeof fetch);
-  controller.start(); controller.setContext(context()); await controller.refresh();
-  controller.setVisible(false); const hiddenReads = reads;
-  t.mock.timers.tick(20_000); await flush(); assert.equal(reads, hiddenReads);
-  controller.setVisible(true); await controller.refresh();
-  controller.stop(); const stoppedReads = reads;
-  t.mock.timers.tick(20_000); await flush(); assert.equal(reads, stoppedReads);
-  controller.start(); controller.setContext(context()); await controller.refresh();
-  assert.equal(reads, stoppedReads + 2);
-  controller.stop();
+  let reads = 0, status = "running";
+  const controller = new CollaborationController((async url => { reads++; return Response.json(String(url).includes("&id=")
+    ? { task: { ...task, status } } : { tasks: [{ ...summary, status }] }); }) as typeof fetch);
+  try {
+    controller.start(); controller.setContext(context()); await controller.refresh(); assert.equal(reads, 1);
+    await controller.openActivity(activity); assert.equal(reads, 2);
+    controller.closeDetail("call"); t.mock.timers.tick(5000); await flush(); assert.equal(reads, 3, "collapsed work only reads summaries");
+    controller.setVisible(false); t.mock.timers.tick(20000); await flush(); assert.equal(reads, 3);
+    controller.setVisible(true); await controller.refresh(); assert.equal(reads, 4);
+    status = "completed"; t.mock.timers.tick(5000); await flush(); assert.equal(reads, 5);
+    t.mock.timers.tick(20000); await flush(); assert.equal(reads, 5, "finished work stops polling");
+    controller.stop(); t.mock.timers.tick(20000); await flush(); assert.equal(reads, 5);
+  } finally { controller.stop(); }
 });
 
-test("age cleanup requires confirmation, sends once with scope and discards results after a switch", async () => {
-  let finish!: (value: Response) => void;
-  const writes: unknown[] = [], deleted: string[][] = [];
-  const controller = new CollaborationController(sessions => deleted.push(sessions), (async (url, options) => {
-    if (options?.method === "POST") { writes.push(JSON.parse(String(options.body))); return new Promise<Response>(resolve => { finish = resolve; }); }
-    return Response.json(String(url).includes("/tasks?") ? { tasks: [] } : { agents: [] });
+test("stopping a branch submits once and late responses cannot affect another conversation", async () => {
+  let respond!: (response: Response) => void, writes = 0;
+  const controller = new CollaborationController((async (url, options) => {
+    if (options?.method === "POST") { writes++; return new Promise<Response>(resolve => { respond = resolve; }); }
+    return Response.json(String(url).includes("&id=") ? { task } : { tasks: [summary] });
   }) as typeof fetch);
-  controller.start(); controller.setContext({ ...context("a", "tasks"), agentId: "one" });
-  await controller.cleanup(); assert.equal(writes.length, 0);
-  controller.setConfirmCleanup(true); controller.setCleanupDays("0"); await controller.cleanup(); assert.equal(writes.length, 0);
-  controller.setCleanupDays("45"); const pending = controller.cleanup(); await controller.cleanup();
-  assert.deepEqual(writes, [{ projectId: "a", action: "cleanup", days: 45, agentId: "one" }]);
-  finish(Response.json({ deleted: 1, sessionIds: ["work"], failed: [] })); await pending;
-  assert.deepEqual(deleted, [["work"]]); assert.equal(controller.getSnapshot().busy, false);
-  controller.setAll(true); await controller.refresh(); controller.setConfirmCleanup(true);
-  const stale = controller.cleanup(); controller.setContext(context("b"));
-  finish(Response.json({ deleted: 1, sessionIds: ["stale"], failed: [] })); await stale;
-  assert.deepEqual(deleted, [["work"]]); assert.equal(controller.getSnapshot().cleanupNotice, "");
-  controller.stop();
+  try {
+    controller.start(); controller.setContext(context()); await controller.refresh(); await controller.openActivity(activity);
+    const pending = controller.cancel("call", "branch"); await controller.cancel("call", "branch"); assert.equal(writes, 1);
+    controller.setContext(context("other")); respond(Response.json({ task })); await pending;
+    assert.deepEqual(controller.getSnapshot().details, {}); assert.equal(controller.getSnapshot().busy, false);
+  } finally { controller.stop(); }
+});
+
+test("several expanded calls keep independent records; collapse aborts only that detail", async () => {
+  let late!: (response: Response) => void, signal!: AbortSignal;
+  const controller = new CollaborationController((async (url, options) => {
+    const id = new URL(String(url), "http://fixture").searchParams.get("id");
+    if (id === "slow") return new Promise<Response>(resolve => { late = resolve; signal = options!.signal as AbortSignal; });
+    return Response.json(id ? { task: { ...task, id } } : { tasks: [] });
+  }) as typeof fetch);
+  try {
+    controller.start(); controller.setContext(context()); await controller.refresh();
+    await controller.openActivity({ ...activity, taskId: "one" });
+    const pending = controller.openActivity({ ...activity, callId: "second", taskId: "slow" });
+    controller.closeDetail("second"); assert.equal(signal.aborted, true);
+    late(Response.json({ task: { ...task, id: "slow" } })); await pending;
+    assert.equal(controller.getSnapshot().details.call.task?.id, "one");
+    assert.equal(controller.getSnapshot().details.second, undefined);
+    await controller.openActivity({ ...activity, callId: "second", taskId: "two" });
+    assert.equal(controller.getSnapshot().details.call.task?.id, "one");
+    assert.equal(controller.getSnapshot().details.second.task?.id, "two");
+  } finally { controller.stop(); }
+});
+
+test("expanded work refreshes through the shared timer and stops after the final record", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reads = 0, status = "running";
+  const controller = new CollaborationController((async url => {
+    reads++;
+    return Response.json(String(url).includes("&id=") ? { task: { ...task, status } } : { tasks: [{ ...summary, status }] });
+  }) as typeof fetch);
+  try {
+    controller.start(); controller.setContext(context()); await controller.refresh(); await controller.openActivity(activity);
+    assert.equal(reads, 2); assert.equal(controller.getSnapshot().details.call.revision, 1);
+    t.mock.timers.tick(5000); await flush(); assert.equal(reads, 4);
+    assert.equal(controller.getSnapshot().details.call.revision, 2);
+    status = "completed"; t.mock.timers.tick(5000); await flush();
+    assert.equal(reads, 6); assert.equal(controller.getSnapshot().details.call.task?.status, "completed");
+    t.mock.timers.tick(20000); await flush(); assert.equal(reads, 6);
+  } finally { controller.stop(); }
+});
+
+test("hiding an unfinished first detail cancels the read and reopening resumes it without a stale loading state", async () => {
+  let late!: (response: Response) => void, signal!: AbortSignal, detailReads = 0;
+  const controller = new CollaborationController((async (url, options) => {
+    if (!String(url).includes("&id=")) return Response.json({ tasks: [summary] });
+    if (++detailReads > 1) return Response.json({ task });
+    return new Promise<Response>(resolve => { late = resolve; signal = options!.signal as AbortSignal; });
+  }) as typeof fetch);
+  try {
+    controller.start(); controller.setContext(context()); await controller.refresh();
+    const pending = controller.openActivity(activity); controller.setVisible(false);
+    assert.equal(signal.aborted, true); assert.equal(controller.getSnapshot().details.call.loading, false);
+    late(Response.json({ task: { ...task, id: "stale" } })); await pending;
+    assert.equal(controller.getSnapshot().details.call.task, null);
+    controller.setVisible(true); await controller.refresh();
+    assert.equal(controller.getSnapshot().details.call.task?.id, "task"); assert.equal(detailReads, 2);
+  } finally { controller.stop(); }
 });

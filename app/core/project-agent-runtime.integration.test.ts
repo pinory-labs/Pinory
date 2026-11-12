@@ -44,12 +44,14 @@ test("native Pi runtimes, streams and cooperation use separate Agent identities 
     assert.ok(prompts.every(prompt => !(prompt.includes("身份甲") && prompt.includes("身份乙"))), "Other Agent instructions never enter this Agent's request");
     const manager = new CollaborationManager(), caller = { projectId: project.id, agentId: first, sessionId: "same-runtime-id", source: { kind: "agent" as const, id: "project-agent" } };
     const task = await manager.create(caller, { agents: [{ agentId: other.id }] }, "runtime-task", "核对资料");
-    const result = await manager.dispatch(task.id, caller, [{ key: "check", agentId: other.id, instruction: "报告核对结果", resources: ["共同资料.txt"] }]);
+    await manager.dispatch(task.id, caller, [{ key: "check", agentId: other.id, instruction: "报告核对结果", resources: ["共同资料.txt"] }]);
+    const result = await manager.wait(task.id, caller);
     assert.equal(result.status, "completed", JSON.stringify(result)); assert.equal(result.results[0].agentId, other.id); assert.ok(result.results[0].usage.requests > 0);
     assert.equal(provider.requests.length, 3, "Status and identity operations must not call a model");
     await inProjectAgent(root, other.id, async () => assert.equal(listSessions(project.id).length, 1, "Cooperation work does not flood the ordinary conversation list"));
     const own = await manager.create(caller, { agents: [{ agentId: first }] }, "self-runtime-task", "另开临时工作会话");
-    const ownResult = await manager.dispatch(own.id, caller, [{ key: "check", agentId: first, instruction: "独立核对并报告" }]);
+    await manager.dispatch(own.id, caller, [{ key: "check", agentId: first, instruction: "独立核对并报告" }]);
+    const ownResult = await manager.wait(own.id, caller);
     assert.equal(ownResult.status, "completed");
     const ownSession = manager.read(own.id, project.id).branches[0].sessionId;
     assert.notEqual(ownSession, caller.sessionId);
@@ -66,16 +68,18 @@ test("native Pi runtimes, streams and cooperation use separate Agent identities 
     // Exercise the exact tool entry used by 小白, not just the manager API.
     await inProjectAgent(root, first, async () => {
       const tools=new Map<string,any>();
-      collaborationTools({registerTool:(tool:any)=>tools.set(tool.name,tool)} as any);
+      collaborationTools({on:()=>()=>{},registerTool:(tool:any)=>tools.set(tool.name,tool)} as any);
       const invoke=async(id:string,args:any)=>{
         const result=await tools.get("collaborate").execute(id,args,new AbortController().signal,()=>{},{cwd:root,sessionManager:{getSessionId:()=>caller.sessionId}});
         return JSON.parse(result.content[0].text);
       };
       const requestedResult=await invoke("native-tool-other",{action:"dispatch",assignments:[{key:"review",agentId:other.id,instruction:"报告工作完成"}]});
-      assert.equal(requestedResult.status,"completed",JSON.stringify(requestedResult));
+      assert.ok(requestedResult.branches.length);
+      await invoke("native-tool-other-wait",{action:"wait",taskId:requestedResult.taskId});
       const direct=await invoke("native-tool-direct",{action:"dispatch",assignments:[{key:"self",instruction:"直接派发给自己的临时会话"}]});
-      assert.equal(direct.status,"completed",JSON.stringify(direct));
-      assert.equal(direct.results[0].agentId,first);
+      assert.ok(direct.branches.length);
+      const finished=await invoke("native-tool-direct-wait",{action:"wait",taskId:direct.taskId});
+      assert.equal(finished.status,"completed"); assert.equal(finished.results[0].agentId,first);
       assert.equal(provider.requests.length,6,"Each work assignment makes exactly one model call; no selector or planning inference");
       const {collaborationManager}=await import("./collaboration.ts");
       await collaborationManager.remove(requestedResult.taskId,undefined,project.id);

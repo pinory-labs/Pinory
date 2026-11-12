@@ -11,6 +11,7 @@ const methods:Record<string,Handler>={
   "collaboration.start":(api,value)=>api.collaboration.start(value),
   "collaboration.read":(api,value)=>api.collaboration.read(value.taskId),
   "collaboration.dispatch":(api,value)=>api.collaboration.dispatch(value.taskId,value.assignments),
+  "collaboration.wait":(api,value)=>api.collaboration.wait(value.taskId,value.branchIds),
   "collaboration.cancel":(api,value)=>api.collaboration.cancel(value.taskId,value.branchId),
   "platform.capabilities":(api)=>api.capabilities(),
   "activity.list":(api)=>api.activity.list(),

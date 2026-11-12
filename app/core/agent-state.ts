@@ -22,6 +22,7 @@ export function agentStateAt(directory: string): DatabaseSync {
     CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,status TEXT NOT NULL,updated_at INTEGER NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload))) STRICT;
     CREATE INDEX IF NOT EXISTS tasks_owner ON tasks(agent_id,status,updated_at DESC,id);
     CREATE INDEX IF NOT EXISTS tasks_retirement ON tasks(status,updated_at,id);
+    CREATE INDEX IF NOT EXISTS tasks_session ON tasks(agent_id,json_extract(payload,'$.sourceSessionId'),updated_at DESC,id);
     CREATE TABLE IF NOT EXISTS artifacts(task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,branch_id TEXT PRIMARY KEY,text TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS bindings(identity TEXT PRIMARY KEY,agent_id TEXT NOT NULL,session_id TEXT NOT NULL,initialized INTEGER NOT NULL CHECK(initialized IN(0,1))) STRICT;
     CREATE TABLE IF NOT EXISTS session_index(agent_id TEXT NOT NULL,session_id TEXT NOT NULL,kind TEXT NOT NULL,owner TEXT NOT NULL,PRIMARY KEY(agent_id,session_id)) STRICT;

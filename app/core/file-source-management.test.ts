@@ -74,7 +74,7 @@ test('any extension uses the same sharing grant and save or browse also requires
   writeFileSync(join(root,'report.txt'),'original');
   t.after(()=>{clearSecurityRuntime(root);closeAgentStates();deleteProject(project.id,'keepData');rmSync(root,{recursive:true,force:true});});
   const owner={kind:'app' as const,id:'ordinary-app'},api=createExtensionHostApi({extensionId:owner.id,extensionKind:owner.kind,cwd:root});
-  const tools:any[]=[];collaborationTools({registerTool:(tool:unknown)=>tools.push(tool)} as never);
+  const tools:any[]=[];collaborationTools({on:()=>()=>{},registerTool:(tool:unknown)=>tools.push(tool)} as never);
   const shareTool=tools.find(tool=>tool.name==='workspace_share');
   const delegated=(input:unknown)=>withSecurityContext({projectDir:root,chain:[owner]},()=>shareTool.execute('delegated-query',input,new AbortController().signal,undefined,{cwd:root}));
   setSourcePermission(root,owner,'file-sharing','deny');

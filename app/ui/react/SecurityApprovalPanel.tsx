@@ -126,14 +126,14 @@ export function SecurityApprovalPanel(props: SecurityApprovalPanelProps) {
 
   if (props.pendingOnly && !props.approvals.length && !props.notice) return null;
   return <section className={`security-approval-panel${props.pendingOnly ? " chat-approvals" : ""}${expanded ? " expanded" : ""}`} aria-label="等待你确认">
-    {props.approvals.length > 0 && selected && <div className="approval-notice">
+    {props.approvals.length > 0 && selected && <button type="button" className="approval-notice" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
       <span className="approval-dot" aria-hidden="true" />
-      <div className="approval-notice-text" role="status">
+      <span className="approval-notice-text" role="status">
         <strong>等待确认 <span className="security-count">{props.approvals.length}</span></strong>
         <span title={`${sourceLabel(selected.request, props.approvals, props.plugins)} · ${actionLabel(selected.request)}`}>{sourceLabel(selected.request, props.approvals, props.plugins)} · {actionLabel(selected.request)}</span>
-      </div>
-      <button type="button" className="security-text-button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "收起" : "查看"}</button>
-    </div>}
+      </span>
+      <span className="security-text-button">{expanded ? "收起" : "查看"}</span>
+    </button>}
     {props.notice && <div className="approval-status approval-expired" role="status">
       <span>{props.notice}</span>
       <button type="button" className="security-text-button" aria-label="关闭审批提示" onClick={props.onDismissNotice}>关闭</button>

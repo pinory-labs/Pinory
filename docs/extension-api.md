@@ -17,7 +17,7 @@
 | 流上传 | `files.upload`；HTTP `POST /v1/files/upload` | 有背压的二进制文件创建、进度由调用方自行展示、可取消 | 本地默认不限；可信单次上传策略、原子不覆盖、每 Worker/HTTP 网关最多 8 个活动流；不是大文件下载/覆盖接口 |
 | 路径 | `files.path`、Node `path`/`paths` | 项目、自有数据及已接受共享的稳定引用与当前执行路径转换 | Docker绑定Worker惰性取得原生来源视图；隔离HTTP未绑定此能力，明确失败；原生路径不持久化，见[文件来源](file-sources.md) |
 | Agent | `agent.list/capture/release/start/read/cancel` | 获取当前项目 Agent、发起工作、获取状态和取消 | 工作及来源绑定项目和扩展，不自动继承当前浏览器所选 Agent |
-| 合作 | `collaboration.start/read/dispatch/cancel` | 在同项目登记、派发、查看和取消分工 | Host API 的 start 与 dispatch 是生命周期接口；Agent 工具只需 dispatch；不提供跨项目 Agent 协作 |
+| 合作 | `collaboration.start/read/dispatch/wait/cancel` | 在同项目登记、派发、查看和取消分工 | Host API 的 start 与 dispatch 是生命周期接口；Agent 工具只需 dispatch；不提供跨项目 Agent 协作 |
 | 模型 | `ai.capture/generate/fork` | 捕获或复用会话上下文快照、模型推理、增量文本与用量 | 有模型及调用授权；不是任意读取提供商密钥的接口 |
 | 活动 | `activity.update/list/markRead/cancel` | 上报自己的工作状态、进度、用户取消 | 按项目和扩展归属，不能操作其他扩展的活动 |
 | 后台 | `background.schedule/cancel/bindAccount/unbindAccount`；Node 另有服务句柄 | 注册计划、取消、绑定账户；Node 管理持续服务 | 后台须启用；执行和资源回收有独立生命周期 |
@@ -39,7 +39,7 @@
 | 布局和外观 | `requestDisplayMode`、主题变量、`setBackHandler` | 显示模式、返回操作、可选主题对接；不共享宿主 React 实例 |
 | 自己的业务接口 | `httpUrl` 与 SDK 请求 | 访问该 App 声明的业务后端，不是任意宿主管理接口 |
 | Agent | `compose/ask/startAgent/captureAgent/readWork/subscribeWork/waitWork/cancelWork/openAgent` | 往输入框填内容、发起/跟踪工作、打开会话；是否实际调用模型按对应操作决定 |
-| 项目合作 | `startCollaboration/readCollaboration/dispatchCollaboration/cancelCollaboration` | 本项目内工作分工生命周期 |
+| 项目合作 | `startCollaboration/readCollaboration/dispatchCollaboration/waitCollaboration/cancelCollaboration` | 本项目内工作分工生命周期 |
 | 文件与来源 | `openFile/fileLocations/openDocument/readFile/saveFile/saveFileAs` | 文件选择、已接受共享位置及来源身份、打开原件、读取、保存；可选 `fileSourcesChanged` 回调通知来源登记变化 |
 | App 间交接 | `shareFile/openApp/launch/shareApp/installApp` | 按宿主流程交接文件、打开或分享 App；文件交接和长期共享原件不是同一概念 |
 | 状态 | `updateActivity/listActivity/markActivityRead/cancelActivity`、`dirty` | 上报活动与未保存状态 |

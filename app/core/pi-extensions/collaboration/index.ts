@@ -13,6 +13,7 @@ import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 
 import { listProjectAgents } from "../../project-agents.ts";
 import { currentProjectAgent } from "../../agent-context.ts";
+import { installCollaborationLifecycle, type CollaborationReceipt } from "./lifecycle.ts";
 
 export function workspaceReadPage(result: unknown, offset = 0) {
   if (result && typeof result==='object' && 'entries' in result && Array.isArray(result.entries)) {
@@ -44,15 +45,16 @@ function workspaceIdentity(): Partial<ExecutionRequest> {
 
 /** Static schemas preserve each native Pi session's cache prefix. Task IDs live in messages. */
 export default function collaborationTools(pi: ExtensionAPI) {
-  pi.registerTool({ name:"collaborate",label:"Agent 合作",description:"Delegate work to registered Agents in this project directly from conversation or a Skill; no manual participant selection is needed. list returns currentAgent and other agents. Use currentAgent.agentId to open a separate temporary work session with your own configuration. All members share the project root; resources are optional relative file references, never copies or temporary shares. dispatch starts work immediately and creates a task when taskId is omitted; omit assignment.agentId to use currentAgent. Always use returned taskId for follow-ups. Use agents and agentId, not target projects. Independent assignments run in parallel, dependencies wait without a model slot; follow-ups reuse a dedicated work session. Stable keys are idempotent. read/list/artifact/cancel do not invoke models. No nested delegation. App/plugin provenance and read-only constraints remain enforced.",
-    parameters:Type.Object({action:Type.Union([Type.Literal("list"),Type.Literal("read"),Type.Literal("dispatch"),Type.Literal("artifact"),Type.Literal("cancel")]),taskId:Type.Optional(Type.String()),branchId:Type.Optional(Type.String()),offset:Type.Optional(Type.Number()),instruction:Type.Optional(Type.String()),assignments:Type.Optional(Type.Array(Type.Object({key:Type.String(),agentId:Type.Optional(Type.String()),instruction:Type.String(),dependsOn:Type.Optional(Type.Array(Type.String())),continueBranchId:Type.Optional(Type.String()),resources:Type.Optional(Type.Array(Type.String(),{maxItems:16}))}),{maxItems:8}))}),
+  installCollaborationLifecycle(pi);
+  pi.registerTool({ name:"collaborate",label:"Agent 合作",description:"Delegate work to registered Agents in this project directly from conversation or a Skill; no manual participant selection is needed. list returns currentAgent and other agents. Use currentAgent.agentId to open a separate temporary work session with your own configuration. All members share the project root; resources are optional relative file references, never copies or temporary shares. dispatch accepts work and returns immediately so you can continue independent steps; wait only when a following step needs results. Pi collects outstanding results before this run settles; do not poll read/list. dispatch creates a task when taskId is omitted; omit assignment.agentId to use currentAgent. Always use returned taskId for follow-ups. Use agents and agentId, not target projects. Independent assignments run in parallel, dependencies wait without a model slot; follow-ups reuse a dedicated work session. Stable keys are idempotent. read/list/artifact/cancel do not invoke models. No nested delegation. App/plugin provenance and read-only constraints remain enforced.",
+    parameters:Type.Object({action:Type.Union([Type.Literal("list"),Type.Literal("read"),Type.Literal("dispatch"),Type.Literal("wait"),Type.Literal("artifact"),Type.Literal("cancel")]),taskId:Type.Optional(Type.String()),branchId:Type.Optional(Type.String()),offset:Type.Optional(Type.Number()),instruction:Type.Optional(Type.String()),assignments:Type.Optional(Type.Array(Type.Object({key:Type.String(),agentId:Type.Optional(Type.String()),instruction:Type.String(),dependsOn:Type.Optional(Type.Array(Type.String())),continueBranchId:Type.Optional(Type.String()),resources:Type.Optional(Type.Array(Type.String(),{maxItems:16}))}),{maxItems:8}))}),
     async execute(_id,args,signal,_update,context){
       const project=listProjects().find(p=>canonicalPath(p.path)===canonicalPath(context.cwd));if(!project)throw new Error("项目不存在");
       const origin=[...(currentSecurityContext()?.chain??[])].reverse().find(p=>p.kind==='app'||p.kind==='plugin');
       const resource=origin?findExtensionResource({cwd:project.path,agentDir,kind:origin.kind as 'app'|'plugin',id:origin.id}):undefined;
       if(origin&&!resource)throw new Error("协作来源已停用");
       const caller={projectId:project.id,agentId:currentProjectAgent(project.path)?.agentId,sessionId:context.sessionManager.getSessionId(),source:origin?{kind:origin.kind as 'app'|'plugin',id:origin.id}:{kind:"agent" as const,id:"project-agent"},installation:resource?.path};
-      let value:unknown;
+      let value:unknown, receipt: CollaborationReceipt | undefined;
       const self = caller.agentId ?? currentProjectAgent(project.path)?.agentId;
       if (!self) throw new Error("当前 Agent 身份不可用");
       if(args.action==="list"){const agents=listProjectAgents(project.path),self=agents.find(agent=>agent.id===(caller.agentId??currentProjectAgent(project.path)?.agentId));value={tasks:collaborationManager.list(project.id).filter(t=>t.sourceSessionId===caller.sessionId&&t.source.kind===caller.source.kind&&t.source.id===caller.source.id).slice(0,16).map(t=>({id:t.id,title:t.title,status:t.status,members:t.members})),currentAgent:self?{agentId:self.id,name:self.name}:undefined,agents:agents.filter(a=>a.id!==self?.id).map(a=>({agentId:a.id,name:a.name,description:a.description})),permission:cooperationDecision(caller).effect};}
@@ -63,9 +65,18 @@ export default function collaborationTools(pi: ExtensionAPI) {
           ? await collaborationManager.create(caller,{agents:[...new Set(assignments.map(a=>a.agentId))].map(agentId=>({agentId}))},_id,args.instruction??assignments[0]!.instruction)
           : collaborationManager.read(args.taskId ?? "",project.id);
         collaborationManager.assertCaller(task,caller);
-        value=args.action==="dispatch"?await collaborationManager.dispatch(task.id,caller,assignments,signal):args.action==="cancel"?collaborationManager.cancel(task.id,args.branchId):args.action==="artifact"?collaborationManager.artifact(task.id,args.branchId??"",args.offset):collaborationManager.summary(task.id,args.offset);
+        if (args.action === "dispatch") {
+          const accepted = await collaborationManager.dispatch(task.id,caller,assignments,signal);
+          value = accepted; receipt = { taskId: task.id, sessionId: caller.sessionId, accepted: accepted.branches.map(branch => branch.branchId) };
+        } else if (args.action === "wait") {
+          const result = await collaborationManager.wait(task.id,caller,args.branchId ? [args.branchId] : undefined,signal);
+          value = result; receipt = { taskId: task.id, sessionId: caller.sessionId, delivered: result.results.map(branch => branch.branchId) };
+        } else if (args.action === "read") {
+          const result = collaborationManager.summary(task.id,args.offset); value = result;
+          receipt = { taskId: task.id, sessionId: caller.sessionId, delivered: result.branches.filter(branch => !["queued","running"].includes(branch.status)).map(branch => branch.id) };
+        } else value=args.action==="cancel"?collaborationManager.cancel(task.id,args.branchId):collaborationManager.artifact(task.id,args.branchId??"",args.offset);
       }
-      return{content:[{type:"text",text:JSON.stringify(value)}],details:{}};
+      return{content:[{type:"text",text:JSON.stringify(value)}],details:receipt?{collaboration:receipt}:{}};
     }
   });
   pi.registerTool({name:"workspace_read",label:"工作资源",description:"List approved shared locations, list files, or read a bounded text page and version. Project paths are relative to the current project root. For shared originals preserve the pinory-share:// reference returned by locations/list; never substitute a same-named local file. Use nextOffset for more text. A shared resource grants no access to neighbors. Use workspace_commit with the returned version to update an original without overwriting another writer.",parameters:Type.Object({action:Type.Union([Type.Literal("locations"),Type.Literal("list"),Type.Literal("read")]),path:Type.Optional(Type.String()),offset:Type.Optional(Type.Integer({minimum:0}))}),async execute(_id,args,_signal,_update,context){const result=workspaceReadPage(await workspaceFiles(context.cwd,args,undefined,workspaceIdentity()),args.offset);return{content:[{type:"text",text:JSON.stringify(result)}],details:{}};}});

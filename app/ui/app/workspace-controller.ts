@@ -32,7 +32,7 @@ import { shouldExpandComposer } from "./composer-layout";
 import { thinkingLevels } from "./constants";
 import { ConversationEventsController } from "./conversation-events-controller.ts";
 import { createConversationScroll } from './conversation-scroll';
-import { assistantSnapshotIdentity,buildAssistantRenderProjection,buildConversationTurnProjection,formatTurnDuration,isSettledMessagePageReady,persistedUserEntryId,projectLiveAssistant,unpersistedUserClientMessageIds,type AssistantRenderProjection,type ConversationTurnMeta } from "./conversation-turn";
+import { assistantSnapshotIdentity,buildAssistantRenderProjection,buildConversationTurnProjection,formatTurnDuration,isSettledMessagePageReady,persistedUserEntryId,projectLiveAssistant,reconcileConversationTurnKeys,unpersistedUserClientMessageIds,type AssistantRenderProjection,type ConversationTurnMeta } from "./conversation-turn";
 import type { ConversationBlockView,ConversationItemView,ConversationMessageView } from "./conversation-view";
 import { conversationPartPageSize,fullConversationPartBudget,fullyRenderedRecentTurnCount,idsOutsideRecentTurns,selectRecentConversationTurns } from "./conversation-window";
 import { mergeConfigPanelPatch,type ExtensionConfigField as PluginSchemaField } from "./extension-config";
@@ -64,7 +64,7 @@ import { assistantSpeechText as extractAssistantSpeechText } from "./speech-text
 import { StreamingTextProjection } from "./streaming-text-projection";
 import { applyDocumentTheme,persistThemePreference,readThemePreference } from "./theme-preference";
 import { estimateTokenBreakdown } from "./token-breakdown";
-import { assistantConversationPartCount,assistantFinalReplyBlocks,buildAssistantTurnProcessLayout,displayToolActivityName,groupAssistantDisplayBlocks,shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems,toolActivityPreview,toolActivityStatus,type AssistantDisplayItem,type AssistantProcessViewEntry,type AssistantTurnProcessLayout,type ToolActivityItem,type ToolActivityState } from "./tool-activity";
+import { assistantConversationPartCount,assistantFinalReplyBlocks,buildAssistantTurnProcessLayout,collaborationActivity,displayToolActivityName,groupAssistantDisplayBlocks,shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems,toolActivityPreview,toolActivityStatus,type AssistantDisplayItem,type AssistantProcessViewEntry,type AssistantTurnProcessLayout,type ToolActivityItem,type ToolActivityState } from "./tool-activity";
 import type { AgentHealth,AgentState,AppDefinition,Attachment,BootstrapData,CapabilityItem,ChatMessage,ChatMessageBlock,ChatMessageContent,ChatMessageUsage,ConfigSummary,DialogKey,ForkMessage,GitReviewSummary,McpServerConfig,MessagePage,Model,PreparedCapability,Project,ProjectFile,PromptFile,ResourceImportKind,ResourceImportPreview,ResourceImportScope,ResourceItem,Session,SessionStats,SessionTreeNode,SettingsPageKey,SkillItem,ThinkingLevelId,ThinkingLevelMap,ToolEntry,TopPanelKey } from "./types";
 import { hasDraggedFiles,prepareAttachmentFileForUpload,readAttachmentUploadError,readFileAsBase64 } from './workspace-attachments';
 import { downloadBlob,readDownloadFileName } from './workspace-downloads';
@@ -303,6 +303,7 @@ isStreaming: (false) as boolean,
 isSubmittingPrompt: (false) as boolean,
 isStoppingGeneration: (false) as boolean,
 expandedCompletedProcessTurns: ({}) as Record<string, boolean>,
+expandedAssistantProcessGroups: ({}) as Record<string, boolean>,
 completedTurnDurations: ({}) as Record<string, number>,
 streamState: ({ isStreaming: false, streamingMessage: null }) as StreamingState,
 streamStartedAt: (null) as number | null,
@@ -339,13 +340,10 @@ initialMessageScrollDone: (false) as boolean,
 isPreservingMessageScroll: (false) as boolean,
 conversationPartBudget: (fullConversationPartBudget),
 draft: ("") as string,
-collaborationView: (null) as "tasks"|null,
-collaborationRecords: (0),
-collaborationTrigger: (null) as HTMLButtonElement | null,
 isDraftComposing: (false) as boolean,
 lastDraftCompositionEndAt: (0),
 agentHealth: (null) as AgentHealth | null
-}, {streamState: observableRef,eventSource: observableRef,messageList: observableRef,messageContent: observableRef,collaborationTrigger: observableRef});
+}, {streamState: observableRef,eventSource: observableRef,messageList: observableRef,messageContent: observableRef});
 const modelController = createModelSettingsController({lifecycle,workspace,canEditGlobalModels:()=>canEditGlobalModels.get(),canLeaveSettingsPage,loadModels,loadRuntimeState,loadConfigSummary,wait});
 const {modelSettings, isChatModelConfigDirty, isCapabilityModelConfigDirty, cancelModelProviderNavigation, isThinkingLevelAvailable, loadModelsConfig, resetModelSettingsDrafts, openCapabilityModelManager, activeCapabilityKind, isExecutableCapabilityKind, setCapabilityToolEnabled, saveCapabilityModels, setCapabilityDefaultModel, visibleProviderTreeItems, modelConfigReadOnly, selectedModelProviderSource, standaloneCapabilityNodes, defaultChatModelOptions, filteredFetchedProviderModels, selectedModelConnection, selectedModelCapabilityState, selectedModelAvailability, activeChatProviderKey, activeCapabilityGroup, activeCapabilityLabel, activeCapabilityDescription, selectedCapabilityModel, providerSupportsChat, capabilityProviderOptions, capabilityQuickItems, modelSaveFeedback, selectedProviderAuth, modelAuthProviderId, modelAuthEvents, selectedModelDraft, selectedModelInputCounting, selectedModelUsesOpenAICompat, selectedModelUsesOpenAICompletions, selectedModelThinkingSummary, selectedFetchedModelCount, selectedProviderDisplayName, addManualModel, changeModelConfigScope, providerCapabilityNodes, matchesModelFilter, selectProviderCapability, handleAddProviderCapability, openModelDefaults, selectFilteredFetchedModels, applyFetchedModelSelection, catalogStatusLabel, capabilityConnection, capabilityStateLabel, resetChatConnection, resetCapabilityConnection, capabilityTimeoutSeconds, isCapabilityToolEnabled, handleCapabilityToolEnabledChange, applyProviderProfile, capabilityProtocolRecommendation, capabilityProtocolTitle, changeCapabilityProtocol, capabilityProvider, capabilityVisibleProtocolOptions, capabilityFetchedModels, showCapabilityModelPicker, hideCapabilityModelPickerSoon, openChatModelManager, selectChatProviderTreeItem, startNewProviderDraft, selectCapabilityModel, confirmModelProviderNavigation, startModelOAuthLogin, submitModelAuthPrompt, logoutModelOAuth, fetchProviderModels, saveModelProvider, deleteModelProvider, setFetchedModelSelected, handleThinkingLevelModeChange, handleThinkingLevelValueInput, selectModelDraft, removeManualModel, testSelectedModel, addCapabilityModel, removeCapabilityModel, handleCapabilityProviderChange, resetCapabilityModelDetails, fetchCapabilityModels, capabilityFetchKey, capabilityModelKey, capabilityModelTitle, thinkingLevelMode, thinkingLevelValue}=modelController;
 const identity = observable({
@@ -782,26 +780,8 @@ lifecycle.react(()=>sessionViewKey(conversation.activeSessionId||"draft"), (key,
       const rejected=deferredComposerDrafts.get(key);if(rejected){next=mergeRejectedComposerDraft(rejected,next);deferredComposerDrafts.delete(key);}
       applyComposerDraft(next);
       while(sessionComposerDrafts.size>64)sessionComposerDrafts.delete(sessionComposerDrafts.keys().next().value!);
-      conversation.collaborationView=null;
       void lifecycle.afterRender(resizeDraftInput);
     }, false);
-async function openCollaborationOrigin(projectId:string,sessionId:string,agentId?:string){
-      if(workspace.activeProjectId!==projectId)await selectProject(projectId);
-      if(workspace.activeProjectId!==projectId)return;
-      if (agentId && agentWorkspace.activeId !== agentId) await selectProjectAgent(agentId);
-      if(!agentId || agentWorkspace.activeId===agentId)await selectSession(sessionId);
-    }
-async function continueCollaboration(projectId:string,sessionId:string,taskId:string,agentId?:string){await openCollaborationOrigin(projectId,sessionId,agentId);await lifecycle.afterRender();if(workspace.activeProjectId===projectId&&conversation.activeSessionId===sessionId)composeFromApp(`请检查协作 ${taskId} 的未完成项，核对已有操作后继续安排；不要重复已完成的步骤。`);}
-function cooperationDeleted(sessionIds:string[]){const removed=new Set(sessionIds);workspace.sessions=workspace.sessions.filter(s=>!removed.has(s.id));}
-async function openCollaborationApp(projectId:string,packageId:string){
-      if(workspace.activeProjectId!==projectId)await selectProject(projectId);
-      if(workspace.activeProjectId!==projectId)return;
-      await loadApps(projectId);
-      if(workspace.activeProjectId!==projectId)return;
-      const key=appWorkspaceState.snapshot.appTabs.find(tab=>tab.definition.packageId===packageId)?.definition.key;
-      const app=appWorkspaceState.snapshot.apps.find(app=>app.packageId===packageId&&(!key||app.key===key));
-      if(app)await openApp(app);else workspace.notice='来源应用已不可用，请在扩展设置中查看。';
-    }
 const deferredComposerDrafts = new Map<string, ComposerDraftSnapshot>();
 const fallbackProject: Project = { id: "", name: "未选择项目", path: "", summary: "" };
 const fallbackModel: Model = { id: "", label: "未配置模型", provider: "", providerLabel: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {}, input: ["text"] };
@@ -1067,6 +1047,14 @@ const assistantTurnProcessLayouts = computed(() => new Map(
         [turnKey, buildAssistantTurnProcessLayout(entries)]
       ))
     ));
+const liveDelegationTurnKey = computed(() => {
+      if (!conversation.isStreaming) return null;
+      const last = conversation.messages.at(-1), key = last ? conversationTurnMeta(last)?.key : null;
+      if (!key) return null;
+      const entries = assistantTurnProcessEntries.get().get(key) ?? [];
+      return entries.some(entry => entry.items.some(item => item.kind === "processGroup" && item.entries.some(part => part.kind === "toolGroup"
+        && part.blocks.some(block => block.toolName === "collaborate" && block.input.action === "dispatch")))) ? key : null;
+    });
 const streamingAssistantTurnKey = computed(() => {
       const streaming = streamingRenderMessage.get();
       return streaming ? activeSettledTurnMeta.get()?.key ?? streaming.id : null;
@@ -2099,7 +2087,25 @@ function buildContextUrl(sessionId: string | undefined, leafId: string | null | 
       return apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/context?${params.toString()}`, projectIdForSession(sessionId));
     }
 function applyMessagePage(page: MessagePage, mode: "replace" | "prepend" = "replace", preserveDisplayIds = false) {
+      const stateKeys = Object.keys(conversation.expandedCompletedProcessTurns);
+      const previous = stateKeys.length > 0 ? { messages: conversation.messages, turns: conversationTurnProjection.get() } : null;
       conversation.messages = applyMessagePageToList(conversation.messages, page, mode, preserveDisplayIds);
+      if (previous) {
+        const aliases = reconcileConversationTurnKeys(previous.messages, conversation.messages, previous.turns, conversationTurnProjection.get(), stateKeys);
+        for (const [before, after] of aliases) {
+          conversation.expandedCompletedProcessTurns[after] = conversation.expandedCompletedProcessTurns[before]!;
+          delete conversation.expandedCompletedProcessTurns[before];
+        }
+        if (aliases.size > 0) {
+          for (const [key, expanded] of Object.entries(conversation.expandedAssistantProcessGroups)) {
+            const [turnKey, index] = JSON.parse(key) as [string, number];
+            const nextKey = aliases.get(turnKey);
+            if (!nextKey) continue;
+            conversation.expandedAssistantProcessGroups[JSON.stringify([nextKey, index])] = expanded;
+            delete conversation.expandedAssistantProcessGroups[key];
+          }
+        }
+      }
       conversation.messageWindowTotal = page.total;
       conversation.messageWindowCursor = page.nextCursor ?? null;
       conversation.messageWindowHasMoreBefore = page.hasMoreBefore;
@@ -2573,11 +2579,14 @@ function assistantTurnProcessLayout(message: ChatMessage): AssistantTurnProcessL
       return assistantTurnProcessLayouts.get().get(turnKey) ?? null;
     }
 function hasCompletedAssistantProcess(message: ChatMessage): boolean {
+      // An async dispatch tool can finish while its work is still running.
+      // Keep this live turn's process available until Pi actually settles.
+      if (liveDelegationTurnKey.get() === conversationTurnMeta(message)?.key) return false;
       return (assistantTurnProcessLayout(message)?.finalIndex ?? -1) > 0;
     }
 function shouldShowCompletedAssistantProcess(message: ChatMessage): boolean {
       const layout = assistantTurnProcessLayout(message);
-      return Boolean(layout && layout.finalIndex > 0 && layout.firstMessageId === message.id);
+      return hasCompletedAssistantProcess(message) && Boolean(layout && layout.finalIndex > 0 && layout.firstMessageId === message.id);
     }
 function completedAssistantProcessKey(message: ChatMessage): string {
       return conversationTurnMeta(message)?.key ?? message.id;
@@ -2592,13 +2601,28 @@ function toggleCompletedAssistantProcess(message: ChatMessage): void {
         [key]: !isCompletedAssistantProcessExpanded(message)
       };
     }
+function assistantProcessGroupKey(message: ChatMessage, index: number): string {
+      const turnIndex = assistantTurnProcessLayout(message)?.itemIndexesByMessageId.get(message.id)?.[index] ?? index;
+      return JSON.stringify([completedAssistantProcessKey(message), turnIndex]);
+    }
+function setAssistantProcessGroupExpanded(message: ChatMessage, index: number, expanded: boolean): void {
+      conversation.expandedAssistantProcessGroups[assistantProcessGroupKey(message, index)] = expanded;
+      // A user's open process must also remain visible when the final reply
+      // arrives and the turn gains its enclosing completed-process disclosure.
+      const turnKey = completedAssistantProcessKey(message);
+      if (expanded || conversation.expandedCompletedProcessTurns[turnKey] === undefined) {
+        conversation.expandedCompletedProcessTurns[turnKey] = expanded;
+      }
+    }
 function shouldShowAssistantDisplayItem(message: ChatMessage, index: number): boolean {
+      if (!hasCompletedAssistantProcess(message)) return true;
       const layout = assistantTurnProcessLayout(message);
       if (!layout || layout.finalIndex < 0 || isCompletedAssistantProcessExpanded(message)) return true;
       const turnItemIndex = layout.itemIndexesByMessageId.get(message.id)?.[index];
       return turnItemIndex === undefined || turnItemIndex >= layout.finalIndex;
     }
 function shouldHideAssistantProcessMessage(message: ChatMessage): boolean {
+      if (!hasCompletedAssistantProcess(message)) return false;
       const layout = assistantTurnProcessLayout(message);
       if (
         !layout
@@ -2660,7 +2684,8 @@ function toolActivityItems(message: ChatMessage, blocks: ToolCallMessageBlock[])
           result: result ? limitToolPanelText(toolResultText(result)) : "",
           hasResult: result !== null,
           resultEmpty: result ? isToolResultEmpty(result) : false,
-          expanded: isToolCallBlockExpanded(message, block)
+          expanded: isToolCallBlockExpanded(message, block),
+          collaboration: collaborationActivity(block, result ? toolResultText(result) : "")
         };
       });
     }
@@ -2687,7 +2712,9 @@ const conversationMessageViews = computed<ConversationMessageView[]>(() => rende
         if (item.kind === "toolGroup") return { ...common, kind: "toolGroup", items: toolActivityItems(message, item.blocks) };
         if (item.kind === "processGroup") {
           const active = isStreamingConversationMessage(message) && items.at(-1)?.key === item.key;
-          return { ...common, kind: "processGroup", active, entries: assistantProcessEntries(message, item, active) };
+          return { ...common, kind: "processGroup", active,
+            expanded: conversation.expandedAssistantProcessGroups[assistantProcessGroupKey(message, index)],
+            entries: assistantProcessEntries(message, item, active) };
         }
         return { ...common, kind: "block", content: conversationBlockView(message, item.block, item.index) };
       });
@@ -3060,6 +3087,7 @@ function resetRuntimeView(): void {
       conversation.isLoadingEarlierMessages = false;
       conversation.isPreservingMessageScroll = false;
       conversation.expandedCompletedProcessTurns = {};
+      conversation.expandedAssistantProcessGroups = {};
       conversation.completedTurnDurations = {};
       resetTurnPlanDisplay();
     }
@@ -6663,7 +6691,7 @@ lifecycle.cleanup(() => {
 const view = composeView(
 { agentWorkspace },
 computedFields({ canEditGlobalSettings }),
-stateFields(conversation, ["collaborationView", "collaborationRecords", "collaborationTrigger", "turnPlan", "isTurnPlanExpanded", "attachments", "collapsedSessionIds", "compactError", "compactStatus", "compactStatusKind", "selectedCapabilities", "activeSessionId", "draft", "isBlankSession", "isCompacting", "copiedMessageId", "isLoadingMessages", "isStreaming", "isSubmittingPrompt", "isStoppingGeneration", "messages", "isLoadingEarlierMessages", "messageList", "messageContent", "carryBranchSummary", "navigatingBranch", "systemPrompt", "copiedCodeBlockId"]),
+stateFields(conversation, ["turnPlan", "isTurnPlanExpanded", "attachments", "collapsedSessionIds", "compactError", "compactStatus", "compactStatusKind", "selectedCapabilities", "activeSessionId", "draft", "isBlankSession", "isCompacting", "copiedMessageId", "isLoadingMessages", "isStreaming", "isSubmittingPrompt", "isStoppingGeneration", "messages", "isLoadingEarlierMessages", "messageList", "messageContent", "carryBranchSummary", "navigatingBranch", "systemPrompt", "copiedCodeBlockId"]),
 stateFields(extensionSettings, ["appAdvancedOpen", "appSaveStatus", "extensionTab", "extensionDetailTab", "appAvailabilityBusy", "isLoadingSkills", "skills", "selectedSkillPath", "skillPluginMode", "skillError", "skillTogglePath", "skillAddMode", "skillAddSource", "skillInstallScope", "skillSearchQuery", "skillSearchResults", "skillSearchError", "resourceImportKind", "resourceImportScope", "resourceImportPath", "resourceImportPreview", "resourceImportOverwrite", "resourceImportError", "isPreviewingResourceImport", "isApplyingResourceImport", "isSearchingSkills", "installingSkillPackage", "isSavingExtensions", "extensionError", "extensionSaveStatus", "selectedExtensionPath", "extensionAdvancedOpen", "uninstallRequest"]),
 readFields(() => appWorkspaceState.snapshot, ["appDirty", "appConfirmAction", "appBusy", "openingAppKey", "apps", "appTabs", "activeAppTab", "appListView", "availableApps", "pinnedApps", "pinnedAppKeys", "appError", "appCatalogError", "appPreferencesError"]),
 stateFields(workspace, ["appLaunchLoading", "appLaunchError", "clearAppSessionConfirm", "clearingAppSession", "isImmersiveAppMenuOpen", "secretApprovalRequest", "secretApprovalStatus", "secretApprovalBusy", "secretApprovalError", "secretApprovalNotice", "activeDialog", "activeSettingsPage", "pendingSettingsLeave", "apiKeyInput", "topPanelTriggerGroup", "topPanelPopover", "tokenDetails", "activeProjectId", "isChatDrawerOpen", "fileAssociations", "fileAssociationsLoaded", "fileAssociationsError", "promptSettingsState", "fileOpenError", "failedDocument", "activeTopPanel", "isAttachmentDragActive", "pendingAttachmentUploadCount", "customProjectError", "customProjectMode", "customProjectPath", "customProjectInput", "projectPicker", "deletingSessionId", "voiceController", "draftInput", "composerForm", "composerStatusStack", "isComposerExpanded", "fileInput", "editingProjectId", "fileTreeRefreshKey", "isCustomProjectOpen", "isDarkMode", "isCreatingDefaultProject", "isProjectMenuOpen", "isModelDropdownOpen", "isCapabilityQuickOpen", "isCapabilityPickerOpen", "isCapabilitiesLoading", "isRefreshingAll", "refreshAllDone", "gitReviewSummary", "gitReviewError", "isGitReviewLoading", "isRightPanelVisible", "rightPanelTab", "isMobileLayout", "isMobilePlatform", "composerPopoverAnchor", "isSidebarVisible", "isThinkingDropdownOpen", "imageViewer", "imageViewerViewport", "imageViewerImage", "deletingProjectId", "projectNameDraft", "projects", "renamingSessionId", "sendModelId", "sendThinkingLevel", "selectedFetchedModelIds", "sessionNameDraft", "executionMode", "approvalMode", "approvalTimeoutMs", "compressOldToolResults", "isSavingExecutionPolicy", "executionPolicyDirty", "tools", "forkMessages", "settingsNav", "newProjectName"]),
@@ -6671,11 +6699,7 @@ stateFields(workspace, ["uiTheme", "uiThemeGlobalId", "uiThemeProjectId", "uiThe
 stateFields(identity, ["authStatus", "isAuthChecking", "isLoggingIn", "authSetupCode", "authUsername", "authPassword", "authError"]),
 stateFields(modelSettings, ["capabilitySearch", "fetchedProviderModelIds", "hasFetchedProviderModels", "isFetchingProviderModels", "isSavingModelProvider", "isDeletingModelProvider", "isSavingCapabilityModels", "models", "activeModelManagerTab", "showModelDefaults", "modelManagerFilter", "modelManagerSearch", "modelConfigScope", "defaultChatModelDraft", "providerModelSearch", "providerCatalogStatus", "capabilityModelSearch", "capabilityCatalogStatus", "modelTestKind", "capabilityModelDrafts", "selectedCapabilityModelIndex", "providerProfileDraft", "capabilityFetchingKey", "activeCapabilityPickerKey", "modelDrafts", "modelSaveStatus", "pendingModelNavigation", "modelAuthOperation", "modelAuthPromptValue", "modelAuthBusy", "modelAuthError", "modelTestResult", "providerApiKey", "providerApiType", "providerAuthHeader", "providerBaseUrl", "providerDeveloperRoleMode", "providerDisplayNameDraft", "providerNameDraft", "selectedModelIndex", "selectedProviderName", "showApiKey", "testingModelKey"]),
 computedFields({visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, selectedApp, isAppDrawerMode, isMobileAppImmersive, isImmersiveAppOverlayOpen, secretApprovalPluginLabel, securityApprovalNotice, hasWorkspacePage, settingsReturnLabel, settingsPageBusy, authRequired, authAuthenticated, authSetup, authModeLabel, turnPlanProgressLabel, turnPlanCurrentLabel, activeProject, activeAppSharePrompt, fileAssociationsDirty, promptSettingsDirty, isUploadingAttachments, availableSendThinkingLevels, visibleCapabilities, selectedCapabilityIds, selectedCapabilityButtonLabel, speechInputAvailable, speechOutputAvailable, canAutoVoiceSend, latestAssistantSpeech, activeSpeechKey, composerStatusClearance, hasEarlierConversationMessages, isBlankSessionStart, isChatModelConfigDirty, isCapabilityModelConfigDirty, gitReviewChangeCount, gitReviewAdditions, gitReviewDeletions, rightExtensionPanels, activeRightExtensionPanel, extensionPanelSourceUrl, isRightPanelBackdropVisible, isSidebarBackdropVisible, isStandaloneNavigationVisible, isComposerPopoverOpen, routedModelLabel, isSidebarOpen, messageWindowSummary, visibleProviderTreeItems, canEditGlobalModels, canManageProjects, modelConfigReadOnly, selectedModelProviderSource, standaloneCapabilityNodes, defaultChatModelOptions, filteredFetchedProviderModels, selectedModelConnection, selectedModelCapabilityState, selectedModelAvailability, activeChatProviderKey, activeCapabilityGroup, activeCapabilityKind, activeCapabilityLabel, activeCapabilityDescription, selectedCapabilityModel, providerSupportsChat, capabilityProviderOptions, capabilityQuickItems, modelSetupHint, modelSaveFeedback, selectedProviderAuth, modelAuthProviderId, modelAuthEvents, extensionResources, branchRows, branchEmptyText, imageViewerStyle, imageViewerZoomLabel, imageViewerMeta, rightPanelToggleTitle, sendModel, selectedModelDraft, selectedModelInputCounting, selectedModelUsesOpenAICompat, selectedModelUsesOpenAICompletions, selectedModelThinkingSummary, selectedFetchedModelCount, selectedProviderDisplayName, sidebarToggleTitle, selectedSkill, thinkingLabel, contextPruningTooltip, topbarStats, tokenBreakdownRows, conversationMessageViews, visibleStreamingMessage, visibleMessages, visibleSessions, workspaceStyle, securityPendingCount, securityPlugins, hasExtensionDraftChanges, selectedExtension, visibleExtensionFields, hiddenExtensionFieldCount, selectedExtensionHasConfig, selectedSkillUninstallResource, streamElapsedSeconds, liveStreamStatusLabel, streamingTokenStats, activeBackgroundMediaTask, activeBackgroundMediaTaskLabel, themeToggleTitle}),
-{openCollaborationOrigin,
-openCollaborationApp,
-continueCollaboration,
-cooperationDeleted,
-uninstallApp,
+{uninstallApp,
 appDraft,
 appSettingEnabled,
 appBackgroundEnabled,
@@ -6973,6 +6997,7 @@ shouldShowAssistantReplyDivider,
 shouldShowCompletedAssistantProcess,
 isCompletedAssistantProcessExpanded,
 toggleCompletedAssistantProcess,
+setAssistantProcessGroupExpanded,
 shouldShowAssistantDisplayItem,
 shouldHideAssistantProcessMessage,
 completedAssistantProcessLabel,

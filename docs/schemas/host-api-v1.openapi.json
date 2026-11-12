@@ -79,6 +79,7 @@
                 "collaboration.cancel",
                 "collaboration.dispatch",
                 "collaboration.read",
+                "collaboration.wait",
                 "collaboration.start",
                 "command.run",
                 "command.start",

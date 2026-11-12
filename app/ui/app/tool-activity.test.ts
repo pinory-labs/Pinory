@@ -2,6 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { assistantConversationPartCount, assistantFinalReplyBlocks, assistantFinalReplyIndex, buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldBoundToolActivities, shouldShowAssistantReplyDivider, toolActivityPreview, toolActivityStatus } from "./tool-activity.ts";
 import type { ChatMessageBlock } from "./types.ts";
+import { collaborationActivity } from "./tool-activity.ts";
+
+test("delegation references come from the original tool call without copying worker history", () => {
+  const block = { type: "toolCall" as const, toolName: "collaborate", toolCallId: "call", input: { action: "dispatch", assignments: [{ key: "a", agentId: "reviewer", instruction: "核对" }] } };
+  const before = structuredClone(block);
+  assert.deepEqual(collaborationActivity(block, '{"taskId":"task"}'), { callId: "call", taskId: "task", agentIds: ["reviewer"], keys: ["a"], instruction: "核对" });
+  assert.deepEqual(block, before);
+  assert.equal(collaborationActivity({ ...block, input: { action: "list" } }), undefined);
+  assert.equal(collaborationActivity({ ...block, toolName: "other" }), undefined);
+  assert.equal(collaborationActivity(block, "permission error")?.taskId, undefined);
+});
 
 test("extracts readable previews from structured tool arguments during execution", () => {
   assert.equal(toolActivityPreview({ arguments: { command: "git status" } }), "git status");

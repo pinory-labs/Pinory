@@ -31,19 +31,16 @@ import { SecurityRunnerSettings } from '${sourceUrl("app/ui/react/SecurityRunner
 import { SecretApprovalDialog } from '${sourceUrl("app/ui/react/SecretApprovalDialog.tsx")}';
 import { UserInputRequestDialog } from '${sourceUrl("app/ui/react/UserInputRequestDialog.tsx")}';
 import { PlatformCenter } from '${sourceUrl("app/ui/react/PlatformCenter.tsx")}';
-import { CollaborationCenter } from '${sourceUrl("app/ui/react/CollaborationCenter.tsx")}';
 import { ReviewPanel } from '${sourceUrl("app/ui/react/ReviewPanel.tsx")}';
 import '${sourceUrl("app/ui/styles.css")}';
 const reviewSummaryFixture = ${JSON.stringify(reviewSummaryFixture)};
 function App() {
   const [action, setAction] = useState(''), [details, setDetails] = useState(false), [dark, setDark] = useState(false), [pageAction, setPageAction] = useState(''), [secretOpen, setSecretOpen] = useState(false), [secretResult, setSecretResult] = useState(''), [platformOpen, setPlatformOpen] = useState(false), [userInputOpen, setUserInputOpen] = useState(false), [userInputResult, setUserInputResult] = useState(''), [reviewSummary, setReviewSummary] = useState(reviewSummaryFixture), [reviewResult, setReviewResult] = useState(''), [reviewProject, setReviewProject] = useState('project');
-  const [collaborationView, setCollaborationView] = useState(null), [selection, setSelection] = useState(null), [collaborationResult, setCollaborationResult] = useState('');
   const apps = [{ key: 'files', label: '文件', icon: 'folder' }, { key: 'tasks', label: '任务', icon: 'chart' }];
   const userInputRequest = { id: 'request-1', projectId: 'project', extensionId: 'sample-app', extensionKind: 'app', title: '填写订单信息', message: '扩展正在等待必要信息。', fields: [{ id: 'account', label: '账号', required: true, maxLength: 80 }, { id: 'password', label: '密码', type: 'password' }] };
   const detailsData = { label: '验证应用', packageVersion: '2.4.1', status: '运行中', mcp: { runtime: { stage: 'ready', status: 'connected', elapsedMs: 230, backend: 'worker' } }, runtimes: [{ id: 'main', startup: { backend: 'container', totalMs: 510, dependencyPreparationMs: 110, processStartMs: 210, initializationMs: 190 } }] };
   const secretRequest = { kind: 'use', id: 'secret-test', projectId: 'project', pluginId: 'sample', secretRef: { source: 'provider', provider: '测试服务', id: 'credential' }, field: 'secret', action: 'browser_type', taskId: 'task-1', origin: 'example.test', approvalFields: ['username', 'secret'], expiresAt: null };
   const launchDialog = { action: 'install', launch: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', projectId: 'project', packageId: 'sample', viewId: 'view', name: '验证 App', url: '/apps/sample/', sessionId: 'session', sessionPending: false } };
-  if (location.pathname === '/collaboration') return <main className="app-shell"><button type="button" onClick={() => setCollaborationView('select')}>添加合作</button><button type="button" onClick={() => setCollaborationView('tasks')}>合作任务</button><output data-testid="collaboration-result">{collaborationResult}</output><StrictMode><CollaborationCenter projectId="project" agentId="agent" sessionId="session" view={collaborationView} selection={selection} onView={setCollaborationView} onSelection={value => { setSelection(value); setCollaborationResult(JSON.stringify(value)); }} onOrigin={() => setCollaborationResult('origin')} onAppOrigin={() => setCollaborationResult('app-origin')} onContinue={() => setCollaborationResult('continue')} onPending={() => {}} onDeleted={value => setCollaborationResult(JSON.stringify(value))} /></StrictMode></main>;
   if (location.pathname === '/secret') return <main className="app-shell"><button type="button" onClick={() => setSecretOpen(true)}>打开凭据授权</button><output data-testid="secret-result">{secretResult}</output>{secretOpen && <SecretApprovalDialog request={secretRequest} status={{ requiresUnlock: true, label: '测试账号' }} pluginLabel="测试插件" busy={false} error="" dark={false} onApprove={(password, scope) => { setSecretResult(JSON.stringify({ passwordReceived: password === 'test-master-password', scope })); setSecretOpen(false); }} onDeny={() => { setSecretResult('denied'); setSecretOpen(false); }} />}</main>;
   if (location.pathname === '/user-input') return <main className="app-shell"><button type="button" onClick={() => setUserInputOpen(true)}>打开待输入请求</button><output data-testid="user-input-result">{userInputResult}</output>{userInputOpen && <UserInputRequestDialog request={userInputRequest} busy={false} error="" onSubmit={values => { setUserInputResult(JSON.stringify(values)); setUserInputOpen(false); }} onCancel={() => { setUserInputResult('cancelled'); setUserInputOpen(false); }} />}</main>;
   if (location.pathname === '/review') return <main className="app-shell"><button type="button" onClick={() => setReviewProject('other-project')}>切换项目</button><ReviewPanel projectId={reviewProject} summary={reviewSummary} loading={false} error="" onRefresh={() => setReviewResult('refreshed')} onUpdated={value => { setReviewSummary(value); setReviewResult('updated'); }} /><output data-testid="review-result">{reviewResult}</output></main>;
@@ -301,45 +298,7 @@ try {
   assert.equal(await platformPage.getByRole("dialog", { name: "添加到主屏幕" }).count(), 0);
   assert.deepEqual(report.errors, []);
   await platformPage.close();
-  const collaborationTask = { id: 'task-1', sourceProjectId: 'project', sourceAgentId: 'agent', sourceSessionId: 'session', source: { kind: 'agent', id: 'agent' }, title: '合作验证任务', members: [{ agentId: 'other', agentName: '资料' }], status: 'running', branchCount: 1, completedBranchCount: 0, branches: [{ id: 'branch', sessionId: 'work-session', agentId: 'other', agentName: '资料', purpose: 'read', status: 'running', instruction: '检查资料', result: '已核对', usage: { requests: 1, input: 2, output: 3, cacheRead: 4, cacheWrite: 5 } }] };
-  const collaborationActions = [];
-  await context.route('**/api/agents?*', route => route.fulfill({ json: { agents: [{ id: 'agent', name: '当前' }, { id: 'other', name: '资料' }] } }));
-  await context.route('**/api/workspace/tasks**', async route => {
-    const request = route.request();
-    if (request.method() === 'POST') {
-      collaborationActions.push(request.postDataJSON());
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    await route.fulfill({ json: request.method() === 'POST' || new URL(request.url()).searchParams.has('id') ? { task: collaborationTask } : { tasks: [collaborationTask] } });
-  });
-  const cooperation = await context.newPage();
-  cooperation.on('pageerror', error => report.errors.push(error.message));
-  await cooperation.goto(origin + '/collaboration');
-  await cooperation.getByRole('button', { name: '添加合作', exact: true }).first().click();
-  const selectionDialog = cooperation.getByRole('dialog', { name: '添加合作', exact: true });
-  await selectionDialog.getByRole('checkbox').check();
-  await selectionDialog.getByRole('combobox').selectOption('read');
-  await selectionDialog.getByRole('button', { name: '添加到消息', exact: true }).click();
-  assert.deepEqual(JSON.parse(await cooperation.getByTestId('collaboration-result').innerText()), { agents: [{ agentId: 'other', purpose: 'read' }] });
-  assert.equal(collaborationActions.length, 0, 'selection must not start a task');
-  await cooperation.getByRole('button', { name: '合作任务', exact: true }).click();
-  await cooperation.locator('.collaboration-list .collaboration-task').click();
-  const detail = cooperation.getByRole('dialog', { name: 'Agent 合作详情', exact: true });
-  await detail.getByText('已核对', { exact: true }).waitFor();
-  await detail.getByRole('button', { name: '停止这个分工', exact: true }).evaluate(button => { button.click(); button.click(); });
-  await cooperation.waitForFunction(() => !document.querySelector('.collaboration-branch button')?.disabled);
-  assert.equal(collaborationActions.length, 1);
-  assert.deepEqual(collaborationActions[0], { projectId: 'project', action: 'cancel', id: 'task-1', branchId: 'branch' });
-  await detail.getByRole('button', { name: '删除合作…', exact: true }).click();
-  await detail.getByRole('button', { name: '确认删除合作及工作会话', exact: true }).evaluate(button => { button.click(); button.click(); });
-  await cooperation.getByTestId('collaboration-result').filter({ hasText: 'work-session' }).waitFor();
-  assert.equal(collaborationActions.length, 2);
-  assert.equal(await cooperation.getByRole('dialog', { name: 'Agent 合作详情', exact: true }).count(), 0);
-  await cooperation.keyboard.press('Escape');
-  assert.equal(await cooperation.getByRole('dialog').count(), 0);
-  assert.deepEqual(report.errors, []);
-  report.collaboration = { strictMode: true, duplicateActions: false, actions: collaborationActions };
-  await cooperation.close();
+  // Delegation uses the actual Pi -> React flow in verify-process-presentation.mjs --cooperation.
   report.passed = true;
   await context.close();
 } finally {

@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { shouldBoundToolActivities, type ToolActivityItem } from "../app/tool-activity";
+import { CollaborationActivityContext } from "./collaboration-activity-context";
+import { collaborationStatus } from "../app/collaboration-controller";
+import { CollaborationActivityDetails } from "./CollaborationActivityDetails";
 
 type ToolActivityGroupProps = {
   items: readonly ToolActivityItem[];
@@ -7,6 +10,7 @@ type ToolActivityGroupProps = {
 };
 
 export function ToolActivityGroup({ items, onToggle }: ToolActivityGroupProps) {
+  const collaboration = useContext(CollaborationActivityContext);
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -59,25 +63,37 @@ export function ToolActivityGroup({ items, onToggle }: ToolActivityGroupProps) {
   return <div className={`tool-activity-group${hasLiveItem ? " live" : ""}`}>
     <div ref={viewport} className={`tool-activity-viewport${bounded ? " bounded" : ""}${bounded && faded ? " faded" : ""}`} onScroll={handleScroll}>
       <div ref={content} className="tool-activity-list">
-        {items.map(item => <div key={item.id} className={`tool-activity-item${item.expanded ? " expanded" : ""}`} data-state={item.state}>
+        {items.map(item => {
+          const reference = item.collaboration;
+          const task = reference && collaboration?.tasks.find(task => reference.taskId ? task.id === reference.taskId
+            : task.messageId === reference.callId && task.sourceSessionId === collaboration.sessionId && task.sourceAgentId === collaboration.agentId);
+          const agentIds = reference?.agentIds.length ? reference.agentIds : [collaboration?.agentId];
+          const names = [...new Set(agentIds.map(id => collaboration?.agents.find(agent => agent.id === id)?.name
+            || task?.members.find(member => member.agentId === id)?.agentName).filter(Boolean))].join("、");
+          const delegated = Boolean(reference && collaboration);
+          const preview = delegated ? reference?.instruction || task?.title || item.preview : item.preview;
+          return <div key={item.id} className={`tool-activity-item${item.expanded ? " expanded" : ""}${delegated ? " collaboration-activity" : ""}`} data-state={item.state}>
           <div className="tool-activity-row-shell">
             <button className="tool-activity-row" type="button" aria-expanded={item.expanded} onClick={() => onToggle(item.id)}>
               <span className="tool-activity-state" aria-hidden="true">
+                {delegated ? <svg className="collaboration-glyph" viewBox="0 0 16 16"><circle cx="5" cy="4" r="2" /><path d="M1.5 12V10a3.5 3.5 0 0 1 7 0v2M10 2.5a2 2 0 0 1 0 4M11 8a3 3 0 0 1 3 3v1" /></svg> : <>
                 {(item.state === "failed" || item.state === "timedOut") && <svg viewBox="0 0 16 16"><path d="m4.5 4.5 7 7m0-7-7 7" /></svg>}
                 {item.state === "cancelled" && <svg viewBox="0 0 16 16"><path d="M4 8h8" /></svg>}
                 {(item.state === "running" || item.state === "waiting") && <span />}
+                </>}
               </span>
-              <strong>{item.title}</strong>
-              <span className="tool-activity-preview" title={item.preview}>{item.preview}</span>
-              {item.status && <em>{item.status}</em>}
+              <strong>{delegated ? `分工${names ? ` · ${names}` : ""}` : item.title}</strong>
+              <span className="tool-activity-preview" title={preview}>{preview}</span>
+              {(task || item.status) && <em>{task ? collaborationStatus(task.status) : item.status}</em>}
               <svg className="tool-activity-chevron" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" /></svg>
             </button>
           </div>
-          {item.expanded && <div className="tool-activity-details">
+          {item.expanded && delegated && <CollaborationActivityDetails activity={reference!} input={item.input} result={item.result} />}
+          {item.expanded && !delegated && <div className="tool-activity-details">
             <section><span>参数</span><pre>{item.input}</pre></section>
             {item.hasResult && <section><span>结果</span><pre className={item.resultEmpty ? "empty" : undefined}>{item.result}</pre></section>}
           </div>}
-        </div>)}
+        </div>; })}
       </div>
     </div>
   </div>;

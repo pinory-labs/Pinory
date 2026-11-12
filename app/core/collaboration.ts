@@ -14,7 +14,7 @@ import { createProjectPrincipal } from "./security/project-principal.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { evaluateCapabilityRequest } from "./security/policy.ts";
 import type { CapabilityRequest } from "./security/types.ts";
-import type { CollaborationAssignment } from "../../resources/extension-runtime/collaboration-contract.ts";
+import type { CollaborationAssignment, CollaborationDispatch, CollaborationResult } from "../../resources/extension-runtime/collaboration-contract.ts";
 import { workspaceAccess } from "./workspace-access.ts";
 import { enforceExecutionAsync } from "./execution-policy.ts";
 import { currentProjectAgent } from "./agent-context.ts";
@@ -59,6 +59,8 @@ export class CollaborationManager {
   private readonly dispatchControllers = new Map<string, Set<AbortController>>();
   private readonly deleting = new Set<string>();
   private readonly retirements = new Map<string, Promise<void>>();
+  private readonly deletingSessions = new Set<string>();
+  private readonly sessionGenerations = new Map<string, number>();
   constructor(directory?: string | ((projectId: string) => string), execute: Executor = executePiBranch) { this.directoryFor = directory; this.execute = execute; }
   private project(id?: string) {
     const projectId = id ?? currentProjectAgent()?.projectId;
@@ -86,15 +88,22 @@ export class CollaborationManager {
   read(id: string, projectId?: string): CollaborationTask {
     if (!id) throw new Error("缺少 taskId；请先使用 dispatch 的 assignments 派发任务，再使用返回的 taskId");
     if (!/^[a-f0-9-]{32,36}$/.test(id)) throw new Error("taskId 无效，请使用工具返回的 taskId");
-    const project = this.owner(id, projectId), row = this.db(project).prepare("SELECT payload FROM tasks WHERE id=?").get(id);
-    if (!row) throw new Error("找不到这项协作");
-    const task = JSON.parse(String(row.payload)) as CollaborationTask;
-    if (task.sourceProjectId !== project) throw new Error("协作不属于当前项目");
-    this.remember(id, project); return task;
+    const task = this.find(id, this.owner(id, projectId));
+    if (!task) throw new Error("找不到这项协作");
+    return task;
   }
-  list(projectId?: string, options: { agentId?: string; before?: number; limit?: number } = {}): CollaborationTask[] {
+  /** A retained transcript may refer to work already retired at capacity. */
+  find(id: string, projectId: string): CollaborationTask | undefined {
+    const row = this.db(projectId).prepare("SELECT payload FROM tasks WHERE id=?").get(id);
+    if (!row) return;
+    const task = JSON.parse(String(row.payload)) as CollaborationTask;
+    if (task.sourceProjectId !== projectId) throw new Error("协作不属于当前项目");
+    this.remember(id, projectId); return task;
+  }
+  list(projectId?: string, options: { agentId?: string; sessionId?: string; before?: number; limit?: number } = {}): CollaborationTask[] {
     const project = this.project(projectId), limit = Math.min(256, Math.max(1, options.limit ?? 64));
-    const rows = options.agentId ? this.db(project.id).prepare("SELECT payload FROM tasks WHERE agent_id=? AND updated_at<? ORDER BY updated_at DESC,id LIMIT ?").all(options.agentId, options.before ?? Number.MAX_SAFE_INTEGER, limit)
+    const rows = options.sessionId ? this.db(project.id).prepare("SELECT payload FROM tasks WHERE agent_id=? AND json_extract(payload,'$.sourceSessionId')=? AND updated_at<? ORDER BY updated_at DESC,id LIMIT ?").all(options.agentId ?? defaultProjectAgentId(project.path), options.sessionId, options.before ?? Number.MAX_SAFE_INTEGER, limit)
+      : options.agentId ? this.db(project.id).prepare("SELECT payload FROM tasks WHERE agent_id=? AND updated_at<? ORDER BY updated_at DESC,id LIMIT ?").all(options.agentId, options.before ?? Number.MAX_SAFE_INTEGER, limit)
       : this.db(project.id).prepare("SELECT payload FROM tasks WHERE updated_at<? ORDER BY updated_at DESC,id LIMIT ?").all(options.before ?? Number.MAX_SAFE_INTEGER, limit);
     return rows.map(row => JSON.parse(String(row.payload)) as CollaborationTask);
   }
@@ -114,6 +123,9 @@ export class CollaborationManager {
     });
   }
   async create(caller: Caller, selection: CollaborationSelection, messageId: string, instruction: string): Promise<CollaborationTask> {
+    const sessionKey = JSON.stringify([caller.projectId, caller.agentId ?? defaultProjectAgentId(this.project(caller.projectId).path), caller.sessionId]);
+    if (this.deletingSessions.has(sessionKey)) throw new Error("来源会话正在删除，不能创建分工");
+    const sessionGeneration = this.sessionGenerations.get(sessionKey);
     if (currentSecurityContext()?.collaborationTaskId) throw new Error("合作分工不能嵌套派发任务");
     const project = this.project(caller.projectId), members = this.members(caller, selection);
     if (!messageId || messageId.length > 180 || typeof instruction !== "string" || !instruction.trim() || instruction.length > 100_000) throw new Error("协作消息无效");
@@ -129,6 +141,7 @@ export class CollaborationManager {
     if (Number(db.prepare("SELECT count(*) n FROM tasks WHERE status NOT IN ('completed','cancelled')").get()!.n) >= 64) throw new Error("正在进行的协作太多");
     if (Number(db.prepare("SELECT count(*) n FROM tasks").get()!.n) >= 256) {
       await this.makeRoom(project.id);
+      if (this.sessionGenerations.get(sessionKey) !== sessionGeneration) throw new Error("来源会话已被删除，不能创建分工");
       // Re-enter the synchronous reservation after the await: another request
       // may have used the free slot, or accepted this same idempotency key.
       return this.create(caller, selection, messageId, instruction);
@@ -162,14 +175,28 @@ export class CollaborationManager {
     const project = resolveProjectAgent(projectDir), task = this.read(id, project.projectId), branch = task.branches.find(branch => branch.id === branchId);
     if (task.status === "cancelled" || !branch || branch.status !== "running" || branch.agentId !== project.agentId) throw new Error("协作已停止或执行身份无效"); this.check(task, branch);
   }
-  async dispatch(id: string, caller: Caller, assignments: CollaborationAssignment[], signal?: AbortSignal) {
+  async dispatch(id: string, caller: Caller, assignments: CollaborationAssignment[], signal?: AbortSignal): Promise<CollaborationDispatch> {
     if (this.deleting.has(id)) throw new Error("合作正在删除");
+    signal?.throwIfAborted();
     const controller = new AbortController(), controllers = this.dispatchControllers.get(id) ?? new Set<AbortController>(); controllers.add(controller); this.dispatchControllers.set(id, controllers);
-    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    const pending = agentWorkLimits.yieldWhile(() => this.runDispatch(id, caller, assignments, combined)), pendingSet = this.dispatches.get(id) ?? new Set<Promise<unknown>>(); pendingSet.add(pending); this.dispatches.set(id, pendingSet);
-    try { return await pending; } finally { pendingSet.delete(pending); if (!pendingSet.size) this.dispatches.delete(id); controllers.delete(controller); if (!controllers.size) this.dispatchControllers.delete(id); }
+    // The request can cancel acceptance; accepted work belongs to the task,
+    // rather than the short-lived tool/HTTP request that submitted it.
+    const abort = () => controller.abort(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    let accept!: (value: CollaborationDispatch) => void, reject!: (error: unknown) => void;
+    const accepted = new Promise<CollaborationDispatch>((resolve, fail) => { accept = resolve; reject = fail; });
+    const pendingSet = this.dispatches.get(id) ?? new Set<Promise<unknown>>();
+    const pending = agentWorkLimits.detached(() => this.runDispatch(id, caller, assignments, controller.signal, value => {
+      signal?.removeEventListener("abort", abort); accept(value);
+    })).catch(reject).finally(() => {
+      signal?.removeEventListener("abort", abort);
+      pendingSet.delete(pending); if (!pendingSet.size) this.dispatches.delete(id);
+      controllers.delete(controller); if (!controllers.size) this.dispatchControllers.delete(id);
+    });
+    pendingSet.add(pending); this.dispatches.set(id, pendingSet);
+    return accepted;
   }
-  private async runDispatch(id: string, caller: Caller, assignments: CollaborationAssignment[], signal: AbortSignal) {
+  private async runDispatch(id: string, caller: Caller, assignments: CollaborationAssignment[], signal: AbortSignal, accept: (value: CollaborationDispatch) => void) {
     let task = this.read(id, caller.projectId); this.assertCaller(task, caller);
     if (task.status === "cancelled") throw new Error("协作已停止");
     if (!Array.isArray(assignments) || !assignments.length || assignments.length > 8 || task.branches.length + assignments.filter(a => !task.branches.some(b => b.key === a.key)).length > 24) throw new Error("每批最多 8 个分工，整项协作最多 24 个步骤");
@@ -184,7 +211,7 @@ export class CollaborationManager {
     const graph = new Map(assignments.map(a => [a.key, a.dependsOn ?? []])), order: string[] = [], visited = new Set<string>();
     const visit = (key: string, ancestors: Set<string>) => { if (ancestors.has(key)) throw new Error("协作依赖不能形成循环"); if (visited.has(key)) return; const next = new Set(ancestors).add(key); for (const dependency of graph.get(key) ?? []) { if (!graph.has(dependency) && !task.branches.some(b => b.key === dependency)) throw new Error("依赖的分工不存在"); if (graph.has(dependency)) visit(dependency, next); } visited.add(key); order.push(key); };
     for (const key of graph.keys()) visit(key, new Set());
-    task = this.read(id, caller.projectId); if (task.status === "cancelled") throw new Error("协作已停止"); signal.throwIfAborted();
+    task = this.read(id, caller.projectId); if (task.status === "cancelled" || this.deleting.has(id)) throw new Error("协作已停止"); signal.throwIfAborted();
     if (task.branches.length + assignments.filter(a => !task.branches.some(b => b.key === a.key)).length > 24) throw new Error("整项协作最多 24 个步骤");
     for (const key of order) {
       const assignment = assignments.find(a => a.key === key)!, existing = task.branches.find(b => b.key === key), hash = fingerprint(assignment);
@@ -195,7 +222,7 @@ export class CollaborationManager {
       const sessionId = previous?.sessionId ?? randomUUID(); indexAgentSession(project.path, member.agentId, sessionId, "collaboration", id);
       task.branches.push({ id: randomUUID(), key, agentId: member.agentId, agentName: member.agentName, sessionId, instruction: assignment.instruction, dependsOn: assignment.dependsOn ?? [], resources: assignment.resources ?? [], fingerprint: hash, status: "queued", usage: emptyCollaborationUsage(), updatedAt: Date.now() });
     }
-    task.status = "running"; this.write(task);
+    task.status = task.branches.some(b => ["queued", "running"].includes(b.status)) ? "running" : task.status; this.write(task);
     const promises = new Map<string, Promise<void>>();
     const run = (key: string, ancestors = new Set<string>()): Promise<void> => {
       if (ancestors.has(key)) return Promise.reject(new Error("分工续接顺序与依赖冲突"));
@@ -229,9 +256,23 @@ export class CollaborationManager {
       });
       this.active.set(branch.id, { controller, done }); promises.set(key, done); return done;
     };
-    await Promise.all(assignments.map(a => run(a.key)));
+    const work = assignments.map(a => run(a.key));
+    accept({ taskId: id, status: task.status, branches: assignments.map(a => { const b = task.branches.find(b => b.key === a.key)!; return { branchId: b.id, key: b.key, agentId: b.agentId, status: b.status }; }) });
+    await Promise.all(work);
     task = this.read(id, caller.projectId); if (task.status !== "cancelled") task.status = task.branches.some(b => ["needs_attention", "failed"].includes(b.status)) ? "needs_attention" : task.branches.every(b => terminal(b.status)) ? "completed" : "running"; this.write(task);
     return { taskId: id, status: task.status, results: assignments.map(a => { const b = task.branches.find(b => b.key === a.key)!; return { branchId: b.id, agentId: b.agentId, agent: b.agentName, status: b.status, result: b.result, error: b.error, artifact: b.id, usage: b.usage }; }) };
+  }
+  /** Wait on existing executors, without polling or occupying a model slot. */
+  async wait(id: string, caller: Caller, branchIds?: string[], signal?: AbortSignal, resultBudget = 6000): Promise<CollaborationResult> {
+    const task = this.read(id, caller.projectId); this.assertCaller(task, caller);
+    if (branchIds && (!Array.isArray(branchIds) || !branchIds.length || branchIds.length > 24 || branchIds.some(value => !task.branches.some(b => b.id === value)))) throw new Error("等待的分工不存在");
+    const ids = new Set(branchIds ?? task.branches.map(b => b.id));
+    const work = [...ids].flatMap(branchId => this.active.has(branchId) ? [this.active.get(branchId)!.done] : []);
+    await agentWorkLimits.yieldWhile(() => signal ? abortable(Promise.all(work), signal) : Promise.all(work));
+    const saved = this.read(id, caller.projectId);
+    // A sibling batch can still be running; results are only for this wait's snapshot.
+    const status = saved.status === "cancelled" ? "cancelled" : saved.branches.some(b => ["queued", "running"].includes(b.status)) ? "running" : saved.branches.some(b => ["needs_attention", "failed"].includes(b.status)) ? "needs_attention" : "completed";
+    return { taskId: id, status, results: saved.branches.filter(b => ids.has(b.id)).map(b => ({ branchId: b.id, agentId: b.agentId, agent: b.agentName, status: b.status, result: b.result ? limitResult(b.result, Math.floor(resultBudget / ids.size)) : undefined, error: b.error?.slice(0,1000), artifact: b.id, usage: b.usage })) };
   }
   cancel(id: string, branchId?: string, projectId?: string) {
     const task = this.read(id, projectId); if (!branchId) { task.status = "cancelled"; for (const controller of this.dispatchControllers.get(id) ?? []) controller.abort(new Error("用户停止合作")); }
@@ -274,6 +315,19 @@ export class CollaborationManager {
       this.owners.delete(id);
     }
     finally { this.deleting.delete(id); }
+  }
+  /** The source session owns only its own tasks, never ordinary forks or App-owned work. */
+  async deleteSourceSession<T>(projectId: string, agentId: string, sessionId: string, stop: () => Promise<void>, finish: () => Promise<T>, archive = this.archiveWorkSession): Promise<T> {
+    const key = JSON.stringify([projectId, agentId, sessionId]);
+    if (this.deletingSessions.has(key)) throw new Error("会话正在删除");
+    this.deletingSessions.add(key);
+    this.sessionGenerations.set(key, (this.sessionGenerations.get(key) ?? 0) + 1);
+    while (this.sessionGenerations.size > 2048) this.sessionGenerations.delete(this.sessionGenerations.keys().next().value!);
+    try {
+      await stop();
+      for (const task of this.list(projectId, { agentId, sessionId, limit: 256 })) await this.remove(task.id, archive, projectId);
+      return await finish();
+    } finally { this.deletingSessions.delete(key); }
   }
   /** Explicit, project-local cleanup. Never scans other projects or deletes unfinished work. */
   async cleanup(projectId: string, days: number, agentId?: string, archive = this.archiveWorkSession) {

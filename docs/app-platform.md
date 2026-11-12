@@ -117,7 +117,7 @@ App 页面向 Agent 提供操作时，通过 MCP Apps UI 工具声明能力、�
 
 ### Agent 合作
 
-`client.startCollaboration({messageId,instruction,agents:[{agentId}]})` 直接建立同项目工作任务，再用 `dispatchCollaboration()` 按 `agentId` 分工。没有手动成员勾选或只读／处理选择；来源权限上限继续保留。`resources` 是可选文件引用，不发送副本。后台和其他语言共用成员合同，无内建跨项目 Agent 调度。详见[合作与文件共享](collaboration.md)。
+`client.startCollaboration({messageId,instruction,agents:[{agentId}]})` 直接建立同项目工作任务，再用 `dispatchCollaboration()` 按 `agentId` 异步分工；登记后立即返回，扩展可继续独立工作，需要结果时用 `waitCollaboration()` 等待。没有手动成员勾选或只读／处理选择；来源权限上限继续保留。`resources` 是可选文件引用，不发送副本。后台和其他语言共用成员合同，无内建跨项目 Agent 调度。详见[合作与文件共享](collaboration.md)。
 
 ### App 内 Agent 对话
 

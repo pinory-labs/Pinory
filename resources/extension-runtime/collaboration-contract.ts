@@ -1,6 +1,8 @@
 import type { WorkspaceSource } from "./workspace-contract.ts";
 export type CollaborationSelection = { agents: Array<{ agentId: string }> };
 export type CollaborationAssignment = { key: string; agentId: string; instruction: string; dependsOn?: string[]; continueBranchId?: string; resources?: string[] };
+export type CollaborationDispatch = { taskId: string; status: CollaborationTask["status"]; branches: Array<{ branchId: string; key: string; agentId: string; status: CollaborationBranch["status"] }> };
+export type CollaborationResult = { taskId: string; status: CollaborationTask["status"]; results: Array<{ branchId: string; agentId: string; agent: string; status: CollaborationBranch["status"]; result?: string; error?: string; artifact: string; usage: CollaborationUsage }> };
 export type CollaborationUsage = { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; requests: number };
 export type CollaborationBranch = {
   id: string; key: string; agentId: string; agentName: string; sessionId: string;

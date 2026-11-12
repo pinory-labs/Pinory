@@ -18,7 +18,7 @@ export async function archiveSessionFile(sessionId:string,file:string,destroy?:(
   const owner=sessionLocation(path),projectDir=owner?.projectDir??'';
   if(owner&&!currentProjectAgent(projectDir))return inProjectAgent(projectDir,owner.agentId,()=>archiveSessionFile(sessionId,file,destroy));
   if(!projectDir||!pathInside(projectSessionDir(projectDir),path)||!path.toLowerCase().endsWith('.jsonl')||!existsSync(path))throw new Error('会话文件无效');
-  await destroy?.();
+  const archive = async () => {
   await forgetSessionMetadata(path);
   invalidateSessionFile(path);
   // Other sessions may still be appending. Never rewrite their history to
@@ -30,6 +30,14 @@ export async function archiveSessionFile(sessionId:string,file:string,destroy?:(
   const now=new Date();utimesSync(path,now,now);renameSync(path,target);
   clearSessionReplayEvents(sessionId);invalidateSessionPathCache(sessionId,projectDir);invalidateSessionPathCache(basename(path,'.jsonl'),projectDir);
   setTimeout(()=>{try{pruneSessionTrash(trashDir);}catch(error){console.warn('Could not prune session trash:',error);}},0).unref();return target;
+  };
+  const identity = currentProjectAgent(projectDir);
+  if(identity?.projectId && existsSync(join(projectDir,'.pi','pinory','agent-state.sqlite'))) {
+    const {collaborationManager}=await import('./collaboration.ts');
+    return collaborationManager.deleteSourceSession(identity.projectId,identity.agentId,sessionId,async()=>{await destroy?.();},archive);
+  }
+  await destroy?.();
+  return archive();
 }
 
 export async function archiveCooperationSession(sessionId:string,taskId:string,projectDir:string) {

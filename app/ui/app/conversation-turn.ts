@@ -126,8 +126,10 @@ export function buildConversationTurnProjection(
     const usage = aggregateUsage(assistants);
     const durationMs = turnDurationMs(turn);
     const mediaTaskIds = [...new Set(turn.flatMap((message) => message.mediaTask?.taskId ? [message.mediaTask.taskId] : []))];
+    const user = turn.find((message) => message.role === "user");
     const meta: ConversationTurnMeta = {
-      key: turn.find((message) => message.role === "user")?.id ?? `visible-turn-${turnIndex}`,
+      // Saved history replaces the local entry id, but keeps the submission id.
+      key: user?.clientMessageId ? `client:${user.clientMessageId}` : user?.id ?? `visible-turn-${turnIndex}`,
       firstAssistantId: renderedAssistantIds[0] ?? null,
       lastAssistantId: renderedAssistantIds.at(-1) ?? null,
       mediaTaskIds,
@@ -149,6 +151,39 @@ export function buildConversationTurnProjection(
   flush();
 
   return projection;
+}
+
+/** History can supply the user entry after replay has already displayed tools.
+ * Match exact call identities to attach that provisional turn's view state. */
+export function reconcileConversationTurnKeys(
+  previous: readonly ChatMessage[],
+  next: readonly ChatMessage[],
+  previousTurns: ConversationTurnProjection,
+  nextTurns: ConversationTurnProjection,
+  stateKeys: readonly string[]
+): Map<string, string> {
+  const currentKeys = new Set([...nextTurns.values()].map(turn => turn.key));
+  const missingKeys = new Set(stateKeys.filter(key => !currentKeys.has(key)));
+  const aliases = new Map<string, string>();
+  if (missingKeys.size === 0) return aliases;
+  const calls = new Map<string, string>();
+  for (const message of next) {
+    const key = nextTurns.get(message.id)?.key;
+    if (message.role !== "assistant" || !key) continue;
+    for (const block of storedMessageBlocks(message)) {
+      if (block.type === "toolCall" && block.toolCallId) calls.set(block.toolCallId, key);
+    }
+  }
+  for (const message of previous) {
+    const key = previousTurns.get(message.id)?.key;
+    if (message.role !== "assistant" || !key || !missingKeys.has(key)) continue;
+    for (const block of storedMessageBlocks(message)) {
+      if (block.type !== "toolCall" || !block.toolCallId) continue;
+      const nextKey = calls.get(block.toolCallId);
+      if (nextKey) aliases.set(key, nextKey);
+    }
+  }
+  return aliases;
 }
 
 export function formatTurnDuration(durationMs: number | null | undefined): string {

@@ -19,7 +19,7 @@ export type ConversationItemView = {
 } & (
   | { kind: "block"; content: ConversationBlockView }
   | { kind: "toolGroup"; items: ToolActivityItem[] }
-  | { kind: "processGroup"; active: boolean; entries: AssistantProcessViewEntry[] }
+  | { kind: "processGroup"; active: boolean; expanded: boolean | undefined; entries: AssistantProcessViewEntry[] }
 );
 
 export type ConversationMessageView = {
@@ -52,6 +52,7 @@ export type ConversationActions = {
   onFork: (message: ChatMessage) => void;
   onExpandUser: (message: ChatMessage) => void;
   onExpandProcess: (message: ChatMessage) => void;
+  onExpandProcessGroup: (message: ChatMessage, index: number, expanded: boolean) => void;
   onSpeech: (message: ChatMessage) => void;
   onToggleTool: (id: string) => void;
 };

@@ -1,0 +1,41 @@
+.tool-activity-item.collaboration-activity { width: 100%; opacity: 1; }
+.app-shell .tool-activity-item.collaboration-activity.expanded { background: transparent; border-color: transparent; }
+.collaboration-activity > .tool-activity-row-shell:hover { background: var(--ui-hover); border-radius: 5px; }
+.collaboration-activity > .tool-activity-row-shell { width: 100%; }
+.collaboration-activity .tool-activity-row { width: 100%; padding-block: 5px; }
+.collaboration-activity .tool-activity-state { flex: 0 0 18px; color: var(--ui-accent); }
+.collaboration-activity .tool-activity-row strong { color: var(--ui-text); }
+.collaboration-activity .tool-activity-preview { max-width: none; font: inherit; font-size: 12px; color: var(--ui-text-muted); }
+.collaboration-activity .tool-activity-row em { margin-left: auto; color: var(--ui-text-muted); }
+.collaboration-activity[data-state="running"] .collaboration-glyph { animation: tool-activity-pulse 1.4s ease-in-out infinite; }
+.collaboration-inline { margin: 0 0 4px 12px; padding: 0 0 0 12px; border-left: 1px solid var(--ui-border); min-width: 0; font-size: 12px; }
+.collaboration-step + .collaboration-step { margin-top: 4px; }
+.collaboration-step-row { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 6px 4px; border-radius: 5px; background: transparent; color: var(--ui-text); text-align: left; }
+.collaboration-step-row:hover { background: var(--ui-hover); }
+.collaboration-step-row:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+.collaboration-agent-mark { display: grid; place-items: center; flex: 0 0 22px; height: 22px; border-radius: 50%; background: var(--ui-hover); color: var(--ui-accent); font-size: 11px; }
+.collaboration-step-row strong, .collaboration-step-row small { flex-shrink: 0; font-size: 12px; font-weight: 500; }
+.collaboration-step-row small { color: var(--ui-text-muted); font-size: 11px; }
+.collaboration-step[data-state="needs_attention"] .collaboration-step-row small, .collaboration-step[data-state="failed"] .collaboration-step-row small { color: var(--ui-danger, #dc5a55); }
+.collaboration-step-instruction { flex: 1; min-width: 0; color: var(--ui-text-muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.collaboration-step-content { padding: 0 2px 2px; min-width: 0; }
+.collaboration-note { color: var(--ui-text-muted); }
+.collaboration-error { color: var(--ui-danger, #dc5a55); white-space: pre-wrap; overflow-wrap: anywhere; }
+.collaboration-step-content footer { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; color: var(--ui-text-muted); font-size: 11px; margin-top: 8px; }
+.collaboration-inline button:not(.collaboration-step-row) { padding: 2px 5px; border-radius: 4px; background: transparent; color: var(--ui-text-muted); font-size: 11px; }
+.collaboration-inline button:not(.collaboration-step-row):hover { background: var(--ui-hover); color: var(--ui-text); }
+.collaboration-raw { margin-top: 8px; color: var(--ui-text-muted); font-size: 11px; }
+.collaboration-raw summary, .work-session-transcript summary { cursor: pointer; }
+.collaboration-inline pre { margin: 6px 0; font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.work-session-transcript { min-width: 0; }
+.work-session-toolbar { display: flex; justify-content: flex-end; height: 22px; }
+.collaboration-inline .work-session-toolbar button { display: grid; place-items: center; width: 24px; padding: 3px; }
+.work-session-toolbar svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.work-session-body { max-height: min(440px, 50dvh); overflow: auto; overscroll-behavior: contain; }
+.work-session-body article { padding: 1px 0; }
+.work-session-transcript p { margin: 5px 0; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.work-session-tool { margin-block: 4px; color: var(--ui-text-muted); }
+.work-session-tool summary strong { font-weight: 500; }
+.work-session-tool summary span { margin-left: 8px; font-size: 10px; }
+.work-session-tool[data-failed] summary { color: var(--ui-danger, #dc5a55); }
+@media (prefers-reduced-motion: reduce) { .collaboration-activity .collaboration-glyph { animation: none; } }

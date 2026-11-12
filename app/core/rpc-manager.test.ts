@@ -9,6 +9,27 @@ import type { MediaTaskRegistry } from "./media-task-registry.ts";
 import { AgentSessionWrapper, destroyAllRpcSessions, estimateToolSchemaTokens, invalidateRpcSessions, invalidateRpcSessionsForCwd, startRpcSession } from "./rpc-manager.ts";
 import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
 import { extensionDataSegments } from "../../resources/extension-runtime/extension-data.ts";
+import { currentSecurityContext } from "./security/context.ts";
+
+test("source abort reaches asynchronous settlement work through the host operation signal", { timeout: 5000 }, async () => {
+  let entered!: () => void, observed: AbortSignal | undefined;
+  const ready = new Promise<void>(resolve => { entered = resolve; });
+  const inner = { sessionId: "async-settlement", sessionFile: "", isStreaming: false, isCompacting: false,
+    model: undefined, agent: {}, messages: [], sessionManager: { getCwd: () => process.cwd() },
+    extensionRunner: { hasHandlers: () => false },
+    async prompt() {
+      observed = currentSecurityContext()?.signal; assert.ok(observed);
+      entered(); await new Promise<void>(resolve => observed!.addEventListener("abort", () => resolve(), { once: true }));
+    }, async abort() {}, dispose() {}
+  } as unknown as AgentSessionLike;
+  const wrapper = new AgentSessionWrapper(inner);
+  try {
+    const work = wrapper.send({ type: "prompt", message: "continue independent work" });
+    await ready; assert.equal(observed!.aborted, false);
+    await wrapper.send({ type: "abort" }); await work;
+    assert.equal(observed!.aborted, true);
+  } finally { await wrapper.destroy(); }
+});
 
 test("a hung Pi shutdown is bounded and still disposes the session exactly once", { timeout: 8000 }, async () => {
   let disposed = 0, notified = 0, emitted = 0;

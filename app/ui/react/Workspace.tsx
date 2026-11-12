@@ -84,8 +84,6 @@ mobile={v.isMobileLayout}
 refreshing={v.isRefreshingAll}
 refreshDone={v.refreshAllDone}
 securityPendingCount={v.securityPendingCount}
-workSessionCount={v.collaborationRecords}
-onOpenWorkSessions={anchor => { v.closeSidebarDrawer(); v.collaborationTrigger = anchor; v.collaborationView = 'tasks'; }}
 project={{ agentWorkspace: v.agentWorkspace, activeProject: v.activeProject, activeProjectId: v.activeProjectId, activeExecutionMode: v.executionMode, projects: v.projects, canManageProjects: v.canManageProjects, isProjectMenuOpen: v.isProjectMenuOpen, isCustomProjectOpen: v.isCustomProjectOpen, editingProjectId: v.editingProjectId, deletingProjectId: v.deletingProjectId, projectNameDraft: v.projectNameDraft, newProjectName: v.newProjectName, customProjectPath: v.customProjectPath, customProjectMode: v.customProjectMode, customProjectError: v.customProjectError, isCreatingDefaultProject: v.isCreatingDefaultProject }}
 sessions={{ sessions: v.visibleSessions, activeSessionId: v.activeSessionId, collapsedSessionIds: v.collapsedSessionIds, deletingSessionId: v.deletingSessionId, renamingSessionId: v.renamingSessionId, sessionNameDraft: v.sessionNameDraft, hasSessionChildren: v.hasSessionChildren }}
 apps={{ apps: v.isAllAppsOpen ? v.availableApps : v.pinnedApps, pinnedKeys: v.pinnedAppKeys, activeKey: v.activeSettingsPage ? '' : v.activeAppKey, openingKey: v.openingAppKey, view: v.appListView, expanded: v.isAppsExpanded, all: v.isAllAppsOpen, error: v.appCatalogError || v.appPreferencesError || v.appError, catalogError: Boolean(v.appCatalogError), preferencesError: Boolean(v.appPreferencesError) }}

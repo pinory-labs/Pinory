@@ -1,7 +1,7 @@
 .agent-navigation { display:flex; align-items:center; gap:4px; min-width:0; width:100%; padding:3px; color:var(--ui-sidebar-text); border-radius:14px; }
 .agent-navigation-rail { position:relative; flex:1; min-width:0; height:46px; overflow:hidden; isolation:isolate; touch-action:pan-y; }
 .agent-navigation button { color:inherit; font:inherit; border:0; }
-.agent-circle { position:absolute; top:3px; display:flex; align-items:center; height:40px; padding:2px; border-radius:22px; background:transparent; transition:left 160ms ease,width 160ms ease,background 120ms; }
+.agent-circle { position:absolute; top:3px; display:flex; align-items:center; height:40px; padding:2px; border-radius:22px; background:transparent; transition:left 420ms cubic-bezier(.4,0,.2,1),width 420ms cubic-bezier(.4,0,.2,1),background 200ms ease; }
 .agent-circle-avatar { display:grid; place-items:center; flex:0 0 34px; width:34px; height:34px; border-radius:50%; background:var(--ui-sidebar-surface); border:2px solid var(--ui-sidebar-surface); box-shadow:0 0 0 1px color-mix(in srgb,var(--ui-sidebar-text) 15%,transparent); font-size:12px; font-weight:500; }
 .agent-circle.expanded { background:var(--ui-sidebar-hover); padding-right:7px; }
 .agent-circle.expanded.selected { color:var(--ui-sidebar-active-text); background:var(--ui-sidebar-active); }

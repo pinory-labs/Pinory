@@ -189,7 +189,8 @@ test("project-scoped sources can cooperate; denied cooperation still blocks acce
   let calls=0;
   const manager=new CollaborationManager(join(a,"tasks"),async(task,branch)=>{calls++;manager.checkExecution(task.id,branch.id,a);return "done";});
   const task=await manager.create(caller,{agents:[{agentId:pb.id}]},"project-files","read task");
-  const result=await manager.dispatch(task.id,caller,[{key:"one",agentId:pb.id,instruction:"inspect"}]);
+  await manager.dispatch(task.id,caller,[{key:"one",agentId:pb.id,instruction:"inspect"}]);
+  const result=await manager.wait(task.id,caller);
   assert.equal(result.status,"completed",JSON.stringify(result));assert.equal(calls,1);
   setSourcePermission(a,app,"agent-cooperation","deny");
   await assert.rejects(manager.create(caller,{agents:[{agentId:pb.id}]},"denied","read task"),/禁止|撤销/);
@@ -202,7 +203,8 @@ test("registered Agents cooperate in foreground and background without invitatio
   await withSecurityContext({projectDir:a,background:true,taskId:"background-execution"},async()=>{
     const runtime=getSecurityRuntime(a);assert.equal(runtime.approvals.list().length,0);
     const task=await manager.create(caller,selection,"background","read");
-    const result=await withSecurityContext({projectDir:a,taskId:"target-execution"},()=>manager.dispatch(task.id,caller,[{key:"one",agentId:pb.id,instruction:"read"}]));
+    await withSecurityContext({projectDir:a,taskId:"target-execution"},()=>manager.dispatch(task.id,caller,[{key:"one",agentId:pb.id,instruction:"read"}]));
+    const result=await manager.wait(task.id,caller);
     assert.equal(result.status,"completed");
   });
   setSourcePermission(a,caller.source,'agent-cooperation','deny');

@@ -113,10 +113,11 @@ function ConversationMessage({ row, actions }: { row: ConversationMessageView; a
         {row.completedProcess && <button className="assistant-completed-process" type="button" aria-expanded={row.completedProcess.expanded} onClick={() => actions.onExpandProcess(message)}>
           <strong>{row.completedProcess.label}</strong><svg className="assistant-completed-process-chevron" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 2 6.5 5 3.5 8" /></svg>
         </button>}
-        {row.items.map(item => <div key={item.key} className="assistant-display-item" style={item.visible ? undefined : { display: "none" }}>
+        {row.items.map((item, index) => <div key={item.key} className="assistant-display-item" style={item.visible ? undefined : { display: "none" }}>
           {item.divider && <div className="assistant-reply-divider" role="separator" aria-label="最终回复"><span>最终回复</span></div>}
           {item.kind === "toolGroup" ? <ToolActivityGroup items={item.items} onToggle={actions.onToggleTool} />
-            : item.kind === "processGroup" ? <AssistantProcessGroup active={item.active} entries={item.entries} onToggle={actions.onToggleTool} />
+            : item.kind === "processGroup" ? <AssistantProcessGroup active={item.active} entries={item.entries} expanded={item.expanded}
+              onExpand={expanded => actions.onExpandProcessGroup(message, index, expanded)} onToggle={actions.onToggleTool} />
               : <MessageBlock view={item.content} message={message} actions={actions} />}
         </div>)}
       </> : message.text && <p className="message-text">{message.text}</p>}

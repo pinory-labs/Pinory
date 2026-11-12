@@ -133,6 +133,7 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       start: async input => {const {manager,caller}=await ownCollaboration();const task=await manager.create(caller,{agents:input.agents},input.messageId,input.instruction);assertBackgroundTaskContext(task);return task;},
       read: async id => {const {manager,caller}=await ownCollaboration();const task=manager.read(id,caller.projectId);manager.assertCaller(task,caller);return task;},
       dispatch: async (id,assignments) => {const {manager,caller}=await ownCollaboration();const task=manager.read(id,caller.projectId);manager.assertCaller(task,caller);assertBackgroundTaskContext(task);return manager.dispatch(id,caller,assignments,currentSecurityContext()?.signal);},
+      wait: async (id,branchIds) => {const {manager,caller}=await ownCollaboration();return manager.wait(id,caller,branchIds,currentSecurityContext()?.signal);},
       cancel: async (id,branchId) => {const {manager,caller}=await ownCollaboration();manager.assertCaller(manager.read(id,caller.projectId),caller);return manager.cancel(id,branchId,caller.projectId);}
     },
     capabilities: async () => { available(); return platformCapabilities(); },

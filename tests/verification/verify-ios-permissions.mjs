@@ -83,7 +83,7 @@ try{
   const url=new URL('/api/workspace?projectId='+project.id,uiOrigin).href;
   if(width===1024){
    // The real host route derives the source from a persisted background request.
-   await privacy();await page.locator('.permissions-manager .approval-notice').getByRole('button',{name:'查看',exact:true}).click();
+   await privacy();await page.locator('.permissions-manager .approval-notice').click();
    assert.equal(await page.getByLabel('允许范围',{exact:true}).count(),0);
    const decision=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/api/security/approvals/'));
    await page.locator('.security-approval-card').getByRole('button',{name:'允许',exact:true}).click();

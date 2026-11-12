@@ -1557,8 +1557,6 @@ body.is-resizing-columns::after {
   padding: 1px 0;
 }
 
-.work-sessions-link { flex: 0 0 auto; width: 100%; padding: 7px 12px; text-align: left; font-size: 11px; color: var(--ui-sidebar-text-muted); background: transparent; }
-.work-sessions-link:hover { color: var(--ui-sidebar-text); background: var(--ui-sidebar-hover); }
 
 .session-item {
   position: relative;
@@ -2543,6 +2541,8 @@ body.is-resizing-columns::after {
   padding: 0 0 max(8px, var(--ui-safe-bottom));
   background: #fbfcfe;
 }
+
+.chat-header-content { grid-row: 2; min-width: 0; }
 
 .chat-topbar {
   position: relative;
@@ -9864,6 +9864,7 @@ textarea {
 .workspace.app-open .chat-panel { container-type: inline-size; container-name: app-chat; grid-template-rows: auto auto auto minmax(0, 1fr) auto; padding: 0 0 max(8px, var(--ui-safe-bottom)); }
 .workspace.app-open .chat-panel > .right-panel-tabs { grid-row: 1; margin: 0; }
 .workspace.app-open .chat-topbar { grid-row: 2; margin: 0; }
+.workspace.app-open .chat-header-content { grid-row: 3; }
 .topbar-session-inline { display: flex; align-items: center; }
 .composer-compact-feedback { padding: 6px 10px; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .workspace.app-open .topbar-popover { grid-row: 3; }

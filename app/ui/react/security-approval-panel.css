@@ -10,7 +10,9 @@
   font-size: 12px;
 }
 
-.approval-notice { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 12px; border: 1px solid var(--approval-border); border-radius: 9px; background: var(--approval-surface); }
+.approval-notice { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 9px 12px; border: 1px solid var(--approval-border); border-radius: 9px; background: var(--approval-surface); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.approval-notice:hover { border-color: var(--approval-muted); }
+.approval-notice:focus-visible { outline: 2px solid var(--ui-accent, #2563eb); outline-offset: 2px; }
 .approval-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: #d69a29; }
 .approval-notice-text { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
 .approval-notice-text strong { flex-shrink: 0; font-weight: 500; }

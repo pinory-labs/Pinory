@@ -166,6 +166,7 @@ test("every published HTTP method uses the bound Worker API rather than a second
     ["files.request", {action:"inspect",paths:["quote.md"]}, () => api.files.request({action:"inspect",paths:["quote.md"]})],
     ["collaboration.start", {messageId:"one",instruction:"Check quote",agents:[{agentId:"other"}]}, () => api.collaboration.start({messageId:"one",instruction:"Check quote",agents:[{agentId:"other"}]})],
     ["collaboration.read", {taskId:"task-one"}, () => api.collaboration.read("task-one")],
+    ["collaboration.wait", {taskId:"task-one",branchIds:["branch-one"]}, () => api.collaboration.wait("task-one",["branch-one"])],
     ["collaboration.dispatch", {taskId:"task-one",assignments:[{key:"check",agentId:"other",instruction:"Read quote"}]}, () => api.collaboration.dispatch("task-one",[{key:"check",agentId:"other",instruction:"Read quote"}])],
     ["collaboration.cancel", {taskId:"task-one",branchId:"branch-one"}, () => api.collaboration.cancel("task-one","branch-one")],
     ["config.read", {}, () => api.extensions.readConfigState(api.cwd, api.extensionId, undefined, api.extensionKind)],

@@ -26,8 +26,6 @@ export type WorkspaceSidebarProps = {
   sessions: SessionListState;
   apps: AppsLauncherState;
   securityPendingCount: number;
-  workSessionCount: number;
-  onOpenWorkSessions: (anchor: HTMLButtonElement) => void;
   onBrandSettings: () => void;
   onCreateSession: () => void;
   onRefresh: () => void;
@@ -114,7 +112,7 @@ export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
         onCustomProjectInput={props.onCustomProjectInput} />
 
       <div className={`sidebar-lists${props.apps.expanded ? "" : " apps-collapsed"}`}>
-        <SessionList {...props.sessions} workSessionCount={props.workSessionCount} onOpenWorkSessions={props.onOpenWorkSessions} onSelect={props.onSelectSession} onToggleCollapsed={props.onToggleSessionCollapsed}
+        <SessionList {...props.sessions} onSelect={props.onSelectSession} onToggleCollapsed={props.onToggleSessionCollapsed}
           onStartRename={props.onStartRenameSession} onStartDelete={props.onStartDeleteSession}
           onConfirmDelete={props.onConfirmDeleteSession} onCancelDelete={props.onCancelDeleteSession}
           onSessionNameDraftChange={props.onSessionNameDraftChange} onApplyRename={props.onApplyRenameSession}

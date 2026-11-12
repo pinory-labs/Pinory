@@ -328,7 +328,7 @@ export class AgentSessionWrapper {
         const controller = new AbortController(); this.promptControllers.add(controller);
         const parentSignal = currentSecurityContext()?.signal;
         const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
-        const execute = () => this.inner.prompt(promptMessage, options);
+        const execute = () => withSecurityContext({ ...currentSecurityContext(), projectDir: this.owner.projectDir, signal }, () => this.inner.prompt(promptMessage, options));
         const promptPromise = (this.inner.isStreaming ? execute() : agentWorkLimits.run(this.owner.projectDir, signal, execute)).catch((error: unknown) => {
           collaborationFailed=true;
           if (isNonEmptyString(clientMessageId)) this.removeQueuedClientMessage(clientMessageId);

@@ -3,11 +3,16 @@ import type {WorkspaceView} from '../app/workspace-controller';
 import {workspaceChatVisible} from '../app/workspace-view';
 import {clsx as cx} from 'clsx';
 import {workspaceRef} from './workspace-bindings';
-import {RightPanelTabs,WorkspaceTopBar,CollaborationCenter,ConversationMessages,ConnectedSecurityApprovalPanel,ComposerDraftInput,VoiceControls,ComposerToolStrip} from './workspace-components';
+import {RightPanelTabs,WorkspaceTopBar,ConversationMessages,ConnectedSecurityApprovalPanel,ComposerDraftInput,VoiceControls,ComposerToolStrip} from './workspace-components';
+import {CollaborationActivityProvider} from './CollaborationActivityProvider';
 
 export const WorkspaceChat=observer(function WorkspaceChat({v}:{v:WorkspaceView}) {
 
-return (<section className={cx("chat-panel",{ 'blank-session-start': v.isBlankSessionStart, 'app-chat-drawer': v.activeAppTab && v.isAppDrawerMode })}
+return (<CollaborationActivityProvider agentId={v.agentWorkspace.activeId} agents={v.agentWorkspace.agents} projectId={v.activeProjectId}
+sessionId={v.activeSessionId}
+agentRunning={v.isStreaming || v.isSubmittingPrompt}
+hasActivities={v.conversationMessageViews.some(row => row.items.some(item => item.kind === 'toolGroup' ? item.items.some(tool => tool.collaboration) : item.kind === 'processGroup' && item.entries.some(entry => entry.kind === 'toolGroup' && entry.items.some(tool => tool.collaboration))))}>
+<section className={cx("chat-panel",{ 'blank-session-start': v.isBlankSessionStart, 'app-chat-drawer': v.activeAppTab && v.isAppDrawerMode })}
 style={{...({ display: workspaceChatVisible(v) ? undefined : 'none' }),...({ '--composer-status-clearance': v.composerStatusClearance })}}>{(v.activeAppTab && v.isExclusiveApp) ? (<div className={cx("exclusive-agent-header")}><strong >{"Agent 会话"}
 </strong>
 <button type="button"
@@ -40,6 +45,7 @@ onExportSession={v.exportHtml}
 onImportSession={v.importSession}
 onTopPanelTriggerGroup={workspaceRef(v,"topPanelTriggerGroup")}
 onTokenDetails={workspaceRef(v,"tokenDetails")} />
+<div className="chat-header-content">
 {(v.activeTopPanel) ? (<div ref={workspaceRef(v,"topPanelPopover")}
 className={cx("topbar-popover")}>{(v.activeTopPanel === 'branches') ? (<><label ><input type="checkbox"
 disabled={v.navigatingBranch}
@@ -80,6 +86,7 @@ className={cx({ active: line })} />))}
 </div>))}
 </>)}
 </div>) : (null)}
+</div>
 
 <div ref={workspaceRef(v,"messageList")}
 className={cx("message-list",{ 'reading-history': v.showJumpToBottom })}><div ref={workspaceRef(v,"messageContent")}
@@ -100,6 +107,7 @@ onEdit={v.editFromMessage}
 onFork={v.forkFromMessage}
 onExpandUser={v.toggleUserMessageExpansion}
 onExpandProcess={v.toggleCompletedAssistantProcess}
+onExpandProcessGroup={v.setAssistantProcessGroupExpanded}
 onSpeech={v.toggleMessageSpeech}
 onToggleTool={v.toggleToolActivity} />
 </div>
@@ -123,18 +131,6 @@ className={cx("blank-session-brand")}><div ><span className={cx("blank-session-m
 </em>
 </div>
 </div>) : (null)}
-<CollaborationCenter agentId={v.agentWorkspace.activeId} agents={v.agentWorkspace.agents} projectId={v.activeProjectId}
-sessionId={v.activeSessionId}
-view={v.collaborationView}
-anchor={v.collaborationTrigger}
-agentRunning={v.isStreaming || v.isSubmittingPrompt}
-onView={event => { v.collaborationView = event; }}
-onPending={() => {}}
-onRecords={event => { v.collaborationRecords = event; }}
-onOrigin={v.openCollaborationOrigin}
-onAppOrigin={v.openCollaborationApp}
-onContinue={v.continueCollaboration}
-onDeleted={v.cooperationDeleted} />
 {(v.securityPendingCount || v.securityApprovalNotice || v.secretApprovalNotice || v.turnPlan || v.isSubmittingPrompt || v.isStreaming || v.activeBackgroundMediaTask) ? (<div ref={workspaceRef(v,"composerStatusStack")}
 aria-live="polite"
 className={cx("composer-status-stack",{ muted: v.showJumpToBottom && !v.securityPendingCount && !v.secretApprovalNotice, 'with-approvals': v.securityPendingCount > 0 })}><ConnectedSecurityApprovalPanel pendingOnly={true}
@@ -303,5 +299,5 @@ onCompact={v.compactSession} />
 </div>
 </form>
 </div>
-</section>);
+</section></CollaborationActivityProvider>);
 });

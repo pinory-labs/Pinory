@@ -213,7 +213,8 @@ export function upgradeBusiness({ context: { request, socket, head } }) {
 | `files.path` | `{direction:"native"|"reference",paths:[...]}`；批量在稳定引用和当前进程路径之间转换，返回同序的 `{paths:[...]}`；项目相对路径和已稳定的引用由 SDK 原样透传 |
 | `collaboration.start` | `{messageId,instruction,agents:[{agentId}]}`；检查来源的 Agent 合作权限，不弹出成员选择，不自行授权文件 |
 | `collaboration.read/cancel` | `{taskId,branchId?}`；读取或停止本来源任务，不调用模型 |
-| `collaboration.dispatch` | `{taskId,assignments}`；稳定 key、依赖与续接，见 [Agent 合作](collaboration.md) |
+| `collaboration.dispatch` | `{taskId,assignments}`；登记后立即返回分工 ID；稳定 key、依赖与续接，见 [Agent 合作](collaboration.md) |
+| `collaboration.wait` | `{taskId,branchIds?}`；等待已登记分工并返回有界摘要，不轮询、不占用模型执行名额；取消等待不取消分工 |
 | `activity.update` | `{item, cancellationId?}`；取消时推送 `activity.cancel` 的 `{id}` |
 | `activity.list` | `{}`，列出本扩展活动 |
 | `activity.read/cancel` | `{key}`；标记已读或取消本扩展活动，read 不表示读取活动正文 |

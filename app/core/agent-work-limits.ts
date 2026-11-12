@@ -31,6 +31,8 @@ export class AgentWorkLimits {
     }
   }
   status() { return { running: [...this.active.values()].reduce((a,b)=>a+b,0), queued: this.waiting.length }; }
+  /** Background work must never inherit the coordinator's releasable lease. */
+  detached<T>(run: () => T): T { return this.lease.run(undefined, run); }
   async run<T>(projectDir: string, signal: AbortSignal, run: () => Promise<T>): Promise<T> {
     const value: WorkLease = { project: projectDir, signal, release: await this.acquire(projectDir, signal) };
     try { signal.throwIfAborted(); return await this.lease.run(value, run); }

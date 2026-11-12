@@ -66,7 +66,8 @@ export type PinoryHostApi = {
             dependsOn?: string[];
             continueBranchId?: string;
             resources?: string[];
-        }>) => Promise<unknown>;
+        }>) => Promise<import('./collaboration-contract.ts').CollaborationDispatch>;
+        wait: (taskId: string, branchIds?: string[]) => Promise<import('./collaboration-contract.ts').CollaborationResult>;
         cancel: (taskId: string, branchId?: string) => Promise<CollaborationTask>;
     };
     capabilities: () => Promise<PlatformCapabilities>;

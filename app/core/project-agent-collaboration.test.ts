@@ -29,10 +29,70 @@ function fixture() {
 }
 after(() => { closeAgentStates(); for (const id of projects) deleteProject(id, "keepData"); for (const root of roots) rmSync(root, { recursive: true, force: true }); });
 
+async function dispatchAndWait(manager: CollaborationManager, ...args: Parameters<CollaborationManager["dispatch"]>) {
+  const accepted = await manager.dispatch(...args);
+  return manager.wait(accepted.taskId, args[1], accepted.branches.map(branch => branch.branchId), args[3]);
+}
+
+test("async acceptance returns before work finishes, duplicate dispatch runs once, request abort does not cancel accepted work", { timeout: 5000 }, async () => {
+  const f = fixture(); let release!: () => void, executions = 0;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const manager = new CollaborationManager(undefined, async () => { executions++; await held; return "done"; });
+  const task = await manager.create(f.caller, f.selection, "async", "work");
+  const request = new AbortController(), assignments = [{ key: "a", agentId: f.b.id, instruction: "a" }];
+  try {
+    await agentWorkLimits.run(f.root, new AbortController().signal, async () => {
+      const accepted = await manager.dispatch(task.id, f.caller, assignments, request.signal);
+      assert.equal(accepted.branches.length, 1);
+      assert.equal(manager.read(task.id, f.project.id).status, "running");
+      const duplicate = await manager.dispatch(task.id, f.caller, assignments);
+      assert.equal(duplicate.branches[0].branchId, accepted.branches[0].branchId);
+      request.abort(new Error("HTTP response ended"));
+      const waitController = new AbortController();
+      const abandonedWait = manager.wait(task.id, f.caller, undefined, waitController.signal);
+      waitController.abort(new Error("stop waiting"));
+      await assert.rejects(abandonedWait, /stop waiting/);
+      assert.equal(manager.read(task.id, f.project.id).status, "running", "cancelling a wait does not stop the work");
+      assert.equal(agentWorkLimits.status().running, 2, "the coordinator still owns its independent slot");
+      release();
+      const result = await manager.wait(task.id, f.caller);
+      assert.equal(result.results[0].result, "done");
+      assert.equal(executions, 1);
+      assert.equal(agentWorkLimits.status().running, 1);
+    });
+    assert.deepEqual(agentWorkLimits.status(), { running: 0, queued: 0 });
+  } finally { release(); await manager.wait(task.id, f.caller); }
+});
+
+test("concurrent accepted batches sequence the same work session and deleting accepted work waits for resource release", { timeout: 5000 }, async () => {
+  const f = fixture(); let release!: () => void, stopped = false; const calls: string[] = [];
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const manager = new CollaborationManager(undefined, async (_task, branch, _prompt, signal) => {
+    calls.push(branch.key);
+    if (branch.key === "a") await held;
+    if (branch.key === "c") {
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => { stopped = true; resolve(); }, { once: true }));
+    }
+    return branch.key;
+  });
+  const task = await manager.create(f.caller, f.selection, "batches", "work");
+  await manager.dispatch(task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a" }]);
+  await manager.dispatch(task.id, f.caller, [{ key: "b", agentId: f.b.id, instruction: "b", dependsOn: ["a"] }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["a"]);
+  release(); await manager.wait(task.id, f.caller);
+  assert.deepEqual(calls, ["a", "b"]);
+  await manager.dispatch(task.id, f.caller, [{ key: "c", agentId: f.b.id, instruction: "c" }]);
+  await new Promise(resolve => setImmediate(resolve));
+  await manager.remove(task.id, async () => { assert.ok(stopped); }, f.project.id);
+  assert.equal(manager.list(f.project.id).length, 0);
+  assert.deepEqual(agentWorkLimits.status(), { running: 0, queued: 0 });
+});
+
 test("Agent sharing tool grants original files, enforces read/edit and revoke, and cannot be driven by extensions", async () => {
   const owner=fixture(),receiver=fixture(),tools:any[]=[];
   mkdirSync(join(owner.root,"shared"));writeFileSync(join(owner.root,"shared","report.txt"),"original");
-  collaborationTools({registerTool:(tool:any)=>tools.push(tool)} as any);
+  collaborationTools({on:()=>()=>{},registerTool:(tool:any)=>tools.push(tool)} as any);
   const tool=tools.find(tool=>tool.name==="workspace_share"),context={cwd:owner.root};
   const invoke=async(input:any,cwd=context.cwd)=>JSON.parse((await tool.execute("share-test",input,new AbortController().signal,undefined,{cwd})).content[0].text);
   const directory=await invoke({action:"recipients"});
@@ -72,7 +132,7 @@ test("only registered same-project Agents are selectable and callers cannot repl
 
 test("Agent and Skill delegation needs no manual participant selection; same-Agent work is a separate session", async () => {
   const f = fixture(), tools: any[] = [];
-  collaborationTools({ registerTool: (tool: unknown) => tools.push(tool) } as never);
+  collaborationTools({ on:()=>()=>{}, registerTool: (tool: unknown) => tools.push(tool) } as never);
   const tool = tools.find(tool => tool.name === "collaborate"), signal = new AbortController().signal;
   const context = { cwd: f.root, sessionManager: { getSessionId: () => f.caller.sessionId } };
   const manager = new CollaborationManager(undefined, async () => "核对完成");
@@ -83,13 +143,13 @@ test("Agent and Skill delegation needs no manual participant selection; same-Age
     assert.ok(available.agents.some((agent: any) => agent.agentId === f.b.id));
     const result = await withSecurityContext({ projectDir: f.root, chain: [{ kind: "skill", id: "check-documents" }] }, async () => {
       const task = await manager.create(f.caller, { agents: [{ agentId: f.b.id }] }, "skill", "按 Skill 核对");
-      return manager.dispatch(task.id, f.caller, [{ key: "review", agentId: f.b.id, instruction: "按 Skill 核对" }]);
+      return dispatchAndWait(manager, task.id, f.caller, [{ key: "review", agentId: f.b.id, instruction: "按 Skill 核对" }]);
     });
     assert.equal(result.status, "completed");
     assert.equal(result.results[0].agentId, f.b.id);
   });
   const task = await manager.create(f.caller, { agents: [{ agentId: f.caller.agentId }] }, "self", "另开工作会话");
-  await manager.dispatch(task.id, f.caller, [{ key: "check", agentId: f.caller.agentId, instruction: "核对" }]);
+  await dispatchAndWait(manager, task.id, f.caller, [{ key: "check", agentId: f.caller.agentId, instruction: "核对" }]);
   const branch = manager.read(task.id, f.project.id).branches[0];
   assert.equal(branch.agentId, f.caller.agentId);
   assert.notEqual(branch.sessionId, f.caller.sessionId);
@@ -105,19 +165,19 @@ test("idempotent assignments reuse per-Agent work sessions and directly referenc
   const task = await manager.create(f.caller, f.selection, "message", "核对结果");
   assert.equal((await manager.create(f.caller, f.selection, "message", "核对结果")).id, task.id);
   const assignments = [{ key: "read", agentId: f.b.id, instruction: "核对", resources: ["report.txt"] }, { key: "summary", agentId: f.c.id, instruction: "汇总", dependsOn: ["read"], resources: ["report.txt"] }];
-  await Promise.all([manager.dispatch(task.id, f.caller, assignments), manager.dispatch(task.id, f.caller, assignments)]);
+  await Promise.all([dispatchAndWait(manager, task.id, f.caller, assignments), dispatchAndWait(manager, task.id, f.caller, assignments)]);
   assert.deepEqual(calls, ["read", "summary"]); const saved = manager.read(task.id, f.project.id);
   assert.equal(saved.status, "completed"); assert.equal(saved.branches[0].usage.cacheRead, 3); assert.notEqual(saved.branches[0].sessionId, f.caller.sessionId);
-  await manager.dispatch(task.id, f.caller, [{ key: "followup", agentId: f.b.id, instruction: "复核", resources: ["report.txt"] }]);
+  await dispatchAndWait(manager, task.id, f.caller, [{ key: "followup", agentId: f.b.id, instruction: "复核", resources: ["report.txt"] }]);
   const followup = manager.read(task.id, f.project.id); assert.equal(followup.branches[2].sessionId, followup.branches[0].sessionId);
   assert.equal(workspaceAccess.list(f.root).filter(share => share.collaborationTaskId === task.id).length, 0); assert.equal(readFileSync(file, "utf8"), "original");
-  await assert.rejects(manager.dispatch(task.id, f.caller, [{ ...assignments[0], instruction: "改写已接受内容" }]), /不能改写/);
+  await assert.rejects(dispatchAndWait(manager, task.id, f.caller, [{ ...assignments[0], instruction: "改写已接受内容" }]), /不能改写/);
 });
 
 test("dependency validation rejects cycles and unknown targets before accepting any branch", async () => {
   const f = fixture(), manager = new CollaborationManager(); const task = await manager.create(f.caller, f.selection, "graph", "work");
-  await assert.rejects(manager.dispatch(task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a", dependsOn: ["b"] }, { key: "b", agentId: f.c.id, instruction: "b", dependsOn: ["a"] }]), /循环/);
-  await assert.rejects(manager.dispatch(task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a", dependsOn: ["missing"] }]), /不存在/);
+  await assert.rejects(dispatchAndWait(manager, task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a", dependsOn: ["b"] }, { key: "b", agentId: f.c.id, instruction: "b", dependsOn: ["a"] }]), /循环/);
+  await assert.rejects(dispatchAndWait(manager, task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a", dependsOn: ["missing"] }]), /不存在/);
   assert.equal(manager.read(task.id, f.project.id).branches.length, 0);
   const readonly=await withSecurityContext({projectDir:f.root,constraints:{readOnly:true}},()=>manager.create(f.caller,f.selection,"readonly","work"));
   assert.equal(readonly.executionConstraints?.readOnly,true,"Delegation inherits its caller ceiling without a separate purpose selector");
@@ -127,14 +187,14 @@ test("cancellation releases both running and dependency waiters", async () => {
   const f = fixture(); let started!: () => void; const ready = new Promise<void>(resolve => { started = resolve; });
   const manager = new CollaborationManager(undefined, async (_task, _branch, _prompt, signal) => { started(); await new Promise<void>((_resolve, reject) => { signal.addEventListener("abort", () => reject(signal.reason), { once: true }); }); return "unreachable"; });
   const task = await manager.create(f.caller,f.selection,"message","work");
-  const running = manager.dispatch(task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a" }, { key: "b", agentId: f.c.id, instruction: "b", dependsOn: ["a"] }]);
+  const running = dispatchAndWait(manager, task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a" }, { key: "b", agentId: f.c.id, instruction: "b", dependsOn: ["a"] }]);
   await ready; manager.cancel(task.id, undefined, f.project.id); await running;
   assert.ok(manager.read(task.id, f.project.id).branches.every(branch => branch.status === "cancelled")); assert.equal(agentWorkLimits.status().running, 0);
 });
 
 test("recovery marks interrupted work and never calls a model to replay it", async () => {
   const f = fixture(), manager = new CollaborationManager(undefined, async () => "done"); const task = await manager.create(f.caller, f.selection, "recover", "work");
-  await manager.dispatch(task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a" }]);
+  await dispatchAndWait(manager, task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a" }]);
   const interrupted = manager.read(task.id, f.project.id); interrupted.status = "running"; interrupted.branches[0].status = "running";
   projectAgentState(f.root).prepare("UPDATE tasks SET status='running',payload=? WHERE id=?").run(JSON.stringify(interrupted), task.id);
   const restored = new CollaborationManager(undefined, async () => { throw new Error("must not execute"); });
@@ -144,7 +204,7 @@ test("recovery marks interrupted work and never calls a model to replay it", asy
 test("artifacts page Unicode without loss and delete waits for work before archiving unique owned sessions", async () => {
   const f = fixture(), text = "结果🙂".repeat(6000), manager = new CollaborationManager(undefined, async () => text);
   const task = await manager.create(f.caller, f.selection, "artifact", "work");
-  await manager.dispatch(task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a" }]);
+  await dispatchAndWait(manager, task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a" }]);
   let offset = 0, result = ""; const branch = manager.read(task.id, f.project.id).branches[0];
   for (;;) { const page = manager.artifact(task.id, branch.id, offset, f.project.id); result += page.text; if (page.complete) break; assert.ok(page.nextOffset > offset); offset = page.nextOffset; }
   assert.equal(result, text); const archived: string[] = [];
@@ -158,6 +218,38 @@ test("nested cooperative execution cannot mint another task", async () => {
   await assert.rejects(withSecurityContext({ projectDir: f.root, collaborationTaskId: "parent" }, () => manager.create(f.caller, f.selection, "nested", "work")), /嵌套/);
 });
 
+test("deleting a source session stops and removes only its own work before archiving the chat", async () => {
+  const f = fixture(); let started!: () => void, stopped = false;
+  const ready = new Promise<void>(resolve => { started = resolve; });
+  const manager = new CollaborationManager(undefined, async (_task, _branch, _prompt, signal) => {
+    started(); await new Promise<void>(resolve => signal.addEventListener("abort", () => { stopped = true; resolve(); }, { once: true })); return "stopped";
+  });
+  const own = await manager.create(f.caller, f.selection, "own", "work");
+  const other = await manager.create({ ...f.caller, sessionId: "other" }, f.selection, "other", "other");
+  const app = await withSecurityContext({ projectDir: f.root }, () => manager.create({ ...f.caller, sessionId: "extension:app" }, f.selection, "app", "app"));
+  const dispatch = dispatchAndWait(manager, own.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a" }]); await ready;
+  let archived = 0, finished = false;
+  const result = await manager.deleteSourceSession(f.project.id, f.caller.agentId, f.caller.sessionId, async () => {
+    await assert.rejects(manager.create(f.caller, f.selection, "late", "late"), /会话正在删除/);
+  }, async () => { finished = true; assert.equal(manager.list(f.project.id, { sessionId: f.caller.sessionId, agentId: f.caller.agentId }).length, 0); return "archived"; }, async () => {
+    assert.equal(stopped, true); archived++;
+  });
+  await dispatch; assert.equal(result, "archived"); assert.equal(finished, true); assert.equal(archived, 1);
+  assert.deepEqual(new Set(manager.list(f.project.id).map(task => task.id)), new Set([other.id, app.id]));
+  assert.equal(projectAgentState(f.root).prepare("SELECT count(*) n FROM session_index WHERE owner=?").get(own.id)!.n, 0);
+});
+
+test("a failed work archive retains its source chat and task for a safe retry", async () => {
+  const f = fixture(), manager = new CollaborationManager(undefined, async () => "done");
+  const task = await manager.create(f.caller, f.selection, "retry-source", "work");
+  await dispatchAndWait(manager, task.id, f.caller, [{ key: "a", agentId: f.b.id, instruction: "a" }]);
+  let sourceArchived = false;
+  await assert.rejects(manager.deleteSourceSession(f.project.id, f.caller.agentId, f.caller.sessionId, async () => {}, async () => { sourceArchived = true; }, async () => { throw new Error("archive failed"); }), /archive failed/);
+  assert.equal(sourceArchived, false); assert.equal(manager.read(task.id, f.project.id).id, task.id);
+  await manager.deleteSourceSession(f.project.id, f.caller.agentId, f.caller.sessionId, async () => {}, async () => { sourceArchived = true; }, async () => {});
+  assert.equal(sourceArchived, true); assert.equal(manager.list(f.project.id).length, 0);
+});
+
 test("age cleanup archives only ended owned work, keeps current/foreign work and safely retries failures", async () => {
   const f = fixture(), manager = new CollaborationManager(undefined, async (task, branch) => {
     const session = SessionManager.create(f.root, projectSessionDir(f.root), { id: branch.sessionId });
@@ -166,7 +258,7 @@ test("age cleanup archives only ended owned work, keeps current/foreign work and
     return "完成";
   });
   const old = await manager.create(f.caller, f.selection, "old", "旧任务");
-  await manager.dispatch(old.id, f.caller, [{ key: "work", agentId: f.b.id, instruction: "核对" }]);
+  await dispatchAndWait(manager, old.id, f.caller, [{ key: "work", agentId: f.b.id, instruction: "核对" }]);
   const oldTask = manager.read(old.id, f.project.id), work = oldTask.branches[0];
   const workFile = await inProjectAgent(f.root, f.b.id, async () => readdirSync(projectSessionDir(f.root)).find(file => file.includes(work.sessionId))!);
   assert.ok(workFile);
@@ -204,7 +296,7 @@ test("capacity retirement archives the oldest work session and concurrent create
     return "完成";
   });
   const oldest = await manager.create(f.caller, f.selection, "oldest", "最早的工作");
-  await manager.dispatch(oldest.id, f.caller, [{ key: "work", agentId: f.b.id, instruction: "核对" }]);
+  await dispatchAndWait(manager, oldest.id, f.caller, [{ key: "work", agentId: f.b.id, instruction: "核对" }]);
   const work = manager.read(oldest.id, f.project.id).branches[0];
   const workFile = await inProjectAgent(f.root, f.b.id, async () => readdirSync(projectSessionDir(f.root)).find(file => file.includes(work.sessionId))!);
   assert.ok(workFile);

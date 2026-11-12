@@ -1,33 +1,36 @@
-import { useLayoutEffect, useState } from "react";
 import type { AssistantProcessViewEntry } from "../app/tool-activity";
 import { ThinkingDisclosure } from "./ThinkingDisclosure";
 import { ToolActivityGroup } from "./ToolActivityGroup";
+import { useContext } from "react";
+import { CollaborationActivityContext } from "./collaboration-activity-context";
 
 type AssistantProcessGroupProps = {
   active: boolean;
   entries: readonly AssistantProcessViewEntry[];
+  expanded: boolean | undefined;
+  onExpand: (expanded: boolean) => void;
   onToggle: (id: string) => void;
 };
 
-export function AssistantProcessGroup({ active, entries, onToggle }: AssistantProcessGroupProps) {
+export function AssistantProcessGroup({ active, entries, expanded, onExpand, onToggle }: AssistantProcessGroupProps) {
+  const collaboration = useContext(CollaborationActivityContext);
   const latestEntry = entries.at(-1);
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const latestKey = latestEntry?.key;
-
-  useLayoutEffect(() => setUserOpen(null), [latestKey]);
 
   const toolItems = entries.flatMap(entry => entry.kind === "toolGroup" ? entry.items : []);
-  const hasLiveItem = active || toolItems.some(item => item.state === "running" || item.state === "waiting");
+  const hasActiveDelegation = toolItems.some(item => item.collaboration && collaboration?.tasks.some(task => task.status === "running"
+    && (item.collaboration!.taskId ? task.id === item.collaboration!.taskId : task.messageId === item.collaboration!.callId)));
+  const hasLiveItem = active || hasActiveDelegation || toolItems.some(item => item.state === "running" || item.state === "waiting");
   const hasToolEntry = entries.some(entry => entry.kind === "toolGroup");
-  const autoOpen = latestEntry?.kind === "thinkingGroup" && latestEntry.active;
-  const open = userOpen ?? autoOpen;
+  const autoOpen = latestEntry?.kind === "thinkingGroup" && latestEntry.active
+    || hasActiveDelegation || toolItems.some(item => item.collaboration && (item.state === "running" || item.state === "waiting"));
+  const open = expanded ?? autoOpen;
   const latestTool = latestEntry?.kind === "toolGroup" ? latestEntry.items.at(-1) : null;
   const state = hasLiveItem ? "running" : latestTool?.state === "cancelled" ? "cancelled" : "completed";
   const title = state === "cancelled" ? "处理已取消" : hasLiveItem ? "处理中" : hasToolEntry ? "思考与执行" : "思考过程";
   const preview = hasLiveItem ? latestTool?.preview || latestTool?.status || "" : "";
 
   return <div className={`assistant-process${state === "running" ? " active" : ""}${open ? " expanded" : ""}`} data-state={state}>
-    <button className="assistant-process-row" type="button" aria-expanded={open} onClick={() => setUserOpen(!open)}>
+    <button className="assistant-process-row" type="button" aria-expanded={open} onClick={() => onExpand(!open)}>
       <span className="assistant-process-state" aria-hidden="true">
         {state === "completed" && <svg className="assistant-process-history-icon" viewBox="0 0 16 16"><path d="M4 3v7a2 2 0 0 0 2 2h2M4 6h3M9 6h3M10 12h2" /></svg>}
         {state === "cancelled" && <svg viewBox="0 0 16 16"><path d="M4 8h8" /></svg>}

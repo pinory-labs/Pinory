@@ -91,7 +91,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
       try{return await rpc.call('files.upload',{id,path:input.path,contentLength:input.contentLength},{signal:input.signal,timeoutMs:null});}
       finally{if(uploads.delete(id))closeUploadIterator(iterator);}
     }, sources: input => remote("files.sources", input), path: input => remote("files.path", input), request: input=>remote("files.request",input) },
-    collaboration: {start:input=>remote("collaboration.start",input),read:taskId=>remote("collaboration.read",{taskId}),dispatch:(taskId,assignments)=>remote("collaboration.dispatch",{taskId,assignments}),cancel:(taskId,branchId)=>remote("collaboration.cancel",{taskId,branchId})},
+    collaboration: {start:input=>remote("collaboration.start",input),read:taskId=>remote("collaboration.read",{taskId}),dispatch:(taskId,assignments)=>remote("collaboration.dispatch",{taskId,assignments}),wait:(taskId,branchIds)=>remote("collaboration.wait",{taskId,branchIds}),cancel:(taskId,branchId)=>remote("collaboration.cancel",{taskId,branchId})},
     locks: { acquire: (key, options) => rpc.call("locks.acquire", { key, wait: options?.wait }, { signal: options?.signal, timeoutMs: null }),
       release: lease => remote("locks.release", { lease }) },
     version: 1, extensionId: context.pluginId, extensionKind: context.resource.kind, cwd: context.projectDir, agentDir: context.hostPaths?.agentDir ?? join(context.projectDir, ".pi"),

@@ -11,8 +11,6 @@ import { RightPanelTabs as RawRightPanelTabs } from './RightPanelTabs';
 export const RightPanelTabs=observer(RawRightPanelTabs);
 import { WorkspaceTopBar as RawWorkspaceTopBar } from './WorkspaceTopBar';
 export const WorkspaceTopBar=observer(RawWorkspaceTopBar);
-import { CollaborationCenter as RawCollaborationCenter } from './CollaborationCenter';
-export const CollaborationCenter=observer(RawCollaborationCenter);
 import { ConversationMessages as RawConversationMessages } from './ConversationMessages';
 export const ConversationMessages=observer(RawConversationMessages);
 import { ConnectedSecurityApprovalPanel as RawConnectedSecurityApprovalPanel } from './ConnectedSecurityApprovalPanel';

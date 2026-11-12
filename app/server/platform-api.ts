@@ -72,6 +72,7 @@ export async function handlePlatformApi(options: Options) {
       if(body.action==="collaboration.start")json(200,await withSecurityContext({projectDir:connection.projectDir,signal:combined},()=>host.collaboration.start(value)));
       else if(body.action==="collaboration.read")json(200,await host.collaboration.read(String(value.taskId)));
       else if(body.action==="collaboration.dispatch")json(200,await withSecurityContext({projectDir:connection.projectDir,signal:combined},()=>host.collaboration.dispatch(String(value.taskId),value.assignments)));
+      else if(body.action==="collaboration.wait")json(200,await withSecurityContext({projectDir:connection.projectDir,signal:combined},()=>host.collaboration.wait(String(value.taskId),value.branchIds)));
       else if(body.action==="collaboration.cancel")json(200,await host.collaboration.cancel(String(value.taskId),value.branchId));
       else throw new Error("不支持的协作操作");
     }
