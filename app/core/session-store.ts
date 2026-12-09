@@ -7,7 +7,7 @@ import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import { projectSessionDir } from "./paths.ts";
 import { inProjectAgent } from "./project-agents.ts";
 import { extractCompactionMarker, extractMessage, formatTime, shouldKeepUiMessage, type SessionCompactionMarker } from "./session-message-projection.ts";
-import { forgetProjectSessionMetadata, sessionListMetadata } from "./session-metadata.ts";
+import { forgetProjectSessionMetadata, sessionListMetadata, type SessionMetadataStats } from "./session-metadata.ts";
 import type { UiMessage, UiSession } from "./types.ts";
 
 export type SessionFileInfo = {
@@ -68,7 +68,10 @@ export function listSessions(projectId: string): UiSession[] {
   const directory = projectSessionDir(project.path);
   const sessionFiles = existsSync(directory) ? readdirSync(directory, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
-    .map((entry) => join(directory, entry.name)) : [];
+    .map((entry) => {
+      const filePath = join(directory, entry.name);
+      return { filePath, stats: statSync(filePath) };
+    }) : [];
   if (!sessionFiles.length) return [];
   const owner = currentProjectAgent(project.path)!;
   const workSessions = new Set(projectAgentState(project.path).prepare("SELECT session_id FROM session_index WHERE agent_id=? AND kind='collaboration'").all(owner.agentId).map(row => String(row.session_id)));
@@ -80,10 +83,10 @@ export function listSessions(projectId: string): UiSession[] {
   }
 
   const records = sessionFiles
-    .map((filePath) => ({
+    .map(({ filePath, stats }) => ({
       filePath,
-      sessionInfo: sessionListMetadata(filePath, () => readSessionFileInfo(filePath, false), () => sessionsCache.delete(cacheKey)),
-      stats: statSync(filePath)
+      sessionInfo: sessionListMetadata(filePath, () => readSessionFileInfo(filePath, false, stats), () => sessionsCache.delete(cacheKey), stats, true),
+      stats
     }))
     .sort((a, b) => b.stats.mtimeMs - a.stats.mtimeMs)
     .map((record) => ({
@@ -161,18 +164,15 @@ export function readSessionCompactionMarkers(sessionPath?: string): SessionCompa
   return markers;
 }
 
-function sessionFilesSignature(filePaths: string[]): string {
-  return filePaths
-    .map((filePath) => {
-      const stats = statSync(filePath);
-      return `${basename(filePath)}:${stats.mtimeMs}:${stats.size}`;
-    })
+function sessionFilesSignature(files: Array<{ filePath: string; stats: SessionMetadataStats }>): string {
+  return files
+    .map(({ filePath, stats }) => `${basename(filePath)}:${stats.mtimeMs}:${stats.size}`)
     .sort()
     .join("|");
 }
 
-export function readSessionFileInfo(filePath: string, exactName = true): SessionFileInfo {
-  const lines = readSessionInfoLines(filePath, exactName);
+export function readSessionFileInfo(filePath: string, exactName = true, knownStats?: SessionMetadataStats): SessionFileInfo {
+  const lines = readSessionInfoLines(filePath, exactName, knownStats);
   let id: string | undefined;
   let name: string | undefined;
   let cwd: string | undefined;
@@ -213,8 +213,8 @@ export function readSessionFileInfo(filePath: string, exactName = true): Session
   return { id, name, cwd, firstMessage, parentSessionPath };
 }
 
-function readSessionInfoLines(filePath: string, exactName: boolean): string[] {
-  const stats = statSync(filePath);
+function readSessionInfoLines(filePath: string, exactName: boolean, knownStats?: SessionMetadataStats): string[] {
+  const stats = knownStats ?? statSync(filePath);
   const readLimit = sessionInfoPrefixBytes + sessionInfoTailBytes;
   if (stats.size <= readLimit) {
     return readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean);

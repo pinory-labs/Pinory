@@ -13,7 +13,8 @@ test("browser settings use the correct account scope, detect only on demand, and
   const workspace = resolve(import.meta.dirname, "../..").replaceAll("\\", "/");
   const requests = [], errors = [], sockets = new Set();
   const globalAccount = { id: "default", accountScope: "global", mode: "fingerprint", fingerprintSeed: 127041, profileName: "keep-profile", proxyRef: "KEEP_PROXY", timezone: "Asia/Shanghai", locale: "zh-CN" };
-  let globalWritable = false, browser, chromiumReady = false;
+  let globalWritable = false, browser, chromiumReady = false, rejectOpen = false;
+  const agent = { session: "agent-id", sessionName: "manual" }, manual = { session: "manual-id", sessionName: "manual" };
   let panelState = { runtimes: [], tabs: [], view: null };
   await build({ stdin: { contents: `import React from 'react'; import {createRoot} from 'react-dom/client';
     import Browser from '${workspace}/resources/apps/pinory-browser/ui/Browser.tsx';
@@ -49,12 +50,18 @@ test("browser settings use the correct account scope, detect only on demand, and
     if (request.url === "/browser") {
       let text = ""; for await (const data of request) text += data;
       const body = JSON.parse(text); requests.push(body);
+      if (body.action === "open_manual") {
+        if (rejectOpen) { response.writeHead(400, { "content-type": "application/json" }); response.end('{"error":"fixture unavailable"}'); return; }
+        panelState = { session: manual.session, runtimes: [agent, manual], tabs: [{ id: "A", title: "Current", active: true }, { id: "B", title: "Background" }], view: { url: body.payload.url }, lease: { heldByCurrentPanel: true, epoch: 1 } };
+      }
+      if (body.action === "close_tab") panelState.tabs = panelState.tabs.filter(tab => tab.id !== body.payload.targetId);
+      if (body.action === "exit_manual") panelState = { session: agent.session, runtimes: [agent], tabs: [{ id: "C", title: "Agent", active: true }], view: { url: "https://agent.test/" }, lease: { heldByCurrentPanel: false } };
       const value = body.action === "tool" ? { isError: false, structuredContent: body.name === "account_list" ? { items: [globalAccount] }
         : body.name === "browser_environment" ? { platform: "linux", arch: "x64", accountCapabilities: { globalReadable: true, globalWritable }, runtimeCapabilities: { canInstall: globalWritable },
           managedChromium: { available: chromiumReady, supported: true, browserVersion: chromiumReady ? "157.0.8103.50" : undefined, installedVersions: chromiumReady ? ["157.0.8103.50"] : [] },
           fingerprintChromium: { available: true, version: "150.0.7871.186", availableVersion: "150.0.7871.186" } }
           : body.name === "account_save" ? body.arguments : {} }
-        : { viewerId: "fixture-viewer", ...panelState };
+        : { viewerId: "fixture-viewer", manualSession: manual.session, ...panelState };
       response.setHeader("content-type", "application/json"); response.end(JSON.stringify(value)); return;
     }
     if (request.url === "/entry.js" || request.url === "/entry.css") {
@@ -69,6 +76,34 @@ test("browser settings use the correct account scope, detect only on demand, and
     const page = await browser.newPage({ viewport: { width: 1024, height: 900 }, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
+    const address = page.getByRole("textbox", { name: "网页地址" });
+    await address.fill("example.test");
+    assert.ok(!requests.some(r => r.action === "open_manual" || r.action === "tool"));
+    rejectOpen = true;
+    await address.press("Enter");
+    await page.getByRole("alert").getByText("fixture unavailable").waitFor();
+    assert.equal(await address.inputValue(), "example.test");
+    rejectOpen = false;
+    await address.press("Enter");
+    const exit = page.getByRole("button", { name: "退出浏览器" });
+    await exit.waitFor();
+    assert.equal(await address.inputValue(), "https://example.test/");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: "关闭标签页：Background" }).click();
+    await page.getByRole("button", { name: "Background", exact: true }).waitFor({ state: "detached" });
+    assert.deepEqual(requests.find(r => r.action === "close_tab").payload, { targetId: "B", expectedSession: manual.session });
+    assert.equal(requests.filter(r => r.action === "switch_tab").length, 0);
+    assert.equal(await page.getByRole("button", { name: "Current", exact: true }).getAttribute("aria-pressed"), "true");
+    await page.getByRole("button", { name: "关闭标签页：Current" }).click();
+    await page.getByRole("button", { name: "Agent", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: /^关闭标签页：/ }).count(), 0);
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await page.getByRole("button", { name: "手动浏览" }).click();
+    assert.equal(await exit.count(), 0, "a same-name Agent session is never offered Quit");
+    assert.equal(await address.inputValue(), "");
+    assert.equal(requests.filter(r => r.action === "exit_manual").length, 1);
+    panelState = { session: null, runtimes: [], tabs: [], view: null };
+    await page.reload();
     await page.getByRole("button", { name: "选择浏览器", exact: true }).click();
     await page.getByText("此全局账号可正常使用。", { exact: false }).waitFor();
     assert.equal(await page.getByRole("button", { name: "保存", exact: true }).isDisabled(), true);

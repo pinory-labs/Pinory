@@ -3,6 +3,10 @@ import type { ExtensionDataScope, ExtensionInstallationScope } from "./extension
 export const APP_WORKER_IDLE_MS = 5 * 60_000;
 
 export type ExtensionKind = "app" | "plugin";
+export type ProjectServiceStatus = {
+  reconcileFailed: boolean;
+  failures: Array<{ kind: ExtensionKind; extensionId: string; serviceId: string }>;
+};
 export type ExtensionPrincipal = { kind: ExtensionKind; id: string; label?: string };
 export type ExtensionServiceDeclaration = {
   entry: string;

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { agentDir, hostStateDir, resourcesDir } from "../paths.ts";
 import { createJsonlAuditSink } from "./audit.ts";
-import { ApprovalQueue } from "./approval.ts";
+import { ApprovalDecisionError, ApprovalQueue } from "./approval.ts";
 import { CapabilityBroker } from "./broker.ts";
 import { createDefaultSecurityPolicy } from "./policy.ts";
 import { controlPlane } from "../control-plane/index.ts";
@@ -24,6 +24,11 @@ export type SecurityRuntime = {
 
 const runtimes = new Map<string, SecurityRuntime>();
 const transientGrants = new Map<string, SecurityGrant[]>();
+let removeAutomaticCredential: ((id: string) => Promise<void>) | undefined;
+
+export function configureAutomaticCredentialRevocation(remove: typeof removeAutomaticCredential) {
+  removeAutomaticCredential = remove;
+}
 
 function grantStore(projectDir: string, key: string): SecurityGrantStore {
   const { projects, database } = controlPlane(), project = projects.findByPath(projectDir);
@@ -52,6 +57,9 @@ export function getSecurityRuntime(projectDir: string, settings?: ProjectRuntime
     grantStore: grantStore(projectDir, key),
     audit: event => { audit(event);recordPermissionUsage(projectDir,event); }
   });
+  broker.onGrantRevoked(grant => {
+    if (grant.automaticSecretAgentId) void removeAutomaticCredential?.(grant.id).catch(() => {});
+  });
   const runtime = { broker, approvals: new ApprovalQueue(broker, runtimeSettings.approvalTimeoutMs, hostDeferredApprovalStore(projectDir), {
     capture: request => request.principal.chain.flatMap(ref => {
       if (ref.kind !== "app" && ref.kind !== "plugin") return [];
@@ -63,12 +71,12 @@ export function getSecurityRuntime(projectDir: string, settings?: ProjectRuntime
     validate: row => {
       const project = controlPlane().projects.findByPath(projectDir);
       if (pathKey(row.request.principal.projectPath ?? "") !== pathKey(projectDir)
-        || row.request.principal.projectId !== (project?.id ?? projectDir)) throw new Error("后台审批的项目身份已失效");
+        || row.request.principal.projectId !== (project?.id ?? projectDir)) throw new ApprovalDecisionError("后台审批的项目身份已失效");
       // Reuse declared-file revisions at enqueue/approval, never on ordinary queue polling.
       for (const source of row.sources) {
         const binding = findExtensionBinding({ cwd: projectDir, agentDir, kind: source.kind, id: source.id });
         if (!binding || binding.resource.error || pathKey(binding.resource.path) !== source.path || binding.revision !== source.revision)
-          throw new Error("后台审批来源已停用、卸载或替换，请重新运行任务");
+          throw new ApprovalDecisionError("后台审批来源已停用、卸载或替换，请重新运行任务");
       }
     }
   }) };

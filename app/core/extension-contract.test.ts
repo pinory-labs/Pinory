@@ -66,7 +66,8 @@ test("same-ID App and plugin keep independent configuration, data and service in
       if (method === "files.path") return Promise.resolve({ paths: (value as { paths: string[] }).paths.map(path => `/workspace/${path}`) });
       throw new Error("Discovery must not request a host capability");
     } } as unknown as WorkerRpc,
-      { projectDir: root, pluginId: "sample", pluginPath: own.path, resource: own, config: extensionConfigState(root, agent, own), data: {} });
+      { projectDir: root, pluginId: "sample", pluginPath: own.path, resource: own, config: extensionConfigState(root, agent, own), data: {},
+        hostPaths: { agentDir: agent, globalModelsFile: join(agent, "models.json") } });
     assert.deepEqual(worker.api.extensions.discoverResources({ cwd: root, agentDir: agent, kind: "plugin" }), []);
     assert.deepEqual(worker.api.extensions.discoverResources({ cwd: root, agentDir: agent, kind: "app" }), [own]);
     assert.deepEqual(await worker.api.files.path({ direction: "native", paths: ["notes.md", "other.md"] }), { paths: ["/workspace/notes.md", "/workspace/other.md"] });

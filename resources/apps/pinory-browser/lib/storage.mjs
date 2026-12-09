@@ -234,10 +234,16 @@ export function workflowPath(name) {
 
 export function listWorkflows() {
   ensureDataDirs();
-  return readdirSync(paths.workflowsDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
-    .map((entry) => readJson(join(paths.workflowsDir, entry.name), null))
-    .filter(Boolean)
+  const workflows = new Map();
+  for (const dir of [paths.workflowsDir, paths.sourceWorkflowsDir]) {
+    if (!dir || !existsSync(dir)) continue;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".json") || workflows.has(entry.name)) continue;
+      const item = readJson(join(dir, entry.name), null);
+      if (item) workflows.set(entry.name, item);
+    }
+  }
+  return [...workflows.values()]
     .map((item) => ({ name: item.name, slug: item.slug, actionCount: item.actions?.length ?? 0, updatedAt: item.updatedAt }));
 }
 
@@ -249,7 +255,8 @@ export function saveWorkflow(workflow) {
 }
 
 export function getWorkflow(name) {
-  return readJson(workflowPath(name), null);
+  const path = workflowPath(name);
+  return readJson(path, null) ?? (paths.sourceWorkflowsDir ? readJson(join(paths.sourceWorkflowsDir, `${slugify(name)}.json`), null) : null);
 }
 
 export function deleteWorkflow(name) {

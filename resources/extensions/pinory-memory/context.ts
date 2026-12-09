@@ -14,5 +14,9 @@ export const agentRoot = (data: MemoryData) => {
 export async function memoryContext(host: PinoryHostApi, agentId?: string) {
   const identity = await host.runtime.context(), selected = agentId ?? identity.agentId;
   if (!selected || agentId && agentId!==identity.agentId && !(await host.agent.list()).some(agent=>agent.id===selected)) throw new Error("请选择有效的 Agent");
-  return {agentId:selected,data:forAgent(host.data,selected)};
+  const project = host.data.project;
+  // The same logical scopes can be used inside the conversation's own data tree.
+  const data = forAgent(identity.scope === "conversation" && project
+    ? { ...host.data, global: join(project, "global") } : host.data, selected);
+  return {agentId:selected,data,scope:identity.scope};
 }

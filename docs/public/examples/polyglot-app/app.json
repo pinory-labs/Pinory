@@ -1,0 +1,71 @@
+{
+  "id": "pinory-polyglot-example",
+  "name": "Polyglot Example",
+  "version": "1.0.0",
+  "dataScopes": [
+    "project"
+  ],
+  "runtimeEntries": [],
+  "files": [
+    "./worker.py",
+    "./bin"
+  ],
+  "serverApis": {
+    "calculate": {
+      "transport": "http",
+      "entry": "./http.mjs",
+      "handler": "handleHttp"
+    }
+  },
+  "mcp": {
+    "servers": {
+      "main": {
+        "transport": "streamable-http",
+        "protocolVersion": "2026-07-28",
+        "entry": "./runtime.mjs",
+        "handler": "handleMcp"
+      }
+    }
+  },
+  "apps": [
+    {
+      "id": "calculate",
+      "icon": "document",
+      "entry": "./ui/index.html",
+      "uiSource": "entry",
+      "instanceScope": "project",
+      "server": "main",
+      "resourceUri": "ui://pinory-polyglot-example/main.html",
+      "presentation": {
+        "mobile": "workspace",
+        "layout": "safe"
+      }
+    }
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "backend": {
+        "type": "string",
+        "enum": [
+          "python",
+          "native"
+        ],
+        "default": "python"
+      }
+    },
+    "additionalProperties": false
+  },
+  "uiHints": {
+    "backend": {}
+  },
+  "lifecycle": "project",
+  "projectServices": {
+    "calculations": {
+      "mode": "scheduled",
+      "entry": "./background.mjs",
+      "start": "registerCalculations",
+      "run": "runCalculation"
+    }
+  }
+}

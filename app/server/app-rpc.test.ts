@@ -13,13 +13,15 @@ const { openAppConnection, closeAppConnection, getAppConnection, getAppAssetCapa
 const { setAppAvailable } = await import("../core/apps/registry.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
+const { setSourcePermission } = await import("../core/security/permission-settings.ts");
+const { closeControlPlane } = await import("../core/control-plane/index.ts");
 const { installExtensionHostApi } = await import("../core/extension-host-api.ts");
 installExtensionHostApi();
 after(async () => {
   invalidateAppConnections();
   await (await import("../core/rpc-manager.ts")).destroyAllRpcSessions();
   await (await import("../core/extension-module-host.ts")).disposeExtensionModules();
-  clearSecurityRuntime(); rmSync(root, { recursive: true, force: true });
+  clearSecurityRuntime(); closeControlPlane(); rmSync(root, { recursive: true, force: true });
 });
 
 function project(name: string) { const directory = join(root, name); mkdirSync(directory); writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted" }); return directory; }
@@ -234,9 +236,10 @@ test("App host capability calls still require operation approval and closing can
   assert.equal(queue.list().length, 0);
 });
 
-test("Files App uploads, downloads and previews its own files without transport or filesystem approval", { timeout: 30_000 }, async t => {
+test("Files App with saved write permission uploads, downloads and previews without prompting", { timeout: 30_000 }, async t => {
   const directory = project("manual-files");
   writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted", approvalMode: "manual" });
+  setSourcePermission(directory, { kind: "app", id: "pinory-files" }, "files-write", "allow");
   const server = createServer((request, response) => { void handleAppApi({ request, response,
     url: new URL(request.url!, "http://localhost"), findProject: id => id === "p" ? { id, path: directory } : undefined,
     readBody: async () => ({}) }); });

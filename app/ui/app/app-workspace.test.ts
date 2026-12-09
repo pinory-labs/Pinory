@@ -210,7 +210,9 @@ for (const returnToFirst of [false, true]) {
       const first = workspace.loadApps();
       workspace.setProject("two");
       const second = workspace.loadApps();
-      if (returnToFirst) workspace.setProject("one");
+      // The workspace lifecycle switches state, then requests the new catalog.
+      let returned: Promise<void> | undefined;
+      if (returnToFirst) { workspace.setProject("one"); returned = workspace.loadApps(); }
       assert.equal(requests, returnToFirst ? 3 : 2);
       pending.get("two")![0]!(Response.json({ apps: [{ key: "two" }] }));
       await second;
@@ -220,7 +222,7 @@ for (const returnToFirst of [false, true]) {
       if (returnToFirst) {
         assert.deepEqual(workspace.getSnapshot().apps.map(app => app.key), []);
         pending.get("one")![1]!(Response.json({ apps: [{ key: "one" }] }));
-        await workspace.loadApps();
+        await returned;
       }
       assert.deepEqual(workspace.getSnapshot().apps.map(app => app.key), [returnToFirst ? "one" : "two"]);
     } finally { workspace.dispose(); }

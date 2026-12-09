@@ -1,0 +1,15 @@
+{
+  "language": "zh-CN",
+  "sourceVersion": "1",
+  "display": {
+    "name": "本地凭据保险库",
+    "description": "使用本地加密保险库或 Docker Secrets 按授权引用临时提供凭据。",
+    "settings": {
+      "temporaryCredentialsEnabled": {
+        "label": "允许临时凭据",
+        "help": "弹窗输入账号密码，仅在内存中供本次使用，不写入保险库，不发送给模型。"
+      }
+    }
+  },
+  "messages": {}
+}

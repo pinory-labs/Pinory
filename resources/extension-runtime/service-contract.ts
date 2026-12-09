@@ -1,0 +1,30 @@
+/** Optional authenticated services. Credentials remain in Core; Apps receive service data only. */
+import type { PackageKind } from './package-contract.ts';
+export type ConnectedService = { id: string; name: string; kind: 'market'; issuer: string; accountName: string; url: string; botCatalog: boolean };
+/** Initial discovery uses the local directory; a second read can wait for enterprise sources. */
+export type ServiceListOptions = { awaitDelegations?: boolean; retryDelegations?: boolean };
+export type ServiceRequest = { sourceId: string; scope: 'market:read' | 'market:download' | 'market:publish' | 'market:community';
+  path: string; method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal };
+/** Optional product qualification. Opening a UI does not acquire a terminal. */
+export type ProductAuthorization = { sourceId: string; signal?: AbortSignal } & (
+  { action: 'inspect' | 'acquire'; delivery?: 'online' | 'offline' } |
+  { action: 'release' | 'context' | 'activate' | 'deactivate'; delivery?: never }
+);
+
+type PackageSourceScope = 'project' | 'global' | 'system' | 'workspace';
+export type PackageSource = { id: string; name: string; kind: PackageKind; scope: PackageSourceScope; version?: string; workspaceThemeKey?: string };
+export type PackagePreview = {
+  source: PackageSource & { summary?: string; iconBase64?: string };
+  files: { name: string; size: number }[]; totalFiles: number; totalBytes: number; excluded: string[];
+  requirements?: import('./package-contract.ts').ExecutionRequirements;
+  versions: { pinory?: string; hostApi?: string }; previousPublisher?: string;
+};
+export type PackageListing = { summary?: string; description?: string; licenseMode?: 'free' | 'identity' | 'licensed' };
+export type PackageOperation =
+  | { action: 'installed' }
+  | { action: 'compatibility'; requirements: unknown }
+  | { action: 'preview'; kind: PackageKind; extensionId: string; scope: PackageSourceScope; workspaceThemeKey?: string; signal?: AbortSignal }
+  | { action: 'install'; sourceId: string; packageId: string; releaseId: string; overwrite?: boolean; signal?: AbortSignal }
+  | ({ action: 'publish'; sourceId: string; kind: PackageKind; extensionId: string;
+      scope: PackageSourceScope; workspaceThemeKey?: string; version: string; notes: string; requirements: unknown; redistributionConfirmed: boolean; signal?: AbortSignal }
+      & ({ packageId: string; listing?: never } | { packageId?: never; listing: PackageListing }));

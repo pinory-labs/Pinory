@@ -28,6 +28,8 @@ import { ExecutionPathContext } from "./execution-path-context.ts";
 import { createProjectPrincipal } from "./project-principal.ts";
 import { bindExecutionFile } from "./execution-file-resource.ts";
 import { runProjectTask } from "../project-execution-gate.ts";
+import { captureReviewBefore, restoreReviewFile, reviewByteLimit, type ReviewBefore } from "../../../resources/extension-runtime/review-file-undo.ts";
+import { reviewUndo } from "../review-undo.ts";
 
 const maxOutputBytes = 32 * 1024 * 1024;
 const workerTimeoutMs = 60_000;
@@ -87,11 +89,15 @@ export function createProjectFilesystemTools(options: {
             const mappedInput = { ...input, path: resource.scope === "project" ? resource.path : hostPath };
             try {
               const result = await execute(id, mappedInput, signal, onUpdate, { ...context, cwd: projectDir });
-              return projectToolResult(definition.name, result, hostPath, paths, projectId, nativeSystem);
+              const projected=projectToolResult(definition.name, result, hostPath, paths, projectId, nativeSystem);
+              const token=operations.checkpointToken();
+              if(token)projected.details.reviewUndo=token;
+              return projected;
             } catch (error) {
               throw projectToolError(error, hostPath, paths, nativeSystem);
             }
-          }, paths, catalog, nativeSystem);
+          }, paths, catalog, nativeSystem, resource.scope==="project" && capability==="file-write" && options.sessionId
+            ? {path:resource.path,call:id} : undefined);
         }, signal);
       }
     };
@@ -100,7 +106,8 @@ export function createProjectFilesystemTools(options: {
   return [read, write, edit, ls, find, grep].map(wrapPath);
 }
 
-type FileScope = { paths: ExecutionPathContext; worker?: FilesystemWorkerClient; statCache: Map<string, { isDirectory: boolean }>; cursor?: { host: string; native: string } };
+type Checkpoint={path:string;call:string;token?:string};
+type FileScope = { paths: ExecutionPathContext; worker?: FilesystemWorkerClient; statCache: Map<string, { isDirectory: boolean }>; cursor?: { host: string; native: string }; checkpoint?:Checkpoint };
 
 class ProjectFilesystemOperations {
   private readonly projectDir: string;
@@ -115,13 +122,13 @@ class ProjectFilesystemOperations {
   }
 
   async withTool<T>(tool: string, hostPath: string, capability: "file-read" | "file-write", signal: AbortSignal | undefined,
-    action: () => Promise<T>, paths: ExecutionPathContext, resources: ReturnType<typeof agentResources>, nativeSystem?: string): Promise<T> {
+    action: () => Promise<T>, paths: ExecutionPathContext, resources: ReturnType<typeof agentResources>, nativeSystem?: string,checkpoint?:Checkpoint): Promise<T> {
     const input = { projectDir: this.projectDir, capability, source: "pi" as const, operation: `agent.${tool}`,
       resource: nativeSystem ?? hostPath, sessionId: this.sessionId, signal };
     const request = nativeSystem ? bindExecutionFile({ ...input, resourceKind: "execution-path" as const })
       : markAgentResourceRead(input, resources);
     const authorization = await authorizeExecutionAsync(request);
-    const scope: FileScope = { paths, statCache: new Map(), cursor: nativeSystem ? { host: hostPath, native: nativeSystem } : undefined };
+    const scope: FileScope = { paths, statCache: new Map(), checkpoint, cursor: nativeSystem ? { host: hostPath, native: nativeSystem } : undefined };
     if (this.isolated) scope.worker = await FilesystemWorkerClient.start(this.projectDir, authorization, paths, signal);
     try { return await this.scope.run(scope, action); }
     finally { await scope.worker?.close(); }
@@ -199,9 +206,16 @@ class ProjectFilesystemOperations {
   }
 
   private async writeFile(path: string, content: string): Promise<void> {
-    await this.invoke("writeFile", path, { content: Buffer.from(content, "utf8").toString("base64") });
+    const bytes=Buffer.from(content), checkpoint=this.currentScope().checkpoint;
+    const result=await this.invoke<{before?:ReviewBefore}>("writeFile", path, { content: bytes.toString("base64"),checkpoint:!!checkpoint&&bytes.length<=reviewByteLimit });
+    if(checkpoint&&result?.before!==undefined){
+      try{checkpoint.token=reviewUndo.record(this.projectDir,this.sessionId!,checkpoint.path,checkpoint.call,result.before,bytes);}
+      catch{ /* Undo availability must not change the outcome of a completed write. */ }
+    }
     this.currentScope().statCache.clear();
   }
+  checkpointToken(){return this.currentScope().checkpoint?.token;}
+  undo(path:string,before:ReviewBefore,expected:string){return this.invoke("undoWrite",path,{before,expected});}
 
   private async statPath(path: string): Promise<{ isDirectory: boolean }> {
     return await this.invoke("stat", path);
@@ -221,9 +235,11 @@ class ProjectFilesystemOperations {
     if (operation === "readFile") return await readFile(resolvedHostPath) as T;
     if (operation === "writeFile") {
       await mkdir(resolve(resolvedHostPath, ".."), { recursive: true });
+      const before=extra.checkpoint?captureReviewBefore(this.projectDir,resolvedHostPath):undefined;
       await writeFile(resolvedHostPath, Buffer.from(String(extra.content), "base64"));
-      return true as T;
+      return {before} as T;
     }
+    if(operation==="undoWrite"){restoreReviewFile(this.projectDir,resolvedHostPath,extra.before as ReviewBefore,String(extra.expected));return true as T;}
     if (operation === "mkdir") { await mkdir(resolvedHostPath, { recursive: true }); return true as T; }
     if (operation === "stat") {
       const value = await stat(resolvedHostPath);
@@ -245,6 +261,19 @@ class ProjectFilesystemOperations {
   }
 
   private get paths(): ExecutionPathContext { return this.currentScope().paths; }
+}
+
+export async function undoProjectFile(projectDir:string,sessionId:string,path:string,resolveVersion:()=>{before:ReviewBefore;expected:string}){
+  return runProjectTask(projectDir,async()=>{
+    const resources=agentResources([],{projectDir}), paths=new ExecutionPathContext(projectDir,{resources});
+    const target=resolve(projectDir,path);
+    const operations=new ProjectFilesystemOperations(projectDir,sessionId,paths.isolated);
+    return operations.withTool("review.undo",target,"file-write",undefined,
+      ()=>{
+        const {before,expected}=resolveVersion();
+        return operations.undo(target,before,expected);
+      },paths,resources);
+  });
 }
 
 class FilesystemWorkerClient {

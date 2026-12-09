@@ -7,7 +7,7 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import {UsersRound,PanelsTopLeft,Check} from 'lucide-react';
 import {verificationBrowserExecutable} from './context.mjs';
 const fragment=readFileSync(process.argv[2],'utf8');
-const report=resolve('docs/research/verification/assets/app-reload-2026-11-10/navigation');mkdirSync(report,{recursive:true});
+const report=resolve('reports/verification/agent-navigation');mkdirSync(report,{recursive:true});
 const browser=await chromium.launch({headless:true,executablePath:verificationBrowserExecutable()});
 try{
  const page=await browser.newPage({viewport:{width:736,height:480}}),errors=[];

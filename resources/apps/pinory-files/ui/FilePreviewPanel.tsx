@@ -1,3 +1,4 @@
+import { text } from "./language";
 import {
 compareStructural,
 observable,
@@ -120,10 +121,10 @@ function createFilePreviewPanelController(
           ? `${preview.width} × ${preview.height}`
           : preview.language,
         preview.kind === "text"
-          ? `${(preview.content ?? "").split(/\r?\n/).length} 行`
+          ? text("lineCount", { v1: String((preview.content ?? "").split(/\r?\n/).length) })
           : "",
         size,
-        preview.truncated ? "已截断" : "",
+        preview.truncated ? text("truncated") : "",
       ]
         .filter(Boolean)
         .join(" · ");
@@ -216,12 +217,12 @@ function createFilePreviewPanelController(
           <div className={appClasses("right-panel-preview-head")}>
             <span className={appClasses("preview-title")}>
               <strong>{props.preview.name}</strong>
-              <em>{props.preview.path}</em>
+              <em title={props.preview.path}>{props.preview.path}</em>
             </span>
             <span className={appClasses("preview-meta")}>{derived.meta}</span>
             <div
               role="group"
-              aria-label="文件预览操作"
+              aria-label={text("previewActions")}
               className={appClasses("preview-actions")}
             >
               <details
@@ -235,13 +236,13 @@ function createFilePreviewPanelController(
                   })();
                 }}
               >
-                <summary aria-label="更多文件操作" title="更多文件操作">
+                <summary aria-label={text("moreFileActions")} title={text("moreFileActions")}>
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
                   </svg>
                 </summary>
                 <div
-                  aria-label="文件操作"
+                  aria-label={text("fileActions")}
                   onClick={(event) => {
                     (() => {
                       menuAction(event as unknown as MouseEvent);
@@ -264,7 +265,7 @@ function createFilePreviewPanelController(
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M14 3h7v7M21 3 10 14M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5" />
                     </svg>
-                    <span>{"打开方式"}</span>
+                    <span>{text("openWith")}</span>
                   </button>
                   {derived.canEdit ? (
                     <button
@@ -279,7 +280,7 @@ function createFilePreviewPanelController(
                       <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2ZM7 3v6h10V3M7 21v-8h10v8" />
                       </svg>
-                      <span>{"另存为"}</span>
+                      <span>{text("saveAs")}</span>
                     </button>
                   ) : null}
                   <button
@@ -294,7 +295,7 @@ function createFilePreviewPanelController(
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="m9 15 6-6M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0M16 8l1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0" />
                     </svg>
-                    <span>{"在项目间共享原件"}</span>
+                    <span>{text("shareOriginal")}</span>
                   </button>
                   <button
                     type="button"
@@ -313,13 +314,13 @@ function createFilePreviewPanelController(
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M12 16V3m-4 4 4-4 4 4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
                     </svg>
-                    <span>{"发送副本"}</span>
+                    <span>{text("sendCopy")}</span>
                   </button>
                   <a href={props.downloadUrl} download={props.preview.name}>
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M12 3v12m-4-4 4 4 4-4M5 17v4h14v-4" />
                     </svg>
-                    <span>{"下载文件"}</span>
+                    <span>{text("downloadFile")}</span>
                   </a>
                 </div>
               </details>
@@ -328,7 +329,7 @@ function createFilePreviewPanelController(
                   {!props.editing ? (
                     <button
                       type="button"
-                      title="编辑文本"
+                      title={text("editText")}
                       onClick={() => {
                         (() => {
                           props.onEdit?.();
@@ -343,7 +344,7 @@ function createFilePreviewPanelController(
                   ) : (
                     <button
                       type="button"
-                      title="保存"
+                      title={text("save")}
                       disabled={props.saving}
                       onClick={() => {
                         (() => {
@@ -361,7 +362,7 @@ function createFilePreviewPanelController(
               {props.editing ? (
                 <button
                   type="button"
-                  title="取消编辑"
+                  title={text("cancelEdit")}
                   disabled={props.saving}
                   onClick={() => {
                     (() => {
@@ -379,14 +380,14 @@ function createFilePreviewPanelController(
               !derived.isHtml ? (
                 <button
                   type="button"
-                  title={props.wrap ? "关闭自动换行" : "开启自动换行"}
+                  title={props.wrap ? text("disableWrap") : text("enableWrap")}
                   onClick={() => {
                     (() => {
                       props.onUpdateWrap?.(!props.wrap);
                     })();
                   }}
                 >
-                  <span>{props.wrap ? "换行" : "不换行"}</span>
+                  <span>{props.wrap ? text("wrap") : text("noWrap")}</span>
                 </button>
               ) : null}
               {derived.isMarkdown ||
@@ -394,9 +395,9 @@ function createFilePreviewPanelController(
               props.preview.kind === "docx" ? (
                 <button
                   type="button"
-                  title={props.mode === "preview" ? "查看源码" : "查看预览"}
+                  title={props.mode === "preview" ? text("showSource") : text("showPreview")}
                   aria-label={
-                    props.mode === "preview" ? "查看源码" : "查看预览"
+                    props.mode === "preview" ? text("showSource") : text("showPreview")
                   }
                   className={appClasses("preview-mode-toggle")}
                   onClick={() => {
@@ -418,12 +419,12 @@ function createFilePreviewPanelController(
                       <circle cx="12" cy="12" r="3" />
                     </svg>
                   )}
-                  <span>{props.mode === "preview" ? "源码" : "预览"}</span>
+                  <span>{props.mode === "preview" ? text("source") : text("preview")}</span>
                 </button>
               ) : null}
               <button
                 type="button"
-                title="关闭预览"
+                title={text("closePreview")}
                 onClick={() => {
                   (() => {
                     props.onClose?.();
@@ -491,19 +492,19 @@ function createFilePreviewPanelController(
               <pre>{props.preview.content || props.preview.message}</pre>
             ) : props.preview.kind === "image" && derived.previewTooLarge ? (
               <div className={appClasses("preview-large-file")}>
-                <strong>{"这张图片暂不直接预览"}</strong>
+                <strong>{text("imagePreviewUnavailable")}</strong>
                 <span>
                   {props.preview.message ||
-                    "为避免占用过多内存，请下载后查看。"}
+                    text("imagePreviewMemory")}
                 </span>
                 <a href={props.downloadUrl} download={props.preview.name}>
-                  {"下载图片"}
+                  {text("downloadImage")}
                 </a>
               </div>
             ) : props.preview.kind === "image" && props.active ? (
               <button
                 type="button"
-                title="查看大图"
+                title={text("viewFullImage")}
                 className={appClasses("preview-image-button")}
                 onClick={() => {
                   (() => {
@@ -528,7 +529,7 @@ function createFilePreviewPanelController(
               <div className={appClasses("right-panel-empty inline")}>
                 <strong>{props.preview.name}</strong>
                 <span>
-                  {props.preview.message || "暂不支持预览这个文件类型。"}
+                  {props.preview.message || text("unsupportedPreview")}
                 </span>
               </div>
             )}

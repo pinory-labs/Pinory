@@ -19,7 +19,10 @@ const { discoverAppResources, discoverApps, resolveApp } = await import("./regis
 const { createExtensionHostApi } = await import("../extension-host-api.ts");
 const nativeRegistry = globalThis.__pinoryExtensionHostApi;
 globalThis.__pinoryExtensionHostApi = { get(options) { const api=nativeRegistry.get(options); return {...api,background:{...api.background,schedule:async()=>{},cancel:async()=>{}}}; } };
-after(() => rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+after(async () => {
+  (await import("../control-plane/index.ts")).closeControlPlane();
+  rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 const write = (file, content) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content); };
 const json = (file, value) => write(file, JSON.stringify(value));
 
@@ -38,7 +41,7 @@ test("generic packaging supports root HTML, Node builtins, import-only dependenc
       "node_modules/parent/node_modules/child": { version: "2.0.0", dependencies: { base: "1" } },
       "node_modules/parent/node_modules/child/node_modules/base": { version: "1.0.0" }
     } });
-  json(join(source, "app.json"), { id: "package-fixture", runtimeEntries: ["runtime.mjs"],
+  json(join(source, "app.json"), { id: "package-fixture", name: "Package Fixture", runtimeEntries: ["runtime.mjs"],
     apps: [{ id: "main", entry: "index.html" }] });
   write(join(source, "index.html"), '<link rel="stylesheet" href="style.css">');
   write(join(source, "style.css"), "body{color:blue}");
@@ -67,7 +70,7 @@ test("generic packaging supports root HTML, Node builtins, import-only dependenc
 
 test("HTTP process services retain API references when packaged without Node service entries", async () => {
   const source = join(sandbox, "http-source"), output = join(sandbox, "http-built");
-  cpSync(join(root, "docs/examples/http-process-app"), source, { recursive: true });
+  cpSync(join(root, "docs/public/examples/http-process-app"), source, { recursive: true });
   await packageApp(source, output, { skipUiBuild: true });
   const manifest = JSON.parse(readFileSync(join(output, "app.json"), "utf8"));
   assert.deepEqual(manifest.projectServices.refresh, { api: "business", mode: "scheduled", start: "/background/register", run: "/background/run" });
@@ -208,11 +211,11 @@ test("known App resolution and catalog discovery share installation identity and
 });
 test("the documented example packages, serves standard MCP resources and preserves data on uninstall", async () => {
   const source = join(sandbox, "notes-source"), project = join(sandbox, "notes-project"), id = "pinory-notes-example";
-  cpSync(join(root, "docs/examples/notes-app"), source, { recursive: true }); mkdirSync(project);
+  cpSync(join(root, "docs/public/examples/notes-app"), source, { recursive: true }); mkdirSync(project);
   writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
   symlinkSync(join(root, "node_modules"), join(source, "node_modules"), "junction");
   const { build } = await import("esbuild");
-  await build({ entryPoints: [join(root, "docs/examples/notes-app/ui/client.mjs")], outfile: join(source, "ui/client.js"), bundle: true, format: "esm", platform: "browser" });
+  await build({ entryPoints: [join(root, "docs/public/examples/notes-app/ui/client.mjs")], outfile: join(source, "ui/client.js"), bundle: true, format: "esm", platform: "browser" });
   const output = join(project, ".pi/apps", id); await packageApp(source, output, { withDependencies: true });
   const resource = discoverAppResources(project).find(item => item.manifest.id === id); assert.equal(resource.error, undefined);
   const { fetchExtensionModule, disposeExtensionModules } = await import("../extension-module-host.ts");

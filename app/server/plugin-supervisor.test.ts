@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { assertProjectPluginServiceExecutionAllowed, reconcileProjectPluginServices, scheduleProjectEntryServices, scheduleExtensionServices, stopProjectPluginServicesForProject, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "../core/extension-service-supervisor.ts";
+import { assertProjectPluginServiceExecutionAllowed, projectServiceStatus, reconcileProjectPluginServices, scheduleProjectEntryServices, scheduleExtensionServices, stopProjectPluginServicesForProject, stopProjectPluginServicesForPlugin, stopProjectExtensionServices } from "../core/extension-service-supervisor.ts";
+import { extensionDiagnostics } from "../core/extension-diagnostics.ts";
 import { createExtensionHostApi } from "../core/extension-host-api.ts";
 import { disposeExtensionModules, extensionModuleStatus } from "../core/extension-module-host.ts";
 import { discoverExtensionResources } from "../core/extension-discovery.ts";
@@ -58,6 +61,69 @@ test("reloading one package resumes its background service without touching its 
     await stopProjectPluginServicesForProject(cwd,"shutdown");
     for(const id of fixtures)await disposeExtensionModules(join(cwd,".pi/extensions",id));
     clearSecurityRuntime(cwd);rmSync(cwd,{recursive:true,force:true,maxRetries:5});
+  }
+});
+
+test("bootstrap and session reads share one startup timer until the project stops", async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-entry-epoch-"));
+  const project = { id: "entry", name: "Fixture", path: cwd, summary: "" };
+  try {
+    const schedule = t.mock.method(globalThis, "setTimeout");
+    scheduleProjectEntryServices(project, "startup");
+    scheduleProjectEntryServices({ ...project }, "startup");
+    assert.equal(schedule.mock.callCount(), 1);
+    scheduleProjectEntryServices(project, "reload");
+    assert.equal(schedule.mock.callCount(), 2);
+    await stopProjectPluginServicesForProject(cwd, "shutdown");
+    const count = schedule.mock.callCount();
+    scheduleProjectEntryServices(project, "startup");
+    assert.equal(schedule.mock.callCount(), count + 1);
+  } finally {
+    await stopProjectPluginServicesForProject(cwd, "shutdown");
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("one project reconciliation computes a package revision once across its services", { timeout: 20_000 }, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-service-revision-"));
+  const packageDir = join(cwd, ".pi/extensions/revision-fixture");
+  mkdirSync(packageDir, { recursive: true });
+  writeProjectRuntimeSettings(cwd, { executionMode: "host-unrestricted", approvalMode: "trusted" });
+  writeFileSync(join(packageDir, "plugin.json"), JSON.stringify({
+    id: "revision-fixture", lifecycle: "project",
+    projectServices: {
+      first: { entry: "worker.mjs", start: "start", stop: "stop" },
+      second: { entry: "worker.mjs", start: "start", stop: "stop" }
+    }
+  }));
+  writeFileSync(join(packageDir, "worker.mjs"), `import {appendFileSync} from 'node:fs';import{join}from'node:path';
+    export function start({cwd,serviceId}){appendFileSync(join(cwd,'services.log'),serviceId+'\\n');}
+    export function stop(){}`);
+  writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({
+    plugins: { entries: { "revision-fixture": { enabled: true, backgroundEnabled: true } } }
+  }));
+  const originalReadDirectory = fs.readdirSync;
+  let packageRootReads = 0;
+  try {
+    t.mock.method(fs, "readdirSync", ((path: Parameters<typeof fs.readdirSync>[0], ...args: unknown[]) => {
+      if (String(path) === packageDir) packageRootReads++;
+      return (originalReadDirectory as Function)(path, ...args);
+    }) as typeof fs.readdirSync);
+    syncBuiltinESMExports();
+    await reconcileProjectPluginServices([{ id: "revision-fixture", name: "Fixture", path: cwd, summary: "" }], "reload");
+    const services = [...(globalThis.__pinoryProjectPluginServices?.values() ?? [])]
+      .filter(service => service.cwd === resolve(cwd));
+    await Promise.all(services.map(service => service.startPromise));
+    assert.equal(services.length, 2);
+    assert.deepEqual(readFileSync(join(cwd, "services.log"), "utf8").trim().split("\n").sort(), ["first", "second"]);
+    assert.equal(packageRootReads, 2, "one fresh coordinator revision and one independent Worker identity check");
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    await stopProjectPluginServicesForProject(cwd, "shutdown");
+    await disposeExtensionModules(packageDir, cwd);
+    clearSecurityRuntime(cwd);
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 
@@ -151,6 +217,55 @@ test("strict plugin shutdown keeps an uninterruptible project service tracked", 
     delete globals.__pinoryProjectPluginServices;
     rmSync(projectDir, { recursive: true, force: true });
   }
+});
+
+test("a crashing receiver backs off, stops retrying, and can recover after package reload", { timeout: 45_000 }, async t => {
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-receiver-retry-"));
+  const id = "crashing-receiver", directory = join(cwd, ".pi/extensions", id);
+  const project = { id: "retry", name: "Retry fixture", path: cwd, summary: "" };
+  const log = join(cwd, "starts.txt");
+  mkdirSync(directory, { recursive: true });
+  t.after(async () => {
+    await stopProjectPluginServicesForProject(cwd, "shutdown");
+    await disposeExtensionModules(directory, cwd);
+    clearSecurityRuntime(cwd);
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5 });
+  });
+  writeProjectRuntimeSettings(cwd, { approvalMode: "trusted", executionMode: "host-unrestricted" });
+  writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { [id]: { enabled: true, backgroundEnabled: true } } } }));
+  writeFileSync(join(directory, "plugin.json"), JSON.stringify({ id, name: "Retry fixture", lifecycle: "project",
+    projectServices: { receiver: { mode: "continuous", entry: "worker.mjs", start: "start", stop: "stop" } } }));
+  writeFileSync(join(directory, "worker.mjs"), `import {appendFileSync, existsSync} from 'node:fs';
+    import {join} from 'node:path';
+    export function start({cwd}) {
+      appendFileSync(join(cwd, 'starts.txt'), Date.now() + '\\n');
+      if (!existsSync(join(cwd, 'recovered'))) setTimeout(() => process.exit(7), 50);
+    }
+    export function stop() {}`);
+
+  const deadline = Date.now() + 40_000;
+  const waitFor = async (condition: () => boolean) => {
+    while (!condition()) {
+      assert.ok(Date.now() < deadline, "Timed out waiting for receiver status");
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  };
+  const starts = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(Number) : [];
+  await reconcileProjectPluginServices([project], "startup");
+  await waitFor(() => projectServiceStatus(cwd).failures.length > 0);
+  assert.deepEqual(projectServiceStatus(cwd).failures, [{ kind: "plugin", extensionId: id, serviceId: "receiver" }]);
+  const attempts = starts();
+  assert.equal(attempts.length, 4);
+  [1000, 2000, 4000].forEach((delay, i) => assert.ok(attempts[i + 1]! - attempts[i]! >= delay - 25));
+  assert.ok(extensionDiagnostics(cwd, directory).some(row => row.stage === "service" && row.status === "failed"));
+  await reconcileProjectPluginServices([project], "reload");
+  assert.deepEqual(starts(), attempts);
+
+  writeFileSync(join(cwd, "recovered"), "");
+  await stopProjectExtensionServices(cwd, id, "plugin", "reload");
+  scheduleExtensionServices(project, id, "plugin");
+  await waitFor(() => starts().length === 5);
+  assert.deepEqual(projectServiceStatus(cwd).failures, []);
 });
 
 test("stopping a disabled App uses its retained worker and does not stop a same-ID plugin", async () => {

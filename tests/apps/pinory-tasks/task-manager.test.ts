@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createTaskManager } from "../../../resources/apps/pinory-tasks/ui/task-manager.ts";
+import { createTaskManager as createManager } from "../../../resources/apps/pinory-tasks/ui/task-manager.ts";
+import { createTaskTargets } from "../../../resources/apps/pinory-tasks/ui/task-targets.ts";
 import type { TasksConfig, TaskConditions, TaskItem, TaskRun } from "../../../resources/apps/pinory-tasks/ui/types.ts";
+
+function createTaskManager(options: Omit<Parameters<typeof createManager>[0], "account">) {
+  return createManager({ ...options, account: createTaskTargets(async () => { throw new Error("Unexpected account request"); }) });
+}
 
 function config(maxDuePerTick = 1): TasksConfig {
   return { enabled: true, maxDuePerTick, displayTriggeredMessages: false,
@@ -23,7 +28,7 @@ test("accepted or approval-blocked runs never display successful delivery", () =
   try {
     for (const executionMode of ["single", "loop"] as const) {
       const run = { status: "queued", executionMode, finishedAt: "", loopControl: "", delivery: "new-session" } as TaskRun;
-      assert.match(manager.runStatusLabel(run), /执行中|运行中/);
+      assert.match(manager.runStatusLabel(run), /排队中|执行中|运行中/);
       assert.doesNotMatch(manager.runStatusLabel(run), /已投递|成功/);
       assert.equal(manager.runStatusLabel({ ...run, status: "error", message: "权限审批超时" }), "失败");
       assert.equal(manager.runStatusLabel({ ...run, status: "skipped" }), "跳过");
@@ -127,4 +132,42 @@ test("refresh recovers from errors without discarding drafts", async () => {
     assert.equal(manager.planForm.heartbeat.intervalMs, 15 * 60000);
     assert.equal(manager.isLoadingPlan, false);
   } finally { manager.dispose(); }
+});
+
+test("a scheduled Bot task can be saved while the project configuration is still loading", async () => {
+  let resolveProject!: (value: TasksConfig) => void;
+  const project = new Promise<TasksConfig>(resolve => { resolveProject = resolve; });
+  const localCalls: string[] = [];
+  const accountCalls: string[] = [];
+  const option = { direction: "push", product: "bot:example", name: "Example", free: true };
+  const account = createTaskTargets(async <T>(body: Record<string, unknown>) => {
+    accountCalls.push(String(body.action));
+    return { targets: [option], tasks: [], runs: [] } as T;
+  });
+  const manager = createManager({ panelVisible: () => true, account, callApi: <T>(body: Record<string, unknown>) => {
+    localCalls.push(String(body.action));
+    return project as Promise<T>;
+  } });
+  const local = manager.loadTasksConfig();
+  try {
+    await account.refresh();
+    assert.equal(manager.canCreateTask, true);
+    assert.equal(manager.tasksConfig, null);
+    manager.newTask();
+    assert.ok(manager.taskDraft?.botTarget);
+    assert.equal(manager.taskDraft.botTarget.direction, "push");
+    manager.taskDraft.botTarget.product = option.product;
+    manager.taskDraft.botTarget.destination = "test-conversation";
+    manager.taskDraft.onceAt = "2026-11-28T12:00:00Z";
+    manager.taskDraft.title = "Report";
+    manager.taskDraft.prompt = "Send the report";
+    await manager.confirmTaskDraft();
+    assert.equal(manager.taskDraft, null);
+    assert.equal(manager.isLoadingPlan, true);
+    assert.deepEqual(accountCalls, ["list", "save", "list"]);
+    assert.deepEqual(localCalls, ["read-config"]);
+    resolveProject(config(5));
+    await local;
+    assert.equal((manager.tasksConfig as TasksConfig | null)?.maxDuePerTick, 5);
+  } finally { manager.dispose(); resolveProject(config()); }
 });

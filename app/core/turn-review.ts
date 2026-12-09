@@ -1,10 +1,13 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
+import { reviewUndo, type ReviewWrite } from "./review-undo.ts";
 
 export type TurnReviewOperation = "edited" | "written" | "mixed";
 
 export type TurnReviewFile = {
+  undoToken?:string;
+  undone?:boolean;
   path: string;
   operation: TurnReviewOperation;
   additions: number;
@@ -40,12 +43,14 @@ type ToolResult = {
 };
 
 type MutableTurnFile = TurnReviewFile & {
+  writes:ReviewWrite[];
   edited: boolean;
   written: boolean;
   sections: string[];
 };
 
 type TurnReviewSnapshot = {
+  writes: Map<string,ReviewWrite[]>;
   summary: TurnReviewSummary;
   diffs: Map<string, TurnReviewDiff>;
 };
@@ -62,8 +67,34 @@ const reviewDiffMaxLines = 6_000;
 const reviewCacheMaxEntries = 32;
 const reviewCache = new Map<string, CachedTurnReview>();
 
+export class TurnReviewError extends Error {}
+
 export function readLatestTurnReview(projectDir: string, sessionId: string, sessionFile: string): TurnReviewSummary {
-  return readSnapshot(projectDir, sessionId, sessionFile).summary;
+  const snap=readSnapshot(projectDir,sessionId,sessionFile);
+  return {...snap.summary,files:snap.summary.files.map(file=>{
+    let chain;
+    // Review is still available when the optional restore store cannot be read.
+    try { chain=reviewUndo.chain(projectDir,sessionId,file.path,snap.writes.get(file.path)??[]); }
+    catch { return file; }
+    return chain?{...file,...(chain.done?{undone:true}:{undoToken:chain.last})}:file;
+  })};
+}
+
+export async function undoLatestTurnFile(projectDir:string,sessionId:string,sessionFile:string,path:string,token:string){
+  const currentChain=()=>{
+    const snapshot=readSnapshot(projectDir,sessionId,sessionFile);
+    const chain=reviewUndo.chain(projectDir,sessionId,path,snapshot.writes.get(path)??[]);
+    if(!chain||chain.done||chain.last!==token)throw new TurnReviewError("Undo unavailable");
+    return chain;
+  };
+  currentChain();
+  const {undoProjectFile}=await import("./security/project-files.ts");
+  await undoProjectFile(projectDir,sessionId,path,()=>{
+    // Approval and container startup can take time: check the turn again before touching the file.
+    const chain=currentChain();
+    return {before:reviewUndo.original(chain.first),expected:chain.expected};
+  });
+  reviewUndo.finish(token);
 }
 
 export function readLatestTurnReviewDiff(
@@ -74,7 +105,7 @@ export function readLatestTurnReviewDiff(
 ): TurnReviewDiff {
   const path = normalizeReviewPath(projectDir, requestedPath);
   const diff = readSnapshot(projectDir, sessionId, sessionFile).diffs.get(path);
-  if (!diff) throw new Error("该文件不在最近一轮的结构化修改记录中。");
+  if (!diff) throw new TurnReviewError("该文件不在最近一轮的结构化修改记录中。");
   return diff;
 }
 
@@ -84,7 +115,7 @@ export function emptyTurnReview(sessionId = ""): TurnReviewSummary {
 
 function readSnapshot(projectDir: string, sessionId: string, sessionFile: string): TurnReviewSnapshot {
   const stats = statSync(sessionFile);
-  const cacheKey = `${resolve(projectDir)}\0${resolve(sessionFile)}`;
+  const cacheKey = `${resolve(projectDir)}\0${sessionId}\0${resolve(sessionFile)}`;
   const cached = reviewCache.get(cacheKey);
   if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) return cached.snapshot;
 
@@ -129,7 +160,9 @@ function buildSnapshot(projectDir: string, sessionId: string, sessionFile: strin
     if (call.name !== "edit" && call.name !== "write") continue;
     const result = results.get(call.id);
     if (!result || result.isError) continue;
-    const rawPath = readString(call.input.path);
+    const resource=readRecord(result.details?.file);
+    if(resource && resource.scope!=="project")continue;
+    const rawPath = readString(resource?.path) || readString(call.input.path);
     if (!rawPath) continue;
 
     let path: string;
@@ -147,8 +180,9 @@ function buildSnapshot(projectDir: string, sessionId: string, sessionFile: strin
       truncated: false,
       edited: false,
       written: false,
-      sections: []
+      sections: [], writes:[]
     };
+    file.writes.push({id:call.id,token:readString(result.details?.reviewUndo)});
 
     if (call.name === "edit") {
       const patch = readString(result.details?.patch) || createEditFallbackPatch(path, call.input);
@@ -186,6 +220,7 @@ function buildSnapshot(projectDir: string, sessionId: string, sessionFile: strin
   }
 
   return {
+    writes:new Map([...files].map(([path,file])=>[path,file.writes])),
     summary: {
       sessionId,
       files: publicFiles,
@@ -247,13 +282,13 @@ function parseSessionMessage(line: string): Record<string, unknown> | null {
 
 function normalizeReviewPath(projectDir: string, requestedPath: string): string {
   const rawPath = requestedPath.trim();
-  if (!rawPath) throw new Error("文件路径为空。");
+  if (!rawPath) throw new TurnReviewError("文件路径为空。");
   const projectRoot = resolve(projectDir);
   const target = isAbsolute(rawPath) || /^[A-Za-z]:[\\/]/.test(rawPath)
     ? resolve(rawPath)
     : resolve(projectRoot, rawPath);
   if (target === projectRoot || !isSameOrInsideDirectory(projectRoot, target)) {
-    throw new Error("文件路径越过了项目边界。");
+    throw new TurnReviewError("文件路径越过了项目边界。");
   }
   return relative(projectRoot, target).replace(/\\/g, "/");
 }

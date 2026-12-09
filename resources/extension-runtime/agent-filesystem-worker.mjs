@@ -1,6 +1,7 @@
 import { access, mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import path from "node:path";
+import { captureReviewBefore, restoreReviewFile, reviewByteLimit } from "./review-file-undo.ts";
 
 const policyArgument = process.argv[2];
 if (!policyArgument) throw new Error("Filesystem worker policy is missing");
@@ -98,16 +99,18 @@ async function filesUnder(root, { ignore = [], limit = maximumEntries } = {}) {
 
 async function run(request) {
   const operation = request.operation;
-  const target = await authorizePath(request.path, { write: operation === "mkdir" || operation === "writeFile" });
+  const target = await authorizePath(request.path, { write: ["mkdir","writeFile","undoWrite"].includes(operation) });
   if (operation === "access") { await access(target); return true; }
   if (operation === "readFile") return (await readFile(target)).toString("base64");
   if (operation === "writeFile") {
     const content = Buffer.from(String(request.content ?? ""), "base64");
     if (content.byteLength > maximumTextBytes) throw Object.assign(new Error("File exceeds the write size limit"), { code: "EFBIG" });
     await mkdir(api.dirname(target), { recursive: true });
+    const before = policy.projectRoot && request.checkpoint && content.length<=reviewByteLimit ? captureReviewBefore(policy.projectRoot,target) : undefined;
     await writeFile(target, content);
-    return true;
+    return request.checkpoint ? { before } : true;
   }
+  if(operation==="undoWrite" && policy.projectRoot){restoreReviewFile(policy.projectRoot,target,request.before,request.expected);return true;}
   if (operation === "mkdir") { await mkdir(target, { recursive: true }); return true; }
   if (operation === "stat") return { isDirectory: (await stat(target)).isDirectory() };
   if (operation === "readdir") {

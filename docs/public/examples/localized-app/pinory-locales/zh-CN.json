@@ -1,0 +1,17 @@
+{
+  "language": "zh-CN",
+  "sourceVersion": "1",
+  "display": {"name":"界面语言示例","apps":{"main":{"name":"语言示例"}},"description":"切换语言，同时保留输入中的草稿。"},
+  "messages": {
+    "title": "语言示例",
+    "follow": "跟随 Pinory",
+    "draft": "输入一些内容，再切换语言",
+    "items": { "other": "{count} 项" },
+    "language": "界面语言",
+    "generate": "补齐缺少的译文",
+    "generateHint": "调用项目默认模型翻译此应用缺少的静态界面文字，计入模型用量。",
+    "generating": "正在生成译文…",
+    "generated": "译文已保存在此项目。",
+    "generationFailed": "无法生成译文，仍可使用现有界面。请检查默认模型和项目数据权限后重试。"
+  }
+}

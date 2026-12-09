@@ -15,9 +15,117 @@ import { agentResourceMount } from "../../agent-resources.ts";
 import { docsReadmeFile, globalSettingsFile, resourcesDir } from "../../paths.ts";
 import { resolveContainerEngineAsync } from "./container-engine.ts";
 import { runContainerCommand } from "./container-command.ts";
+import { extensionDataStorageIdentity } from "./extension-data-storage.ts";
 
 const available = getRunnerCapabilities().some(item => item.backend === "container" && item.available);
 const testImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
+
+test("quota changes update an existing container even before the new server acquires a lease", {
+  skip: !available || !testImage ? "Requires a test runner image and container runtime" : false,
+  timeout: 60_000,
+}, async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-saved-budget-"));
+  const runtime = await resolveContainerEngineAsync();
+  assert.ok(runtime);
+  const first = new ProjectContainerPool();
+  const budget = { cpuCores: 1.25, memoryBytes: 512 * 1024 ** 2 };
+  let savedBudget: ProjectResourceBudget = {};
+  const next = new ProjectContainerPool(runContainerCommand, { resourceBudgetProvider: () => savedBudget });
+  const specification = ["--network", "none", "--entrypoint", "/bin/sh", testImage!, "-ec",
+    "touch /tmp/pinory-project-ready; exec sleep 120"];
+  try {
+    const lease = await first.acquire(root, runtime, specification, undefined, "task", { dependencyVolume: null });
+    lease.release();
+    const inspect = async () => {
+      const result = await runContainerCommand(runtime, ["inspect", "--format",
+        "{{.Id}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}", lease.name], 15_000);
+      assert.equal(result.code, 0, result.stderr);
+      return result.stdout?.trim().split(/\s+/);
+    };
+    const before = await inspect();
+    assert.deepEqual(before?.slice(1), ["0", "0"]);
+    await next.applyResourceBudget(root, budget, () => { savedBudget = budget; }, runtime);
+    assert.deepEqual(await inspect(), [before?.[0], "1250000000", String(budget.memoryBytes)]);
+    assert.deepEqual(savedBudget, budget);
+    assert.equal(next.status().length, 0, "a settings change does not start or adopt a new container");
+  } finally {
+    await Promise.all([first.close(), next.close()]);
+    await first.removeProject(root, runtime);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a fixed pool keeps its actual engine limits when a new host adopts it", {
+  skip: !available || !testImage ? "Requires a test runner image and container runtime" : false,
+  timeout: 60_000,
+}, async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-fixed-limits-"));
+  const runtime = await resolveContainerEngineAsync();
+  assert.ok(runtime);
+  const original = new ProjectContainerPool();
+  const restarted = new ProjectContainerPool();
+  const specification = ["--network", "none", "--memory", "768m", "--memory-swap", "768m", "--cpus", "2",
+    "--pids-limit", "1024", "--entrypoint", "/bin/sh", testImage!, "-ec",
+    "touch /tmp/pinory-project-ready; exec sleep 120"];
+  const policy = { dependencyVolume: null, fixedResourceLimits: true };
+  const check = async (name: string) => {
+    const result = await runContainerCommand(runtime, ["inspect", "--format",
+      "{{.Id}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.PidsLimit}}", name], 15_000);
+    assert.equal(result.code, 0, result.stderr);
+    const [id, ...limits] = result.stdout!.trim().split(/\s+/);
+    assert.deepEqual(limits, ["2000000000", "805306368", "805306368", "1024"]);
+    return id;
+  };
+  try {
+    const first = await original.acquire(root, runtime, specification, undefined, "task", policy);
+    first.release();
+    const id = await check(first.name);
+    const next = await restarted.acquire(root, runtime, specification, undefined, "task", policy);
+    next.release();
+    assert.equal(await check(next.name), id, "adoption keeps the original container and its limits");
+  } finally {
+    await restarted.removeProject(root, runtime);
+    await Promise.all([original.close(), restarted.close()]);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("reopening a stopped Docker project keeps matching limits and applies changed limits before start", {
+  skip: !available || !testImage ? "Requires a test runner image and container runtime" : false,
+  timeout: 60_000,
+}, async t => {
+  const engine = await resolveContainerEngineAsync();
+  if (engine?.name !== "docker") return t.skip("Requires Docker's inspected resource fields");
+  const root = mkdtempSync(join(tmpdir(), "pinory-restart-budget-"));
+  const calls: string[] = [];
+  let budget: ProjectResourceBudget = {};
+  const pool = new ProjectContainerPool((runtime, args, timeout) => {
+    calls.push(args[0]!);
+    return runContainerCommand(runtime, args, timeout);
+  }, { resourceBudgetProvider: () => budget });
+  const specification = ["--network", "none", "--entrypoint", "/bin/sh", testImage!, "-ec",
+    "touch /tmp/pinory-project-ready; exec sleep 120"];
+  const acquire = () => pool.acquire(root, engine, specification, undefined, "task", { dependencyVolume: null });
+  try {
+    (await acquire()).release();
+    await pool.stopProject(root, engine);
+    calls.length = 0;
+    const resumed = await acquire();
+    resumed.release();
+    assert.deepEqual(calls, ["inspect", "start", "exec"]);
+    await pool.stopProject(root, engine);
+    budget = { cpuCores: 1, memoryBytes: 256 * 1024 ** 2 };
+    calls.length = 0;
+    const resized = await acquire();
+    resized.release();
+    assert.equal(resized.name, resumed.name);
+    assert.deepEqual(calls, ["inspect", "update", "start", "exec"]);
+  } finally {
+    await pool.removeProject(root, engine);
+    await pool.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("real project init reuses a retained non-root-owned data volume without changing extension files", {
   skip: !available ? "No container runtime configured" : !testImage ? "Set PINORY_TEST_SUPERVISOR_IMAGE to an isolated test image" : false,
@@ -52,6 +160,45 @@ test("real project init reuses a retained non-root-owned data volume without cha
   } finally {
     await pool.removeProject(root, runtime); await pool.close();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+test("volume cleanup removes only the selected extension and refuses foreign project labels", {
+  skip: !available || !testImage ? "Requires a test runner image and container runtime" : false,
+  timeout: 90000,
+}, async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-extension-volume-cleanup-"));
+  const runtime = await resolveContainerEngineAsync(); assert.ok(runtime);
+  const pool = new ProjectContainerPool();
+  const volume = projectExtensionDataVolumeName(root), labels = projectExtensionDataLabels(root);
+  const target = extensionDataStorageIdentity("remove-app", "app");
+  const retained = extensionDataStorageIdentity("keep-app", "app");
+  const command = async (args: string[]) => {
+    const result = await runContainerCommand(runtime, args, 15000);
+    assert.equal(result.code, 0, result.stderr); return result;
+  };
+  const create = (projectLabel: string) => command(["volume", "create", "--label", "com.pinory.installation=" + labels.installation,
+    "--label", "com.pinory.project=" + projectLabel, volume]);
+  const probe = (script: string) => command(["run", "--rm", "--network=none", "--user", "0:0", "--mount", `type=volume,source=${volume},target=/data`,
+    "--entrypoint", "/bin/sh", testImage!, "-ec", script, "volume-fixture", target, retained]);
+  try {
+    await create("foreign-fixture");
+    await probe('mkdir -p "/data/$1/dependencies"');
+    await assert.rejects(pool.measureExtensionDependencies(root, testImage, runtime), /身份不匹配/);
+    await assert.rejects(pool.removeExtensionDependencies(root, "remove-app", "app", testImage!, runtime), /身份不匹配/);
+    await probe('test -d "/data/$1/dependencies"');
+    await command(["volume", "rm", volume]);
+    await create(labels.project);
+    await probe('mkdir -p "/data/$1/dependencies" "/data/$2/dependencies"; echo kept > "/data/$2/dependencies/proof"; printf test > "/data/$1/dependencies/a"; ln "/data/$1/dependencies/a" "/data/$1/dependencies/b"');
+    const usage = await pool.measureExtensionDependencies(root, testImage, runtime);
+    assert.equal(usage.get(target), 4); assert.equal(usage.get(retained), 5);
+    await pool.removeExtensionDependencies(root, "remove-app", "app", testImage!, runtime);
+    assert.equal((await probe('test ! -e "/data/$1"; cat "/data/$2/dependencies/proof"')).stdout?.trim(), "kept");
+    assert.deepEqual([...await pool.measureExtensionDependencies(root,testImage,runtime)],[[retained,5]]);
+  } finally {
+    await runContainerCommand(runtime, ["volume", "rm", volume], 15000);
+    await pool.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -112,8 +259,8 @@ test("real project environment supports concurrent sessions, reuse and independe
     const engine = await resolveContainerEngineAsync();assert.ok(engine,"the configured project container engine remains available");
     const inspectBudget = async () => runContainerCommand(engine!,["inspect","--format","{{.Id}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}",container.name],10000);
     const beforeBudget=await inspectBudget();assert.equal(beforeBudget.code,0,beforeBudget.stderr);assert.ok(beforeBudget.stdout,"container inspection did not return budget fields");
-    desiredBudget={cpuCores:1.25,memoryBytes:512*1024*1024};
-    const quotaApplied=await runner.run(command("console.log('quota-applied')"));assert.equal(quotaApplied.code,0,quotaApplied.stderr);
+    const newBudget={cpuCores:1.25,memoryBytes:512*1024*1024};
+    await projectContainers.applyResourceBudget(root, newBudget, () => { desiredBudget = newBudget; });
     const withBudget=await inspectBudget();assert.equal(withBudget.code,0,withBudget.stderr);assert.ok(withBudget.stdout,"container inspection did not return updated budget fields");
     assert.deepEqual(withBudget.stdout.trim().split(/\s+/),[beforeBudget.stdout.trim().split(/\s+/)[0],"1250000000",String(512*1024*1024),String(1024*1024*1024)],"a quota update changes only the existing container's resource settings");
     desiredBudget={};
@@ -130,9 +277,9 @@ test("real project environment supports concurrent sessions, reuse and independe
     while (!existsSync(longReady) && Date.now() < readyDeadline) await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(existsSync(longReady), true, "long-running task did not start in the shared project container");
     t.diagnostic("long-lived task marker visible to host");
-    const readonly = await runner.run(command("const fs=require('node:fs');for(const p of ['/pinory/resources/settings.json','/pinory/global-agent/settings.json']){fs.statSync(p);try{const fd=fs.openSync(p,'r+');fs.closeSync(fd)}catch(e){if(['EROFS','EACCES','EPERM'].includes(e.code))continue;throw e}throw Error('host configuration is writable')}console.log('readonly')"));
+    const readonly = await runner.run(command("const fs=require('node:fs');const resource='/pinory/resources/settings.json';fs.statSync(resource);try{const fd=fs.openSync(resource,'r+');fs.closeSync(fd)}catch(e){if(['EROFS','EACCES','EPERM'].includes(e.code)){try{fs.statSync('/pinory/global-agent/settings.json')}catch(privateSettings){if(privateSettings.code==='ENOENT'){console.log('readonly-and-private');process.exit(0)}throw privateSettings}}throw e}throw Error('system resource is writable')"));
     t.diagnostic("readonly global resource check completed");
-    assert.equal(readonly.code, 0, readonly.stderr);
+    assert.equal(readonly.code, 0, readonly.stderr); assert.equal(readonly.stdout.trim(), "readonly-and-private");
     const skillRoot = join(root, ".pi", "skills", "fixture-skill");
     mkdirSync(skillRoot, { recursive: true });
     writeFileSync(join(skillRoot, "run.mjs"), "console.log(JSON.stringify({ hostname: (await import('node:os')).hostname(), project: process.env.PINORY_PROJECT_DIR, data: JSON.parse(process.env.PINORY_DATA_DIRS).project }))");
@@ -263,7 +410,7 @@ test("different projects run concurrently in separate persistent containers", {
       chain: [{ kind: "user", id: "fixture" }] });
   });
   const command = (index: number) => ({ executable: "node", arguments: ["-e",
-    "const fs=require('node:fs'),os=require('node:os');fs.writeFileSync('.pi/concurrent-ready',os.hostname()+':'+fs.readFileSync('project-id','utf8'));setInterval(()=>{},1000)"],
+    "const fs=require('node:fs'),os=require('node:os');fs.writeFileSync('.pi/concurrent-ready.tmp',os.hostname()+':'+fs.readFileSync('project-id','utf8'));fs.renameSync('.pi/concurrent-ready.tmp','.pi/concurrent-ready');setInterval(()=>{},1000)"],
     cwd: roots[index]!, principal: principals[index]!, constraints: constraints(roots[index]!) });
   const tasks: Array<Awaited<ReturnType<ExecutionRunner["start"]>>> = [];
   try {

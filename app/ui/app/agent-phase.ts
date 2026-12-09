@@ -1,3 +1,7 @@
+import { defaultInterfaceLanguage, interfaceText, type UiText } from "./interface-catalogs.ts";
+
+const defaultText = interfaceText(defaultInterfaceLanguage);
+
 export type AgentPhase =
   | { kind: "waiting_model"; stage?: string }
   | { kind: "retrying"; attempt: number; maxAttempts: number; waitUntil: number }
@@ -15,12 +19,15 @@ export type AgentPhase =
 type AgentEvent = Record<string, unknown> & { type?: string };
 
 /** A streamed tool block is only a proposal until execution actually starts. */
-export function pendingToolActivity(phase: AgentPhase, id: string, streaming: boolean, now = Date.now()): {
+export function pendingToolActivity(phase: AgentPhase, id: string, streaming: boolean, now = Date.now(), text: UiText = defaultText): {
   state: "running" | "waiting"; status: string;
 } {
   const active = phase?.kind === "running_tools" ? phase.tools.find(tool => tool.id === id) : undefined;
-  return active ? { state: "running", status: `${active.status === "cancelling" ? "正在取消" : "运行中"} · ${Math.max(0, Math.floor((now - active.startedAt) / 1000))}s` }
-    : { state: "waiting", status: streaming ? "等待执行" : "未返回结果" };
+  return active
+    ? { state: "running", status: text(active.status === "cancelling" ? "toolCancelling" : "toolRunning", {
+      seconds: Math.max(0, Math.floor((now - active.startedAt) / 1000)),
+    }) }
+    : { state: "waiting", status: text(streaming ? "toolPending" : "toolNoResult") };
 }
 
 /** Project PiAgent lifecycle events into the single status shown by the chat UI. */
@@ -43,7 +50,7 @@ export function transitionAgentPhase(current: AgentPhase, event: AgentEvent, now
     case "tool_execution_start": {
       if (event.toolName === hiddenToolName) return current;
       const id = typeof event.toolCallId === "string" ? event.toolCallId : `tool-${now}`;
-      const name = typeof event.toolName === "string" ? event.toolName : "工具";
+      const name = typeof event.toolName === "string" ? event.toolName : "";
       const tools = current?.kind === "running_tools" ? [...current.tools] : [];
       if (!tools.some(tool => tool.id === id)) tools.push({ id, name, startedAt: now, status: "running" });
       return { kind: "running_tools", tools };

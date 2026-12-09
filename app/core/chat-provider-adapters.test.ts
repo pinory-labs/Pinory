@@ -15,7 +15,11 @@ const { createProvider, fauxProvider } = await import('@earendil-works/pi-ai');
 const { getInputBudget } = await import('./input-budget.ts');
 const modelsFile = join(home, '.pi', 'models.json');
 mkdirSync(dirname(modelsFile), { recursive: true });
-after(() => { assert.equal(dirname(home), resolve(tmpdir())); rmSync(home, { recursive: true, force: true }); });
+after(async () => {
+  (await import('./platform/index.ts')).closeServiceAccounts();
+  (await import('./control-plane/index.ts')).closeControlPlane();
+  assert.equal(dirname(home), resolve(tmpdir())); rmSync(home, { recursive: true, force: true });
+});
 
 test('automatic reasoning distinguishes toggles, effort vocabularies and manual overrides', () => {
   const defaults = (profile: string, id: string) => chatProtocolDefaults({ profile, api: 'openai-completions', baseUrl: 'http://localhost/proxy' }, { id, reasoning: true });
@@ -316,4 +320,79 @@ test('chat settings save and adapter refresh preserve native image and classifie
   await refreshConfiguredChatAdapters(runtime);
   assert.equal(runtime.getModelsOfType('image', 'mixed')[0]?.id, 'paint');
   assert.equal(runtime.getModelsOfType('classifier', 'mixed')[0]?.id, 'judge');
+});
+
+test('account chat and saved-model probes use the gateway contract without changing chat payloads', async () => {
+  const { serviceAccounts, closeServiceAccounts } = await import('./platform/index.ts');
+  const { testSavedModel } = await import('./model-connection-probe.ts');
+  const { saveAccountModelPreferences } = await import('./model-config.ts');
+  const accounts = serviceAccounts();
+  const discover = accounts.discover, destinationToken = accounts.destinationToken, modelCatalogs = accounts.modelCatalogs;
+  const baseUrl = 'https://account-models.example/v1', resource = 'https://account-models.example/resource';
+  const protocols = { completions: 'openai-completions', responses: 'openai-responses', anthropic: 'anthropic-messages' };
+  accounts.discover = async () => ({ models: { modelApiBase: baseUrl, modelResource: resource } }) as Awaited<ReturnType<typeof discover>>;
+  let exchanges = 0;
+  accounts.destinationToken = async (_id, resource, scope) => { assert.equal(resource, 'https://account-models.example/resource'); assert.equal(scope, 'models:use'); exchanges++; return 'short-account-token'; };
+  const requests: { request: Request; body: unknown }[] = [], originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init); requests.push({ request, body: await request.json() });
+    if (requests.length > 6 && !request.headers.get('idempotency-key')) return Response.json({ error: { message: 'missing idempotency key' } }, { status: 400 });
+    return Response.json({ error: { message: 'fixture upstream reached' } }, { status: 418 });
+  };
+  const configuration = (apiKey: string) => JSON.stringify({ providers: { fixture: { api: 'openai-completions', baseUrl, apiKey,
+    models: [{ id: 'completions' }, { id: 'responses', api: 'openai-responses' }, { id: 'anthropic', api: 'anthropic-messages' }] } } });
+  try {
+    writeFileSync(modelsFile, configuration('short-account-token'));
+    const runtime = await ModelRuntime.create({ authPath: join(home, '.pi/auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
+    await installConfiguredChatAdapters(runtime);
+    const context = { systemPrompt: 'stable system', messages: [{ role: 'user' as const, content: 'stable input', timestamp: 1 }], tools: [] };
+    for (const id of Object.keys(protocols)) {
+      await runtime.completeSimple(runtime.getModel('fixture', id)!, context, { maxTokens: 8, sessionId: 'stable-session' });
+      await runtime.complete(runtime.getModel('fixture', id)!, context, { maxTokens: 8, sessionId: 'stable-session' });
+    }
+    accounts.modelCatalogs = () => [{ id: 'fixture-account', name: 'Example account', catalog: {
+      apiBase: baseUrl, resource, items: [
+        { id: 'completions', name: 'completions', protocol: 'openai-chat' },
+        { id: 'responses', name: 'responses', protocol: 'openai-responses' },
+        { id: 'anthropic', name: 'anthropic', protocol: 'anthropic' },
+      ],
+      preferences: { selection: null, model_order: [], default_model: null }
+    } }];
+    await refreshConfiguredChatAdapters(runtime);
+    for (const [id, protocol] of Object.entries(protocols)) {
+      const model = runtime.getModel('account_fixture-account_' + protocol.replaceAll('-', '_'), id)!;
+      const simple = await runtime.completeSimple(model, context, { maxTokens: 8, sessionId: 'stable-session' });
+      assert.match(simple.errorMessage ?? '', /fixture upstream reached/, id + ': ' + simple.errorMessage);
+      const full = await runtime.complete(model, context, { maxTokens: 8, sessionId: 'stable-session' });
+      assert.match(full.errorMessage ?? '', /fixture upstream reached/, id + ': ' + full.errorMessage);
+    }
+    assert.equal(requests.length, 12); assert.equal(exchanges, 6);
+    for (let i = 0; i < 6; i++) {
+      const before = requests[i]!, after = requests[i + 6]!;
+      assert.deepEqual(after.body, before.body, 'request input and cache serialization must remain identical');
+      assert.ok(!JSON.stringify([...after.request.headers]).includes('pinory-service:'), after.request.url + ' ' + JSON.stringify([...after.request.headers]));
+      assert.ok([...after.request.headers].some(([key, value]) => ['authorization', 'x-api-key'].includes(key) && value.includes('short-account-token')), after.request.url + ' ' + JSON.stringify([...after.request.headers]));
+    }
+    assert.equal(new URL(requests[10]!.request.url).pathname, '/v1/messages');
+    assert.equal(new Set(requests.slice(6).map(item => item.request.headers.get('idempotency-key'))).size, 6);
+    const key = 'account_fixture-account_openai_responses';
+    const projectDir = join(home, 'project'), projectFile = join(projectDir, '.pi', 'models.json');
+    mkdirSync(dirname(projectFile), { recursive: true });
+    writeFileSync(projectFile, JSON.stringify({ providers: { [key]: { baseUrl: 'https://not-the-gateway.example', apiKey: 'fake', api: 'anthropic-messages', models: [{ id: 'fake-model' }] } } }));
+    const config = saveAccountModelPreferences(key, [{ id: 'responses', name: 'My model', inputTokenLimit: 2000, maxTokens: 350 }], projectFile, projectDir);
+    const provider = config.providers.find(item => item.name === key)!;
+    assert.equal(provider.baseUrl, baseUrl);
+    assert.equal(provider.models.length, 1);
+    assert.equal(provider.models[0]?.name, 'My model');
+    assert.equal(provider.models[0]?.inputTokenLimit, 2000);
+    await refreshConfiguredChatAdapters(runtime, projectDir);
+    const model = runtime.getModel(key, 'responses')!;
+    assert.equal(model.maxTokens, 350);
+    const probe = await testSavedModel(runtime, model, { testKind: 'generation', strictTools: false });
+    assert.equal(probe.status, 418, probe.message);
+    assert.equal((requests.at(-1)?.body as { max_output_tokens?: number }).max_output_tokens, 64);
+    const before = requests.length;
+    await assert.rejects(accounts.modelToken('fixture-account', 'https://untrusted.example/v1'), /请求地址已改变/);
+    assert.equal(requests.length, before, 'credential destination mismatch fails before outgoing HTTP');
+  } finally { globalThis.fetch = originalFetch; accounts.discover = discover; accounts.destinationToken = destinationToken; accounts.modelCatalogs = modelCatalogs; closeServiceAccounts(); }
 });

@@ -39,6 +39,7 @@ function sharedSourceLatestModification() {
 function sourceLatestModification(appRoot, sharedLatest) {
   return Math.max(sharedLatest, latestModification([
     ...listFiles(join(appRoot, "ui"), new Set(["dist"])),
+    ...listFiles(join(appRoot, "pinory-locales")),
     join(appRoot, "package.json"),
   ]));
 }

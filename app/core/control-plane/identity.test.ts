@@ -6,6 +6,40 @@ import { join } from "node:path";
 import { ControlDatabase } from "./database.ts";
 import { LocalIdentityService, ownerSessionLifetimeMs } from "./identity.ts";
 
+test('personal online identity resolves the same owner; managed mode disables local credentials and sessions',async t=>{
+  const db=new ControlDatabase(':memory:');t.after(()=>db.close());const identity=new LocalIdentityService(db);
+  const local=await identity.initialize('owner','test-password');
+  identity.bindOnlineIdentity({issuer:'https://accounts.test/api/auth',subject:'alice',name:'Alice'});
+  const online=identity.onlineLogin('https://accounts.test/api/auth','alice');
+  assert.equal(online.session.userId,local.session.userId);assert.equal(online.session.provider,'local-owner');
+  assert.throws(()=>identity.onlineLogin('https://accounts.test/api/auth','bob'),/未绑定/);
+  assert.throws(()=>identity.onlineLogin('https://other.test/api/auth','alice'),/未绑定/);
+  db.sql.prepare("INSERT INTO platform_host_connection VALUES('host','{}','cipher')").run();identity.revokeSessions();
+  assert.equal(identity.managed,true);assert.equal(identity.authenticate(local.token),undefined);assert.equal(identity.authenticate(online.token),undefined);
+  assert.equal(await identity.login('owner','test-password'),undefined);
+  assert.throws(()=>identity.assertAuthority({...local.session,ownerSessionId:local.session.sessionId}),/失效/);
+  assert.throws(()=>identity.onlineLogin('https://accounts.test/api/auth','alice'),/未绑定/);
+});
+
+test('login metadata is bounded, activity writes are throttled and revocation still wins', async t => {
+  const db = new ControlDatabase(':memory:'); t.after(() => db.close());
+  let now = Date.now(); const identity = new LocalIdentityService(db, () => now);
+  const client = { userAgent: 'Chrome/142 '.repeat(100), ipAddress: '192.0.2.15' };
+  const first = await identity.initialize('owner', 'a long test password', client);
+  const info = identity.listSessions()[0]!;
+  assert.equal(info.userAgent.length, 512); assert.equal(info.ipAddress, client.ipAddress);
+  now += 30_000; identity.recordActivity(first.session, { ...client, ipAddress: '192.0.2.20' });
+  assert.equal(identity.listSessions()[0]!.ipAddress, client.ipAddress);
+  now += 31_000; identity.recordActivity(first.session, { ...client, ipAddress: '192.0.2.20' });
+  assert.equal(identity.listSessions()[0]!.lastActiveAt, now);
+  assert.equal(identity.listSessions()[0]!.ipAddress, '192.0.2.20');
+  const external = identity.createExternalSession({ userId: 'external', username: 'Employee' }, () => 'encrypted', client);
+  assert.equal(identity.sessionInfo(external.session)?.userAgent.length, 512);
+  assert.equal(identity.listSessions().length, 1, 'external employee sessions are not listed to the local owner');
+  identity.revoke(first.session.sessionId); now += 61_000;
+  identity.recordActivity(first.session, client); assert.equal(identity.sessionInfo(first.session), undefined);
+});
+
 test("owner setup, hashed sessions, expiry, revoke and password change are authoritative", async t => {
   const db = new ControlDatabase(":memory:"); t.after(() => db.close());
   let now = Date.now();

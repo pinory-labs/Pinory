@@ -1,3 +1,4 @@
+import { useUiText } from "../app/interface-messages";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExtensionUninstallPlan, ExtensionUninstallRequest } from "../../shared/extension-uninstall";
 import { DialogFrame } from "./DialogFrame";
@@ -24,7 +25,8 @@ export type ExtensionUninstallDialogProps = {
 };
 
 export function ExtensionUninstallDialog({ request, onClose, onCompleted }: ExtensionUninstallDialogProps) {
-  const kindLabel = { app: "应用", plugin: "插件", skill: "Skill" }[request.kind];
+  const text = useUiText();
+  const kindLabel = { app: text("uninstallKindApp"), plugin: text("uninstallKindPlugin"), skill: "Skill" }[request.kind];
   const requestKey = [request.projectId, request.kind, request.name, request.targetPath ?? "", request.packageId ?? ""].join("\0");
   const [plan, setPlan] = useState<ExtensionUninstallPlan | null>(null);
   const [loading, setLoading] = useState(false);
@@ -88,7 +90,7 @@ export function ExtensionUninstallDialog({ request, onClose, onCompleted }: Exte
       const data = await response.json() as UninstallResponse;
       if (!response.ok) {
         const retainedPaths = Array.isArray(data.transaction?.retainedBackupPaths)
-          ? data.transaction.retainedBackupPaths.map(path => `保留的备份：${String(path)}`)
+          ? data.transaction.retainedBackupPaths.map(path => text("retainedBackup", { v1: String(path) }))
           : [];
         throw new Error([errorText(data.error, `HTTP ${response.status}`), ...retainedPaths].join("\n"));
       }
@@ -98,7 +100,7 @@ export function ExtensionUninstallDialog({ request, onClose, onCompleted }: Exte
         : "";
       const warning = [
         errorText(data.warning, ""),
-        cleanupFailed ? `扩展已卸载，但备份未完全删除：${retainedPaths}` : "",
+        cleanupFailed ? text("uninstallBackupCleanupFailed", { v1: retainedPaths }) : "",
       ].filter(Boolean).join("\n");
       onCompleted(request, warning);
     } catch (cause) {
@@ -114,33 +116,33 @@ export function ExtensionUninstallDialog({ request, onClose, onCompleted }: Exte
     setSelectedPaths(mode === "delete" ? plan?.dataDirectories.filter(directory => !directory.shared).map(directory => directory.path) ?? [] : []);
   };
 
-  return <DialogFrame title={`卸载${kindLabel}`} subtitle={request.name} panelClass="extension-uninstall-dialog" onClose={close}
+  return <DialogFrame title={text("uninstallExtensionName", { v1: kindLabel })} subtitle={request.name} panelClass="extension-uninstall-dialog" onClose={close}
     footer={<>
-      <button type="button" disabled={busy} onClick={close}>取消</button>
-      {!plan && !loading && <button type="button" onClick={() => void loadPlan()}>重试</button>}
+      <button type="button" disabled={busy} onClick={close}>{text("cancel")}</button>
+      {!plan && !loading && <button type="button" onClick={() => void loadPlan()}>{text("retryLabel")}</button>}
       <button className="uninstall-confirm" type="button" disabled={loading || busy || !plan || dataMode === "delete" && !selectedPaths.length} onClick={() => void submit()}>
-        {busy ? "正在卸载…" : dataMode === "delete" ? "卸载并删除数据" : "卸载并保留数据"}
+        {busy ? text("uninstalling") : dataMode === "delete" ? text("uninstallAndDeleteData") : text("uninstallAndKeepData")}
       </button>
     </>}>
-    {loading && <p role="status">正在检查扩展和数据目录…</p>}
+    {loading && <p role="status">{text("checkingExtensionData")}</p>}
     {!loading && plan && <>
-      <p>卸载{plan.scope === "global" ? "全局" : "当前项目"}安装的{kindLabel}「{plan.name}」。{plan.scope === "global" ? "所有项目将不再使用这份全局安装。" : ""}</p>
+      <p>{text("uninstallFromScope", { name: plan.name, scope: text(plan.scope === "global" ? "uninstallScopeGlobal" : "uninstallScopeProject"), kind: kindLabel })}{" "}{plan.scope === "global" ? text("allProjectsLoseGlobalInstall") : ""}</p>
       <code className="uninstall-path">{plan.targetPath}</code>
       <fieldset className="uninstall-data-options" disabled={busy}>
-        <legend>扩展数据</legend>
-        <label><input type="radio" name="uninstall-data-mode" value="keep" checked={dataMode === "keep"} onChange={() => changeDataMode("keep")} />保留数据（默认），重新安装后可继续使用</label>
-        <label><input type="radio" name="uninstall-data-mode" value="delete" checked={dataMode === "delete"} disabled={!plan.dataDirectories.length} onChange={() => changeDataMode("delete")} />删除选中的数据目录</label>
+        <legend>{text("extensionData")}</legend>
+        <label><input type="radio" name="uninstall-data-mode" value="keep" checked={dataMode === "keep"} onChange={() => changeDataMode("keep")} />{text("keepDataForReinstall")}</label>
+        <label><input type="radio" name="uninstall-data-mode" value="delete" checked={dataMode === "delete"} disabled={!plan.dataDirectories.length} onChange={() => changeDataMode("delete")} />{text("deleteSelectedData")}</label>
       </fieldset>
-      {!plan.dataDirectories.length && <p className="settings-note">没有发现此扩展的数据目录。</p>}
+      {!plan.dataDirectories.length && <p className="settings-note">{text("noExtensionData")}</p>}
       {plan.dataDirectories.length > 0 && <div className="uninstall-directories">
         {plan.dataDirectories.map(directory => <label key={directory.path} className="uninstall-directory">
           <input type="checkbox" value={directory.path} checked={selectedPaths.includes(directory.path)} disabled={busy || dataMode !== "delete"}
             onChange={event => setSelectedPaths(paths => event.target.checked ? [...paths, directory.path] : paths.filter(path => path !== directory.path))} />
-          <span><strong>{directory.label}</strong><code className="uninstall-path">{directory.path}</code>{directory.shared && <small className="uninstall-warning">同名扩展的其他安装也可能使用此目录，删除将同时清除它们的数据。</small>}</span>
+          <span><strong>{directory.label}</strong><code className="uninstall-path">{directory.path}</code>{directory.shared && <small className="uninstall-warning">{text("sharedExtensionDataHint")}</small>}</span>
         </label>)}
       </div>}
-      {dataMode === "delete" && selectedPaths.length > 0 && <p className="uninstall-warning">选中的数据会永久删除。请确认不再需要这些数据。</p>}
-      {plan.scope === "global" && <p className="settings-note">列出全局和已登记项目的数据；未登记的项目目录不会被扫描或清理。</p>}
+      {dataMode === "delete" && selectedPaths.length > 0 && <p className="uninstall-warning">{text("deleteExtensionDataWarning")}</p>}
+      {plan.scope === "global" && <p className="settings-note">{text("listedExtensionDataHint")}</p>}
     </>}
     {error && <p role="alert" className="uninstall-warning">{error}</p>}
   </DialogFrame>;

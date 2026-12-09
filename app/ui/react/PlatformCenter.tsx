@@ -1,12 +1,14 @@
+import { useUiText } from "../app/interface-messages";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { appLaunchUrl, readAppLaunchOptions } from "../../shared/app-launch";
 import { currentLaunchId, promptAppInstall, updateBadge, type AppLaunchDialog } from "../app/app-platform";
+import type { WorkspaceActivity, WorkspaceActivityItem } from "../app/workspace-activity";
 import "./platform-center.css";
 
-type ActivityRow = { key: string; unread: boolean; remindersEnabled: boolean; projectId: string; packageId: string };
-export type PlatformCenterProps = { dark: boolean; launchDialog?: AppLaunchDialog; onClose: () => void };
+export type PlatformCenterProps = { dark: boolean; launchDialog?: AppLaunchDialog; activity?: WorkspaceActivity; onClose: () => void };
 
 export function PlatformCenter(props: PlatformCenterProps) {
+  const text = useUiText();
   const [launchMessage, setLaunchMessage] = useState("");
   const [exclusive, setExclusive] = useState(true);
   const [agentPanel, setAgentPanel] = useState(false);
@@ -30,15 +32,11 @@ export function PlatformCenter(props: PlatformCenterProps) {
   useEffect(() => { setLaunchMessage(""); }, [exclusive, agentPanel]);
 
   useEffect(() => {
+    const activity = props.activity;
+    if (!activity || !("setAppBadge" in navigator)) return;
     let stopped = false;
     const controller = new AbortController();
-    async function api(body: Record<string, unknown>) {
-      const response = await fetch("/api/apps/activity", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal });
-      const value = await response.json();
-      if (!response.ok) throw new Error(value.error ?? "无法读取工作记录");
-      return value;
-    }
-    async function syncBadge(rows: ActivityRow[]) {
+    async function syncBadge(rows: WorkspaceActivityItem[]) {
       const id = currentLaunchId();
       let scope: { projectId: string; packageId: string } | undefined;
       if (id) {
@@ -54,7 +52,7 @@ export function PlatformCenter(props: PlatformCenterProps) {
       if (loading.current || stopped || document.visibilityState === "hidden") return;
       loading.current = true;
       try {
-        const rows = (await api({ action: "list" })).items as ActivityRow[];
+        const rows = await activity!.read();
         if (stopped) return;
         await syncBadge(rows);
       } catch {
@@ -70,54 +68,54 @@ export function PlatformCenter(props: PlatformCenterProps) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, []);
+  }, [props.activity]);
 
   async function copy() {
     try {
       if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
       await navigator.clipboard.writeText(launchUrl);
-      setLaunchMessage("链接已复制");
+      setLaunchMessage(text("linkCopied"));
     } catch {
       const input = launchAddress.current;
       input?.focus();
       input?.select();
       let copied = false;
       try { copied = Boolean(input && document.execCommand("copy")); } catch { /* Clipboard fallback is unavailable. */ }
-      setLaunchMessage(copied ? "链接已复制" : "复制失败，请选中上方地址后复制");
+      setLaunchMessage(copied ? text("linkCopied") : text("copyLinkFailed"));
     }
   }
 
   async function share() {
     try { await navigator.share({ title: props.launchDialog?.launch.name, url: launchUrl }); }
-    catch (error) { if ((error as Error).name !== "AbortError") setLaunchMessage("分享未完成，请复制链接。"); }
+    catch (error) { if ((error as Error).name !== "AbortError") setLaunchMessage(text("shareLinkFailed")); }
   }
 
   async function install() {
     if (!props.launchDialog) return;
-    if (!await promptAppInstall(props.launchDialog.launch.id)) setLaunchMessage("请从浏览器菜单选择“安装应用”或“添加到主屏幕”。");
+    if (!await promptAppInstall(props.launchDialog.launch.id)) setLaunchMessage(text("browserInstallMenuHint"));
   }
 
   if (!props.launchDialog) return null;
   const isInstall = props.launchDialog.action === "install";
   return <div className={`platform-center-shade${props.dark ? " dark" : ""}`} onClick={event => { if (event.target === event.currentTarget) props.onClose(); }}>
-    <section className="platform-center platform-launch" role="dialog" aria-modal="true" aria-label={isInstall ? "添加到主屏幕" : "分享应用链接"}
+    <section className="platform-center platform-launch" role="dialog" aria-modal="true" aria-label={isInstall ? text("addToHomeScreen") : text("shareAppLink")}
       onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); props.onClose(); } }}>
-      <header><strong>{isInstall ? "添加到主屏幕" : "分享应用链接"}</strong><button type="button" aria-label="关闭" onClick={props.onClose}>×</button></header>
+      <header><strong>{isInstall ? text("addToHomeScreen") : text("shareAppLink")}</strong><button type="button" aria-label={text("closeAction")} onClick={props.onClose}>×</button></header>
       <div className="launch-title"><img src={`${props.launchDialog.launch.url}icon.png`} width="48" height="48" alt="" /><strong>{props.launchDialog.launch.name}</strong></div>
-      <p>打开此项目中的应用，并继续当前会话。需要登录时，登录后会继续打开。</p>
+      <p>{text("appLinkResumeHint")}</p>
       <div className="launch-options">
-        <label><input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.currentTarget.checked)} />独占模式</label>
-        <p>只显示应用和“…”菜单。</p>
-        {exclusive && <label><input type="checkbox" checked={agentPanel} onChange={event => setAgentPanel(event.currentTarget.checked)} />提供右栏 Agent 会话</label>}
-        {exclusive && <p>推荐使用应用内的 Agent 功能；需要应用自身支持。</p>}
+        <label><input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.currentTarget.checked)} />{text("exclusiveMode")}</label>
+        <p>{text("exclusiveModeHint")}</p>
+        {exclusive && <label><input type="checkbox" checked={agentPanel} onChange={event => setAgentPanel(event.currentTarget.checked)} />{text("showAgentInRightPanel")}</label>}
+        {exclusive && <p>{text("appAgentHint")}</p>}
       </div>
-      <input ref={launchAddress} readOnly value={launchUrl} aria-label="应用地址" onFocus={event => event.currentTarget.select()} />
+      <input ref={launchAddress} readOnly value={launchUrl} aria-label={text("appAddress")} onFocus={event => event.currentTarget.select()} />
       {isInstall && (ios
-        ? <p>在 Safari 中打开下方入口，点击“分享”→“添加到主屏幕”。如果当前是主屏幕 Web App，请复制链接后到 Safari 打开。iOS 不提供网页直接安装的接口。</p>
-        : <p>复制此地址，在浏览器中打开后，从浏览器菜单选择“安装应用”或“添加到主屏幕”。</p>)}
-      <div className="activity-actions"><button type="button" onClick={() => void copy()}>复制链接</button><a href={launchUrl} target="_blank" rel="noopener">打开入口</a>
-        {canShare && <button type="button" onClick={() => void share()}>分享链接</button>}
-        {canInstall && <button type="button" onClick={() => void install()}>安装应用</button>}
+        ? <p>{text("installAppOnIos")}</p>
+        : <p>{text("installAppByLink")}</p>)}
+      <div className="activity-actions"><button type="button" onClick={() => void copy()}>{text("copyLink")}</button><a href={launchUrl} target="_blank" rel="noopener">{text("openAppLink")}</a>
+        {canShare && <button type="button" onClick={() => void share()}>{text("shareLink")}</button>}
+        {canInstall && <button type="button" onClick={() => void install()}>{text("installApp")}</button>}
       </div>
       {launchMessage && <p role="status">{launchMessage}</p>}
     </section>

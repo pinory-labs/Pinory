@@ -24,6 +24,7 @@ import { runProjectTask } from "../project-execution-gate.ts";
 import { currentSecurityContext } from "./context.ts";
 import { processManager } from "../process-manager.ts";
 import type { ProcessControl } from "../processes/types.ts";
+import { retainDependencyUses, type DependencyUse } from "../extension-dependency-lifecycle.ts";
 export { getRunnerCapabilities, resolveBackend, registerSandboxAdapter, sandboxLayout } from "./sandbox/registry.ts";
 export { resolveContainerRuntime } from "./sandbox/docker.ts";
 export { RunnerUnavailableError } from "./sandbox/types.ts";
@@ -52,6 +53,8 @@ export type CommandExecutionRequest = {
   writableMounts?: Array<{ source: string; target: string }>;
   /** Marks a managed MCP/App worker; the project boundary transition owns its restart. */
   persistentService?: boolean;
+  /** Host-issued dependency leases; callers cannot supply these over RPC. */
+  dependencyUses?: readonly DependencyUse[];
 };
 
 export type AuthorizedExecution = {
@@ -148,7 +151,7 @@ export class ExecutionRunner {
     if (grant.resource?.kind === "execution-path" && !native) throw new Error("Invalid execution file binding");
     const roots = native ? [native.path] : (effective.roots ?? []).map(root => request.paths.executionPath(root));
     if (!roots.length) throw new Error("Filesystem execution has no authorized roots");
-    const policy = Buffer.from(JSON.stringify({ roots, writable: grant.capability === "fs.write" && !effective.readOnly })).toString("base64url");
+    const policy = Buffer.from(JSON.stringify({ roots, projectRoot:request.paths.executionPath(projectDir), writable: grant.capability === "fs.write" && !effective.readOnly })).toString("base64url");
       const launch: CommandExecutionRequest = { executable: "node",
         arguments: ["/pinory/resources/extension-runtime/agent-filesystem-worker.mjs", policy],
         cwd: projectDir, authorization, signal: request.signal };
@@ -314,12 +317,16 @@ export class ExecutionRunner {
     }
     request.signal?.throwIfAborted();
     const startedAt = Date.now();
-    const execution = await adapter.start({ ...request, cwd, projectDir, projectTarget, constraints, requestId, env });
+    const releaseDependencies = retainDependencyUses(request.dependencyUses);
+    let execution: Awaited<ReturnType<typeof adapter.start>>;
+    try { execution = await adapter.start({ ...request, cwd, projectDir, projectTarget, constraints, requestId, env }); }
+    catch (error) { releaseDependencies(); throw error; }
     const child = execution.process, processPid = execution.processPid;
     observeProcess(child);
     let managed: ManagedExecutionProcess;
     const cleanup = retryableCleanup(async () => {
       await execution.cleanup();
+      releaseDependencies();
       request.signal?.removeEventListener("abort", abort);
       managedExecutions.delete(managed);
       managed.control?.unregister();

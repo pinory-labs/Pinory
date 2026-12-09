@@ -9,10 +9,10 @@ import vm from "node:vm";
 import test from "node:test";
 import { build } from "esbuild";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { handleHttp } from "../../docs/examples/polyglot-app/http.mjs";
-import { handleMcp } from "../../docs/examples/polyglot-app/runtime.mjs";
+import { handleHttp } from "../../docs/public/examples/polyglot-app/http.mjs";
+import { handleMcp } from "../../docs/public/examples/polyglot-app/runtime.mjs";
 
-const packageDir = fileURLToPath(new URL("../../docs/examples/polyglot-app/", import.meta.url));
+const packageDir = fileURLToPath(new URL("../../docs/public/examples/polyglot-app/", import.meta.url));
 async function fixture(t, backend = "python") {
   const commands = [];
   const directory = await mkdtemp(join(tmpdir(), "polyglot-example-"));

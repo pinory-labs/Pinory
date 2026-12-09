@@ -1,0 +1,15 @@
+{
+  "id": "pinory-localized-example",
+  "name": "Interface Language Example",
+  "version": "1.0.0",
+  "dataScopes": ["project"],
+  "apps": [{
+    "id": "main",
+    "label": "Language Example", "entry": "./index.html",
+    "connection": "page",
+    "instanceScope": "project"
+  }],
+  "serverApis": {
+    "locale": { "transport": "http", "entry": "./http.mjs", "handler": "handleHttp" }
+  }
+}

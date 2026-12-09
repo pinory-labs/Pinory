@@ -10,7 +10,9 @@ import { invalidateSessionFile } from './session-store.ts';
 import { pruneSessionTrash } from './session-trash.ts';
 import { sessionLocation } from './session-location.ts';
 import { inProjectAgent } from './project-agents.ts';
-import { currentProjectAgent } from './agent-context.ts';
+import { currentProjectAgent, withProjectAgent } from './agent-context.ts';
+import { controlPlane } from './control-plane/index.ts';
+import type { UiProject } from './types.ts';
 
 /** Shared deletion path for normal chats and cooperation work records. */
 export async function archiveSessionFile(sessionId:string,file:string,destroy?:()=>Promise<void>):Promise<string> {
@@ -40,10 +42,19 @@ export async function archiveSessionFile(sessionId:string,file:string,destroy?:(
   return archive();
 }
 
-export async function archiveCooperationSession(sessionId:string,taskId:string,projectDir:string) {
-  const file=await resolveSessionPath(sessionId,projectDir);if(!file)return;
-  const entries=await getSessionEntries(file);
-  if(!entries.some(entry=>entry.type==='custom'&&entry.customType==='pinory.collaboration'&&(entry.data as {taskId?:string})?.taskId===taskId))throw new Error('会话不属于这项合作，已保留');
-  const {getRpcSession}=await import('./rpc-manager.ts');
-  await archiveSessionFile(sessionId,file,async()=>{await getRpcSession(sessionId)?.destroy();});
+export async function archiveCooperationSession(project: UiProject, agentId: string, sessionId: string, taskId: string): Promise<void> {
+  // The registration still owns its history after retirement. Only scope the
+  // archive to that owner; starting work continues to require an active Agent.
+  const owner = controlPlane().agents.find(project.id, agentId);
+  if (!owner) throw new Error('找不到该工作会话所属 Agent 的项目登记');
+  await withProjectAgent({ projectDir: project.path, projectId: owner.projectId, agentId: owner.id }, async () => {
+    const file = await resolveSessionPath(sessionId, project.path);
+    if (!file) return;
+    const entries = await getSessionEntries(file);
+    const owned = entries.some(entry => entry.type === 'custom' && entry.customType === 'pinory.collaboration'
+      && (entry.data as { taskId?: string } | null)?.taskId === taskId);
+    if (!owned) throw new Error('会话不属于这项合作，已保留');
+    const { getRpcSession } = await import('./rpc-manager.ts');
+    await archiveSessionFile(sessionId, file, async () => { await getRpcSession(sessionId)?.destroy(); });
+  });
 }

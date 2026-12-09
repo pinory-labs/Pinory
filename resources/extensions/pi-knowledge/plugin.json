@@ -1,7 +1,7 @@
 {
   "id": "pi-knowledge",
-  "name": "知识库",
-  "description": "项目级轻量知识库，默认索引项目 Knowledge 目录，支持子目录和本地混合检索。",
+  "name": "Knowledge Base",
+
   "version": "0.1.1",
   "lifecycle": "project",
   "contracts": {
@@ -22,73 +22,43 @@
     "timeoutMs": 120000
   },
   "uiHints": {
-    "sourceDir": {
-      "label": "知识源目录",
-      "help": "留空使用当前项目的 Knowledge 目录；相对路径按项目目录解析。"
-    },
-    "autoIndex": {
-      "label": "打开项目后自动索引"
-    },
-    "autoSearch": {
-      "label": "发送消息时自动检索"
-    },
+    "sourceDir": {},
+    "autoIndex": {},
+    "autoSearch": {},
     "includeExtensions": {
-      "label": "索引文件类型",
-      "help": "用逗号或换行分隔。首版只处理文本类文件。",
       "advanced": true
     },
     "maxFileBytes": {
-      "label": "单文件最大字节",
       "advanced": true
     },
     "chunkChars": {
-      "label": "片段长度",
       "advanced": true
     },
     "chunkOverlap": {
-      "label": "片段重叠",
       "advanced": true
     },
-    "embedding": {
-      "label": "Embedding"
-    },
-    "embedding.mode": {
-      "label": "向量模式",
-      "help": "默认使用本地哈希向量；选择模型后，索引和检索会调用 OpenAI-compatible /embeddings。",
-      "enumLabels": {
-        "local": "本地哈希",
-        "model": "Embedding 模型"
-      }
-    },
+    "embedding": {},
+    "embedding.mode": {},
     "embedding.model.primary": {
-      "label": "Embedding 模型",
-      "help": "选择一个已配置的 provider/model。只在更新索引和检索时调用，不影响启动。",
       "modelKind": "embedding",
       "advanced": true
     },
     "embedding.batchSize": {
-      "label": "Embedding 批量大小",
-      "help": "每次请求 /embeddings 的片段数量。",
       "advanced": true
     },
     "topK": {
-      "label": "默认返回条数",
       "advanced": true
     },
     "keywordWeight": {
-      "label": "关键词权重",
       "advanced": true
     },
     "vectorWeight": {
-      "label": "向量权重",
       "advanced": true
     },
     "maxInjectedChars": {
-      "label": "自动注入最大字符",
       "advanced": true
     },
     "searchTimeoutMs": {
-      "label": "自动检索超时毫秒",
       "advanced": true
     }
   },

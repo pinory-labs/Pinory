@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { applyResourceImport, previewResourceImport } from "./resource-import.ts";
+import { applyResourceImport, previewResourceImport, readResourceOrigin } from "./resource-import.ts";
 
 for (const kind of ["plugin", "app"] as const) {
   test(`${kind} imports retain validation, lifecycle and rollback without an installer extension`, async t => {
@@ -14,7 +14,7 @@ for (const kind of ["plugin", "app"] as const) {
     const events: string[] = [];
     let failRefresh = false;
     const install = async (version: number, dataScopes = ["project"]) => {
-      writeFileSync(join(sourcePath, `${kind}.json`), JSON.stringify({ id: "sample", version: String(version), dataScopes,
+      writeFileSync(join(sourcePath, `${kind}.json`), JSON.stringify({ id: "sample", name: "Sample", version: String(version), dataScopes,
         ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost/mcp" } } }, apps: [{ id: "main", label: "Sample", entry: "ui.html", instanceScope: "project", server: "main", resourceUri: "ui://fixture/main.html" }] } : {}) }));
       writeFileSync(join(sourcePath, "ui.html"), "<html></html>");
       return applyResourceImport({ projectDir, kind, scope: "project", sourcePath, overwrite: true,
@@ -93,15 +93,41 @@ test("changed package identity cannot redirect an authorized installation or act
   mkdirSync(sourcePath, { recursive: true });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const manifest = join(sourcePath, "plugin.json");
-  writeFileSync(manifest, JSON.stringify({ id: "original" }));
+  writeFileSync(manifest, JSON.stringify({ id: "original", name: "Original" }));
   const options = { projectDir, sourcePath, kind: "plugin" as const, scope: "project" as const, overwrite: true };
   let scans = 0, stopped = false;
   await assert.rejects(applyResourceImport({ ...options,
-    validateSource() { if (++scans === 2) writeFileSync(manifest, JSON.stringify({ id: "changed" })); },
+    validateSource() { if (++scans === 2) writeFileSync(manifest, JSON.stringify({ id: "changed", name: "Changed" })); },
     stopResources() { stopped = true; }
   }), /身份/);
   assert.equal(stopped, false);
   assert.equal(existsSync(join(projectDir, ".pi/extensions/original")), false);
   await assert.rejects(applyResourceImport({ ...options, expectedTargetPath: join(projectDir, ".pi/extensions/original") }), /身份/);
   assert.equal(existsSync(join(projectDir, ".pi/extensions/changed")), false);
+});
+
+test("market upgrades retain their source and reject concurrent replacements from another publisher or a local archive", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-install-origin-"));
+  const projectDir = join(root, "project"), sourcePath = join(root, "package");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(projectDir);
+  mkdirSync(sourcePath);
+  writeFileSync(join(sourcePath, "plugin.json"), JSON.stringify({ id: "source-example", name: "Source Example" }));
+  writeFileSync(join(sourcePath, ".pinory-origin.json"), JSON.stringify({ marketId: "forged" }));
+  const options = { projectDir, sourcePath, kind: "plugin" as const, scope: "project" as const, overwrite: true };
+  const origin = { marketId: "first", marketUrl: "https://first.example", publisherId: "owner",
+    packageId: "original", version: "1.0.0", sha256: "a".repeat(64) };
+  const alternate = { ...origin, marketId: "another", marketUrl: "https://another.example" };
+  const races = await Promise.allSettled([
+    applyResourceImport({ ...options, managedOrigin: origin }),
+    applyResourceImport({ ...options, managedOrigin: alternate }),
+  ]);
+  assert.equal(races.filter(result => result.status === "fulfilled").length, 1);
+  const target = previewResourceImport(options).targetPath;
+  const installed = readResourceOrigin(target)!;
+  assert.ok([origin.marketId, alternate.marketId].includes(installed.marketId));
+  await assert.rejects(applyResourceImport(options), /其他来源/);
+  const updated = { ...installed, version: "2.0.0", sha256: "b".repeat(64) };
+  await applyResourceImport({ ...options, managedOrigin: updated });
+  assert.deepEqual(readResourceOrigin(target), updated);
 });

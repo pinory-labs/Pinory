@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
-import { disconnectAppUi, getAppConnection, subscribeApp } from "../core/apps/service.ts";
+import { AppUnavailable, disconnectAppUi, getViewLease, subscribeApp } from "../core/apps/service.ts";
 
 const sockets = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false });
 
@@ -31,7 +31,10 @@ export function upgradeAppEvents(request: IncomingMessage, socket: Duplex, head:
           });
           token = value.token; clearTimeout(handshake); send({ type: "ready" });
         } catch (error) {
-          send({ type: "unavailable", message: error instanceof Error ? error.message : String(error) });
+          if (!(error instanceof AppUnavailable) && !(error instanceof SyntaxError)) {
+            console.error("[Pinory] App event subscription failed", error);
+          }
+          send({ type: "unavailable", message: "应用连接无效或已失效，请重新打开" });
           ws.close(4004, "app-unavailable");
         }
       });
@@ -40,7 +43,7 @@ export function upgradeAppEvents(request: IncomingMessage, socket: Duplex, head:
       const heartbeat = setInterval(() => {
         if (!alive) { detach(); ws.terminate(); return; }
         try {
-          if (token) getAppConnection(token);
+          if (token) getViewLease(token);
           alive = false; ws.ping();
           // Browser JavaScript cannot observe WebSocket control pings. A small
           // application heartbeat lets it detect a silently stalled proxy too.

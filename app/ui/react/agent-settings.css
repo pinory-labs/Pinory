@@ -18,4 +18,8 @@
 .agent-settings-pending{padding:12px;border:1px solid var(--ui-border);border-radius:8px;display:flex;flex-wrap:wrap;gap:8px;font-size:13px}
 .agent-settings-pending span{flex-basis:100%}.agent-settings-note code{overflow-wrap:anywhere}
 .agent-switcher-list{max-height:min(55dvh,420px);overflow:auto;overscroll-behavior:contain}.agent-menu-label{display:flex;flex-direction:column;gap:5px;font-size:12px;margin-bottom:10px}.agent-menu-heading{font-size:13px;font-weight:600;margin-bottom:12px}.agent-menu-note{font-size:12px;line-height:1.6}
+.agent-switcher-menu .project-menu-action:disabled{opacity:.55;cursor:default;background:transparent}
 @media(max-width:600px){.agent-settings-heading>span{width:100%}.agent-settings-tabs button{min-height:44px;padding-inline:8px}.agent-switcher-menu .project-icon-action{min-width:36px;min-height:44px}.agent-settings select,.agent-settings input,.agent-settings textarea{font-size:16px!important}}
+.agent-menu-entry-name { display:flex; align-items:center; gap:6px; min-width:0; }
+.agent-switcher-menu .project-menu-item .agent-menu-entry-name > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:inherit; font:inherit; }
+.agent-menu-bot-badge { flex:none; display:inline-flex; align-items:center; gap:2px; padding:0 4px; border-radius:4px; font-size:10px; font-style:normal; color:var(--ui-accent); border:1px solid currentColor; }

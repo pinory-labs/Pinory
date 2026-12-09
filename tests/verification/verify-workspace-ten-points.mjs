@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -30,8 +30,6 @@ const extraProjects = Array.from({ length: 18 }, (_, index) => ({
 const report = { at: new Date().toISOString(), passed: false, checks: [], screenshots: [], errors: [], layout: [] };
 const check = name => { report.checks.push(name); console.log("PASS", name); };
 const saveJson = (path, value) => { mkdirSync(resolve(path, ".."), { recursive: true }); writeFileSync(path, JSON.stringify(value)); };
-const theme = JSON.parse(readFileSync(join(repo, "resources/themes/rose/theme.json"), "utf8"));
-const saveTheme = (directory, name) => saveJson(join(directory, "same-id/theme.json"), { ...theme, id: "same-id", name });
 let child, browser, page, logs = "", origin;
 try {
   assert.ok(existsSync(join(repo, "build/server/server.js")), "Build the server before verification");
@@ -39,14 +37,12 @@ try {
   mkdirSync(join(home, ".pi"), { recursive: true });
   const plugins = Object.fromEntries(readdirSync(join(repo, "resources/extensions"), { withFileTypes: true })
     .filter(entry => entry.isDirectory()).map(entry => [entry.name, { enabled: false }]));
-  saveJson(join(home, ".pi/settings.json"), { plugins: { entries: plugins }, pinory: { appearance: { themeId: "same-id" } } });
+  saveJson(join(home, ".pi/settings.json"), { plugins: { entries: plugins } });
   writeFileSync(join(home, ".pi/AGENTS.md"), "GLOBAL RULE");
-  saveTheme(join(home, ".pi/themes"), "全局同名主题");
   for (const project of projects) {
     mkdirSync(join(project.path, ".pi/skills/path-check"), { recursive: true });
     writeFileSync(join(project.path, ".pi/AGENTS.md"), "PROJECT RULE");
     writeFileSync(join(project.path, ".pi/skills/path-check/SKILL.md"), "---\nname: path-check\ndescription: Check project-relative paths.\n---\nUse paths relative to the project.\n");
-    saveTheme(join(project.path, ".pi/themes"), "项目同名主题");
     saveJson(join(project.path, ".pi/apps/path-check/app.json"), {
       id: "path-check-app", name: "路径检查", apps: [{ id: "main", label: "路径检查", entry: "index.html", connection: "page", instanceScope: "project" }]
     });
@@ -79,11 +75,6 @@ try {
   const get = async path => { const response = await request(origin + path); assert.ok(response.ok, await response.clone().text()); return response.json(); };
   const patch = (path, data) => request(origin + path, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
   for (const project of projects) {
-    const result = await get("/api/ui-theme?catalog=1&projectId=" + project.id);
-    assert.equal(result.catalog.project.filter(item => item.id === "same-id").length, 1);
-    assert.equal(result.selection.theme.name, "项目同名主题");
-    assert.equal(result.selection.projectThemeId, null);
-    assert.equal(result.catalog.global.find(item => item.id === "same-id").name, "全局同名主题");
     const files = (await get("/api/prompt-settings?projectId=" + project.id)).files;
     const rule = files.find(file => file.scope === "project" && file.kind === "agents");
     assert.equal(rule.path, ".pi/AGENTS.md");
@@ -99,10 +90,8 @@ try {
     const global = files.find(file => file.scope === "global" && file.kind === "agents");
     const response = await patch("/api/prompt-settings", { projectId: project.id, changes: [{ ...global, content: "GLOBAL RULE" }] });
     assert.equal(response.status, project.executionMode === "project-isolated" ? 403 : 200);
-    const selection = await patch("/api/ui-theme", { projectId: project.id, scope: "global", themeId: "same-id" });
-    assert.equal(selection.status, project.executionMode === "project-isolated" ? 403 : 200);
   }
-  check("Real APIs preserve layered theme overrides, project-relative settings paths and global-write boundaries");
+  check("Real APIs preserve project-relative settings paths and global-write boundaries");
   browser = await chromium.launch(verificationBrowserLaunchOptions({ width: 1440, height: 1000 }));
   report.browser = browser.version();
   const screenshot = async name => {
@@ -123,12 +112,11 @@ try {
     await menu.getByRole("button", { name, exact: true }).click();
     await page.locator(".settings-page h1").filter({ hasText: name }).waitFor();
   };
-  for (const width of [1440, 390]) for (const mode of ["light", "dark"]) {
+  for (const width of [1440, 390]) {
+    const mode = "standard";
     const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 1000 } });
     await request.addBrowserSession(context);
-    await context.addInitScript(({ id, mode }) => {
-      localStorage.setItem("pinory.activeProjectId", id); localStorage.setItem("pinory.theme", mode);
-    }, { id: projects[0].id, mode });
+    await context.addInitScript(id => localStorage.setItem("pinory.activeProjectId", id), projects[0].id);
     page = await context.newPage(); page.setDefaultTimeout(15000);
     page.on("pageerror", error => report.errors.push(error.message));
     await page.goto(origin); await page.locator(".app-shell .chat-panel").waitFor();
@@ -185,35 +173,13 @@ try {
     assert.equal(header.wrap, "nowrap"); assert.ok(header.height < 30, JSON.stringify(header));
     assert.equal(await page.getByRole("combobox", { name: "规则适用范围" }).count(), 1);
     await screenshot("agent-" + width + "-" + mode);
-    await settings("外观");
-    assert.equal(await page.getByRole("group", { name: "主题设置范围" }).getByRole("button", { name: "全局", exact: true }).count(), 1);
-    const catalog = page.locator(".appearance-theme-grid");
-    await catalog.waitFor();
-    assert.equal(await catalog.count(), 1);
-    assert.equal(await catalog.getByRole("button", { name: /项目同名主题/ }).count(), 1);
-    for (const skin of ["default", "ember", "rose"]) {
-      const response = page.waitForResponse(response => response.url().endsWith("/api/ui-theme") && response.request().method() === "PATCH");
-      const names = { default: "Pinory", ember: "余烬", rose: "蔷薇" };
-      const choice = catalog.getByRole("button", { name: new RegExp(names[skin]) });
-      await choice.click(); assert.equal((await response).status(), 200);
-      await page.waitForFunction(id => document.documentElement.style.getPropertyValue("--ui-sidebar-surface").length > 0, skin);
-      const palette = JSON.parse(readFileSync(join(repo, "resources/themes", skin, "theme.json"), "utf8")).colors[mode];
-      await page.waitForFunction(color => document.documentElement.style.getPropertyValue("--ui-sidebar-surface") === color, palette.sidebarSurface);
-      const expected = color => "rgb(" + color.slice(1).match(/../g).map(value => parseInt(value, 16)).join(", ") + ")";
-      if (width === 1440) {
-        assert.equal(await page.locator(".sidebar").evaluate(element => getComputedStyle(element).backgroundColor), expected(palette.sidebarSurface));
-        const app = page.locator(".sidebar .app-list-item").first();
-        if (!await app.isVisible()) await page.locator(".sidebar .apps-all-button").click();
-        await page.locator(".sidebar .app-list-item").first().hover();
-        assert.equal(await page.locator(".sidebar .app-list-row").first().evaluate(element => getComputedStyle(element).backgroundColor), expected(palette.sidebarHover));
-        assert.equal(await page.locator(".sidebar .app-list-item").first().evaluate(element => getComputedStyle(element).color), expected(palette.sidebarText));
-      }
-      await screenshot("appearance-" + skin + "-" + width + "-" + mode);
-    }
+    await settings("主题");
+    await page.getByRole("heading", { name: "可用主题" }).waitFor();
+    await screenshot("theme-" + width);
     const bounds = await page.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth }));
     assert.ok(bounds.scroll <= bounds.width + 1, JSON.stringify(bounds));
     await context.close();
-    check("Production React desktop/mobile layout and three skins: " + width + " " + mode);
+    check("Production React desktop/mobile standard layout: " + width);
   }
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   await request.addBrowserSession(context);
@@ -241,8 +207,8 @@ try {
   await page.locator(".project-menu-item.active").getByText("项目根目录", { exact: true }).waitFor();
   await page.getByRole("button", { name: "项目菜单", exact: true }).click();
   check("Many projects remain selectable and isolated menus hide host paths");
-  await settings("外观");
-  assert.equal(await page.getByRole("group", { name: "主题设置范围" }).getByRole("button", { name: "全局", exact: true }).count(), 0);
+  await settings("主题");
+  await page.getByRole("heading", { name: "可用主题" }).waitFor();
   await settings("Agent");
   await page.getByRole("button", { name: "公共规则", exact: true }).click();
   const ruleScope = page.getByRole("combobox", { name: "规则适用范围" });

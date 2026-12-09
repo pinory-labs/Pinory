@@ -8,7 +8,8 @@ export function downloadBlob(blob: Blob, fileName: string): void {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  // The browser may resolve the blob after the click handler returns.
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export function readDownloadFileName(disposition: string | null): string {

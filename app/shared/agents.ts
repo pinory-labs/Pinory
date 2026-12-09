@@ -7,9 +7,15 @@ export type AgentPreferences = {
   extensions: AgentExtensionPreference;
 };
 export type ProjectAgent = AgentPreferences & { id: string; projectId: string; isDefault: boolean; instructions: string };
+export type BotHostingStatus = "ready" | "local" | "loopback" | "disabled" | "pending" | "unapproved" | "legacy";
 export type WorkspaceShellPolicy = {
   deploymentKind: "personal-local" | "enterprise" | "cloud";
   projectNavigation: "local-picker" | "managed";
+  privateBots?: boolean;
+  authorBots?: boolean;
+  hostedBots?: boolean;
+  botHostingStatus?: BotHostingStatus;
+  externalBots?: boolean;
 };
 export const defaultAgentPreferences = (name: string, description = "日常事务"): AgentPreferences => ({
   name, description, model: { mode: "inherit" }, extensions: { mode: "inherit" },

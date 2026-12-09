@@ -21,9 +21,10 @@ test("many projects share one lazy storage thread; eviction and retirement prese
     assert.throws(() => new ExtensionBackgroundStore(file), /owned/, "Eviction keeps exclusive host ownership");
     assert.equal((await storage.call("receipt", receipt.id))?.work.status, receipt.work.status);
     assert.ok((await storage.call("status")).some(row => row.state === "running"));
-    await retireIdleBackgroundStorage(); assert.equal(backgroundStorageStatus().workers, 0);
-    assert.throws(() => new ExtensionBackgroundStore(file), /owned/);
+    const retirement = retireIdleBackgroundStorage();
     const reopened = storage.call("receipt", receipt.id);
+    await retirement;
+    assert.throws(() => new ExtensionBackgroundStore(file), /owned/);
     const second = storage.call("status");
     assert.equal((await reopened)?.work.status, receipt.work.status, "Thread retirement is not a host restart");
     assert.ok((await second).some(row => row.state === "running"));

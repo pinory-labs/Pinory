@@ -1,14 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { mcpPlanFileForCwd } from "./paths.ts";
-export { mcpPlanFileForCwd } from "./paths.ts";
-import { readCachedMcpTools } from "./mcp-cache.ts";
+import { readCachedMcpToolLists } from "./mcp-cache.ts";
 import { discoverExtensionResources, extensionConfigState, type ExtensionResource } from "./extension-discovery.ts";
+import { extensionSettingsDocuments, type ExtensionSettingsDocuments } from "./extension-settings.ts";
 import { resolvePluginSecrets } from "./plugin-manifest.ts";
 import { pathKey } from "./path-utils.ts";
 import { listProjects } from "./project-store.ts";
+import { mcpToolPrefix } from "./mcp-tool-definition.ts";
 import type { UiMcpServerConfig, UiResolvedPluginSecrets } from "./types.ts";
 
 export type McpServerPlan = {
@@ -27,20 +27,6 @@ export type McpServerPlan = {
   config: UiMcpServerConfig;
 };
 
-export type McpServerDiagnostic = {
-  extensionKind: "app" | "plugin";
-  pluginId: string;
-  serverName: string;
-  error: string;
-};
-
-export type McpRuntimePlan = {
-  cwd: string;
-  generatedAt: string;
-  servers: McpServerPlan[];
-  diagnostics: McpServerDiagnostic[];
-};
-
 export async function collectMcpServerPlans(options: {
   cwd: string;
   agentDir: string;
@@ -49,17 +35,20 @@ export async function collectMcpServerPlans(options: {
   includeDisabled?: boolean;
   settingsAlreadyLoaded?: boolean;
   resources?: readonly ExtensionResource[];
+  documents?: ExtensionSettingsDocuments;
 }): Promise<McpServerPlan[]> {
   if (!options.settingsAlreadyLoaded) await options.settingsManager.reload();
   const plans: McpServerPlan[] = [];
   const projectId = listProjects().find((project) => pathKey(project.path) === pathKey(options.cwd))?.id;
 
+  const documents = options.documents ?? extensionSettingsDocuments(options.cwd, options.agentDir);
   for (const resource of options.resources ?? discoverExtensionResources({ cwd: options.cwd, agentDir: options.agentDir,
-    includeDisabled: options.includeDisabled })) {
+    includeDisabled: options.includeDisabled, documents })) {
     const manifest = resource.manifest;
     if (!manifest.mcp?.servers) continue;
-    const pluginConfig = extensionConfigState(options.cwd, options.agentDir, resource).effective;
+    const pluginConfig = extensionConfigState(options.cwd, options.agentDir, resource, documents).effective;
     const resolvedSecrets = resolvePluginSecrets(manifest.secrets, pluginConfig);
+    const manifestFingerprint = pluginManifestFingerprint(manifest.manifestPath);
     for (const [serverName, config] of Object.entries(manifest.mcp.servers)) {
       const basePlan = {
         agentDir: options.agentDir,
@@ -70,49 +59,31 @@ export async function collectMcpServerPlans(options: {
         pluginName: manifest.name ?? manifest.id,
         pluginPath: resource.path,
         pluginVersion: manifest.version,
-        manifestFingerprint: pluginManifestFingerprint(manifest.manifestPath),
+        manifestFingerprint,
         serverName,
-        toolPrefix: `mcp__${resource.kind}__${sanitizeToolSegment(manifest.id)}__${sanitizeToolSegment(serverName)}__`,
+        toolPrefix: mcpToolPrefix(resource.kind, manifest.id, serverName),
         secrets: resolvedSecrets,
         config: resolveMcpServerConfig(config, resource.path)
       };
-      plans.push({
-        ...basePlan,
-        config: resolveMcpServerConfigWithTools(basePlan, options.includeCachedTools !== false)
-      });
+      plans.push(basePlan);
     }
   }
 
-  return plans;
+  if (options.includeCachedTools === false) return plans;
+  const cached = readCachedMcpToolLists(plans.filter(plan => plan.config.tools === undefined));
+  return plans.map(plan => {
+    const tools = cached.get(plan);
+    return tools === undefined ? plan : { ...plan, config: { ...plan.config, tools } };
+  });
 }
 
 function pluginManifestFingerprint(manifestPath: string | undefined): string {
-  if (!manifestPath || !existsSync(manifestPath)) return "none";
+  if (!manifestPath) return "none";
   try {
     return createHash("sha256").update(readFileSync(manifestPath)).digest("hex").slice(0, 24);
-  } catch {
-    return "unreadable";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "unreadable";
   }
-}
-
-function resolveMcpServerConfigWithTools(plan: McpServerPlan, includeCachedTools: boolean): UiMcpServerConfig {
-  return {
-    ...plan.config,
-    tools: plan.config.tools ?? (includeCachedTools ? readCachedMcpTools(plan) : undefined)
-  };
-}
-
-export function writeMcpRuntimePlan(cwd: string, servers: McpServerPlan[], diagnostics: McpServerDiagnostic[] = []): string {
-  const plan: McpRuntimePlan = {
-    cwd,
-    generatedAt: new Date().toISOString(),
-    servers,
-    diagnostics
-  };
-  const planFile = mcpPlanFileForCwd(cwd);
-  mkdirSync(dirname(planFile), { recursive: true });
-  writeFileSync(planFile, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
-  return planFile;
 }
 
 function resolveMcpServerConfig(config: UiMcpServerConfig, pluginPath: string): UiMcpServerConfig {
@@ -139,26 +110,4 @@ function resolveRelativePath(pathValue: string, pluginPath: string): string {
 
 function isAbsoluteLike(pathValue: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(pathValue) || pathValue.startsWith("\\\\") || pathValue.startsWith("/");
-}
-
-function sanitizeToolSegment(value: string): string {
-  return value.trim().replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "server";
-}
-
-export function readMcpRuntimePlan(cwd: string): McpRuntimePlan | undefined {
-  const planFile = mcpPlanFileForCwd(cwd);
-  if (!existsSync(planFile)) return undefined;
-  try {
-    const parsed = JSON.parse(readFileSync(planFile, "utf8")) as McpRuntimePlan;
-    return parsed && Array.isArray(parsed.servers) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function deferredMcpToolNames(cwd: string): Set<string> {
-  const plan = readMcpRuntimePlan(cwd);
-  return new Set((plan?.servers ?? []).flatMap((server) => server.config.toolLoading === "deferred"
-    ? (server.config.tools ?? []).map((tool) => `${server.toolPrefix}${sanitizeToolSegment(tool.name)}`)
-    : []));
 }

@@ -6,7 +6,7 @@ export function nativeSourceOwnerPath(id: string): string {
   return '/tmp/pinory-native-owners/'+id;
 }
 export type NativeSourceBinding = { id: string; revision: number; root: string; access: 'read' | 'edit'; fileName?: string;
-  protocol?: {url:string;credential?:import('./file-protocol.ts').ProtocolCredential;credentialProvider?:string;credentialGeneration?:number;
+  protocol?: {url:string;hostKey?:string;credential?:import('./file-protocol.ts').ProtocolCredential;credentialProvider?:string;credentialGeneration?:number;
     /** Trusted in-process generation guard; never serialized to an extension. */
     assertCurrent?():void} };
 /** A real system execution's capability. Core supplies an authorized source;

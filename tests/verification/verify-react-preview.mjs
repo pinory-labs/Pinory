@@ -31,7 +31,7 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch(verificationBrowserLaunchOptions({ width: 1440, height: 1000 }));
   report.browser = browser.version();
-  page = await browser.newPage();
+  page = await browser.newPage({ locale: "zh-CN" });
   page.setDefaultTimeout(15000);
   page.on("pageerror", error => report.errors.push(error.message));
   const sidebar = async () => {
@@ -57,12 +57,12 @@ try {
     } else if (view === "settings") {
       await sidebar();
       await page.locator("summary").filter({ hasText: "设置" }).click();
-      await page.getByRole("button", { name: "外观", exact: true }).click();
+      await page.getByRole("button", { name: "主题", exact: true }).click();
       assert.equal(await page.locator(".pinory-settings-nav").evaluate(element => element.open), false,
         "navigating to settings closes the sidebar settings menu");
       const settingsNavBackground = await page.locator(".pinory-settings-nav").evaluate(element => getComputedStyle(element).backgroundColor);
       assert.equal(settingsNavBackground, "rgba(0, 0, 0, 0)", "the closed settings control blends into the sidebar");
-      await page.getByText("当前选择的主题同时包含浅色和深色配色。", { exact: true }).waitFor();
+      await page.getByText("切换日间或夜间模式。", { exact: true }).waitFor();
       assert.equal(await page.locator("[data-theme-catalog]").count(), 1, "theme choices use one merged list");
       await page.getByRole("button", { name: "全局", exact: true }).click();
       assert.equal(await page.getByRole("button", { name: "全局", exact: true }).getAttribute("aria-pressed"), "true");
@@ -70,8 +70,8 @@ try {
       assert.equal(await page.getByRole("button", { name: "跟随全局", exact: true }).count(), 1);
       await page.getByRole("button", { name: /余烬/ }).click();
       assert.equal(await page.getByRole("button", { name: /余烬/ }).getAttribute("aria-pressed"), "true");
-      await page.getByRole("button", { name: theme === "light" ? "浅色" : "深色", exact: true }).click();
-      assert.equal(await page.getByRole("button", { name: theme === "light" ? "浅色" : "深色", exact: true }).getAttribute("aria-pressed"), "true");
+      await page.getByRole("button", { name: theme === "light" ? "日间" : "夜间", exact: true }).click();
+      assert.equal(await page.getByRole("button", { name: theme === "light" ? "日间" : "夜间", exact: true }).getAttribute("aria-pressed"), "true");
     } else {
       const input = page.locator("textarea").first();
       await input.fill("预览交互检查");

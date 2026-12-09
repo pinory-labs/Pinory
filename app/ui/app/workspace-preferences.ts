@@ -16,6 +16,12 @@ export function readStoredNumber(key: string, fallback: number): number {
 }
 
 export function storeActiveProjectId(projectId: string): void {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("projectId") && url.searchParams.get("projectId") !== projectId) {
+    if (projectId) url.searchParams.set("projectId", projectId);
+    else url.searchParams.delete("projectId");
+    window.history.replaceState(window.history.state, "", url);
+  }
   if (projectId) {
     window.localStorage.setItem(activeProjectStorageKey, projectId);
   } else {

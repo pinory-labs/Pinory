@@ -6,6 +6,7 @@ import { mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
@@ -13,10 +14,14 @@ const root = mkdtempSync(join(tmpdir(), "pinory-browser-crash-"));
 process.env.PINORY_PROJECT_DIR = join(root, "project");
 process.env.PINORY_AGENT_DIR = join(root, "agent");
 process.env.PINORY_RUNTIME_DIR = join(root, "runtime");
-const { BrowserManager, discoverSystemChrome } = await import("../../resources/apps/pinory-browser/lib/browser-manager.mjs");
-const { saveAccount } = await import("../../resources/apps/pinory-browser/lib/storage.mjs");
-const { state } = await import("../../resources/apps/pinory-browser/lib/interactions.mjs");
-const { handleBrowserPanelRequest, setBrowserPanelManager } = await import("../../resources/apps/pinory-browser/lib/browser-panel.mjs");
+const browserLib = process.env.PINORY_TEST_RESOURCE_ROOT
+  ? pathToFileURL(join(process.env.PINORY_TEST_RESOURCE_ROOT, "apps", "pinory-browser", "lib") + "/")
+  : new URL("../../resources/apps/pinory-browser/lib/", import.meta.url);
+const browserModule = (name) => import(new URL(name, browserLib));
+const { BrowserManager, discoverSystemChrome } = await browserModule("browser-manager.mjs");
+const { saveAccount } = await browserModule("storage.mjs");
+const { state } = await browserModule("interactions.mjs");
+const { handleBrowserPanelRequest, setBrowserPanelManager } = await browserModule("browser-panel.mjs");
 const executable = process.env.PINORY_TEST_BROWSER_PATH ?? discoverSystemChrome();
 test.after(async () => {
   if (process.platform === "win32") {

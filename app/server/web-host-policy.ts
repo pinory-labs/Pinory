@@ -1,6 +1,16 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { isWebHostAllowed, type WebAccessSettings } from "../core/web-settings.ts";
+import { HttpError } from "./http.ts";
+
+export function assertSameOrigin(request: IncomingMessage): void {
+  if (!request.headers.origin) return; // Local CLI clients do not send browser origins.
+  try {
+    const origin = new URL(request.headers.origin);
+    if (["http:", "https:"].includes(origin.protocol) && origin.host === request.headers.host) return;
+  } catch { /* reject */ }
+  throw new HttpError(403, "认证请求来源无效");
+}
 
 export function rejectDisallowedWebHost(request: IncomingMessage, response: ServerResponse, settings: WebAccessSettings): boolean {
   if (isWebHostAllowed(request.headers.host, settings)) return false;

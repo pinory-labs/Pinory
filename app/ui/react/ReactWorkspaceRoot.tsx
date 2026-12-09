@@ -3,11 +3,26 @@ import { watchOwnerSession } from "../app/auth-session";
 import type { AuthStatus } from "../app/auth-status";
 import { createWorkspaceController } from "../app/workspace-controller";
 import { Workspace } from "./Workspace";
+import { resolveWorkspaceThemeVariant, type WorkspacePreset } from "../../shared/workspace-presentation";
+import type { WorkspaceTheme, WorkspaceThemePreferences } from "../../../resources/extension-runtime/workspace-theme";
+import type { LoadWorkspaceResource } from "./useWorkspaceThemeResources";
+import type { WorkspaceThemeDataTransport } from "../app/workspace-presentation";
+import { BootScreen } from "./BootScreen";
 
-export function ReactWorkspaceRoot(props: { initialAuthStatus: AuthStatus; onSessionExpired: (status: AuthStatus) => void }) {
+export function ReactWorkspaceRoot(props: {
+  initialAuthStatus: AuthStatus;
+  onSessionExpired: (status: AuthStatus) => void;
+  preset: WorkspacePreset;
+  theme: WorkspaceTheme;
+  preferences?: WorkspaceThemePreferences;
+  themeData?: WorkspaceThemeDataTransport;
+  loadResource: LoadWorkspaceResource;
+  onResourceError?: (kind: "wallpaper" | "stylesheet" | "program" | "worker") => void;
+  onPresented: () => void;
+}) {
   const latest = useRef(props); latest.current = props;
   const [controller, setController] = useState<ReturnType<typeof createWorkspaceController> | null>(null);
-  const [error, setError] = useState("");
+  const [startupError, setStartupError] = useState<Error>();
   useEffect(() => {
     let disposed = false;
     let instance: ReturnType<typeof createWorkspaceController> | undefined;
@@ -17,14 +32,22 @@ export function ReactWorkspaceRoot(props: { initialAuthStatus: AuthStatus; onSes
     queueMicrotask(() => {
       if (disposed) return;
       try {
-        instance = createWorkspaceController({ initialAuthStatus: latest.current.initialAuthStatus });
+        instance = createWorkspaceController({
+          initialAuthStatus: latest.current.initialAuthStatus,
+          settingsShareWorkspace: narrow => resolveWorkspaceThemeVariant(latest.current.theme, narrow).layout !== "workbench",
+        });
         instance.lifecycle.connect();
         stopWatching = watchOwnerSession(latest.current.initialAuthStatus, status => latest.current.onSessionExpired(status));
         setController(instance);
-      } catch (cause) { instance?.lifecycle.dispose(); setError(cause instanceof Error ? cause.message : String(cause)); }
+      } catch (cause) {
+        instance?.lifecycle.dispose();
+        setStartupError(cause instanceof Error ? cause : new Error(String(cause)));
+      }
     });
     return () => { disposed = true; stopWatching?.(); instance?.lifecycle.dispose(); };
   }, []);
-  if (error) return <section className="auth-screen"><div className="auth-card"><strong>工作区加载失败</strong><p className="auth-error" role="alert">{error}</p></div></section>;
-  return controller ? <Workspace v={controller.view} /> : <div className="boot-screen" role="status">正在打开工作区…</div>;
+  if (startupError) throw startupError;
+  return controller ? <Workspace v={controller.view} preset={props.preset} theme={props.theme} loadResource={props.loadResource}
+    themeData={props.themeData} preferences={props.preferences} onResourceError={props.onResourceError} onPresented={props.onPresented} />
+    : <BootScreen />;
 }

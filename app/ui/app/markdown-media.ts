@@ -1,41 +1,33 @@
 import type { ChatMessageBlock } from "./types";
 
-const mediaExtensions = "png|jpg|jpeg|gif|webp|bmp|tiff|tif|heic|heif|mp4|m4v|mov|ogv|webm";
-const markdownMediaPattern = new RegExp(
-  `!\\[([^\\]\\n]*)\\]\\((<[^>\\n]+>|[^)\\n]+)\\)`
-    + `|\\[([^\\]\\n]+)\\]\\((<[^>\\n]+>|[^)\\n]+)\\)`
-    + `|\`([^\`\\n]+\\.(?:${mediaExtensions})(?:[?#][^\`\\s]*)?)\``,
-  "gi"
-);
+import { chatMarkdownImages } from "./chat-markdown.ts";
 
 export function splitMarkdownMediaBlocks(text: string): ChatMessageBlock[] {
-  const blocks: ChatMessageBlock[] = [];
-  const inlinePreviews: ChatMessageBlock[] = [];
-  const seenInlinePreviewKeys = new Set<string>();
-  const seenOutputMediaKeys = new Set<string>();
-  const pattern = new RegExp(markdownMediaPattern.source, markdownMediaPattern.flags);
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = pattern.exec(text)) !== null) {
-    const mediaBlock = markdownMediaBlockFromMatch(match);
-    if (!mediaBlock) continue;
-    if (!isStandaloneMarkdownMediaMatch(text, match.index, pattern.lastIndex)) {
-      pushUniqueMediaBlock(inlinePreviews, seenInlinePreviewKeys, mediaBlock);
-      continue;
-    }
-    const before = text.slice(lastIndex, match.index).trim();
-    if (before) blocks.push({ type: "text", text: before });
-    pushUniqueMediaBlock(blocks, seenOutputMediaKeys, mediaBlock);
-    lastIndex = pattern.lastIndex;
+  if (!text.includes("![")) return [{ type: "text", text }];
+  const standalone = new Map<number, ChatMessageBlock>();
+  const inline: ChatMessageBlock[] = [];
+  for (const {url, standaloneLine} of chatMarkdownImages(text)) {
+    const block = isImageMediaPath(url) ? imageBlock(url) : isVideoMediaPath(url) ? videoBlock(url) : undefined;
+    if (!block) continue;
+    if (standaloneLine === undefined) inline.push(block);
+    else standalone.set(standaloneLine, block);
   }
-
-  const after = text.slice(lastIndex).trim();
-  if (after) blocks.push({ type: "text", text: after });
-  for (const preview of inlinePreviews) {
-    pushUniqueMediaBlock(blocks, seenOutputMediaKeys, preview);
+  if (!standalone.size && !inline.length) return [{ type: "text", text }];
+  const blocks: ChatMessageBlock[] = [], seen = new Set<string>();
+  const lines = text.split("\n");
+  const appendText = (start: number, end: number) => {
+    const value = lines.slice(start, end).join("\n").trim();
+    if (value) blocks.push({ type: "text", text: value });
+  };
+  let start = 0;
+  for (const [line, block] of standalone) {
+    appendText(start, line);
+    pushUniqueMediaBlock(blocks, seen, block);
+    start = line + 1;
   }
-  return blocks.length > 0 ? blocks : [{ type: "text", text }];
+  appendText(start, lines.length);
+  for (const block of inline) pushUniqueMediaBlock(blocks, seen, block);
+  return blocks;
 }
 
 export function mediaBlockDedupeKey(block: ChatMessageBlock): string {
@@ -64,20 +56,7 @@ export function isVideoMediaPath(value: string): boolean {
 }
 
 export function isImageMediaPath(value: string): boolean {
-  return /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif)(?:[?#].*)?$/i.test(value.trim());
-}
-
-function markdownMediaBlockFromMatch(match: RegExpExecArray): ChatMessageBlock | null {
-  const imageUrl = normalizeMarkdownMediaUrl(match[2] ?? "");
-  const linkUrl = normalizeMarkdownMediaUrl(match[4] ?? "");
-  const inlineMediaPath = normalizeMarkdownMediaUrl(match[5] ?? "");
-  if (isImageMediaPath(imageUrl)) return imageBlock(imageUrl);
-  if (isImageMediaPath(linkUrl)) return imageBlock(linkUrl);
-  if (isVideoMediaPath(linkUrl)) return videoBlock(linkUrl);
-  if (!isExplicitInlineMediaPath(inlineMediaPath)) return null;
-  if (isImageMediaPath(inlineMediaPath)) return imageBlock(inlineMediaPath);
-  if (isVideoMediaPath(inlineMediaPath)) return videoBlock(inlineMediaPath);
-  return null;
+  return /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif|avif)(?:[?#].*)?$/i.test(value.trim());
 }
 
 function imageBlock(url: string): ChatMessageBlock {
@@ -86,12 +65,6 @@ function imageBlock(url: string): ChatMessageBlock {
 
 function videoBlock(url: string): ChatMessageBlock {
   return { type: "video", source: { type: "url", url } };
-}
-
-function isExplicitInlineMediaPath(value: string): boolean {
-  if (!isImageMediaPath(value) && !isVideoMediaPath(value)) return false;
-  if (/^(?:https?:\/\/|\/?api\/file-download\?|[a-z]:[\\/]|\\\\|\/\/|\.{1,2}[\\/])/i.test(value)) return true;
-  return /[\\/]/.test(value);
 }
 
 function pushUniqueMediaBlock(blocks: ChatMessageBlock[], seen: Set<string>, block: ChatMessageBlock): void {
@@ -103,17 +76,4 @@ function pushUniqueMediaBlock(blocks: ChatMessageBlock[], seen: Set<string>, blo
   if (seen.has(key)) return;
   seen.add(key);
   blocks.push(block);
-}
-
-function isStandaloneMarkdownMediaMatch(text: string, start: number, end: number): boolean {
-  const line = markdownLineAt(text, start);
-  if (line.text.trim().startsWith("|")) return false;
-  return text.slice(line.start, start).trim() === "" && text.slice(end, line.end).trim() === "";
-}
-
-function markdownLineAt(text: string, index: number): { start: number; end: number; text: string } {
-  const start = text.lastIndexOf("\n", Math.max(0, index - 1)) + 1;
-  const nextNewline = text.indexOf("\n", index);
-  const end = nextNewline === -1 ? text.length : nextNewline;
-  return { start, end, text: text.slice(start, end) };
 }

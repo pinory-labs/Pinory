@@ -1,19 +1,62 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync, cpSync, realpathSync, readdirSync, statSync, chmodSync, symlinkSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync, cpSync, realpathSync, readdirSync, statSync, chmodSync, symlinkSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from "node:path";
 import { spawn } from "node:child_process";
-import { listRuntimeInstallations, resolveRuntimeCandidates, versionMatches } from "./runtime-environment.mjs";
+import { pathToFileURL } from "node:url";
+import { pipeline } from "node:stream/promises";
+import { inspectRuntimeInstallation, listRuntimeInstallations, managedRuntimeCandidates, managedRuntimeDirectory, resolveRuntimeCandidates, versionMatches } from "./runtime-environment.mjs";
 import { hashExtensionPackage, hashNodeDependencyInputs } from "./package-fingerprint.mjs";
 import { withFilesystemLock } from "./runtime-lock.mjs";
+import { packageInstallDirectory, platformDependencyDirectory } from "./dependency-layout.mjs";
 
 export { versionMatches };
 
 export const runtimeVersions = { node: "22.21.1", python: "3.12.15" };
 const pythonRelease = "20261013";
 const pending = new Map();
-const fetchDistribution = (url, options = {}) => fetch(url, { ...options, signal: options.signal ?? AbortSignal.timeout(180000) });
+const runtimeProxyAgents = new Map();
+const proxyEnvironmentNames = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY"];
+
+export function runtimeProxyEnvironment(env = process.env) {
+  return Object.fromEntries(proxyEnvironmentNames.flatMap(name => {
+    const value = env[name]?.trim();
+    return value ? [[name, value]] : [];
+  }));
+}
+
+function proxySettings(env) {
+  const value = (...names) => names.map(name => env[name]?.trim()).find(Boolean) ?? "";
+  return { httpProxy: value("http_proxy", "HTTP_PROXY"), httpsProxy: value("https_proxy", "HTTPS_PROXY"),
+    noProxy: value("no_proxy", "NO_PROXY") };
+}
+
+function runtimeProxyAgent(settings) {
+  const key = JSON.stringify(settings);
+  let pendingAgent = runtimeProxyAgents.get(key);
+  if (!pendingAgent) {
+    pendingAgent = import("undici").then(({ EnvHttpProxyAgent, fetch: proxyFetch }) => ({
+      dispatcher: new EnvHttpProxyAgent(settings), fetch: proxyFetch,
+    }));
+    runtimeProxyAgents.set(key, pendingAgent);
+    if (runtimeProxyAgents.size > 8) runtimeProxyAgents.delete(runtimeProxyAgents.keys().next().value);
+  }
+  return pendingAgent;
+}
+
+/** Runtime archive downloads honor the Pinory host's standard proxy settings.
+ * This is intentionally scoped to verified runtime downloads; it does not
+ * change model, extension, or general application network routing. */
+export async function fetchRuntimeDistribution(url, options = {}, proxyEnvironment = process.env) {
+  const signal = options.signal ?? AbortSignal.timeout(180000);
+  const settings = proxySettings(proxyEnvironment);
+  if (!settings.httpProxy && !settings.httpsProxy) return fetch(url, { ...options, signal });
+  const proxy = await runtimeProxyAgent(settings);
+  return proxy.fetch(url, { ...options, signal, dispatcher: proxy.dispatcher });
+}
+
+const fetchDistribution = fetchRuntimeDistribution;
 export function runtimeInstallationDirectory(layout, language, version, platform = process.platform, arch = process.arch) {
-  return join(layout.runtime, language, version, `${platform}-${arch}`);
+  return managedRuntimeDirectory(layout, language, version, platform, arch);
 }
 export function runtimeExecutablePath(layout, language, version, platform = process.platform, arch = process.arch) {
   const directory = runtimeInstallationDirectory(layout, language, version, platform, arch);
@@ -71,7 +114,7 @@ export class DependencyInstallationRequiredError extends Error {
   constructor(language, networkRequired = true) {
     super(networkRequired
       ? `Extension ${language} dependencies are not prepared; network authorization is required before installation`
-      : `Extension ${language} dependencies are not prepared; the package includes an offline wheelhouse`);
+      : `Extension ${language} dependencies are not prepared; use the offline assets in the package`);
     this.code = "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED";
     this.language = language;
     this.networkRequired = networkRequired;
@@ -129,7 +172,7 @@ export async function resolveLanguageRuntime({ language, version, executable, di
     if (!explicit) throw new Error(`Configured ${language} executable is unavailable or incompatible: ${executable} (${version ?? "any"})`);
     return { ...explicit, source: "explicit" };
   }
-  const portableCandidates = resolveRuntimeCandidates(layout.runtime, language, process.platform, process.arch, version);
+  const portableCandidates = managedRuntimeCandidates(layout, language, process.platform, process.arch, version);
   for (const candidate of portableCandidates) {
     const result = await probe(candidate.executable);
     if (result) return { ...result, source: "portable" };
@@ -149,7 +192,8 @@ export async function resolveLanguageRuntime({ language, version, executable, di
   const installedExecutable = runtimeExecutablePath(layout, language, installVersion);
   // Installers need a sibling lock and staging directory. Derive their scope
   // from the installation directory, not the executable's OS-dependent depth.
-  const installationScope = relative(layout.runtime, dirname(runtimeInstallationDirectory(layout, language, installVersion))).split(sep).join("/");
+  const installationScope = layout.extensionDependencies ? language
+    : relative(layout.runtime, dirname(runtimeInstallationDirectory(layout, language, installVersion))).split(sep).join("/");
   if (!allowInstall) throw new RuntimeInstallationRequiredError(installationScope);
   await installRuntimeDistribution({ language, version: installVersion, platform: process.platform, arch: process.arch, layout, env, run, download });
   // The installed manifest resolver canonicalizes links (Python's python3 is
@@ -170,7 +214,7 @@ export async function installRuntimeDistribution({ language, version = runtimeVe
   try {
     return await withRuntimeLock(managed, async () => {
       if (existsSync(managed)) {
-        const installed = listRuntimeInstallations(layout.runtime, language, platform, arch).find(item => item.version === version);
+        const installed = inspectRuntimeInstallation(managed, language, version, platform, arch);
         if (installed) return installed.executable;
         throw new Error("Incomplete managed runtime; repair it explicitly: " + managed);
       }
@@ -183,10 +227,16 @@ export async function installRuntimeDistribution({ language, version = runtimeVe
         const asset = await runtimeAsset(language, version, platform, arch, download);
         const response = await download(asset.url);
         if (!response.ok) throw new Error(`Runtime download failed: ${response.status} ${asset.url}`);
-        const bytes = Buffer.from(await response.arrayBuffer());
-        if (createHash("sha256").update(bytes).digest("hex") !== asset.sha256) throw new Error("Runtime archive checksum mismatch");
+        if (!response.body) throw new Error("Runtime download returned an empty body");
         const archive = join(stage, asset.name);
-        writeFileSync(archive, bytes);
+        const checksum = createHash("sha256");
+        await pipeline(response.body, async function* (chunks) {
+          for await (const chunk of chunks) {
+            checksum.update(chunk);
+            yield chunk;
+          }
+        }, createWriteStream(archive, { flags: "wx" }));
+        if (checksum.digest("hex") !== asset.sha256) throw new Error("Runtime archive checksum mismatch");
         const unpack = join(stage, "unpack"); mkdirSync(unpack);
         await extractRuntimeArchive({ archive, asset, destination: unpack, layout, env, run });
         const root = packagePath(unpack, asset.root);
@@ -208,7 +258,7 @@ export async function installRuntimeDistribution({ language, version = runtimeVe
   }
 }
 
-async function renameManagedDirectory(source, destination) {
+export async function renameManagedDirectory(source, destination) {
   for (let attempt = 0; ; attempt++) {
     try { renameSync(source, destination); return; }
     catch (error) {
@@ -269,45 +319,102 @@ async function runtimeAsset(language, version, platform, arch, download) {
     const root = `node-v${version}-${nodePlatform}-${arch}`;
     const name = root + (platform === "win32" ? ".zip" : ".tar.xz");
     const base = `https://nodejs.org/dist/v${version}/`;
-    const sums = await download(base + "SHASUMS256.txt");
-    if (!sums.ok) throw new Error("Cannot download Node checksum manifest");
-    const sha256 = (await sums.text()).split(/\r?\n/).find(line => line.endsWith("  " + name))?.split(/\s+/)[0];
-    if (!sha256) throw new Error("Missing Node archive checksum");
+    const sha256 = await distributionChecksum(download, base + "SHASUMS256.txt", name, "Node");
     return { name, root, url: base + name, sha256 };
   }
   const target = ({ "win32-x64": "x86_64-pc-windows-msvc", "linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu", "darwin-x64": "x86_64-apple-darwin", "darwin-arm64": "aarch64-apple-darwin" })[`${platform}-${arch}`];
   if (!target) throw new Error("No portable Python distribution for this platform");
-  const response = await download("https://api.github.com/repos/astral-sh/python-build-standalone/releases/tags/" + pythonRelease);
-  if (!response.ok) throw new Error("Cannot resolve portable Python release");
-  const release = await response.json();
-  const asset = release.assets.find(item => item.name.startsWith(`cpython-${version}+`) && item.name.endsWith(`-${target}-install_only_stripped.tar.gz`));
-  if (!asset || !/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? "")) throw new Error("No verified Python archive for " + target + " / " + version);
-  return { name: asset.name, root: "python", url: asset.browser_download_url, sha256: asset.digest.slice(7) };
+  const base = `https://github.com/astral-sh/python-build-standalone/releases/download/${pythonRelease}/`;
+  const name = `cpython-${version}+${pythonRelease}-${target}-install_only_stripped.tar.gz`;
+  // Use checksums published with the pinned archive rather than fetching
+  // release metadata through GitHub's anonymous REST API quota.
+  const sha256 = await distributionChecksum(download, base + "SHA256SUMS", name, "Python");
+  return { name, root: "python", url: base + name, sha256 };
 }
 
-export async function prepareExtensionEnvironment({ environment, command, args = [], packageRoot, dataRoot, dependencyRoot, packageHash, dependencyInputsHash, nodePackageMode = "command", runtimeStorage = "shared", layout, env = process.env, run = executeProcess, download = fetchDistribution, allowInstall = false, allowDependencyInstall = false }) {
+async function distributionChecksum(download, url, name, label) {
+  const response = await download(url);
+  if (!response.ok) throw new Error(`Cannot download ${label} checksum manifest (HTTP ${response.status})`);
+  for (const line of (await response.text()).split(/\r?\n/)) {
+    const entry = /^([a-f\d]{64})[ \t]+\*?(.+)$/i.exec(line);
+    if (entry?.[2] === name) return entry[1].toLowerCase();
+  }
+  throw new Error(`Missing ${label} archive checksum: ${name}`);
+}
+
+const standardCommands = new Map([
+  ["node", "node"], ["python", "python"], ["python3", "python"], ["go", "go"],
+  ["cargo", "rust"], ["rustc", "rust"], ["rustdoc", "rust"], ["dotnet", "dotnet"]
+]);
+export function runtimeLanguageForCommand(command) {
+  return standardCommands.get(command.replace(/\.exe$/, ""));
+}
+const npmArguments = ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"];
+const dependencyDigest = (lock, runtime, platform, arch) => createHash("sha256").update(lock)
+  .update(JSON.stringify({ executable: runtime.executable, version: runtime.version, platform, arch }));
+/** Shared by the installer and read-only consumers of its readiness record. */
+export function nodeDependencyLockHash(lock, nodeInputs, runtime, platform = process.platform, arch = process.arch) {
+  return dependencyDigest(lock, runtime, platform, arch).update("node-dependencies-v2").update(JSON.stringify(npmArguments))
+    .update(nodeInputs).digest("hex").slice(0, 24);
+}
+
+export function pythonDependencyLockHash(lock, runtime, platform = process.platform, arch = process.arch) {
+  return dependencyDigest(lock, runtime, platform, arch).digest("hex").slice(0, 24);
+}
+
+const pythonVenvExecutable = root => join(root, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+
+function dependencyReceipt(directory, hash, legacy) {
+  let ready;
+  try { ready = JSON.parse(readFileSync(join(directory, ".ready"), "utf8")); }
+  catch (error) { if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error; }
+  return ready?.lockHash === hash && (legacy || ready.schema === 1) ? ready : undefined;
+}
+
+/** Old venvs are usable only at their original paths. A current slot takes
+ * precedence even when it no longer matches the requested lock. */
+function preparedPythonVenv(current, legacy, hash) {
+  const venv = existsSync(current) ? join(current, "venv") : legacy;
+  const directory = venv === legacy ? legacy : current;
+  return dependencyReceipt(directory, hash, venv === legacy) && existsSync(pythonVenvExecutable(venv)) ? venv : undefined;
+}
+
+function pythonLaunch(venv, env) {
+  const executable = pythonVenvExecutable(venv);
+  return { executable, env: { ...env, VIRTUAL_ENV: venv, PATH: dirname(executable) + delimiter + (env.PATH ?? "") } };
+}
+
+export async function prepareExtensionEnvironment({ environment, command, args = [], packageRoot, dataRoot, dependencyRoot, packageHash, dependencyInputsHash, nodePackageMode = "command", runtimeStorage = "shared", maintainPackage = false, layout, isolated = layout.root === "/pinory", env = process.env, run = executeProcess, download: configuredDownload, runtimeDownloadProxy, allowInstall = false, allowDependencyInstall = false, allowDependencyMutation = true, reuseOnly }) {
+  if (maintainPackage && (isolated || reuseOnly || !["node", "python"].includes(environment?.language)
+    || !environment.dependencies || environment.executable || environment.distribution || environment.subprocesses))
+    throw new Error("Invalid package dependency maintenance context");
   if (!["command", "module"].includes(nodePackageMode)) throw new Error("Invalid Node package execution mode");
   if (!["shared", "extension"].includes(runtimeStorage)) throw new Error("Invalid runtime storage");
+  if (reuseOnly && (allowInstall || allowDependencyInstall)) throw new Error("Read-only launch cannot install dependencies");
+  const download = configuredDownload ?? ((url, options = {}) =>
+    fetchRuntimeDistribution(url, options, runtimeDownloadProxy ?? process.env));
   // Validate the host-assigned destination before any interpreter installer can
   // write. Packages cannot choose another extension's dependency directory.
-  if ((dependencyRoot || runtimeStorage === "extension")
-    && (!dataRoot || dependencyRoot && resolve(dependencyRoot) !== resolve(dataRoot, "dependencies")))
-    throw new Error("Extension runtimes and dependencies must be stored under the extension's own data/dependencies directory");
+  if (runtimeStorage === "extension" && !dependencyRoot ||
+    dependencyRoot && (!isAbsolute(dependencyRoot) ||
+      layout.root === "/pinory" && !/^\/pinory\/dependencies\/[a-f0-9]{32}$/.test(dependencyRoot)))
+    throw new Error("Extension runtimes and dependencies require an allocated dependency directory");
   command = command.replaceAll("{platform}", process.platform).replaceAll("{arch}", process.arch).replaceAll("{exe}", process.platform === "win32" ? ".exe" : "");
-  const language = environment?.language ?? (/^(node|python|python3|go|cargo|rustc|rustdoc)(\.exe)?$/.test(command) ? (/^node/.test(command) ? "node" : /^python/.test(command) ? "python" : command.replace(/\.exe$/, "") === "go" ? "go" : "rust") : undefined);
+  const inferredLanguage = runtimeLanguageForCommand(command);
+  const language = environment?.language ?? inferredLanguage;
   if (!language) return { executable: command.startsWith(".") ? packagePath(packageRoot, command) : command, args, cwd: packageRoot, env };
-  const explicit = environment?.executable ?? (!/^(node|python|python3|go|cargo|rustc|rustdoc)(\.exe)?$/.test(command) && (!environment || command !== environment.language) ? command : undefined);
+  const explicit = environment?.executable ?? (!inferredLanguage && command !== language ? command : undefined);
   const executable = explicit?.startsWith(".") ? packagePath(packageRoot, explicit) : explicit;
   let runtime;
   try {
     runtime = await resolveLanguageRuntime({ language, ...environment, executable, layout, env, run, download,
       allowInstall: runtimeStorage === "shared" && allowInstall });
   } catch (error) {
-    if (!dataRoot || executable || !["RUNTIME_INSTALLATION_REQUIRED", "RUNTIME_VERSION_UNAVAILABLE"].includes(error.code)) throw error;
+    if (maintainPackage || !dependencyRoot || executable || !["RUNTIME_INSTALLATION_REQUIRED", "RUNTIME_VERSION_UNAVAILABLE"].includes(error.code)) throw error;
     // Reuse shared programs when present. A genuinely missing program can be
     // prepared in this extension's existing dependency storage, never by
     // making the shared runtime writable or switching to host execution.
-    const privateLayout = { ...layout, runtime: join(dependencyRoot ?? join(dataRoot, "dependencies"), "runtimes") };
+    const privateLayout = { ...layout, extensionDependencies: dependencyRoot };
     try {
       runtime = await resolveLanguageRuntime({ language, ...environment, layout: privateLayout, env, run, download,
         allowInstall: runtimeStorage === "extension" && allowDependencyInstall });
@@ -319,10 +426,19 @@ export async function prepareExtensionEnvironment({ environment, command, args =
         if (runtimeStorage === "shared") throw error;
         const required = new DependencyInstallationRequiredError(language, true);
         Object.assign(required, { stage: "runtime-install", storage: "extension", directory: cause.directory });
-        required.message = `Missing ${language} runtime; prepare it in the extension's own data/dependencies/runtimes directory`;
+        required.message = `Missing ${language} runtime; prepare it in the extension's dependency directory`;
         throw required;
       }
-      if (!cause.stage) Object.assign(cause, { code: "EXTENSION_RUNTIME_INSTALL_FAILED", stage: "runtime-install", storage: "extension", language });
+      if (!cause.stage) {
+        const failure = new Error(cause instanceof Error ? cause.message : String(cause), { cause });
+        Object.defineProperties(failure, {
+          code: { value: "EXTENSION_RUNTIME_INSTALL_FAILED", enumerable: true },
+          stage: { value: "runtime-install", enumerable: true },
+          storage: { value: "extension", enumerable: true },
+          language: { value: language, enumerable: true }
+        });
+        throw failure;
+      }
       throw cause;
     }
   }
@@ -331,102 +447,239 @@ export async function prepareExtensionEnvironment({ environment, command, args =
     if (!/^[a-z][a-z0-9-]{0,31}$/.test(name) || childEnvironment.language !== name || childEnvironment.subprocesses)
       throw new Error("Invalid subprocess runtime declaration: " + name);
     const child = await prepareExtensionEnvironment({ environment: childEnvironment, command: name,
-      packageRoot, dataRoot, dependencyRoot, packageHash, runtimeStorage, layout, env, run, download, allowInstall, allowDependencyInstall });
+      packageRoot, dataRoot, dependencyRoot, packageHash, runtimeStorage, layout, isolated, env, run, download, allowInstall, allowDependencyInstall, allowDependencyMutation, reuseOnly });
     env[`PINORY_${name.replaceAll("-", "_").toUpperCase()}`] = child.executable;
+    if (reuseOnly) env.PATH = [dirname(child.executable), env.PATH].filter(Boolean).join(delimiter);
   }
   const selectedExecutable = runtime.tools?.[basename(command).replace(/\.exe$/, "")] ?? runtime.executable;
+  reuseOnly?.assertExecutable(selectedExecutable);
   if (!["node", "python"].includes(language)) {
     if (environment?.dependencies) throw new Error("Managed dependency locks apply to Node/Python; use the language's locked build workflow for other environments");
-    if (dataRoot) env = { ...env, ...(language === "go" ? { GOPATH: join(dataRoot, "build", "go"), GOCACHE: join(dataRoot, "build", "go-cache"), GOMODCACHE: join(dataRoot, "build", "go-mod") } : {}),
-      ...(language === "rust" ? { CARGO_HOME: join(dataRoot, "build", "cargo"), CARGO_TARGET_DIR: join(dataRoot, "build", "rust-target") } : {}) };
+    if (dataRoot && !reuseOnly) env = { ...env, ...(language === "go" ? { GOPATH: join(dataRoot, "build", "go"), GOCACHE: join(dataRoot, "build", "go-cache"), GOMODCACHE: join(dataRoot, "build", "go-mod") } : {}),
+      ...(language === "rust" ? { CARGO_HOME: join(dataRoot, "build", "cargo"), CARGO_TARGET_DIR: join(dataRoot, "build", "rust-target") } : {}),
+      ...(language === "dotnet-sdk" ? { NUGET_PACKAGES: join(dataRoot, "build", "nuget", "packages"), NUGET_HTTP_CACHE_PATH: join(dataRoot, "build", "nuget", "http-cache") } : {}) };
     return { executable: selectedExecutable, args, cwd: packageRoot, env };
   }
   const dependency = environment?.dependencies;
   if (!dependency) return { executable: runtime.executable, args, cwd: packageRoot, env };
-  if (!dataRoot && !dependencyRoot) throw new Error("Dependency preparation requires the extension's own data directory");
-  if (layout.root === "/pinory" && (!dataRoot || dependencyRoot !== join(dataRoot, "dependencies")))
-    throw new Error("Isolated extension dependencies must be stored under the extension's own data/dependencies directory");
+  const mayMutate = allowDependencyMutation === true || allowDependencyMutation === language;
   const lockFile = resolveDependencyLockFile(dependency.lockFiles);
+  if (reuseOnly && language === "node") {
+    if (reuseOnly.node?.lockFile !== lockFile || reuseOnly.node.executable !== runtime.executable)
+      throw new DependencyInstallationRequiredError(language);
+    return { executable: runtime.executable, args, cwd: packageRoot, env };
+  }
+  if (!dependencyRoot) {
+    if (reuseOnly) throw new DependencyInstallationRequiredError(language);
+    throw new Error("Dependency preparation requires an allocated dependency directory");
+  }
   const lock = packagePath(packageRoot, lockFile);
   if (!existsSync(lock)) throw new Error("Extension package is missing the dependency lock file for " + process.platform + "-" + process.arch + ": " + lockFile);
-  const pythonWheelhouse = language === "python" ? resolvePythonWheelhouse(packageRoot) : undefined;
-  const digest = createHash("sha256").update(readFileSync(lock)).update(JSON.stringify({ executable: runtime.executable, version: runtime.version, platform: process.platform, arch: process.arch }));
-  const npmArguments = ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"];
-  let sourceHash;
+  const pythonWheelhouse = language === "python" && !reuseOnly ? resolvePythonWheelhouse(packageRoot) : undefined;
+  const lockBytes = readFileSync(lock);
+  const released = isolated && (existsSync(join(packageRoot, "pinory-package.json")) || existsSync(join(packageRoot, ".pinory-origin.json")));
+  let maintenanceInputs;
+  if (maintainPackage && language === "node") {
+    const { registryNodeInputs } = await import("./linux-release.ts");
+    maintenanceInputs = registryNodeInputs(JSON.parse(readFileSync(packagePath(packageRoot, "package.json"), "utf8")),
+      JSON.parse(lockBytes), process.arch, process.platform);
+  }
+  const offlineNode = language === "node" && (released || existsSync(join(packageRoot, "vendor/npm"))
+    || maintenanceInputs && [...maintenanceInputs.values()].every(asset => existsSync(join(packageRoot, asset.path))));
+  const offlinePython = language === "python" && !reuseOnly && (released || pythonWheelhouse);
+  if (language === "python" && (maintainPackage || offlinePython && isolated)) {
+    const { linuxPythonRequirements } = await import("./linux-release.ts");
+    if (linuxPythonRequirements(lockBytes.toString("utf8")).length && offlinePython && !pythonWheelhouse)
+      throw new Error(`Missing offline Python wheels for ${process.platform}-${process.arch}`);
+  }
+  let sourceHash, nodeInputs;
   if (language === "node") {
     // The host hashes inputs before crossing WSL. Keep dependency validity
     // separate from source identity, including file: dependencies/workspaces.
     sourceHash = packageHash ?? await hashExtensionPackage(packageRoot);
     if (!/^[a-f0-9]{64}$/.test(sourceHash) || (dependencyInputsHash !== undefined && !/^[a-f0-9]{64}$/.test(dependencyInputsHash)))
       throw new Error("Invalid extension package/dependency fingerprint");
-    digest.update("node-dependencies-v2").update(JSON.stringify(npmArguments))
-      .update(dependencyInputsHash ?? await hashNodeDependencyInputs(packageRoot, lockFile));
+    nodeInputs = dependencyInputsHash ?? await hashNodeDependencyInputs(packageRoot, lockFile);
   }
-  const hash = digest.digest("hex").slice(0, 24);
-  const dependencyPath = join(dependencyRoot ?? join(dataRoot, "dependencies"), language, hash);
+  const hash = nodeInputs ? nodeDependencyLockHash(lockBytes, nodeInputs, runtime)
+    : pythonDependencyLockHash(lockBytes, runtime);
+  // venv launchers and local npm links can encode absolute paths. The transaction
+  // prepares at the final location, before enabling services. Running a package
+  // may read a matching installation, but never repair or replace one in place.
+  const packageStore = join(packageRoot, packageInstallDirectory, hash);
+  const packageSlot = join(platformDependencyDirectory(packageStore), language);
+  const hasPackageSlot = !isolated && !reuseOnly && existsSync(packageSlot);
+  if (maintainPackage || hasPackageSlot) {
+    for (const path of [join(packageRoot, packageInstallDirectory), packageStore, dirname(packageSlot), packageSlot]) {
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat && !stat.isDirectory()) throw new Error("Invalid package dependency directory: " + path);
+    }
+  }
+  const bodyReady = hasPackageSlot && dependencyReceipt(packageSlot, hash, false);
+  if (!maintainPackage && hasPackageSlot && !bodyReady)
+    throw new Error("Damaged package dependency receipt; reinstall this extension");
+  const packageFingerprint = sourceHash ? createHash("sha256").update(JSON.stringify([hash, sourceHash])).digest("hex") : undefined;
+  const useBody = maintainPackage || bodyReady && (language === "python" || bodyReady.packageHash === sourceHash);
+  if (useBody && !maintainPackage && (language === "python" ? !existsSync(pythonVenvExecutable(join(packageSlot, "venv")))
+    : !existsSync(join(packageSlot, "package/node_modules")) || !existsSync(join(packageSlot, "package/.pinory-package-ready"))
+      || readFileSync(join(packageSlot, "package/.pinory-package-ready"), "utf8") !== packageFingerprint))
+    throw new Error("Incomplete package dependency installation; reinstall this extension");
+  const storage = useBody ? packageStore : dependencyRoot;
+  const platformDirectory = platformDependencyDirectory(storage);
+  const dependencyPath = join(platformDirectory, language);
   // Package-manager caches are installation data, not runtime-home state. Keep
   // them on the same owned filesystem as the installed tree (including a
   // project's native Linux backing store), and never leak this install env
   // into the business process returned below.
-  const cacheRoot = join(dependencyRoot ?? join(dataRoot, "dependencies"), ".cache");
+  const cacheRoot = join(platformDirectory, ".cache");
   const installationEnv = { ...env, ...(language === "node" ? { NPM_CONFIG_CACHE: join(cacheRoot, "npm") }
     : { PIP_CACHE_DIR: join(cacheRoot, "pip") }) };
   // Python/pip creates deeply nested packages. Preserve the actual data
   // directory while opting these Windows paths into extended-length APIs.
-  const target = process.platform === "win32" && language === "python" ? toNamespacedPath(dependencyPath) : dependencyPath;
-  const installation = await withRuntimeLock(target, async () => {
-    if (existsSync(join(target, ".ready"))) {
-      const ready = JSON.parse(readFileSync(join(target, ".ready"), "utf8"));
-      const required = language === "python" ? join(target, process.platform === "win32" ? "Scripts/python.exe" : "bin/python") : join(target, "package", "package-lock.json");
-      if (ready.lockHash === hash && existsSync(required)
-        && (language !== "node" || existsSync(join(target, "package", "node_modules")))) return ready;
-      throw new Error("Extension dependency environment is incomplete; remove it to rebuild: " + target);
-    }
-    if (!allowDependencyInstall) throw new DependencyInstallationRequiredError(language, !pythonWheelhouse);
-    mkdirSync(target, { recursive: true });
+  const nativePath = path => process.platform === "win32" && language === "python" ? toNamespacedPath(path) : path;
+  const target = nativePath(dependencyPath);
+  const legacy = nativePath(join(storage, language, hash));
+  const venvExecutable = pythonVenvExecutable;
+  function readyAt(directory, legacyLayout = false) {
+    const ready = dependencyReceipt(directory, hash, legacyLayout);
+    return ready && existsSync(join(directory, "package", "package-lock.json")) &&
+      existsSync(join(directory, "package", "node_modules")) ? ready : undefined;
+  }
+  const storedPackage = (directory, ready, legacyLayout = false) => {
+    const copy = ready.packageHash === sourceHash ? join(directory, "package")
+      : legacyLayout ? undefined : join(directory, nodePackageMode, "package");
+    if (!copy) return;
     try {
+      return existsSync(join(copy, "node_modules")) &&
+        readFileSync(join(copy, ".pinory-package-ready"), "utf8") === packageFingerprint ? copy : undefined;
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+  };
+  async function prepareAt(directory, ready, legacyLayout = false, mutate = false) {
+    if (language === "python") return { directory, venv: legacyLayout ? directory : join(directory, "venv") };
+    const copy = storedPackage(directory, ready, legacyLayout);
+    if (copy) return { directory, copy };
+    // A legacy tree is read-compatible only; don’t write any new source
+    // snapshots there. Retain it as-is for existing callers.
+    if (legacyLayout) return;
+    if (!mutate) throw dependencyMutationRequired(language);
+    const modules = join(directory, "package", "node_modules");
+    const updated = ready.packageHash === sourceHash ? join(directory, "package")
+      : await prepareNodeSourceCopy(packageRoot, directory, modules, lock, nodePackageMode, packageFingerprint);
+    if (ready.packageHash === sourceHash) writeFileSync(join(updated, ".pinory-package-ready"), packageFingerprint);
+    return { directory, copy: updated };
+  }
+  async function prepareSlot(mutate = false) {
+    if (language === "python") {
+      const venv = preparedPythonVenv(target, legacy, hash);
+      if (venv) return { venv };
+    } else {
+      const current = readyAt(target);
+      if (current) return prepareAt(target, current, false, mutate);
+      const old = !existsSync(target) && readyAt(legacy, true);
+      if (old) {
+        const compatible = await prepareAt(legacy, old, true);
+        if (compatible) return compatible;
+      }
+    }
+    if (!allowDependencyInstall) throw new DependencyInstallationRequiredError(language, !offlinePython && !offlineNode);
+    if (!mutate) throw dependencyMutationRequired(language);
+    return replaceDependencyDirectory(target, async () => {
       if (language === "python") {
+        const venv = join(target, "venv");
         let created;
-        try { created = await run(runtime.executable, ["-m", "venv", "--without-pip", target], { env, timeoutMs: 120000 }); }
+        try { created = await run(runtime.executable, [...(maintainPackage ? ["-I"] : []), "-m", "venv", "--without-pip", venv], { env, timeoutMs: 120000 }); }
         catch (error) { throw dependencyInstallFailure(language, "dependency-environment", error, !pythonWheelhouse); }
         if (created.code !== 0) throw dependencyInstallFailure(language, "dependency-environment", created.stderr, !pythonWheelhouse);
-        const interpreter = join(target, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+        const interpreter = venvExecutable(venv);
         // Launch the selected venv explicitly so its Windows extended path is
         // retained, and expose the real pip error instead of venv's wrapper.
         let bootstrapped;
         try { bootstrapped = await run(interpreter, ["-I", "-m", "ensurepip", "--upgrade", "--default-pip"], { env, cwd: target, timeoutMs: 120000 }); }
         catch (error) { throw dependencyInstallFailure(language, "dependency-bootstrap", error, !pythonWheelhouse); }
         if (bootstrapped.code !== 0) throw dependencyInstallFailure(language, "dependency-bootstrap", bootstrapped.stderr, !pythonWheelhouse);
-        const pipArgs = ["-I", "-m", "pip", "install", "--require-hashes",
-          ...(pythonWheelhouse ? ["--no-index", "--find-links", pythonWheelhouse] : []), "-r", lock];
+        const pipArgs = ["-I", "-m", "pip", ...(maintainPackage ? ["--isolated", "--no-cache-dir"] : []), "install", "--require-hashes",
+          ...(maintainPackage || offlinePython && isolated ? ["--only-binary=:all:"] : []),
+          ...(offlinePython && isolated ? ["--no-deps"] : []),
+          ...(offlinePython ? ["--no-index", ...(pythonWheelhouse ? ["--find-links", pythonWheelhouse] : [])] : []), "-r", lock];
         let installed;
         try { installed = await run(interpreter, pipArgs, { env: installationEnv, cwd: packageRoot, timeoutMs: 300000 }); }
         catch (error) { throw dependencyInstallFailure(language, "dependency-install", error, !pythonWheelhouse); }
         if (installed.code !== 0) throw dependencyInstallFailure(language, "dependency-install", installed.stderr, !pythonWheelhouse);
+        if (offlinePython && isolated) {
+          const checked = await run(interpreter, ["-I", "-m", "pip", "check"], { env: installationEnv, cwd: target, timeoutMs: 30000 });
+          if (checked.code !== 0) throw dependencyInstallFailure(language, "dependency-install", checked.stdout || checked.stderr, false);
+        }
       } else {
         const stage = join(target, "package");
         copyNodePackage(packageRoot, stage);
-        writeFileSync(join(stage, "package-lock.json"), readFileSync(lock));
+        writeFileSync(join(stage, "package-lock.json"), lockBytes);
         const npm = join(dirname(runtime.executable), process.platform === "win32" ? "node_modules/npm/bin/npm-cli.js" : "../lib/node_modules/npm/bin/npm-cli.js");
         if (!existsSync(npm)) throw new Error("Selected Node runtime does not include npm; bundle dependencies or select a full Node distribution");
         let installed;
         // The trusted Supervisor may overlay npm with its persistent read-only
         // native copy. The installer path and extension-owned output stay stable.
-        try { installed = await run(runtime.executable, [npm, ...npmArguments], { env: installationEnv, cwd: stage, timeoutMs: 300000 }); }
-        catch (error) { throw dependencyInstallFailure(language, "dependency-install", error, true); }
-        if (installed.code !== 0) throw dependencyInstallFailure(language, "dependency-install", installed.stderr, true);
+        const cleanInstall = offlineNode || maintainPackage;
+        const installDir = cleanInstall ? join(target, ".registry-install") : stage;
+        if (cleanInstall) {
+          const { registryNodeInputs } = await import("./linux-release.ts");
+          const manifest = JSON.parse(readFileSync(packagePath(packageRoot, "package.json"), "utf8"));
+          const original = JSON.parse(lockBytes);
+          const inputs = maintenanceInputs ?? registryNodeInputs(manifest, original, process.arch, process.platform);
+          // A private, minimal install root keeps development packages, arbitrary
+          // package .npmrc settings, scripts and remote URLs out of the installer.
+          mkdirSync(installDir);
+          const clean = Object.fromEntries(["name", "version", "dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta"]
+            .filter(k => Object.hasOwn(manifest, k)).map(k => [k, manifest[k]]));
+          const packages = { "": clean };
+          const verifiedAssets = new Set();
+          for (const [name, asset] of inputs) {
+            const record = original.packages[name];
+            const local = offlineNode || maintainPackage && existsSync(join(packageRoot, asset.path))
+              ? packagePath(packageRoot, asset.path) : undefined;
+            if (maintainPackage && local && !verifiedAssets.has(local)) {
+              const checksum = createHash("sha512");
+              for await (const chunk of createReadStream(local)) checksum.update(chunk);
+              if (checksum.digest("hex") !== asset.digest) throw new Error("Dependency archive checksum mismatch: " + asset.path);
+              verifiedAssets.add(local);
+            }
+            packages[name] = { ...Object.fromEntries(["version", "name", "integrity", "bin", "dependencies", "optionalDependencies",
+              "peerDependencies", "peerDependenciesMeta", "os", "cpu", "libc", "optional"].filter(k => Object.hasOwn(record, k)).map(k => [k, record[k]])),
+              resolved: local ? pathToFileURL(local).href : asset.url };
+          }
+          writeFileSync(join(installDir, "package.json"), JSON.stringify(clean));
+          writeFileSync(join(installDir, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages }));
+        }
+        try { installed = await run(runtime.executable, [npm, ...npmArguments, ...(offlineNode ? ["--offline"] : [])], { env: installationEnv, cwd: installDir, timeoutMs: 300000 }); }
+        catch (error) { throw dependencyInstallFailure(language, "dependency-install", error, !offlineNode); }
+        if (installed.code !== 0) throw dependencyInstallFailure(language, "dependency-install", installed.stderr, !offlineNode);
+        if (cleanInstall) {
+          if (existsSync(join(installDir, "node_modules"))) renameSync(join(installDir, "node_modules"), join(stage, "node_modules"));
+          rmSync(installDir, { recursive: true, force: true });
+        }
         mkdirSync(join(stage, "node_modules"), { recursive: true });
+        writeFileSync(join(stage, ".pinory-package-ready"), packageFingerprint);
       }
-      const ready = { runtime, lockHash: hash, ...(sourceHash ? { packageHash: sourceHash } : {}) };
+      const ready = { schema: 1, runtime, lockHash: hash, ...(sourceHash ? { packageHash: sourceHash, nodeInputs } : {}) };
+      if (maintainPackage) rmSync(cacheRoot, { recursive: true, force: true });
       writeFileSync(join(target, ".ready"), JSON.stringify(ready));
-      return ready;
-    } catch (error) { rmSync(target, { recursive: true, force: true }); throw error; }
-  });
-  if (language === "python") return { executable: join(target, process.platform === "win32" ? "Scripts/python.exe" : "bin/python"), args, cwd: packageRoot, packageRoot,
-    env: { ...env, VIRTUAL_ENV: target, PATH: join(target, process.platform === "win32" ? "Scripts" : "bin") + delimiter + env.PATH } };
-  const modules = join(target, "package", "node_modules");
-  const copy = installation.packageHash === sourceHash ? join(target, "package")
-    : await prepareNodeSourceCopy(packageRoot, target, sourceHash, modules, lock, nodePackageMode);
+      return prepareAt(target, ready, false, mutate);
+    });
+  }
+  // A hit is a receipt/entry check only. Mutation is separately admitted by
+  // the host and serialized on disk, even for concurrent standalone installers.
+  let installation;
+  try { installation = await prepareSlot(); }
+  catch (error) {
+    if (error.code !== "EXTENSION_DEPENDENCY_MUTATION_REQUIRED" || !mayMutate || useBody && !maintainPackage) throw error;
+    installation = await withFilesystemLock(target, () => prepareSlot(true));
+  }
+  if (language === "python") {
+    const result = pythonLaunch(installation.venv, reuseOnly || useBody ? { ...env, PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" } : env);
+    reuseOnly?.assertExecutable(result.executable);
+    return { ...result, args, cwd: packageRoot, packageRoot };
+  }
+  const modules = join(installation.directory, "package", "node_modules");
+  const copy = installation.copy;
   const copiedArgs = args.map(arg => {
     if (arg.startsWith("-")) return arg;
     const source = resolve(packageRoot, arg), rel = relative(packageRoot, source);
@@ -434,49 +687,71 @@ export async function prepareExtensionEnvironment({ environment, command, args =
     packagePath(packageRoot, rel || ".");
     return join(copy, rel);
   });
-  // A receipt belongs to this exact source/dependency generation. The trusted
-  // launcher can verify it alongside the business process launch, without
-  // running a separate dependency-preparation process on every cold open.
-  const packageFingerprint = createHash("sha256").update(JSON.stringify([hash, sourceHash])).digest("hex");
-  const receipt = join(copy, ".pinory-package-ready");
-  if (!existsSync(receipt) || readFileSync(receipt, "utf8") !== packageFingerprint) writeFileSync(receipt, packageFingerprint);
   return { executable: runtime.executable, args: copiedArgs, cwd: copy, packageRoot: copy,
     dependencyModulesRoot: modules, packageFingerprint, env };
 }
 
-function copyNodePackage(root, destination) {
-  cpSync(root, destination, { recursive: true, dereference: true, filter: path => {
-    const rel = relative(root, path);
-    if (rel.split(sep).some(part => ["node_modules", ".git", ".pi", "__pycache__"].includes(part))) return false;
-    packagePath(root, rel || "."); return true;
-  } });
+function dependencyMutationRequired(language) {
+  return Object.assign(new Error(`Extension ${language} package view needs preparation`),
+    { code: "EXTENSION_DEPENDENCY_MUTATION_REQUIRED", stage: "dependency-environment", language });
 }
 
-async function prepareNodeSourceCopy(packageRoot, target, sourceHash, modules, lock, nodePackageMode) {
-  // Source generations are siblings of installation generations. Nesting both
-  // full fingerprints makes Windows CreateProcess reject otherwise valid cwd paths.
-  const generation = createHash("sha256").update(JSON.stringify([basename(target), sourceHash, nodePackageMode])).digest("hex").slice(0, 24);
-  const source = join(dirname(target), "sources", generation);
+// Npm may create absolute junctions and Python launchers encode their final
+// location. Build at that location while the previous tree is unavailable to
+// launchers; keep it only for rollback, then remove it on success.
+async function replaceDependencyDirectory(target, prepare) {
+  const previous = target + ".previous";
+  if (existsSync(previous)) {
+    if (!existsSync(join(target, ".ready"))) {
+      rmSync(target, { recursive: true, force: true });
+      renameSync(previous, target);
+    } else rmSync(previous, { recursive: true, force: true });
+  }
+  if (existsSync(target)) renameSync(target, previous);
+  let result;
+  try {
+    mkdirSync(target, { recursive: true });
+    result = await prepare();
+  } catch (error) {
+    rmSync(target, { recursive: true, force: true });
+    if (existsSync(previous)) renameSync(previous, target);
+    throw error;
+  }
+  if (existsSync(previous)) rmSync(previous, { recursive: true });
+  return result;
+}
+
+function copyNodePackage(root, destination) {
+  const filter = path => {
+    const rel = relative(root, path);
+    if (rel === join("vendor", "npm") || rel.split(sep)[0] === packageInstallDirectory) return false;
+    if (rel.split(sep).some(part => ["node_modules", ".git", ".pi", "__pycache__"].includes(part))) return false;
+    packagePath(root, rel || "."); return true;
+  };
+  mkdirSync(destination, { recursive: true });
+  for (const name of readdirSync(root)) {
+    const path = join(root, name);
+    if (filter(path)) cpSync(path, join(destination, name), { recursive: true, dereference: true, filter });
+  }
+}
+
+async function prepareNodeSourceCopy(packageRoot, target, modules, lock, nodePackageMode, fingerprint) {
+  const source = join(target, nodePackageMode);
   const copy = join(source, "package");
-  await withRuntimeLock(source, async () => {
-    if (existsSync(join(source, ".ready")) && existsSync(join(copy, "node_modules"))) return;
-    const stage = source + ".partial-" + randomUUID();
-    try {
-      const stagedPackage = join(stage, "package");
-      copyNodePackage(packageRoot, stagedPackage);
-      writeFileSync(join(stagedPackage, "package-lock.json"), readFileSync(lock));
-      if (nodePackageMode === "module") {
-        // The Worker binds the locked dependencies here after relocating the
-        // package. A relative symlink would resolve against the new mount path.
-        mkdirSync(join(stagedPackage, "node_modules"));
-      } else {
-        // Command copies execute in place and keep their portable data link.
-        symlinkSync(process.platform === "win32" ? resolve(modules) : relative(stagedPackage, modules),
-          join(stagedPackage, "node_modules"), process.platform === "win32" ? "junction" : "dir");
-      }
-      writeFileSync(join(stage, ".ready"), sourceHash);
-      renameSync(stage, source);
-    } finally { rmSync(stage, { recursive: true, force: true }); }
+  await replaceDependencyDirectory(source, async () => {
+    copyNodePackage(packageRoot, copy);
+    writeFileSync(join(copy, "package-lock.json"), readFileSync(lock));
+    if (nodePackageMode === "module") {
+      // The Worker binds the locked dependencies here after relocating the
+      // package. A relative symlink would resolve against the new mount path.
+      mkdirSync(join(copy, "node_modules"));
+    } else {
+      // Command copies execute in place and keep their portable data link.
+      symlinkSync(process.platform === "win32" ? resolve(modules) : relative(copy, modules),
+        join(copy, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+    }
+    writeFileSync(join(copy, ".pinory-package-ready"), fingerprint);
+    writeFileSync(join(source, ".ready"), fingerprint);
   });
   return copy;
 }

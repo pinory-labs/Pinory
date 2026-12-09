@@ -5,6 +5,10 @@ import type { GrantScope, PermissionEffect, PrincipalRef } from "./security/type
 import { createMemorySecretAuthorization } from "./security/secret-authorization.ts";
 import { extensionPermission } from "../shared/permission-settings.ts";
 import { beginUserWait, DEFAULT_USER_WAIT_MS, userWaitDeadline, userWaitTimeout } from "./user-wait.ts";
+import { credentialActionDefinition, credentialActionName, credentialActionOperation, type CredentialActionDefinition } from "../shared/credential-actions.ts";
+import { securityFingerprint } from "./security/resources.ts";
+import { executeHttpsCredentialAction, type CredentialActionExecutor } from "./security/credential-action-https.ts";
+import { currentRequestIdentity } from "./request-identity.ts";
 import {
   readSecretAction,
   readSecretField,
@@ -32,8 +36,10 @@ export type SecretBrokerPendingRequest = {
   taskId?: string;
   taskLabel?: string;
   origin?: string;
+  credentialAction?: CredentialActionDefinition;
   approvalFields: SecretField[];
   permissionSource?: {kind:'app'|'plugin';id:string};
+  sourceAgentId?: string;
   createdAt: string;
   expiresAt: string | null;
   timeoutMs?: number | null;
@@ -47,6 +53,7 @@ export type SecretBrokerLease = {
 
 export type SecretBrokerRuntime = {
   chain?: PrincipalRef[];
+  agentId?: string;
   sessionId?: string;
   projectId: string;
   projectPath: string;
@@ -59,15 +66,36 @@ export type SecretBrokerRuntime = {
 type PendingSecretRequest = SecretBrokerPendingRequest & {
   nonce: string;
   confirmed: boolean;
+  approverId?: string;
   approvalScope?: GrantScope;
   cleanup: () => void;
 };
 
 export type SecretAuthorization = {
   evaluate(runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest): PermissionEffect;
-  approve(runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest, scope: GrantScope): void;
+  approve(runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest, scope: GrantScope, automaticId?: string): void;
+  evaluateAutomatic?(runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest): { effect: PermissionEffect; grants: string[] };
+  revokeAutomatic?(runtime: SecretBrokerRuntime, id: string): void;
   setPermission?(runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest, allowed: boolean): void;
+  approvedActions?(runtime: SecretBrokerRuntime, name?: string): ApprovedCredentialAction[];
 };
+type ApprovedCredentialAction = { id: string; definition: CredentialActionDefinition; secretRef: SecretRef };
+export type CredentialActionSource = Pick<SecretBrokerRuntime, "projectId" | "projectPath"> & { agentId: string; sessionId?: string };
+const credentialActionRuntime = "pinory-credential-actions";
+const unavailableAction = () => new SecretBrokerError(403, "此操作没有来源 Agent 的有效凭据授权，或凭据已变更");
+
+function actionRuntime(source: CredentialActionSource): SecretBrokerRuntime {
+  return { ...source, pluginId: credentialActionRuntime, runtimeId: randomUUID(), token: "",
+    chain: [{ kind: "runtime", id: credentialActionRuntime, label: "凭据授权操作" }],
+    permissions: [{ provider: "*", actions: [credentialActionOperation] }] };
+}
+
+function actionBinding(runtime: SecretBrokerRuntime, { definition, secretRef }: ApprovedCredentialAction): SecretBrokerPendingRequest {
+  return { id: randomUUID(), projectId: runtime.projectId, pluginId: runtime.pluginId,
+    runtimeId: runtime.runtimeId, secretRef, field: "secret", action: credentialActionOperation, credentialAction: definition,
+    origin: new URL(definition.url).origin, sourceAgentId: runtime.agentId, approvalFields: ["secret"],
+    createdAt: new Date().toISOString(), expiresAt: null };
+}
 
 type SecretLease = {
   id: string;
@@ -96,6 +124,11 @@ type SecretReadiness = {
   ensure: (runtime: SecretBrokerRuntime, request: SecretBrokerPendingRequest) => Promise<boolean>;
   cancel: (requestId: string) => void;
 };
+type SecretAutomation = {
+  save(projectPath: string, id: string, request: SecretBrokerPendingRequest): Promise<void>;
+  load(projectPath: string, id: string, request: SecretBrokerPendingRequest): Promise<string | undefined>;
+  remove(id: string): Promise<void>;
+};
 
 const defaultPendingRequestTtlMs = DEFAULT_USER_WAIT_MS;
 const defaultSecretLeaseTtlMs = 60_000;
@@ -107,6 +140,8 @@ export class SecretBroker {
   private readonly runtimes = new Map<string, SecretBrokerRuntime>();
   private readonly runtimeWaits = new Map<string, (cancel: () => void) => () => void>();
   private readonly pending = new Map<string, PendingSecretRequest>();
+  private readonly automaticConfirmations = new Set<string>();
+  private readonly actionWaiters = new Map<string, () => void>();
   private readonly usedNonces = new Map<string, Set<string>>();
   private readonly leases = new Map<string, SecretLease>();
   private readonly tasks = new Map<string, SecretTask>();
@@ -117,19 +152,22 @@ export class SecretBroker {
   private readonly secretLeaseTtlMs: number;
   private readonly authorization: SecretAuthorization;
   private readonly readiness?: SecretReadiness;
+  private readonly automation?: SecretAutomation;
 
   constructor(
     resolveSecret: SecretBrokerResolver,
     pendingRequestTtlMs = defaultPendingRequestTtlMs,
     secretLeaseTtlMs = defaultSecretLeaseTtlMs,
     authorization: SecretAuthorization = createMemorySecretAuthorization(),
-    readiness?: SecretReadiness
+    readiness?: SecretReadiness,
+    automation?: SecretAutomation,
   ) {
     this.resolveSecret = resolveSecret;
     this.pendingRequestTtlMs = pendingRequestTtlMs;
     this.secretLeaseTtlMs = secretLeaseTtlMs;
     this.authorization = authorization;
     this.readiness = readiness;
+    this.automation = automation;
   }
 
   registerRuntime(options: Omit<SecretBrokerRuntime, "token">): string {
@@ -225,6 +263,10 @@ export class SecretBroker {
   }
 
   createPending(token: string, input: unknown): SecretBrokerPendingRequest {
+    return this.createRequest(token, input);
+  }
+
+  private createRequest(token: string, input: unknown, credentialAction?: CredentialActionDefinition): SecretBrokerPendingRequest {
     this.cleanupExpired();
     const request = readBrokerRequest(input);
     const runtime = this.authorizeRuntime(token, request.runtimeId);
@@ -232,6 +274,7 @@ export class SecretBroker {
       request.projectId !== runtime.projectId
       || request.pluginId !== runtime.pluginId
       || !this.isPermissionAllowed(runtime, request.secretRef, request.action)
+      || (request.action === credentialActionOperation) !== Boolean(credentialAction)
     ) {
       throw new SecretBrokerError(403, "Secret request is not declared for this runtime");
     }
@@ -254,8 +297,10 @@ export class SecretBroker {
       taskId: task?.id,
       taskLabel: task?.label,
       origin: request.origin,
+      ...(credentialAction ? { credentialAction, approverId: currentRequestIdentity()?.userId } : {}),
       approvalFields: [request.field],
       permissionSource: extensionPermission({capability:'secret.use',principal:{chain:runtime.chain??[{kind:'plugin',id:runtime.pluginId}]}})?.source,
+      sourceAgentId: runtime.agentId,
       confirmed: false,
       createdAt: new Date(now).toISOString(),
       expiresAt: timeoutMs === null ? null : new Date(now + timeoutMs).toISOString(), timeoutMs,
@@ -263,7 +308,7 @@ export class SecretBroker {
     };
     const effect = this.authorization.evaluate(runtime, pending);
     if (effect === "deny") throw new SecretBrokerError(403, "Credential use is denied by the current permission mode");
-    pending.confirmed = effect === "allow";
+    pending.confirmed = !credentialAction && effect === "allow";
     const deadline = userWaitDeadline(timeoutMs, () => this.removePending(pending.id));
     const endWait = this.runtimeWaits.get(runtime.runtimeId)!(() => this.removePending(pending.id));
     pending.cleanup = () => { deadline.dispose(); endWait(); };
@@ -273,17 +318,18 @@ export class SecretBroker {
 
   listPending(projectId: string): SecretBrokerPendingRequest[] {
     this.cleanupExpired();
+    const user = currentRequestIdentity()?.userId;
     for (const request of this.pending.values()) {
-      if (request.projectId !== projectId) continue;
+      if (request.projectId !== projectId || request.approverId && request.approverId !== user) continue;
       const runtime = this.runtimes.get(request.runtimeId);
       if (runtime) {
         const effect = this.authorization.evaluate(runtime, request);
         if (effect === "deny") this.removePending(request.id);
-        else request.confirmed = effect === "allow" || request.approvalScope === "once" && request.confirmed;
+        else if (!request.credentialAction) request.confirmed = effect === "allow" || request.approvalScope === "once" && request.confirmed;
       }
     }
     const visible = [...this.pending.values()]
-      .filter((request) => request.projectId === projectId && !request.confirmed)
+      .filter((request) => request.projectId === projectId && !request.confirmed && (!request.approverId || request.approverId === user))
       .map(toPendingSnapshot)
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
     const groups = new Map<string, SecretBrokerPendingRequest>();
@@ -314,6 +360,7 @@ export class SecretBroker {
 
   confirm(projectId: string, requestId: string, scope: GrantScope = "once", fields?: SecretField[]): SecretBrokerPendingRequest {
     const request = this.readPendingForProject(projectId, requestId);
+    if (request.credentialAction) throw new SecretBrokerError(400, "请在审批中明确允许 Agent 自动执行这项操作");
     const runtime = this.runtimes.get(request.runtimeId);
     if (!runtime) throw new SecretBrokerError(401, "Secret runtime is unavailable");
     for (const row of this.selectBindingRequests(request, fields)) {
@@ -321,6 +368,39 @@ export class SecretBroker {
       row.approvalScope = scope; row.confirmed = true;
     }
     return toPendingSnapshot(request);
+  }
+
+  async confirmAutomatic(projectId: string, requestId: string, fields?: SecretField[]): Promise<SecretBrokerPendingRequest> {
+    const request = this.readPendingForProject(projectId, requestId);
+    const runtime = this.runtimes.get(request.runtimeId);
+    const automation = this.automation;
+    if (!runtime?.agentId || !request.origin || !automation)
+      throw new SecretBrokerError(400, "自动使用凭据必须明确来源 Agent 和目标网站");
+    const rows = this.selectBindingRequests(request, fields);
+    if (rows.some(row => this.automaticConfirmations.has(row.id)))
+      throw new SecretBrokerError(409, "这条凭据审批正在保存，请稍后重试");
+    const epoch = this.providerEpochs.get(request.secretRef.provider) ?? 0;
+    const staged = rows.map(row => ({ row, id: randomUUID() }));
+    for (const { row } of staged) this.automaticConfirmations.add(row.id);
+    try {
+      for (const { row, id } of staged) await automation.save(runtime.projectPath, id, row);
+      this.cleanupExpired();
+      if ((this.providerEpochs.get(request.secretRef.provider) ?? 0) !== epoch ||
+          this.runtimes.get(runtime.runtimeId) !== runtime || rows.some(row => this.pending.get(row.id) !== row))
+        throw new SecretBrokerError(410, "凭据或审批已变更，请重新发起请求");
+      for (const { row, id } of staged) {
+        this.authorization.approve(runtime, row, "project", id);
+        row.approvalScope = "project"; row.confirmed = true;
+      }
+      this.actionWaiters.get(request.id)?.();
+      return toPendingSnapshot(request);
+    } catch (error) {
+      await Promise.allSettled(staged.map(({ id }) => automation.remove(id)));
+      for (const { id } of staged) this.authorization.revokeAutomatic?.(runtime, id);
+      throw error;
+    } finally {
+      for (const { row } of staged) this.automaticConfirmations.delete(row.id);
+    }
   }
 
   deny(projectId: string, requestId: string, fields?: SecretField[]): void {
@@ -335,6 +415,7 @@ export class SecretBroker {
   /** Foreground host permission decision, using the registered runtime's identity. */
   setPermission(projectId:string,requestId:string,allowed:boolean): SecretBrokerPendingRequest {
     const request=this.readPendingForProject(projectId,requestId),runtime=this.runtimes.get(request.runtimeId);
+    if (request.credentialAction) throw new SecretBrokerError(400, "请在审批中确认或拒绝这项具体操作");
     if(!runtime)throw new SecretBrokerError(401,'Secret runtime is unavailable');
     if(!this.authorization.setPermission)throw new SecretBrokerError(400,'Persistent permission settings are unavailable');
     this.authorization.setPermission(runtime,request,allowed);
@@ -356,17 +437,25 @@ export class SecretBroker {
       || pending.projectId !== runtime.projectId
       || pending.pluginId !== runtime.pluginId
       || pending.nonce !== request.nonce
+      || pending.credentialAction
     ) {
       throw new SecretBrokerError(403, "Secret request does not belong to this runtime");
     }
-    const effect = this.authorization.evaluate(runtime, pending);
+    const automatic = this.automation && runtime.agentId ? this.authorization.evaluateAutomatic?.(runtime, pending) : undefined;
+    const effect = automatic?.effect ?? this.authorization.evaluate(runtime, pending);
     if (effect === "deny") throw new SecretBrokerError(403, "Credential authorization is no longer active");
     pending.confirmed = effect === "allow" || pending.approvalScope === "once" && pending.confirmed;
     if (!pending.confirmed) throw new SecretBrokerError(409, "Secret request is not confirmed");
     const task = pending.taskId ? this.readTask(runtime.runtimeId, pending.taskId) : undefined;
     const providerEpoch = this.providerEpochs.get(pending.secretRef.provider) ?? 0;
-    let ready = true;
-    try { if (this.readiness) ready = await this.readiness.ensure(runtime, pending); }
+    let ready = true, approvedValue: string | undefined, automaticGrantId: string | undefined;
+    try {
+      if (this.automation) for (const id of automatic?.grants ?? []) {
+        approvedValue = await this.automation.load(runtime.projectPath, id, pending);
+        if (approvedValue !== undefined) { automaticGrantId = id; break; }
+      }
+      if (approvedValue === undefined && this.readiness) ready = await this.readiness.ensure(runtime, pending);
+    }
     catch (error) {
       if (error instanceof SecretBrokerError && error.statusCode === 410) this.removePending(pending.id);
       throw error;
@@ -378,14 +467,16 @@ export class SecretBroker {
       }
       throw new SecretBrokerError(409, "Waiting for Provider unlock");
     }
-    if (this.pending.get(pending.id) !== pending || !this.authorizationActive(runtime, pending)
+    if (this.pending.get(pending.id) !== pending ||
+      (automaticGrantId ? !this.authorization.evaluateAutomatic?.(runtime, pending).grants.includes(automaticGrantId)
+        : !this.authorizationActive(runtime, pending))
       || (this.providerEpochs.get(pending.secretRef.provider) ?? 0) !== providerEpoch) {
       this.readiness?.cancel(pending.id);
       throw new SecretBrokerError(410, "Secret request has ended or authorization changed");
     }
     this.removePending(pending.id);
     try {
-      const value = await this.resolveSecret(runtime.projectPath, pending.secretRef, { field: pending.field });
+      const value = approvedValue ?? await this.resolveSecret(runtime.projectPath, pending.secretRef, { field: pending.field });
       if (typeof value !== "string" || value.length === 0) throw new Error("empty secret");
       if (this.runtimes.get(runtime.runtimeId) !== runtime || !tokensEqual(token, runtime.token)) {
         throw new SecretBrokerError(401, "Secret broker runtime is no longer active");
@@ -413,10 +504,108 @@ export class SecretBroker {
     this.releaseLease(lease);
   }
 
+  credentialActionNames(source: CredentialActionSource, provider?: string): string[] {
+    const runtime = actionRuntime(source);
+    return [...new Set(this.authorization.approvedActions?.(runtime)
+      .filter(entry => (provider === undefined || entry.secretRef.provider === provider) &&
+        this.authorization.evaluateAutomatic?.(runtime, actionBinding(runtime, entry)).grants.includes(entry.id))
+      .map(entry => entry.definition.name) ?? [])].sort();
+  }
+
+  /** Trusted Core consumers only. Detached execution must not request approval or unlock. */
+  async inheritedBrowserField(
+    source: CredentialActionSource, chain: PrincipalRef[], secretRef: SecretRef, field: SecretField,
+    origin: string, assertAllowed: () => void, signal: AbortSignal, checkOnly = false,
+  ): Promise<string | undefined> {
+    const runtime = { ...source, chain, pluginId: "pinory-browser", runtimeId: randomUUID(), token: "", permissions: [] };
+    const pending: SecretBrokerPendingRequest = {
+      id: randomUUID(), projectId: source.projectId, sourceAgentId: source.agentId,
+      pluginId: runtime.pluginId, runtimeId: runtime.runtimeId, secretRef, field,
+      action: "browser_type", origin, approvalFields: [field], createdAt: new Date().toISOString(), expiresAt: null,
+    };
+    const grants = () => this.authorization.evaluateAutomatic?.(runtime, pending).grants ?? [];
+    signal.throwIfAborted();
+    assertAllowed();
+    const automation = this.automation;
+    if (!automation || secretRef.provider !== "local" || !chain.some(ref => ref.kind === "skill" && ref.fingerprint))
+      throw unavailableAction();
+    const epoch = this.providerEpochs.get(secretRef.provider) ?? 0;
+    for (const id of grants()) {
+      const value = await automation.load(source.projectPath, id, pending);
+      signal.throwIfAborted();
+      assertAllowed();
+      if ((this.providerEpochs.get(secretRef.provider) ?? 0) !== epoch || !grants().includes(id))
+        throw unavailableAction();
+      if (value) return checkOnly ? undefined : value;
+    }
+    throw unavailableAction();
+  }
+
+  /** Only an interactive source Agent may propose a new, exact operation. */
+  async prepareCredentialAction(source: CredentialActionSource, input: unknown, reference: unknown, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (!currentRequestIdentity()?.userId) throw new SecretBrokerError(403, "请登录后在来源 Agent 中准备凭据操作");
+    if (!this.automation) throw new SecretBrokerError(503, "此宿主未配置凭据自动使用");
+    const definition = credentialActionDefinition.parse(input), secretRef = readSecretRef(reference);
+    if (!secretRef) throw new SecretBrokerError(400, "请选择一条保险库凭据");
+    const runtime = actionRuntime(source);
+    const existing = this.authorization.approvedActions?.(runtime, definition.name) ?? [];
+    if (existing.some(item => securityFingerprint([item.definition, item.secretRef]) !== securityFingerprint([definition, secretRef])) ||
+      [...this.pending.values()].some(item => item.projectId === source.projectId && item.sourceAgentId === source.agentId &&
+        item.credentialAction?.name === definition.name))
+      throw new SecretBrokerError(409, "这个操作名已在使用，请先撤销旧授权或换一个名称");
+    const token = this.registerRuntime(runtime);
+    try {
+      const pending = this.createRequest(token, { ...runtime, secretRef, action: credentialActionOperation,
+        nonce: randomUUID(), origin: new URL(definition.url).origin }, definition);
+      const row = this.pending.get(pending.id)!;
+      await new Promise<void>((resolve, reject) => {
+        const dispose = row.cleanup;
+        const abort = () => this.removePending(row.id);
+        row.cleanup = () => {
+          this.actionWaiters.delete(row.id);
+          signal.removeEventListener("abort", abort);
+          dispose();
+          reject(new SecretBrokerError(410, "凭据操作没有获批，或请求已经结束"));
+        };
+        this.actionWaiters.set(row.id, resolve);
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) abort();
+      });
+      for (const item of existing) this.authorization.revokeAutomatic?.(runtime, item.id);
+      return { name: definition.name };
+    } finally { this.revokeRuntime(runtime.runtimeId); }
+  }
+
+  /** Host-only: executes the approved operation and never returns a credential lease. */
+  async runCredentialAction(source: CredentialActionSource, name: string, assertSource: (provider: string) => void, signal: AbortSignal,
+    execute: CredentialActionExecutor = executeHttpsCredentialAction) {
+    const runtime = actionRuntime(source);
+    const entry = this.authorization.approvedActions?.(runtime, credentialActionName.parse(name))[0];
+    if (!entry || !this.automation) throw unavailableAction();
+    const { id, definition, secretRef } = entry;
+    const pending = actionBinding(runtime, entry);
+    const epoch = this.providerEpochs.get(secretRef.provider) ?? 0;
+    const assertAllowed = () => {
+      signal.throwIfAborted();
+      assertSource(secretRef.provider);
+      if ((this.providerEpochs.get(secretRef.provider) ?? 0) !== epoch ||
+        !this.authorization.evaluateAutomatic?.(runtime, pending).grants.includes(id)) throw unavailableAction();
+    };
+    assertAllowed();
+    const value = await this.automation.load(runtime.projectPath, id, pending).catch(() => undefined);
+    assertAllowed();
+    if (!value) throw unavailableAction();
+    const result = await execute(definition, value, assertAllowed, signal);
+    assertAllowed();
+    return result;
+  }
+
   private readPendingForProject(projectId: string, requestId: string): PendingSecretRequest {
     this.cleanupExpired();
     const request = this.pending.get(requestId);
-    if (!request || request.projectId !== projectId) throw new SecretBrokerError(404, "Secret request was not found");
+    if (!request || request.projectId !== projectId || request.approverId && request.approverId !== currentRequestIdentity()?.userId)
+      throw new SecretBrokerError(404, "Secret request was not found");
     return request;
   }
 
@@ -490,7 +679,7 @@ export class SecretBroker {
 }
 
 function credentialBindingKey(request: SecretBrokerPendingRequest): string {
-  return JSON.stringify([request.runtimeId, request.projectId, request.taskId, request.secretRef.provider, request.secretRef.id, request.action, request.origin]);
+  return JSON.stringify([request.runtimeId, request.projectId, request.taskId, request.secretRef.provider, request.secretRef.id, request.action, request.origin, request.credentialAction?.name]);
 }
 
 export class SecretBrokerError extends Error {
@@ -593,7 +782,7 @@ function readNonce(value: unknown): string | undefined {
 }
 
 function toPendingSnapshot(request: PendingSecretRequest): SecretBrokerPendingRequest {
-  const { nonce: _nonce, confirmed: _confirmed, cleanup: _cleanup, approvalScope: _approvalScope, ...snapshot } = request;
+  const { nonce: _nonce, confirmed: _confirmed, cleanup: _cleanup, approvalScope: _approvalScope, approverId: _approverId, ...snapshot } = request;
   return structuredClone(snapshot);
 }
 

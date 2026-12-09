@@ -5,16 +5,19 @@ import type { AuthorizationResult, CapabilityRequest, GrantScope, SecurityGrant 
 import { permissionOwner, principalFingerprint, resourceFingerprint, securityFingerprint } from "./resources.ts";
 import { permissionCategory } from "../../shared/permission-categories.ts";
 import { beginUserWait, DEFAULT_USER_WAIT_MS, userWaitDeadline, userWaitTimeout } from "../user-wait.ts";
+import { currentRequestIdentity } from "../request-identity.ts";
 export type DeferredApprovalSource = { kind: "app" | "plugin"; id: string; path: string; revision: string };
 export type DeferredApproval = { id:string;request:CapabilityRequest;sources:DeferredApprovalSource[];createdAt:string;expiresAt:null;decisionReason:string;deferred:true };
 export type DeferredApprovalStore = { load: () => DeferredApproval[]; save: (rows: DeferredApproval[]) => void };
 type DeferredApprovalLifecycle = { capture: (request: CapabilityRequest) => DeferredApprovalSource[]; validate: (row: DeferredApproval) => void };
 
+export class ApprovalDecisionError extends Error {}
+
 export function createApprovalGrant(request: CapabilityRequest, scope: GrantScope, reason = "用户批准"): Omit<SecurityGrant, "id" | "createdAt"> {
   if ((scope === "session" && !request.principal.sessionId)
     || (scope === "task" && !request.principal.taskId)
     || (scope === "project" && !request.principal.projectId)) {
-    throw new Error("当前请求没有此授权范围的上下文");
+    throw new ApprovalDecisionError("当前请求没有此授权范围的上下文");
   }
   const owner = permissionOwner(request);
   return {
@@ -41,6 +44,7 @@ export type ApprovalRequest = {
   reject: (error: Error) => void;
   timer: { dispose: () => void };
   abortCleanup?: () => void;
+  confirmingUser?: string;
 };
 
 export class ApprovalQueue {
@@ -78,18 +82,33 @@ export class ApprovalQueue {
     this.defaultTimeoutMs = normalized;
   }
 
-  list(): Array<Pick<ApprovalRequest, "id" | "request" | "createdAt" | "expiresAt" | "decisionReason">> {
-    return [...this.pending.values()].map(({ id, request, createdAt, expiresAt, decisionReason }) => ({
+  list(): Array<Pick<ApprovalRequest, "id" | "request" | "createdAt" | "expiresAt" | "decisionReason"> & { onceOnly?: true }> {
+    return [...this.pending.values()].filter(item => this.canAnswer(item)).map(({ id, request, createdAt, expiresAt, decisionReason, confirmingUser }) => ({
       id, request: structuredClone(sanitizeRequest(request)), createdAt, expiresAt,
-      decisionReason: redactSecurityText(decisionReason, request.sensitiveValues)
+      decisionReason: redactSecurityText(decisionReason, request.sensitiveValues),
+      ...(confirmingUser ? { onceOnly: true as const } : {}),
     }));
   }
 
-  request(request: CapabilityRequest, timeoutMs: number | null = this.defaultTimeoutMs, signal?: AbortSignal, promptAllowed = true): Promise<AuthorizationResult> {
+  private canAnswer(item: ApprovalRequest) {
+    return !item.confirmingUser || item.confirmingUser === currentRequestIdentity()?.userId;
+  }
+
+  /** Explicit outward sharing always requires the initiating user, even in trusted mode. */
+  confirmOnce(request: CapabilityRequest, timeoutMs: number, signal?: AbortSignal): Promise<AuthorizationResult> {
+    const user = currentRequestIdentity()?.userId;
+    if (!user || request.interactive !== true) return Promise.reject(new Error("只有登录用户能确认这项操作"));
+    const initial = this.broker.authorize(request);
+    if (initial.effect === "deny") return Promise.resolve(initial);
+    return this.wait(request, request.reason ?? initial.reason, timeoutMs, signal, user);
+  }
+
+  request(request: CapabilityRequest, timeoutMs: number | null = this.defaultTimeoutMs, signal?: AbortSignal,
+    promptAllowed = true, deferWhenUnapproved = true): Promise<AuthorizationResult> {
     const initial = this.broker.authorize(request);
     if (initial.effect !== "ask") return Promise.resolve(initial);
     if (!promptAllowed) {
-      const deferred=request.interactive===false && Boolean(this.deferredStore);
+      const deferred=deferWhenUnapproved && request.interactive===false && Boolean(this.deferredStore);
       if (deferred) this.defer(request);
       const reason = deferred?"PERMISSION_REQUIRED: 后台任务已暂停，请在权限与文件中准备权限。":"已设置不等待确认：此操作需要授权，但没有匹配的已保存授权";
       this.broker.record({ type: "denied", requestId: request.principal.requestId,
@@ -98,6 +117,11 @@ export class ApprovalQueue {
         effect: "deny", reason });
       return Promise.resolve({ ...initial, effect: "deny", reason });
     }
+    return this.wait(request, initial.reason, timeoutMs, signal);
+  }
+
+  private wait(request: CapabilityRequest, decisionReason: string, timeoutMs: number | null, signal?: AbortSignal,
+    confirmingUser?: string): Promise<AuthorizationResult> {
     if (signal?.aborted) return Promise.reject(new Error("权限审批已取消"));
     userWaitTimeout(timeoutMs);
     const id = randomUUID();
@@ -141,7 +165,7 @@ export class ApprovalQueue {
       };
       if (signal) signal.addEventListener("abort", abortHandler, { once: true });
       this.pending.set(id, {
-        id, request, createdAt, expiresAt: timer.expiresAt, decisionReason: initial.reason, timer, resolve, reject,
+        id, request, createdAt, expiresAt: timer.expiresAt, decisionReason, timer, resolve, reject, confirmingUser,
         abortCleanup: () => { endWait(); signal?.removeEventListener("abort", abortHandler); }
       });
       if (signal?.aborted) abortHandler();
@@ -151,23 +175,29 @@ export class ApprovalQueue {
   approve(id: string, scope: GrantScope = "once", reason = "用户批准"): AuthorizationResult {
     const deferred=this.deferredRows.find(r=>r.id===id);
     if (deferred) {
-      if (scope === "once" || scope === "session") throw new Error("后台续跑请选择任务或项目范围");
+      if (scope === "once" || scope === "session") throw new ApprovalDecisionError("后台续跑请选择任务或项目范围");
       this.deferredLifecycle?.validate(deferred);
       const current = this.broker.authorize(deferred.request);
-      if (current.effect === "deny") throw new Error(current.reason);
+      if (current.effect === "deny") throw new ApprovalDecisionError(current.reason);
       if (current.effect === "ask") this.broker.addGrant(createApprovalGrant(deferred.request, scope, reason));
       this.saveDeferred(this.deferredRows.filter(row => row.id !== id));
       return this.broker.authorize(deferred.request);
     }
     const candidate = this.pending.get(id);
-    if (!candidate) throw new Error("审批请求不存在或已过期");
+    if (!candidate || !this.canAnswer(candidate)) throw new ApprovalDecisionError("审批请求不存在或已过期");
+    if (candidate.confirmingUser && scope !== "once") throw new ApprovalDecisionError("此操作只能允许本次");
     const grant = createApprovalGrant(candidate.request, scope, reason);
     const pending = this.take(id);
     const request = pending.request;
+    if (scope === "once") {
+      const result = this.broker.approveOnce(request, grant);
+      pending.resolve(result);
+      return result;
+    }
     this.broker.addGrant(grant);
     const result = this.broker.authorize(request);
     pending.resolve(result);
-    if (scope !== "once") this.recheck();
+    this.recheck();
     return result;
   }
 
@@ -175,8 +205,8 @@ export class ApprovalQueue {
   recheck(promptAllowed = true): void {
     for (const pending of [...this.pending.values()]) {
       const result = this.broker.authorize(pending.request);
-      if (result.effect !== "ask") this.take(pending.id).resolve(result);
-      else if (!promptAllowed) this.deny(pending.id, "已设置不等待确认：此操作没有已保存授权");
+      if (result.effect === "deny" || result.effect === "allow" && !pending.confirmingUser) this.take(pending.id).resolve(result);
+      else if (!promptAllowed && !pending.confirmingUser) this.deny(pending.id, "已设置不等待确认：此操作没有已保存授权");
     }
     const deferred=this.deferredRows;
     const remaining=deferred.filter(row=>this.broker.authorize(row.request).effect==='ask');
@@ -185,6 +215,8 @@ export class ApprovalQueue {
 
   deny(id: string, reason = "用户拒绝"): void {
     if(this.deferredRows.some(r=>r.id===id)){this.saveDeferred(this.deferredRows.filter(r=>r.id!==id));return;}
+    const candidate = this.pending.get(id);
+    if (!candidate || !this.canAnswer(candidate)) throw new ApprovalDecisionError("审批请求不存在或已过期");
     const pending = this.take(id);
     this.broker.record({
       type: "denied",
@@ -215,7 +247,7 @@ export class ApprovalQueue {
 
   private take(id: string): ApprovalRequest {
     const pending = this.pending.get(id);
-    if (!pending) throw new Error("审批请求不存在或已过期");
+    if (!pending) throw new ApprovalDecisionError("审批请求不存在或已过期");
     pending.timer.dispose();
     pending.abortCleanup?.();
     this.pending.delete(id);

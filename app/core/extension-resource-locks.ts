@@ -44,3 +44,31 @@ export function releaseExtensionLock(lease: string, owner?: string): void {
   const queue = queues.get(value.key); if (queue?.lease === lease) queue.lease = undefined;
   grant(value.key);
 }
+
+/** Bind leases to an execution that cannot outlive its writable data view. */
+export function createExtensionLockScope(owner: string, signal: AbortSignal) {
+  const controller = new AbortController();
+  const lifetime = AbortSignal.any([signal, controller.signal]);
+  const owned = new Set<string>();
+  return {
+    async acquire(key: string, options?: { signal?: AbortSignal; wait?: boolean }) {
+      const call = options?.signal ? AbortSignal.any([lifetime, options.signal]) : lifetime;
+      const lease = await acquireExtensionLock(owner, key, call, options?.wait);
+      if (call.aborted) {
+        releaseExtensionLock(lease, owner);
+        call.throwIfAborted();
+      }
+      owned.add(lease);
+      return lease;
+    },
+    async release(lease: string) {
+      releaseExtensionLock(lease, owner);
+      owned.delete(lease);
+    },
+    close() {
+      controller.abort();
+      for (const lease of owned) releaseExtensionLock(lease, owner);
+      owned.clear();
+    },
+  };
+}

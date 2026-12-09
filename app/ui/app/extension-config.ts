@@ -1,4 +1,20 @@
 import type { ExtensionConfigHint } from "../../shared/extension-config";
+import { localeCandidates } from "../../../resources/extension-runtime/localization.mjs";
+
+export function localizedConfigHint(hint: ExtensionConfigHint | undefined, locale: string): ExtensionConfigHint {
+  if (!hint) return {};
+  if (!hint.locales) return hint;
+  let result = hint;
+  for (const tag of [...new Set([...localeCandidates(locale), "en"])].reverse()) {
+    if (!Object.hasOwn(hint.locales, tag)) continue;
+    const translated = hint.locales[tag];
+    result = { ...result, label: translated.label ?? result.label,
+      help: translated.help ?? result.help, placeholder: translated.placeholder ?? result.placeholder,
+      enumLabels: { ...result.enumLabels, ...translated.enumLabels },
+      itemEnumLabels: { ...result.itemEnumLabels, ...translated.itemEnumLabels } };
+  }
+  return result;
+}
 export type ExtensionConfigField = {
   path: string;
   key: string;
@@ -21,20 +37,21 @@ export function flattenConfigFields(
   properties: Record<string, unknown>,
   hints: Record<string, ExtensionConfigHint>,
   config: Record<string, unknown>,
-  prefix: string
+  prefix: string,
+  locale = ""
 ): ExtensionConfigField[] {
   const fields: ExtensionConfigField[] = [];
   for (const [key, rawSchema] of Object.entries(properties)) {
     if (!isRecord(rawSchema)) continue;
     const path = prefix ? `${prefix}.${key}` : key;
-    const hint = hints[path] ?? {};
+    const hint = localizedConfigHint(hints[path], locale);
     const type = schemaFieldType(rawSchema);
     const configValue = readNestedConfigValue(config, path);
     const defaultValue = rawSchema.default;
     const value = configValue === undefined ? defaultValue : configValue;
     const itemSchema = isRecord(rawSchema.items) ? rawSchema.items : {};
     if (type === "object" && isRecord(rawSchema.properties)) {
-      fields.push(...flattenConfigFields(rawSchema.properties, hints, config, path));
+      fields.push(...flattenConfigFields(rawSchema.properties, hints, config, path, locale));
       continue;
     }
     fields.push({

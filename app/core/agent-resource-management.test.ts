@@ -19,7 +19,8 @@ const { agentDir } = await import("./paths.ts");
 const { enforceExecutionAsync } = await import("./execution-policy.ts");
 const { callExtensionModuleJson, disposeExtensionModules, extensionModuleStatus } = await import("./extension-module-host.ts");
 const { default: resourceManagement } = await import("./pi-extensions/resource-management/index.ts");
-after(async () => { await flushSecurityAuditLogs(); return rmSync(testHome, { recursive: true, force: true }); });
+const { closeControlPlane } = await import("./control-plane/index.ts");
+after(async () => { await flushSecurityAuditLogs(); closeControlPlane(); return rmSync(testHome, { recursive: true, force: true }); });
 
 function fixture(t: test.TestContext, kind: "app" | "plugin" | "skill" = "plugin") {
   const root = mkdtempSync(join(tmpdir(), "pinory-agent-install-")), projectDir = join(root, "project"), sourcePath = join(projectDir, "source");
@@ -37,7 +38,7 @@ function fixture(t: test.TestContext, kind: "app" | "plugin" | "skill" = "plugin
   });
   const write = (version = "1") => {
     if (kind === "skill") writeFileSync(join(sourcePath, "SKILL.md"), "---\nname: editable\ndescription: Example\n---\n" + version);
-    else writeFileSync(join(sourcePath, `${kind}.json`), JSON.stringify({ id: "editable", version,
+    else writeFileSync(join(sourcePath, `${kind}.json`), JSON.stringify({ id: "editable", name: "Editable fixture", version,
       ...(kind === "app" ? { mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost/mcp" } } },
         apps: [{ id: "main", label: "Example", entry: "ui.html", instanceScope: "project", server: "main", resourceUri: "ui://example/main.html" }] } : {}) }));
     writeFileSync(join(sourcePath, "ui.html"), "<html>" + version + "</html>");
@@ -153,7 +154,7 @@ test("package links and protected nested source files cannot become an installat
 
 test("global install uses the same transaction only when the Agent can access outside the project", async t => {
   const f = fixture(t), id = "global-test-" + basenameSafe(f.root);
-  writeFileSync(join(f.sourcePath, "plugin.json"), JSON.stringify({ id }));
+  writeFileSync(join(f.sourcePath, "plugin.json"), JSON.stringify({ id, name: "Global installation fixture" }));
   writeProjectRuntimeSettings(f.projectDir, { executionMode: "host-unrestricted" });
   const target = join(agentDir, "extensions", id);
   t.after(async () => { await flushSecurityAuditLogs(); return rmSync(target, { recursive: true, force: true }); });

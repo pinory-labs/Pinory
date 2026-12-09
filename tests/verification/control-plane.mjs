@@ -13,9 +13,9 @@ export async function provisionProjects(home, projects, runtime = resolve(import
   } finally { plane.database.close(); }
 }
 
-export async function ownerClient(origin, rawFetch = globalThis.fetch) {
+export async function ownerClient(origin, rawFetch = globalThis.fetch, setupCode) {
   const response = await rawFetch(origin + "/api/auth/setup", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ username: "test-owner", password: "temporary test password" }) });
+      body: JSON.stringify({ username: "test-owner", password: "temporary test password", setupCode }) });
   if (!response.ok) throw new Error(`Test owner setup failed: ${response.status} ${await response.text()}`);
   const cookie = response.headers.get("set-cookie")?.split(";")[0];
   if (!cookie) throw new Error("Test owner setup did not issue a session");

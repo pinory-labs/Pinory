@@ -22,8 +22,11 @@ export function canonicalPath(path: string, base?: string): string {
   return process.platform === "win32" ? result.toLowerCase() : result;
 }
 
-export function pathInside(root: string, path: string, base?: string): boolean {
-  const rest = relative(canonicalPath(root), canonicalPath(path, base ?? root));
+export type CanonicalPathReader = typeof nativeCanonicalPath;
+
+export function pathInside(root: string, path: string, base?: string, readPath: CanonicalPathReader = nativeCanonicalPath): boolean {
+  const key = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
+  const rest = relative(key(readPath(root)), key(readPath(path, base ?? root)));
   return rest === "" || (!isAbsolute(rest) && rest !== ".." && !rest.startsWith("../") && !rest.startsWith("..\\"));
 }
 

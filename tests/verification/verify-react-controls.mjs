@@ -35,7 +35,7 @@ import { ReviewPanel } from '${sourceUrl("app/ui/react/ReviewPanel.tsx")}';
 import '${sourceUrl("app/ui/styles.css")}';
 const reviewSummaryFixture = ${JSON.stringify(reviewSummaryFixture)};
 function App() {
-  const [action, setAction] = useState(''), [details, setDetails] = useState(false), [dark, setDark] = useState(false), [pageAction, setPageAction] = useState(''), [secretOpen, setSecretOpen] = useState(false), [secretResult, setSecretResult] = useState(''), [platformOpen, setPlatformOpen] = useState(false), [userInputOpen, setUserInputOpen] = useState(false), [userInputResult, setUserInputResult] = useState(''), [reviewSummary, setReviewSummary] = useState(reviewSummaryFixture), [reviewResult, setReviewResult] = useState(''), [reviewProject, setReviewProject] = useState('project');
+  const [action, setAction] = useState(''), [details, setDetails] = useState(false), [dark, setDark] = useState(false), [pageAction, setPageAction] = useState(''), [secretOpen, setSecretOpen] = useState(false), [secretResult, setSecretResult] = useState(''), [platformOpen, setPlatformOpen] = useState(false), [userInputOpen, setUserInputOpen] = useState(false), [userInputResult, setUserInputResult] = useState(''), [reviewResult, setReviewResult] = useState(''), [reviewProject, setReviewProject] = useState('project');
   const apps = [{ key: 'files', label: '文件', icon: 'folder' }, { key: 'tasks', label: '任务', icon: 'chart' }];
   const userInputRequest = { id: 'request-1', projectId: 'project', extensionId: 'sample-app', extensionKind: 'app', title: '填写订单信息', message: '扩展正在等待必要信息。', fields: [{ id: 'account', label: '账号', required: true, maxLength: 80 }, { id: 'password', label: '密码', type: 'password' }] };
   const detailsData = { label: '验证应用', packageVersion: '2.4.1', status: '运行中', mcp: { runtime: { stage: 'ready', status: 'connected', elapsedMs: 230, backend: 'worker' } }, runtimes: [{ id: 'main', startup: { backend: 'container', totalMs: 510, dependencyPreparationMs: 110, processStartMs: 210, initializationMs: 190 } }] };
@@ -43,7 +43,7 @@ function App() {
   const launchDialog = { action: 'install', launch: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', projectId: 'project', packageId: 'sample', viewId: 'view', name: '验证 App', url: '/apps/sample/', sessionId: 'session', sessionPending: false } };
   if (location.pathname === '/secret') return <main className="app-shell"><button type="button" onClick={() => setSecretOpen(true)}>打开凭据授权</button><output data-testid="secret-result">{secretResult}</output>{secretOpen && <SecretApprovalDialog request={secretRequest} status={{ requiresUnlock: true, label: '测试账号' }} pluginLabel="测试插件" busy={false} error="" dark={false} onApprove={(password, scope) => { setSecretResult(JSON.stringify({ passwordReceived: password === 'test-master-password', scope })); setSecretOpen(false); }} onDeny={() => { setSecretResult('denied'); setSecretOpen(false); }} />}</main>;
   if (location.pathname === '/user-input') return <main className="app-shell"><button type="button" onClick={() => setUserInputOpen(true)}>打开待输入请求</button><output data-testid="user-input-result">{userInputResult}</output>{userInputOpen && <UserInputRequestDialog request={userInputRequest} busy={false} error="" onSubmit={values => { setUserInputResult(JSON.stringify(values)); setUserInputOpen(false); }} onCancel={() => { setUserInputResult('cancelled'); setUserInputOpen(false); }} />}</main>;
-  if (location.pathname === '/review') return <main className="app-shell"><button type="button" onClick={() => setReviewProject('other-project')}>切换项目</button><ReviewPanel projectId={reviewProject} summary={reviewSummary} loading={false} error="" onRefresh={() => setReviewResult('refreshed')} onUpdated={value => { setReviewSummary(value); setReviewResult('updated'); }} /><output data-testid="review-result">{reviewResult}</output></main>;
+  if (location.pathname === '/review') return <main className="app-shell"><button type="button" onClick={() => setReviewProject('other-project')}>切换项目</button><ReviewPanel projectId={reviewProject} turn={reviewSummaryFixture.turn} loading={false} error="" onRefresh={() => setReviewResult('refreshed')} onUpdated={() => setReviewResult('updated')} /><output data-testid="review-result">{reviewResult}</output></main>;
   if (location.pathname === '/platform') return <main className="app-shell"><button type="button" onClick={() => setPlatformOpen(true)}>打开入口设置</button><PlatformCenter dark={false} launchDialog={platformOpen ? launchDialog : undefined} onClose={() => setPlatformOpen(false)} /></main>;
   return <main className="app-shell" data-theme={dark ? 'dark' : 'light'}>
     {location.pathname === '/runner' ? <SecurityRunnerSettings executionMode="project-isolated" /> : <>
@@ -55,7 +55,7 @@ function App() {
       onOpenSidebar={() => setPageAction('settings')} onOpenApp={app => setPageAction(app.key)} onCloseApp={() => setPageAction('close')}
       onToggleTheme={() => setDark(value => !value)} onOpenChat={() => setPageAction('chat')} />
     <output data-testid="navigation-action">{pageAction}</output>
-    <OwnerAccountSettings username="owner" />
+    <OwnerAccountSettings user={{ userId:"owner", username:"owner", provider:"local-owner" }} />
     <ExtensionSettingsSummary kind="plugin" id="sample" displayPath="/project/.pi/plugins/sample" description="验证插件" skills={['inspect']} />
     </>}
   </main>;
@@ -73,9 +73,11 @@ try {
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
   const executablePath = verificationBrowserExecutable();
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 390, height: 844 } });
   await context.route("**/api/apps/activity", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
   const reviewActions = [];
+  await context.route(url => url.pathname === "/api/review" && url.searchParams.get("source") === "git", route =>
+    route.fulfill({ json: { ...reviewSummaryFixture, turn: undefined } }));
   await context.route("**/api/review/turn-diff**", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
     path: "src/a.ts", truncated: false, content: "@@ -1,1 +1,2 @@\n-old value\n+new value\n+second line"
   }) }));
@@ -98,7 +100,13 @@ try {
     }) });
   });
   let sessionReads = 0;
-  let ownerSessions = [{ id: "current", createdAt: 1794100000000 }];
+  const ownerSession = (index = 0) => {
+    const createdAt = 1794100000000 - index * 60000;
+    return { id: index === 0 ? "current" : `session-${index}`, createdAt,
+      lastActiveAt: createdAt + 1000, expiresAt: createdAt + 86_400_000, ipAddress: "",
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0.0.0" };
+  };
+  let ownerSessions = [ownerSession()];
   let runnerStatusReads = 0, runnerConfigPosts = 0, runnerCheckPosts = 0, runnerConfig;
   await context.route("**/api/auth/sessions", route => {
     sessionReads++;
@@ -125,6 +133,9 @@ try {
     runnerCheckPosts++;
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ready: false, stage: "runtime", message: "WSL 环境尚未准备。启用 WSL 2 后重新准备并检测。" }) });
   });
+  await verifyReviewControls(context, origin, report, reviewActions);
+  console.log("Review controls verified: view per-session changes, request Git on demand, and clear stale project state.");
+  if (process.env.PINORY_VERIFY_REVIEW_ONLY !== "1") {
   const runnerPage = await context.newPage();
   runnerPage.on("pageerror", error => report.errors.push(error.message));
   await runnerPage.goto(origin + "/runner");
@@ -145,7 +156,8 @@ try {
   const page = await context.newPage();
   page.on("pageerror", error => report.errors.push(error.message));
   await page.goto(origin);
-  await page.getByRole("heading", { name: "本机账号", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "账户", exact: true }).waitFor();
+  await page.getByText("当前登录", { exact: true }).waitFor();
   assert.equal(sessionReads, 1, "Mount should fetch the session list once");
   const sessionList = page.locator(".account-session-list");
   assert.ok(await sessionList.evaluate(element => element.getBoundingClientRect().height <= 120), "Device list should stay compact");
@@ -160,15 +172,15 @@ try {
     await page.getByRole("button", { name: "刷新登录记录" }).click();
     await response;
   };
-  ownerSessions = Array.from({ length: 5 }, (_, index) => ({ id: index === 0 ? "current" : `session-${index}`, createdAt: 1794100000000 - index * 60000 }));
+  ownerSessions = Array.from({ length: 5 }, (_, index) => ownerSession(index));
   await refreshOwnerSessions();
   assert.equal(await sessionList.evaluate(element => element.classList.contains("account-session-list-scrollable")), false, "Five sessions should not enable scrolling");
   assert.equal(await sessionList.evaluate(element => element.scrollHeight === element.clientHeight), true, "Five sessions should fit without an internal scrollbar");
-  ownerSessions = [...ownerSessions, { id: "session-5", createdAt: 1794100000000 - 5 * 60000 }];
+  ownerSessions = [...ownerSessions, ownerSession(5)];
   await refreshOwnerSessions();
   assert.equal(await sessionList.evaluate(element => element.classList.contains("account-session-list-scrollable")), true, "More than five sessions should enable internal scrolling");
   assert.equal(await sessionList.evaluate(element => element.scrollHeight > element.clientHeight && element.clientHeight <= 300), true, "Long device lists should scroll within the bounded list");
-  ownerSessions = [{ id: "current", createdAt: 1794100000000 }];
+  ownerSessions = [ownerSession()];
   await refreshOwnerSessions();
 
   const actionTrigger = page.getByRole("button", { name: "应用操作" });
@@ -245,41 +257,6 @@ try {
   assert.deepEqual(report.errors, []);
   await userInputPage.close();
 
-  const reviewPage = await context.newPage();
-  reviewPage.on("pageerror", error => report.errors.push(error.message));
-  await reviewPage.goto(origin + "/review");
-  const reviewPanel = reviewPage.getByRole("region", { name: "文件改动审核" });
-  await reviewPanel.getByText("本轮", { exact: false }).waitFor();
-  await reviewPanel.getByRole("button", { name: /src\/a\.ts/ }).click();
-  await reviewPanel.getByText("+new value", { exact: true }).waitFor();
-  await reviewPanel.getByRole("tab", { name: /工作区/ }).click();
-  const gitRow = reviewPanel.locator(".review-file-row").filter({ hasText: "src/a.ts" });
-  await gitRow.getByRole("button", { name: /src\/a\.ts/ }).click();
-  await reviewPanel.getByText("已截断", { exact: true }).waitFor();
-  await gitRow.hover();
-  await gitRow.locator('button[title="暂存文件"]').click();
-  await reviewPage.getByTestId("review-result").getByText("updated").waitFor();
-  assert.deepEqual(reviewActions[0], { projectId: "project", action: "stage", path: "src/a.ts" });
-  await gitRow.hover();
-  await gitRow.locator('button[title="取消暂存"]').click();
-  await reviewPage.waitForFunction(() => document.querySelector('[data-testid="review-result"]')?.textContent === "updated" && document.querySelector('.review-file-row button[title="暂存文件"]'));
-  assert.deepEqual(reviewActions[1], { projectId: "project", action: "unstage", path: "src/a.ts" });
-  let revertDialog;
-  reviewPage.once("dialog", dialog => { revertDialog = dialog; void dialog.accept(); });
-  await gitRow.hover();
-  await gitRow.locator('button[title="放弃文件改动"]').click();
-  await reviewPage.waitForFunction(() => document.querySelectorAll(".review-file-row").length === 1);
-  assert.deepEqual(reviewActions[2], { projectId: "project", action: "revert", path: "src/a.ts" });
-  await reviewPanel.getByRole("button", { name: "刷新改动" }).click();
-  assert.equal(await reviewPage.getByTestId("review-result").innerText(), "refreshed");
-  await reviewPanel.getByRole("tab", { name: /本轮/ }).click();
-  await reviewPanel.getByRole("button", { name: /src\/a\.ts/ }).click();
-  await reviewPanel.getByText("+new value", { exact: true }).waitFor();
-  await reviewPage.getByRole("button", { name: "切换项目" }).click();
-  assert.equal(await reviewPanel.getByText("+new value", { exact: true }).count(), 0, "A project switch must synchronously clear the old project's diff");
-  assert.deepEqual(report.errors, []);
-  await reviewPage.close();
-
   const platformPage = await context.newPage();
   platformPage.on("pageerror", error => report.errors.push(error.message));
   await platformPage.goto(origin + "/platform");
@@ -299,6 +276,8 @@ try {
   assert.deepEqual(report.errors, []);
   await platformPage.close();
   // Delegation uses the actual Pi -> React flow in verify-process-presentation.mjs --cooperation.
+  console.log("React controls verified: runner setup, menus, credential approval, PWA launch options, owner sessions and mobile layout.");
+  }
   report.passed = true;
   await context.close();
 } finally {
@@ -307,4 +286,50 @@ try {
   rmSync(fixtureRoot, { recursive: true, force: true });
   writeFileSync(join(reportRoot, "react-controls.json"), JSON.stringify(report, null, 2));
 }
-console.log("React controls verified: runner setup, menus, credential approval, PWA launch options, owner sessions and mobile layout.");
+async function verifyReviewControls(context, origin, report, reviewActions) {
+  const page = await context.newPage();
+  page.on("pageerror", error => report.errors.push(error.message));
+  let gitReads = 0;
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/review" && url.searchParams.get("source") === "git") gitReads++;
+  });
+  await page.goto(origin + "/review");
+  const panel = page.getByRole("region", { name: "文件改动审核" });
+  const openTurnDiff = async () => {
+    await panel.getByRole("button", { name: /src\/a\.ts/ }).click();
+    await panel.getByText("+new value", { exact: true }).waitFor();
+  };
+  await openTurnDiff();
+  assert.equal(gitReads, 0, "Viewing a conversation's changes must not query Git");
+  await panel.getByRole("tab", { name: /工作区/ }).click();
+  const row = panel.locator(".review-file-row").filter({ hasText: "src/a.ts" });
+  await row.getByRole("button", { name: /src\/a\.ts/ }).click();
+  await panel.getByText("已截断", { exact: true }).waitFor();
+  assert.equal(gitReads, 1);
+  await row.hover();
+  await row.locator('button[title="暂存文件"]').click();
+  await page.getByTestId("review-result").getByText("updated").waitFor();
+  assert.deepEqual(reviewActions[0], { projectId: "project", action: "stage", path: "src/a.ts" });
+  await row.hover();
+  await row.locator('button[title="取消暂存"]').click();
+  await row.locator('button[title="暂存文件"]').waitFor({ state: "attached" });
+  assert.deepEqual(reviewActions[1], { projectId: "project", action: "unstage", path: "src/a.ts" });
+  page.once("dialog", dialog => { void dialog.accept(); });
+  await row.hover();
+  await row.locator('button[title="放弃文件改动"]').click();
+  await row.waitFor({ state: "detached" });
+  assert.deepEqual(reviewActions[2], { projectId: "project", action: "revert", path: "src/a.ts" });
+  const gitRefresh = page.waitForResponse(response => new URL(response.url()).searchParams.get("source") === "git");
+  await panel.getByRole("button", { name: "刷新改动" }).click();
+  await gitRefresh;
+  assert.equal(gitReads, 2);
+  await panel.getByRole("tab", { name: /本轮/ }).click();
+  await panel.getByRole("button", { name: "刷新改动" }).click();
+  assert.equal(await page.getByTestId("review-result").innerText(), "refreshed");
+  await openTurnDiff();
+  await page.getByRole("button", { name: "切换项目" }).click();
+  assert.equal(await panel.getByText("+new value", { exact: true }).count(), 0, "A project switch must synchronously clear the old project's diff");
+  assert.deepEqual(report.errors, []);
+  await page.close();
+}

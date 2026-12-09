@@ -1,5 +1,8 @@
-import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { currentInterfaceText, useUiText } from "../app/interface-messages";
+import type { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
+import { useCallback, useContext, useEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import { Maximize, Minimize } from "lucide-react";
 import { z } from "zod/v4";
 import { renderAppResource, renderAppRuntimeProbe } from "../../shared/app-resource";
 import type { AppConnection, AppHostEvent, AppFileDelivery, AppFileHandoffOpen, AppPresentation, AppRuntimeDeclaration, AppRuntimeSnapshot, AppSharePrompt, AppDocumentOpen } from "../../shared/apps";
@@ -16,8 +19,12 @@ import { observeLayout } from "../app/observe-layout";
 import { createAppRuntimeLifecycle, type AppRuntimeLifecycleContext, type AppRuntimePauseReason } from "../../../resources/extension-runtime/app-runtime-lifecycle";
 import { defaultAppCallTimeoutMs } from "../../../resources/extension-runtime/app-operation";
 import { createHostThemeContext, type HostThemeContext } from "../../../resources/extension-runtime/app-theme";
+import { WorkspaceAppAppearance } from "./workspace-appearance";
+import { currentInterfaceLanguage, useInterfaceLanguage } from "../app/interface-language";
+import { WorkspaceWindowAppControls } from "./WorkspaceDesktopWindow";
 
 type ReactAppHostProps = {
+  displayName?: string;
   connection: AppConnection;
   projectId: string;
   projectPath: string;
@@ -60,7 +67,7 @@ type ReactAppHostProps = {
   onDetails?: (message?: string) => void;
   onOpenTarget?: (target: AppOpenTarget) => Promise<void>;
   onOpenAgent?: (sessionId?: string, agentId?: string) => Promise<void>;
-  onOpenDocument?: (file: AppDocumentOpen, signal: AbortSignal) => Promise<unknown>;
+  onOpenDocument?: (file: AppDocumentOpen, signal: AbortSignal, ownPreviewKey?:string) => Promise<unknown>;
   onOpenFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>;
   onRequestDisplayMode?: (mode: "inline" | "fullscreen") => Promise<"inline" | "fullscreen">;
 };
@@ -74,6 +81,7 @@ type CapabilityResponse = PlatformCapabilities;
  * existing host; only the lifecycle owner and rendering layer change.
  */
 export function ReactAppHost(props: ReactAppHostProps) {
+  const text = useUiText();
   const { connection: initialConnection, projectId,
     dark = false, active = true, transition, onReady, onCompose, onInvalidated, onDetails, onOpenTarget } = props;
   const frame = useRef<HTMLIFrameElement>(null);
@@ -84,7 +92,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
   const controller = useRef<AbortController | undefined>(undefined);
   const bridge = useRef<AppBridge | undefined>(undefined);
   const fileSignal = useRef<AbortSignal | undefined>(undefined);
-  const fileApi = useRef<(body: Record<string, unknown>) => Promise<any>>(async () => { throw new Error("应用尚未就绪"); });
+  const fileApi = useRef<(body: Record<string, unknown>) => Promise<any>>(async () => { throw new Error(currentInterfaceText()("appNotReady")); });
   const stableFileApi = useCallback((body: Record<string, unknown>) => fileApi.current(body), []);
   const refreshHostContext = useRef<(() => void) | undefined>(undefined);
   const deliverFiles = useRef<(() => void) | undefined>(undefined);
@@ -96,10 +104,16 @@ export function ReactAppHost(props: ReactAppHostProps) {
   const mounted = useRef(false);
   const latest = useRef(props);
   const appTheme = useRef<{ key: string; context: HostThemeContext } | null>(null);
+  const appearance = useContext(WorkspaceAppAppearance);
+  const interfaceLanguage = useInterfaceLanguage();
+  const windowControls = useContext(WorkspaceWindowAppControls);
+  const currentAppearance = useRef(appearance);
+  currentAppearance.current = appearance;
   latest.current = props;
   const callbacks = useRef({ onReady, onCompose, onInvalidated, onDetails, onOpenTarget });
   const [status, setStatus] = useState<"starting" | "running" | "reconnecting" | "failed">("starting");
   const [dataLoading, setDataLoading] = useState(false);
+  const [dependencyPhase, setDependencyPhase] = useState<"approval" | "offline" | "online">();
   const [error, setError] = useState("");
   const [interfaceError, setInterfaceError] = useState("");
   const [invalidated, setInvalidated] = useState(false);
@@ -116,11 +130,12 @@ export function ReactAppHost(props: ReactAppHostProps) {
   const showMobileControls = active && (props.exclusive === true || props.platform === "mobile" && props.mobileImmersive === true && props.presentation?.mobile === "mobile-immersive");
   const showImmersiveEntry = !props.exclusive && props.platform === "mobile" && !props.mobileImmersive && props.presentation?.mobile === "mobile-immersive"
     && active && !props.unavailable && Boolean(props.onRequestDisplayMode);
-  const browserFullscreenAvailable = showMobileControls && props.presentation?.browserFullscreen === "optional" && document.fullscreenEnabled === true;
+  const browserFullscreenAvailable = active && (showMobileControls || windowControls !== null) &&
+    props.presentation?.browserFullscreen === "optional" && document.fullscreenEnabled === true;
   const exitBrowserFullscreen = async () => {
     if (document.fullscreenElement !== hostSurface.current) return;
     try { await document.exitFullscreen(); }
-    catch { setFullscreenError("无法退出浏览器全屏，请使用浏览器的退出全屏操作。"); }
+    catch { setFullscreenError(text("browserFullscreenExitFailed")); }
   };
   const toggleBrowserFullscreen = async () => {
     if (!browserFullscreenAvailable || !hostSurface.current) return;
@@ -128,7 +143,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
     try {
       if (document.fullscreenElement === hostSurface.current) await document.exitFullscreen();
       else await hostSurface.current.requestFullscreen();
-    } catch { setFullscreenError("浏览器未允许全屏，应用仍可继续使用。"); }
+    } catch { setFullscreenError(text("browserFullscreenDenied")); }
   };
   const updateSafeFrame = () => {
     const p = latest.current;
@@ -175,7 +190,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
     const wantsTheme = declarations?.required?.includes("theme") === true || declarations?.optional?.includes("theme") === true;
     const theme = p.dark ? "dark" : "light";
     const themeKey = `${theme}:${p.themeRevision ?? 0}`;
-    if (wantsTheme && appTheme.current?.key !== themeKey) {
+    if (wantsTheme && !currentAppearance.current && appTheme.current?.key !== themeKey) {
       const root = document.querySelector<HTMLElement>(".app-shell") ?? document.documentElement;
       const computed = getComputedStyle(root);
       appTheme.current = {
@@ -188,9 +203,9 @@ export function ReactAppHost(props: ReactAppHostProps) {
     const availableDisplayModes = p.exclusive && p.platform === "mobile" ? ["fullscreen"] : p.platform === "mobile" && p.presentation?.mobile === "mobile-immersive" ? ["inline", "fullscreen"] : ["inline"];
     const context = lifecycleContext();
     return {
-      ...(wantsTheme ? appTheme.current?.context : {}),
+      ...(wantsTheme ? currentAppearance.current ?? appTheme.current?.context : {}),
       platform: p.platform === "mobile" ? "mobile" as const : "desktop" as const,
-      displayMode, availableDisplayModes, locale: "zh-CN",
+      displayMode, availableDisplayModes, locale: currentInterfaceLanguage(),
       safeAreaInsets: context.viewport?.safeArea,
       pinory: JSON.parse(JSON.stringify({
         project: { id: p.projectId, path: p.projectPath }, packageId: connection.current.definition.packageId,
@@ -215,7 +230,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
     callbacks.current = { onReady, onCompose, onInvalidated, onDetails, onOpenTarget };
   }, [onReady, onCompose, onInvalidated, onDetails, onOpenTarget]);
 
-  useEffect(() => { refreshHostContext.current?.(); }, [props.dark, props.themeRevision, props.active, props.overlayOpen, props.menuOpen, props.navigation, props.refreshKey,
+  useEffect(() => { refreshHostContext.current?.(); }, [appearance, interfaceLanguage, props.dark, props.themeRevision, props.active, props.overlayOpen, props.menuOpen, props.navigation, props.refreshKey,
     props.agentId, props.sessionId, props.sessionPending, props.platform, props.presentation, props.mobileImmersive, props.projectPath]);
   useEffect(() => { deliverFiles.current?.(); }, [props.fileDeliveries]);
   useEffect(() => { updateSafeFrame(); requestAnimationFrame(() => refreshHostContext.current?.()); }, [props.presentation?.layout, showMobileControls]);
@@ -283,7 +298,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
               : { method: "pinory/file-receive", params: { handoffId: delivery.handoffId } }, z.object({}), { signal: requestSignal, timeout: defaultAppCallTimeoutMs });
             delivery.complete();
           } catch (caught) {
-            delivery.complete(new Error((caught as { code?: number })?.code === -32601 ? "此应用暂不支持接收文件，请选择其它应用"
+            delivery.complete(new Error((caught as { code?: number })?.code === -32601 ? currentInterfaceText()("appCannotReceiveFiles")
               : caught instanceof Error ? caught.message : String(caught)));
           }
         }).finally(() => scheduledFiles.delete(delivery.handoffId));
@@ -313,7 +328,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
       runtimeState.current = "failed";
       runtimeLifecycle.fail(failure);
       latest.current.onStartupError?.(failure.message);
-      fileBridgeError = new Error("目标应用打开失败：" + failure.message);
+      fileBridgeError = new Error(currentInterfaceText()("openTargetAppFailed", { detail: failure.message }));
       flushFileDeliveries();
     };
     const lifecycleTypes = ["ready", "pause", "resume", "visibilitychange", "resize", "orientationchange", "fullscreenchange", "closeRequested", "closed", "error"] as const;
@@ -365,7 +380,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
       if (!latest.current.dirty) await teardownRuntime();
     };
     const chooseFile = async (mode: "open" | "save", args: Record<string, unknown>, requestSignal: AbortSignal) => {
-      if (fileSignal.current) throw new Error("请先完成当前文件操作");
+      if (fileSignal.current) throw new Error(currentInterfaceText()("finishCurrentFileAction"));
       await exitBrowserFullscreen();
       requestSignal.throwIfAborted();
       return new Promise<unknown>(resolve => {
@@ -445,7 +460,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
             if (replacement.definition.key !== previous.definition.key ||
               previous.revision !== undefined && replacement.revision !== previous.revision ||
               replacement.sourceUrl !== previous.sourceUrl || replacement.assetUrl !== previous.assetUrl) {
-              release(); invalidate("应用已更新，请重载后继续"); return false;
+              release(); invalidate(currentInterfaceText()("appUpdateNeedsReload")); return false;
             }
             connection.current = replacement;
             bindBackHandler();
@@ -495,9 +510,10 @@ export function ReactAppHost(props: ReactAppHostProps) {
     };
 
     const notify = async (event: AppHostEvent) => {
+      if (event.type === "dependency-preparation") { setDependencyPhase(event.phase); return; }
       if (!bridge.current) return;
       if (event.type === "invalidated") {
-        if (!latest.current.transition) void recoverAppConnection("正在恢复应用连接…");
+        if (!latest.current.transition) void recoverAppConnection(currentInterfaceText()("reconnectingApp"));
       } else if (event.type === "notification") {
         await bridge.current.notification(event.notification as never);
       } else if (event.type === "agent-work") {
@@ -534,6 +550,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
       while (!signal.aborted && !invalidated && !expectedInvalidation) {
         const stream = new AbortController();
         eventStream.current = stream;
+        setDependencyPhase(undefined);
         const streamToken = connection.current.token;
         let connectedAt: number | undefined;
         try {
@@ -579,29 +596,35 @@ export function ReactAppHost(props: ReactAppHostProps) {
       }
     };
 
+    const loadResource = async (startup: AppConnection["startup"]): Promise<ResourceResponse> => {
+      const { connection: mode, uiSource, resourceUri } = connection.current.definition;
+      if (mode !== "page" && uiSource !== "entry") {
+        return request("mcp", { method: "resources/read", params: { uri: resourceUri } }) as Promise<ResourceResponse>;
+      }
+      const html = startup?.html ?? String((await request("platform", { action: "page" })).html ?? "");
+      return { contents: [{ mimeType: "text/html;profile=mcp-app", text: html }] };
+    };
+
     const mount = async () => {
       try {
         const startup = connection.current.startup;
         delete connection.current.startup;
-        const [baseCapabilities, resource] = await Promise.all([
-          startup?.capabilities ?? request("platform", { action: "capabilities" }),
-          connection.current.definition.connection === "page" || connection.current.definition.uiSource === "entry"
-            ? startup?.html !== undefined
-              ? { contents: [{ mimeType: "text/html;profile=mcp-app", text: startup.html }] }
-              : request("platform", { action: "page" }).then(value => ({ contents: [{ mimeType: "text/html;profile=mcp-app", text: String(value.html ?? "") }] }))
-            : request("mcp", { method: "resources/read", params: { uri: connection.current.definition.resourceUri } }) as Promise<ResourceResponse>,
-        ]) as [CapabilityResponse, ResourceResponse];
+        const [baseCapabilities, resource, { AppBridge, PostMessageTransport }] = await Promise.all([
+          startup?.capabilities ?? request("platform", { action: "capabilities" }) as Promise<CapabilityResponse>,
+          loadResource(startup),
+          import("@modelcontextprotocol/ext-apps/app-bridge"),
+        ]);
         signal.throwIfAborted();
         const available = browserCapabilities(baseCapabilities);
         for (const name of connection.current.definition.hostCapabilities?.required ?? []) {
           if (!available.capabilities[name].available) {
-            throw new Error(`此应用需要 ${name}：${available.capabilities[name].reason ?? "当前不可用"}`);
+            throw new Error(currentInterfaceText()("appRequiresCapability", { name, reason: available.capabilities[name].reason ?? currentInterfaceText()("appCapabilityUnavailable") }));
           }
         }
         capabilities.current = available;
 
         const content = resource.contents.find(item => item.mimeType === "text/html;profile=mcp-app" && typeof item.text === "string");
-        if (!content?.text || !frame.current) throw new Error("应用界面资源不是有效的 HTML");
+        if (!content?.text || !frame.current) throw new Error(currentInterfaceText()("appUiInvalid"));
 
         const runtime = connection.current.definition.runtime;
         if (runtime) {
@@ -620,11 +643,11 @@ export function ReactAppHost(props: ReactAppHostProps) {
               if (event.source !== frame.current?.contentWindow) return;
               const data = event.data as { type?: unknown; token?: unknown; snapshot?: unknown } | null;
               if (data?.type !== "pinory:runtime-probe" || data.token !== token) return;
-              if (!isAppRuntimeSnapshot(data.snapshot)) return finish(new Error("应用运行能力探测返回了无效结果"));
+              if (!isAppRuntimeSnapshot(data.snapshot)) return finish(new Error(currentInterfaceText()("appProbeInvalid")));
               finish(undefined, data.snapshot);
             };
-            const aborted = () => finish(new Error("应用启动已取消"));
-            const timer = setTimeout(() => finish(new Error("应用运行能力探测超时")), 5000);
+            const aborted = () => finish(new Error(currentInterfaceText()("appStartupCancelled")));
+            const timer = setTimeout(() => finish(new Error(currentInterfaceText()("appProbeTimedOut"))), 5000);
             window.addEventListener("message", receive);
             signal.addEventListener("abort", aborted, { once: true });
             frame.current!.srcdoc = renderAppRuntimeProbe(
@@ -639,7 +662,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
           const missing = missingRequiredRuntimeCapabilities(runtime, snapshot);
           if (missing.length) {
             frame.current.srcdoc = "<!doctype html><meta charset=\"utf-8\"><title>Runtime unavailable</title>";
-            throw new Error(`此应用需要以下运行能力：${missing.map(({ capability, state }) => `${capability}${state.reason ? `（${state.reason}）` : ""}`).join("、")}`);
+            throw new Error(currentInterfaceText()("appRequiresRuntimeCapabilities", { capabilities: missing.map(({ capability, state }) => state.reason ? `${capability} (${state.reason})` : capability).join(", ") }));
           }
         }
 
@@ -647,7 +670,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
         nextBridge.onmessage = async (params, extra) => {
           const text = params.content.map(item => item.type === "text" ? item.text : item.type === "resource_link" ? item.uri : "").filter(Boolean).join("\n");
           const current = latest.current;
-          const work = await request("agent", { text, sessionId: current.sessionId, createSession: current.sessionPending === true || !current.sessionId }, extra.mcpReq.signal);
+          const work = await request("agent", { text, agentId: current.agentId, sessionId: current.sessionId, createSession: current.sessionPending === true || !current.sessionId }, extra.mcpReq.signal);
           return { _meta: { "pinory/requestId": (work as { id?: string }).id, "pinory/sessionId": (work as { sessionId?: string }).sessionId } };
         };
         nextBridge.onreadresource = (params, extra) => request("mcp", { method: "resources/read", params }, extra.mcpReq.signal) as never;
@@ -658,16 +681,16 @@ export function ReactAppHost(props: ReactAppHostProps) {
           const result = (value: unknown) => ({ content: [], structuredContent: value });
           if (params.name === "pinory.platform.capabilities") return result(browserCapabilities(await request("platform", { action: "capabilities" }, requestSignal) as PlatformCapabilities));
           if (params.name === "pinory.runtime.capabilities") {
-            if (!runtimeSnapshot.current) throw new Error("此 App 未声明 runtime 1.1，无法查询运行能力");
+            if (!runtimeSnapshot.current) throw new Error(currentInterfaceText()("appRuntimeNotDeclared"));
             return result(runtimeSnapshot.current);
           }
           if (params.name === "pinory.navigation.backState") { setAppBackState(connection.current.token, args.canGoBack === true); return result({}); }
           if (params.name === "pinory.navigation.open") {
-            if (!latest.current.onOpenTarget) throw new Error("此界面不能打开其它应用");
+            if (!latest.current.onOpenTarget) throw new Error(currentInterfaceText()("appCannotOpenApps"));
             await latest.current.onOpenTarget(args as AppOpenTarget); return result({});
           }
           if (params.name === "pinory.navigation.agent") {
-            if (!latest.current.onOpenAgent) throw new Error("此界面不能打开 Agent");
+            if (!latest.current.onOpenAgent) throw new Error(currentInterfaceText()("appCannotOpenAgent"));
             await exitBrowserFullscreen();
             await latest.current.onOpenAgent(typeof args.sessionId === "string" ? args.sessionId : undefined, typeof args.agentId === "string" ? args.agentId : undefined); return result({});
           }
@@ -677,15 +700,19 @@ export function ReactAppHost(props: ReactAppHostProps) {
             if (params.name !== "pinory.launch.get") setLaunchDialog({ launch: launch as never, action: params.name === "pinory.launch.install" ? "install" : "share" });
             return result(launch);
           }
-          if (params.name === "pinory.files.openDocument") {
-            if (!latest.current.onOpenDocument) throw new Error("此界面不能打开文件");
+          if (params.name === "pinory.files.openDocument" || params.name === "pinory.files.preview") {
+            if (!latest.current.onOpenDocument) throw new Error(currentInterfaceText()("appCannotOpenFiles"));
             const file = await request("platform", { action: "files", operation: "inspect", path: args.path }, requestSignal);
             return result(await latest.current.onOpenDocument({ ...file, fragment: typeof args.fragment === "string" ? args.fragment : undefined,
-              line: typeof args.line === "number" ? args.line : undefined, chooseApp: args.chooseApp === true } as AppDocumentOpen, requestSignal));
+              line: typeof args.line === "number" ? args.line : undefined, chooseApp: args.chooseApp === true,
+              intent: params.name === "pinory.files.preview" ? "preview" : "open",
+              sourceConnection:connection.current.token, siteEntry:typeof args.siteEntry === "string" ? args.siteEntry : undefined,
+              placement: args.placement==="workspace" || args.placement==="auxiliary" ? args.placement : undefined } as AppDocumentOpen, requestSignal,
+              params.name === "pinory.files.preview" && args.handler==="self" ? connection.current.definition.key : undefined));
           }
           if (params.name === "pinory.files.save" && args.file && typeof args.file === "object" && typeof (args.file as { path?: unknown }).path === "string") {
             const file = args.file as { path: string; version?: string; contentBase64?: string };
-            if (!file.version) throw new Error("保存原件需要读取时的版本；新文件请使用另存为");
+            if (!file.version) throw new Error(currentInterfaceText()("appSaveNeedsVersion"));
             return result(await request("platform", { action: "files", operation: "save", path: file.path, contentBase64: file.contentBase64, expectedVersion: file.version }, requestSignal));
           }
           if (["pinory.files.open", "pinory.files.save", "pinory.files.saveAs"].includes(params.name)) {
@@ -693,6 +720,9 @@ export function ReactAppHost(props: ReactAppHostProps) {
           }
           if (params.name === "pinory.files.read") return result(await request("platform", { action: "files", operation: "read", path: args.path }, requestSignal));
           if (params.name === "pinory.files.locations") return result(await request("platform", { action: "files", operation: "locations" }, requestSignal));
+          if (params.name === "pinory.delivery.schedule") {
+            return result(await request("platform", { action: "delivery.schedule", input: args }, requestSignal));
+          }
           if (["pinory.collaboration.start", "pinory.collaboration.read", "pinory.collaboration.dispatch", "pinory.collaboration.wait", "pinory.collaboration.cancel"].includes(params.name)) {
             return result(await request("platform", { ...args, action: params.name.slice(7) }, requestSignal));
           }
@@ -704,7 +734,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
             latest.current.onCompose?.(args.text); return { content: [] };
           }
           if (params.name === "pinory.view.close") {
-            if (latest.current.exclusive) throw new Error("独占模式中不能关闭当前应用");
+            if (latest.current.exclusive) throw new Error(currentInterfaceText()("cannotCloseExclusiveApp"));
             await exitBrowserFullscreen();
             if (!latest.current.dirty) await requestClose("app");
             latest.current.onClose?.();
@@ -713,15 +743,17 @@ export function ReactAppHost(props: ReactAppHostProps) {
           }
           if (params.name === "pinory.agent.start" || params.name === "pinory.agent.capture") {
             const p = latest.current;
+            const capture = params.name === "pinory.agent.capture";
             const target = args.session as { mode?: string } | undefined;
-            if (target?.mode === "current" && !p.sessionId) throw new Error("请先选择目标会话");
-            const destination = typeof args.originId === "string" ? {} : p.exclusive || target?.mode === "current"
+            const useCurrent = p.exclusive || target?.mode === "current" || (capture && target === undefined);
+            if (useCurrent && !p.sessionId) throw new Error(currentInterfaceText()("chooseTargetConversation"));
+            const destination = useCurrent
               ? { agentId: p.agentId, sessionId: p.sessionId || undefined, createSession: p.sessionPending === true }
               : { session: target ?? { mode: "app", key: "default" } };
-            return result(await request("agent", { ...args, session: undefined, ...destination, capture: params.name === "pinory.agent.capture" }, extra.mcpReq.signal));
+            return result(await request("agent", { ...args, session: undefined, ...destination, capture }, extra.mcpReq.signal));
           }
           if (params.name === "pinory.fileHandoff.share") {
-            if (!latest.current.onShareFile) throw new Error("此界面不能发送文件到其它应用");
+            if (!latest.current.onShareFile) throw new Error(currentInterfaceText()("appCannotShareToApps"));
             const raw = args.file;
             if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid file share request");
             const file = raw as Record<string, unknown>;
@@ -734,7 +766,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
             const promptFile = { name: file.name, mimeType: typeof file.mimeType === "string" ? file.mimeType : "application/octet-stream",
               ...(typeof file.size === "number" && Number.isFinite(file.size) && file.size >= 0 ? { size: file.size } : {}) };
             const onShareFile = latest.current.onShareFile;
-            if (!onShareFile) throw new Error("此界面不能发送共享文件");
+            if (!onShareFile) throw new Error(currentInterfaceText()("appCannotShareFiles"));
             const targetKey = await new Promise<string | null>(resolve => {
               let settled = false;
               const finish = (value: string | null) => {
@@ -749,7 +781,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
                 targets: targetsResult.targets, resolve: finish });
             });
             if (!targetKey) return result({ cancelled: true });
-            if (!latest.current.onOpenFileHandoff) throw new Error("宿主暂不支持打开分享文件");
+            if (!latest.current.onOpenFileHandoff) throw new Error(currentInterfaceText()("hostCannotOpenSharedFile"));
             const handoff = await request("file-handoff", { action: "open", origin, name: file.name,
               ...(file.mimeType === undefined ? {} : { mimeType: file.mimeType }),
               ...(origin === "project" ? { path: file.path } : { contentBase64: file.contentBase64 }), targetKey }, requestSignal);
@@ -817,7 +849,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
           // The HTML may load even when its JavaScript fails before SDK initialization.
           // Bound that wait without retrying the App or starting its backend eagerly.
           initializationTimer = setTimeout(() => {
-            fail(new Error("应用界面未在 30 秒内完成初始化，可能发生了前端错误。请重载应用后重试。"));
+            fail(new Error(currentInterfaceText()("appInitializationTimeout")));
             if (bridge.current === nextBridge) bridge.current = undefined;
             void nextBridge.close();
           }, 30_000);
@@ -843,9 +875,9 @@ export function ReactAppHost(props: ReactAppHostProps) {
       clearInitializationTimer();
       eventStream.current?.abort();
       abort.abort();
-      for (const delivery of [...(latest.current.fileDeliveries ?? [])]) delivery.complete(new Error("目标应用已关闭，文件未交付"));
+      for (const delivery of [...(latest.current.fileDeliveries ?? [])]) delivery.complete(new Error(currentInterfaceText()("appClosedBeforeDelivery")));
       removeBackHandler?.();
-      fileApi.current = async () => { throw new Error("应用已关闭"); };
+      fileApi.current = async () => { throw new Error(currentInterfaceText()("appAlreadyClosed")); };
       deliverFiles.current = undefined;
       closeFromHost.current = undefined;
       showLaunch.current = undefined;
@@ -859,16 +891,17 @@ export function ReactAppHost(props: ReactAppHostProps) {
 
   return (
     <section ref={hostSurface} className={`app-host${dark ? " dark" : ""}${showMobileControls ? " mobile-app-immersive" : ""}`} style={{ width: "100%", height: "100%" }} aria-busy={Boolean(transition) || dataLoading || status === "starting" || status === "reconnecting"}>
-      {transition ? <span className="app-host-status" role="status">{transition === "reload" ? "正在重载应用…" : "正在刷新界面…"}</span>
-        : status === "starting" ? <span className="app-host-status" role="status">正在加载应用…</span>
-        : status === "reconnecting" ? <span className="app-host-status" role="status">正在恢复应用连接…</span>
-        : dataLoading && status !== "failed" && !error && !interfaceError && !props.operationError ? <span className="app-host-status" role="status">正在载入应用数据…</span>
+      {transition ? <span className="app-host-status" role="status">{transition === "reload" ? text("reloadingApp") : text("refreshingAppView")}</span>
+        : dependencyPhase && status !== "failed" && !error && !interfaceError && !props.operationError ? <span className="app-host-status" role="status">{text(dependencyPhase === "approval" ? "dependencyApproval" : dependencyPhase === "offline" ? "dependencyOffline" : "dependencyOnline")}</span>
+        : status === "starting" ? <span className="app-host-status" role="status">{text("loadingApp")}</span>
+        : status === "reconnecting" ? <span className="app-host-status" role="status">{text("reconnectingApp")}</span>
+        : dataLoading && status !== "failed" && !error && !interfaceError && !props.operationError ? <span className="app-host-status" role="status">{text("loadingAppData")}</span>
         : error || props.operationError || interfaceError ? <span className="app-host-error" role="status">
-          {props.operationError ? "应用操作失败" : invalidated ? "应用需要重载，页面内容已保留" : status === "failed" ? "应用启动失败" : interfaceError ? "应用部分功能不可用" : "应用操作失败"}
-          {(invalidated || status === "failed") && <button type="button" onClick={() => props.onReload?.()}>重载应用</button>}
-          <button type="button" onClick={() => onDetails?.(props.operationError || error || interfaceError)}>查看详情</button>
+          {props.operationError ? text("appOperationFailed") : invalidated ? text("appReloadKeepsPage") : status === "failed" ? text("appStartupFailed") : interfaceError ? text("appPartlyUnavailable") : text("appOperationFailed")}
+          {(invalidated || status === "failed") && <button type="button" onClick={() => props.onReload?.()}>{text("reloadApp")}</button>}
+          <button type="button" onClick={() => onDetails?.(props.operationError || error || interfaceError)}>{text("details")}</button>
         </span> : null}
-      {showImmersiveEntry && <button className="mobile-app-enter-immersive" type="button" aria-label="进入全屏" title="进入全屏" onClick={() => void props.onRequestDisplayMode?.("fullscreen")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg></button>}
+      {showImmersiveEntry && <button className="mobile-app-enter-immersive" type="button" aria-label={text("enterFullscreen")} title={text("enterFullscreen")} onClick={() => void props.onRequestDisplayMode?.("fullscreen")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg></button>}
       {showMobileControls && props.menuOpen && <div className="mobile-app-host-dismiss" aria-hidden="true" onPointerDown={event => { event.stopPropagation(); props.onMenuOpen?.(false); }} />}
       {showMobileControls && <MobileAppHostControls exclusive={props.exclusive} agentPanel={props.agentPanel} menuOpen={props.menuOpen === true}
         browserFullscreenAvailable={browserFullscreenAvailable} browserFullscreenActive={browserFullscreenActive} busy={transition !== undefined}
@@ -877,10 +910,16 @@ export function ReactAppHost(props: ReactAppHostProps) {
         onRefresh={() => props.onRefresh?.()} onClearSession={() => props.onClearSession?.()}
         onInstall={() => void showLaunch.current?.("install")} onBrowserFullscreen={() => void toggleBrowserFullscreen()}
         onClose={() => void closeFromHost.current?.()} />}
+      {windowControls && !showMobileControls && browserFullscreenAvailable && !browserFullscreenActive && createPortal(
+        <button className="topbar-icon-button" type="button" title={text("browserFullscreen")} aria-label={text("browserFullscreen")} onClick={() => void toggleBrowserFullscreen()}>
+          <Maximize size={16} aria-hidden="true" />
+        </button>, windowControls)}
+      {!showMobileControls && browserFullscreenActive && <button className="app-exit-browser-fullscreen" type="button"
+        onClick={() => void exitBrowserFullscreen()}><Minimize size={16} aria-hidden="true" />{text("exitFullscreen")}</button>}
       {fullscreenError && <span className="mobile-app-fullscreen-error" role="status">{fullscreenError}</span>}
-      <iframe ref={frame} className="app-host-frame" style={frameStyle} title={initialConnection.definition.label} sandbox="allow-scripts allow-forms allow-downloads" referrerPolicy="no-referrer" />
+      <iframe ref={frame} className="app-host-frame" style={frameStyle} title={props.displayName ?? initialConnection.definition.label} sandbox="allow-scripts allow-forms allow-downloads" referrerPolicy="no-referrer" />
       <AppFileDialog request={fileRequest} api={stableFileApi} />
-      {externalLink && <div className="dialog-backdrop" onClick={() => setExternalLink("")}><section className="dialog" role="dialog" aria-modal="true" onClick={event => event.stopPropagation()}><header className="dialog-header"><strong>打开外部链接</strong><button type="button" onClick={() => setExternalLink("")}>关闭</button></header><div className="dialog-body"><p>浏览器阻止了自动打开，请点击下面的链接继续。</p><a href={externalLink} target="_blank" rel="noopener noreferrer" onClick={() => setExternalLink("")}>打开链接</a></div></section></div>}
+      {externalLink && <div className="dialog-backdrop" onClick={() => setExternalLink("")}><section className="dialog" role="dialog" aria-modal="true" onClick={event => event.stopPropagation()}><header className="dialog-header"><strong>{text("openExternalLink")}</strong><button type="button" onClick={() => setExternalLink("")}>{text("closeAction")}</button></header><div className="dialog-body"><p>{text("externalLinkBlockedHint")}</p><a href={externalLink} target="_blank" rel="noopener noreferrer" onClick={() => setExternalLink("")}>{text("openLink")}</a></div></section></div>}
     </section>
   );
 }

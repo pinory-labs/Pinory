@@ -1,9 +1,10 @@
+import '../../tests/isolated-host.ts';
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { authorizeExecutionAsync, enforceExecution, enforceExecutionAsync, evaluateExecutionRequest, resolveExecutionContext, ExecutionPolicyError, extensionDataRoot, findDangerousCommandReason } from "./execution-policy.ts";
+import { authorizeExecutionAsync, authorizeNonInteractiveExecution, enforceExecution, enforceExecutionAsync, evaluateExecutionRequest, resolveExecutionContext, ExecutionPolicyError, extensionDataRoot, findDangerousCommandReason } from "./execution-policy.ts";
 import type { ProjectRuntimeSettings } from "./project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
 import { flushSecurityAuditLogs } from "./security/audit.ts";
@@ -70,12 +71,14 @@ test("local policy allows ordinary project commands", () => {
 
 test("the project Agent may edit project Pinory state, while extension-originated work cannot", () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-project-state-authority-"));
-  const target = join(projectDir, ".pi", "pinory", "project-state.json");
+  const target = join(projectDir, ".pi", "pinory", "app-launches.json");
   const settings = { ...baseSettings, executionMode: "project-isolated" as const, approvalMode: "trusted" as const };
   try {
     mkdirSync(dirname(target), { recursive: true });
     const directAgent = evaluateExecutionRequest({ projectDir, capability: "file-write", source: "pi", resource: target }, settings);
     assert.deepEqual(directAgent, { effect: "allow" });
+    assert.equal(evaluateExecutionRequest({ projectDir, capability: "file-write", source: "pi",
+      resource: join(projectDir, ".pi", "pinory", "made-up.json") }, settings).effect, "deny");
 
     const extensionChain = [{ kind: "project" as const, id: projectDir }, { kind: "app" as const, id: "fixture" }];
     const delegatedAgent = withSecurityContext({ projectDir, chain: extensionChain }, () =>
@@ -160,6 +163,7 @@ test("extension file access follows the host project directory boundary", async 
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-data-scope-"));
   try {
     const privateFile = join(projectDir, ".pi", "data", "plugin.demo", "state.json");
+    mkdirSync(dirname(privateFile), {recursive:true});
     const siblingFile = join(projectDir, ".pi", "data", "plugin.other", "state.json");
     const privateDecision = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: privateFile,
@@ -295,6 +299,7 @@ test("a host supplied data root may only narrow the extension root", async () =>
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-data-root-"));
   try {
     const instanceRoot = join(projectDir, ".pi", "data", "app.pkg", "editor", "default");
+    mkdirSync(instanceRoot, {recursive:true});
     const allowed = evaluateExecutionRequest({
       projectDir, capability: "file-write", source: "plugin", resource: join(instanceRoot, "state.json"),
       extensionId: "pkg:editor", extensionKind: "app", directoryRoot: instanceRoot
@@ -426,6 +431,32 @@ test("no-prompt mode accepts a previously approved matching project operation", 
   } finally {
     clearSecurityRuntime(projectDir);
     await flushSecurityAuditLogs(); rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test("detached execution inherits saved approvals but never opens an interactive approval request", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "pinory-noninteractive-approval-"));
+  const request = { projectDir, capability: "command-execute" as const, source: "pi" as const,
+    operation: "bash", command: "node --version", constraints: { cwd: projectDir, network: "deny" as const } };
+  try {
+    writeProjectRuntimeSettings(projectDir, { approvalMode: "manual" });
+    const runtime = getSecurityRuntime(projectDir);
+    await assert.rejects(authorizeNonInteractiveExecution(request), /PERMISSION_REQUIRED/);
+    assert.equal(runtime.approvals.list().length, 0);
+
+    const foreground = authorizeExecutionAsync(request);
+    const pending = runtime.approvals.list()[0];
+    assert.ok(pending);
+    runtime.approvals.approve(pending.id, "project");
+    await foreground;
+    const approved = await authorizeNonInteractiveExecution(request);
+    assert.equal(approved.result.effect, "allow");
+    assert.equal(approved.result.snapshot.effectiveConstraints.network, "deny");
+    assert.equal(runtime.approvals.list().length, 0);
+  } finally {
+    clearSecurityRuntime(projectDir);
+    await flushSecurityAuditLogs();
+    rmSync(projectDir, { recursive: true, force: true });
   }
 });
 

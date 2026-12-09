@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -12,7 +12,8 @@ for (const path of [process.env.PINORY_HOME, project, other]) mkdirSync(path);
 const { handleResourceUninstallApi } = await import("../../app/server/resource-uninstall-api.ts");
 const { setExtensionLifecycleCoordinator } = await import("../../app/core/extension-lifecycle-coordinator.ts");
 const { invalidateAppConnections, openAppConnection, getAppConnection } = await import("../../app/core/apps/service.ts");
-after(() => { invalidateAppConnections(); rmSync(root, { recursive: true, force: true }); });
+const { closeControlPlane } = await import("../../app/core/control-plane/index.ts");
+after(() => { invalidateAppConnections(); closeControlPlane(); rmSync(root, { recursive: true, force: true }); });
 
 test("uninstall HTTP contract supports all extension categories, data selection and lifecycle errors", async () => {
   let failRefresh = false, failUiRefresh = false;
@@ -52,19 +53,34 @@ test("uninstall HTTP contract supports all extension categories, data selection 
       if (kind === "plugin") {
         failRefresh = true;
         const failed = await post("uninstall", { ...removeBody, deleteDataPaths: [dataPath] });
-        assert.equal(failed.status, 500); assert.equal((await failed.json()).transaction.rolledBack, true);
+        assert.equal(failed.status, 500);
+        const failure = await failed.json();
+        assert.equal(failure.error, "扩展卸载未能完成");
+        assert.equal(failure.transaction.rolledBack, true);
+        assert.equal(JSON.stringify(failure).includes("runtime refresh failed"), false);
+        assert.equal("targetPath" in failure.transaction, false);
+        assert.ok(failure.transaction.phases.every((phase: { name?: string; status?: string; error?: string }) => !("error" in phase)));
         assert.ok(existsSync(targetPath)); assert.ok(existsSync(dataPath)); failRefresh = false;
       }
       failUiRefresh = kind === "skill";
       const removed = await post("uninstall", { ...removeBody, ...(kind === "app" ? {} : { deleteDataPaths: [dataPath] }) });
       assert.equal(removed.status, 200);
       const result = await removed.json(); assert.equal(result.success, true);
-      if (kind === "skill") assert.match(result.warning, /UI refresh failed/);
+      if (kind === "skill") {
+        assert.equal(result.warning, "扩展已卸载，但列表刷新失败；请刷新工作台。");
+        assert.equal(JSON.stringify(result).includes("UI refresh failed"), false);
+      }
       assert.equal(existsSync(targetPath), false); assert.equal(existsSync(dataPath), kind === "app");
       if (connection) assert.throws(() => getAppConnection(connection.token));
     }
     assert.equal((await post("uninstall-plan", { projectId: "missing", kind: "plugin", targetPath: root })).status, 404);
     assert.equal((await post("uninstall-plan", { projectId: "p", kind: "app", packageId: "pinory-files" })).status, 400);
+    const extensionRoot = join(project, ".pi", "extensions"), linkedTarget = join(extensionRoot, "linked");
+    mkdirSync(extensionRoot, { recursive: true });
+    symlinkSync(other, linkedTarget, process.platform === "win32" ? "junction" : "dir");
+    const linked = await post("uninstall-plan", { projectId: "p", kind: "plugin", targetPath: linkedTarget });
+    assert.equal(linked.status, 403);
+    assert.equal((await linked.text()).includes(project), false);
     assert.equal((await fetch(origin + "/api/resources/uninstall")).status, 405);
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });

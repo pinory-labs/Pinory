@@ -1,3 +1,4 @@
+import type { InterfaceMessage } from "./interface-messages.ts";
 import { splitSpeechText } from "./speech-text.ts";
 export type TranscriptMode = "draft" | "send";
 export type VoiceCapabilityKind = "speechToText" | "textToSpeech";
@@ -15,13 +16,19 @@ export type VoiceEvents = {
     onTranscript: (text: string, mode: TranscriptMode) => void;
     onConfigure: (kind: VoiceCapabilityKind) => void;
 };
+type VoiceMessage = { key: InterfaceMessage; args?: Readonly<Record<string, string | number>> };
+type VoiceStatus = string | VoiceMessage;
+class VoiceError extends Error {
+    readonly notice: VoiceMessage;
+    constructor(notice: VoiceMessage) { super(notice.key); this.notice = notice; }
+}
 export type VoiceSnapshot = {
     isRecording: boolean;
     isTranscribing: boolean;
     isAcquiringMicrophone: boolean;
     isVoiceMode: boolean;
     recordingSeconds: number;
-    statusText: string;
+    status: VoiceStatus;
     statusKind: "info" | "error";
     activeSpeechKey: string;
     speechAudioUrl: string;
@@ -29,7 +36,7 @@ export type VoiceSnapshot = {
 /** Owns media and request lifetimes; UI frameworks only subscribe and attach the player. */
 export function createVoiceController(initial: VoiceOptions, events: VoiceEvents) {
     let props = initial;
-    let state: VoiceSnapshot = { isRecording: false, isTranscribing: false, isAcquiringMicrophone: false, isVoiceMode: false, recordingSeconds: 0, statusText: "", statusKind: "info", activeSpeechKey: "", speechAudioUrl: "" };
+    let state: VoiceSnapshot = { isRecording: false, isTranscribing: false, isAcquiringMicrophone: false, isVoiceMode: false, recordingSeconds: 0, status: "", statusKind: "info", activeSpeechKey: "", speechAudioUrl: "" };
     const listeners = new Set<() => void>();
     let disposed = true;
     let acquisitionSequence = 0;
@@ -115,7 +122,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
                 return;
             recordingPurpose = "draft";
             beginRecording();
-            setStatus("正在录音，可点麦克风结束", "info");
+            setStatus({ key: "voiceRecordingHint" }, "info");
         }
         catch (error) {
             if (acquisition !== acquisitionSequence || disposed)
@@ -157,7 +164,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
                 return;
             const requestGeneration = microphoneRequestGeneration;
             if (typeof window.AudioContext === "undefined")
-                throw new Error("此浏览器不支持连续语音识别");
+                throw new VoiceError({ key: "voiceContinuousUnavailable" });
             const context = new AudioContext();
             audioContext = context;
             await context.resume();
@@ -180,7 +187,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
             recordingPurpose = "send";
             speechStartedAt = 0;
             beginRecording();
-            setStatus("等待你说话", "info");
+            setStatus({ key: "voiceWaiting" }, "info");
             startVoiceActivityDetection();
         }
         catch (error) {
@@ -195,7 +202,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
     }
     async function openMicrophone(projectId: string, sessionId: string): Promise<boolean> {
         if (!navigator.mediaDevices?.getUserMedia) {
-            throw new Error("浏览器需要 HTTPS 或 localhost 才能使用麦克风");
+            throw new VoiceError({ key: "voiceMicrophoneSecureOrigin" });
         }
         const generation = ++microphoneRequestGeneration;
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -214,7 +221,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
             return;
         const stream = mediaStream;
         if (!stream || typeof MediaRecorder === "undefined")
-            throw new Error("此浏览器不支持录音");
+            throw new VoiceError({ key: "voiceRecorderUnavailable" });
         const mimeType = preferredRecordingMimeType();
         const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
         mediaRecorder = recorder;
@@ -232,7 +239,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
         recorder.addEventListener("error", event => {
             if (disposed || mediaRecorder !== recorder || generation !== voiceGeneration)
                 return;
-            const error = event instanceof ErrorEvent && event.error instanceof Error ? event.error : new Error("浏览器录音失败");
+            const error = event instanceof ErrorEvent && event.error instanceof Error ? event.error : new VoiceError({ key: "voiceRecordingFailed" });
             setStatus(readableError(error), "error");
             if (state.isVoiceMode)
                 stopVoiceMode(readableError(error), "error");
@@ -255,7 +262,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
             if (shouldDiscard) {
                 if (state.isVoiceMode && !waitingForAgentStart && !agentTurnActive && !state.isTranscribing) {
                     resumeVoiceListening();
-                    setStatus("等待你说话", "info");
+                    setStatus({ key: "voiceWaiting" }, "info");
                 }
                 return;
             }
@@ -320,7 +327,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
                     if (detectedVoiceFrames >= 2) {
                         speechStartedAt = Date.now();
                         lastVoiceAt = speechStartedAt;
-                        setStatus("正在听你说话", "info");
+                        setStatus({ key: "voiceListening" }, "info");
                         detectedVoiceFrames = 0;
                     }
                 }
@@ -348,7 +355,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
             return;
         if (!blob.size || !props.projectId) {
             if (state.isVoiceMode) {
-                setStatus("没有录到清楚的语音，请再说一次", "info");
+                setStatus({ key: "voiceUnclearAudio" }, "info");
                 resumeVoiceListening();
             }
             return;
@@ -358,7 +365,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
         const controller = new AbortController();
         transcriptionController = controller;
         update({ isTranscribing: true });
-        setStatus(mode === "send" ? "正在识别语音" : "正在转写，可稍候编辑", "info");
+        setStatus(mode === "send" ? { key: "voiceRecognizing" } : { key: "voiceTranscribing" }, "info");
         try {
             const params = new URLSearchParams({ projectId });
             const contentType = blob.type.split(";", 1)[0]?.trim() || "audio/webm";
@@ -378,12 +385,12 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
                 return;
             const text = result.text?.trim() ?? "";
             if (!text) {
-                setStatus("没有识别到语音，请再试一次", "error");
+                setStatus({ key: "voiceNoSpeech" }, "error");
                 return;
             }
             if (mode === "send") {
                 waitingForAgentStart = true;
-                setStatus(`已识别并发送：${shortPreview(text)}`, "info");
+                setStatus({ key: "voiceTranscriptSent", args: { preview: shortPreview(text) } }, "info");
             }
             events.onTranscript(text, mode);
             if (mode === "send") {
@@ -391,13 +398,13 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
                     noAgentStartTimer = null;
                     if (waitingForAgentStart && state.isVoiceMode) {
                         waitingForAgentStart = false;
-                        setStatus("没有启动回复，继续等待语音", "info");
+                        setStatus({ key: "voiceAgentNotStarted" }, "info");
                         resumeVoiceListening();
                     }
                 }, 15000);
             }
             else {
-                setStatus("转写完成，已放入输入框供你修改", "info");
+                setStatus({ key: "voiceDraftReady" }, "info");
             }
         }
         catch (error) {
@@ -412,12 +419,12 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
             }
             if (current && !disposed && generation === voiceGeneration && state.isVoiceMode && mode === "send" && !waitingForAgentStart && !agentTurnActive) {
                 if (state.statusKind !== "error")
-                    setStatus("等待你说话", "info");
+                    setStatus({ key: "voiceWaiting" }, "info");
                 resumeVoiceListening();
             }
         }
     }
-    function stopVoiceMode(message = "", kind: "info" | "error" = "info") {
+    function stopVoiceMode(message: VoiceStatus = "", kind: "info" | "error" = "info") {
         if (noAgentStartTimer !== null)
             window.clearTimeout(noAgentStartTimer);
         noAgentStartTimer = null;
@@ -474,23 +481,23 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
             window.clearInterval(durationTimer);
         durationTimer = null;
     }
-    function setStatus(text: string, kind: "info" | "error") {
-        update({ statusText: text });
-        update({ statusKind: kind });
+    function setStatus(status: VoiceStatus, kind: "info" | "error") {
+        update({ status, statusKind: kind });
     }
     function shortPreview(text: string): string {
         const normalized = text.replace(/\s+/g, " ").trim();
         return normalized.length > 24 ? `${normalized.slice(0, 24)}…` : normalized;
     }
-    function readableError(error: unknown): string {
-        const message = error instanceof Error ? error.message : String(error);
+    function readableError(error: unknown): VoiceStatus {
+        if (error instanceof VoiceError) return error.notice;
+        const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error ?? "");
         if (/NotAllowedError|Permission denied|Permission dismissed/i.test(message))
-            return "没有麦克风权限，请允许浏览器使用麦克风";
+            return { key: "voiceMicrophoneDenied" };
         if (/NotFoundError|DevicesNotFoundError/i.test(message))
-            return "没有找到可用的麦克风";
+            return { key: "voiceMicrophoneMissing" };
         if (/NotReadableError|TrackStartError/i.test(message))
-            return "麦克风正被其他应用占用";
-        return message || "语音操作失败";
+            return { key: "voiceMicrophoneBusy" };
+        return (error instanceof Error ? error.message : message) || { key: "voiceOperationFailed" };
     }
     async function speak(text: string, key = ""): Promise<boolean> {
         if (disposed)
@@ -514,7 +521,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
             for (let index = 0; index < chunks.length; index += 1) {
                 if (controller.signal.aborted)
                     return false;
-                setStatus(chunks.length > 1 ? `正在生成语音 ${index + 1}/${chunks.length}` : "正在生成语音", "info");
+                setStatus(chunks.length > 1 ? { key: "voiceGeneratingProgress", args: { part: index + 1, total: chunks.length } } : { key: "voiceGenerating" }, "info");
                 const response = await fetch("/api/speech/synthesize", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -540,7 +547,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
                     releaseActiveAudio();
             }
             if (state.activeSpeechKey === (key || "voice-mode")) {
-                setStatus(wasTrimmed ? "回复较长，已朗读前 10,000 字" : "语音播放完成", "info");
+                setStatus(wasTrimmed ? { key: "voiceTrimmed" } : { key: "voicePlaybackComplete" }, "info");
             }
             return true;
         }
@@ -567,7 +574,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
         if (signal.aborted)
             return;
         if (!audio)
-            throw new Error("语音播放器不可用");
+            throw new VoiceError({ key: "voicePlayerUnavailable" });
         activeAudio = audio;
         return new Promise((resolve, reject) => {
             let finished = false;
@@ -585,14 +592,14 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
                     resolve();
             };
             const onEnded = () => finish();
-            const onError = () => finish(new Error("浏览器无法播放该音频格式"));
+            const onError = () => finish(new VoiceError({ key: "voicePlaybackFailed" }));
             const onAbort = () => finish();
             finishAudio = () => finish();
             audio.addEventListener("ended", onEnded, { once: true });
             audio.addEventListener("error", onError, { once: true });
             signal.addEventListener("abort", onAbort, { once: true });
             void audio.play().catch(error => finish(error instanceof Error && error.name === "NotAllowedError"
-                ? new Error("浏览器阻止自动播放，请点回复旁的朗读按钮") : new Error(readableError(error))));
+                ? new VoiceError({ key: "voiceAutoplayBlocked" }) : error instanceof Error ? error : new Error(String(error))));
         });
     }
     function stopSpeech() {
@@ -647,7 +654,7 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
                 agentTurnActive = true;
                 if (state.isRecording)
                     stopRecording(false);
-                setStatus("Agent 正在回复", "info");
+                setStatus({ key: "voiceAgentReplying" }, "info");
             }
             else if (state.isRecording) {
                 stopRecording(false);
@@ -675,13 +682,13 @@ export function createVoiceController(initial: VoiceOptions, events: VoiceEvents
             if (disposed || generation !== voiceGeneration)
                 return;
             if (!played && state.statusKind === "error") {
-                stopVoiceMode(state.statusText, "error");
+                stopVoiceMode(state.status, "error");
                 return;
             }
         }
         agentTurnActive = false;
         if (state.isVoiceMode) {
-            setStatus(replyText ? "等待你说话" : "回复中没有可朗读文字，继续等待", "info");
+            setStatus(replyText ? { key: "voiceWaiting" } : { key: "voiceReplyHasNoSpeech" }, "info");
             resumeVoiceListening();
         }
     }

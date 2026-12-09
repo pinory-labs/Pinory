@@ -10,20 +10,24 @@ import { ExecutionRunner, RunnerUnavailableError, resolveBackend, type Authorize
 import type { CapabilityBroker } from "./broker.ts";
 import { WorkerRpc, type RpcHandler } from "./worker-rpc.ts";
 import { executionProjectPath } from "./sandbox/environment.ts";
+import type { DependencyUse } from "../extension-dependency-lifecycle.ts";
 
 export type WorkerPlan = {
   executable: string; args: string[]; cwd: string; mounts: SandboxMount[];
   writableMounts?: Array<{ source: string; target: string }>;
+  dependencyUses?: readonly DependencyUse[];
   projectDir: string; pluginPath?: string; backend: import("./runner.ts").RunnerBackend;
 };
 
 /** Host-owned extension code and its shared dependencies; data mounts are allocated separately. */
 export function planExtensionCodeMounts(pluginPath: string, backend: import("./runner.ts").RunnerBackend,
-  packageIdentity = pluginPath, dependencyModulesPath?: string): WorkerPlan["mounts"] {
+  packageIdentity = pluginPath, dependencyModulesPath?: string, packageFingerprint?: string): WorkerPlan["mounts"] {
   const filesystem = sandboxLayout(backend).filesystem;
   const packageTarget = filesystem === "mapped" ? packageMountTarget(packageIdentity) : pluginPath;
-  return [{ source: pluginPath, target: packageTarget },
+  const token = backend === "container" && packageFingerprint ? randomUUID() : undefined;
+  return [{ source: pluginPath, target: packageTarget, ...(token ? { preparedArtifact: { token, fingerprint: packageFingerprint } } : {}) },
     ...(dependencyModulesPath ? [{ source: dependencyModulesPath,
+      ...(token ? { preparedArtifact: { token } } : {}),
       // Prepared packages contain this mountpoint. Keeping dependencies under
       // their package also preserves npm file:/workspace links to vendor files.
       target: filesystem === "mapped" ? `${packageTarget}/node_modules` : join(packageTarget, "node_modules") }] : []),
@@ -43,14 +47,7 @@ export function planRunnerWorker(projectDir: string, authorization: AuthorizedEx
   const mounts: SandboxMount[] = [{ source: dirname(entry), target: "/pinory/worker" }];
   // Linux container dependencies belong to its image. Windows pnpm junctions
   // and native modules must never be treated as portable Linux dependencies.
-  if (pluginPath) mounts.push(...planExtensionCodeMounts(workerPackagePath ?? pluginPath, backend, pluginPath, dependencyModulesPath));
-  if (backend === "container" && packageFingerprint) {
-    const token = randomUUID();
-    for (const mount of mounts) {
-      if (mount.source === workerPackagePath) mount.preparedArtifact = { token, fingerprint: packageFingerprint };
-      else if (mount.source === dependencyModulesPath) mount.preparedArtifact = { token };
-    }
-  }
+  if (pluginPath) mounts.push(...planExtensionCodeMounts(workerPackagePath ?? pluginPath, backend, pluginPath, dependencyModulesPath, packageFingerprint));
   // Non-virtual platforms retain their host paths, read-only in the macOS profile.
   if (!virtual) for (const mount of mounts) mount.target = mount.source;
   return {
@@ -59,7 +56,7 @@ export function planRunnerWorker(projectDir: string, authorization: AuthorizedEx
     cwd: resolve(constraints.cwd ?? projectDir), mounts,
     // Every entry retains the host-selected project identity and path mapping.
     projectDir: executionProjectPath(projectDir, sandboxLayout(backend).filesystem) ?? resolve(projectDir),
-    pluginPath: pluginPath ? virtual ? packageMountTarget(pluginPath) : pluginPath : undefined, backend
+    pluginPath: pluginPath ? virtual ? packageMountTarget(pluginPath) : workerPackagePath ?? pluginPath : undefined, backend
   };
 }
 
@@ -162,7 +159,7 @@ export class RunnerWorker {
       snapshot: { ...authorization.result.snapshot, effectiveConstraints: constraints } } };
     const managed = await new ExecutionRunner(broker).start({
       executable: plan.executable, arguments: plan.args, cwd: plan.cwd, readOnlyMounts: plan.mounts, writableMounts: plan.writableMounts,
-      authorization: pinnedAuthorization, constraints, persistentService: true
+      authorization: pinnedAuthorization, constraints, persistentService: true, dependencyUses: plan.dependencyUses
     });
     return new RunnerWorker(managed, handler, Math.min(16 * 1024 * 1024, authorization.result.snapshot.effectiveConstraints.maxOutputBytes ?? 4 * 1024 * 1024),
       plan.mounts.find(mount => mount.preparedArtifact)?.preparedArtifact?.token);

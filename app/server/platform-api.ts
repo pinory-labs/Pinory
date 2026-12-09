@@ -10,6 +10,13 @@ import { withSecurityContext } from "../core/security/context.ts";
 import { appLaunchUrl, readAppLaunchOptions } from "../shared/app-launch.ts";
 import { renderAppLaunchIcon } from "../core/apps/launch-icon.ts";
 import { listProjects } from "../core/project-store.ts";
+import { currentRequestIdentity } from "../core/request-identity.ts";
+import { agentDir } from "../core/paths.ts";
+import { ExecutionPolicyError } from "../core/execution-policy.ts";
+import { markScopedServiceRead } from "../core/security/scoped-service-read.ts";
+import { PlatformActivityError } from "../core/platform-activity.ts";
+import { BotServiceError } from "../core/bots/failure.ts";
+import { HttpError } from "./http.ts";
 type Options = { request: IncomingMessage; response: ServerResponse; url: URL; findProject: (id: string) => {id: string; path: string} | undefined; readBody: (req: IncomingMessage) => Promise<Record<string, unknown>> };
 export async function handlePlatformApi(options: Options) {
   const {request, response, url} = options;
@@ -30,12 +37,12 @@ export async function handlePlatformApi(options: Options) {
       } else {
         const projects = listProjects();
         const item = listPlatformActivity(projects).find(row => row.key === body.key);
-        if (!item) throw new Error("找不到这条提醒");
+        if (!item) throw new HttpError(404, "找不到这条提醒");
         const project = options.findProject(item.projectId)!;
         if (body.action === "read") json(200, markPlatformActivityRead(project.path, item.key));
         else if (body.action === "cancel") { await cancelPlatformActivity(project.path, item.key); json(200, {}); }
         else if (body.action === "reminders" && typeof body.enabled === "boolean") { setPlatformReminders(project.path, item, body.enabled); json(200, {}); }
-        else throw new Error("不支持的提醒操作");
+        else throw new HttpError(400, "不支持的提醒操作");
       }
       return true;
     }
@@ -53,19 +60,38 @@ export async function handlePlatformApi(options: Options) {
     else if (body.action === "launch") {
       let target: {agentId: string; sessionId: string; sessionPending: boolean} | undefined;
       if (body.sessionId !== undefined) {
-        if (typeof body.sessionId !== "string" || !/^[\w-]{1,128}$/.test(body.sessionId)) throw new Error("应用会话无效");
+        if (typeof body.sessionId !== "string" || !/^[\w-]{1,128}$/.test(body.sessionId)) throw new HttpError(400, "应用会话无效");
         const { listProjectSessions } = await import("../core/session-reader.ts");
         const { pathKey } = await import("../core/path-utils.ts");
         const { inProjectAgent, resolveProjectAgent } = await import("../core/project-agents.ts");
         const agent = resolveProjectAgent(connection.projectDir, typeof body.agentId === "string" ? body.agentId : undefined);
         const session = await inProjectAgent(connection.projectDir, agent.agentId, async () => (await listProjectSessions(connection.projectDir)).find(item => item.id === body.sessionId));
-        if (session ? pathKey(session.cwd) !== pathKey(connection.projectDir) : body.sessionPending !== true) throw new Error("目标会话不存在或不属于此项目");
+        if (session ? pathKey(session.cwd) !== pathKey(connection.projectDir) : body.sessionPending !== true) throw new HttpError(404, "目标会话不存在或不属于此项目");
         target = { agentId: agent.agentId, sessionId: body.sessionId, sessionPending: !session };
       }
       json(200, createAppLaunch(connection.projectId, connection.projectDir, connection.key, target));
     }
-    else if (body.action === "page") { if (definition.connection !== "page" && definition.uiSource !== "entry") throw new Error("应用界面需要从 MCP 资源读取"); json(200, {html: readFileSync(connection.view.entryPath, "utf8")}); }
+    else if (body.action === "page") { if (definition.connection !== "page" && definition.uiSource !== "entry") throw new HttpError(400, "应用界面需要从 MCP 资源读取"); json(200, {html: readFileSync(connection.view.entryPath, "utf8")}); }
     else if (body.action === "files") json(200, await appProjectFiles({projectDir: connection.projectDir, definition, action: body.operation, path:body.path, contentBase64:body.contentBase64, expectedVersion:body.expectedVersion}, combined));
+    else if (body.action === "delivery.schedule") {
+      if (connection.ownerSessionId !== currentRequestIdentity()?.ownerSessionId
+        || options.findProject(connection.projectId)?.path !== connection.projectDir)
+        throw new HttpError(403, "应用连接不属于当前登录或项目");
+      if (!body.input || typeof body.input !== "object" || Array.isArray(body.input)) throw new HttpError(400, "定时交付请求无效");
+      const [{ createExtensionAuthorizer }, { taskCatalog, deliveryScheduleCommand }] = await Promise.all([
+        import("../core/extension-authorization.ts"), import("../core/bots/task-catalog.ts"),
+      ]);
+      const input = deliveryScheduleCommand.parse(body.input);
+      const authorize = createExtensionAuthorizer({ cwd: connection.projectDir, agentDir, extensionId: connection.packageId,
+        extensionKind: "app", expectedPath: connection.installedPath });
+      const read = input.action === "list" || input.action === "conversations";
+      const request = { projectDir: connection.projectDir, source: "app" as const,
+        capability: read ? "network-access" as const : "agent-invoke" as const,
+        operation: `delivery.schedule.${input.action}`, resourceKind: "generic" as const, resource: "bot-delivery", signal: combined };
+      await authorize(read ? markScopedServiceRead(request) : request);
+      combined.throwIfAborted();
+      json(200, await taskCatalog(connection.projectId, input));
+    }
     else if (typeof body.action==="string" && body.action.startsWith("collaboration.")) {
       const host=(await import("../core/extension-host-api.ts")).createExtensionHostApi({extensionId:connection.packageId,extensionKind:"app",cwd:connection.projectDir});
       const value=body as any;
@@ -74,22 +100,32 @@ export async function handlePlatformApi(options: Options) {
       else if(body.action==="collaboration.dispatch")json(200,await withSecurityContext({projectDir:connection.projectDir,signal:combined},()=>host.collaboration.dispatch(String(value.taskId),value.assignments)));
       else if(body.action==="collaboration.wait")json(200,await withSecurityContext({projectDir:connection.projectDir,signal:combined},()=>host.collaboration.wait(String(value.taskId),value.branchIds)));
       else if(body.action==="collaboration.cancel")json(200,await host.collaboration.cancel(String(value.taskId),value.branchId));
-      else throw new Error("不支持的协作操作");
+      else throw new HttpError(400, "不支持的协作操作");
     }
     else if (body.action === "activity.update") {
-      if (!body.item || typeof body.item !== "object") throw new Error("工作状态不正确");
+      if (!body.item || typeof body.item !== "object") throw new HttpError(400, "工作状态不正确");
       if ((body.item as ActivityInput).agentWorkId) {
         const {readExtensionWork} = await import("../core/extension-ai.ts");
         const work = readExtensionWork(connection.projectDir, (body.item as ActivityInput).agentWorkId!);
-        if (work.extensionId !== owner.packageId || work.extensionKind !== "app") throw new Error("工作不属于此应用");
+        if (work.extensionId !== owner.packageId || work.extensionKind !== "app") throw new HttpError(404, "工作不属于此应用");
       }
       json(200, updatePlatformActivity(connection.projectDir, owner, body.item as ActivityInput));
     } else if (body.action === "activity.list") json(200, {items: listPlatformActivity([{ id: owner.projectId, path: connection.projectDir }]).filter(item => item.kind === owner.kind && item.packageId === owner.packageId)});
     else if (body.action === "activity.read") json(200, markPlatformActivityRead(connection.projectDir, String(body.key), owner));
     else if (body.action === "activity.cancel") { await cancelPlatformActivity(connection.projectDir, String(body.key), owner); json(200,{}); }
-    else throw new Error("不支持的平台操作");
-  } catch (error) { json(error instanceof AppUnavailable ? 410 : 400, {error: error instanceof Error ? error.message : String(error),
-    ...(error instanceof AppUnavailable && !admitted ? { code: "APP_CONNECTION_UNAVAILABLE" } : {}) }); }
+    else throw new HttpError(400, "不支持的平台操作");
+  } catch (error) {
+    if (error instanceof HttpError && error.statusCode < 500) json(error.statusCode, { error: error.message });
+    else if (error instanceof PlatformActivityError) json(error.statusCode, { error: error.message });
+    else if (error instanceof BotServiceError && error.status < 500) json(error.status, { error: error.message });
+    else if (error instanceof ExecutionPolicyError) json(400, { error: error.message });
+    else if (error instanceof AppUnavailable) json(410, { error: error.message,
+      ...(!admitted ? { code: "APP_CONNECTION_UNAVAILABLE" } : {}) });
+    else {
+      console.error(`[Pinory] Platform API failed for ${request.method} ${url.pathname}`, error);
+      json(500, { error: "服务器内部错误" });
+    }
+  }
   return true;
 }
 export async function handleLaunchMetadata(options: Omit<Options, "readBody">) {
@@ -107,6 +143,9 @@ export async function handleLaunchMetadata(options: Omit<Options, "readBody">) {
       response.writeHead(200, {"Content-Type":"application/manifest+json", "Cache-Control":"no-cache"});
       response.end(JSON.stringify({id:start, start_url:start, scope:launch.url, name:launch.name, short_name:launch.name, display:"standalone", background_color:"#eef2f7", theme_color:"#f7f8fa", icons}));
     }
-  } catch (error) { response.writeHead(404, {"Content-Type":"text/plain; charset=utf-8"}); response.end(error instanceof Error ? error.message : String(error)); }
+  } catch (error) {
+    console.error(`[Pinory] App launch metadata failed for ${options.url.pathname}`, error);
+    response.writeHead(404, {"Content-Type":"text/plain; charset=utf-8"}); response.end("Launch unavailable");
+  }
   return true;
 }

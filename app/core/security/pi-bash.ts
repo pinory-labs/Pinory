@@ -10,7 +10,7 @@ import { createPinoryEnvironment } from "../runtime-env.ts";
 import { agentResourceMount, agentResources, findAgentResource } from "../agent-resources.ts";
 import { agentCommandResourcePaths } from "../command-paths.ts";
 import { isDirectoryRestrictionEnabled } from "../directory-guard.ts";
-import { findSkillScriptInvocations, type LoadedSkillPackage } from "../skill-runtime.ts";
+import { prepareSkillShellCommand, type LoadedSkillPackage } from "../skill-runtime.ts";
 import { prepareExtensionCommand } from "../extension-environment.ts";
 export function createPinoryBashOperations(options: {
   projectDir: string;
@@ -38,14 +38,13 @@ export function createPinoryBashOperations(options: {
         sessionId: options.sessionId,
         signal: execution.signal
       });
-      let executedCommand = command;
       let launchAuthorization = authorization;
       const runtimeEnvironment: Record<string, string> = {};
       const runtimeMounts: Array<{ source: string; target: string }> = [];
+      const dependencyUses: Array<import("../extension-dependency-lifecycle.ts").DependencyUse> = [];
       const dataMounts: Array<{ source: string; target: string }> = [];
-      const replacements: Array<{ start: number; end: number; value: string }> = [];
       let plannedBackend: string | undefined;
-      for (const invocation of findSkillScriptInvocations(command, cwd, options.skillPackages?.() ?? [], mappedProject)) {
+      const executedCommand = await prepareSkillShellCommand(command, cwd, options.skillPackages?.() ?? [], async invocation => {
         const prepared = await prepareExtensionCommand({
           projectDir: options.projectDir,
           extensionId: invocation.skillId,
@@ -66,17 +65,15 @@ export function createPinoryBashOperations(options: {
         const scriptPath = invocation.environment.language === "node" && invocation.environment.dependencies
           ? preparedScript
           : isAbsolute(preparedScript) || preparedScript.startsWith("/") ? preparedScript : join(invocation.skillRoot, preparedScript);
-        replacements.push({ start: invocation.interpreter.start, end: invocation.interpreter.end, value: quoteShellExecutable(prepared.executable) });
-        replacements.push({ start: invocation.script.start, end: invocation.script.end, value: quoteShellArgument(scriptPath) });
         runtimeMounts.push(...prepared.readOnlyMounts);
+        dependencyUses.push(...(prepared.dependencyUses ?? []));
         dataMounts.push(...prepared.writableMounts);
         Object.assign(runtimeEnvironment, prepared.env);
         const allowedEnvironment = [...new Set([...(prepared.constraints.allowedEnvironment ?? []), ...Object.keys(prepared.env)])];
         launchAuthorization = { ...prepared.authorization, result: { ...prepared.authorization.result,
           snapshot: { ...prepared.authorization.result.snapshot, effectiveConstraints: { ...prepared.constraints, allowedEnvironment } } } };
-      }
-      for (const replacement of replacements.sort((a, b) => b.start - a.start))
-        executedCommand = executedCommand.slice(0, replacement.start) + replacement.value + executedCommand.slice(replacement.end);
+        return { executable: prepared.executable, script: scriptPath };
+      }, mappedProject);
       const runner = new ExecutionRunner(getSecurityRuntime(options.projectDir).broker);
       const controller = new AbortController();
       let timedOut = false;
@@ -98,6 +95,7 @@ export function createPinoryBashOperations(options: {
           ...request,
           readOnlyMounts: [...mounts, ...runtimeMounts],
           writableMounts: dataMounts,
+          dependencyUses,
           mapReadOnlyPaths: true,
           principal: launchAuthorization.request.principal,
           authorization: launchAuthorization,
@@ -115,14 +113,6 @@ export function createPinoryBashOperations(options: {
       }
     }
   };
-}
-
-function quoteShellArgument(value: string): string {
-  return "'" + value.replaceAll("'", "'\\''") + "'";
-}
-
-function quoteShellExecutable(value: string): string {
-  return quoteShellArgument(value);
 }
 
 export function createPinoryBashToolDefinition(cwd: string, options: Omit<Parameters<typeof createPinoryBashOperations>[0], "projectDir"> & { projectDir: string }) {

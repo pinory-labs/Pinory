@@ -11,6 +11,8 @@ import { readProjectRuntimeSettings } from "../core/project-settings.ts";
 import { currentSecurityContext,withSecurityContext,type SecurityExecutionContext } from "../core/security/context.ts";
 import type { JsonValue } from "../core/types.ts";
 import type { ExtensionDataScope } from "../shared/extension-scope.ts";
+import { extensionHttpTimeoutMs, extensionPreparationTimeoutMs } from "./request-lifecycle.ts";
+import { HttpError } from "./http.ts";
 
 export async function callExtensionServerApi(options: {
   projectDir: string;
@@ -25,7 +27,7 @@ export async function callExtensionServerApi(options: {
   const kind = options.extensionKind ?? "plugin";
   return await runProjectTask(options.projectDir, async () => {
     const binding = findExtensionServerApi(options.projectDir, options.extensionId, options.apiId, kind);
-    if (binding.api.transport === "http") throw new Error("HTTP server API requires HTTP transport");
+    if (binding.api.transport === "http") throw new HttpError(400, "This API requires HTTP transport");
     const execution = serverApiExecutionContext(options, binding, kind);
     return await withSecurityContext(execution, async () => {
       execution.signal?.throwIfAborted();
@@ -50,26 +52,32 @@ export async function callExtensionHttpApi(options: {
   businessPath?: string;
   extensionKind?: "app" | "plugin";
   signal?: AbortSignal;
+  resetTimeout?: (durationMs: number) => void;
   onResourcesChanged?: () => Promise<void>;
   boundary?: { dataScopes?: ExtensionDataScope[] };
 }): Promise<void> {
   const kind = options.extensionKind ?? "plugin";
   const binding = findExtensionServerApi(options.projectDir, options.extensionId, options.apiId, kind);
-  if (binding.api.transport !== "http") throw new Error(`Extension server API is not HTTP transport: ${options.extensionId}.${options.apiId}`);
+  if (binding.api.transport !== "http") throw new HttpError(400, "This API does not use HTTP transport");
   options.response.setHeader("Access-Control-Allow-Origin", "*");
   options.response.setHeader("Access-Control-Allow-Headers", options.request.headers["access-control-request-headers"] ?? "Content-Type, Range");
   options.response.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
   options.response.setHeader("Access-Control-Expose-Headers", "Content-Type, Content-Disposition, Content-Length, Content-Range");
   if (options.request.method === "OPTIONS") { options.response.writeHead(204); options.response.end(); return; }
+  // Process-backed HTTP and MCP can both need runtime preparation before they accept business input.
+  const processBackend = Boolean(binding.api.process);
+  const resetTimeout = processBackend ? options.resetTimeout : undefined;
+  resetTimeout?.(extensionPreparationTimeoutMs);
   await runProjectTask(options.projectDir, async () => {
     const execution = serverApiExecutionContext(options, binding, kind);
     await withSecurityContext(execution, async () => {
       execution.signal?.throwIfAborted();
       await forwardExtensionHttp({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind: kind,
         packagePath: binding.packagePath, apiId: options.apiId, entry: binding.entryPath, handler: binding.api.handler,
-        mode: "http", backend: Boolean(binding.api.process), context: execution, boundary: { dataScopes: options.boundary?.dataScopes ?? binding.dataScopes },
+        mode: "http", backend: processBackend, context: execution, boundary: { dataScopes: options.boundary?.dataScopes ?? binding.dataScopes },
         onResourcesChanged: options.onResourcesChanged }, options.request, options.response,
-        binding.api.process || options.businessPath && options.businessPath !== "/" ? new URL((options.businessPath ?? "/") + options.url.search, "http://pinory.business") : options.url);
+        processBackend || options.businessPath && options.businessPath !== "/" ? new URL((options.businessPath ?? "/") + options.url.search, "http://pinory.business") : options.url,
+        resetTimeout ? () => resetTimeout(extensionHttpTimeoutMs) : undefined);
     });
   }, options.signal);
 }
@@ -82,7 +90,7 @@ export async function callExtensionWebSocketApi(options: {
   boundary?: { dataScopes?: ExtensionDataScope[] };
 }): Promise<void> {
   const binding = findExtensionServerApi(options.projectDir, options.extensionId, options.apiId, options.extensionKind);
-  if (binding.api.transport !== "http" || !binding.api.process && !binding.api.websocket) throw new Error("Business API has no WebSocket entry");
+  if (binding.api.transport !== "http" || !binding.api.process && !binding.api.websocket) throw new HttpError(400, "Business API has no WebSocket entry");
   const execution = serverApiExecutionContext(options, binding, options.extensionKind);
   await withSecurityContext(execution, () => forwardExtensionWebSocket({ projectDir: options.projectDir, extensionId: options.extensionId,
     extensionKind: options.extensionKind, packagePath: binding.packagePath, entry: binding.entryPath, handler: binding.api.websocket ?? "",
@@ -117,6 +125,6 @@ function findExtensionServerApi(projectDir: string, id: string, apiId: string, k
   if (!resource || !resource.enabled || resource.error) throw extensionUnavailableError(kind, id, resource);
   const manifest = resource.manifest;
   const api = manifest.serverApis[apiId];
-  if (!api) throw new Error('Extension server API not found: ' + kind + ':' + id + '.' + apiId);
+  if (!api) throw new HttpError(400, "Extension server API not found");
   return { api, packagePath: resource.path, extensionName: manifest.name, dataScopes: manifest.dataScopes, installationScope: resource.scope, entryPath: resolveExtensionRuntimeEntry(resource.path, api.entry).entryPath };
 }

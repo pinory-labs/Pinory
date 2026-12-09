@@ -1,6 +1,7 @@
 import type { AgentToolResult, ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { ISOLATED_PI_TOOL_FIELDS, isIsolatedPiEvent, piWireValue as wireValue, validatePiRuntimeDeclarations, type IsolatedPiCallbackResult, type IsolatedPiCommand,
   type IsolatedPiContext, type IsolatedPiContextOperation, type IsolatedPiEventDeclaration } from '../../../resources/extension-runtime/pi-runtime-contract.ts';
+import { readSessionStatePort } from '../../../resources/extension-runtime/pi-session-state.ts';
 
 /** Only Pi declarations that can cross the process boundary as JSON. */
 export type IsolatedPiTool = Pick<ToolDefinition, "name" | "label" | "description" | "parameters"> &
@@ -35,7 +36,10 @@ export function createPiRuntimeWorker(reportUpdate: (callId: string, value: unkn
       const task = contextOperation(input.callId, name, wireValue(args, 'Pi context arguments'));
       // Native notify/setStatus return void; drain their actual RPC work before
       // releasing the host's request-bound authority. Always observe failures.
-      pending.push(task); void task.catch(() => {}); return task;
+      if (name !== 'session.state') {
+        pending.push(task); void task.catch(() => {});
+      }
+      return task;
     };
     const session = snapshot.session;
     const context = unsupported('Pi context', {
@@ -53,6 +57,7 @@ export function createPiRuntimeWorker(reportUpdate: (callId: string, value: unkn
         setStatus: (key: string, text?: string) => { void operation('ui.setStatus', [key, text]); },
       }),
       waitForIdle: () => operation('waitForIdle', []),
+      [readSessionStatePort]: (query: unknown) => operation('session.state', [query]),
     });
     return { context, update(value: unknown) {
       if (active && !signal.aborted) reportUpdate(input.callId, wireValue(value, 'Pi tool update'));

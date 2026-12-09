@@ -69,6 +69,8 @@ type RemovePathTransactionOptions = {
   refresh?: () => void | Promise<void>;
   stopBeforeRollback?: () => void | Promise<void>;
   restoreAfterRollback?: () => void | Promise<void>;
+  reserveRemoval?: () => () => void;
+  cleanup?: () => void | Promise<void>;
 };
 
 export function removePathTransaction(options: RemovePathTransactionOptions): Promise<PluginTransactionResult> {
@@ -97,6 +99,7 @@ async function runRemovePathTransaction(options: RemovePathTransactionOptions): 
   const result: PluginTransactionResult = { targetPath, replaced: false, removed: false, rolledBack: false, phases: [] };
   const backups: { path: string; backup: string }[] = [];
   let stopAttempted = false, refreshAttempted = false;
+  let releaseRemoval: (() => void) | undefined;
   try {
     if (!existsSync(targetPath)) throw new Error("Target does not exist");
     await options.validate?.();
@@ -107,6 +110,7 @@ async function runRemovePathTransaction(options: RemovePathTransactionOptions): 
     complete(result, "stop_resources", options.stopResources ? "completed" : "skipped");
     if (options.stopResources) await yieldForReleasedHandles();
     await options.validate?.();
+    releaseRemoval = options.reserveRemoval?.();
     for (const path of [targetPath, ...options.additionalPaths ?? []]) {
       if (!existsSync(path) && path !== targetPath) continue;
       const backup = join(dirname(path), `.${basename(path)}.backup-${randomUUID()}`);
@@ -124,6 +128,8 @@ async function runRemovePathTransaction(options: RemovePathTransactionOptions): 
       try { rmSync(backup, { recursive: true, force: true }); }
       catch (error) { cleanupErrors.push(`${backup}: ${formatError(error)}`); }
     }
+    try { await options.cleanup?.(); }
+    catch (error) { cleanupErrors.push(formatError(error)); }
     result.retainedBackupPaths = backups.filter(item => existsSync(item.backup)).map(item => item.backup);
     if (cleanupErrors.length) result.phases.push({ name: "cleanup", status: "failed", error: cleanupErrors.join("; ") });
     else complete(result, "cleanup");
@@ -140,6 +146,8 @@ async function runRemovePathTransaction(options: RemovePathTransactionOptions): 
         result.rolledBack = backups.length > 0;
         result.removed = false;
         result.removedPaths = [];
+        releaseRemoval?.();
+        releaseRemoval = undefined;
         if (options.restoreAfterRollback) await options.restoreAfterRollback();
         complete(result, "rollback");
       } catch (rollbackError) {
@@ -150,6 +158,8 @@ async function runRemovePathTransaction(options: RemovePathTransactionOptions): 
     }
     result.retainedBackupPaths = backups.filter(item => existsSync(item.backup)).map(item => item.backup);
     throw new PluginTransactionError(formatError(error), result);
+  } finally {
+    releaseRemoval?.();
   }
 }
 

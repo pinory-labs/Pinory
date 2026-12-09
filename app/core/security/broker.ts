@@ -84,6 +84,17 @@ export class CapabilityBroker {
   }
 
   authorize(request: CapabilityRequest): AuthorizationResult {
+    return this.evaluate(request);
+  }
+
+  /** An interactive approval must not create a grant that survives its own decision. */
+  approveOnce(request: CapabilityRequest, grant: Omit<SecurityGrant, "id" | "createdAt">): AuthorizationResult {
+    if (grant.scope !== "once" || grant.requestId !== request.principal.requestId)
+      throw new Error("本次审批与当前请求不一致");
+    return this.evaluate(request, { ...grant, id: randomUUID(), createdAt: new Date().toISOString() });
+  }
+
+  private evaluate(request: CapabilityRequest, approval?: SecurityGrant): AuthorizationResult {
     this.record({
       type: "requested",
       requestId: request.principal.requestId,
@@ -94,7 +105,9 @@ export class CapabilityBroker {
       resource: redactSecurityResource(request.resource, request.sensitiveValues),
       reason: request.reason
     });
-    const result = evaluateCapabilityRequest(request, { policy: this.policy, grants: [...this.grants.values()] });
+    const grants = [...this.grants.values()];
+    if (approval) grants.push(approval);
+    const result = evaluateCapabilityRequest(request, { policy: this.policy, grants });
     if (result.effect === "allow") {
       for (const grant of this.grants.values()) {
         if (grant.scope === "once" && result.matchedRuleIds.includes(grant.id)) this.grants.delete(grant.id);

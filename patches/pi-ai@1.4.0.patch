@@ -1,0 +1,75 @@
+diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
+--- a/dist/api/google-generative-ai.js
++++ b/dist/api/google-generative-ai.js
+@@ -294,5 +294,5 @@
+         generationConfig.maxOutputTokens = options.maxTokens;
+     }
+-    const supportsStrictMode = supportsGoogleStrictToolSampling(model.id);
++    const supportsStrictMode = model.compat?.supportsStrictMode ?? supportsGoogleStrictToolSampling(model.id);
+     const functionCallingMode = currentTools.length > 0
+         ? resolveGoogleFunctionCallingMode(currentTools, options.toolChoice, supportsStrictMode)
+diff --git a/dist/api/google-vertex.js b/dist/api/google-vertex.js
+--- a/dist/api/google-vertex.js
++++ b/dist/api/google-vertex.js
+@@ -364,5 +364,5 @@
+         generationConfig.maxOutputTokens = options.maxTokens;
+     }
+-    const supportsStrictMode = supportsGoogleStrictToolSampling(model.id);
++    const supportsStrictMode = model.compat?.supportsStrictMode ?? supportsGoogleStrictToolSampling(model.id);
+     const functionCallingMode = currentTools.length > 0
+         ? resolveGoogleFunctionCallingMode(currentTools, options.toolChoice, supportsStrictMode)
+diff --git a/dist/types.d.ts b/dist/types.d.ts
+--- a/dist/types.d.ts
++++ b/dist/types.d.ts
+@@ -663,5 +663,5 @@
+     samplingParamsByThinkingLevel?: SamplingParamsByThinkingLevel;
+     /** Compatibility overrides for OpenAI-compatible APIs. If not set, auto-detected from baseUrl. */
+-    compat?: TApi extends "openai-completions" ? OpenAICompletionsCompat : TApi extends "openai-responses" | "azure-openai-responses" | "openai-codex-responses" ? OpenAIResponsesCompat : TApi extends "anthropic-messages" ? AnthropicMessagesCompat : TApi extends "bedrock-converse-stream" ? BedrockCompat : TApi extends "mistral-conversations" ? MistralConversationsCompat : never;
++    compat?: TApi extends "google-generative-ai" | "google-vertex" ? { supportsStrictMode?: boolean } : TApi extends "openai-completions" ? OpenAICompletionsCompat : TApi extends "openai-responses" | "azure-openai-responses" | "openai-codex-responses" ? OpenAIResponsesCompat : TApi extends "anthropic-messages" ? AnthropicMessagesCompat : TApi extends "bedrock-converse-stream" ? BedrockCompat : TApi extends "mistral-conversations" ? MistralConversationsCompat : never;
+ }
+ /** Image-generation model: usable with `generateImages()` only. */
+diff --git a/dist/api/mistral-conversations.js b/dist/api/mistral-conversations.js
+--- a/dist/api/mistral-conversations.js
++++ b/dist/api/mistral-conversations.js
+@@ -384,5 +384,5 @@
+     const currentTools = getCurrentTools(context.messages);
+     if (currentTools.length > 0)
+-        payload.tools = toFunctionTools(currentTools);
++        payload.tools = toFunctionTools(currentTools, model.compat?.supportsStrictMode ?? true);
+     if (options?.temperature !== undefined)
+         payload.temperature = options.temperature;
+@@ -598,7 +598,7 @@
+     }
+ }
+-function toFunctionTools(tools) {
++function toFunctionTools(tools, supportsStrictMode) {
+     return tools.map((tool) => {
+-        const strict = resolveJsonSchemaStrictSampling(tool, true);
++        const strict = resolveJsonSchemaStrictSampling(tool, supportsStrictMode);
+         return {
+             type: "function",
+@@ -607,5 +607,5 @@
+                 description: tool.description,
+                 parameters: stripSymbolKeys(getJsonSchemaToolParameters(tool, strict)),
+-                strict: strict ?? false,
++                ...(supportsStrictMode && { strict: strict ?? false }),
+             },
+         };
+diff --git a/dist/providers/compat-schema.js b/dist/providers/compat-schema.js
+--- a/dist/providers/compat-schema.js
++++ b/dist/providers/compat-schema.js
+@@ -309,4 +309,5 @@
+ }, { description: "Compatibility settings for Amazon Bedrock models.", additionalProperties: true });
+ export const MistralConversationsCompatSchema = Type.Object({
++    supportsStrictMode: optionalCompatBoolean({ description: "Whether this endpoint supports strict function schemas.", default: true }),
+     supportsMidConvoSystemMessages: optionalCompatBoolean({
+         description: "Whether the exact model accepts system messages after the conversation has started. When false, later system messages are folded into the leading system message.",
+diff --git a/dist/providers/compat-schema.d.ts b/dist/providers/compat-schema.d.ts
+--- a/dist/providers/compat-schema.d.ts
++++ b/dist/providers/compat-schema.d.ts
+@@ -180,4 +180,5 @@
+ }>;
+ export declare const MistralConversationsCompatSchema: Type.TObject<{
++    supportsStrictMode: Type.TOptional<Type.TBoolean>;
+     supportsMidConvoSystemMessages: Type.TOptional<Type.TBoolean>;
+ }>;

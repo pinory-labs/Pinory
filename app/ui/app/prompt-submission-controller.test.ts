@@ -10,7 +10,7 @@ test("the send pipeline restores rejected drafts to their origin and never mutat
   let create!: (value: { sessionId: string }) => void;
   const events: string[] = [];
   const ports: PromptSubmissionPorts = {
-    prepare: { message: async message => ({ message, images: [], optimizedCount: 0, skippedCount: 0, recentMediaCount: 0 }), capabilities: async () => [], context: async () => {} },
+    prepare: { message: async message => ({ message, readProjectImages: false, recentMediaCount: 0 }), capabilities: async () => [], context: async () => {} },
     transport: { create: async () => new Promise(resolve => { create = resolve; }), send: async (input, id) => { assert.equal(input.view.agentId, "a"); assert.equal(id, "created"); throw new Error("offline"); } },
     display: { preparing() {}, preparationFailed() { assert.fail("unexpected preparation failure"); }, optimistic: () => "optimistic",
       created(_request, _session, _message, current) { events.push("created:" + current); }, connect() { events.push("connect"); }, sent() { events.push("sent"); },

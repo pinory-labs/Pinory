@@ -29,7 +29,7 @@ export type IsolatedPiCallbackResult = {
   /** This is Pi's existing mutable section object, not a second prompt builder. */
   sections?: Record<string, string>;
 };
-export type IsolatedPiContextOperation = 'ui.notify' | 'ui.setStatus' | 'waitForIdle';
+export type IsolatedPiContextOperation = 'ui.notify' | 'ui.setStatus' | 'waitForIdle' | 'session.state';
 export const ISOLATED_PI_TOOL_FIELDS = [
   'name', 'label', 'description', 'parameters', 'promptSnippet', 'promptGuidelines', 'constrainedSampling',
   'renderShell', 'outputSchema', 'exposure', 'namespace', 'annotations', 'defaultActive', 'executionMode'

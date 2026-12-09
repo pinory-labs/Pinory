@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { archiveSessionFile } from "./session-deletion.ts";
 import { projectSessionDir, projectSessionTrashDir } from "./paths.ts";
 import { addProject, deleteProject } from "./project-store.ts";
-import { createProjectAgent, defaultProjectAgentId, inProjectAgent } from "./project-agents.ts";
+import { archiveProjectAgent, createProjectAgent, defaultProjectAgentId, inProjectAgent } from "./project-agents.ts";
 import { collaborationManager } from "./collaboration.ts";
 import { closeAgentStates, indexAgentSession, projectAgentState, writeAgentTask } from "./agent-state.ts";
 import { emptyCollaborationUsage } from "../shared/collaboration.ts";
@@ -31,7 +31,10 @@ test("archiving a parent never rewrites a child transcript that may still be app
   } finally { rmSync(project, { recursive: true, force: true }); }
 });
 
-test("normal chat deletion cascades owned work records and transcripts but preserves business files and ordinary forks", async () => {
+test("normal chat deletion cascades owned work records and transcripts but preserves business files and ordinary forks", () => verifyOwnedWorkDeletion(false));
+test("a source chat can retire its work after the worker was archived without reactivating the worker", () => verifyOwnedWorkDeletion(true));
+
+async function verifyOwnedWorkDeletion(archiveWorker: boolean) {
   const root = mkdtempSync(join(tmpdir(), "pinory-delete-owned-work-")), project = addProject(root);
   try {
     writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "trusted" });
@@ -53,11 +56,14 @@ test("normal chat deletion cascades owned work records and transcripts but prese
     task.status = "completed"; task.branches.push({ id: "branch", key: "check", agentId: worker.id, agentName: worker.name, sessionId: work.id, instruction: "check", dependsOn: [], fingerprint: "fixture", status: "completed", usage: emptyCollaborationUsage(), updatedAt: Date.now() });
     const db = projectAgentState(root); writeAgentTask(db, task); indexAgentSession(root, worker.id, work.id, "collaboration", task.id);
     db.prepare("INSERT INTO artifacts VALUES (?,?,?)").run(task.id, "branch", "done");
+    if (archiveWorker) archiveProjectAgent(root, worker.id);
     await inProjectAgent(root, agentId, () => archiveSessionFile(parentId, parentFile));
     assert.equal(existsSync(parentFile), false); assert.equal(existsSync(work.file), false);
+    assert.ok(existsSync(join(projectSessionTrashDir(root, worker.id), basename(work.file))));
+    if (archiveWorker) assert.throws(() => inProjectAgent(root, worker.id, () => {}), /已删除/);
     assert.equal(readFileSync(fork, "utf8"), forkText); assert.equal(readFileSync(business, "utf8"), "keep");
     assert.equal(db.prepare("SELECT count(*) n FROM tasks WHERE id=?").get(task.id)!.n, 0);
     assert.equal(db.prepare("SELECT count(*) n FROM artifacts WHERE task_id=?").get(task.id)!.n, 0);
     assert.equal(db.prepare("SELECT count(*) n FROM session_index WHERE owner=?").get(task.id)!.n, 0);
   } finally { closeAgentStates(); await deleteProject(project.id, "keepData"); rmSync(root, { recursive: true, force: true }); }
-});
+}

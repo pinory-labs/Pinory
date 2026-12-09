@@ -1,6 +1,7 @@
 import { posix, resolve } from "node:path";
 import { agentDir, buildDir, docsDir, resourcesDir, runtimeDir } from "../paths.ts";
 import { readProjectRuntimeSettings } from "../project-settings.ts";
+import { isolatedProjectMount } from "../../shared/execution-mode.ts";
 import { agentResourceMount, type AgentResource } from "../agent-resources.ts";
 import { ExecutionPathMapper, UnmappedExecutionPathError } from "../../../resources/extension-runtime/execution-paths.mjs";
 import { localPathFromFileUrl } from "./sandbox/environment.ts";
@@ -28,7 +29,7 @@ export class ExecutionPathContext {
     this.isolated = options.isolated ?? readProjectRuntimeSettings(projectDir).executionMode === "project-isolated";
     this.filesystem = options.filesystem ?? (this.isolated ? "mapped" : "host");
     const mapTarget = (source: string, mapped: string) => this.filesystem === "mapped" ? mapped : source;
-    const mounts: ExecutionPathMount[] = [{ source: this.projectDir, target: mapTarget(this.projectDir, "/workspace") }];
+    const mounts: ExecutionPathMount[] = [{ source: this.projectDir, target: mapTarget(this.projectDir, isolatedProjectMount) }];
     for (const [source, targetPath] of [
       [resourcesDir, "/pinory/resources"],
       [docsDir, "/pinory/docs"],
@@ -47,7 +48,7 @@ export class ExecutionPathContext {
   }
 
   get projectRoot(): string {
-    return this.isolated && this.filesystem === "mapped" ? "/workspace" : this.projectDir;
+    return this.isolated && this.filesystem === "mapped" ? isolatedProjectMount : this.projectDir;
   }
 
   /** Resolve the path Pi should receive after its tool-call authorization hook. */

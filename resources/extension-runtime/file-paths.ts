@@ -2,6 +2,12 @@ import { posix, win32 } from "node:path";
 import { ExecutionPathMapper } from "./execution-paths.mjs";
 import { normalizeProjectPath, projectRelativePath, pathApi } from "./project-paths.mjs";
 import { createExtensionDataReference, createSharedFileReference, parseExtensionDataReference, parseSharedFileReference } from "./file-references.mjs";
+import type { ExtensionFilePathRequest } from "./workspace-contract.ts";
+
+export function validateExtensionFilePathRequest(value: ExtensionFilePathRequest): void {
+  if (!value || (value.direction !== "native" && value.direction !== "reference") || !Array.isArray(value.paths)
+    || value.paths.length > 1000 || value.paths.some(path => typeof path !== "string")) throw new Error("Invalid extension file path request");
+}
 
 export type FilePathView = {
   projectDir: string;
@@ -40,7 +46,7 @@ export function createFilePaths(view: FilePathView) {
     if (!dataReference) return undefined;
     if (dataReference) {
       const root = createExtensionDataReference(dataReference.kind, dataReference.id, dataReference.scope).replace(/\/$/, "");
-      const mount = referenceMounts.find(item => item.referenceRoot?.toLowerCase() === root.toLowerCase());
+      const mount = referenceMounts.find(item => item.referenceRoot?.replace(/\/$/, "").toLowerCase() === root.toLowerCase());
       if (!mount) throw new Error("扩展数据引用不在当前授权范围内");
       return { type: "data" as const, reference: dataReference, mount, relative: dataReference.relativePath };
     }

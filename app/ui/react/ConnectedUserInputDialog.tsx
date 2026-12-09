@@ -1,9 +1,11 @@
+import { useUiText } from "../app/interface-messages";
 import { useEffect, useRef, useState } from "react";
 import type { PendingUserInput } from "../../shared/user-input";
 import { UserInputRequestDialog } from "./UserInputRequestDialog";
 
 /** One project owns the read and submit lifetime; switching projects cancels both. */
 export function ConnectedUserInputDialog(props: { projectId: string; enabled: boolean; blocked?: boolean }) {
+  const text = useUiText();
   const [pending, setPending] = useState<PendingUserInput | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const owner = useRef<{ projectId: string; controller: AbortController; revision: number; submitting: boolean } | null>(null);
@@ -40,8 +42,8 @@ export function ConnectedUserInputDialog(props: { projectId: string; enabled: bo
       });
       if (owner.current !== current) return;
       if (response.ok || [401, 404, 410].includes(response.status)) setPending(null);
-      else setError("提交失败，请重新输入。");
-    } catch { if (owner.current === current) setError("暂时无法连接服务器，请重试。"); }
+      else setError(text("inputSubmitFailed"));
+    } catch { if (owner.current === current) setError(text("serverUnavailableRetry")); }
     finally { current.submitting = false; if (owner.current === current) setBusy(false); }
   };
   if (!pending || pending.projectId !== props.projectId || !props.enabled || props.blocked) return null;

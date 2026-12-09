@@ -12,7 +12,7 @@ import { packageApp } from "../../scripts/package-app.mjs";
 import { verificationBrowserLaunchOptions, verificationTemp } from "./context.mjs";
 
 const workspace = resolve(import.meta.dirname, "../..");
-const sources = resolve(process.env.PINORY_EXAMPLE_BUILD_ROOT ?? join(workspace, "docs/examples"));
+const sources = resolve(process.env.PINORY_EXAMPLE_BUILD_ROOT ?? join(workspace, "docs/public/examples"));
 const temporary = mkdtempSync(join(verificationTemp(), "pinory-runtime-examples-"));
 const reportDirectory = resolve(process.env.PINORY_EXAMPLE_REPORT_DIR ?? join(temporary, "report"));
 mkdirSync(reportDirectory, { recursive: true });

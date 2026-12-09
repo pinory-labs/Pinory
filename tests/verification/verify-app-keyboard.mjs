@@ -1,11 +1,12 @@
 // Production sandbox, AppHost and SDK; deterministic iPhone viewport sequences.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve, relative, isAbsolute } from "node:path";
 import { build } from "vite";
 import { build as buildClient } from "esbuild";
 import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
+import { serveAppHostAsset } from "./app-host-assets.mjs";
 import { chromium } from "playwright";
 import { verificationTemp } from "./context.mjs";
 
@@ -23,9 +24,7 @@ const server = createServer(async (request, response) => {
     const url = new URL(request.url, origin);
     if (await handleAppApi({ request, response, url, readBody: readJsonBody, findProject: id => id === "test" ? { id, path: project } : undefined })) return;
     if (url.pathname === "/") { response.setHeader("content-type", "text/html"); response.end('<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
-    if (!["/host.js", "/host.css"].includes(url.pathname)) { response.writeHead(404).end(); return; }
-    response.setHeader("content-type", url.pathname.endsWith(".js") ? "text/javascript" : "text/css");
-    response.end(readFileSync(join(root, "host", url.pathname.slice(1))));
+    serveAppHostAsset(response, join(root, "host"), url.pathname);
   } catch (error) { response.writeHead(500).end(String(error)); }
 });
 server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });

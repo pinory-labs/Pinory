@@ -7,7 +7,7 @@ import {hostUiPlugins} from '../../scripts/host-ui-plugins.mjs';
 import {verificationTemp,verificationBrowserLaunchOptions} from './context.mjs';
 
 const root=mkdtempSync(join(verificationTemp(),'pinory-bottom-width-'));
-const reports=resolve(process.env.PINORY_SCREENSHOT_DIR||'docs/research/verification/assets/ui-interaction-2026-11-10/bottom-bar');
+const reports=resolve(process.env.PINORY_SCREENSHOT_DIR||'reports/verification/bottom-bar');
 mkdirSync(reports,{recursive:true});
 const source=path=>'/@fs/'+resolve(path).replaceAll('\\','/');
 writeFileSync(join(root,'index.html'),'<html><meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div><script type="module" src="/main.tsx"></script></html>');

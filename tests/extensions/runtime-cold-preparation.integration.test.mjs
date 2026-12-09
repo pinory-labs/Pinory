@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveRuntimeInstallation, resolveRuntimeLayout } from "../../resources/extension-runtime/runtime-environment.mjs";
+import { createBotRuntimeProbe, runBotRuntimeProbe } from "../fixtures/bot-runtime.mjs";
 
 test("an isolated project prepares missing Python privately and reuses it without writing shared runtime", {
   timeout: 300000,
@@ -20,7 +21,18 @@ test("an isolated project prepares missing Python privately and reuses it withou
   copyFileSync(node.executable, join(nodeTarget, "bin", "node"));
   copyFileSync(join(node.directory, ".pinory-runtime.json"), join(nodeTarget, ".pinory-runtime.json"));
   mkdirSync(project);
-  writeFileSync(join(project, "requirements.lock"), "# no third-party packages in this fixture\n");
+  const python = { language: "python", version: "~3.12", dependencies: { lockFiles: { default: "requirements.lock" } } };
+  const id = "cold-runtime-fixture";
+  const packageRoot = createBotRuntimeProbe(project, id, {
+    executable: "python", environment: python,
+    arguments: ["-c", [
+      "from pathlib import Path",
+      "import json, sys",
+      "platform = Path(sys.prefix).parents[1]",
+      "print(json.dumps(dict(executable=sys.executable, base=sys.base_prefix, cache=(platform / '.cache').exists(), private=(platform.parents[1] / 'author.txt').exists())))",
+    ].join("\n")],
+  });
+  writeFileSync(join(packageRoot, "requirements.lock"), "# no third-party packages in this fixture\n");
   const previousRuntime = process.env.PINORY_RUNTIME_DIR, previousImage = process.env.PINORY_CONTAINER_IMAGE;
   process.env.PINORY_RUNTIME_DIR = runtime;
   process.env.PINORY_CONTAINER_IMAGE = process.env.PINORY_TEST_SUPERVISOR_IMAGE;
@@ -32,6 +44,8 @@ test("an isolated project prepares missing Python privately and reuses it withou
   const { ExecutionRunner } = await import("../../app/core/security/runner.ts");
   const { getSecurityRuntime } = await import("../../app/core/security/runtime.ts");
   const { projectContainers } = await import("../../app/core/security/sandbox/project-containers.ts");
+  const { botContainerRoot } = await import("../../app/core/security/sandbox/task-workspace.ts");
+  const { extensionDataPath } = await import("../../resources/extension-runtime/extension-data.ts");
   const { flushSecurityAuditLogs } = await import("../../app/core/security/audit.ts");
   try {
     writeProjectRuntimeSettings(project, { executionMode: "project-isolated", approvalMode: "trusted" });
@@ -39,9 +53,9 @@ test("an isolated project prepares missing Python privately and reuses it withou
     const authorization = await authorizeExecutionAsync({ projectDir: project, source: "pi", capability: "command-execute",
       operation: "bash", command: "node <interpreter-check>", constraints: { cwd: project, roots: [project], timeoutMs: 240000 } });
     const attempts = [];
-    const options = { projectDir: project, extensionId: "cold-runtime-fixture", extensionKind: "skill", packageRoot: project,
+    const options = { projectDir: project, extensionId: id, extensionKind: "plugin", packageRoot,
       command: "node", args: ["-e", "const cp=require('node:child_process'),fs=require('node:fs');const r=cp.spawnSync(process.env.PINORY_PYTHON,['--version'],{encoding:'utf8'}),b=cp.spawnSync(process.env.PINORY_PYTHON,['-c','import sys;print(sys.base_prefix)'],{encoding:'utf8'});let writeCode;try{fs.writeFileSync(process.env.PINORY_PYTHON,'must-not-write')}catch(e){writeCode=e.code}process.stdout.write(JSON.stringify({version:r.stdout,basePrefix:b.stdout.trim(),python:process.env.PINORY_PYTHON,writeCode}));process.stderr.write(r.stderr);process.exit(r.status??1)"],
-      environment: { language: "node", subprocesses: { python: { language: "python", version: "~3.12", dependencies: { lockFiles: { default: "requirements.lock" } } } } }, authorization,
+      environment: { language: "node", subprocesses: { python } }, authorization,
       onPreparationTiming: stage => { if (stage.startsWith("runner-attempt-")) attempts.push(stage); } };
     const denied = await authorizeExecutionAsync({ projectDir: project, source: "pi", capability: "command-execute",
       operation: "bash", command: "node <network-denied-check>", constraints: { cwd: project, roots: [project], network: "deny" } });
@@ -62,8 +76,8 @@ test("an isolated project prepares missing Python privately and reuses it withou
     assert.equal(result.code, 0, result.stderr);
     const output = JSON.parse(result.stdout);
     assert.match(output.version, /^Python 3\.12\./);
-    assert.match(output.basePrefix, /\/dependencies\/runtimes\/python\/3\.12\.[0-9]+\/linux-.*$/);
-    assert.match(output.python, /\/dependencies\/python\/[a-f0-9]+\/bin\/python$/);
+    assert.match(output.basePrefix, /\/dependencies\/linux-[^/]+\/python@3\.12\.[0-9]+$/);
+    assert.match(output.python, /\/dependencies\/linux-[^/]+\/python\/venv\/bin\/python$/);
     assert.ok(["EACCES", "EROFS"].includes(output.writeCode), "business execution cannot rewrite a prepared interpreter");
     assert.equal(existsSync(join(runtime, "python")), false, "the shared runtime remains untouched after a real download");
     attempts.length = 0;
@@ -74,7 +88,12 @@ test("an isolated project prepares missing Python privately and reuses it withou
     assert.equal(warm.executable, plan.executable);
     assert.equal(warm.env.PINORY_PYTHON, plan.env.PINORY_PYTHON);
     console.log(JSON.stringify({ test: "private-python-cold-warm", coldMs: Math.round(coldMs), warmMs: Math.round(warmMs) }));
+    writeFileSync(join(extensionDataPath(project, id, "plugin"), "author.txt"), "private");
+    await runBotRuntimeProbe(project, id, result => assert.deepEqual(JSON.parse(result), {
+      executable: output.python, base: output.basePrefix, cache: false, private: false,
+    }));
   } finally {
+    await projectContainers.removeProject(botContainerRoot(project));
     await projectContainers.removeProject(project);
     await flushSecurityAuditLogs();
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

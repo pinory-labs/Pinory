@@ -1,0 +1,17 @@
+{
+  "language": "en",
+  "sourceVersion": "1",
+  "display": {"description":"Try changing language without losing your draft."},
+  "messages": {
+    "title": "Language example",
+    "follow": "Use Pinory language",
+    "draft": "Type something, then change the language",
+    "items": { "one": "{count} item", "other": "{count} items" },
+    "language": "Interface language",
+    "generate": "Translate missing text",
+    "generateHint": "This uses the project's default model to translate missing interface text and counts toward model usage.",
+    "generating": "Translating…",
+    "generated": "Translations are saved in this project.",
+    "generationFailed": "Translation failed. You can still use the app. Check the default model and project data permissions, then try again."
+  }
+}

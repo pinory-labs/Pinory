@@ -28,6 +28,11 @@ export type SecretProvider = {
   approvalStatus?: (secretRef: SecretRef) => Promise<{ requiresUnlock: boolean; label?: string }>;
   unlockStatus?: (target: SecretUnlockTarget) => Promise<SecretUnlockStatus>;
   unlock?: (target: SecretUnlockTarget, password: string) => Promise<void>;
+  automation?: {
+    export(ref: SecretRef, field: "username" | "secret"): Promise<{ value: string; revision: string }>;
+    isCurrent(revision: string): Promise<boolean>;
+    supports(ref: SecretRef): boolean;
+  };
 };
 
 export type SecretProviderFactory = (options: {
@@ -154,6 +159,21 @@ export class SecretProviderRegistry {
   async unlockForApproval(projectDir: string, secretRef: SecretRef, password: string): Promise<void> {
     const status = await this.unlockStatus(projectDir, secretRef.provider, { secretRef });
     await this.unlock(projectDir, secretRef.provider, status.scope ? { scope: status.scope } : { secretRef }, password);
+  }
+
+  async supportsAutomation(projectDir: string, ref: SecretRef): Promise<boolean> {
+    return (await this.createProvider(this.findBinding(projectDir, ref.provider))).automation?.supports(ref) === true;
+  }
+
+  async exportForAutomation(projectDir: string, ref: SecretRef, field: "username" | "secret") {
+    const automation = (await this.createProvider(this.findBinding(projectDir, ref.provider))).automation;
+    if (!automation?.supports(ref)) throw new Error("该凭据不支持自动使用");
+    return automation.export(ref, field);
+  }
+
+  async automationIsCurrent(projectDir: string, ref: SecretRef, revision: string): Promise<boolean> {
+    const automation = (await this.createProvider(this.findBinding(projectDir, ref.provider))).automation;
+    return automation?.supports(ref) === true && await automation.isCurrent(revision);
   }
 
   async invalidate(pluginId?: string, extensionKind?: "app" | "plugin", projectDir?: string): Promise<void> {

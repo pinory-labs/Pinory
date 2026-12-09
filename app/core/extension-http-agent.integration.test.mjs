@@ -58,6 +58,9 @@ test('HTTP process releases its Runner while waiting for Agent, then finalizes o
     assert.equal(provider.requests.length, 1, JSON.stringify(statuses()));
     await until(() => statuses().some(row => row.state === 'waiting'));
     const data = join(projectDir, '.pi/data/plugin.http-agent'), first = Number(readFileSync(join(data, 'first-pid'), 'utf8'));
+    // Reclaim explicitly to exercise durable continuation without waiting for
+    // the five-minute backend idle window (covered by process-runtime tests).
+    await modules.disposeExtensionModules(pkg);
     await until(() => { const status = modules.extensionModuleStatus(pkg); return !status.instances.length && !status.retiring; });
     assert.throws(() => process.kill(first, 0), /ESRCH/);
     release(); const file = join(data, 'result.json'); await until(() => existsSync(file));

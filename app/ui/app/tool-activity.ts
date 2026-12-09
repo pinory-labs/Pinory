@@ -1,4 +1,12 @@
 import type { ChatMessageBlock, ChatThinkingContent, ChatToolCallContent } from "./types";
+import { botApiUrl } from "./bot-client.ts";
+import { defaultInterfaceLanguage, interfaceText, type InterfaceMessage, type UiText } from "./interface-catalogs.ts";
+
+const defaultText = interfaceText(defaultInterfaceLanguage);
+const externalBotStatuses = new Map<string, InterfaceMessage>([
+  ["completed", "externalBotReturned"], ["queued", "externalBotQueued"], ["running", "externalBotRunning"],
+  ["failed", "activityFailed"], ["cancelled", "cancelled"],
+]);
 
 export type AssistantDisplayItem =
   | {
@@ -57,7 +65,36 @@ export type ToolActivityItem = {
   resultEmpty: boolean;
   expanded: boolean;
   collaboration?: CollaborationActivity;
+  externalBot?: { name: string; kind?: "own" | "external"; statusKey?: InterfaceMessage; projectId?: string;
+    outputsExpireAt?: number; downloads?: { name: string; href: string }[] };
 };
+
+export function externalBotActivity(block: ChatToolCallContent, resultText = "", projectId = ""): ToolActivityItem["externalBot"] {
+  if (block.toolName !== "external_bot" || !["dispatch", "wait", "cancel"].includes(String(block.input.action))) return;
+  try {
+    const result = JSON.parse(resultText);
+    const downloads: { name: string; href: string }[] = [];
+    if (projectId && result.status === "completed" && block.input.action === "wait" &&
+        typeof result.product === "string" && (result.kind === "own" ?
+          /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i : /^[a-z0-9][a-z0-9:._/-]{2,159}$/).test(result.product) &&
+        typeof result.runId === "string" && result.runId === block.input.runId &&
+        /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(result.runId) && Array.isArray(result.files)) {
+      for (const file of result.files.slice(0, 32)) {
+        if (typeof file?.name !== "string" || file.name.length > 240 || !Number.isInteger(file.index) || file.index < 0 || file.index > 31) continue;
+        const path = result.kind === "own" ? `/${result.product}` : `/external/${encodeURIComponent(result.product)}`;
+        downloads.push({ name: file.name, href: botApiUrl(projectId, `${path}/runs/${result.runId}/files/${file.index}`) });
+      }
+    }
+    if (typeof result.bot === "string" && result.bot.length <= 100) return { name: result.bot,
+      kind: result.kind === "own" ? "own" : "external",
+      statusKey: block.input.action === "dispatch" ? "externalBotDispatched" : externalBotStatuses.get(result.status),
+      ...(downloads.length ? { downloads, projectId,
+        ...(Number.isSafeInteger(result.outputsExpireAt) && result.outputsExpireAt > 0 && result.outputsExpireAt <= 8.64e15
+          ? { outputsExpireAt: result.outputsExpireAt } : {}) } : {}),
+    };
+  } catch { /* Failed calls display their ordinary tool error. */ }
+  return { name: "" };
+}
 
 export type CollaborationActivity = { callId: string; taskId?: string; agentIds: string[]; keys: string[]; instruction: string };
 
@@ -269,33 +306,28 @@ export function shouldBoundToolActivities(itemCount: number, hasExpandedItem: bo
   return itemCount >= 3 && !hasExpandedItem;
 }
 
-export function toolActivityStatus(text: string, isError: boolean): string {
-  if (!isError) return "";
-  if (/MCP client timed out/i.test(text)) return "超时";
-  if (/MCP tool cancelled/i.test(text)) return "已取消";
-  return "失败";
+export function toolResultState(result: string, isError: boolean) {
+  if (!isError) return "completed";
+  if (/MCP client timed out/i.test(result)) return "timedOut";
+  if (/MCP tool cancelled/i.test(result)) return "cancelled";
+  return "failed";
 }
 
-export function displayToolActivityName(name: string): string {
-  const normalized = name.trim().toLowerCase();
-  const knownNames: Record<string, string> = {
-    apply_patch: "修改文件",
-    bash: "执行命令",
-    edit: "修改文件",
-    execute_code: "执行代码",
-    find: "查找文件",
-    grep: "搜索内容",
-    image_generate: "生成图片",
-    list_directory: "列出目录",
-    ls: "列出目录",
-    read: "读取文件",
-    read_file: "读取文件",
-    shell: "执行命令",
-    terminal: "执行命令",
-    video_generate: "生成视频",
-    web_search: "搜索网页",
-    write: "写入文件",
-    write_file: "写入文件"
-  };
-  return knownNames[normalized] ?? (name.trim() || "工具调用");
+const toolResultStatusKeys = { completed: undefined, timedOut: "toolTimedOut", cancelled: "cancelled", failed: "activityFailed" } as const;
+export function toolActivityStatus(result: string, isError: boolean, text: UiText = defaultText): string {
+  const key = toolResultStatusKeys[toolResultState(result, isError)];
+  return key ? text(key) : "";
+}
+
+const toolNameKeys = new Map<string, InterfaceMessage>([
+  ["apply_patch", "toolEditFiles"], ["edit", "toolEditFiles"], ["bash", "toolRunCommand"], ["shell", "toolRunCommand"],
+  ["terminal", "toolRunCommand"], ["execute_code", "toolRunCode"], ["external_bot", "externalBot"],
+  ["find", "toolFindFiles"], ["grep", "toolSearchContents"], ["image_generate", "toolGenerateImage"],
+  ["list_directory", "toolListDirectory"], ["ls", "toolListDirectory"], ["read", "toolReadFiles"], ["read_file", "toolReadFiles"],
+  ["video_generate", "toolGenerateVideo"], ["web_search", "toolSearchWeb"], ["write", "toolWriteFiles"], ["write_file", "toolWriteFiles"],
+]);
+
+export function displayToolActivityName(name: string, text: UiText = defaultText): string {
+  const key = toolNameKeys.get(name.trim().toLowerCase());
+  return key ? text(key) : name.trim() || text("toolCalling");
 }

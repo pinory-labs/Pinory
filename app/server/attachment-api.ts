@@ -1,17 +1,21 @@
-import { streamProjectFile, UploadLimitError } from '../core/project-file-upload.ts';
+import { streamProjectFile, UploadLimitError, projectUploadFolder } from '../core/project-file-upload.ts';
+import { projectStorageFailure } from '../core/project-storage-policy.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createReadStream, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import { enforceExecutionAsync } from "../core/execution-policy.ts";
 import { agentDir } from "../core/paths.ts";
 import { extensionInstallations } from "../core/extension-installations.ts";
 import { isPackageCodePath } from "../core/extension-code.ts";
 import { HttpError, contentType, readJsonBody, readString, sendJson } from "./http.ts";
 import { createFileHandoff, releaseFileHandoff } from "../core/apps/file-handoffs.ts";
-import { serverFilePath, fileReference } from "../../resources/extension-runtime/server-files.ts";
+import { serverFilePath, fileReference, ServerFilePathError } from "../../resources/extension-runtime/server-files.ts";
 import { discoverApps } from "../core/apps/registry.ts";
 import { appOpensFile, fileAssociationType } from "../shared/file-associations.ts";
 import { readFileAssociations } from "../core/apps/file-associations.ts";
+import { sendChatImagePreview } from "./chat-image-preview.ts";
+import { readProjectSecuritySettings } from "../core/project-store.ts";
+import { readByteRange } from "./file-range.ts";
 
 /** Chat attachment transport remains usable when every App is uninstalled. */
 export async function handleAttachmentApi(options: {
@@ -30,11 +34,20 @@ export async function handleAttachmentApi(options: {
       releaseFileHandoff(readString(body!, "handoffId"), sourceInstanceId, project.path);
       sendJson(response, 200, {}); return true;
     }
+    const root = realpathSync(project.path);
     const path = String(body?.path ?? url.searchParams.get("path") ?? "");
-    const root = realpathSync(project.path), actual = serverFilePath(root, path), stats = statSync(actual);
+    assertFileScope(root, url.searchParams.get("scope"), path);
+    let actual: string;
+    try { actual = serverFilePath(root, path); }
+    catch (error) {
+      if (error instanceof ServerFilePathError || ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? ""))
+        throw new HttpError(404, "File not available");
+      throw error;
+    }
     assertAttachmentPathVisible(root, actual);
-    if (!stats.isFile() && !stats.isDirectory()) throw new HttpError(400, "这个路径不是普通文件或文件夹");
     await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-read", operation: "file.inspect", resourceKind: "path", resource: actual });
+    const stats = statSync(actual);
+    if (!stats.isFile() && !stats.isDirectory()) throw new HttpError(400, "这个路径不是普通文件或文件夹");
     const name = basename(actual), mimeType = contentType(actual).split(";")[0]!;
     const relativePath = fileReference(root, actual);
     if (operation === "handoff") {
@@ -43,7 +56,7 @@ export async function handleAttachmentApi(options: {
     }
     const file = { name, mimeType, type: stats.isDirectory() ? "folder" as const : "file" as const };
     const targets = discoverApps(project.path).filter(app => app.enabled && app.available && appOpensFile(app, file));
-    const associations = readFileAssociations();
+    const associations = readFileAssociations(project.path);
     const associationType = fileAssociationType(file, [...Object.keys(associations), ...targets.flatMap(app => app.fileTypes ?? [])]);
     sendJson(response, 200, { path: relativePath, name, mimeType, size: stats.size, type: stats.isDirectory() ? "folder" : "file",
       targets: targets.map(({ key, label, icon }) => ({ key, label, icon })), associationType, defaultKey: associations[associationType] }); return true;
@@ -52,35 +65,46 @@ export async function handleAttachmentApi(options: {
     const project = options.findProject(url.searchParams.get("projectId") ?? "");
     if (!project) throw new HttpError(404, "Project not found");
     const root = realpathSync(project.path);
-    const file = serverFilePath(root, url.searchParams.get("path") ?? "");
+    const path = url.searchParams.get("path") ?? "";
+    assertFileScope(root, url.searchParams.get("scope"), path);
+    let file: string;
+    try { file = serverFilePath(root, path); }
+    catch (error) {
+      if (error instanceof ServerFilePathError || ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? ""))
+        throw new HttpError(404, "文件不存在");
+      throw error;
+    }
     assertAttachmentPathVisible(root, file);
-    if (!statSync(file).isFile()) throw new HttpError(400, "请选择普通文件");
+    const stats = statSync(file);
+    if (!stats.isFile()) throw new HttpError(400, "请选择普通文件");
     await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-read", operation: "attachment.download", resourceKind: "path", resource: file });
+    if (url.searchParams.get("variant") === "chat") {
+      await sendChatImagePreview(request, response, root, fileReference(root, file), stats);
+      return true;
+    }
     const disposition = url.searchParams.get("inline") === "1" ? "inline" : "attachment";
-    const size = statSync(file).size;
+    const size = stats.size;
     const range = request.method === "GET" && !request.headers["if-range"] ? readByteRange(request.headers.range, size) : undefined;
     if (range === false) {
       response.writeHead(416, { "Content-Range": "bytes */" + size, "Accept-Ranges": "bytes", "Content-Length": 0 });
       response.end(); return true;
     }
+    const stream = request.method === "HEAD" ? undefined : createReadStream(file, range || undefined);
     response.writeHead(range ? 206 : 200, { "Content-Type": contentType(file), "Content-Length": range ? range.end - range.start + 1 : size,
       "Accept-Ranges": "bytes", ...(range ? { "Content-Range": "bytes " + range.start + "-" + range.end + "/" + size } : {}),
       "Content-Disposition": `${disposition}; filename*=UTF-8''${encodeURIComponent(basename(file))}`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-    if (request.method === "HEAD") { response.end(); return true; }
-    const stream = createReadStream(file, range || undefined);
+    if (!stream) { response.end(); return true; }
     response.on("close", () => stream.destroy());
     stream.on("error", error => response.destroy(error)); stream.pipe(response); return true;
   }
-  if ((operation === "upload" || operation === "upload-temp") && request.method === "POST") {
+  if (operation === "upload" && request.method === "POST") {
     if (!url.searchParams.has('name')) throw new HttpError(400,'Upload requires a raw body and name query');
     const project = options.findProject(url.searchParams.get('projectId') ?? '');
     if (!project) throw new HttpError(404, "Project not found");
     const root = realpathSync(project.path);
-    const segments = operation === "upload-temp" ? [".pi", "tmp"] : ["Attachments"];
+    const segments = [projectUploadFolder];
     const directory = join(root, ...segments);
-    // The authenticated upload authorizes adding content to this project. The
-    // temporary destination is host-owned, not a caller-selected private path.
-    await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-write", operation: `attachment.${operation}`, resourceKind: "path", resource: operation === "upload-temp" ? root : directory });
+    await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-write", operation: "attachment.upload", resourceKind: "path", resource: directory });
     let current = root;
     for (const segment of segments) {
       current = join(current, segment);
@@ -98,12 +122,26 @@ export async function handleAttachmentApi(options: {
     try { await streamProjectFile(project.path, file, request, {
       signal: controller.signal, contentLength: request.headers['content-length'] === undefined ? undefined : Number(request.headers['content-length']),
       validate: () => { for (let current = directory; current !== root;) { if (lstatSync(current).isSymbolicLink()) throw new HttpError(403,'Attachment directory changed'); current = join(current,'..'); } }
-    }); } catch(error) { if(error instanceof UploadLimitError) throw new HttpError(413,error.message); throw error; }
+    }); } catch(error) {
+      if(error instanceof UploadLimitError) throw new HttpError(413,error.message);
+      const storage = projectStorageFailure(error);
+      if (storage) throw new HttpError(507, storage === 'quota' ? '项目存储已满，请清理文件或增加额度' : '主机磁盘空间不足');
+      throw error;
+    }
     finally { response.off('close', disconnected); }
     sendJson(response, 200, { name: fileName, path: file, relativePath: relative(root, file).replaceAll("\\", "/"),
       mimeType: url.searchParams.get("mimeType") ?? request.headers["content-type"] ?? contentType(file) }); return true;
   }
   throw new HttpError(405, "Attachment operation unavailable");
+}
+
+// Scope can narrow an ordinary attachment read, never grant one. In particular
+// an old native link cannot be used after the project switches execution modes.
+function assertFileScope(root: string, scope: string | null, path: string) {
+  if (scope === null) return;
+  if (scope === "project" && !/^(?:[/\\]|[a-z]:)/i.test(path) && !path.split(/[\\/]/).includes("..")) return;
+  if (scope === "native" && isAbsolute(path) && readProjectSecuritySettings(root).executionMode === "host-unrestricted") return;
+  throw new HttpError(403, "File reference unavailable in this environment");
 }
 
 function assertAttachmentPathVisible(projectDir: string, target: string): void {
@@ -115,15 +153,5 @@ function assertAttachmentPathVisible(projectDir: string, target: string): void {
     const packagePath = relative(item.path, target).replaceAll("\\", "/");
     return packagePath !== ".." && !packagePath.startsWith("../") && !packagePath.startsWith("/") && isPackageCodePath(packagePath);
   });
-  if (!installation) throw new HttpError(403, "椤圭洰 Pinory 鍐呴儴鏂囦欢涓嶅彲浣滀负闄勪欢璇诲彇");
-}
-
-function readByteRange(value: string | undefined, size: number): { start: number; end: number } | false | undefined {
-  if (!value) return undefined;
-  const match = /^bytes=(\d*)-(\d*)$/.exec(value.trim());
-  if (!match || (!match[1] && !match[2]) || size === 0) return false;
-  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
-  const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || end < start) return false;
-  return { start, end };
+  if (!installation) throw new HttpError(403, "项目 Pinory 内部文件不可作为附件读取");
 }

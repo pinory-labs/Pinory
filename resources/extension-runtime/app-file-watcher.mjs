@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import { packageInstallDirectory } from "./dependency-layout.mjs";
 
 // Keep the dedicated worker self-contained when an App bundles the SDK.
 // import.meta.url would point to the App bundle, whose entry must not run again.
@@ -66,7 +67,7 @@ const watcherSource = String.raw`(function watchAppTree() {
   for (const path of workerData.paths) enqueue(resolve(path));
 })()`;
 
-const defaultIgnoredDirectories = [".pi", ".git", "node_modules", "dependencies", "runtime-home", "__pycache__"];
+const defaultIgnoredDirectories = [".pi", ".git", "node_modules", "dependencies", packageInstallDirectory, "runtime-home", "__pycache__"];
 
 /** Recursive watch setup can synchronously scan a large or mounted tree.
  * Keep it off the App request thread, including while the watcher starts. */

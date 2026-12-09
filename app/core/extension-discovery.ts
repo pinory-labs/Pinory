@@ -1,7 +1,6 @@
 import { discoverPluginResourcesWithManifests } from "./plugin-discovery.ts";
 import { discoverAppResources } from "./apps/registry.ts";
-import { extensionEntry, readExtensionConfigState, readSettingsRecord } from "./extension-settings.ts";
-import { join } from "node:path";
+import { extensionEntry, extensionSettingsDocuments, readExtensionConfigState, type ExtensionSettingsDocuments } from "./extension-settings.ts";
 import type { UiExtensionManifest } from "./types.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import type { ExtensionInstallationScope } from "../shared/extension-scope.ts";
@@ -15,13 +14,14 @@ export function extensionUnavailableError(kind: ExtensionKind, id: string, resou
   return new Error(`Extension unavailable: ${kind}:${id}；${reason}${resource ? `（${resource.path}）` : ""}`);
 }
 
-export function discoverExtensionResources(options: { cwd: string; agentDir: string; kind?: ExtensionKind; includeDisabled?: boolean; tolerateInvalid?: boolean }): ExtensionResource[] {
+export function discoverExtensionResources(options: { cwd: string; agentDir: string; kind?: ExtensionKind; includeDisabled?: boolean; tolerateInvalid?: boolean;
+  documents?: ExtensionSettingsDocuments }): ExtensionResource[] {
+  const documents = options.documents ?? extensionSettingsDocuments(options.cwd, options.agentDir);
   // Runtime lookups already know their kind; avoid loading unrelated package manifests.
-  const plugins = options.kind === "app" ? [] : discoverPluginResourcesWithManifests(options)
+  const plugins = options.kind === "app" ? [] : discoverPluginResourcesWithManifests(options, documents)
     .map(resource => ({ ...resource, kind: "plugin" as const }));
   if (options.kind === "plugin") return plugins;
-  const globalSettings = readSettingsRecord(join(options.agentDir, "settings.json"));
-  const projectSettings = readSettingsRecord(join(options.cwd, ".pi", "settings.json"));
+  const { global: globalSettings, project: projectSettings } = documents;
   const apps = discoverAppResources(options.cwd, options.agentDir).map(resource => {
     const global = extensionEntry(globalSettings, "apps", resource.manifest.id);
     const project = extensionEntry(projectSettings, "apps", resource.manifest.id);
@@ -31,6 +31,6 @@ export function discoverExtensionResources(options: { cwd: string; agentDir: str
   return [...plugins, ...apps];
 }
 
-export function extensionConfigState(projectDir: string, agentDir: string, resource: ExtensionResource) {
-  return readExtensionConfigState(projectDir, agentDir, resource.kind === "app" ? "apps" : "plugins", resource.manifest.id, resource.manifest.configSchema);
+export function extensionConfigState(projectDir: string, agentDir: string, resource: ExtensionResource, documents?: ExtensionSettingsDocuments) {
+  return readExtensionConfigState(projectDir, agentDir, resource.kind === "app" ? "apps" : "plugins", resource.manifest.id, resource.manifest.configSchema, documents);
 }

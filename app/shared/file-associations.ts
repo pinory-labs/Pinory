@@ -20,3 +20,8 @@ export function appOpensFile(app: Pick<AppDefinition, "fileOpenMode" | "fileType
 export function validFileType(value: string) {
   return /^(?:\.[a-z0-9][a-z0-9._+-]*|name:[^\x00-\x20/\\:*?]+\*?|[a-z0-9.+-]+\/(?:[a-z0-9.+-]+|\*))$/.test(value) && value.length <= 150;
 }
+export const fileAssociationsFileName = "file-associations.json";
+export function appPreviewsFile(app: Pick<AppDefinition, "fileOpenMode" | "fileTypes" | "preview">, file: OpenableFile) {
+  return !!app.preview && file.type === "file" && appOpensFile(app, file) &&
+    appOpensFile({ ...app, fileTypes: app.preview.fileTypes ?? app.fileTypes }, file);
+}

@@ -15,7 +15,7 @@ export async function writeClipboardText(text: string): Promise<void> {
   textarea.value = text;
   textarea.setAttribute("readonly", "");
   textarea.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px;pointer-events:none";
-  document.body.appendChild(textarea);
+  (active?.closest("dialog[open]") ?? document.body).appendChild(textarea);
   try {
     textarea.focus({ preventScroll: true });
     textarea.select();

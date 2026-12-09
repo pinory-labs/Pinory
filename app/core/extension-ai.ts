@@ -2,11 +2,9 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { agentDir, globalModelsFile } from "./paths.ts";
-import { installConfiguredChatAdapters } from "./chat-provider-adapters.ts";
-import { registerConfiguredVirtualModels } from "./model-routing.ts";
+import { configureProjectChatModels } from "./project-chat-models.ts";
 import { pathKey } from "./path-utils.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
-import { readSettingsRecord } from "./extension-settings.ts";
 import type { AgentRequestOptions, AgentSessionTarget, AgentWork } from "../../resources/extension-runtime/agent-contract.ts";
 import { reserveAppAgentSession, markAppAgentSessionInitialized, appAgentSessionInitialized, type AppSessionBinding } from "./extension-agent-sessions.ts";
 import { listProjects } from "./project-store.ts";
@@ -27,12 +25,10 @@ export async function generateExtensionText(projectDir: string, options: Extensi
   options.signal?.throwIfAborted();
   if (typeof options.prompt !== "string" || !options.prompt.trim() || options.prompt.length > 100_000) throw new Error("Invalid inference prompt");
   if (Boolean(options.provider) !== Boolean(options.modelId)) throw new Error("provider and modelId must be selected together");
-  const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: globalModelsFile, allowModelNetwork: false });
-  await installConfiguredChatAdapters(runtime, projectDir); registerConfiguredVirtualModels(runtime, projectDir);
-  const available = await runtime.getAvailable();
-  const settings = { ...readSettingsRecord(join(agentDir, "settings.json")), ...readSettingsRecord(join(projectDir, ".pi/settings.json")) };
-  const provider = options.provider ?? settings.defaultProvider, modelId = options.modelId ?? settings.defaultModel;
-  const model = provider && modelId ? available.find(item => item.provider === provider && item.id === modelId) : available[0];
+  const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: globalModelsFile, allowModelNetwork: false, refreshOnCreate: false });
+  const { models, defaultModel } = await configureProjectChatModels(runtime, projectDir);
+  const model = options.provider && options.modelId
+    ? models.find(item => item.provider === options.provider && item.id === options.modelId) : defaultModel;
   if (!model) throw new Error("没有可用模型");
   await authorizeModel?.(model.baseUrl);
   options.signal?.throwIfAborted();
@@ -50,6 +46,11 @@ export type ExtensionOriginOptions = ExtensionWorkOwner & AgentRequestOptions & 
 export type ExtensionAgentOrigin = { id: string; agentId: string; sessionId: string };
 export type ExtensionWorkOptions = ExtensionOriginOptions & import("../../resources/extension-runtime/agent-contract.ts").AgentStartOptions & { /** Host-reserved durable identity. */ workId?: string };
 export type ExtensionWork = ExtensionWorkOwner & AgentWork;
+export class ExtensionAgentRequestError extends Error {
+  readonly statusCode: number;
+  constructor(message: string, statusCode = 400) { super(message); this.statusCode = statusCode; }
+}
+export class ExtensionAgentOriginUnavailableError extends ExtensionAgentRequestError {}
 type Origin = ExtensionOriginOptions & ExtensionAgentOrigin & { context: unknown; parent: ReturnType<typeof currentSecurityContext>; binding?: AppSessionBinding };
 type Work = ExtensionWork & { controller: AbortController; abort?: () => Promise<void>; emit: () => void };
 const works = new Map<string, Work>(), origins = new Map<string, Origin>(), activeSessions = new Set<string>();
@@ -62,29 +63,29 @@ export function hasActiveAgentWork(projectDir: string, agentId: string): boolean
 }
 function snapshotOrigin(options: ExtensionOriginOptions): Origin {
   if ((options.sessionId !== undefined && (typeof options.sessionId !== "string" || !options.sessionId.trim())) ||
-      (options.createSession !== undefined && typeof options.createSession !== "boolean")) throw new Error("Invalid Agent target");
-  if (options.output !== undefined && !["full", "text", "final"].includes(options.output)) throw new Error("Invalid Agent output");
-  if (options.tools !== undefined && options.tools !== false && (!Array.isArray(options.tools) || options.tools.length > 256 || options.tools.some(name => typeof name !== "string" || !name.trim() || name.length > 256))) throw new Error("Invalid Agent tools");
+      (options.createSession !== undefined && typeof options.createSession !== "boolean")) throw new ExtensionAgentRequestError("Invalid Agent target");
+  if (options.output !== undefined && !["full", "text", "final"].includes(options.output)) throw new ExtensionAgentRequestError("Invalid Agent output");
+  if (options.tools !== undefined && options.tools !== false && (!Array.isArray(options.tools) || options.tools.length > 256 || options.tools.some(name => typeof name !== "string" || !name.trim() || name.length > 256))) throw new ExtensionAgentRequestError("Invalid Agent tools");
   const target = options.session;
   if (target !== undefined) {
-    if (!target || typeof target !== "object" || !["app", "existing", "current", "temporary"].includes(target.mode) || options.sessionId !== undefined || options.createSession !== undefined) throw new Error("Invalid Agent target");
+    if (!target || typeof target !== "object" || !["app", "existing", "current", "temporary"].includes(target.mode) || options.sessionId !== undefined || options.createSession !== undefined) throw new ExtensionAgentRequestError("Invalid Agent target");
     const fields = target.mode === "app" ? ["mode", "key", "title"] : target.mode === "existing" ? ["mode", "id"] : ["mode"];
-    if (Object.keys(target).some(key => !fields.includes(key))) throw new Error("Invalid Agent target");
-    if (target.mode === "app" && (typeof target.key !== "string" || !target.key.trim() || target.key.length > 200 || (target.title !== undefined && (typeof target.title !== "string" || !target.title.trim() || target.title.length > 120)))) throw new Error("Invalid Agent conversation key or title");
-    if (target.mode === "existing" && (typeof target.id !== "string" || !target.id.trim() || target.id.length > 256)) throw new Error("Invalid Agent target");
+    if (Object.keys(target).some(key => !fields.includes(key))) throw new ExtensionAgentRequestError("Invalid Agent target");
+    if (target.mode === "app" && (typeof target.key !== "string" || !target.key.trim() || target.key.length > 200 || (target.title !== undefined && (typeof target.title !== "string" || !target.title.trim() || target.title.length > 120)))) throw new ExtensionAgentRequestError("Invalid Agent conversation key or title");
+    if (target.mode === "existing" && (typeof target.id !== "string" || !target.id.trim() || target.id.length > 256)) throw new ExtensionAgentRequestError("Invalid Agent target");
   }
   const parent = currentSecurityContext();
   const inheritedSession = parent && pathKey(parent.projectDir) === pathKey(options.projectDir) ? parent.sessionId : undefined;
-  if (target?.mode === "current" && !inheritedSession) throw new Error("没有可用的目标会话");
-  if (!options.sessionId && !inheritedSession && options.createSession === false) throw new Error("没有可用的目标会话");
+  if (target?.mode === "current" && !inheritedSession) throw new ExtensionAgentRequestError("没有可用的目标会话");
+  if (!options.sessionId && !inheritedSession && options.createSession === false) throw new ExtensionAgentRequestError("没有可用的目标会话");
   let context: unknown;
   try {
     const encoded = JSON.stringify(options.context ?? {});
     if (!encoded || encoded.length > 256_000) throw new Error();
     context = JSON.parse(encoded);
-  } catch { throw new Error("Invalid Agent context"); }
+  } catch { throw new ExtensionAgentRequestError("Invalid Agent context"); }
   const inheritedAgentId = inheritedSession && parent?.agentId ? parent.agentId : inheritedSession ? currentProjectAgent(options.projectDir)?.agentId : undefined;
-  if (target?.mode === "current" && options.agentId && options.agentId !== inheritedAgentId) throw new Error("不能把当前会话转给另一位 Agent");
+  if (target?.mode === "current" && options.agentId && options.agentId !== inheritedAgentId) throw new ExtensionAgentRequestError("不能把当前会话转给另一位 Agent");
   const installation = options.installation ?? findExtensionResource({ cwd: options.projectDir, agentDir, kind: options.extensionKind, id: options.extensionId })?.path;
   const binding = target?.mode === "app" ? reserveAppAgentSession({ ...options, installation }, target.key) : undefined;
   const agentId = binding?.agentId ?? resolveProjectAgent(options.projectDir, options.agentId ?? (target?.mode === "current" || !target && !options.createSession ? inheritedAgentId : undefined) ?? defaultProjectAgentId(options.projectDir)).agentId;
@@ -97,12 +98,12 @@ function snapshotOrigin(options: ExtensionOriginOptions): Origin {
 }
 function ownOrigin(owner: ExtensionWorkOwner, id: string): Origin {
   const origin = origins.get(id);
-  if (!origin || pathKey(origin.projectDir) !== pathKey(owner.projectDir) || origin.extensionId !== owner.extensionId || origin.extensionKind !== owner.extensionKind || origin.instanceId !== owner.instanceId) throw new Error("Agent origin unavailable to this extension or view");
+  if (!origin || pathKey(origin.projectDir) !== pathKey(owner.projectDir) || origin.extensionId !== owner.extensionId || origin.extensionKind !== owner.extensionKind || origin.instanceId !== owner.instanceId) throw new ExtensionAgentOriginUnavailableError("Agent origin unavailable to this extension or view");
   return origin;
 }
 /** Capture an operation's return address without starting an Agent or creating a session. */
 export function captureExtensionOrigin(options: ExtensionOriginOptions): ExtensionAgentOrigin {
-  if (origins.size >= 256) throw new Error("Too many pending Agent origins; release abandoned operations");
+  if (origins.size >= 256) throw new ExtensionAgentRequestError("Too many pending Agent origins; release abandoned operations", 429);
   const origin = snapshotOrigin(options); origins.set(origin.id, origin);
   return { id: origin.id, agentId: origin.agentId, sessionId: origin.sessionId };
 }
@@ -126,10 +127,10 @@ export async function cancelExtensionWork(projectDir: string, id: string) {
   return readExtensionWork(projectDir, id);
 }
 export function startExtensionWork(options: ExtensionWorkOptions, notify: (work: ExtensionWork) => void = () => {}) {
-  if (typeof options.text !== "string" || !options.text.trim() || options.text.length > 100_000) throw new Error("Invalid Agent request");
-  if (options.originId !== undefined && (typeof options.originId !== "string" || !options.originId.trim() || [options.agentId, options.sessionId, options.createSession, options.context, options.session, options.output, options.tools].some(value => value !== undefined))) throw new Error("A captured Agent origin cannot be retargeted");
+  if (typeof options.text !== "string" || !options.text.trim() || options.text.length > 100_000) throw new ExtensionAgentRequestError("Invalid Agent request");
+  if (options.originId !== undefined && (typeof options.originId !== "string" || !options.originId.trim() || [options.agentId, options.sessionId, options.createSession, options.context, options.session, options.output, options.tools].some(value => value !== undefined))) throw new ExtensionAgentRequestError("A captured Agent origin cannot be retargeted");
   if (works.size >= 256) { for (const [id, work] of works) if (!active(work)) works.delete(id); }
-  if (works.size >= 256) throw new Error("Too many active Agent requests");
+  if (works.size >= 256) throw new ExtensionAgentRequestError("Too many active Agent requests", 429);
   const origin = options.originId ? ownOrigin(options, options.originId) : snapshotOrigin(options);
   resolveProjectAgent(origin.projectDir, origin.agentId);
   const { projectDir, extensionId, extensionKind, instanceId, agentId, sessionId: requested, context, parent } = origin;

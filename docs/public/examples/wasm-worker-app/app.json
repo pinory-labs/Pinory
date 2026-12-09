@@ -1,0 +1,26 @@
+{
+  "id": "pinory-wasm-worker-example",
+  "name": "SHA-256 Checker",
+  "version": "1.0.0",
+  "runtimeEntries": [],
+  "apps": [
+    {
+      "id": "hash",
+      "entry": "./ui/index.html",
+      "connection": "page",
+      "instanceScope": "project",
+      "runtime": {
+        "contractVersion": "1.1",
+        "preferred": [
+          "web"
+        ],
+        "minimum": "web",
+        "requiredCapabilities": [
+          "wasm",
+          "dedicatedWorker"
+        ],
+        "optionalCapabilities": []
+      }
+    }
+  ]
+}

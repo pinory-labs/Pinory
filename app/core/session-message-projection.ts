@@ -1,6 +1,7 @@
 import { isAbortMessage } from "../shared/abort-message.ts";
 import { cacheStatus } from "../shared/cache-usage.ts";
 import { parseMediaTaskSummary } from "../shared/media-task-summary.ts";
+import { sessionImagePreview } from "../shared/session-image-reference.ts";
 import { mediaTaskCustomType } from "./media-task-registry.ts";
 import type { JsonValue, UiMessage, UiMessageBlock, UiMessageContent, UiMessageContentBlock, UiMessageImageContent } from "./types.ts";
 
@@ -61,8 +62,9 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
   const role = normalizeRole(record);
   if (!role) return null;
   const mediaTask = parseMediaTaskSummary(record.details);
-  const blocks = projectUiMessageBlocks(contentToBlocks(record.content), role);
-  const content = projectUiMessageContent(normalizeMessageContent(record.content), role);
+  const displayContent = Array.isArray(record.content) ? record.content.map(block => sessionImagePreview(block) ?? block) : record.content;
+  const blocks = projectUiMessageBlocks(contentToBlocks(displayContent), role);
+  const content = projectUiMessageContent(normalizeMessageContent(displayContent), role);
   const rawStopReason = typeof record.stopReason === "string" ? record.stopReason : undefined;
   const rawErrorMessage = typeof record.errorMessage === "string" ? record.errorMessage : undefined;
   const aborted = isAbortMessage(rawStopReason, rawErrorMessage);
@@ -112,7 +114,7 @@ function normalizeRole(record: Record<string, unknown>): UiMessage["role"] | nul
 export function shouldKeepUiMessage(message: UiMessage): boolean {
   if (message.role !== "assistant") return true;
   if (!isAbortMessage(message.stopReason, message.errorMessage) && (message.stopReason === "error" || message.errorMessage)) return true;
-  if ((message.blocks ?? []).some((block) => block.type === "thinking" || block.type === "toolCall")) return true;
+  if ((message.blocks ?? []).some((block) => block.type === "thinking" || block.type === "toolCall" || block.type === "image")) return true;
   return message.text.trim().length > 0;
 }
 

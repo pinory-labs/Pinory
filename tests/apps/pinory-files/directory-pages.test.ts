@@ -44,3 +44,14 @@ test('idle App native cursors expire without keeping the runtime alive', async t
   await new Promise(done => setTimeout(done, 60));
   assert.throws(() => pages.read('project', root, { cursor: page.nextCursor, limit: 1 }), /游标/);
 });
+
+test('folder-only pages skip files and keep their own cursor', t => {
+  const { root, pages } = fixture(t);
+  for (const dir of ['one', 'two', 'three', '.hidden-folder']) mkdirSync(join(root, dir));
+  const first = pages.read('project', root, { limit: 1, directoriesOnly: true });
+  assert.ok(first.nextCursor);
+  assert.throws(() => pages.read('project', root, { cursor: first.nextCursor, limit: 1 }), /游标/);
+  const rest = pages.read('project', root, { cursor: first.nextCursor, limit: 10, directoriesOnly: true });
+  assert.deepEqual([...first.entries, ...rest.entries].map(item => item.name).sort(), ['one', 'three', 'two']);
+  assert.equal(rest.nextCursor, undefined);
+});

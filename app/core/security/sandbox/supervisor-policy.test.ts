@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystemPrincipal } from "../broker.ts";
 import { packageMountTarget } from "./mount-identity.ts";
-import { extensionDataStorageSource, extensionDataVolumeRoot } from "./extension-data-storage.ts";
+import { extensionDataStorageSource, extensionDataVolumeRoot, extensionDependencyMount, extensionDependencyTarget } from "./extension-data-storage.ts";
 import type { SandboxStartContext } from "./types.ts";
+import { botContainerRoot, botWorkspaceStagingTarget, botWorkspaceWorker } from "./task-workspace.ts";
 import { createSupervisorPolicy, encodeSupervisorInput, validateSupervisorPolicy } from "./supervisor-policy.ts";
 import { createSupervisorSeccompProgram } from "./supervisor-seccomp.ts";
+import { botRetainedFilesTarget } from "../../bots/storage-paths.ts";
 
 const hostProject = "/host/userdata/project-a";
 const base = (): SandboxStartContext => ({
@@ -52,6 +54,19 @@ test("Supervisor hides ungranted global user data and only exposes the approved 
   assert.equal(policy.network, "deny");
   assert.equal(policy.maxProcesses, 32);
   assert.equal("projectPath" in policy.principal, false, "host project paths do not cross the Supervisor contract");
+});
+
+test("project tasks cannot mount private Bot backing stores directly or through aliases", () => {
+  for (const root of [botWorkspaceStagingTarget, botRetainedFilesTarget]) {
+    assert.ok(createSupervisorPolicy(base()).hiddenPaths.includes(root));
+    const context = base();
+    const attempted = { source: "/host/fixture", target: "/workspace/alias" };
+    context.readOnlyMounts = [attempted];
+    assert.throws(() => createSupervisorPolicy(context, { mountSource: mount => mount === attempted
+      ? `${root}//other-caller` : "/workspace" }), /private Bot storage/);
+    context.readOnlyMounts = [{ source: "/host/fixture", target: `${root}/other-caller` }];
+    assert.throws(() => createSupervisorPolicy(context), /private Bot storage/);
+  }
 });
 
 test("extension policies hide project and global state while preserving the extension's allocated data mount", () => {
@@ -168,9 +183,9 @@ test("only an extension's own dependencies directory can be backed by the privat
   context.readOnlyMounts = [];
   context.writableMounts = [{ source: hostProject, target: "/workspace" },
     { source: ownData, target: dataTarget },
-    { source: extensionDataStorageSource("cashier", "app"), target: `${dataTarget}/dependencies` }];
+    { ...extensionDependencyMount(hostProject, "cashier", "app", "container", true).mount }];
   const policy = createSupervisorPolicy(context);
-  assert.equal(policy.mounts.find(mount => mount.target === `${dataTarget}/dependencies`)?.source, extensionDataStorageSource("cashier", "app"));
+  assert.equal(policy.mounts.find(mount => mount.target === `${extensionDependencyTarget("cashier", "app")}`)?.source, extensionDependencyMount(hostProject, "cashier", "app", "container", true).mount.source);
   assert.ok(policy.hiddenPaths.includes(extensionDataVolumeRoot));
 });
 
@@ -184,10 +199,10 @@ test("managed Worker dependencies from the private volume are mounted read-only"
   context.constraints.extensionStorage = { id: "cashier", kind: "app", packagePath: ownPackage, data: { project: ownData } };
   context.readOnlyMounts = [
     { source: ownData, target: dataTarget },
-    { source: extensionDataStorageSource("cashier", "app"), target: `${dataTarget}/dependencies` }
+    { ...extensionDependencyMount(hostProject, "cashier", "app", "container", true).mount }
   ];
   const policy = createSupervisorPolicy(context);
-  assert.equal(policy.mounts.find(mount => mount.target === `${dataTarget}/dependencies`)?.access, "read");
+  assert.equal(policy.mounts.find(mount => mount.target === `${extensionDependencyTarget("cashier", "app")}`)?.access, "read");
 });
 
 test("Supervisor rejects backing another extension's dependency directory", () => {
@@ -199,7 +214,7 @@ test("Supervisor rejects backing another extension's dependency directory", () =
     chain: [{ kind: "user", id: "owner" }, { kind: "app", id: "cashier" }] });
   context.constraints.extensionStorage = { id: "cashier", kind: "app", packagePath: ownPackage, data: { project: ownData } };
   context.writableMounts = [{ source: ownData, target: dataTarget },
-    { source: extensionDataStorageSource("other", "app"), target: `${dataTarget}/dependencies` }];
+    { source: extensionDataStorageSource("other", "app"), target: `${extensionDependencyTarget("cashier", "app")}` }];
   assert.throws(() => createSupervisorPolicy(context), /dependency storage identity mismatch/);
 });
 
@@ -213,7 +228,7 @@ test("a package Worker may expose only its own prepared dependencies at the priv
   context.constraints.extensionStorage = { id: "cashier", kind: "app", packagePath: ownPackage, data: { project: ownData } };
   context.readOnlyMounts = [
     { source: "/host/project-cache/packages/code-hash/package", target: packageTarget },
-    { source: `${ownData}/dependencies/node/hash/package/node_modules`, target: `${packageTarget}/node_modules` },
+    { source: `${extensionDependencyMount(hostProject, "cashier", "app", "container", true).mount.source}/node/hash/package/node_modules`, target: `${packageTarget}/node_modules` },
     { source: "/host/userdata/project/.pi/data/apps/other/dependencies/node/hash/package/node_modules", target: "/pinory/packages/other/node_modules" }
   ];
   const policy = createSupervisorPolicy(context, { mountSource: mount => mount.source });
@@ -236,6 +251,40 @@ test("Supervisor rejects host-root mounts instead of treating them as a hidden r
   const policy = createSupervisorPolicy(base());
   assert.throws(() => validateSupervisorPolicy({ ...policy,
     mounts: [{ source: "/pinory/host-roots/root", target: "/tmp/shared", access: "read" }] }), /Supervisor mount/);
+});
+
+test("Bot Supervisor exposes only explicit read-only source mounts and masks their outer roots", () => {
+  const taskId = "d9b2a7b0-52b0-4c30-85a0-d2e2bd4d2f1a";
+  const sourceProject = "/host/author-project";
+  const mount = { source: `${sourceProject}/materials`, target: "/workspace/source/materials" };
+  const packageMount = { source: "/host/extension/entry.mjs", target: "/workspace/package/extensions/extension-1/entry.mjs" };
+  const context: SandboxStartContext = {
+    executable: botWorkspaceWorker, arguments: [botWorkspaceWorker], cwd: "/workspace", projectDir: botContainerRoot(sourceProject),
+    projectTarget: "/workspace", workspace: { kind: "bot", taskId, poolRoot: botContainerRoot(sourceProject), sourceProject,
+      sourceMounts: [mount, packageMount] },
+    env: {}, requestId: taskId, constraints: { network: "deny", globalAccess: "deny" }, readOnlyMounts: [mount, packageMount], writableMounts: [],
+  };
+  const policy = createSupervisorPolicy(context, {
+    mountSource: value => value.source === mount.source ? "/pinory/bot-source-project/materials" : value.source,
+  });
+  assert.deepEqual(policy.mounts.find(item => item.target === mount.target),
+    { source: "/pinory/bot-source-project/materials", target: mount.target, access: "read" });
+  assert.equal(policy.mounts.some(item => item.target === packageMount.target), true);
+  assert.equal(policy.mounts.some(item => item.target.endsWith("/settings.json")), false,
+    "excluded extension settings are absent from the allowlist");
+  assert.ok(policy.hiddenPaths.includes("/pinory/bot-source-project"));
+  assert.equal(policy.network, "deny");
+  assert.deepEqual(policy.temporaryDirectories?.map(item => item.path),
+    ["/tmp", "/workspace/scratch", "/workspace/output", "/workspace/work", "/workspace/runtime-data"]);
+  const keys = { work: "11/6b34d404-77bc-4282-a586-751e04399cee", runtime: "21/1174a086-ad83-405f-9ac5-4999194e1c76" };
+  const retained = createSupervisorPolicy({ ...context, workspace: { ...context.workspace!,
+    retainedStorage: { root: "/host/control.sqlite.bot-files", keys } } });
+  assert.deepEqual(validateSupervisorPolicy(retained).retainedKeys, keys);
+  for (const retainedKeys of [{ ...keys, output: keys.work }, { ...keys, runtime: keys.work }, { runtime: "../other" }])
+    assert.throws(() => validateSupervisorPolicy({ ...retained, retainedKeys }), /workspace identity/);
+  assert.throws(() => validateSupervisorPolicy({ ...retained,
+    hiddenPaths: retained.hiddenPaths.filter(path => path !== "/pinory/bot-files") }), /workspace identity/);
+  assert.throws(() => createSupervisorPolicy({ ...context, writableMounts: [mount] }), /Invalid detached Supervisor workspace/);
 });
 
 test("Supervisor rejects invalid mount paths and resource limits", () => {

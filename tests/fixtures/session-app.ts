@@ -9,6 +9,7 @@ await client.ready;
   context: () => host,
   events,
   ask: (text: string) => client.ask(text),
+  start: (text: string) => client.startAgent(text),
   async begin(context: Record<string, unknown>) { origin = await client.captureAgent(context); return { id: origin.id, sessionId: origin.sessionId }; },
   reply: (text: string) => { if (!origin) throw new Error("No operation captured"); return origin.reply(text); },
   release: () => origin?.release(),

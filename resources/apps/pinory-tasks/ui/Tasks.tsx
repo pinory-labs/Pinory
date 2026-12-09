@@ -1,3 +1,4 @@
+import { language, text } from "./language";
 import {
 compareStructural,
 observable,
@@ -16,6 +17,8 @@ useAppController,
 } from "../../../extension-runtime/react-controller";
 import { createTaskManager } from "./task-manager";
 import TaskConditionsEditor from "./TaskConditionsEditor";
+import { BotTaskTargetFields } from "./BotTaskTargetFields";
+import { createTaskTargets } from "./task-targets";
 
 type Props = {} & {};
 export default function Tasks(input: Props) {
@@ -40,24 +43,33 @@ function createTasksController(_props: Props) {
     name: "pinory-tasks",
     init(context, theme) {
       hostContext = context;
+      language.setHostLocale(context.locale);
       ui.dark = theme === "dark";
       ui.active = context.active;
-      void client.withLoading(() => manager.loadTasksConfig());
+      void refresh();
     },
     changed(context, theme) {
       hostContext = context;
+      language.setHostLocale(context.locale);
       ui.dark = theme === "dark";
       const becameVisible = !ui.active && context.active;
       ui.active = context.active;
-      if (becameVisible) void manager.loadTasksConfig({ silent: true });
+      if (becameVisible) void refresh(true);
     },
     resourcesChanged() {
-      void manager.loadTasksConfig({ silent: true });
+      void refreshProject(true);
     },
   });
+  const targets = createTaskTargets(body => client.scheduleDelivery(body,
+    body.action === "list" ? { timeout: 4_000, maxTotalTimeout: 4_000 } : undefined));
+  const refreshProject = (silent: boolean) => manager.isLoadingPlan ? Promise.resolve() : manager.loadTasksConfig({ silent });
+  const refresh = async (silent = false) => {
+    await Promise.all([refreshProject(silent), targets.refresh()]);
+  };
   const manager = createTaskManager({
     panelVisible: () => ui.active,
-    callApi: (body) => {
+    account: targets,
+    callApi: async <T,>(body: Record<string, unknown>): Promise<T> => {
       const draft = body.draft as
         | {
             mode?: string;
@@ -71,7 +83,7 @@ function createTasksController(_props: Props) {
         draft.executionMode !== "loop"
       ) {
         if (!hostContext?.sessionId)
-          throw new Error("请先选择会话，再保存当前会话任务");
+          throw new Error(text("chooseConversationBeforeSave"));
         body = {
           ...body,
           sessionTarget: {
@@ -80,7 +92,7 @@ function createTasksController(_props: Props) {
           },
         };
       }
-      return client.request("tasks", body);
+      return client.request<T>("tasks", body);
     },
   });
   client.setTools([
@@ -95,7 +107,7 @@ function createTasksController(_props: Props) {
       async execute(args) {
         if (
           typeof args.id !== "string" ||
-          !manager.tasksConfig?.tasks.some((task) => task.id === args.id)
+          !manager.hasTask(args.id)
         )
           throw new Error("Task unavailable");
         if (args.id === "heartbeat") manager.selectedPlanTaskId = args.id;
@@ -120,7 +132,7 @@ function createTasksController(_props: Props) {
         return {
           selectedTask: manager.selectedPlanTaskId,
           dirty: manager.hasUnsavedChanges,
-          draft: manager.taskDraft,
+          draft: manager.taskDraft?.botTarget ? null : manager.taskDraft,
         };
       },
     },
@@ -129,18 +141,18 @@ function createTasksController(_props: Props) {
       description: "Read current task data without discarding unsaved forms",
       inputSchema: { type: "object" },
       async execute() {
-        await manager.loadTasksConfig({ silent: true });
+        await refresh(true);
         return { status: "applied" };
       },
     },
   ]);
   disposers.push(
     reaction(
-      () => toJS((() => [manager.selectedPlanTaskId, manager.taskDraft])()),
+      () => toJS([manager.selectedPlanTaskId, manager.taskDraft?.botTarget ? null : manager.taskDraft]),
       () => {
         void client.updateContext({
           selectedTask: manager.selectedPlanTaskId,
-          draft: manager.taskDraft,
+          draft: manager.taskDraft?.botTarget ? null : manager.taskDraft,
         });
       },
       { equals: compareStructural },
@@ -171,25 +183,27 @@ function createTasksController(_props: Props) {
       <>
         <main className={appClasses("task-app", { dark: ui.dark })}>
           <header className={appClasses("task-toolbar")}>
-            <strong>{"任务"}</strong>
+            <strong>{text("tasks")}</strong>
             <span className={appClasses("task-toolbar-actions")}>
+              {manager.isUserTaskPanel && <button type="button" className={appClasses("primary")}
+                disabled={!manager.canCreateTask || Boolean(manager.taskDraft) || !!manager.taskMutationId}
+                onClick={manager.newTask}>{text("newTask")}</button>}
               {manager.planSaveStatus ? (
                 <span role="status">{manager.planSaveStatus}</span>
               ) : null}
               <button
                 type="button"
                 disabled={
-                  manager.isLoadingPlan ||
                   manager.isSavingPlan ||
                   !!manager.taskMutationId
                 }
                 onClick={() => {
                   (() => {
-                    void manager.loadTasksConfig({ silent: true });
+                    void refresh(true);
                   })();
                 }}
               >
-                {"刷新"}
+                {text("refresh")}
               </button>
               {!manager.isUserTaskPanel ? (
                 <button
@@ -202,7 +216,7 @@ function createTasksController(_props: Props) {
                     })();
                   }}
                 >
-                  {manager.isSavingPlan ? "保存中" : "保存设置"}
+                  {manager.isSavingPlan ? text("saving") : text("saveSettings")}
                 </button>
               ) : null}
             </span>
@@ -226,10 +240,9 @@ function createTasksController(_props: Props) {
                     })();
                   }}
                 >
-                  <strong>{"待办事项"}</strong>
+                  <strong>{text("todos")}</strong>
                   <span>
-                    {manager.openUserTasks.length}
-                    {" 条"}
+                    {text("taskCount", { count: manager.openUserTasks.length })}
                   </span>
                 </button>
                 <button
@@ -243,10 +256,9 @@ function createTasksController(_props: Props) {
                     })();
                   }}
                 >
-                  <strong>{"未完成任务"}</strong>
+                  <strong>{text("openTasks")}</strong>
                   <span>
-                    {manager.openTaskItems.length}
-                    {" 条"}
+                    {text("taskCount", { count: manager.openTaskItems.length })}
                   </span>
                 </button>
                 <button
@@ -260,10 +272,9 @@ function createTasksController(_props: Props) {
                     })();
                   }}
                 >
-                  <strong>{"周期任务"}</strong>
+                  <strong>{text("recurringTasks")}</strong>
                   <span>
-                    {manager.recurringUserTasks.length}
-                    {" 条"}
+                    {text("taskCount", { count: manager.recurringUserTasks.length })}
                   </span>
                 </button>
                 <button
@@ -277,16 +288,15 @@ function createTasksController(_props: Props) {
                     })();
                   }}
                 >
-                  <strong>{"已完成事项"}</strong>
+                  <strong>{text("completedItems")}</strong>
                   <span>
-                    {manager.completedUserTasks.length}
-                    {" 条"}
+                    {text("taskCount", { count: manager.completedUserTasks.length })}
                   </span>
                 </button>
               </div>
               <div className={appClasses("task-nav-system")}>
                 <span className={appClasses("manager-group-label")}>
-                  {"系统任务"}
+                  {text("systemTasks")}
                 </span>
                 <button
                   type="button"
@@ -299,19 +309,19 @@ function createTasksController(_props: Props) {
                     })();
                   }}
                 >
-                  <strong>{"心跳"}</strong>
+                  <strong>{text("heartbeat")}</strong>
                   <span>{manager.taskStatusLabel(manager.heartbeatTask)}</span>
                 </button>
               </div>
             </aside>
             <section className={appClasses("manager-detail settings-detail")}>
-              {manager.isLoadingPlan && !manager.tasksConfig ? (
+              {manager.isLoadingPlan && !manager.tasksConfig && (!manager.isUserTaskPanel || !manager.hasAccountTasks) ? (
                 <div className={appClasses("manager-empty detail")}>
-                  {"正在加载任务..."}
+                  {text("loadingTasks")}
                 </div>
-              ) : !manager.tasksConfig ? (
+              ) : !manager.tasksConfig && (!manager.isUserTaskPanel || !manager.hasAccountTasks) ? (
                 <div className={appClasses("manager-empty detail")}>
-                  {"无法加载任务，请点击刷新重试。"}
+                  {text("loadTasksFailed")}
                 </div>
               ) : (
                 <>
@@ -319,7 +329,7 @@ function createTasksController(_props: Props) {
                     <>
                       <div className={appClasses("settings-section")}>
                         <div className={appClasses("settings-section-head")}>
-                          <strong>{"心跳"}</strong>
+                          <strong>{text("heartbeat")}</strong>
                           <span>
                             {manager.taskScheduleLabel(manager.heartbeatTask)}
                           </span>
@@ -337,33 +347,33 @@ function createTasksController(_props: Props) {
                               })();
                             }}
                           />
-                          <span>{"启用心跳巡检"}</span>
+                          <span>{text("enableHeartbeat")}</span>
                         </label>
                         <div className={appClasses("settings-grid")}>
                           <div className={appClasses("list-row")}>
-                            <strong>{"状态"}</strong>
+                            <strong>{text("status")}</strong>
                             <span>
                               {manager.taskStatusLabel(manager.heartbeatTask)}
                             </span>
                           </div>
                           <div className={appClasses("list-row")}>
-                            <strong>{"上次运行"}</strong>
+                            <strong>{text("lastRun")}</strong>
                             <span>
                               {manager.heartbeatTask?.lastRunAt
                                 ? manager.heartbeatTask.lastRunAt
-                                : "暂无"}
+                                : text("noneYet")}
                             </span>
                           </div>
                           <div className={appClasses("list-row")}>
-                            <strong>{"下次运行"}</strong>
+                            <strong>{text("nextRun")}</strong>
                             <span>
                               {manager.heartbeatTask?.nextRunAt
                                 ? manager.heartbeatTask.nextRunAt
-                                : "暂无"}
+                                : text("noneYet")}
                             </span>
                           </div>
                           <div className={appClasses("list-row")}>
-                            <strong>{"失败次数"}</strong>
+                            <strong>{text("failureCount")}</strong>
                             <span>
                               {manager.heartbeatTask?.failureCount ?? 0}
                             </span>
@@ -373,7 +383,7 @@ function createTasksController(_props: Props) {
                           className={appClasses("settings-grid compact-fields")}
                         >
                           <label className={appClasses("field-line")}>
-                            {" 周期（分钟） "}
+                            {text("intervalMinutes")}
                             <input
                               value={manager.planMinutes(
                                 "heartbeat",
@@ -394,7 +404,7 @@ function createTasksController(_props: Props) {
                             />
                           </label>
                           <label className={appClasses("field-line")}>
-                            {" 首次延迟（分钟） "}
+                            {text("firstDelayMinutes")}
                             <input
                               value={manager.planMinutes(
                                 "heartbeat",
@@ -415,7 +425,7 @@ function createTasksController(_props: Props) {
                             />
                           </label>
                           <label className={appClasses("field-line")}>
-                            {" 失败提醒阈值 "}
+                            {text("failureThreshold")}
                             <input
                               value={
                                 manager.planForm.heartbeat.maxFailures ?? ""
@@ -434,7 +444,7 @@ function createTasksController(_props: Props) {
                           </label>
                         </div>
                         <label className={appClasses("field-line wide-field")}>
-                          {" 心跳巡检说明 "}
+                          {text("heartbeatInstructions")}
                           <textarea
                             value={manager.planForm.heartbeat.prompt ?? ""}
                             rows={8}
@@ -450,7 +460,7 @@ function createTasksController(_props: Props) {
                         </label>
                         <p className={appClasses("settings-note")}>
                           {
-                            "心跳只做轻量巡检和提醒；提示词覆盖在这里编辑并保存。"
+                            text("heartbeatHint")
                           }
                         </p>
                         <TaskConditionsEditor
@@ -485,7 +495,7 @@ function createTasksController(_props: Props) {
                                 >
                                   {manager.runStatusLabel(run)}
                                 </span>
-                                <strong>{manager.runTimeLabel(run)}</strong>
+                                <strong title={manager.runTimelineLabel(run) || undefined}>{manager.runTimeLabel(run)}</strong>
                                 <em>
                                   {manager.runTriggerLabel(run)}
                                   {" · "}
@@ -494,7 +504,7 @@ function createTasksController(_props: Props) {
                                   {manager.runDurationLabel(run)}
                                 </em>
                                 <p>
-                                  {manager.runMessagePreview(run) || "无输出"}
+                                  {manager.runMessagePreview(run) || text("noOutput")}
                                 </p>
                               </div>
                             ))}
@@ -522,13 +532,12 @@ function createTasksController(_props: Props) {
                         <div className={appClasses("settings-section-head")}>
                           <strong>{manager.selectedUserTaskPanelTitle}</strong>
                           <span>
-                            {manager.selectedUserTaskPanelCount}
-                            {" 条"}
+                            {text("taskCount", { count: manager.selectedUserTaskPanelCount })}
                           </span>
                         </div>
                         {manager.visibleUserTasks.length === 0 ? (
                           <div className={appClasses("manager-empty detail")}>
-                            {"暂无任务。"}
+                            {text("noTasks")}
                           </div>
                         ) : (
                           <div
@@ -575,7 +584,7 @@ function createTasksController(_props: Props) {
                                         }
                                         className={appClasses("primary")}
                                       >
-                                        {"保存"}
+                                        {text("save")}
                                       </button>
                                       <button
                                         type="button"
@@ -585,7 +594,7 @@ function createTasksController(_props: Props) {
                                           })();
                                         }}
                                       >
-                                        {"取消"}
+                                        {text("cancel")}
                                       </button>
                                     </form>
                                   ) : (
@@ -600,10 +609,10 @@ function createTasksController(_props: Props) {
                                         >
                                           {task.title || task.id}
                                         </span>
-                                        <button
+                                        {!task.botTarget && <button
                                           type="button"
-                                          title="修改内容"
-                                          aria-label="修改内容"
+                                          title={text("editContent")}
+                                          aria-label={text("editContent")}
                                           disabled={
                                             manager.taskMutationId === task.id
                                           }
@@ -623,13 +632,13 @@ function createTasksController(_props: Props) {
                                             <path d="M12 20h9" />
                                             <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
                                           </svg>
-                                        </button>
+                                        </button>}
                                       </strong>
                                     </div>
                                   )}
-                                  <label
+                                  {!task.botTarget && <label
                                     title={
-                                      task.completed ? "取消完成" : "标记完成"
+                                      task.completed ? text("markIncomplete") : text("markComplete")
                                     }
                                     className={appClasses(
                                       "task-complete-check",
@@ -651,9 +660,9 @@ function createTasksController(_props: Props) {
                                       }}
                                     />
                                     <span>
-                                      {task.completed ? "已完成" : "完成"}
+                                      {task.completed ? text("completed") : text("finish")}
                                     </span>
-                                  </label>
+                                  </label>}
                                 </div>
                                 <div className={appClasses("task-note-meta")}>
                                   <span
@@ -663,15 +672,8 @@ function createTasksController(_props: Props) {
                                     <span
                                       className={appClasses("task-note-badges")}
                                     >
-                                      {(
-                                        manager.taskBadgeLabels(task) ?? []
-                                      ).map((label) => (
-                                        <small
-                                          key={label}
-                                          className={appClasses(
-                                            manager.taskBadgeClass(label),
-                                          )}
-                                        >
+                                      {manager.taskBadges(task).map(({ key, label, tone }) => (
+                                        <small key={key} className={tone}>
                                           {label}
                                         </small>
                                       ))}
@@ -690,7 +692,7 @@ function createTasksController(_props: Props) {
                                             "task-delete-text",
                                           )}
                                         >
-                                          {"确认删除？"}
+                                          {text("confirmDelete")}
                                         </small>
                                         <button
                                           type="button"
@@ -706,7 +708,7 @@ function createTasksController(_props: Props) {
                                             })();
                                           }}
                                         >
-                                          {"删除"}
+                                          {text("delete")}
                                         </button>
                                         <button
                                           type="button"
@@ -719,7 +721,7 @@ function createTasksController(_props: Props) {
                                             })();
                                           }}
                                         >
-                                          {"取消"}
+                                          {text("cancel")}
                                         </button>
                                       </>
                                     ) : (
@@ -739,7 +741,7 @@ function createTasksController(_props: Props) {
                                               })();
                                             }}
                                           >
-                                            {"转任务"}
+                                            {text("convertToTask")}
                                           </button>
                                         ) : null}
                                         {manager.isExecutableTask(task) &&
@@ -757,7 +759,7 @@ function createTasksController(_props: Props) {
                                               })();
                                             }}
                                           >
-                                            {"任务详情"}
+                                            {text("taskDetails")}
                                           </button>
                                         ) : null}
                                         <button
@@ -771,7 +773,7 @@ function createTasksController(_props: Props) {
                                             })();
                                           }}
                                         >
-                                          {"删除"}
+                                          {text("delete")}
                                         </button>
                                       </>
                                     )}
@@ -803,7 +805,7 @@ function createTasksController(_props: Props) {
                                         >
                                           {manager.runStatusLabel(run)}
                                         </span>
-                                        <strong>
+                                        <strong title={manager.runTimelineLabel(run) || undefined}>
                                           {manager.runTimeLabel(run)}
                                         </strong>
                                         <em>
@@ -815,7 +817,7 @@ function createTasksController(_props: Props) {
                                         </em>
                                         <p>
                                           {manager.runMessagePreview(run) ||
-                                            "无输出"}
+                                            text("noOutput")}
                                         </p>
                                         {run.executionMode === "loop" ? (
                                           <div
@@ -852,8 +854,8 @@ function createTasksController(_props: Props) {
                                                   {manager.isLoopRunExpanded(
                                                     run,
                                                   )
-                                                    ? "收起"
-                                                    : "过程"}
+                                                    ? text("collapse")
+                                                    : text("runDetails")}
                                                 </button>
                                                 {manager.canPauseLoopRun(
                                                   run,
@@ -872,7 +874,7 @@ function createTasksController(_props: Props) {
                                                       })();
                                                     }}
                                                   >
-                                                    {"暂停"}
+                                                    {text("pause")}
                                                   </button>
                                                 ) : null}
                                                 {manager.canResumeLoopRun(
@@ -895,7 +897,7 @@ function createTasksController(_props: Props) {
                                                       })();
                                                     }}
                                                   >
-                                                    {"继续"}
+                                                    {text("resume")}
                                                   </button>
                                                 ) : null}
                                                 {manager.canCancelLoopRun(
@@ -918,7 +920,7 @@ function createTasksController(_props: Props) {
                                                       })();
                                                     }}
                                                   >
-                                                    {"取消"}
+                                                    {text("cancel")}
                                                   </button>
                                                 ) : null}
                                               </span>
@@ -935,7 +937,7 @@ function createTasksController(_props: Props) {
                                                       "plan-loop-empty",
                                                     )}
                                                   >
-                                                    {"暂无轮次记录"}
+                                                    {text("noRounds")}
                                                   </div>
                                                 ) : null}
                                                 {(run.loopEvents ?? []).map(
@@ -948,12 +950,7 @@ function createTasksController(_props: Props) {
                                                       )}
                                                     >
                                                       <span>
-                                                        {"第 "}
-                                                        {event.step}
-                                                        {" 轮 · "}
-                                                        {manager.loopEventStatusLabel(
-                                                          event,
-                                                        )}
+                                                        {text("roundStatus", { round: event.step, status: manager.loopEventStatusLabel(event) })}
                                                       </span>
                                                       <em>
                                                         {event.durationMs ===
@@ -970,7 +967,7 @@ function createTasksController(_props: Props) {
                                                       <p>
                                                         {manager.loopEventPreview(
                                                           event,
-                                                        ) || "无输出"}
+                                                        ) || text("noOutput")}
                                                       </p>
                                                     </div>
                                                   ),
@@ -987,7 +984,7 @@ function createTasksController(_props: Props) {
                             ))}
                           </div>
                         )}
-                        {manager.selectedPlanTaskId === "custom" ? (
+                        {manager.selectedPlanTaskId === "custom" && manager.tasksConfig ? (
                           <div className={appClasses("task-entry-panel")}>
                             <form
                               className={appClasses("task-capture")}
@@ -1001,7 +998,7 @@ function createTasksController(_props: Props) {
                               <input
                                 value={manager.newTaskText ?? ""}
                                 type="text"
-                                placeholder="记录任务，例如：明天上午 9 点提醒我检查日志"
+                                placeholder={text("captureExample")}
                                 onChange={(event) => {
                                   (() => {
                                     manager.newTaskText = event.currentTarget
@@ -1019,8 +1016,8 @@ function createTasksController(_props: Props) {
                                 className={appClasses("primary")}
                               >
                                 {manager.taskMutationId === "draft"
-                                  ? "解析中"
-                                  : "提交"}
+                                  ? text("parsing")
+                                  : text("submit")}
                               </button>
                             </form>
                           </div>
@@ -1028,7 +1025,7 @@ function createTasksController(_props: Props) {
                         {manager.taskDraft && manager.isTaskDraftVisible ? (
                           <div className={appClasses("task-draft-card")}>
                             <div className={appClasses("task-draft-head")}>
-                              <strong>{"解析确认"}</strong>
+                              <strong>{manager.taskDraftTargetId ? text("taskDetails") : text("newTask")}</strong>
                               <span>
                                 {manager.taskDraftSourceLabel(
                                   manager.taskDraft,
@@ -1037,7 +1034,7 @@ function createTasksController(_props: Props) {
                             </div>
                             <div className={appClasses("task-draft-grid")}>
                               <label className={appClasses("wide")}>
-                                <strong>{"任务内容"}</strong>
+                                <strong>{text("taskContent")}</strong>
                                 <input
                                   value={manager.taskDraft.title ?? ""}
                                   type="text"
@@ -1051,8 +1048,25 @@ function createTasksController(_props: Props) {
                                   }}
                                 />
                               </label>
-                              <label>
-                                <strong>{"类型"}</strong>
+                              {(targets.rows.targets.length || manager.taskDraft.botTarget) ? <label>
+                                <strong>{text("target")}</strong>
+                                <select aria-label={text("target")} value={manager.taskDraft.botTarget?.direction ?? ""} disabled={Boolean(manager.taskDraftTargetId)}
+                                  onChange={event => manager.changeTaskTarget((event.target.value || undefined) as "send" | "push" | undefined)}>
+                                  <option value="" disabled={!manager.tasksConfig}>{text("projectTask")}</option>
+                                  {(manager.taskDraft.botTarget?.direction === "send" || targets.rows.targets.some(option => option.direction === "send")) &&
+                                    <option value="send">{text("sendBotMessage")}</option>}
+                                  {(manager.taskDraft.botTarget?.direction === "push" || targets.rows.targets.some(option => option.direction === "push")) &&
+                                    <option value="push">{text("botPush")}</option>}
+                                </select>
+                              </label> : null}
+                              {manager.taskDraft.botTarget ? <>
+                                <BotTaskTargetFields target={manager.taskDraft.botTarget} options={targets.rows.targets}
+                                  update={target => { if (manager.taskDraft) manager.taskDraft.botTarget = target; }} conversations={targets.conversations} />
+                                <label className={appClasses("wide")}><strong>{manager.taskDraft.botTarget.direction === "send" ? text("messageToSend") : text("botInstruction")}</strong>
+                                  <textarea rows={4} maxLength={4000} value={manager.taskDraft.prompt}
+                                    onChange={event => { if (manager.taskDraft) manager.taskDraft.prompt = event.target.value; }} /></label>
+                              </> : <label>
+                                <strong>{text("type")}</strong>
                                 <select
                                   value={manager.taskDraft.mode ?? ""}
                                   onChange={(event) => {
@@ -1067,16 +1081,16 @@ function createTasksController(_props: Props) {
                                     })();
                                   }}
                                 >
-                                  <option value="agent">{"自动任务"}</option>
-                                  <option value="reminder">{"提醒"}</option>
+                                  <option value="agent">{text("automatedTask")}</option>
+                                  <option value="reminder">{text("reminder")}</option>
                                   <option value="todo">
-                                    {"待办事项（不提醒不执行）"}
+                                    {text("todoOnly")}
                                   </option>
                                 </select>
-                              </label>
+                              </label>}
                               {manager.taskDraft.mode !== "todo" ? (
                                 <label>
-                                  <strong>{"时间"}</strong>
+                                  <strong>{text("time")}</strong>
                                   <select
                                     value={manager.taskDraft.scheduleKind}
                                     onChange={(event) => {
@@ -1087,20 +1101,20 @@ function createTasksController(_props: Props) {
                                       })();
                                     }}
                                   >
-                                    <option value="none">{"无时间"}</option>
-                                    <option value="once">{"一次性"}</option>
-                                    <option value="interval">
-                                      {"间隔周期"}
+                                    {!manager.taskDraft.botTarget && <option value="none">{text("noTime")}</option>}
+                                    <option value="once">{text("once")}</option>
+                                    {manager.taskDraft.botTarget ? <option value="cron">{text("daily")}</option> : <><option value="interval">
+                                      {text("regularInterval")}
                                     </option>
-                                    <option value="preset">{"常用预设"}</option>
-                                    <option value="cron">{"高级 cron"}</option>
+                                    <option value="preset">{text("commonPresets")}</option>
+                                    <option value="cron">{text("advancedCron")}</option></>}
                                   </select>
                                 </label>
                               ) : null}
                               {manager.taskDraft.mode !== "todo" &&
                               manager.taskDraft.scheduleKind === "once" ? (
                                 <label>
-                                  <strong>{"一次性时间"}</strong>
+                                  <strong>{text("onceTime")}</strong>
                                   <input
                                     value={manager.taskDraftOnceLocalValue()}
                                     type="datetime-local"
@@ -1117,7 +1131,7 @@ function createTasksController(_props: Props) {
                               {manager.taskDraft.mode !== "todo" &&
                               manager.taskDraft.scheduleKind === "interval" ? (
                                 <label>
-                                  <strong>{"周期分钟"}</strong>
+                                  <strong>{text("repeatMinutes")}</strong>
                                   <input
                                     value={manager.taskDraftEveryMinutes()}
                                     type="number"
@@ -1133,9 +1147,16 @@ function createTasksController(_props: Props) {
                                   />
                                 </label>
                               ) : null}
-                              {manager.taskDraft.mode === "agent" ? (
+                              {manager.taskDraft.botTarget && manager.taskDraft.scheduleKind === "cron" && <label>
+                                <strong>{text("dailyInZone", { zone: manager.taskDraft.botTarget.zone })}</strong>
+                                <input type="time" value={manager.taskDraft.botTarget.time} onChange={event => {
+                                  const draft = manager.taskDraft;
+                                  if (draft?.botTarget) draft.botTarget.time = event.target.value;
+                                }} />
+                              </label>}
+                              {!manager.taskDraft.botTarget && manager.taskDraft.mode === "agent" ? (
                                 <label>
-                                  <strong>{"执行方式"}</strong>
+                                  <strong>{text("executionMode")}</strong>
                                   <select
                                     value={manager.taskDraft.delivery ?? ""}
                                     onChange={(event) => {
@@ -1148,15 +1169,15 @@ function createTasksController(_props: Props) {
                                     }}
                                   >
                                     <option value="headless">
-                                      {"后台执行"}
+                                      {text("runInBackground")}
                                     </option>
                                     <option value="new-session">
-                                      {"新会话执行"}
+                                      {text("runInNewConversation")}
                                     </option>
                                     {manager.taskDraft.executionMode !==
                                     "loop" ? (
                                       <option value="current-session">
-                                        {"在绑定会话执行"}
+                                        {text("runInBoundConversation")}
                                       </option>
                                     ) : null}
                                   </select>
@@ -1164,7 +1185,7 @@ function createTasksController(_props: Props) {
                               ) : null}
                               {manager.taskDraft.mode === "reminder" ? (
                                 <label>
-                                  <strong>{"提醒通道"}</strong>
+                                  <strong>{text("reminderChannel")}</strong>
                                   <select
                                     value={
                                       manager.taskDraft.channelTarget ?? ""
@@ -1182,7 +1203,7 @@ function createTasksController(_props: Props) {
                                     }}
                                   >
                                     {manager.taskChannelOptions.length === 0 ? (
-                                      <option value="">{"无可用通道"}</option>
+                                      <option value="">{text("noChannels")}</option>
                                     ) : null}
                                     {(manager.taskChannelOptions ?? []).map(
                                       (option) => (
@@ -1197,9 +1218,9 @@ function createTasksController(_props: Props) {
                                   </select>
                                 </label>
                               ) : null}
-                              {manager.taskDraft.mode === "agent" ? (
+                              {!manager.taskDraft.botTarget && manager.taskDraft.mode === "agent" ? (
                                 <label>
-                                  <strong>{"执行策略"}</strong>
+                                  <strong>{text("executionStrategy")}</strong>
                                   <select
                                     value={
                                       manager.taskDraft.executionMode ?? ""
@@ -1213,15 +1234,15 @@ function createTasksController(_props: Props) {
                                       })();
                                     }}
                                   >
-                                    <option value="single">{"普通执行"}</option>
-                                    <option value="loop">{"长任务"}</option>
+                                    <option value="single">{text("singleRun")}</option>
+                                    <option value="loop">{text("longTask")}</option>
                                   </select>
                                 </label>
                               ) : null}
                               {manager.taskDraft.mode === "agent" &&
                               manager.taskDraft.executionMode === "loop" ? (
                                 <label>
-                                  <strong>{"最大轮次"}</strong>
+                                  <strong>{text("maxRounds")}</strong>
                                   <input
                                     value={manager.taskDraft.loopMaxSteps ?? ""}
                                     type="number"
@@ -1242,7 +1263,7 @@ function createTasksController(_props: Props) {
                               {manager.taskDraft.mode === "agent" &&
                               manager.taskDraft.executionMode === "loop" ? (
                                 <label>
-                                  <strong>{"最长分钟"}</strong>
+                                  <strong>{text("maxMinutes")}</strong>
                                   <input
                                     value={
                                       manager.taskDraft.loopMaxMinutes ?? ""
@@ -1268,7 +1289,7 @@ function createTasksController(_props: Props) {
                                     "wide task-choice-grid compact",
                                   )}
                                 >
-                                  <strong>{"预设"}</strong>
+                                  <strong>{text("preset")}</strong>
                                   <span>
                                     {(
                                       manager.taskSchedulePresetOptions ?? []
@@ -1289,16 +1310,16 @@ function createTasksController(_props: Props) {
                                           })();
                                         }}
                                       >
-                                        {preset.label}
+                                        {text(preset.label)}
                                       </button>
                                     ))}
                                   </span>
                                 </div>
                               ) : null}
-                              {manager.taskDraft.mode !== "todo" &&
+                              {!manager.taskDraft.botTarget && manager.taskDraft.mode !== "todo" &&
                               manager.taskDraft.scheduleKind === "cron" ? (
                                 <label className={appClasses("wide")}>
-                                  <strong>{"cron 表达式"}</strong>
+                                  <strong>{text("cronExpression")}</strong>
                                   <input
                                     value={manager.taskDraft.cronExpr}
                                     type="text"
@@ -1313,10 +1334,10 @@ function createTasksController(_props: Props) {
                                   />
                                 </label>
                               ) : null}
-                              {manager.taskDraft.mode !== "todo" &&
+                              {!manager.taskDraft.botTarget && manager.taskDraft.mode !== "todo" &&
                               manager.taskDraft.scheduleKind === "cron" ? (
                                 <label>
-                                  <strong>{"时区"}</strong>
+                                  <strong>{text("timeZone")}</strong>
                                   <input
                                     value={manager.taskDraft.cronTz}
                                     type="text"
@@ -1333,7 +1354,7 @@ function createTasksController(_props: Props) {
                               ) : null}
                               {manager.taskDraft.notes.length > 0 ? (
                                 <div className={appClasses("wide")}>
-                                  <strong>{"备注"}</strong>
+                                  <strong>{text("note")}</strong>
                                   <span>
                                     {manager.taskDraft.notes.join("；")}
                                   </span>
@@ -1350,7 +1371,7 @@ function createTasksController(_props: Props) {
                                   })();
                                 }}
                               >
-                                {"取消"}
+                                {text("cancel")}
                               </button>
                               <button
                                 type="button"
@@ -1363,8 +1384,8 @@ function createTasksController(_props: Props) {
                                 }}
                               >
                                 {manager.taskMutationId === "confirm"
-                                  ? "保存中"
-                                  : "确认保存"}
+                                  ? text("saving")
+                                  : text("confirmSave")}
                               </button>
                             </div>
                           </div>

@@ -2,6 +2,7 @@ import { lstatSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { validFileType } from "../../shared/file-associations.ts";
 import { join, relative, isAbsolute } from "node:path";
 import type { AppDeclaration, AppManifest } from "../../shared/apps.ts";
+import { appIconShapes, isAppIconName } from "../../shared/app-icons.ts";
 import { parseAppRuntimeDeclaration } from "../../../resources/extension-runtime/app-runtime-contract.ts";
 import { readConfigHints, readConfigPanel } from "../extension-settings.ts";
 import { parseExtensionManifest } from "../plugin-manifest.ts";
@@ -43,8 +44,8 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
       hostCapabilities = declaration as AppDeclaration["hostCapabilities"];
     }
     if (typeof item.label !== "string" || !item.label.trim() || item.label.length > 120) throw new Error(`App ${id}: label is required`);
-    if (item.icon !== undefined && (typeof item.icon !== "string" || !["app", "folder", "document", "code", "image", "chart"].includes(item.icon))) {
-      throw new Error(`App ${id}: invalid icon; use app, folder, document, code, image, or chart (custom files use iconAsset)`);
+    if (item.icon !== undefined && !isAppIconName(item.icon)) {
+      throw new Error(`App ${id}: invalid icon; use ${Object.keys(appIconShapes).join(", ")} (custom files use iconAsset)`);
     }
     if (item.acceptsFiles !== undefined && typeof item.acceptsFiles !== "boolean") throw new Error(`App ${id}: acceptsFiles must be a boolean`);
     if ((typeof item.entry !== "string" || !/^(?:\.\/)?[a-zA-Z0-9_./-]+\.html?$/.test(item.entry)
@@ -75,7 +76,18 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     if (item.fileOpenMode === "copy" && item.acceptsFiles !== true) throw new Error(`App ${id}: copy mode requires acceptsFiles`);
     if (item.fileTypes !== undefined && (!Array.isArray(item.fileTypes) || item.fileTypes.length > 200 || item.fileTypes.some(value => typeof value !== "string" || !validFileType(value)))) throw new Error(`App ${id}: invalid fileTypes`);
     if (item.fileTypes !== undefined && item.fileOpenMode !== "reference") throw new Error(`App ${id}: fileTypes requires reference opening`);
-    return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string,
+    let preview: AppDeclaration["preview"];
+    if (item.preview !== undefined) {
+      const p = item.preview as Record<string, unknown>;
+      if (item.fileOpenMode !== "reference" || !p || typeof p !== "object" || Array.isArray(p) ||
+        (p.icon !== undefined && !isAppIconName(p.icon)) ||
+        typeof p.entry !== "string" || !/^(?:\.\/)?[a-zA-Z0-9_./-]+\.html?$/.test(p.entry) || p.entry.startsWith("/") || p.entry.split("/").includes("..") ||
+        (p.placement !== undefined && p.placement !== "workspace" && p.placement !== "auxiliary") ||
+        (p.fileTypes !== undefined && (!Array.isArray(p.fileTypes) || !p.fileTypes.length || p.fileTypes.length > 200 || p.fileTypes.some(t => typeof t !== "string" || !validFileType(t)))))
+        throw new Error(`App ${id}: invalid document preview`);
+      preview = { entry: p.entry, placement: p.placement === "workspace" ? "workspace" : "auxiliary", fileTypes: p.fileTypes as string[] | undefined, ...(p.icon && {icon:p.icon}) };
+    }
+    return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string, ...(preview && {preview}),
       fileTypes: item.fileTypes as string[] | undefined,
       fileOpenMode: item.fileOpenMode as AppDeclaration["fileOpenMode"],
       connection: item.connection as AppDeclaration["connection"], uiSource: item.uiSource as AppDeclaration["uiSource"], iconAsset: item.iconAsset as string | undefined, hostCapabilities,
@@ -93,7 +105,7 @@ export function readAppManifest(directory: string): AppManifest {
   const id = appSegment(raw.id);
   if (raw.dataScopes !== undefined && (!Array.isArray(raw.dataScopes) || raw.dataScopes.some((scope: unknown) => !["project", "global", "system"].includes(String(scope))))) throw new Error("Invalid App package dataScopes");
   const dataScopes = normalizeExtensionDataScopes(raw.dataScopes);
-  const declarations = Array.isArray(raw.apps) ? raw.apps.map((item: Record<string, unknown>) => ({ ...item, dataScopes: item?.dataScopes ?? dataScopes })) : raw.apps;
+  const declarations = Array.isArray(raw.apps) ? raw.apps.map((item: Record<string, unknown>) => ({ ...item, label: item?.label === undefined ? raw.name : item.label, dataScopes: item?.dataScopes ?? dataScopes })) : raw.apps;
   const apps = readAppDeclarations(declarations);
   if (apps.some(app => app.dataScopes?.some(scope => !dataScopes.includes(scope)))) throw new Error("App views cannot expand package data scopes");
   if (!apps.length) throw new Error("app.json must declare at least one App view");
@@ -115,7 +127,7 @@ export function readAppManifest(directory: string): AppManifest {
     resolveExtensionPanelEntry(directory, configPanel.entry);
     if (configPanel.rpcEntry) resolveExtensionRuntimeEntry(directory, configPanel.rpcEntry);
   }
-  for (const app of apps) { resolveExtensionPanelEntry(directory, app.entry); if (app.iconAsset) resolveExtensionPanelAsset(directory, app.entry, app.iconAsset); }
+  for (const app of apps) { resolveExtensionPanelEntry(directory, app.entry); if (app.preview) resolveExtensionPanelEntry(directory, app.preview.entry); if (app.iconAsset) resolveExtensionPanelAsset(directory, app.entry, app.iconAsset); }
   return { ...shared, format: "app", id, name: typeof raw.name === "string" ? raw.name : id, description: typeof raw.description === "string" ? raw.description : undefined,
     version: typeof raw.version === "string" ? raw.version : undefined, apps, skills, dataScopes, configSchema: raw.configSchema, uiHints: readConfigHints(raw.uiHints), configPanel };
 }

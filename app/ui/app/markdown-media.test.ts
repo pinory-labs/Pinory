@@ -20,9 +20,12 @@ test("renders explicit Markdown media destinations", () => {
   ]);
 });
 
-test("previews an explicit absolute project path written as code", () => {
-  assert.deepEqual(splitMarkdownMediaBlocks("查看 `F:/PiAgentUI/userdata/default/z4.png`"), [
-    { type: "text", text: "查看 `F:/PiAgentUI/userdata/default/z4.png`" },
-    { type: "image", source: { type: "url", url: "F:/PiAgentUI/userdata/default/z4.png" } }
-  ]);
+test("code examples and paths in prose do not request any media", () => {
+  for (const text of ["查看 `F:/PiAgentUI/userdata/default/z4.png`", "copy `en/zh-CN-desktop(-phone).webp`",
+    "try `![image](example.png)`", "``![image](example.png)``", "`./demo/clip.mp4`", "[Download](example.png)", "\\![example](example.png)"]) {
+    assert.deepEqual(splitMarkdownMediaBlocks(text), [{ type: "text", text }]);
+  }
+  const mixed = splitMarkdownMediaBlocks("`![example](example.png)`\n![Screenshot](<reports/my screenshot.png>)");
+  assert.deepEqual(mixed, [{ type: "text", text: "`![example](example.png)`" },
+    { type: "image", source: { type: "url", url: "reports/my screenshot.png" } }]);
 });

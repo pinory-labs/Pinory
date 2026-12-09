@@ -1,4 +1,5 @@
 import { importedPluginManifest } from "./import-plugin-manifest.ts";
+import { displayIndexFile, prepareDisplayCatalog } from "./extension-display-catalog.ts";
 import { chmodSync, cpSync, existsSync, lstatSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
@@ -8,8 +9,9 @@ import { extensionDataScopeError } from "./extension-installations.ts";
 import { isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
 import { pathInside } from "./security/resources.ts";
 import { pathKey } from "./path-utils.ts";
+import { packageInstallDirectory } from "../../resources/extension-runtime/dependency-layout.mjs";
 import { assertResourceScopeAllowed } from "./resource-scope.ts";
-
+import { resourceOriginKey, type ResourceOrigin } from "./resource-origin.ts";
 export type ResourceImportKind = "app" | "plugin" | "skill";
 export type ResourceImportScope = "global" | "project";
 
@@ -43,8 +45,26 @@ export type ResourceImportOptions = {
   projectDir: string;
 };
 
+export type ManagedResourceOrigin = ResourceOrigin & {
+  version: string;
+  sha256: string;
+};
+
+const originFile = ".pinory-origin.json";
+export function readResourceOrigin(path: string): ManagedResourceOrigin | undefined {
+  try {
+    const file = join(path, originFile);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > 16384) return;
+    const origin = JSON.parse(readFileSync(file, "utf8"));
+    if (origin && ["marketId", "marketUrl", "packageId", "publisherId", "version", "sha256"]
+      .every(key => typeof origin[key] === "string" && origin[key])) return origin;
+  } catch { /* An absent or damaged source record does not establish origin. */ }
+}
+
 export type ResourceImportApplyOptions = ResourceImportOptions & {
   overwrite: boolean;
+  managedOrigin?: ManagedResourceOrigin;
   expectedTargetPath?: string;
   validateSource?: () => void | Promise<void>;
   validateSourceFile?: (path: string) => void;
@@ -68,23 +88,28 @@ type ManifestInfo = {
 const manifestFileNames = ["plugin.json", "openclaw.plugin.json"] as const;
 const scriptPluginExtensions = new Set([".js", ".ts"]);
 
+export class ResourceImportValidationError extends Error {}
+
 export function previewResourceImport(options: ResourceImportOptions): ResourceImportPreview {
   assertResourceScopeAllowed(options.projectDir, options.scope, "资源导入");
-  const sourcePath = resolve(options.sourcePath.trim());
-  if (!sourcePath) {
-    throw new Error("先填写来源路径");
+  const source = options.sourcePath.trim();
+  if (!source) {
+    throw new ResourceImportValidationError("先填写来源路径");
   }
+  const sourcePath = resolve(source);
   if (!existsSync(sourcePath)) {
-    throw new Error(`来源路径不存在：${options.sourcePath}`);
+    throw new ResourceImportValidationError("来源路径不存在");
   }
   const sourceStat = statSync(sourcePath);
   const targetRoot = targetRootFor(options.scope, options.projectDir);
   if (options.kind === "app") {
-    if (!sourceStat.isDirectory()) throw new Error("应用来源必须是包含 app.json 的目录");
-    const manifest = readAppManifest(sourcePath);
+    if (!sourceStat.isDirectory()) throw new ResourceImportValidationError("应用来源必须是包含 app.json 的目录");
+    let manifest: ReturnType<typeof readAppManifest>;
+    try { manifest = readAppManifest(sourcePath); }
+    catch (error) { throw new ResourceImportValidationError("无法读取应用清单，请检查 app.json 和清单中声明的路径。", { cause: error }); }
     const dataError = extensionDataScopeError(manifest.dataScopes, options.scope);
-    if (dataError) throw new Error(dataError);
-    if (options.scope === "project" && manifest.apps.some(app => app.instanceScope === "global")) throw new Error("项目安装的应用不能使用全局实例数据");
+    if (dataError) throw new ResourceImportValidationError(dataError);
+    if (options.scope === "project" && manifest.apps.some(app => app.instanceScope === "global")) throw new ResourceImportValidationError("项目安装的应用不能使用全局实例数据");
     const targetAppsRoot = join(targetRoot, "apps");
     const targetPath = assertTargetPath(join(targetAppsRoot, manifest.id), targetAppsRoot);
     return { kind: "app", scope: options.scope, sourcePath, sourceType: "directory", name: manifest.name, id: manifest.id,
@@ -104,6 +129,13 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
   const validateTarget = () => {
     assertImportTarget(preview.targetPath, targetRootFor(options.scope, options.projectDir));
     if (pathInside(sourceRoot, preview.targetPath) || pathInside(preview.targetPath, sourceRoot)) throw new Error("来源和安装目标不能相同或互相包含，请先复制到独立工作目录");
+    if (existsSync(preview.targetPath)) {
+      const installed = readResourceOrigin(preview.targetPath);
+      const incoming = options.managedOrigin;
+      if (resourceOriginKey(installed) !== resourceOriginKey(incoming)) {
+        throw new Error("此扩展 ID 已被其他来源使用。请在「扩展」查看原安装并保留所需数据，再决定是否卸载。");
+      }
+    }
   };
   validateTarget();
   if (preview.exists && !options.overwrite) {
@@ -119,6 +151,8 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
       await options.validateSource?.();
       const sourceRoot = importSourceRoot(preview);
       const filter = (path: string) => {
+        if (basename(path) === originFile || path === join(sourceRoot, displayIndexFile)
+          || relative(sourceRoot, path).toLowerCase() === packageInstallDirectory) return false;
         if (lstatSync(path).isSymbolicLink()) throw new Error(`安装包不能包含符号链接：${path}`);
         options.validateSourceFile?.(path);
         return true;
@@ -128,8 +162,14 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
       } else {
         cpSync(sourceRoot, stagePath, { recursive: true, force: true, filter });
       }
+      if (options.managedOrigin) {
+        writeFileSync(join(stagePath, originFile), JSON.stringify(options.managedOrigin), { flag: "wx", mode: 0o444 });
+      }
       if (preview.kind === "plugin" && preview.manifestFormat === "openclaw") {
         writeMigratedPluginManifest(stagePath, preview.sourcePath);
+      }
+      if (preview.manifestFormat === "app" || preview.manifestFormat === "plugin") {
+        prepareDisplayCatalog(stagePath, JSON.parse(readFileSync(join(stagePath, `${preview.kind}.json`), "utf8").replace(/^\uFEFF/, "")));
       }
       // Installed package code is mounted read-only into isolated Workers. A
       // user-provided package can arrive with a private 0700 umask (common on
@@ -207,7 +247,7 @@ function previewPluginImport(
   if (!isDirectory) {
     const extension = extname(sourcePath).toLowerCase();
     if (!scriptPluginExtensions.has(extension)) {
-      throw new Error("单文件插件只支持 .js 或 .ts");
+      throw new ResourceImportValidationError("单文件插件只支持 .js 或 .ts");
     }
     const id = sanitizePathSegment(basename(sourcePath, extension));
     const targetPath = assertTargetPath(join(extensionRoot, `${id}${extension}`), extensionRoot);
@@ -270,11 +310,11 @@ function previewSkillImport(
   const skillRoot = isDirectory ? sourcePath : dirname(sourcePath);
   const skillFile = isDirectory ? join(sourcePath, "SKILL.md") : sourcePath;
   if (basename(skillFile).toLowerCase() !== "skill.md" || !existsSync(skillFile)) {
-    throw new Error("Skill 来源必须是 SKILL.md 文件或包含 SKILL.md 的目录");
+    throw new ResourceImportValidationError("Skill 来源必须是 SKILL.md 文件或包含 SKILL.md 的目录");
   }
 
   const skillName = sanitizePathSegment(readSkillName(skillFile) || basename(skillRoot));
-  if (!isValidExtensionIdentity(skillName, "skill")) throw new Error("Skill 名称包含不支持的字符");
+  if (!isValidExtensionIdentity(skillName, "skill")) throw new ResourceImportValidationError("Skill 名称包含不支持的字符");
   const targetSkillsRoot = join(targetRoot, "skills");
   const targetPath = assertTargetPath(join(targetSkillsRoot, skillName), targetSkillsRoot);
   const warnings = isLikelyOpenClawWorkspaceSkill(skillRoot)
@@ -304,7 +344,7 @@ function targetRootFor(scope: ResourceImportScope, projectDir: string): string {
   return scope === "global" ? agentDir : join(projectDir, ".pi");
 }
 
-function targetLabel(scope: ResourceImportScope, folder: "apps" | "extensions" | "skills", name: string): string {
+function targetLabel(scope: ResourceImportScope, folder: "apps" | "extensions" | "skills" | "themes", name: string): string {
   return scope === "global"
     ? `~/.pi/${folder}/${name}`
     : `.pi/${folder}/${name}`;
@@ -315,7 +355,7 @@ function readPluginManifestInfo(pluginDir: string): ManifestInfo {
     const manifestPath = join(pluginDir, fileName);
     if (!existsSync(manifestPath)) continue;
     const raw = readJsonObject(manifestPath);
-    if (raw.apps !== undefined) throw new Error("应用应使用 app.json 并导入 apps 目录");
+    if (raw.apps !== undefined) throw new ResourceImportValidationError("应用应使用 app.json 并导入 apps 目录");
     const fallbackId = basename(pluginDir);
     const id = readNonEmptyString(raw.id) ?? fallbackId;
     return {
@@ -328,7 +368,7 @@ function readPluginManifestInfo(pluginDir: string): ManifestInfo {
       runtimeEntries: readPluginRuntimeEntries(pluginDir, fileName, raw)
     };
   }
-  throw new Error("插件目录必须包含 plugin.json 或 openclaw.plugin.json");
+  throw new ResourceImportValidationError("插件目录必须包含 plugin.json 或 openclaw.plugin.json");
 }
 
 function writeMigratedPluginManifest(targetPath: string, sourcePath: string): void {
@@ -378,7 +418,7 @@ function assertTargetPath(targetPath: string, targetRoot: string): string {
   const resolvedRoot = resolve(targetRoot);
   const relativePath = relative(resolvedRoot, resolvedTarget);
   if (relativePath === "" || relativePath.startsWith("..") || relativePath.includes(":")) {
-    throw new Error("目标路径越界");
+    throw new ResourceImportValidationError("目标路径越界");
   }
   return resolvedTarget;
 }
@@ -386,15 +426,18 @@ function assertTargetPath(targetPath: string, targetRoot: string): string {
 function sanitizePathSegment(value: string): string {
   const sanitized = value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-").trim();
   if (!sanitized || sanitized === "." || sanitized === "..") {
-    throw new Error("无法从来源识别有效名称");
+    throw new ResourceImportValidationError("无法从来源识别有效名称");
   }
   return sanitized;
 }
 
 function readJsonObject(filePath: string): Record<string, unknown> {
-  const parsed = JSON.parse(stripBom(readFileSync(filePath, "utf8"))) as unknown;
+  const content = stripBom(readFileSync(filePath, "utf8"));
+  let parsed: unknown;
+  try { parsed = JSON.parse(content); }
+  catch (error) { throw new ResourceImportValidationError(`${basename(filePath)} 不是有效 JSON`, { cause: error }); }
   if (isRecord(parsed)) return parsed;
-  throw new Error(`${filePath} 必须是 JSON 对象`);
+  throw new ResourceImportValidationError(`${basename(filePath)} 必须是 JSON 对象`);
 }
 
 function stripBom(content: string): string {

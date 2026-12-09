@@ -11,6 +11,7 @@ process.env.PINORY_RUNTIME_HOME = join(sandbox, "runtime");
 process.env.PINORY_CACHE_DIR = join(sandbox, "cache");
 const { writeProjectRuntimeSettings } = await import("../../../app/core/project-settings.ts");
 const { createExtensionHostApi } = await import("../../../app/core/extension-host-api.ts");
+const { setSourcePermission } = await import("../../../app/core/security/permission-settings.ts");
 const { discoverApps } = await import("../../../app/core/apps/registry.ts");
 const { extensionDataPath } = await import("../../../resources/extension-runtime/extension-data.ts");
 const { withSecurityContext } = await import("../../../app/core/security/context.ts");
@@ -32,6 +33,7 @@ const project = name => {
   return cwd;
 };
 const taskData = cwd => extensionDataPath(cwd, "pinory-tasks", "app");
+const allowTaskAgent = cwd => setSourcePermission(cwd, { kind: "app", id: "pinory-tasks" }, "agent-use", "allow");
 const nativeRegistry=globalThis.__pinoryExtensionHostApi;
 const wakes=new Map();
 const failedSchedules=new Set();
@@ -39,7 +41,13 @@ globalThis.__pinoryExtensionHostApi={get(options){const api=nativeRegistry.get(o
 const work=new Map();
 async function startWork(cwd,signal){if(work.has(cwd))return;const controller=new AbortController();const pinory=globalThis.__pinoryExtensionHostApi.get({cwd,extensionId:'pinory-tasks',extensionKind:'app'});const entry={controller};work.set(cwd,entry);entry.done=withSecurityContext({projectDir:cwd,background:true,taskId:'contract-scheduled'},()=>runtime.runScheduledPiTasks({body:{},context:{projectDir:cwd,pinory},signal:signal?AbortSignal.any([controller.signal,signal]):controller.signal}));entry.done.catch(()=>{});}
 async function stopWork(cwd){const entry=work.get(cwd);if(!entry)return;entry.controller.abort();try{await entry.done;}finally{work.delete(cwd);}}
-after(async () => {await (await import("../../../app/core/extension-background.ts")).stopExtensionBackground();await (await import("../../../app/core/extension-module-host.ts")).disposeExtensionModules();rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });});
+after(async () => {
+  await (await import("../../../app/core/extension-background.ts")).stopExtensionBackground();
+  await (await import("../../../app/core/extension-module-host.ts")).disposeExtensionModules();
+  const { closeControlPlane } = await import("../../../app/core/control-plane/index.ts");
+  closeControlPlane();
+  rmSync(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 
 function install(owner) {
   const dir = join(owner, ".pi", "apps", "pinory-tasks");
@@ -307,6 +315,7 @@ test("paused loops respond to service cancellation without executing another ste
 
 test("current-session tasks bind through MCP, survive session switches and execute on the real Agent without UI", { timeout: 120000 }, async t => {
   const cwd = project("session-task");
+  allowTaskAgent(cwd);
   const { randomUUID } = await import("node:crypto");
   const { withSecurityContext } = await import("../../../app/core/security/context.ts");
   const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../app/core/security/runtime.ts");
@@ -315,7 +324,6 @@ test("current-session tasks bind through MCP, survive session switches and execu
   const { createAgentProvider } = await import("../../fixtures/agent-provider.ts");
   const provider = await createAgentProvider(process.env.PINORY_HOME);
   getSecurityRuntime(cwd).broker.addGrant({ effect: "allow", scope: "project", projectId: cwd, principalId: "*", capability: "net.connect", resourceKind: "network", resourcePattern: "*" });
-  getSecurityRuntime(cwd).broker.addGrant({ effect: "allow", scope: "project", projectId: cwd, principalId: "*", capability: "task.run", resourceKind: "task", resourcePattern: "*" });
   t.after(async () => { await stopWork(cwd); await destroyAllRpcSessions(); clearSecurityRuntime(); await provider.close(); writeJson(join(agentDir, "settings.json"), {}); });
   const original = randomUUID(), other = randomUUID();
   const { session } = await startRpcSession(original, "", cwd, [], { newSessionId: original });
@@ -351,19 +359,18 @@ test("current-session tasks bind through MCP, survive session switches and execu
   assert.equal(missingRun.status, "error"); assert.match(missingRun.message, /目标会话不存在/);
 });
 
-test("real Pi MCP entry binds each invocation even when two chats share the App connection", { timeout: 30000 }, async t => {
+test("real Pi MCP entry binds each invocation even when two chats share the App connection", { timeout: 90000 }, async t => {
   const cwd = project("bridge-session");
-  writeProjectRuntimeSettings(cwd, { executionMode: "host-unrestricted" });
+  // A source checkout may lack per-App dependencies. This test checks session
+  // routing; authorize preparation in its temporary project like a real owner.
+  writeProjectRuntimeSettings(cwd, { executionMode: "host-unrestricted", approvalMode: "trusted" });
   const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
-  const { collectMcpServerPlans, writeMcpRuntimePlan } = await import("../../../app/core/mcp-plan.ts");
-  const { projectMcpPlanDir } = await import("../../../app/core/paths.ts");
+  const { collectMcpServerPlans } = await import("../../../app/core/mcp-plan.ts");
   const { createMcpConnection } = await import("../../../app/core/mcp-client.ts");
-  const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../app/core/security/runtime.ts");
+  const { clearSecurityRuntime } = await import("../../../app/core/security/runtime.ts");
   const { withSecurityContext } = await import("../../../app/core/security/context.ts");
   const { default: bridge } = await import("../../../app/core/pi-extensions/mcp-bridge/index.ts");
   const { listMcpRuntimes, stopMcpRuntimes } = await import("../../../app/core/mcp-runtime-registry.ts");
-  for (const capability of ["mcp.connect", "mcp.invoke"]) getSecurityRuntime(cwd).broker.addGrant({
-    effect: "allow", scope: "project", projectId: cwd, principalId: "*", capability });
   const plan = (await collectMcpServerPlans({ cwd, agentDir, settingsManager: SettingsManager.create(cwd, agentDir) }))
     .find(item => item.extensionKind === "app" && item.pluginId === "pinory-tasks");
   const direct = await createMcpConnection(plan.config, undefined, { projectDir: cwd, extensionKind: "app", extensionId: "pinory-tasks", sessionId: "direct-session" });
@@ -376,19 +383,14 @@ test("real Pi MCP entry binds each invocation even when two chats share the App 
   const absent = await withSecurityContext({ projectDir: cwd }, () => direct.callTool({ name: "tasks.manage", arguments: { action: "create-task", draft: draft("No source") } }));
   assert.equal(absent.isError, true); // An ambient request cannot inherit a stale connection's address.
   plan.config = { ...plan.config, tools: await direct.listTools(), toolLoading: "eager" };
-  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
-  process.env.PINORY_MCP_PLAN_DIR = projectMcpPlanDir(cwd);
-  writeMcpRuntimePlan(cwd, [plan]);
   const chat = sessionId => {
     const handlers = new Map(), tools = [];
-    bridge({ on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]), registerTool: tool => tools.push(tool) });
+    bridge({ on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]), registerTool: tool => tools.push(tool) }, [plan]);
     return { tools, emit: async name => { for (const handler of handlers.get(name) ?? []) await handler({}, { cwd, sessionManager: { getSessionId: () => sessionId } }); } };
   };
   const first = chat("first-chat"), second = chat("second-chat");
   t.after(async () => {
     await first.emit("session_shutdown"); await second.emit("session_shutdown");
-    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
-    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
   });
   await first.emit("session_start"); await second.emit("session_start");
   const invoke = (chat, title) => chat.tools.find(tool => tool.name === `${plan.toolPrefix}tasks_manage`).execute(title, { action: "create-task", draft: draft(title) });
@@ -401,8 +403,9 @@ test("real Pi MCP entry binds each invocation even when two chats share the App 
   assert.equal(listMcpRuntimes({ cwd }).length, 1, "the test must exercise a shared connection");
 });
 
-test("bundled scheduled new-session work skips approval and waits for Agent completion across different tasks", { timeout: 60000 }, async t => {
+test("scheduled work with saved Agent permission waits for completion across different tasks", { timeout: 60000 }, async t => {
   const cwd = project("new-session-approval");
+  allowTaskAgent(cwd);
   const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../app/core/security/runtime.ts");
   const { getRpcSession, destroyAllRpcSessions } = await import("../../../app/core/rpc-manager.ts");
   const { resolveSessionPath } = await import("../../../app/core/session-reader.ts");
@@ -417,7 +420,7 @@ test("bundled scheduled new-session work skips approval and waits for Agent comp
   await startWork(cwd);
   await waitFor(() => provider.requests.length === 1, 30000);
   let run = ui.readPiTasksConfig(cwd).runs[0];
-  assert.equal(security.approvals.list().length, 0, "genuine bundled work must not ask for task.run approval");
+  assert.equal(security.approvals.list().length, 0, "saved Agent permission avoids a prompt for each task");
   assert.equal(ui.readPiTasksConfig(cwd).runs[0].status, "queued", "a partial Agent response is not task success");
   releaseReply();
   await waitForRun(cwd, run => run.status !== "queued", 30000);
@@ -444,14 +447,13 @@ test("bundled scheduled new-session work skips approval and waits for Agent comp
 test("session and background tasks reject malformed provider tool streams before another request and can recover", { timeout: 120000 }, async parent => {
   for (const delivery of ["new-session", "headless"]) await parent.test(delivery, { timeout: 60000 }, async t => {
   const cwd = project(`${delivery}-invalid-tools`);
+  allowTaskAgent(cwd);
   const { getSecurityRuntime, clearSecurityRuntime } = await import("../../../app/core/security/runtime.ts");
   const { destroyAllRpcSessions } = await import("../../../app/core/rpc-manager.ts");
   const { createAgentProvider } = await import("../../fixtures/agent-provider.ts");
   const provider = await createAgentProvider(process.env.PINORY_HOME);
   const security = getSecurityRuntime(cwd);
-  for (const [capability, resourceKind] of [["task.run", "task"], ["net.connect", "network"]]) {
-    security.broker.addGrant({ effect: "allow", scope: "project", projectId: cwd, principalId: "*", capability, resourceKind, resourcePattern: "*" });
-  }
+  security.broker.addGrant({ effect: "allow", scope: "project", projectId: cwd, principalId: "*", capability: "net.connect", resourceKind: "network", resourcePattern: "*" });
   t.after(async () => {
     await stopWork(cwd); await destroyAllRpcSessions();
     clearSecurityRuntime(cwd); await provider.close(); writeJson(join(agentDir, "settings.json"), {});

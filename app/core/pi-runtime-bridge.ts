@@ -9,34 +9,9 @@ import { createExtensionAuthorizer } from './extension-authorization.ts';
 import { currentProjectAgent } from './agent-context.ts';
 import { agentDir } from './paths.ts';
 import { PiRuntimeOwner } from './pi-runtime-owner.ts';
-import { isIsolatedPiEvent, piWireValue, validatePiRuntimeDeclarations, type IsolatedPiCallbackResult, type IsolatedPiContext,
-  type IsolatedPiEvent } from '../../resources/extension-runtime/pi-runtime-contract.ts';
-
-/** Only native, subscribed callbacks carry their event payload, never per-token
- * projections or model-registry credentials. The Host API owns history reads. */
-const historyEvents = new Set<IsolatedPiEvent>(['before_agent_start', 'context', 'agent_end', 'turn_end',
-  'tool_call', 'tool_result', 'input', 'session_tree', 'session_compact']);
-function contextSnapshot(ctx: ExtensionContext): IsolatedPiContext {
-  const model = ctx.model;
-  return { session: { id: ctx.sessionManager.getSessionId(), leafId: ctx.sessionManager.getLeafId(), name: ctx.sessionManager.getSessionName() },
-    mode: ctx.mode, idle: ctx.isIdle(), pending: ctx.hasPendingMessages(), trusted: ctx.isProjectTrusted(),
-    usage: ctx.getContextUsage(), thinkingLevel: ctx.thinkingLevel,
-    ...(model ? { model: { id: model.id, name: model.name, provider: model.provider, api: model.api,
-      reasoning: model.reasoning, input: model.input, contextWindow: model.contextWindow, maxTokens: model.maxTokens } } : {}) };
-}
-function nativeEvent(event: { type: string; [key: string]: unknown }) {
-  // Session file paths are private host storage, not portable project paths.
-  const { previousSessionFile: _previous, targetSessionFile: _target, ...value } = event;
-  return piWireValue(value, 'Pi event');
-}
-function applySections(event: any, sections: Record<string, string> | undefined) {
-  if (!sections || typeof sections !== 'object' || Array.isArray(sections)
-    || Object.entries(sections).some(([key, value]) => ['__proto__', 'constructor', 'prototype'].includes(key) || typeof value !== 'string'))
-    throw new Error('Invalid Pi prompt section result');
-  const target = event.systemPromptOptions.sections;
-  for (const key of Object.keys(target)) if (!Object.hasOwn(sections, key)) delete target[key];
-  for (const [key, value] of Object.entries(sections)) Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
-}
+import { validatePiRuntimeDeclarations } from "../../resources/extension-runtime/pi-runtime-contract.ts";
+import { bindPiRuntimeDeclarations, contextSnapshot } from "./pi-runtime-declarations.ts";
+import { invokePiContextOperation } from "./pi-runtime-context.ts";
 
 /** Pi owns dispatch, ordering and result aggregation. Package code stays in its Worker. */
 export async function bindPackagePiRuntime(pi: ExtensionAPI, options: { cwd: string; resource: ExtensionResource; localModule: boolean; owner?: PiRuntimeOwner }): Promise<void> {
@@ -69,17 +44,14 @@ export async function bindPackagePiRuntime(pi: ExtensionAPI, options: { cwd: str
     async onPiContext(id, operation, args) {
       const call = calls.get(id);
       if (!call) throw new Error('Pi callback request context is no longer active');
-      call.context.signal?.throwIfAborted();
-      if (operation === 'ui.notify' && args.length <= 2 && typeof args[0] === 'string' && args[0].length <= 8192
-        && (args[1] == null || ['info','warning','error'].includes(String(args[1])))) {
-        call.native.ui.notify(args[0], args[1] as 'info' | 'warning' | 'error' | undefined ?? undefined); return;
-      }
-      if (operation === 'ui.setStatus' && args.length <= 2 && typeof args[0] === 'string' && args[0].length <= 128
-        && (args[1] == null || typeof args[1] === 'string' && args[1].length <= 8192)) {
-        call.native.ui.setStatus(args[0], args[1] as string | undefined ?? undefined); return;
-      }
-      if (operation === 'waitForIdle' && args.length === 0 && 'waitForIdle' in call.native) return await call.native.waitForIdle();
-      throw new Error('Pi context operation is unavailable or invalid: ' + operation);
+      return invokePiContextOperation(call.native, operation, args, { ui: true, signal: call.context.signal,
+        async authorizeSession() {
+          const { context } = call;
+          if (!context.agentId) throw new Error("Pi session state requires a bound project Agent");
+          await authorize({ projectDir: cwd, source: resource.kind, capability: "agent-invoke",
+            operation: "sessions.history", resource: context.agentId, sessionId: context.sessionId, signal: context.signal });
+        },
+      });
     }
   });
   async function invoke<T>(method: string, value: object | (() => object), ctx: ExtensionContext, options: { history?: boolean; signal?: AbortSignal; shutdown?: boolean; update?: (value: never) => void } = {}): Promise<T> {
@@ -123,25 +95,7 @@ export async function bindPackagePiRuntime(pi: ExtensionAPI, options: { cwd: str
     validatePiRuntimeDeclarations(started);
     // Pi still owns callback order; this first hook only starts the host deadline.
     removers.add(pi.on('session_shutdown', () => owner.beginShutdown()));
-    for (const descriptor of started.tools) pi.registerTool({ ...descriptor,
-      async execute(toolCallId, params, signal, onUpdate, ctx) {
-        return await invoke('pi.execute', { name: descriptor.name, toolCallId, params }, ctx, { signal, update: onUpdate });
-      }
-    });
-    const on = pi.on as (event: IsolatedPiEvent, handler: (event: any, ctx: ExtensionContext) => Promise<unknown>) => () => void;
-    for (const declaration of started.events ?? []) {
-      if (!isIsolatedPiEvent(declaration.event) || typeof declaration.id !== 'string') throw new Error('Invalid Pi event declaration');
-      const remove = on.call(pi, declaration.event, async (event, ctx) => {
-        const result = await invoke<IsolatedPiCallbackResult>('pi.event', () => ({ id: declaration.id, event: nativeEvent(event) }), ctx,
-          { history: historyEvents.has(declaration.event), signal: ctx.signal, shutdown: declaration.event === 'session_shutdown' });
-        if (!result.active) { remove(); removers.delete(remove); }
-        if (declaration.event === 'before_agent_start' && result.sections !== undefined) applySections(event, result.sections);
-        return result.result;
-      });
-      removers.add(remove);
-    }
-    for (const declaration of started.commands ?? []) pi.registerCommand(declaration.name, { description: declaration.description,
-      handler: async (args, ctx) => { await invoke('pi.command', { name: declaration.name, args }, ctx, { signal: ctx.signal }); } });
+    bindPiRuntimeDeclarations(pi, { ...started, tools: started.tools }, invoke, removers);
     const stop = pi.on('session_shutdown', shutdown);
     removers.add(stop);
   } catch (error) {

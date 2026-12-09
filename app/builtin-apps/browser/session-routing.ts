@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 
 /** One conversation may use simple browser names without colliding with another. */
-export function browserSessionNamespace(caller: { sessionId?: string; extensionId?: string; extensionKind?: string }) {
-  const owner = caller.sessionId ? `session:${caller.sessionId}` : `extension:${caller.extensionKind ?? "app"}:${caller.extensionId ?? "pinory-browser"}`;
+export function browserSessionNamespace(caller: { panelOwner?: string; sessionId?: string; extensionId?: string; extensionKind?: string }) {
+  const owner = caller.panelOwner ? `panel:${caller.panelOwner}` : caller.sessionId ? `session:${caller.sessionId}` : `extension:${caller.extensionKind ?? "app"}:${caller.extensionId ?? "pinory-browser"}`;
   const prefix = `b${digest(owner)}_`;
   return {
     owner: prefix,

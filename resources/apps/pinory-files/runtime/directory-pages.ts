@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { NativeDirectoryHandle } from '../../../extension-runtime/native-directory.ts';
 
-type Entry = { project: string; path: string; showHidden: boolean; directory: NativeDirectoryHandle; timer?: ReturnType<typeof setTimeout> };
+type Entry = { project: string; path: string; showHidden: boolean; directoriesOnly: boolean; directory: NativeDirectoryHandle; timer?: ReturnType<typeof setTimeout> };
 
 /** App-local native handles, not a Host API or an authorization cache. The
  * caller checks access again for every page. Only the current page is sorted. */
@@ -15,21 +15,21 @@ export class AppDirectoryPages {
     this.maximum = maximum; this.idleMs = idleMs;
   }
 
-  read(project: string, path: string, options: { cursor?: string; limit: number; showHidden?: boolean }) {
-    const { cursor, limit } = options, showHidden = options.showHidden === true;
+  read(project: string, path: string, options: { cursor?: string; limit: number; showHidden?: boolean; directoriesOnly?: boolean }) {
+    const { cursor, limit } = options, showHidden = options.showHidden === true, directoriesOnly = options.directoriesOnly === true;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new Error('Invalid directory page size');
     let entry: Entry;
     if (cursor !== undefined) {
       const found = this.cursors.get(cursor);
-      if (!found || found.project !== project || found.path !== path || found.showHidden !== showHidden)
+      if (!found || found.project !== project || found.path !== path || found.showHidden !== showHidden || found.directoriesOnly !== directoriesOnly)
         throw new Error('目录游标已失效，请重新打开目录');
       entry = found; this.cursors.delete(cursor); clearTimeout(entry.timer);
     } else {
       if (this.cursors.size >= this.maximum) this.release(this.cursors.keys().next().value!);
-      entry = { project, path, showHidden, directory: new NativeDirectoryHandle(path) };
+      entry = { project, path, showHidden, directoriesOnly, directory: new NativeDirectoryHandle(path) };
     }
     try {
-      const { entries, done } = entry.directory.read({ limit, showHidden, visibleHiddenNames: ['.pi'] });
+      const { entries, done } = entry.directory.read({ limit, showHidden, directoriesOnly, visibleHiddenNames: ['.pi'] });
       if (done) return { entries };
       const nextCursor = randomUUID(); this.cursors.set(nextCursor, entry);
       entry.timer = setTimeout(() => this.release(nextCursor), this.idleMs); entry.timer.unref();

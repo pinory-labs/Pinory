@@ -10,6 +10,7 @@ export function createProjectPrincipal(projectPath: string, overrides: Partial<P
   const plane = controlPlane(), identity = currentRequestIdentity();
   if (identity) plane.identity.assertAuthority(identity);
   const projectId = plane.projects.findByPath(projectPath)?.id ?? projectPath;
+  if (identity?.provider === 'oidc' && !identity.projectIds?.includes(projectId)) throw new Error('无权访问此系统');
   const principal = createSystemPrincipal({ ...overrides, projectId, projectPath });
   if (!principal.chain.some(item => item.kind === "project")) principal.chain.unshift({ kind: "project", id: projectId });
   return principal;

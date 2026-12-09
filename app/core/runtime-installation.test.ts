@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { authorizeExecutionAsync } from "./execution-policy.ts";
-import { authorizeDependencyInstallation, authorizeRuntimeInstallation, authorizeRuntimePreparation, sharedRuntimeInstallationAvailable } from "./runtime-installation.ts";
+import { authorizeDependencyInstallation, authorizeRuntimeInstallation, authorizeRuntimePreparation, installationDirectoryWritable, sharedRuntimeInstallationAvailable } from "./runtime-installation.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { withSecurityContext } from "./security/context.ts";
@@ -20,6 +20,21 @@ const testSupervisorImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
 if (testSupervisorImage) process.env.PINORY_CONTAINER_IMAGE = testSupervisorImage;
 const strictRunnerAvailable = Boolean(testSupervisorImage && getRunnerCapabilities().some(item => item.backend === "isolated-strict" && item.available));
 
+test("install destination selection checks the actual parent without creating it or hiding a damaged tree", () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-install-permissions-"));
+  try {
+    const pending = join(root, "node", "version");
+    assert.equal(installationDirectoryWritable(pending), true);
+    assert.equal(existsSync(join(root, "node")), false);
+    writeFileSync(join(root, "invalid"), "");
+    assert.throws(() => installationDirectoryWritable(join(root, "invalid")));
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      chmodSync(root, 0o555);
+      assert.equal(installationDirectoryWritable(pending), false);
+    }
+  } finally { chmodSync(root, 0o755); rmSync(root, { recursive: true, force: true }); }
+});
+
 test("isolated preparation identifies the missing component without requesting host runtime writes", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-runtime-maintenance-"));
   try {
@@ -32,7 +47,7 @@ test("isolated preparation identifies the missing component without requesting h
       assert.equal((error as any).code, "RUNTIME_INSTALLATION_REQUIRED");
       assert.equal((error as any).stage, "runtime-install");
       assert.deepEqual((error as any).runtimeDirectories, ["python/3.12.15"]);
-      assert.match((error as Error).message, /隔离项目不能修改.*python\/3\.12\.15.*data\/dependencies\/runtimes.*业务脚本尚未启动/);
+      assert.match((error as Error).message, /隔离项目不能修改宿主共享 runtime.*业务脚本尚未启动/);
       return true;
     });
     assert.deepEqual(execution.result.snapshot.effectiveConstraints, original);

@@ -3,10 +3,14 @@ import type { SandboxMount, SandboxStartContext } from "./types.ts";
 import { resolve, relative } from "node:path";
 import { agentDir } from "../../paths.ts";
 import { packageMountTarget } from "./mount-identity.ts";
-import { extensionDataStorageSource, extensionDataVolumeRoot, isExtensionDataStorageSource } from "./extension-data-storage.ts";
+import { extensionDataVolumeRoot, extensionDependencyMount, extensionDependencyTargetRoot } from "./extension-data-storage.ts";
 import { createSupervisorSeccompProgram } from "./supervisor-seccomp.ts";
+import { managedStorageRoot } from "../../project-storage-location.ts";
 import { isSameOrInsideDirectory } from "../../path-utils.ts";
-import { validRuntimeInstallerCacheMount } from "./installer-cache.ts";
+import { validRuntimeInstallerCacheMount } from "./supervisor-installer-cache.ts";
+import { botSourceDependencyVolumeRoot, botTemporaryDirectories, botWorkspaceStagingTarget } from './task-workspace.ts';
+import { botDiskKey, botRetainedFilesTarget, validBotRetainedKeys } from '../../bots/storage-paths.ts';
+import { botRetainedTreeNames, type BotRetainedTree } from '../../bots/workspace-contract.ts';
 
 /** Versioned host-to-worker contract. The worker never receives host paths. */
 export const SUPERVISOR_POLICY_VERSION = 1;
@@ -17,6 +21,8 @@ export type SupervisorPolicyMount = {
   access: "read" | "write";
   preparedArtifact?: SandboxMount["preparedArtifact"];
   installerCache?: SandboxMount["installerCache"];
+  botNodeDependency?: SandboxMount["botNodeDependency"];
+  botDependencyStore?: SandboxMount["botDependencyStore"];
 };
 
 export type SupervisorPolicy = {
@@ -34,6 +40,10 @@ export type SupervisorPolicy = {
   dnsServers: string[];
   seccompProgram: string;
   maxProcesses?: number;
+  temporaryDirectories?: typeof botTemporaryDirectories;
+  retainedKeys?: Readonly<Partial<Record<BotRetainedTree, string>>>;
+  taskUser?: string;
+  traceStartup?: true;
   /** Host-generated execution owner; never accepted as an extension mount. */
   nativeSourceOwner?: string;
 };
@@ -45,6 +55,12 @@ export type SupervisorPolicyOptions = {
 };
 
 const extensionKinds = new Set(["app", "plugin", "skill"]);
+const privateBotRoots = [botWorkspaceStagingTarget, botRetainedFilesTarget, botSourceDependencyVolumeRoot, "/pinory/bot-source-project"];
+
+function isPrivateBotPath(path: string): boolean {
+  const normalized = path.replace(/\/+/g, "/");
+  return privateBotRoots.some(root => normalized === root || normalized.startsWith(root + "/"));
+}
 
 /**
  * Build the process policy after the host broker has made its decision.
@@ -70,28 +86,44 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
     ? packageMountTarget(context.constraints.extensionStorage.packagePath) : undefined;
   const ownDataRoots = new Set(Object.values(context.constraints.extensionStorage?.data ?? {})
     .filter((path): path is string => typeof path === "string").map(path => resolve(path)));
-  const ownDataTargets = new Set([...(context.readOnlyMounts ?? []), ...(context.writableMounts ?? [])]
-    .filter(mount => [...ownDataRoots].some(root => resolve(mount.source) === root))
-    .map(mount => mount.target));
-  mounts.set(projectTarget, { source: projectTarget, target: projectTarget, access: "write" });
+  const dependency = storageOwner && extensionDependencyMount(context.projectDir, storageOwner.id, storageOwner.kind, "container", true);
+  const insideOwnDependencies = (path: string) => dependency && (dependency.volume
+    ? path === dependency.mount.source || path.startsWith(dependency.mount.source + "/") && !path.split("/").some(part => part === ".." || part === ".")
+    : isSameOrInsideDirectory(dependency.path, path));
+  if (context.workspace?.kind === 'bot') {
+    if (projectTarget !== '/workspace' || context.constraints.network !== 'deny' || context.principal ||
+        context.readOnlyMounts?.length !== context.workspace.sourceMounts.length || context.writableMounts?.length ||
+        context.readOnlyMounts?.some(mount => !context.workspace!.sourceMounts.some(source =>
+          source.target === mount.target && resolve(source.source) === resolve(mount.source))) ||
+        context.persistentService || context.shell ||
+        !/^[\da-f-]{36}$/i.test(context.workspace.taskId) || context.requestId !== context.workspace.taskId)
+      throw new Error('Invalid detached Supervisor workspace');
+    const sourceRoot = botWorkspaceStagingTarget + '/' + context.workspace.taskId;
+    mounts.set(projectTarget, { source: sourceRoot, target: projectTarget, access: 'read' });
+    // Dependency code supplied by the image, never the source project's node_modules.
+    mounts.set('/workspace/node_modules', { source: '/pinory/node_modules', target: '/workspace/node_modules', access: 'read' });
+  } else {
+    mounts.set(projectTarget, { source: projectTarget, target: projectTarget, access: "write" });
+  }
   for (const [entries, access] of [[context.readOnlyMounts ?? [], "read"], [context.writableMounts ?? [], "write"]] as const) {
     for (const mount of entries) {
       if (isHostRootPath(mount.source) || isHostRootPath(mount.target))
         throw new Error("Supervisor does not accept host-root mounts; use the Core shared-file API");
       if (isSharedMountPath(mount.source) || isSharedMountPath(mount.target))
         throw new Error("Supervisor does not mount shared files; use the Core shared-file API");
+      if (isPrivateBotPath(mount.target)) throw new Error("Supervisor rejected a private Bot storage mount");
       if (owner) {
         const ownPackage = ownPackageTarget && mount.target === ownPackageTarget;
         const ownData = (mount.target.startsWith("/pinory/data/") || mount.target.startsWith("/workspace/.pi/data/"))
           && [...ownDataRoots].some(root => isSameOrInsideDirectory(root, mount.source));
-        const ownDependencyStorage = Boolean(storageOwner && mount.source === extensionDataStorageSource(storageOwner.id, storageOwner.kind)
-          && [...ownDataTargets].some(target => mount.target === `${target}/dependencies`));
-        const extensionDependencyTarget = [...ownDataTargets].some(target => mount.target === `${target}/dependencies`);
-        if (extensionDependencyTarget && !ownDependencyStorage && !ownData)
+        const ownDependencyStorage = dependency && mount.target === dependency.mount.target && resolve(mount.source) === resolve(dependency.mount.source);
+        if ((mount.target === extensionDependencyTargetRoot || mount.target.startsWith(extensionDependencyTargetRoot + "/")) && !ownDependencyStorage)
           throw new Error("Supervisor rejected an extension dependency storage identity mismatch");
         const ownDependencyModules = Boolean(ownPackageTarget && mount.target === `${ownPackageTarget}/node_modules`
-          && ([...ownDataRoots].some(root => isSameOrInsideDirectory(root, mount.source))
-            || storageOwner && isExtensionDataStorageSource(mount.source, storageOwner.id, storageOwner.kind)));
+          && insideOwnDependencies(mount.source));
+        if ((mount.source.startsWith(extensionDataVolumeRoot + "/") || isSameOrInsideDirectory(resolve(context.projectDir, ".pi", "dependencies"), mount.source))
+          && !ownDependencyStorage && !ownDependencyModules && !(ownPackage && mount.preparedArtifact && insideOwnDependencies(mount.source)))
+          throw new Error("Supervisor rejected an extension dependency mount outside the allocated view");
         const hiddenByExtension = hiddenForExtension(mount.target);
         if (hiddenByExtension && !ownPackage && !ownData && !ownDependencyModules && !ownDependencyStorage) continue;
         if (mount.target.startsWith("/pinory/packages/") && !ownPackage && !ownDependencyModules) continue;
@@ -103,8 +135,12 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
         continue;
       }
       if (mount.preparedArtifact && access !== "read") throw new Error("Prepared artifacts must be mounted read-only");
-      const planned = { source: source(mount), target: mount.target, access,
+      const mountSource = source(mount);
+      if (!context.workspace && isPrivateBotPath(mountSource)) throw new Error("Supervisor rejected a private Bot storage mount");
+      const planned = { source: mountSource, target: mount.target, access,
         ...(mount.preparedArtifact ? { preparedArtifact: mount.preparedArtifact } : {}),
+        ...(context.workspace && mount.botNodeDependency ? { botNodeDependency: mount.botNodeDependency } : {}),
+        ...(context.workspace && mount.botDependencyStore ? { botDependencyStore: mount.botDependencyStore } : {}),
         ...(mount.installerCache ? { installerCache: mount.installerCache } : {}) };
       if (!validRuntimeInstallerCacheMount(planned) || planned.installerCache && planned.source !== planned.target)
         throw new Error("Supervisor rejected an invalid runtime installer cache mount");
@@ -116,9 +152,19 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
   // Python binary; hiding it would make every isolated task fail at execve.
   // Host userdata stays hidden. Shared roots cannot enter task-supplied mounts;
   // the trusted system service supplies an execution-owned late native view.
-  const hiddenPaths = ["/pinory/userdata", "/pinory/global-agent"];
+  // These backing roots are for the trusted Supervisor, including when the
+  // outer Docker happens to serve author tasks as well as Bot tasks.
+  const hiddenPaths = ["/pinory/userdata", "/pinory/global-agent", ...privateBotRoots];
+  if (context.workspace?.kind === 'bot') hiddenPaths.push(
+    '/pinory/global-skills', '/pinory/docs', '/pinory/resources',
+    '/pinory/worker', '/pinory/sdk', '/pinory/extension-runtime', '/pinory/shared',
+  );
   if (isSameOrInsideDirectory(context.projectDir, agentDir)) {
     const alias = relative(context.projectDir, agentDir).replaceAll("\\", "/");
+    if (alias) hiddenPaths.push(`${projectTarget}/${alias}`);
+  }
+  if (isSameOrInsideDirectory(context.projectDir, managedStorageRoot)) {
+    const alias = relative(context.projectDir, managedStorageRoot).replaceAll("\\", "/");
     if (alias) hiddenPaths.push(`${projectTarget}/${alias}`);
   }
   if (owner && context.constraints.projectConfig !== true) hiddenPaths.push(`${projectTarget.replace(/\/$/, "")}/.pi`);
@@ -127,7 +173,7 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
     "/pinory/global-skills", "/pinory/data", "/pinory/packages",
   );
   else if (!context.constraints.globalAccess || context.constraints.globalAccess === "deny") hiddenPaths.push("/pinory/global-agent");
-  hiddenPaths.push(extensionDataVolumeRoot);
+  hiddenPaths.push(extensionDataVolumeRoot, extensionDependencyTargetRoot, `${projectTarget}/.pi/dependencies`);
   return {
     version: SUPERVISOR_POLICY_VERSION,
     requestId: context.requestId,
@@ -144,7 +190,9 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
     network: context.constraints.network === "allow" ? "allow" : "deny",
     dnsServers: options.dnsServers ?? [],
     seccompProgram: createSupervisorSeccompProgram(process.arch).toString("base64"),
-    maxProcesses: context.constraints.maxProcesses
+    maxProcesses: context.constraints.maxProcesses,
+    ...(context.workspace?.kind === 'bot' ? { temporaryDirectories: botTemporaryDirectories,
+      retainedKeys: context.workspace.retainedStorage?.keys } : {}),
   };
 }
 
@@ -198,6 +246,13 @@ export function validateSupervisorPolicy(value: unknown): SupervisorPolicy {
   if (policy.network !== "allow" && policy.network !== "deny") throw new Error("Malformed Supervisor network policy");
   if (policy.maxProcesses !== undefined && (!Number.isSafeInteger(policy.maxProcesses) || policy.maxProcesses < 1))
     throw new Error("Malformed Supervisor resource limit");
+  if (policy.temporaryDirectories !== undefined && (policy.network !== 'deny' ||
+      JSON.stringify(policy.temporaryDirectories) !== JSON.stringify(botTemporaryDirectories)))
+    throw new Error('Malformed Supervisor temporary storage');
+  if (policy.retainedKeys !== undefined && (!policy.temporaryDirectories || !policy.hiddenPaths.includes(botRetainedFilesTarget) ||
+      !validBotRetainedKeys(policy.retainedKeys, botRetainedTreeNames, botDiskKey)) ||
+      policy.taskUser !== undefined && (!policy.temporaryDirectories || !/^\d+(?::\d+)?$/.test(policy.taskUser)))
+    throw new Error('Malformed Supervisor workspace identity');
   if (policy.nativeSourceOwner !== undefined && !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(policy.nativeSourceOwner))
     throw new Error('Malformed native source owner');
   return policy as SupervisorPolicy;

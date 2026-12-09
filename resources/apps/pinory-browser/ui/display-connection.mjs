@@ -48,7 +48,7 @@ export class BrowserDisplayConnection {
         if (generation !== this.generation || this.client !== client) return;
         this.reset();
         this.stopped = true;
-        this.error("浏览器已启动，但画面连接未能建立，请重新连接");
+        this.error("", "displayConnectTimeout");
       }, 15000);
       client.addEventListener("connect", () => {
         if (generation !== this.generation || this.client !== client) return;
@@ -64,10 +64,10 @@ export class BrowserDisplayConnection {
         this.retries = Date.now() - started < 5000 ? this.retries + 1 : 1;
         if (this.retries > 3) {
           this.stopped = true;
-          this.error("画面连接已断开，请点重新连接");
+          this.error("", "displayDisconnected");
           return;
         }
-        this.error("画面连接中断，正在重新连接…");
+        this.error("", "displayReconnecting");
         this.timer = this.timers.setTimeout(() => {
           this.timer = undefined;
           void this.open(generation);

@@ -1,0 +1,42 @@
+{
+  "language": "en",
+  "sourceVersion": "1",
+  "display": {
+    "description": "Remember useful information across conversations.",
+    "settings": {
+      "autoLearn": {
+        "label": "Automatically remember useful information",
+        "help": "Suggest project facts for review. Personal background and preferences are excluded. Uses model allowance, with a daily limit."
+      },
+      "everyRounds": {
+        "label": "Review every N turns",
+        "help": "Each message you send counts as one turn. Choose 5–100; 10 is recommended. Requires automatic memory."
+      },
+      "dream": {
+        "label": "Review memories while idle",
+        "help": "Pinory must stay running. Scheduled reviews don’t catch up after shutdown."
+      },
+      "intervalMinutes": {
+        "label": "Minimum time between reviews (minutes)",
+        "help": "The default is 1,440 minutes (one day). Choose 15 minutes to seven days. Requires idle review."
+      },
+      "idleMinutes": {
+        "label": "Start after this much idle time (minutes)",
+        "help": "The default is 5 minutes. Choose 1–120. Requires idle review."
+      },
+      "mode": {
+        "label": "Review method",
+        "help": "Continuing the original conversation can reuse cached context. Use excerpts if it can’t be continued.",
+        "enumLabels": {
+          "snapshot": "Continue the conversation when possible (recommended)",
+          "excerpt": "Read excerpts only"
+        }
+      },
+      "review.model.primary": {
+        "label": "Model for reviewing excerpts",
+        "help": "Use a configured model or leave blank for the project default. Continuing the original conversation uses its own model."
+      }
+    }
+  },
+  "messages": {}
+}

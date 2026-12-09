@@ -1,4 +1,5 @@
 /** Framework-neutral public Host contract. Core implementations and SDK consume this file. */
+export const PINORY_HOST_API_VERSION = '1.0.0';
 import type { AgentRequestOptions } from "./agent-contract.ts";
 import type { AgentStartOptions } from "./agent-contract.ts";
 
@@ -25,6 +26,7 @@ import type { BackgroundPlanInput } from "./background-contract.ts";
 import type { BackgroundScheduleResult } from "./background-contract.ts";
 import type { BackgroundAccountInput } from "./background-contract.ts";
 import type { BackgroundAccountBinding } from "./background-contract.ts";
+import type { BotTaskPort } from "./bot-task-contract.ts";
 import type { ExtensionDataScope } from "./extension-scopes.ts";
 import type { ExtensionInstallationScope } from "./extension-scopes.ts";
 import type { RuntimeEnvironmentDeclaration } from "./runtime-manager.d.mts";
@@ -38,6 +40,12 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 
 export type PinoryHostApi = {
+    services: {
+        authorization: (input: import('./service-contract.ts').ProductAuthorization) => Promise<unknown>;
+        packages: (input: import('./service-contract.ts').PackageOperation) => Promise<unknown>;
+        list: (options?: import('./service-contract.ts').ServiceListOptions) => Promise<import('./service-contract.ts').ConnectedService[]>;
+        request: (input: import('./service-contract.ts').ServiceRequest) => Promise<unknown>;
+    };
     runtime: {
         context: () => Promise<RuntimeIdentity>;
     };
@@ -70,6 +78,8 @@ export type PinoryHostApi = {
         wait: (taskId: string, branchIds?: string[]) => Promise<import('./collaboration-contract.ts').CollaborationResult>;
         cancel: (taskId: string, branchId?: string) => Promise<CollaborationTask>;
     };
+    /** Bound to the current Bot caller and conversation, if this is a Bot task. */
+    botTasks?: BotTaskPort;
     capabilities: () => Promise<PlatformCapabilities>;
     activity: {
         update: (item: ActivityInput, options?: {
@@ -519,6 +529,8 @@ export type UiMcpServerConfig = {
     /** Package-owned standard HTTP MCP handler (alternative to a network URL). */
     entry?: string;
     handler?: string;
+    /** Requires a project service unavailable inside a detached workspace. */
+    requiresProjectHost?: boolean;
     adapter?: ExtensionMcpAdapter;
     protocolVersion?: "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" | "2026-07-28";
     command?: string;
@@ -798,6 +810,7 @@ export type UiPluginConfigPanel = ExtensionConfigPanel;
 export type ExtensionConfigPanel = {
     entry: string;
     rpcEntry?: string;
+    networkMethods?: string[];
     height?: number;
     timeoutMs?: number;
 };

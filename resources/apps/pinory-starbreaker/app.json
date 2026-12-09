@@ -1,7 +1,6 @@
 {
   "id": "pinory-starbreaker",
-  "name": "星环弹球",
-  "description": "离线弹球小游戏。手机全屏、电脑窗口，支持触摸与键盘，返回工作区保留当前一局。",
+  "name": "Starbreaker",
   "version": "1.0.0",
   "dataScopes": ["project"],
   "runtimeEntries": [],
@@ -17,7 +16,6 @@
   },
   "apps": [{
     "id": "game",
-    "label": "星环弹球",
     "icon": "app",
     "entry": "./ui/dist/index.html",
     "uiSource": "entry",

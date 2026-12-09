@@ -27,7 +27,7 @@ after(async () => {
 function fixture(name: string) {
   const projectDir = join(root, name), packagePath = join(projectDir, ".pi", "apps", "http-process-example");
   mkdirSync(packagePath, { recursive: true });
-  cpSync(resolve("docs/examples/http-process-app"), packagePath, { recursive: true });
+  cpSync(resolve("docs/public/examples/http-process-app"), packagePath, { recursive: true });
   writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted", executionMode: "host-unrestricted" });
   const manifest = readAppManifest(packagePath);
   const context = { projectDir };

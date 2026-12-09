@@ -2,6 +2,7 @@ import { closeSync, lstatSync, openSync, readFileSync, readSync, rmSync } from "
 import { isAbsolute, relative, resolve } from "node:path";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 import { authorizeExecutionAsync } from "./execution-policy.ts";
+import { SecurityAuthorizationError } from "./security/broker.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { ExecutionRunner } from "./security/runner.ts";
 
@@ -56,6 +57,8 @@ const reviewDiffMaxLines = 6_000;
 const untrackedCountMaxBytesPerFile = 256 * 1024;
 const untrackedCountMaxTotalBytes = 1024 * 1024;
 
+export class GitReviewError extends Error {}
+
 export async function readGitReviewSummary(projectDir: string): Promise<GitReviewSummary> {
   let files: GitReviewFile[];
   let stagedStats: GitNumstat[];
@@ -68,7 +71,9 @@ export async function readGitReviewSummary(projectDir: string): Promise<GitRevie
       readGitNumstat(projectDir, false)
     ]);
   } catch (error) {
-    return { repository: false, files: [], additions: 0, deletions: 0, error: friendlyGitError(error) };
+    const message = gitReviewErrorMessage(error);
+    if (!message) throw error;
+    return { repository: false, files: [], additions: 0, deletions: 0, error: message };
   }
   const statsByPath = mergeNumstats([...stagedStats, ...unstagedStats]);
   let remainingUntrackedBytes = untrackedCountMaxTotalBytes;
@@ -101,7 +106,7 @@ export async function readGitReviewDiff(projectDir: string, requestedPath: strin
   const files = await readGitStatus(projectDir);
   const path = normalizeRequestedPath(projectDir, requestedPath);
   const file = files.find((candidate) => candidate.path === path);
-  if (!file) throw new Error("文件不在当前 Git 改动列表中。");
+  if (!file) throw new GitReviewError("文件不在当前 Git 改动列表中。");
 
   if (file.status === "untracked") {
     return truncateDiff(path, createUntrackedDiff(projectDir, path));
@@ -137,7 +142,7 @@ export async function applyGitReviewAction(
   } else if (action === "revert") {
     await revertGitChanges(projectDir, files, file);
   } else {
-    throw new Error("不支持的 Git 审核操作。");
+    throw new GitReviewError("不支持的 Git 审核操作。");
   }
 
   return readGitReviewSummary(projectDir);
@@ -287,7 +292,7 @@ function truncateDiff(path: string, content: string): GitReviewDiff {
 }
 
 async function unstageGitChanges(projectDir: string, file: GitReviewFile | null): Promise<void> {
-  if (file && !file.staged) throw new Error("所选文件没有已暂存改动。");
+  if (file && !file.staged) throw new GitReviewError("所选文件没有已暂存改动。");
   const hasHead = await gitHasHead(projectDir);
   if (hasHead) {
     const pathspecs = file?.previousPath ? [file.path, file.previousPath] : [file?.path ?? "."];
@@ -304,11 +309,11 @@ async function revertGitChanges(projectDir: string, files: GitReviewFile[], file
   const untrackedTargets = untracked.map((item) => {
     const target = resolveReviewPath(projectDir, item.path);
     const stats = lstatSync(target);
-    if (stats.isDirectory()) throw new Error(`拒绝递归删除未跟踪目录：${item.path}`);
+    if (stats.isDirectory()) throw new GitReviewError(`拒绝递归删除未跟踪目录：${item.path}`);
     return target;
   });
   if (tracked.length > 0) {
-    if (!await gitHasHead(projectDir)) throw new Error("仓库尚无提交，无法恢复到 HEAD。");
+    if (!await gitHasHead(projectDir)) throw new GitReviewError("仓库尚无提交，无法恢复到 HEAD。");
     const pathspecs = file
       ? file.previousPath ? [file.path, file.previousPath] : [file.path]
       : ["."];
@@ -326,13 +331,13 @@ async function gitHasHead(projectDir: string): Promise<boolean> {
 
 async function assertGitReviewScope(projectDir: string): Promise<void> {
   const ignored = await runGit(projectDir, ["check-ignore", "-q", "--", "."]);
-  if (ignored.code === 0) throw new Error("当前项目目录被上级 Git 仓库忽略。");
+  if (ignored.code === 0) throw new GitReviewError("当前项目目录被上级 Git 仓库忽略。");
 }
 
 function findRequestedFile(projectDir: string, files: GitReviewFile[], requestedPath: string): GitReviewFile {
   const path = normalizeRequestedPath(projectDir, requestedPath);
   const file = files.find((candidate) => candidate.path === path);
-  if (!file) throw new Error("文件不在当前 Git 改动列表中。");
+  if (!file) throw new GitReviewError("文件不在当前 Git 改动列表中。");
   return file;
 }
 
@@ -343,10 +348,10 @@ function normalizeRequestedPath(projectDir: string, requestedPath: string): stri
 
 function resolveReviewPath(projectDir: string, requestedPath: string): string {
   const path = requestedPath.trim();
-  if (!path || isAbsolute(path) || /^[A-Za-z]:[\\/]/.test(path)) throw new Error("Git 文件路径无效。");
+  if (!path || isAbsolute(path) || /^[A-Za-z]:[\\/]/.test(path)) throw new GitReviewError("Git 文件路径无效。");
   const projectRoot = resolve(projectDir);
   const target = resolve(projectRoot, path);
-  if (!isSameOrInsideDirectory(projectRoot, target) || target === projectRoot) throw new Error("Git 文件路径越过了项目边界。");
+  if (!isSameOrInsideDirectory(projectRoot, target) || target === projectRoot) throw new GitReviewError("Git 文件路径越过了项目边界。");
   return target;
 }
 
@@ -376,16 +381,19 @@ function normalizeGitPath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-function friendlyGitError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  if (/ENOENT|not found/i.test(message)) return "当前系统未找到 Git。";
-  if (/not a git repository/i.test(message)) return "当前工作目录不是 Git 仓库。";
-  return message;
+export function gitReviewErrorMessage(error: unknown): string | undefined {
+  if (error instanceof GitReviewError || error instanceof SecurityAuthorizationError) return error.message;
+  if (error instanceof Error && /\bspawn git ENOENT\b/i.test(error.message)) return "当前系统未找到 Git。";
 }
 
 async function runGitChecked(projectDir: string, args: string[]): Promise<GitCommandResult> {
   const result = await runGit(projectDir, args);
-  if (result.code !== 0) throw new Error(result.stderr.trim() || result.stdout.trim() || `Git 命令失败（${result.code}）。`);
+  if (result.code !== 0) {
+    if (/not a git repository/i.test(result.stderr)) throw new GitReviewError("当前工作目录不是 Git 仓库。");
+    if (/\bgit: (?:command not found|not found)\b/i.test(result.stderr)) throw new GitReviewError("当前系统未找到 Git。");
+    console.warn("Git review command failed", { command: args[0], code: result.code, stderr: result.stderr });
+    throw new GitReviewError(`Git 命令失败（${result.code}）。`);
+  }
   return result;
 }
 
@@ -418,8 +426,8 @@ async function runGitThroughSecurity(projectDir: string, args: string[]): Promis
     authorization,
     constraints: authorization.result.snapshot.effectiveConstraints
   });
-  if (result.timedOut) throw new Error(`Git 命令等待超过 ${gitCommandTimeoutMs}ms。`);
-  if (result.truncated) throw new Error("Git 命令输出过大，已停止读取。");
+  if (result.timedOut) throw new GitReviewError(`Git 命令等待超过 ${gitCommandTimeoutMs}ms。`);
+  if (result.truncated) throw new GitReviewError("Git 命令输出过大，已停止读取。");
   return {
     code: result.code ?? 1,
     stdout: result.stdout,

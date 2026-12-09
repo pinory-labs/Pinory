@@ -2,14 +2,15 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { getAppConnectionById } from "../core/apps/service.ts";
 import { callExtensionWebSocketApi } from "./extension-server-api.ts";
+import { appViewHttpRoute, extensionHttpRoute } from "./extension-http-routes.ts";
 
 export function upgradeExtensionBusiness(request: IncomingMessage, socket: Duplex, head: Buffer, options: {
   findProject: (id: string) => { path: string } | undefined;
   authenticated: (request: IncomingMessage) => boolean;
 }): boolean {
   const url = new URL(request.url ?? "/", "http://localhost");
-  const view = url.pathname.match(/^\/api\/apps\/view\/([^/]+)\/_api\/([^/]+)(\/.*)?$/);
-  const extension = url.pathname.match(/^\/api\/extensions\/http\/(app|plugin)\/([^/]+)\/([^/]+)\/([^/]+)(\/.*)?$/);
+  const view = url.pathname.match(appViewHttpRoute);
+  const extension = url.pathname.match(extensionHttpRoute);
   if (!view && !extension) return false;
   // Opaque App iframes use their unguessable live view URL, exactly as business
   // HTTP does. General extension panels require a host login and same origin.

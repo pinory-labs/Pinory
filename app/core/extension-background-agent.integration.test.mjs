@@ -26,7 +26,7 @@ test('a real accepted Agent keeps running after its scheduled Worker naturally e
   settings.plugins={entries:{...disabled('../../resources/extensions/'),'scheduled-agent-example':{enabled:true,backgroundEnabled:true}}}; settings.apps={entries:disabled('../../resources/apps/')};
   settings.retry={enabled:false}; writeFileSync(settingsFile,JSON.stringify(settings));
   const pkg=join(process.env.PINORY_HOME,'.pi/extensions/scheduled-agent-example'), project=join(root,'project');
-  cpSync(new URL('../../docs/examples/scheduled-agent-plugin/',import.meta.url),pkg,{recursive:true}); mkdirSync(join(project,'.pi'),{recursive:true});
+  cpSync(new URL('../../docs/public/examples/scheduled-agent-plugin/',import.meta.url),pkg,{recursive:true}); mkdirSync(join(project,'.pi'),{recursive:true});
   writeProjectRuntimeSettings(project, { executionMode: 'host-unrestricted', approvalMode: 'trusted' });
   const bg=await import('./extension-background.ts'), modules=await import('./extension-module-host.ts');
   const {destroyAllRpcSessions}=await import('./rpc-manager.ts'), {projectBackgroundDb}=await import('./paths.ts');

@@ -1,3 +1,4 @@
+import { text } from "./language";
 import { FileSourcesPanel } from './FileSourcesPanel.tsx';
 import {
 compareStructural,
@@ -181,7 +182,7 @@ function createFilesController(
         if (!alive || ui.previewPath !== path || !ui.preview) return;
         if (!response.ok) {
           ui.preview.canWrite = false;
-          ui.status = `原件暂不可访问：${result.error ?? response.status}。已有草稿已保留。`;
+          ui.status = text("originalUnavailable", { v1: String(result.error ?? response.status) });
           ui.failed = true;
           return;
         }
@@ -192,7 +193,7 @@ function createFilesController(
               previewRefreshPending = true;
               if (!ui.failed)
                 ui.status =
-                  "原件已更新；你的修改已保留，保存时会检查并尝试合并。";
+                  text("originalUpdated");
             }
           } else await refreshPreview();
         }
@@ -264,6 +265,11 @@ function createFilesController(
     }
   }
   function requestPreview(entry: PreviewTarget) {
+    if (hasDetachedPreview(entry)) {
+      void filesClient().previewDocument(entry.path,{handler:"self",fragment:entry.fragment,line:entry.line})
+        .catch(error=>{ if(alive){ui.failed=true;ui.status=String(error);} });
+      return;
+    }
     if (derived.dirty || ui.saving) {
       ui.pending = { entry };
       return;
@@ -314,7 +320,7 @@ function createFilesController(
     } catch (caught) {
       if (!alive || revision !== requestRevision) return;
       ui.failed = true;
-      ui.status = `预览失败：${caught instanceof Error ? caught.message : String(caught)}`;
+      ui.status = text("previewFailed", { v1: String(caught instanceof Error ? caught.message : String(caught)) });
     }
   }
   function requestClosePreview() {
@@ -418,11 +424,11 @@ function createFilesController(
       }
       filesChanged(Boolean(result.reloaded));
       ui.failed = false;
-      ui.status = `已保存 ${result.preview.name}。`;
+      ui.status = text("fileSaved", { v1: String(result.preview.name) });
     } catch (caught) {
       if (alive) {
         ui.failed = true;
-        ui.status = `保存失败：${caught instanceof Error ? caught.message : String(caught)}`;
+        ui.status = text("saveFailed", { v1: String(caught instanceof Error ? caught.message : String(caught)) });
       }
     } finally {
       if (alive) ui.saving = false;
@@ -451,7 +457,7 @@ function createFilesController(
       });
       const updated = await response.json();
       if (!response.ok)
-        throw new Error("文件已另存到 " + result.path + "，但读取新版本失败");
+        throw new Error(text("savedAsOpenFailed", { path: result.path }));
       ui.preview = updated;
       ui.previewPath = result.path;
       if (ui.draft === content) {
@@ -460,7 +466,7 @@ function createFilesController(
       }
       filesChanged();
       ui.failed = false;
-      ui.status = "已另存为 " + result.path;
+      ui.status = text("fileSavedAs", { path: result.path });
     } catch (error) {
       ui.failed = true;
       ui.status = String(error);
@@ -498,7 +504,7 @@ function createFilesController(
       });
       ui.failed = false;
     } catch (caught) {
-      ui.status = `分享文件失败：${caught instanceof Error ? caught.message : String(caught)}`;
+      ui.status = text("shareFailed", { v1: String(caught instanceof Error ? caught.message : String(caught)) });
       ui.failed = true;
     } finally {
       ui.sharing = false;
@@ -506,7 +512,7 @@ function createFilesController(
   }
   async function receiveFile(file: File) {
     if (derived.dirty || ui.workspaceDirty || ui.saving || ui.aiPending)
-      throw new Error("文件应用有未完成的编辑，请保存后重试");
+      throw new Error(text("pendingEdit"));
     receivingFile = true;
     // Resource notifications from the upload must not restore the previous file
     // over the incoming file's preview. Invalidate reads already in flight too.
@@ -526,7 +532,7 @@ function createFilesController(
       );
       const result = await response.json();
       if (!response.ok || result.error)
-        throw new Error(result.error || "接收文件失败");
+        throw new Error(result.error || text("receiveFailed"));
       ui.failed = false;
       // A user may start editing while upload is in flight. Save the incoming copy
       // without navigating away from that work.
@@ -540,7 +546,7 @@ function createFilesController(
         });
       }
       filesChanged();
-      if (!ui.failed) ui.status = `已接收并保存到 ${result.relativePath}`;
+      if (!ui.failed) ui.status = text("receivedAndSaved", { v1: String(result.relativePath) });
     } finally {
       receivingFile = false;
       if (previewRefreshPending) void refreshPreview();
@@ -629,7 +635,7 @@ function createFilesController(
         "分析当前选中的文件，结合引用的草稿与文件内容说明。",
       );
       ui.agentRequestId = String(result._meta?.["pinory/requestId"] ?? "");
-      ui.status = "正在分析当前文件…";
+      ui.status = text("analyzing");
       ui.failed = false;
       workChanged(
         (await filesClient().readWork(ui.agentRequestId)) as Record<
@@ -674,12 +680,12 @@ function createFilesController(
         path,
         sourceDraft,
       };
-      ui.status = "候选已生成，可以检查后应用。";
+      ui.status = text("candidateReady");
       ui.failed = false;
     } catch (error) {
       ui.candidate = null;
       ui.status = polishController?.signal.aborted
-        ? "生成已取消。"
+        ? text("generationCancelled")
         : String(error);
       ui.failed = !polishController?.signal.aborted;
     } finally {
@@ -690,7 +696,7 @@ function createFilesController(
     const proposal = ui.candidate;
     if (!proposal || ui.aiPending || proposal.path !== ui.previewPath) return;
     if (proposal.sourceDraft !== ui.draft) {
-      ui.status = "草稿已有修改，候选已保留，请重新生成或手动合并。";
+      ui.status = text("candidateNeedsMerge");
       ui.failed = true;
       return;
     }
@@ -720,7 +726,7 @@ function createFilesController(
     )
       throw new Error("Invalid navigation target");
     if (derived.dirty || ui.saving)
-      throw new Error("当前文件有未保存内容，导航未应用");
+      throw new Error(text("navigationBlocked"));
     if (args.type === "file") {
       await loadPreview({
         path: args.path,
@@ -744,11 +750,11 @@ function createFilesController(
   function workChanged(work: Record<string, unknown>) {
     if (work.id !== ui.agentRequestId) return;
     if (work.status === "completed")
-      ui.status = "分析已完成，可在会话中查看结果。";
+      ui.status = text("analysisCompleted");
     else if (work.status === "failed") {
-      ui.status = String(work.error ?? "分析失败");
+      ui.status = String(work.error ?? text("analysisFailed"));
       ui.failed = true;
-    } else if (work.status === "cancelled") ui.status = "分析已取消。";
+    } else if (work.status === "cancelled") ui.status = text("analysisCancelled");
   }
   async function refresh() {
     await Promise.all([ui.workspace?.refresh(), refreshPreview()]);
@@ -776,7 +782,7 @@ function createFilesController(
     render: () => (
       <>
         <section
-          aria-label="文件应用"
+          aria-label={text("filesApp")}
           className={appClasses("native-file-app", {
             "has-preview": Boolean(ui.preview),
             "drag-active": ui.dragDepth > 0,
@@ -929,7 +935,7 @@ function createFilesController(
                   })();
                 }}
               >
-                {"分析此文件"}
+                {text("analyze")}
               </button>
               {ui.preview.kind === "text" ? (
                 <button
@@ -941,7 +947,7 @@ function createFilesController(
                     })();
                   }}
                 >
-                  {ui.aiPending ? "正在润色…" : "润色"}
+                  {ui.aiPending ? text("polishing") : text("polish")}
                 </button>
               ) : null}
               {ui.aiPending ? (
@@ -953,7 +959,7 @@ function createFilesController(
                     })();
                   }}
                 >
-                  {"取消生成"}
+                  {text("cancelGeneration")}
                 </button>
               ) : null}
               {ui.candidate ? (
@@ -966,7 +972,7 @@ function createFilesController(
                     })();
                   }}
                 >
-                  {"应用候选"}
+                  {text("applyCandidate")}
                 </button>
               ) : null}
               {ui.candidate ? (
@@ -978,7 +984,7 @@ function createFilesController(
                     })();
                   }}
                 >
-                  {"放弃候选"}
+                  {text("discardCandidate")}
                 </button>
               ) : null}
             </div>
@@ -995,8 +1001,8 @@ function createFilesController(
             >
               <strong>
                 {ui.workspace?.canUpload
-                  ? "松开以上传文件"
-                  : "当前目录暂不可上传"}
+                  ? text("dropToUpload")
+                  : text("uploadUnavailable")}
               </strong>
               <span>{ui.workspace?.currentPath || props.projectPath}</span>
             </div>
@@ -1013,13 +1019,13 @@ function createFilesController(
             <div className={appClasses("file-operation-backdrop")}>
               <section
                 role="alertdialog"
-                aria-label="文件有未保存的修改"
+                aria-label={text("unsavedChanges")}
                 className={appClasses("file-operation-dialog")}
               >
                 <header>
-                  <strong>{"文件有未保存的修改"}</strong>
+                  <strong>{text("unsavedChanges")}</strong>
                 </header>
-                <p>{"返回编辑，或放弃修改后继续。"}</p>
+                <p>{text("unsavedChangesHint")}</p>
                 <footer>
                   <button
                     type="button"
@@ -1029,7 +1035,7 @@ function createFilesController(
                       })();
                     }}
                   >
-                    {"返回编辑"}
+                    {text("returnToEditing")}
                   </button>
                   <button
                     type="button"
@@ -1040,7 +1046,7 @@ function createFilesController(
                       })();
                     }}
                   >
-                    {"放弃修改"}
+                    {text("discardChanges")}
                   </button>
                 </footer>
               </section>
@@ -1052,3 +1058,4 @@ function createFilesController(
   };
 }
 export type FilesHandle = ReturnType<typeof createFilesController>["api"];
+import { hasDetachedPreview } from "./detached-preview";

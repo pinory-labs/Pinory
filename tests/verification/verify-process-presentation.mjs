@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
-import { join, resolve, relative, isAbsolute } from "node:path";
+import { dirname, join, resolve, relative, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { ownerClient, provisionProjects } from "./control-plane.mjs";
@@ -13,7 +13,7 @@ import { verificationRelease } from "./release.mjs";
 
 const base = verificationTemp(), root = mkdtempSync(join(base, "pinory-process-view-"));
 const home = join(root, "home"), project = join(home, "project");
-const output = resolve(process.argv[2] ?? "docs/research/verification/assets/runtime-audit-2026-11-10/current-process.json");
+const output = resolve(process.argv[2] ?? "reports/verification/process-presentation.json");
 const cooperation = process.argv.includes("--cooperation");
 const cancelCooperation = process.argv.includes("--cancel-cooperation");
 const workTools = process.argv.includes("--work-tools");
@@ -261,6 +261,7 @@ try {
   assert.equal(calls, 2, "read executes once; reload does not invoke a model"); assert.deepEqual(errors, []);
   }
   assert.deepEqual(errors, []);
+  mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify({ passed: true, observations, modelCalls: calls, paidRequests: 0, errors }, null, 2));
   console.log("PASS", JSON.stringify(observations));
 } catch (error) { console.error(logs.slice(-4000)); console.error(JSON.stringify({calls, errors, observations, body: await page?.locator("body").innerText().catch(()=>"")})); throw error; }

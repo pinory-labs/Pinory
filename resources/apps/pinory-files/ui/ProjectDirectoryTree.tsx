@@ -1,3 +1,4 @@
+import { text } from "./language";
 import {
 compareStructural,
 observable,
@@ -149,7 +150,7 @@ function createProjectDirectoryTreeController(
     }
   }
   async function refreshLoaded() {
-    const paths = Object.keys(ui.pages);
+    const paths = Object.keys(ui.pages).filter(path => path === props.rootPath || ui.expanded.has(path));
     if (paths.length === 0) return refresh();
     const requestId = ++treeRequestSeq;
     const projectId = props.projectId;
@@ -183,6 +184,7 @@ function createProjectDirectoryTreeController(
       cursor,
       limit: props.compact ? 200 : 300,
       showHidden: props.showHidden,
+      foldersOnly: props.foldersOnly,
     });
   }
   async function toggleDirectory(entry: ProjectFile) {
@@ -336,7 +338,7 @@ function createProjectDirectoryTreeController(
         >
           {ui.loadingRoot ? (
             <div className={appClasses("project-tree-status")}>
-              {"加载中..."}
+              {text("loadingList")}
             </div>
           ) : ui.rootError ? (
             <div className={appClasses("project-tree-status error")}>
@@ -362,8 +364,8 @@ function createProjectDirectoryTreeController(
                         disabled={row.entry.type !== "folder"}
                         aria-label={
                           ui.expanded.has(row.entry.path)
-                            ? "折叠目录"
-                            : "展开目录"
+                            ? text("collapseFolder")
+                            : text("expandFolder")
                         }
                         className={appClasses("project-tree-disclosure")}
                         onClick={(event) => {
@@ -421,8 +423,8 @@ function createProjectDirectoryTreeController(
                           {row.entry.type === "folder" ? (
                             <button
                               type="button"
-                              title="在文件打开"
-                              aria-label="在文件打开"
+                              title={text("openInFiles")}
+                              aria-label={text("openInFiles")}
                               className={appClasses("project-tree-action")}
                               onClick={(event) => {
                                 (() => {
@@ -439,8 +441,8 @@ function createProjectDirectoryTreeController(
                           ) : null}
                           <button
                             type="button"
-                            title="引用"
-                            aria-label="引用"
+                            title={text("reference")}
+                            aria-label={text("reference")}
                             className={appClasses("project-tree-action")}
                             onClick={(event) => {
                               (() => {
@@ -467,14 +469,14 @@ function createProjectDirectoryTreeController(
                         })();
                       }}
                     >
-                      {"加载更多"}
+                      {text("loadMore")}
                     </button>
                   ) : null}
                 </div>
               ))}
               {derived.rows.length === 0 && !props.foldersOnly ? (
                 <div className={appClasses("project-tree-status")}>
-                  {"目录为空"}
+                  {text("emptyFolder")}
                 </div>
               ) : null}
             </>

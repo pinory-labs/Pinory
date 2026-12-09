@@ -1,4 +1,5 @@
 import QRCode from "qrcode-svg";
+import { directChannels, directConfig, identify } from "../lib/direct-channels.ts";
 import { join } from "node:path";
 import {
   feishuAccountsUrlForDomain,
@@ -59,6 +60,12 @@ process.stdout.write(JSON.stringify(result));
 
 async function handlePanelRequest(request: PanelRequest): Promise<PanelResult> {
   const baseDataDir = readRequiredString(request.dataDir, "dataDir");
+  const id = directChannels.find(id => request.method === `${id}-test-token`);
+  if (id) {
+    const raw = request.config?.[id], c = directConfig(isRecord(raw) ? raw : {});
+    if (!c.token) return {status:"idle",message:""};
+    return {status:"success", message:await identify(id,c)};
+  }
   const wechatDataDir = join(baseDataDir, "wechat");
   const feishuDataDir = join(baseDataDir, feishuChannelId);
   if (request.method === "wechat-status") {

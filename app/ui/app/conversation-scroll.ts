@@ -140,9 +140,14 @@ export function createConversationScroll() {
     if (!element) return;
     lastScrollTop = element.scrollTop;
     if (typeof ResizeObserver === "undefined") return;
-    resizeObserver = new ResizeObserver(requestFollow);
+    resizeObserver = new ResizeObserver(() => {
+      // ResizeObserver runs after layout and before paint. Scroll in this phase:
+      // deferring to rAF exposes one frame with the old position for every line.
+      // This changes only the scroll offset, not the observed boxes' dimensions.
+      if (following) writeBottom();
+    });
     resizeObserver.observe(element);
-    if (contentElement) resizeObserver.observe(contentElement);
+    if (contentElement) resizeObserver.observe(contentElement, { box: "border-box" });
   }
 
   function dispose() {

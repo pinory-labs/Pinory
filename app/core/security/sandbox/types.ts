@@ -21,6 +21,9 @@ export type SandboxMount = { source: string; target: string;
   preparedArtifact?: { token: string; fingerprint?: string };
   /** Trusted preparation only; Supervisor publishes a read-only native npm copy. */
   installerCache?: { key: string };
+  /** A missing or outdated Bot dependency must not prevent unrelated tools or chat. */
+  botNodeDependency?: import("./task-workspace.ts").BotNodeDependency;
+  botDependencyStore?: import("./task-workspace.ts").BotDependencyStore;
 };
 export type SandboxLayout = {
   filesystem: "host" | "mapped";
@@ -42,6 +45,8 @@ export type SandboxStartContext = {
   cwd?: string;
   projectDir?: string;
   projectTarget?: string;
+  /** Host-only staged work. No caller-supplied project mounts are inherited. */
+  workspace?: import('./task-workspace.ts').TaskWorkspace;
   env: NodeJS.ProcessEnv;
   constraints: ExecutionConstraints;
   requestId: string;

@@ -15,6 +15,8 @@ import { closeAgentStates, projectAgentState, indexAgentSession } from "./agent-
 import { reserveAppAgentSession, markAppAgentSessionInitialized, appAgentSessionInitialized } from "./extension-agent-sessions.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { controlPlane } from "./control-plane/index.ts";
+import { BotRepository } from "./bots/repository.ts";
+import { BotServiceError } from "./bots/failure.ts";
 
 const roots: string[] = [], projects: string[] = [];
 function fixture() { const root = mkdtempSync(join(tmpdir(), "pinory-agents-")); roots.push(root); const project = addProject(root); projects.push(project.id); writeProjectRuntimeSettings(root, { executionMode: "project-isolated", approvalMode: "trusted" }); return { root, project }; }
@@ -62,6 +64,26 @@ test("default application business keys retain the first Agent after UI or defau
   setDefaultProjectAgent(root, other); assert.equal(reserveAppAgentSession(owner, "order-1").sessionId, binding.sessionId); assert.equal(reserveAppAgentSession(owner, "order-2").agentId, other);
   assert.notEqual(reserveAppAgentSession({ ...owner, agentId: other }, "order-1").sessionId, binding.sessionId);
   archiveProjectAgent(root, first); assert.throws(() => reserveAppAgentSession(owner, "order-1"), /删除/);
+});
+
+test("an Agent that still owns a hosted Bot reports a typed removal conflict", () => {
+  const { root, project } = fixture(), database = controlPlane().database;
+  let botId: string | undefined;
+  try {
+    const bot = new BotRepository(database).create(project.id, defaultProjectAgentId(root), "owner", "Hosted", "", false);
+    botId = bot.id;
+    new BotRepository(database).bindProduct(bot, "published-product");
+    assert.throws(() => archiveProjectAgent(root, bot.agent_id),
+      error => error instanceof BotServiceError && error.status === 409);
+  } finally {
+    if (botId) {
+      const id = botId;
+      database.transaction(() => {
+        database.sql.prepare("DELETE FROM bot_publications WHERE bot_id=?").run(id);
+        database.sql.prepare("DELETE FROM bots WHERE id=?").run(id);
+      });
+    }
+  }
 });
 
 test("malformed and symlinked Agent configuration cannot escape the project", () => {

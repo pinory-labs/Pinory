@@ -18,12 +18,14 @@
 - 输入框右侧只放当前主操作：空闲时发送，生成时停止。停止不放入滚动工具栏；消息选项由 `react/ComposerToolStrip.tsx` 横向滚动，保留溢出箭头和减少动态效果偏好。草稿、能力选择与附件条由 `react/ComposerDraftInput.tsx` 显示；业务状态与事件保留在框架无关控制器中。Agent 分工由自然语言／Skill 发起，不在顶栏或输入框增加常驻合作选择器；已有记录从左栏「工作会话」查看、手动删除或按天清理。
 - 手机历史消息两侧外边距为 18px，新建与历史会话的输入框两侧外边距均为 6px；两种尺寸使用独立变量，不改变桌面原有布局。
 - 总结横条保持单行，摘要超出时省略并通过 `title` 保留全文；长路径、代码块和工具结果允许自动换行，代码复制仍使用原文，不插入实际换行。
-- 顶栏和 Web App 底栏共用 `react/ThemeToggleIcon.tsx`，日间显示太阳、夜间显示月亮；提示文字说明点击后切换的模式。Web App 打开或切换应用、关闭／会话按钮出现或底栏宽度变化时，只滚动应用图标轨道以露出当前应用，不能移动页面、抢焦点或限制用户手动滑动。
+- 流式正文与完成后的正文共用首尾空白和段落空行规则，不能让尚未结束的换行暂时占出额外行。`app/conversation-scroll.ts` 在尺寸通知阶段只同步滚动位置，赶在绘制前跟随新增内容；内容按 border box 监听，包含底部状态栏留白变化。向上阅读时停止跟随，不能因新内容或回复结束抢回底部。
+- 工作区配色由当前主题及其自定义选项确定。Web App 打开或切换应用、关闭／会话按钮出现或底栏宽度变化时，只滚动应用图标轨道以露出当前应用，不能移动页面、抢焦点或限制用户手动滑动。
 - `react/WorkspaceTopBar.tsx` 渲染聊天顶栏和会话导入/导出；分支与提示词内容仍由工作区状态持有。顶栏和聊天菜单共用 `react/AnchoredPopover.tsx`，位置、Esc、外点关闭与焦点返回由一个实现管理。
 
 ## 验证
 
 - 类型检查：`node node_modules/typescript/bin/tsc --noEmit`。
+- 流式排版与滚动：`node tests/verification/verify-chat-streaming.mjs --layout`，用本地模型夹具验证空行、连续长回复、完成时的阅读位置和回到底部；不调用付费模型，也不修改真实会话。
 - 应用状态回归：`node --test app/ui/app/app-workspace.test.ts`。
 - 页面交互与布局：服务运行后执行 `node tests/verification/verify-workspace-layout.mjs`。可用 `PINORY_VERIFY_ORIGIN` 指定地址；默认验证桌面、390px、320px 和明暗主题，报告在忽略提交的 `reports/workspace-layout/`。
 - 权限交互：`node tests/verification/verify-security-settings.mjs`；模型设置：构建后执行 `node tests/verification/verify-model-settings.mjs`。这些脚本使用拦截请求或独立数据目录，避免改动使用者的会话和配置。

@@ -7,8 +7,6 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
-  createAgentSessionFromServices,
-  createAgentSessionServices,
   createBashToolDefinition,
   SessionManager,
   SettingsManager,
@@ -25,6 +23,7 @@ import { projectSessionTreeForTransport } from "./history-images.ts";
 import { extensionPluginName, readPluginEnableState } from "./plugin-manifest.ts";
 import "./extension-host-api.ts";
 import { createPinoryResourceOptions } from "./resource-policy.ts";
+import { prepareAgentSession } from "./agent-session.ts";
 import { projectCodemodeEvent } from "./governed-codemode.ts";
 import { applyPinoryEnvironment } from "./runtime-env.ts";
 import { createManagedSearchTools } from "./search-runtime.ts";
@@ -39,13 +38,11 @@ import { installInputBudgetPolicy, getInputBudget } from "./input-budget.ts";
 import { compactionErrorMessage } from "../shared/compaction-errors.ts";
 import { installLargeToolResultPruning, type HistoricalToolResultPruneStats } from "./context-pruning.ts";
 import { archiveHistoricalToolText } from "./context-pruning-artifacts.ts";
-import { installConfiguredChatAdapters, refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
-import { readDefaultChatModel } from "./model-config.ts";
-import { registerConfiguredVirtualModels } from "./model-routing.ts";
+import { refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
+import { agentChatDefaults, configureProjectChatModels } from "./project-chat-models.ts";
 import type { ModelConfigChange } from './model-config-changes.ts';
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from './project-settings.ts';
 import type { UiModelCapabilityKind } from './model-config.ts';
-import { deferredMcpToolNames } from "./mcp-plan.ts";
 import { createPinoryBashOperations } from "./security/pi-bash.ts";
 import { createProjectFilesystemTools } from "./security/project-files.ts";
 import { ExecutionPathContext } from "./security/execution-path-context.ts";
@@ -62,6 +59,7 @@ import { inProjectAgent, readProjectAgent } from "./project-agents.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { pathInside } from "./security/resources.ts";
 import { PiRuntimeOwner } from './pi-runtime-owner.ts';
+import { installPreparedPromptImagePolicy, prepareProjectPromptImages, sendWithPreparedPromptImages } from "./prompt-image-input.ts";
 
 type CommandBody = RpcCommand extends infer Command ? Command extends RpcCommand ? Omit<Command, "id"> : never : never;
 type PromptCommand = Extract<CommandBody, { type: "prompt" }>;
@@ -164,6 +162,7 @@ export class AgentSessionWrapper {
       this.modelConfigRefreshPending = true;
     }
   }
+  markAccountModelsChanged(): void { this.modelConfigRefreshPending = true; }
 
   private async refreshModelConfigBeforeCommand(): Promise<void> {
     if (this.modelConfigRefreshPromise) { await this.modelConfigRefreshPromise; return; }
@@ -314,6 +313,9 @@ export class AgentSessionWrapper {
         await this.applyPromptModelSelection(typedCommand);
         if (thinkingLevel !== undefined) this.setThinkingLevel(thinkingLevel);
         let promptMessage = this.prepareCapabilityPrompt(typedCommand);
+        const projectImages = typedCommand.readProjectImages === true
+          ? await prepareProjectPromptImages(this.owner.projectDir, typedCommand.message, this.inner.model)
+          : undefined;
         this.queueClientMessage(typedCommand);
         const options: Parameters<AgentSessionLike["prompt"]>[1] = {};
         if (typedCommand.images && typedCommand.images.length > 0) {
@@ -328,7 +330,9 @@ export class AgentSessionWrapper {
         const controller = new AbortController(); this.promptControllers.add(controller);
         const parentSignal = currentSecurityContext()?.signal;
         const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
-        const execute = () => withSecurityContext({ ...currentSecurityContext(), projectDir: this.owner.projectDir, signal }, () => this.inner.prompt(promptMessage, options));
+        const execute = () => withSecurityContext({ ...currentSecurityContext(), projectDir: this.owner.projectDir, signal }, () => projectImages?.images.length
+          ? sendWithPreparedPromptImages(this.inner.settingsManager, projectImages, imageOptions => this.inner.prompt(promptMessage, { ...options, ...imageOptions }))
+          : this.inner.prompt(promptMessage, options));
         const promptPromise = (this.inner.isStreaming ? execute() : agentWorkLimits.run(this.owner.projectDir, signal, execute)).catch((error: unknown) => {
           collaborationFailed=true;
           if (isNonEmptyString(clientMessageId)) this.removeQueuedClientMessage(clientMessageId);
@@ -347,25 +351,21 @@ export class AgentSessionWrapper {
         return null;
       }
       case "steer":
+      case "follow_up": {
         if (typedCommand.compressOldToolResults !== undefined) this.setContextPruning(typedCommand.compressOldToolResults === true);
+        const images = typedCommand.readProjectImages === true
+          ? (await prepareProjectPromptImages(this.owner.projectDir, typedCommand.message, this.inner.model)).images
+          : typedCommand.images ?? [];
         this.queueClientMessage(typedCommand);
         try {
-          await this.inner.steer(typedCommand.message, typedCommand.images ?? []);
+          if (typedCommand.type === "steer") await this.inner.steer(typedCommand.message, images);
+          else await this.inner.followUp(typedCommand.message, images);
         } catch (error) {
           if (isNonEmptyString(typedCommand.clientMessageId)) this.removeQueuedClientMessage(typedCommand.clientMessageId);
           throw error;
         }
         return null;
-      case "follow_up":
-        if (typedCommand.compressOldToolResults !== undefined) this.setContextPruning(typedCommand.compressOldToolResults === true);
-        this.queueClientMessage(typedCommand);
-        try {
-          await this.inner.followUp(typedCommand.message, typedCommand.images ?? []);
-        } catch (error) {
-          if (isNonEmptyString(typedCommand.clientMessageId)) this.removeQueuedClientMessage(typedCommand.clientMessageId);
-          throw error;
-        }
-        return null;
+      }
       case "set_context_pruning":
         this.setContextPruning(typedCommand.enabled === true);
         return null;
@@ -725,6 +725,10 @@ export async function applyRpcModelConfigChange(change: ModelConfigChange, proje
   await Promise.allSettled([...sessions].filter(session => !projectDir || pathKey(session.inner.sessionManager.getCwd()) === pathKey(projectDir))
     .map(session => session.applyModelConfigChange(change)));
 }
+/** Account catalogs only update transport/model registries at the next safe command boundary. */
+export function markRpcAccountModelsChanged(): void {
+  for (const session of getRegistry().values()) session.markAccountModelsChanged();
+}
 
 export async function invalidateRpcSessionsForCapabilities(kinds: UiModelCapabilityKind[]): Promise<void> {
   const pendingStarts = await Promise.allSettled([...getLocks().values()]);
@@ -772,20 +776,18 @@ async function startScopedRpcSession(sessionId: string, sessionFile: string, cwd
     let createdInner: AgentSessionLike | undefined;
     try {
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
-    const defaultChatModel = readDefaultChatModel(cwd);
-    if (defaultChatModel) settingsManager.applyOverrides({ defaultProvider: defaultChatModel.provider, defaultModel: defaultChatModel.modelId });
+    installPreparedPromptImagePolicy(settingsManager);
     const agent = readProjectAgent(cwd);
-    if (agent?.model.mode === "select") settingsManager.applyOverrides({ defaultProvider: agent.model.provider, defaultModel: agent.model.modelId,
-      ...(agent.model.thinking ? { defaultThinkingLevel: agent.model.thinking as ModelThinkingLevel } : {}) });
+    const preferredModel = agent?.model;
+    let defaults = agentChatDefaults(preferredModel);
+    const applySessionDefaults = () => settingsManager.applyOverrides(defaults.settings);
     // Host background requests are opt-in; Pi 1.0 otherwise warms caches with model calls.
     const reloadSettings = settingsManager.reload.bind(settingsManager);
     settingsManager.reload = async () => {
       await reloadSettings();
-      settingsManager.applyOverrides({ cacheWarming: "off" });
-      if (agent?.model.mode === "select") settingsManager.applyOverrides({ defaultProvider: agent.model.provider, defaultModel: agent.model.modelId,
-        ...(agent.model.thinking ? { defaultThinkingLevel: agent.model.thinking as ModelThinkingLevel } : {}) });
+      applySessionDefaults();
     };
-    settingsManager.applyOverrides({ cacheWarming: "off" });
+    applySessionDefaults();
     const resourceLoaderOptions = await createPinoryResourceOptions({
       cwd,
       agentDir,
@@ -793,16 +795,17 @@ async function startScopedRpcSession(sessionId: string, sessionFile: string, cwd
       noTools: toolNames?.length === 0,
       piRuntimeOwner
     });
-    const services = await createAgentSessionServices({
+    const runtime = await prepareAgentSession({
       cwd,
       agentDir,
       settingsManager,
       resourceLoaderOptions
     });
-    await installConfiguredChatAdapters(services.modelRuntime, cwd);
-    registerConfiguredVirtualModels(services.modelRuntime, cwd);
-    const preferredModel = agent?.model;
-    if (preferredModel?.mode === "select" && !(await services.modelRuntime.getAvailable()).some(model => model.provider === preferredModel.provider && model.id === preferredModel.modelId)) throw new Error(`Agent 指定的模型不可用：${preferredModel.provider}/${preferredModel.modelId}，请在 Agent 设置中重新选择`);
+    const { services } = runtime;
+    const configuredModels = await configureProjectChatModels(services.modelRuntime, cwd);
+    defaults = agentChatDefaults(preferredModel, configuredModels);
+    applySessionDefaults();
+    if (preferredModel?.mode === "select" && !defaults.model) throw new Error(`Agent 指定的模型不可用：${preferredModel.provider}/${preferredModel.modelId}，请在 Agent 设置中重新选择`);
     const sessionManager = options.temporary ? SessionManager.inMemory(cwd, { id: sessionId }) : sessionFile
       ? SessionManager.open(sessionFile, dirname(sessionFile))
       : SessionManager.create(cwd, projectSessionDir(cwd), options.newSessionId ? { id: options.newSessionId } : undefined);
@@ -824,8 +827,7 @@ async function startScopedRpcSession(sessionId: string, sessionFile: string, cwd
     const filesystemTools = createProjectFilesystemTools({ projectDir: cwd, agentDir, sessionId: sessionManager.getSessionId(), skillFiles });
     const searchTools = readProjectRuntimeSettings(cwd).executionMode === "project-isolated"
       ? [] : createManagedSearchTools(cwd, { agentDir, skillFiles });
-    const { session: inner } = await createAgentSessionFromServices({
-      services,
+    const inner = await runtime.open({
       sessionManager,
       ...(initialTools !== undefined ? { tools: initialTools } : {}),
       customTools: [
@@ -833,17 +835,18 @@ async function startScopedRpcSession(sessionId: string, sessionFile: string, cwd
         ...searchTools,
         createBashToolDefinition(cwd, { operations: bashOperations })
       ] as any
+    }, async inner => {
+      const session = inner as AgentSessionLike;
+      if (preferredModel?.mode === "select" && (inner.model?.provider !== preferredModel.provider || inner.model?.id !== preferredModel.modelId)) {
+        const model = services.modelRuntime.getModel(preferredModel.provider, preferredModel.modelId);
+        if (!model) throw new Error("Agent 指定的模型不可用");
+        await session.setModel(model);
+      }
+      installModelStreamGuard(session);
+      installInputBudgetPolicy(session, services.modelRuntime);
     });
     const typedInner = inner as AgentSessionLike;
     createdInner = typedInner;
-    if (preferredModel?.mode === "select" && (inner.model?.provider !== preferredModel.provider || inner.model?.id !== preferredModel.modelId)) {
-      const model = services.modelRuntime.getModel(preferredModel.provider, preferredModel.modelId);
-      if (!model) throw new Error("Agent 指定的模型不可用");
-      await typedInner.setModel(model);
-    }
-    installModelStreamGuard(typedInner);
-    installInputBudgetPolicy(typedInner, services.modelRuntime);
-    await typedInner.bindExtensions({});
 
     if (toolNames && toolNames.length > 0) {
       inner.setActiveToolsByName(withLoadedExtensionTools(typedInner, toolNames));
@@ -1010,9 +1013,8 @@ function withLoadedExtensionTools(session: AgentSessionLike, toolNames: string[]
   if (toolNames.length === 0) return [];
   const names = new Set(toolNames);
   const cwd = session.sessionManager.getCwd();
-  const deferredNames = deferredMcpToolNames(cwd);
   for (const tool of session.getAllTools()) {
-    if (!allCodingToolNameSet.has(tool.name) && !deferredNames.has(tool.name) && isToolEnabledForProject(tool, cwd)) names.add(tool.name);
+    if (!allCodingToolNameSet.has(tool.name) && tool.exposure !== "deferred" && tool.exposure !== "hidden" && isToolEnabledForProject(tool, cwd)) names.add(tool.name);
   }
   return [...names];
 }

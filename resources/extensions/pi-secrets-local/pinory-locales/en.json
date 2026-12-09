@@ -1,0 +1,14 @@
+{
+  "language": "en",
+  "sourceVersion": "1",
+  "display": {
+    "description": "Provide approved credentials from an encrypted local vault or Docker Secrets.",
+    "settings": {
+      "temporaryCredentialsEnabled": {
+        "label": "Allow temporary credentials",
+        "help": "Manually entered credentials can be used by reference in memory. They are not saved to the vault or sent to the model."
+      }
+    }
+  },
+  "messages": {}
+}

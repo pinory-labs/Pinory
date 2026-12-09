@@ -1,37 +1,38 @@
+import { language } from "./language";
 import "./TaskConditionsEditor.css";
 import type { TaskConditions } from "./types";
 
 type ListKey = "requireFiles" | "skipIfFilesExist" | "requireEnv" | "skipIfEnv";
 const weekdays = [
-  { value: 1, label: "周一" },
-  { value: 2, label: "周二" },
-  { value: 3, label: "周三" },
-  { value: 4, label: "周四" },
-  { value: 5, label: "周五" },
-  { value: 6, label: "周六" },
-  { value: 0, label: "周日" },
-];
-const listFields: Array<{ key: ListKey; label: string; placeholder: string }> =
+  { value: 1, label: "monday" },
+  { value: 2, label: "tuesday" },
+  { value: 3, label: "wednesday" },
+  { value: 4, label: "thursday" },
+  { value: 5, label: "friday" },
+  { value: 6, label: "saturday" },
+  { value: 0, label: "sunday" },
+] as const;
+const listFields: Array<{ key: ListKey; label: Parameters<typeof language.text>[0]; placeholder: Parameters<typeof language.text>[0] }> =
   [
     {
       key: "requireFiles",
-      label: "这些文件都存在时执行",
-      placeholder: "例如 README.md",
+      label: "requireFiles",
+      placeholder: "requiredFilesExample",
     },
     {
       key: "skipIfFilesExist",
-      label: "这些文件任一存在时跳过",
-      placeholder: "例如 .pi/paused",
+      label: "skipIfFiles",
+      placeholder: "skipFilesExample",
     },
     {
       key: "requireEnv",
-      label: "这些环境变量都存在时执行",
-      placeholder: "每行一个变量名",
+      label: "requireEnv",
+      placeholder: "oneVariablePerLine",
     },
     {
       key: "skipIfEnv",
-      label: "这些环境变量任一存在时跳过",
-      placeholder: "每行一个变量名",
+      label: "skipIfEnv",
+      placeholder: "oneVariablePerLine",
     },
   ];
 export default function TaskConditionsEditor({
@@ -41,14 +42,15 @@ export default function TaskConditionsEditor({
   modelValue: TaskConditions;
   onUpdateModelValue: (value: TaskConditions) => void;
 }) {
+  const text = language.useText();
   const change = (value: Partial<TaskConditions>) =>
     update({ ...conditions, ...value });
   return (
     <details className="task-conditions">
-      <summary>执行条件</summary>
+      <summary>{text("runConditions")}</summary>
       <div className="task-conditions-fields">
         <p className="settings-note">
-          条件不满足时跳过本次运行，稍后重试。留空表示不限制。
+          {text("runConditionsHint")}
         </p>
         <label className="check-line">
           <input
@@ -58,10 +60,10 @@ export default function TaskConditionsEditor({
               change({ onlyWhenIdle: event.currentTarget.checked })
             }
           />
-          <span>仅在 Agent 空闲时执行</span>
+          <span>{text("runWhenIdle")}</span>
         </label>
         <fieldset className="task-condition-days">
-          <legend>允许执行的星期</legend>
+          <legend>{text("allowedDays")}</legend>
           {weekdays.map((day) => (
             <label key={day.value} className="check-line">
               <input
@@ -74,13 +76,13 @@ export default function TaskConditionsEditor({
                   change({ daysOfWeek: [...days] });
                 }}
               />
-              <span>{day.label}</span>
+              <span>{text(day.label)}</span>
             </label>
           ))}
         </fieldset>
         <div className="task-condition-windows">
           <div className="settings-section-head">
-            <strong>允许执行的时段</strong>
+            <strong>{text("allowedHours")}</strong>
             <button
               type="button"
               onClick={() =>
@@ -92,17 +94,17 @@ export default function TaskConditionsEditor({
                 })
               }
             >
-              添加时段
+              {text("addTimeWindow")}
             </button>
           </div>
           <p className="settings-note">
-            按本机时间执行，结束时间早于开始时间表示跨午夜。
+            {text("timeWindowHint")}
           </p>
           {conditions.timeWindows?.map((window, index) => (
             <div key={index} className="task-condition-window">
               {(["start", "end"] as const).map((field) => (
                 <label key={field} className="field-line">
-                  {field === "start" ? "开始" : "结束"}
+                  {field === "start" ? text("start") : text("end")}
                   <input
                     type="time"
                     value={window[field]}
@@ -120,7 +122,7 @@ export default function TaskConditionsEditor({
               ))}
               <button
                 type="button"
-                aria-label={`移除时段 ${index + 1}`}
+                aria-label={text("removeTimeWindow", { v1: String(index + 1) })}
                 onClick={() =>
                   change({
                     timeWindows: conditions.timeWindows?.filter(
@@ -129,7 +131,7 @@ export default function TaskConditionsEditor({
                   })
                 }
               >
-                移除
+                {text("remove")}
               </button>
             </div>
           ))}
@@ -137,11 +139,11 @@ export default function TaskConditionsEditor({
         <div className="settings-grid">
           {listFields.map((field) => (
             <label key={field.key} className="field-line">
-              {field.label}
+              {text(field.label)}
               <textarea
                 value={conditions[field.key]?.join("\n") ?? ""}
                 rows={3}
-                placeholder={field.placeholder}
+                placeholder={text(field.placeholder)}
                 onChange={(event) =>
                   change({
                     [field.key]: event.currentTarget.value
@@ -155,13 +157,13 @@ export default function TaskConditionsEditor({
           ))}
         </div>
         <label className="field-line">
-          未满足条件时重试（秒）
+          {text("retryWhenBlocked")}
           <input
             type="number"
             min={5}
             max={2592000}
             step={1}
-            placeholder="默认 300 秒"
+            placeholder={text("retryDefault")}
             value={
               conditions.retryAfterMs === undefined
                 ? ""
@@ -177,7 +179,7 @@ export default function TaskConditionsEditor({
           />
         </label>
         <p className="settings-note">
-          文件路径可用项目相对路径或绝对路径，每行一项；环境变量每行填一个名称。
+          {text("conditionInputHint")}
         </p>
       </div>
     </details>

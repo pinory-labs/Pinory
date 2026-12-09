@@ -42,7 +42,7 @@ function requireCoordinator(): ExtensionLifecycleCoordinator {
 }
 
 /** UI imports and the Agent use the same package validation, stop, refresh and rollback. */
-export async function importManagedResource(options: Pick<ResourceImportApplyOptions, "projectDir" | "kind" | "scope" | "sourcePath" | "overwrite" | "validateSource" | "validateSourceFile" | "expectedTargetPath">) {
+export async function importManagedResource(options: Pick<ResourceImportApplyOptions, "projectDir" | "kind" | "scope" | "sourcePath" | "overwrite" | "validateSource" | "validateSourceFile" | "expectedTargetPath" | "managedOrigin">) {
   assertResourceScopeAllowed(options.projectDir, options.scope, "资源安装");
   const lifecycle = requireCoordinator();
   if (options.kind === "skill" && !lifecycle.refreshResourceCatalog) throw new Error("Skill resource refresh is unavailable");
@@ -65,6 +65,10 @@ export async function importManagedResource(options: Pick<ResourceImportApplyOpt
       if (options.kind !== "skill") await lifecycle.stop(mutation(preview));
     },
     refresh: async preview => {
+      if (preview.sourceType === "directory" || preview.kind === "skill") {
+        const { prepareInstalledPackageDependencies } = await import("./installed-package-dependencies.ts");
+        await prepareInstalledPackageDependencies(options.projectDir, preview);
+      }
       if (options.kind === "skill") await lifecycle.refreshResourceCatalog!(options);
       else mcpToolCache = await lifecycle.refresh(mutation(preview)) ?? [];
     },
@@ -83,13 +87,19 @@ export async function importManagedResource(options: Pick<ResourceImportApplyOpt
 export async function removeManagedResource(options: {
   projectDir: string; kind: ManagedResourceKind; scope: ManagedResourceScope;
   resourceId: string; targetPath: string; dataPaths: string[]; validate: () => void;
+  reserveRemoval?: () => () => void;
+  cleanup?: () => Promise<void>;
 }): Promise<PluginTransactionResult> {
   const lifecycleOptions: ExtensionMutation = { projectDir: options.projectDir, scope: options.scope,
     extensionId: options.resourceId, extensionKind: options.kind === "app" ? "app" : "plugin", extensionPath: options.targetPath };
   const lifecycle = options.kind === "skill" ? undefined : requireCoordinator();
-  return removePathTransaction({ targetPath: options.targetPath, additionalPaths: options.dataPaths, validate: options.validate,
+  const remove = () => removePathTransaction({ targetPath: options.targetPath, additionalPaths: options.dataPaths, validate: options.validate,
+      reserveRemoval: options.reserveRemoval, cleanup: options.cleanup,
       stopResources: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
       refresh: lifecycle ? async () => { await lifecycle.refresh(lifecycleOptions); } : undefined,
       stopBeforeRollback: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
       restoreAfterRollback: lifecycle ? () => lifecycle.restore(lifecycleOptions) : undefined });
+  if (!lifecycle) return remove();
+  const { withExtensionReloadLock } = await import("./extension-module-host.ts");
+  return withExtensionReloadLock(options.targetPath, remove);
 }

@@ -7,7 +7,9 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 import { AppsLauncher } from "./AppsLauncher";
-import { SettingsPageFrame, type SettingsPageKey } from "./SettingsPageFrame";
+import { BrandMark } from "./BrandMark";
+import { SettingsPageFrame, sidebarSettingsKeys, type SettingsPageKey } from "./SettingsPageFrame";
+import { useUiText } from "../app/interface-messages";
 import {
   ArrowDown,
   ArrowRight,
@@ -108,6 +110,7 @@ function IconButton({
   );
 }
 function App() {
+  const text = useUiText();
   const [page, setPage] = useState<Page>("workspace");
   const [settingsPage, setSettingsPage] = useState<SettingsPage>("account");
   const [settingsReturnPage, setSettingsReturnPage] = useState<"workspace" | "app">("workspace");
@@ -260,7 +263,7 @@ function App() {
                 title="Pinory｜元栖"
                 onClick={() => openSettings("account")}
               >
-                <span className="brand-mark">π</span>
+                <BrandMark className="brand-mark" size={26} />
                 <span className="brand-title">Pinory｜元栖</span>
               </button>
               <button
@@ -413,13 +416,7 @@ function App() {
               <details ref={settingsNavigation} className="pinory-settings-nav">
                 <summary>设置</summary>
                 <nav aria-label="设置分类">
-                  <button type="button" onClick={() => openSettings("account")}>账户</button>
-                  <button type="button" onClick={() => openSettings("appearance")}>外观</button>
-                  <button type="button" onClick={() => openSettings("agent")}>Agent</button>
-                  <button type="button" onClick={() => openSettings("applications")}>打开方式</button>
-                  <button type="button" onClick={() => openSettings("permissions")}>
-                    权限
-                  </button>
+                  {sidebarSettingsKeys.map(key => <button key={key} type="button" onClick={() => openSettings(key)}>{text(key)}</button>)}
                 </nav>
               </details>
               <button type="button" onClick={() => openSettings("models")}>
@@ -1281,15 +1278,7 @@ function SettingsWorkspace({
   extensionAddOpen: boolean;
   setExtensionAddOpen: (open: boolean) => void;
 }) {
-  const labels: Record<SettingsPage, string> = {
-    account: "账户",
-    appearance: "外观",
-    agent: "Agent",
-    applications: "打开方式",
-    permissions: "权限",
-    models: "模型",
-    extensions: "扩展",
-  };
+  const text = useUiText();
   const themeOptions = [
     { id: "default" as const, name: "Pinory", light: ["#f5f7fa", "#ffffff", "#3568c6"], dark: ["#151e28", "#1b2733", "#78a9ed"] },
     { id: "ember" as const, name: "余烬", light: ["#eee9e4", "#fffdfa", "#b84c3a"], dark: ["#191718", "#2a2728", "#ee8a70"] },
@@ -1309,7 +1298,7 @@ function SettingsWorkspace({
   );
   return (
     <SettingsPageFrame
-      title={labels[page]}
+      title={text(page)}
       subtitle="电商运营"
       returnLabel={returnLabel}
       activePage={page}
@@ -1427,7 +1416,7 @@ function SettingsWorkspace({
           )}
           {page === "appearance" && (
             <>
-              <SettingsGroup title="界面模式" description="当前选择的主题同时包含日间和夜间配色。">
+              <SettingsGroup title="界面模式" description="切换日间或夜间模式。">
                 <div className="flex w-fit items-center gap-1 rounded-md border border-[#d9e0e5] bg-[#f2f5f7] p-1">
                   {(["light", "dark"] as const).map(mode => <button key={mode} type="button" aria-pressed={theme === mode}
                     onClick={() => setTheme(mode)} className={`${quietButton} ${theme === mode ? "bg-white text-[#293740] shadow-sm" : ""}`}>
@@ -1435,7 +1424,7 @@ function SettingsWorkspace({
                   </button>)}
                 </div>
               </SettingsGroup>
-              <SettingsGroup title="主题" description={appearanceScope === "global" ? "设置新项目和未单独选择主题的项目默认使用的主题。" : "设置电商运营项目使用的主题；也可跟随全局默认。"}>
+              <SettingsGroup title="配色方案" description={appearanceScope === "global" ? "设置新项目和未单独选择配色的项目默认使用的配色。" : "设置电商运营项目的配色，也可跟随全局默认。"}>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex w-fit items-center gap-1 rounded-md border border-[#d9e0e5] bg-[#f2f5f7] p-1">
                     {(["global", "project"] as const).map(scope => <button key={scope} type="button" aria-pressed={appearanceScope === scope}

@@ -1,29 +1,34 @@
-import { useCallback, useRef } from "react";
+import { Fragment, useCallback, useRef, type ReactNode } from "react";
 import type { AppDefinition } from "../../shared/apps";
-import type { Project, Session } from "../app/types";
 import type { SettingsPageKey } from "../app/types";
 import { AppsLauncher, type AppsLauncherProps } from "./AppsLauncher";
 import { HomeScreenGuide } from "./HomeScreenGuide";
+import { BrandMark, useBrandName } from "./BrandMark";
 import { ProjectPicker, type ProjectPickerProps } from "./ProjectPicker";
 import { SessionList, type SessionListProps } from "./SessionList";
+import { sidebarSettingsKeys } from "./SettingsPageFrame";
+import { useUiText } from "../app/interface-messages";
+import { useThemeText } from "./workspace-theme-text";
+import { workspacePageKey } from "./workspace-bindings";
+import type { WorkspaceDirectorySection, WorkspaceDirectorySections, WorkspaceRegionItem } from "../../../resources/extension-runtime/workspace-theme";
+import type { WorkspaceViews } from "../../../resources/extension-runtime/workspace-theme-views";
+import { WorkspaceThemeView, type ThemeViewRecord } from "./WorkspaceThemeView";
 
-export type ProjectPickerState = Pick<ProjectPickerProps,
-  "agentWorkspace" | "activeProject" | "activeProjectId" | "activeExecutionMode" | "projects" | "canManageProjects" | "isProjectMenuOpen" | "isCustomProjectOpen"
-  | "editingProjectId" | "deletingProjectId" | "projectNameDraft" | "newProjectName" | "customProjectPath"
-  | "customProjectMode" | "customProjectError" | "isCreatingDefaultProject">;
-export type SessionListState = Pick<SessionListProps,
-  "sessions" | "activeSessionId" | "collapsedSessionIds" | "deletingSessionId" | "renamingSessionId" | "sessionNameDraft" | "hasSessionChildren">;
 export type AppsLauncherState = Pick<AppsLauncherProps<AppDefinition>,
   "apps" | "pinnedKeys" | "activeKey" | "openingKey" | "view" | "expanded" | "all" | "error" | "catalogError" | "preferencesError">;
 
 export type WorkspaceSidebarProps = {
+  placement?: "agent-window" | "embedded";
+  directorySections?: WorkspaceDirectorySections;
+  renderNavigation?: (views: WorkspaceRegionItem[]) => ReactNode;
+  views?: WorkspaceViews;
   open: boolean;
   backdropVisible: boolean;
   mobile: boolean;
   refreshing: boolean;
   refreshDone: boolean;
-  project: ProjectPickerState;
-  sessions: SessionListState;
+  project: ProjectPickerProps;
+  sessions: SessionListProps;
   apps: AppsLauncherState;
   securityPendingCount: number;
   onBrandSettings: () => void;
@@ -34,32 +39,6 @@ export type WorkspaceSidebarProps = {
   onOpenModelManager: () => void;
   onOpenExtensionManager: () => void;
   onSettingsNav: (element: HTMLDetailsElement | null) => void;
-  onProjectPicker: (element: HTMLElement | null) => void;
-  onCustomProjectInput: (element: HTMLInputElement | null) => void;
-  onToggleProjectMenu: () => void;
-  onSelectProject: (id: string) => void;
-  onStartRenameProject: (project: Project) => void;
-  onProjectNameDraftChange: (value: string) => void;
-  onApplyRenameProject: () => void;
-  onCancelRenameProject: () => void;
-  onStartDeleteProject: (project: Project) => void;
-  onConfirmDeleteProject: (id: string, mode: "keepData" | "deleteData") => void;
-  onCancelDeleteProject: () => void;
-  onOpenDefaultProject: () => void;
-  onOpenCustomProject: () => void;
-  onNewProjectNameChange: (value: string) => void;
-  onCustomProjectPathChange: (value: string) => void;
-  onApplyCustomProject: () => void;
-  onCancelCustomProject: () => void;
-  onSelectSession: (id: string) => void;
-  onToggleSessionCollapsed: (id: string) => void;
-  onStartRenameSession: (session: Session) => void;
-  onStartDeleteSession: (id: string) => void;
-  onConfirmDeleteSession: (id: string) => void;
-  onCancelDeleteSession: () => void;
-  onSessionNameDraftChange: (value: string) => void;
-  onApplyRenameSession: () => void;
-  onCancelRenameSession: () => void;
   onOpenApp: (app: AppDefinition) => void;
   onTogglePinApp: (app: AppDefinition) => void;
   onReorderApps: (key: string, targetKey: string) => void;
@@ -77,66 +56,87 @@ function RefreshIcon({ done }: { done: boolean }) {
 }
 
 export function WorkspaceSidebar(props: WorkspaceSidebarProps) {
+  const translate = useThemeText();
+  const text = useUiText();
+  const { combined: brandName } = useBrandName();
   const settingsNav = useRef<HTMLDetailsElement>(null);
   const setSettingsNav = useCallback((element: HTMLDetailsElement | null) => {
     settingsNav.current = element;
     props.onSettingsNav(element);
   }, [props.onSettingsNav]);
   const closeSettingsNav = () => { if (settingsNav.current) settingsNav.current.open = false; };
+  if (!props.open) return props.backdropVisible
+    ? <button className="sidebar-backdrop" type="button" aria-label={text("hideSidebar")} onClick={props.onCloseSidebar} />
+    : null;
+  const picker = <ProjectPicker {...props.project} mobile={props.mobile} />;
+  const sessions = <SessionList {...props.sessions} />;
+  const newSession = <button className="new-button" type="button" title={text("newConversation")} onClick={props.onCreateSession}>{text("newConversationButton")}</button>;
+  const refresh = <button className={`refresh-button${props.refreshing ? " spinning" : ""}${props.refreshDone ? " done" : ""}`} type="button" title={text(props.refreshDone ? "refreshed" : "refresh")} aria-label={text("refresh")} disabled={props.refreshing} onClick={props.onRefresh}>
+    <RefreshIcon done={props.refreshDone} />
+  </button>;
 
-  return <>
-    {props.backdropVisible && <button className="sidebar-backdrop" type="button" aria-label="隐藏侧边栏" onClick={props.onCloseSidebar} />}
-    {props.open && <aside className="sidebar">
-      <div className="sidebar-top">
-        <button className="brand-button" type="button" title="Pinory｜元栖" onClick={props.onBrandSettings}>
-          <span className="brand-mark">π</span><span className="brand-title">Pinory｜元栖</span>
+  const panel = props.views?.panels.sidebar;
+  if (props.placement === "agent-window" && !panel) return <aside className="sidebar workspace-agent-rail" aria-label={text("agentNavigation")}>
+    {picker}
+    <div className="workspace-agent-rail-header"><strong>{text("conversation")}</strong>{newSession}{refresh}</div>
+    {sessions}
+  </aside>;
+
+  const toolbar = <div className="sidebar-top">
+        <button className="brand-button" type="button" title={brandName} onClick={props.onBrandSettings}>
+          <BrandMark className="brand-mark" size={26} /><span className="brand-title">{brandName}</span>
         </button>
-        <button className="new-button" type="button" title="新建会话" onClick={props.onCreateSession}>新建</button>
-        <button className={`refresh-button${props.refreshing ? " spinning" : ""}${props.refreshDone ? " done" : ""}`} type="button" title={props.refreshDone ? "已刷新" : "刷新"} aria-label="刷新" disabled={props.refreshing} onClick={props.onRefresh}>
-          <RefreshIcon done={props.refreshDone} />
-        </button>
-        {props.mobile && <button className="sidebar-close-button" type="button" title="隐藏侧边栏" aria-label="隐藏侧边栏" onClick={props.onCloseSidebar}>
+        {newSession}
+        {refresh}
+        {props.mobile && <button className="sidebar-close-button" type="button" title={text("hideSidebar")} aria-label={text("hideSidebar")} onClick={props.onCloseSidebar}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
         </button>}
-      </div>
-
-      <ProjectPicker {...props.project} mobile={props.mobile}
-        onToggleMenu={props.onToggleProjectMenu} onSelectProject={props.onSelectProject}
-        onStartRename={props.onStartRenameProject} onProjectNameDraftChange={props.onProjectNameDraftChange}
-        onApplyRename={props.onApplyRenameProject} onCancelRename={props.onCancelRenameProject}
-        onStartDelete={props.onStartDeleteProject} onConfirmDelete={props.onConfirmDeleteProject}
-        onCancelDelete={props.onCancelDeleteProject} onOpenDefaultProject={props.onOpenDefaultProject}
-        onOpenCustomProject={props.onOpenCustomProject} onNewProjectNameChange={props.onNewProjectNameChange}
-        onCustomProjectPathChange={props.onCustomProjectPathChange} onApplyCustomProject={props.onApplyCustomProject}
-        onCancelCustomProject={props.onCancelCustomProject} onProjectPicker={props.onProjectPicker}
-        onCustomProjectInput={props.onCustomProjectInput} />
-
-      <div className={`sidebar-lists${props.apps.expanded ? "" : " apps-collapsed"}`}>
-        <SessionList {...props.sessions} onSelect={props.onSelectSession} onToggleCollapsed={props.onToggleSessionCollapsed}
-          onStartRename={props.onStartRenameSession} onStartDelete={props.onStartDeleteSession}
-          onConfirmDelete={props.onConfirmDeleteSession} onCancelDelete={props.onCancelDeleteSession}
-          onSessionNameDraftChange={props.onSessionNameDraftChange} onApplyRename={props.onApplyRenameSession}
-          onCancelRename={props.onCancelRenameSession} />
-        <AppsLauncher<AppDefinition> {...props.apps} onOpen={props.onOpenApp} onTogglePin={props.onTogglePinApp}
+      </div>;
+  const apps = <AppsLauncher<AppDefinition> {...props.apps} onOpen={props.onOpenApp} onTogglePin={props.onTogglePinApp}
           onReorder={props.onReorderApps} onToggleExpanded={props.onToggleAppsExpanded} onExpand={props.onExpandApps}
-          onToggleView={props.onToggleAppsView} onToggleAll={props.onToggleAllApps} onDetails={props.onAppErrorDetails} />
-      </div>
-
-      <div className="sidebar-footer">
+          onToggleView={props.onToggleAppsView} onToggleAll={props.onToggleAllApps} onDetails={props.onAppErrorDetails} />;
+  const settings = <div className="sidebar-footer">
         <details ref={setSettingsNav} className="settings-nav" onKeyDown={event => { if (event.key === "Escape" && settingsNav.current) settingsNav.current.open = false; }}>
-          <summary role="button" aria-label="设置">设置 {props.securityPendingCount > 0 && <em className="sidebar-footer-badge">{props.securityPendingCount}</em>}</summary>
-          <nav aria-label="设置分类">
-            <button type="button" onClick={() => props.onOpenSettings("account")}>账户</button>
-            <button type="button" onClick={() => props.onOpenSettings("appearance")}>外观</button>
-            <button type="button" onClick={() => props.onOpenSettings("agent")}>Agent</button>
-            <button type="button" onClick={() => props.onOpenSettings("applications")}>打开方式</button>
-            <button type="button" onClick={() => props.onOpenSettings("permissions")}>权限 {props.securityPendingCount > 0 && <em className="sidebar-footer-badge">{props.securityPendingCount}</em>}</button>
+          <summary role="button" aria-label={text("settings")}>{text("settings")} {props.securityPendingCount > 0 && <em className="sidebar-footer-badge">{props.securityPendingCount}</em>}</summary>
+          <nav aria-label={text("settingsCategories")}>
+            {sidebarSettingsKeys.map(key => <button key={key} type="button"
+              onClick={() => props.onOpenSettings(workspacePageKey(key))}>
+              {text(key)}{key === "permissions" && props.securityPendingCount > 0 && <em className="sidebar-footer-badge">{props.securityPendingCount}</em>}
+            </button>)}
             <HomeScreenGuide onOpen={closeSettingsNav} />
           </nav>
         </details>
-        <button type="button" onClick={props.onOpenModelManager}>模型</button>
-        <button type="button" onClick={props.onOpenExtensionManager}>扩展</button>
-      </div>
-    </aside>}
+        <button type="button" onClick={props.onOpenModelManager}>{text("models")}</button>
+        <button type="button" onClick={props.onOpenExtensionManager}>{text("extensions")}</button>
+      </div>;
+  const sections: Record<WorkspaceDirectorySection, ReactNode> = { toolbar, projects: picker, sessions, apps, settings };
+  const lists = <div className={`sidebar-lists${props.apps.expanded ? "" : " apps-collapsed"}`}>{sessions}{apps}</div>;
+  const commands: ThemeViewRecord[] = panel ? [
+    { key: "new-session", fields: { type: "new-session", name: text("newConversation"), label: text("newConversationButton"), icon: "plus" }, invoke: props.onCreateSession },
+    { key: "refresh", fields: { type: "refresh", name: text(props.refreshDone ? "refreshed" : "refresh"), label: text("refresh"), icon: "refresh",
+      disabled: props.refreshing }, invoke: props.onRefresh },
+    ...(props.backdropVisible ? [{ key: "close", fields: { type: "close", name: text("closeAction"), label: text("hideSidebar"), icon: "close" }, invoke: props.onCloseSidebar }] : []),
+  ] : [];
+  const items = props.directorySections ?? (["toolbar", "projects", "sessions", "apps", "settings"] as const).map(section => ({section}));
+  const adjacentLists = props.placement !== "embedded" && items.findIndex((item, index) => {
+    const next = items[index + 1];
+    return "section" in item && item.section === "sessions" && next && "section" in next && next.section === "apps";
+  });
+  return <>
+    {props.backdropVisible && <button className="sidebar-backdrop" type="button" aria-label={text("hideSidebar")} onClick={props.onCloseSidebar} />}
+    <aside className={props.placement === "embedded" ? "sidebar workspace-composed-directory" : props.placement === "agent-window" ? "sidebar workspace-agent-rail" : "sidebar"}
+      aria-label={translate(panel?.label) ?? (props.placement === "embedded" ? text("projectAndConversations") : undefined)}>
+      {panel && props.views ? <WorkspaceThemeView views={props.views} panel={panel} area="sidebar" model={{ sources: { commands }, slots: {
+        "sidebar-toolbar": toolbar, "sidebar-projects": picker, "sidebar-sessions": sessions, "sidebar-apps": apps,
+        "sidebar-settings": settings, "sidebar-lists": lists,
+      } }} /> : items.map((item, index) => {
+        if (adjacentLists === index) return <Fragment key="lists">{lists}</Fragment>;
+        if (adjacentLists !== false && adjacentLists !== -1 && index === adjacentLists + 1) return null;
+        if ("content" in item) return <div key={`navigation:${index}`} data-directory-section="navigation">{props.renderNavigation?.(item.content)}</div>;
+        return props.placement === "embedded"
+          ? <div key={item.section} data-directory-section={item.section}>{sections[item.section]}</div>
+          : <Fragment key={item.section}>{sections[item.section]}</Fragment>;
+      })}
+    </aside>
   </>;
 }

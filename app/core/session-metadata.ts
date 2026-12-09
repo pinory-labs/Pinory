@@ -7,6 +7,7 @@ import type { SessionFileInfo } from "./session-store.ts";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 
 type Entry = { stamp: string; info: SessionFileInfo };
+export type SessionMetadataStats = Pick<import("node:fs").Stats, "size" | "mtimeMs" | "ctimeMs">;
 const cache = new Map<string, Entry>();
 const pending = new Map<string, { stamp: string; size: number; info: SessionFileInfo; onRefresh: () => void }>();
 const queue: string[] = [];
@@ -20,9 +21,18 @@ function remember(file: string, entry: Entry): void {
 
 /** Lists never scan an entire transcript on the request thread. Exact reads for
  * session operations still use the original reader; this is a disposable UI index. */
-export function sessionListMetadata(file: string, sample: () => SessionFileInfo, onRefresh: () => void): SessionFileInfo {
-  const stats = statSync(file), revision = stamp(stats);
+export function sessionListMetadata(file: string, sample: () => SessionFileInfo, onRefresh: () => void, knownStats?: SessionMetadataStats, completeSmallSample = false): SessionFileInfo {
+  const stats = knownStats ?? statSync(file), revision = stamp(stats);
   let old = cache.get(file);
+  // A short, fully read transcript is already its own index. Avoid a sidecar
+  // lookup, a second pass and a disk write for a few lines of conversation.
+  if (completeSmallSample && stats.size <= 8192) {
+    if (old?.stamp === revision) return old.info;
+    const info = sample();
+    info.firstMessage = info.firstMessage?.slice(0, 512);
+    remember(file, { stamp: revision, info });
+    return info;
+  }
   if (!old) {
     try {
       const stored = readJsonFile(fileFor(file)) as Entry | undefined;
@@ -30,6 +40,8 @@ export function sessionListMetadata(file: string, sample: () => SessionFileInfo,
     } catch { /* Rebuild a damaged disposable index from the real transcript. */ }
   }
   if (old?.stamp === revision) { remember(file, old); return old.info; }
+  const queued = pending.get(file);
+  if (queued?.stamp === revision) return queued.info;
   const info = sample();
   info.firstMessage = info.firstMessage?.slice(0, 512);
   if (!info.name && old && stats.size > Number(old.stamp.split(":")[0])) info.name = old.info.name;

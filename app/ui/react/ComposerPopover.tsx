@@ -1,4 +1,5 @@
 import type { CapabilityItem, Model, ModelCapabilityKind, ThinkingLevelId } from "../app/types";
+import { useUiText } from "../app/interface-messages";
 import { AnchoredPopover } from "./AnchoredPopover";
 
 export type ComposerPopoverMode = "model" | "thinking" | "capability-quick" | "capability-picker";
@@ -43,6 +44,7 @@ export type ComposerPopoverProps = {
 };
 
 export function ComposerPopover(props: ComposerPopoverProps) {
+  const text = useUiText();
   const menu = props.mode === "model" ? <>
     {props.models.map(model => <button
       key={model.id}
@@ -50,7 +52,7 @@ export function ComposerPopover(props: ComposerPopoverProps) {
       type="button"
       onClick={() => props.onSelectModel(model.id)}
     ><span>{model.label}</span><em>{model.providerLabel || model.provider}</em></button>)}
-    {props.models.length === 0 && <div className="composer-menu-empty">未配置模型</div>}
+    {props.models.length === 0 && <div className="composer-menu-empty">{text("noModelConfigured")}</div>}
   </> : props.mode === "thinking" ? <>
     {props.thinkingOptions.map(level => <button
       key={level.id}
@@ -60,8 +62,8 @@ export function ComposerPopover(props: ComposerPopoverProps) {
     ><span>{level.label}</span><em>{level.description}</em></button>)}
   </> : props.mode === "capability-quick" ? <>
     <div className="capability-quick-head">
-      <strong>功能模型</strong>
-      <button type="button" onClick={props.onOpenCapabilitySettings}>完整设置</button>
+      <strong>{text("capabilityModels")}</strong>
+      <button type="button" onClick={props.onOpenCapabilitySettings}>{text("fullSettings")}</button>
     </div>
     {props.capabilityQuickItems.map(item => <section
       key={item.kind}
@@ -73,15 +75,15 @@ export function ComposerPopover(props: ComposerPopoverProps) {
       </label>
       <div className="capability-quick-controls">
         <select value={item.defaultModel} disabled={!item.configured || props.isSavingCapabilityModels} onChange={event => props.onSetDefaultModel(item.kind, event.currentTarget.value)}>
-          {!item.configured && <option value="">未配置</option>}
+          {!item.configured && <option value="">{text("notConfigured")}</option>}
           {item.modelOptions.map(model => <option key={model.key} value={model.key}>{model.label}</option>)}
         </select>
-        <button type="button" onClick={() => props.onManageCapability(item.kind)}>{item.configured ? "管理" : "配置"}</button>
+        <button type="button" onClick={() => props.onManageCapability(item.kind)}>{text(item.configured ? "manage" : "configure")}</button>
       </div>
     </section>)}
-    {props.isSavingCapabilityModels && <span className="capability-quick-saving">保存中...</span>}
+    {props.isSavingCapabilityModels && <span className="capability-quick-saving">{text("savingSettings")}</span>}
   </> : <>
-    <input className="capability-picker-search" type="search" placeholder="搜索 Skill 或能力" value={props.capabilitySearch} onChange={event => props.onSearchChange(event.currentTarget.value)} />
+    <input className="capability-picker-search" type="search" placeholder={text("searchSkillOrCapability")} value={props.capabilitySearch} onChange={event => props.onSearchChange(event.currentTarget.value)} />
     {props.visibleCapabilities.map(item => <button
       key={item.id}
       className={`capability-picker-item${props.selectedCapabilityIds.has(item.id) ? " active" : ""}${item.availability === "unavailable" ? " disabled" : ""}`}
@@ -90,12 +92,12 @@ export function ComposerPopover(props: ComposerPopoverProps) {
       onClick={() => props.onSelectCapability(item)}
     >
       <span><strong>{item.label}</strong><em>{item.description}</em></span>
-      {item.availability === "plugin-disabled" ? <small>插件未启用</small>
-        : item.availability === "metadata-pending" ? <small>发送时加载</small>
-          : item.manualOnly ? <small>手动调用</small> : null}
+      {item.availability === "plugin-disabled" ? <small>{text("pluginDisabled")}</small>
+        : item.availability === "metadata-pending" ? <small>{text("loadOnSend")}</small>
+          : item.manualOnly ? <small>{text("manualInvocation")}</small> : null}
     </button>)}
-    {props.isCapabilitiesLoading && <div className="composer-menu-empty">加载中...</div>}
-    {!props.isCapabilitiesLoading && props.visibleCapabilities.length === 0 && <div className="composer-menu-empty">没有匹配的能力</div>}
+    {props.isCapabilitiesLoading && <div className="composer-menu-empty">{text("loading")}</div>}
+    {!props.isCapabilitiesLoading && props.visibleCapabilities.length === 0 && <div className="composer-menu-empty">{text("noMatchingCapabilities")}</div>}
   </>;
 
   return <AnchoredPopover

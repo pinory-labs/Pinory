@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { planExtensionUninstall, uninstallExtension } from "../../app/core/extension-uninstall.ts";
+import { ExtensionUninstallConflictError, ExtensionUninstallRequestError, planExtensionUninstall, uninstallExtension } from "../../app/core/extension-uninstall.ts";
 import { setExtensionLifecycleCoordinator } from "../../app/core/extension-lifecycle-coordinator.ts";
 import { extensionDataPath } from "../../resources/extension-runtime/extension-data.ts";
+import { extensionDependencyPath } from "../../app/core/security/sandbox/extension-data-storage.ts";
+import { captureDependencyUse, extensionDependencySlot, retainDependencyUses } from "../../app/core/extension-dependency-lifecycle.ts";
 import type { UninstallResourceKind } from "../../app/shared/extension-uninstall.ts";
 
 function fixture() {
@@ -61,6 +63,31 @@ test("uninstalls a Skill whose identity contains Chinese characters", async () =
     await f.remove("skill", path);
     assert.equal(existsSync(path), false);
     assert.ok(existsSync(join(skillData, "record")));
+  } finally { f.close(); }
+});
+
+test("uninstall reclaims unused dependency directories while preserving retained data and another installation", async () => {
+  const f = fixture();
+  try {
+    const global = f.install(f.global, "plugin");
+    const otherInstall = f.install(f.other, "plugin");
+    const active = extensionDependencyPath(f.project, "sample", "plugin");
+    const shared = extensionDependencyPath(f.other, "sample", "plugin");
+    mkdirSync(active, { recursive: true });
+    mkdirSync(shared, { recursive: true });
+    const data = [f.data(f.project, "plugin"), f.data(f.other, "plugin")];
+    const release = retainDependencyUses([captureDependencyUse(extensionDependencySlot(active))]);
+    try {
+      await assert.rejects(f.remove("plugin", global), /正在使用/);
+      assert.ok(existsSync(global));
+      assert.ok(existsSync(active));
+    } finally { release(); }
+    const result = await f.remove("plugin", global);
+    assert.ok(result.transaction.removed);
+    assert.ok(!existsSync(active));
+    assert.ok(existsSync(otherInstall));
+    assert.ok(existsSync(shared));
+    assert.ok(data.every(path => existsSync(join(path, "record"))));
   } finally { f.close(); }
 });
 
@@ -131,10 +158,12 @@ test("system installs, another namespace, a stale identity and junctions cannot 
     const context = f.context("plugin", path);
     assert.throws(() => planExtensionUninstall({ ...context, targetPath: join(f.root, "resources", "extensions", "sample") }), /Only installed/);
     assert.throws(() => planExtensionUninstall({ ...context, kind: "app" }), /Only installed/);
-    await assert.rejects(uninstallExtension({ ...context, resourceId: "changed", scope: "project", deleteDataPaths: [data] }), /changed/);
+    await assert.rejects(uninstallExtension({ ...context, resourceId: "changed", scope: "project", deleteDataPaths: [data] }),
+      error => error instanceof ExtensionUninstallConflictError && error.statusCode === 409);
     await assert.rejects(f.remove("plugin", path, [join(data, "record")]), /limited/);
     rmSync(data, { recursive: true }); symlinkSync(f.other, data, process.platform === "win32" ? "junction" : "dir");
-    assert.throws(() => planExtensionUninstall(context), /linked path/);
+    assert.throws(() => planExtensionUninstall(context),
+      error => error instanceof ExtensionUninstallRequestError && error.statusCode === 403 && !error.message.includes(f.project));
     assert.ok(existsSync(path)); assert.ok(existsSync(f.other)); assert.deepEqual(f.events, []);
   } finally { f.close(); }
 });
@@ -144,10 +173,12 @@ test("a linked .pi/data parent and linked installation root are rejected", () =>
   try {
     const path = f.install(f.project, "plugin");
     symlinkSync(f.other, join(f.project, ".pi", "data"), process.platform === "win32" ? "junction" : "dir");
-    assert.throws(() => planExtensionUninstall(f.context("plugin", path)), /linked path/);
+    assert.throws(() => planExtensionUninstall(f.context("plugin", path)),
+      error => error instanceof ExtensionUninstallRequestError && error.statusCode === 403);
     rmSync(join(f.project, ".pi", "data"));
     const linked = join(f.project, ".pi", "apps"); symlinkSync(f.other, linked, process.platform === "win32" ? "junction" : "dir");
     mkdirSync(join(f.other, "sample"));
-    assert.throws(() => planExtensionUninstall(f.context("app", join(linked, "sample"))), /linked path/);
+    assert.throws(() => planExtensionUninstall(f.context("app", join(linked, "sample"))),
+      error => error instanceof ExtensionUninstallRequestError && error.statusCode === 403);
   } finally { f.close(); }
 });

@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatMessageBlock, ChatMessageUsage, MessagePage } from "./types";
 import { aggregateCacheStatus, aggregateCacheCoverage } from "../../shared/cache-usage.ts";
+import { displayModelProvider } from "../../shared/model-display.ts";
 
 export type ConversationTurnMeta = {
   key: string;
@@ -261,7 +262,7 @@ function orderedModelLabels(messages: readonly ChatMessage[]): string[] {
 
   for (const message of messages) {
     const label = message.provider && message.model
-      ? `${message.provider} / ${message.model}`
+      ? `${displayModelProvider(message.provider)} / ${message.model}`
       : message.model ?? "";
     if (label && labels.at(-1) !== label) labels.push(label);
   }

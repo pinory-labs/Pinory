@@ -5,7 +5,8 @@ class RfbClientFilter {
   handshakeLeft = 14;
   allowInput;
   onInput;
-  constructor(allowInput, onInput = () => {}) {
+  constructor(allowInput, onInput = () => {
+  }) {
     this.allowInput = allowInput;
     this.onInput = onInput;
   }
@@ -27,7 +28,10 @@ class RfbClientFilter {
       const message = this.buffer.subarray(0, length);
       this.buffer = this.buffer.subarray(length);
       if (!inputTypes.has(message[0])) output.push(message);
-      else if (this.allowInput()) { this.onInput(); output.push(message); }
+      else if (this.allowInput()) {
+        this.onInput();
+        output.push(message);
+      }
     }
     return Buffer.concat(output);
   }

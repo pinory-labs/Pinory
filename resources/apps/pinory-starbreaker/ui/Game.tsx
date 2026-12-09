@@ -14,6 +14,7 @@ useAppController
 } from "../../../extension-runtime/react-controller";
 import { Starbreaker,WORLD_WIDTH,type GamePhase } from "./engine";
 import { GameRenderer } from "./renderer";
+import { gameLanguage, gameText, type GameTextKey } from "./game-text";
 
 type Props = {} & {};
 export default function Game(input: Props) {
@@ -36,7 +37,8 @@ function createGameController(_props: Props) {
       mobile: false,
       hostPaused: true,
       manualPaused: false,
-      pauseReason: "",
+      locale: gameLanguage(),
+      pauseReason: undefined as GameTextKey | undefined,
       restartConfirm: false,
       error: "",
       phase: "ready" as GamePhase,
@@ -51,6 +53,9 @@ function createGameController(_props: Props) {
     { arena: observableRef, canvas: observableRef },
   );
   const derived = observable({
+    get text() {
+      return gameText(ui.locale);
+    },
     get paused() {
       return ui.hostPaused || ui.manualPaused || ui.restartConfirm;
     },
@@ -58,54 +63,50 @@ function createGameController(_props: Props) {
       return !ui.connected || derived.paused || ui.phase !== "playing";
     },
     get overlayTag() {
-      return ui.phase === "won"
-        ? "MISSION COMPLETE"
-        : ui.phase === "cleared"
-          ? "ORBIT CLEARED"
-          : "READY FOR ORBIT";
+      return derived.text(ui.phase === "won" ? "missionComplete" : ui.phase === "cleared" ? "orbitCleared" : "readyForOrbit");
     },
     get overlayTitle() {
-      return !ui.connected
-        ? "正在连接…"
+      return derived.text(!ui.connected
+        ? "connecting"
         : ui.hostPaused
-          ? "游戏已暂停"
+          ? "paused"
           : ui.manualPaused
-            ? "休息一下"
-            : {
-                ready: ui.score ? "再来一球" : "出发，接住星光",
-                playing: "休息一下",
-                cleared: "星环已击碎",
-                over: "这一局结束了",
-                won: "五关全部完成！",
-              }[ui.phase];
+            ? "break"
+            : ({
+                ready: ui.score ? "nextBall" : "catchStarlight",
+                playing: "break",
+                cleared: "orbitBroken",
+                over: "gameOver",
+                won: "completed",
+              } satisfies Record<GamePhase, GameTextKey>)[ui.phase]);
     },
     get overlayText() {
-      return ui.hostPaused
-        ? ui.pauseReason || "回到游戏后继续。"
+      return derived.text(ui.hostPaused
+        ? ui.pauseReason ?? "returnToContinue"
         : ui.manualPaused
-          ? "进度已保留，准备好了再继续。"
-          : {
-              ready: "移动挡板接住弹球，清空所有星块。",
-              playing: "进度已保留。",
-              cleared: "奖励一次机会，前往下一个星环。",
-              over: `获得 ${ui.score} 分，再试一次？`,
-              won: `获得 ${ui.score} 分，来挑战更高纪录吧。`,
-            }[ui.phase];
+          ? "progressKept"
+          : ({
+              ready: "readyHint",
+              playing: "progressKept",
+              cleared: "nextOrbitHint",
+              over: "retryHint",
+              won: "highScoreHint",
+            } satisfies Record<GamePhase, GameTextKey>)[ui.phase], { score: ui.score });
     },
     get playLabel() {
-      return !ui.connected
-        ? "连接中"
+      return derived.text(!ui.connected
+        ? "connecting"
         : ui.hostPaused
-          ? "已暂停"
+          ? "paused"
           : ui.manualPaused
-            ? "继续游戏"
+            ? "resume"
             : ui.phase === "cleared"
-              ? "下一关"
+              ? "nextLevel"
               : ui.phase === "over" || ui.phase === "won"
-                ? "再玩一次"
+                ? "playAgain"
                 : ui.score
-                  ? "发球"
-                  : "开始游戏";
+                  ? "launch"
+                  : "start");
     },
   });
   const game = new Starbreaker(),
@@ -132,7 +133,7 @@ function createGameController(_props: Props) {
   function reportError(caught: unknown) {
     ui.error = caught instanceof Error ? caught.message : String(caught);
   }
-  function setHostPause(value: boolean, reason = "") {
+  function setHostPause(value: boolean, reason?: GameTextKey) {
     // Returning from another tab or host panel requires a deliberate tap to resume.
     if (value && !ui.hostPaused && game.state.phase === "playing")
       ui.manualPaused = true;
@@ -146,6 +147,9 @@ function createGameController(_props: Props) {
     draw();
   }
   function hostContext(context: AppHostContext) {
+    ui.locale = gameLanguage(context.locale);
+    document.documentElement.lang = ui.locale;
+    document.title = derived.text("name");
     ui.immersive = context.presentation === "mobile-immersive";
     ui.mobile = client.app.getHostContext()?.platform === "mobile";
     // Measurements are local to the iframe, including when it returns to the workspace.
@@ -170,13 +174,13 @@ function createGameController(_props: Props) {
     setHostPause(
       inactive,
       context.runtime?.state === "failed"
-        ? "应用连接中断，重新载入后再试。"
-        : "切换页面或打开菜单时会暂停。",
+        ? "connectionLost"
+        : "pausedInBackground",
     );
   }
   function lifecycle(event: AppRuntimeLifecycleEvent) {
     if (event.type === "pause")
-      setHostPause(true, "切换页面或打开菜单时会暂停。");
+      setHostPause(true, "pausedInBackground");
     else if (event.type === "resume" || event.type === "ready")
       setHostPause(
         !event.context.active ||
@@ -184,9 +188,9 @@ function createGameController(_props: Props) {
           event.context.obscured === true,
       );
     else if (event.type === "visibilitychange" && !event.visible)
-      setHostPause(true, "回到游戏后继续。");
+      setHostPause(true, "returnToContinue");
     else if (event.type === "error") {
-      setHostPause(true, "应用连接中断，重新载入后再试。");
+      setHostPause(true, "connectionLost");
       reportError(event.error);
     } else if (event.type === "closed" || event.type === "closeRequested")
       setHostPause(true);
@@ -433,28 +437,28 @@ function createGameController(_props: Props) {
                 </svg>
               </div>
               <div>
-                <p className={appClasses("eyebrow")}>{"PINORY ARCADE"}</p>
-                <h1>{"星环弹球"}</h1>
+                <p className={appClasses("eyebrow")}>{derived.text("arcade")}</p>
+                <h1>{derived.text("name")}</h1>
               </div>
             </header>
-            <div aria-label="游戏进度" className={appClasses("game-stats")}>
+            <div aria-label={derived.text("statistics")} className={appClasses("game-stats")}>
               <div className={appClasses("stat-score")}>
-                <span>{"得分"}</span>
+                <span>{derived.text("score")}</span>
                 <strong data-testid="score">
                   {ui.score.toString().padStart(4, "0")}
                 </strong>
               </div>
               <div>
-                <span>{"关卡"}</span>
+                <span>{derived.text("level")}</span>
                 <strong data-testid="level">
                   {ui.level}
                   <small>{" / 5"}</small>
                 </strong>
               </div>
               <div>
-                <span>{"机会"}</span>
+                <span>{derived.text("lives")}</span>
                 <strong
-                  aria-label={`剩余 ${ui.lives} 次机会`}
+                  aria-label={derived.text("livesRemaining", { count: ui.lives })}
                   className={appClasses("game-lives")}
                 >
                   {Array.from({ length: 3 }, (_, index) => index + 1).map(
@@ -471,9 +475,9 @@ function createGameController(_props: Props) {
             <div className={appClasses("game-guide")}>
               <span className={appClasses("guide-line")} />
               <p>
-                {"接住星光，击碎星环。"}
+                {derived.text("guide")}
                 <br />
-                {"五个关卡，三次机会。"}
+                {derived.text("rules")}
               </p>
             </div>
             <div className={appClasses("game-actions")}>
@@ -489,7 +493,7 @@ function createGameController(_props: Props) {
                   })();
                 }}
               >
-                {derived.paused ? "继续" : "暂停"}
+                {derived.text(derived.paused ? "continue" : "pause")}
               </button>
               <button
                 type="button"
@@ -501,7 +505,7 @@ function createGameController(_props: Props) {
                   })();
                 }}
               >
-                {"重开"}
+                {derived.text("restart")}
               </button>
               {ui.mobile && !ui.immersive ? (
                 <button
@@ -514,23 +518,23 @@ function createGameController(_props: Props) {
                     })();
                   }}
                 >
-                  {"全屏"}
+                  {derived.text("fullscreen")}
                 </button>
               ) : null}
             </div>
             <p className={appClasses("game-best")}>
-              {"本次最高 "}
+              {derived.text("best")}{" "}
               <b>{ui.best.toString().padStart(4, "0")}</b>
             </p>
           </section>
           <section
             ref={refs.arena}
-            aria-label="弹球场地"
+            aria-label={derived.text("arena")}
             className={appClasses("game-arena")}
           >
             <canvas
               ref={refs.canvas}
-              aria-label="弹球游戏，拖动挡板或使用左右方向键"
+              aria-label={derived.text("arenaControls")}
               tabIndex={0}
               onPointerDown={(event) => {
                 (() => {
@@ -555,8 +559,7 @@ function createGameController(_props: Props) {
             />
             <div aria-hidden="true" className={appClasses("arena-label")}>
               <span>
-                {"SECTOR "}
-                {ui.level.toString().padStart(2, "0")}
+                {derived.text("sector", { number: ui.level.toString().padStart(2, "0") })}
               </span>
               <span>
                 {ui.remaining}
@@ -573,9 +576,9 @@ function createGameController(_props: Props) {
                     aria-labelledby="restart-title"
                     className={appClasses("game-card")}
                   >
-                    <p className={appClasses("eyebrow")}>{"NEW ORBIT"}</p>
-                    <h2 id="restart-title">{"重新开始？"}</h2>
-                    <p>{"这一局的进度会清空。"}</p>
+                    <p className={appClasses("eyebrow")}>{derived.text("newOrbit")}</p>
+                    <h2 id="restart-title">{derived.text("restartTitle")}</h2>
+                    <p>{derived.text("restartHint")}</p>
                     <button
                       type="button"
                       className={appClasses("primary-button")}
@@ -585,7 +588,7 @@ function createGameController(_props: Props) {
                         })();
                       }}
                     >
-                      {"重新开始"}
+                      {derived.text("restartNow")}
                     </button>
                     <button
                       type="button"
@@ -596,7 +599,7 @@ function createGameController(_props: Props) {
                         })();
                       }}
                     >
-                      {"继续这一局"}
+                      {derived.text("keepPlaying")}
                     </button>
                   </div>
                 ) : (
@@ -620,9 +623,9 @@ function createGameController(_props: Props) {
                     </button>
                     {ui.phase === "ready" && ui.score === 0 ? (
                       <p className={appClasses("game-footnote")}>
-                        {"返回工作区保留进度"}
+                        {derived.text("keepOnLeave")}
                         <br />
-                        {"关闭或重新载入会重新开始"}
+                        {derived.text("resetOnClose")}
                       </p>
                     ) : null}
                   </div>
@@ -633,10 +636,10 @@ function createGameController(_props: Props) {
           <footer className={appClasses("game-footer")}>
             <span>
               <span className={appClasses("touch-hint")}>
-                {"在场地内左右拖动"}
+                {derived.text("touch")}
               </span>
               <span className={appClasses("keyboard-hint")}>
-                {"鼠标移动 / ← → 移动 · 空格发球 · P 暂停"}
+                {derived.text("keyboard")}
               </span>
             </span>
             <span

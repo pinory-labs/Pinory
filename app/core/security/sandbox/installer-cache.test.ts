@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { withFilesystemLock } from "../../../../resources/extension-runtime/runtime-lock.mjs";
-import { planNodeInstallerCacheMounts, prepareSupervisorInstallerCaches } from "./installer-cache.ts";
+import { planNodeInstallerCacheMounts } from "./installer-cache.ts";
+import { prepareSupervisorInstallerCaches } from "./supervisor-installer-cache.ts";
 
 const target = `/pinory/runtime/node/22.21.1/linux-${process.arch}/lib/node_modules/npm`;
 const environment = { language: "node", dependencies: { lockFiles: { default: "package-lock.json" } } };
@@ -76,7 +77,7 @@ test("failed cache publication cleans scratch and permits a later retry", async 
 
 test("concurrent Supervisor processes publish the same installer only once", { timeout: 15000 }, async t => {
   const { root, cache, mount } = fixture(t), copies = join(root, "copies.log");
-  const helper = pathToFileURL(resolve("app/core/security/sandbox/installer-cache.ts")).href;
+  const helper = pathToFileURL(resolve("app/core/security/sandbox/supervisor-installer-cache.ts")).href;
   const lock = pathToFileURL(resolve("resources/extension-runtime/runtime-lock.mjs")).href;
   const code = `import * as fs from 'node:fs';import {prepareSupervisorInstallerCaches} from ${JSON.stringify(helper)};
     import {withFilesystemLock} from ${JSON.stringify(lock)};

@@ -1,5 +1,19 @@
 export const authCookieName = "pinory_auth";
 export const authCookieMaxAgeSeconds = 30 * 24 * 60 * 60;
+const signedOutCookieName = "pinory_signed_out";
+export const platformLoginCookieName = "pinory_login";
+
+export function managedSignOutCookie(signedOut: boolean, secure: boolean): string {
+  return `${signedOutCookieName}=${signedOut ? "1" : ""}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${signedOut ? 400 * 86400 : 0}${secure ? "; Secure" : ""}`;
+}
+
+export function isManagedSignOut(header: string): boolean {
+  return parseCookies(header)[signedOutCookieName] === "1";
+}
+
+export function platformLoginCookie(value: string, secure: boolean): string {
+  return `${platformLoginCookieName}=${value}; Path=/platform; HttpOnly; SameSite=Lax; Max-Age=${value ? 600 : 0}${secure ? "; Secure" : ""}`;
+}
 
 export function createAuthCookie(value: string, now = Date.now(), options: { expiresAt?: number; secure?: boolean } = {}): string {
   const expiresAt = options.expiresAt ?? now + authCookieMaxAgeSeconds * 1000;

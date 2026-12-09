@@ -19,6 +19,6 @@ app/core 提供项目、会话和扩展运行能力，不处理 HTTP 路由或�
 
 任务和记忆业务属于扩展，Core 提供通用后台调度、数据层和 Agent 调用。项目配置刷新只影响所属项目；全局安装或公共源码变更才扩大失效范围。独立 Worker 和动态模块有专门入口，不能仅因静态 import 图不可达而删除。
 
-历史原文、模型上下文和界面传输各有边界：图片由 media-references 统一转换为稳定引用并有界恢复；history-images 只负责界面传输。session-events 向浏览器发增量，提供断线恢复状态，不改模型输入。
+历史原文、模型上下文和界面传输各有边界：media-references 负责把 Pi 的图片输入记为文件引用或临时图片记录，并按有效上下文有界恢复；project-image-source 只负责校验和读取项目原图。history-images 与 session-message-projection 负责界面预览。session-events 向浏览器发增量，提供断线恢复状态，不改模型输入。
 
-正式接口和开发规范以 [文档入口](../../docs/README.md) 为准，调查和开发记录放 reports。
+正式接口见[公开文档](../../docs/public/README.md)。维护规范与研究记录见[源码维护资料](../../development/README.md)，未整理的自动报告放 `reports/`。

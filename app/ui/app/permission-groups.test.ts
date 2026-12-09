@@ -41,6 +41,6 @@ test("legacy browser grants and App MCP grants share the generic tools row witho
     grant("mcp", { capability: "mcp.invoke", category: "external-tools" })
   ]);
   assert.equal(groups[0].permissions.length, 1);
-  assert.equal(groups[0].permissions[0].label, "调用应用与工具");
+  assert.equal(groups[0].permissions[0].category, "external-tools");
   assert.deepEqual(groups[0].permissions[0].grants.map(grant => grant.id), ["browser", "mcp"]);
 });

@@ -60,5 +60,8 @@ test("engine readiness fails before startup and can recover on the next attempt"
   const run = async (_runtime: import("./container-engine.ts").ContainerRuntime, args: string[]) => { calls.push(args); return results.shift()!; };
   await assert.rejects(assertContainerEngineReady("docker", run), /容器引擎检测超时.*不会启动项目任务/);
   await assertContainerEngineReady("docker", run);
-  assert.deepEqual(calls, [["info"], ["info"]]);
+  assert.deepEqual(calls, [
+    ["version", "--format", "{{.Server.Version}}"],
+    ["version", "--format", "{{.Server.Version}}"],
+  ]);
 });

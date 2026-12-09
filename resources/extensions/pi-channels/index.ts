@@ -32,6 +32,8 @@ import {
   type FeishuMessageResourceResult
 } from "./lib/feishu-api.ts";
 import type { FeishuWsMonitor } from "./lib/feishu-ws.ts";
+import { credentialsKey, directChannels, directConfig, identify, isDirectChannel, listenDirect, ready, sendDirect,
+  type DirectChannel, type DirectConfig, type DirectMessage } from "./lib/direct-channels.ts";
 import {
   extractText,
   getUpdates,
@@ -71,7 +73,7 @@ type WechatConfig = {
 type ChannelsConfig = {
   wechat: WechatConfig;
   feishu: FeishuConfig;
-};
+} & Record<DirectChannel, DirectConfig>;
 
 type WechatMonitorState = {
   binding: BackgroundAccountBinding;
@@ -98,7 +100,7 @@ const workerEnv = "PI_CHANNELS_WORKER";
 const genericWorkerEnv = "PINORY_CHANNEL_WORKER";
 const wechatMonitorRetryBaseMs = 1000;
 const wechatMonitorRetryMaxMs = 30000;
-type InboundWork = { channel: "wechat" | "feishu"; messageKey: string; account: BackgroundAccountBinding; message: WechatMessage | FeishuMessageEvent };
+type InboundWork = { channel: "wechat" | "feishu" | DirectChannel; messageKey: string; account: BackgroundAccountBinding; message: WechatMessage | FeishuMessageEvent | DirectMessage };
 const inboxDir = (cwd: string) => path.join(getPinoryHostApi(pluginId, cwd).data.default!, "inbox");
 const inboundId = (channel: string, key: string) => createHash("sha256").update(`${channel}:${key}`).digest("hex");
 async function registerInbound(cwd: string, id: string, work: InboundWork) {
@@ -133,13 +135,25 @@ export async function runChannelInbound(request: ExtensionServerApiRequest) {
   const work = JSON.parse(readFileSync(file, "utf8")) as InboundWork;
   request.signal?.throwIfAborted();
   try {
-    const dir = work.channel === "wechat" ? wechatDataDir(cwd) : feishuDataDir(cwd);
+    const dir = channelApi(cwd).dataDir(cwd,pluginId,work.channel);
+    if (isDirectChannel(work.channel) && !inboundAccountMatches(cwd,work)) return;
     if (!channelApi(cwd).claimMessage(dir, work.messageKey)) return;
     const config = loadConfig(cwd);
     if (work.channel === "wechat") {
       const account = readAccount(dir);
       if (!account || (account.rawAccountId || account.accountId) !== work.account.accountId) throw new Error("Wechat account has changed");
       await handleWechatInboundMessage(cwd, account, config.wechat, work.message as WechatMessage, work.messageKey);
+    } else if (isDirectChannel(work.channel)) {
+      const id = work.channel, m = work.message as DirectMessage, c = config[id];
+      const participantId = `${work.account.accountId}:${m.user}`;
+      const reply = await channelApi(cwd).runReply({ cwd,channelId:id,participantId,prompt:m.text,sessionPrefix:id,
+        systemPrompt:`Reply to this ${id} direct message with plain text. This channel cannot deliver files.`,
+        timeoutMs:300000,workerEnv });
+      request.signal?.throwIfAborted();
+      if (!inboundAccountMatches(cwd,work)) return;
+      const text = [reply.text, reply.attachments.length ? "File delivery is unavailable on this channel." : ""].filter(Boolean).join("\n");
+      await sendDirect(id,c,m.chat,text);
+      channelApi(cwd).writeNotificationTarget(dir,{pluginId,channelId:id,targetId:m.chat,participantId,updatedAt:new Date().toISOString()});
     } else {
       if (config.feishu.appId !== work.account.accountId) throw new Error("Feishu account has changed");
       await handleFeishuInboundMessage(cwd, config.feishu, work.message as FeishuMessageEvent, work.messageKey);
@@ -151,6 +165,11 @@ export async function runChannelInbound(request: ExtensionServerApiRequest) {
   }
 }
 function inboundAccountMatches(cwd: string, work: InboundWork) {
+  if (isDirectChannel(work.channel)) {
+    const c = loadConfig(cwd)[work.channel], identity = directIdentity(cwd,work.channel,c);
+    return !!identity && ready(work.channel,c) && work.account?.namespace === work.channel && work.account.accountId === identity
+      && c.allowedUsers.includes((work.message as DirectMessage).user);
+  }
   if (work.channel === "wechat") {
     const account = readAccount(wechatDataDir(cwd));
     return Boolean(account && (account.rawAccountId || account.accountId) === work.account?.accountId
@@ -179,7 +198,8 @@ async function bindReceiver(cwd: string, namespace: string, accountId: string) {
 async function releaseReplacedAccounts(cwd: string, config: ChannelsConfig) {
   const account=readAccount(wechatDataDir(cwd));
   const expected=[...(account?[{namespace:`wechat:${new URL(account.baseUrl).host}`,accountId:account.rawAccountId||account.accountId}]:[]),
-    ...(config.feishu.appId?[{namespace:`feishu:${new URL(config.feishu.baseUrl).host}`,accountId:config.feishu.appId}]:[])];
+    ...(config.feishu.appId?[{namespace:`feishu:${new URL(config.feishu.baseUrl).host}`,accountId:config.feishu.appId}]:[]),
+    ...directChannels.filter(id=>ready(id,config[id])).map(id=>({namespace:id,accountId:directIdentity(cwd,id,config[id])}))];
   const kept: BackgroundAccountBinding[]=[];
   for(const binding of receiverBindings(cwd)) {
     if(expected.some(item=>item.namespace===binding.namespace&&item.accountId===binding.accountId)) kept.push(binding);
@@ -266,7 +286,8 @@ export async function startPiChannelsProject(request: { cwd: string }): Promise<
   if (isChannelReplyWorker()) return ["channel: worker mode"];
   const config = loadConfig(cwd);
   await releaseReplacedAccounts(cwd, config);
-  if (!(config.wechat.autoStart && readAccount(wechatDataDir(cwd))) && !(config.feishu.autoStart && hasFeishuCredentials(config.feishu))) return { idle: true };
+  if (!(config.wechat.autoStart && readAccount(wechatDataDir(cwd))) && !(config.feishu.autoStart && hasFeishuCredentials(config.feishu))
+    && !directChannels.some(id => ready(id,config[id]))) return { idle: true };
   channelApi(cwd).registerNotifyHandler({
     cwd,
     pluginId,
@@ -296,6 +317,10 @@ export async function stopPiChannelsProject(
 
 async function startChannelBackgroundServices(cwd: string, config: ChannelsConfig): Promise<string[]> {
   const starts = [
+    ...directChannels.filter(id => ready(id,config[id])).map(id => getPinoryHostApi(pluginId,cwd).background.startService({
+      cwd,pluginId,serviceId:`${id}-listener`,signature:createHash("sha256").update(JSON.stringify(config[id])).digest("hex"),
+      start: () => startDirectService(cwd,id,config[id])
+    })),
     ...(config.wechat.autoStart && readAccount(wechatDataDir(cwd)) ? [
     getPinoryHostApi(pluginId, cwd).background.startService({
       cwd,
@@ -364,6 +389,17 @@ async function sendProjectChannelNotification(
   if (targetChannelId === feishuChannelId) {
     deliveries.push(await sendFeishuNotification(cwd, config.feishu, text, target, attachments));
   }
+  if (isDirectChannel(targetChannelId)) {
+    const id = targetChannelId, c = config[id], account = directIdentity(cwd,id,c);
+    const last = channelApi(cwd).readNotificationTarget(channelApi(cwd).dataDir(cwd,pluginId,id));
+    const valid = account && ready(id,c) && isChannelTarget(target,id) && target.targetId === last?.targetId
+      && last.participantId === target.participantId && c.allowedUsers.some(user => `${account}:${user}` === target.participantId);
+    if (!valid || attachments?.length || !text.trim()) deliveries.push({channelId:id,status:"skipped",message:"An authorized text conversation is required"});
+    else {
+      try { await sendDirect(id,c,target.targetId,text); deliveries.push({channelId:id,status:"sent",targetId:target.targetId,message:"Sent"}); }
+      catch { deliveries.push({channelId:id,status:"error",message:`${id} delivery failed`}); }
+    }
+  }
   if (deliveries.length === 0) {
     return { delivered: false, message: `Unknown channel: ${channelId ?? ""}`, deliveries };
   }
@@ -378,6 +414,7 @@ async function sendProjectChannelNotification(
 }
 
 function normalizeNotificationChannelId(value: string | undefined): string {
+  if (value && isDirectChannel(value)) return value;
   if (value === wechatChannelId || value === feishuChannelId) return value;
   return "";
 }
@@ -1626,6 +1663,11 @@ export function loadConfig(cwd: string): ChannelsConfig {
   // that project's ID/secret with credentials inherited from a different account.
   for (const key of credentialKeys) feishu[key] = credentials[key];
   return {
+    // A bot credential and its allowed users are one security boundary. Never inherit the
+    // token from one layer and a list of callers from a different project or installation.
+    ...Object.fromEntries(directChannels.map(id => [id,directConfig(
+      [state.project,state.global,state.system].map(s=>s[id]).find(v=>isRecord(v) && Object.keys(v).length) as JsonRecord | undefined
+    )])) as Record<DirectChannel,DirectConfig>,
     wechat: normalizeWechatConfig({
       ...defaultWechatConfig,
       ...(isRecord(state.effective.wechat) ? state.effective.wechat : {})
@@ -1741,6 +1783,24 @@ function channelSessionStateKey(sessionPrefix: string, participantId: string): s
 
 function wechatDataDir(cwd: string): string {
   return channelApi(cwd).dataDir(cwd, pluginId, wechatChannelId);
+}
+
+function directIdentity(cwd: string,id: DirectChannel,c: DirectConfig): string | undefined {
+  const file = path.join(channelApi(cwd).dataDir(cwd,pluginId,id),"identity.json");
+  const identity = readSettings(file);
+  return identity.key === credentialsKey(c) && typeof identity.accountId === "string" ? identity.accountId : undefined;
+}
+
+async function startDirectService(cwd: string,id: DirectChannel,c: DirectConfig): Promise<BackgroundServiceHandle> {
+  const accountId = await identify(id,c);
+  const binding = await bindReceiver(cwd,id,accountId);
+  const dir = channelApi(cwd).dataDir(cwd,pluginId,id);
+  mkdirSync(dir,{recursive:true});
+  writeFileSync(path.join(dir,"identity.json"),JSON.stringify({accountId,key:credentialsKey(c)}));
+  const stop = await listenDirect(id,c,accountId,path.join(dir,`${inboundId(id,accountId)}.offset`),
+    m => queueInbound(cwd,{channel:id,messageKey:inboundId(accountId,m.id),account:binding,message:m}),
+    message => channelApi(cwd).appendRun(dir,{status:"error",channel:id,message}));
+  return {status:`${id} listener running`,stop};
 }
 
 function feishuDataDir(cwd: string): string {

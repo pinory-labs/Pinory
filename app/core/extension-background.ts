@@ -93,6 +93,15 @@ async function execute(work: StoredBackgroundExecution, signal: AbortSignal): Pr
     ...(work.continuation ? { continuation: work.continuation } : {})
   };
   const context = { projectDir: work.projectDir, background: true, signal, taskId: work.executionId };
+  // Registration only rebuilds the local schedule. Gate the actual network job
+  // before handing it to a potentially already-running package process.
+  if (!work.registration && service.network === "allow") {
+    const { authorizeNonInteractiveExecution } = await import("./execution-policy.ts");
+    await authorizeNonInteractiveExecution({ ...context, capability:"network-access",source:work.extensionKind,
+      extensionId:work.extensionId,extensionKind:work.extensionKind,operation:`${work.extensionKind}.service.network`,
+      chain:[{kind:"project",id:work.projectDir},{kind:work.extensionKind,id:work.extensionId,label:resource.manifest.name}],
+      resourceKind:work.extensionKind,resource:`${work.extensionId}:${work.serviceId}` });
+  }
   if (service.api) {
     const api = resource.manifest.serverApis[service.api]!;
     const response = await fetchExtensionModule({ ...work, entry: join(work.packagePath, api.entry), handler: api.handler, apiId: service.api,
@@ -119,10 +128,11 @@ async function enqueueExtensionRegistration(owner: Owner): Promise<void> {
   if (!existsSync(owner.projectDir)) return;
   const resource = resourceFor(owner);
   if (!resource?.enabled || resource.error || !extensionBackgroundEnabled(owner)) return;
+  const revision = extensionRevision(resource.path);
   for (const [serviceId, service] of Object.entries(resource.manifest.projectServices)) {
     if (service.mode !== "scheduled") continue;
     const key = JSON.stringify(["registration", pathKey(owner.projectDir), owner.extensionKind, owner.extensionId, serviceId]);
-    const previous = await current(owner.projectDir).storage.call("get", key), revision = extensionRevision(resource.path);
+    const previous = await current(owner.projectDir).storage.call("get", key);
     if (operation.cancelled) return;
     if (previous && previous.revision === revision && pathKey(previous.packagePath) === pathKey(resource.path)) continue;
     await current(owner.projectDir).upsert({ ...owner, key, projectKey: pathKey(owner.projectDir), packagePath: resource.path, revision,

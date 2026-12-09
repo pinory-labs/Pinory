@@ -4,7 +4,7 @@ import type { ExtensionDataScope } from "../../shared/extension-scope.ts";
 import type { MediaTaskSummary } from "../../shared/media-task-summary";
 import type { ProjectAgent, WorkspaceShellPolicy } from "../../shared/agents.ts";
 
-export type SettingsPageKey = "modelManager" | "skillManager" | "account" | "appearance" | "agent" | "applications" | "permissions";
+export type SettingsPageKey = "modelManager" | "skillManager" | "account" | "appearance" | "agent" | "applications" | "permissions" | "projectStorage";
 
 export type DialogKey =
   | "newSession"
@@ -19,6 +19,8 @@ export type Project = {
   name: string;
   path: string;
   summary: string;
+  executionMode?: ExecutionMode;
+  managedStorage?: true;
 };
 
 export type Session = {
@@ -63,6 +65,8 @@ export type GitReviewFile = {
 };
 
 export type TurnReviewFile = {
+  undoToken?:string;
+  undone?:boolean;
   path: string;
   operation: "edited" | "written" | "mixed";
   additions: number;
@@ -84,7 +88,6 @@ export type GitReviewSummary = {
   files: GitReviewFile[];
   additions: number;
   deletions: number;
-  turn: TurnReviewSummary;
   error?: string;
 };
 
@@ -125,6 +128,7 @@ export type McpWorker = {
 };
 
 export type PluginManifest = {
+  displayLocales?: import("../../shared/extension-display.ts").DisplayLocales;
   id: string;
   dataScopes?: ExtensionDataScope[];
   name?: string;
@@ -388,7 +392,7 @@ export type ModelConfigModel = {
 };
 
 export type ModelConfigProvider = {
-  source?: "system" | "global" | "project";
+  source?: "system" | "global" | "project" | "account";
   profile?: string;
   name: string;
   displayName: string;
@@ -541,11 +545,6 @@ export type SessionStats = {
     usedTokens?: number;
     maxTokens?: number;
   };
-};
-
-export type ThinkingLevel = {
-  id: ThinkingLevelId;
-  label: string;
 };
 
 export type AgentHealth = {

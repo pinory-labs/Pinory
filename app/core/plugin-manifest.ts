@@ -22,6 +22,7 @@ import { readSecretAction, readSecretRef } from "./secret-ref.ts";
 import { configDefaults as readPluginConfigDefaults, diffConfig as diffJsonConfig, mergeConfig as deepMergeJson, readConfigHints as readUiHints, readConfigPanel as readPluginConfigPanel, readExtensionConfigState, setExtensionEntry, extensionEntry, readSettingsRecord } from "./extension-settings.ts";
 import { normalizeExtensionDataScopes } from "../shared/extension-scope.ts";
 import { readJsonFile, writeJsonAtomic } from "./json-file.ts";
+import { installedRequirements } from './platform/execution.ts';
 
 export { readSettingsRecord } from "./extension-settings.ts";
 
@@ -59,6 +60,7 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
   const manifestPath = join(rootPath, kind === "app" ? "app.json" : "plugin.json");
   const serverApis = readServerApis(raw.serverApis, kind);
   const manifest: UiExtensionManifest = {
+      executionRequirements: installedRequirements(rootPath),
       id,
       name: readNonEmptyString(raw.name),
       description: readNonEmptyString(raw.description),
@@ -251,9 +253,9 @@ export function isExtensionAllowedByPluginSettings(cwd: string, agentDirPath: st
   return state.loadEnabled;
 }
 
-export function readPluginEnableState(cwd: string, agentDirPath: string, pluginId: string): PluginEnableState {
-  const globalEnabled = readPluginEnabled(readSettingsRecord(join(agentDirPath, "settings.json")), pluginId);
-  const projectEnabled = readPluginEnabled(readSettingsRecord(join(cwd, ".pi", "settings.json")), pluginId);
+export function readPluginEnableState(cwd: string, agentDirPath: string, pluginId: string, documents?: import("./extension-settings.ts").ExtensionSettingsDocuments): PluginEnableState {
+  const globalEnabled = readPluginEnabled(documents?.global ?? readSettingsRecord(join(agentDirPath, "settings.json")), pluginId);
+  const projectEnabled = readPluginEnabled(documents?.project ?? readSettingsRecord(join(cwd, ".pi", "settings.json")), pluginId);
   const loadEnabled = projectEnabled !== undefined ? projectEnabled : globalEnabled === true;
   return {
     globalEnabled: globalEnabled === true,
@@ -541,7 +543,9 @@ function readMcpServerConfig(raw: SettingsRecord, kind: "app" | "plugin"): UiMcp
   }
   if (raw.entry !== undefined) {
     if (transport !== "streamable-http" || protocolVersion !== "2026-07-28" || !readNonEmptyString(raw.entry) || !readNonEmptyString(raw.handler) || raw.url || raw.command) throw new Error("Package MCP handler requires 2026-07-28 Streamable HTTP, entry and handler");
+    if (raw.requiresProjectHost !== undefined && typeof raw.requiresProjectHost !== "boolean") throw new Error("Invalid MCP requiresProjectHost");
     return { transport, protocolVersion: protocolVersion as UiMcpServerConfig["protocolVersion"], entry: String(raw.entry), handler: String(raw.handler),
+      ...(raw.requiresProjectHost === true ? { requiresProjectHost: true } : {}),
       connectionTimeoutMs: readMcpTimeoutMs(raw.connectionTimeoutMs), requestTimeoutMs: readMcpTimeoutMs(raw.requestTimeoutMs),
       toolTimeouts: readMcpTimeoutRecord(raw.toolTimeouts), tools: readMcpTools(raw.tools), toolLoading: readMcpToolLoading(raw.toolLoading) };
   }

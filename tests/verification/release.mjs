@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, readdirSync, existsSync, symlinkSync } from "node:fs
 import { basename, join, resolve } from "node:path";
 import { build } from "esbuild";
 import { build as buildUi } from "vite";
-import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
+import { compressedWorkspaceAssets, hostUiBuildOptions, hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 
 export async function verificationRelease(directory) {
   const source = resolve(import.meta.dirname, "../..");
@@ -24,8 +24,8 @@ export async function verificationRelease(directory) {
   await build({ ...options, entryPoints: entries, outdir: join(directory, "build") });
   await build({ ...options, entryPoints: { "security-worker": join(source, "app/core/security/worker-entry.ts"), "file-protocol-service": join(source, 'app/core/system/file-protocol-service.ts') },
     splitting: true, outExtension: { ".js": ".mjs" }, chunkNames: "worker-[name]-[hash]", outdir: join(directory, "build/server") });
-  await buildUi({ configFile: false, root: source, plugins: hostUiPlugins(), logLevel: "warn",
-    build: { outDir: join(directory, "dist"), emptyOutDir: true } });
+  await buildUi({ configFile: false, root: source, plugins: [...hostUiPlugins(), compressedWorkspaceAssets], logLevel: "warn",
+    build: { ...hostUiBuildOptions(source), outDir: join(directory, "dist"), emptyOutDir: true } });
   for (const entry of readdirSync(join(source, 'resources/apps'), { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const ui=join(source,'resources/apps',entry.name,'ui'), config=join(ui,'vite.config.ts');

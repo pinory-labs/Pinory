@@ -8,7 +8,11 @@ import { DatabaseSync } from 'node:sqlite';
 
 const root = mkdtempSync(join(tmpdir(), 'pinory-bg-integration-'));
 process.env.PINORY_HOME = join(root, 'home');
-after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+after(async () => {
+  const { closeControlPlane } = await import('./control-plane/index.ts');
+  closeControlPlane();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 test('real scheduled module serves two projects with isolated identity, locks and no MCP', { timeout: 30000 }, async () => {
   const pkg = join(root, 'home/.pi/apps/bg-fixture'); mkdirSync(pkg, { recursive: true });
@@ -60,7 +64,7 @@ test('real scheduled module serves two projects with isolated identity, locks an
 
 test('published scheduled plugin example registers, executes and cancels without any MCP connection', { timeout: 20000 }, async () => {
   const projectDir = join(root, 'example'), packagePath = join(projectDir, '.pi/extensions/scheduled-example');
-  cpSync(new URL('../../docs/examples/scheduled-plugin/', import.meta.url), packagePath, { recursive: true });
+  cpSync(new URL('../../docs/public/examples/scheduled-plugin/', import.meta.url), packagePath, { recursive: true });
   writeFileSync(join(projectDir, '.pi/settings.json'), JSON.stringify({
     plugins: { entries: { 'scheduled-example': { enabled: true, backgroundEnabled: true, config: { intervalSeconds: 1 } } } } }));
   const { writeProjectRuntimeSettings } = await import('./project-settings.ts');
@@ -82,7 +86,7 @@ test('published scheduled plugin example registers, executes and cancels without
 
 test('removing a project during registration leaves no resurrected plan or repair', { timeout: 20000 }, async t => {
   const projectDir=join(root,'registration-race'),packagePath=join(projectDir,'.pi/extensions/scheduled-example');
-  cpSync(new URL('../../docs/examples/scheduled-plugin/',import.meta.url),packagePath,{recursive:true});
+  cpSync(new URL('../../docs/public/examples/scheduled-plugin/',import.meta.url),packagePath,{recursive:true});
   const {writeProjectRuntimeSettings}=await import('./project-settings.ts');
   writeProjectRuntimeSettings(projectDir,{approvalMode:'trusted',executionMode:'host-unrestricted'});
   writeFileSync(join(projectDir,'.pi/settings.json'),JSON.stringify({plugins:{entries:{'scheduled-example':{enabled:true,backgroundEnabled:true}}}}));

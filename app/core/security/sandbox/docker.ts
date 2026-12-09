@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 import { join, resolve } from "node:path";
 import type { ExecutionConstraints } from "../types.ts";
 import { DEFAULT_SUPERVISOR_IMAGE, effectiveRunnerConfig } from "../runner-config.ts";
@@ -9,8 +10,8 @@ import { RunnerUnavailableError, type SandboxAdapter, type SandboxStartContext }
 import { startManagedProcess, createProcessGroupControl, combineControls } from "./process.ts";
 import { containerInvocation, isContainerEngineUnavailable, resolveContainerEngine, pathInWsl, type ContainerEngine } from "./container-engine.ts";
 import { projectContainers, projectExtensionDataVolumeName, PROJECT_CONTAINER_READY_FILE } from "./project-containers.ts";
-import { containerTaskSupervisor, containerTaskCleanup } from "./task-supervisor.ts";
-import { extensionDataVolumeRoot } from "./extension-data-storage.ts";
+import { containerTaskSupervisor, containerTaskCleanup, supervisorControlRoot, supervisorSharedMemoryRoot } from "./task-supervisor.ts";
+import { extensionDataVolumeRoot, extensionDependencyTargetRoot } from "./extension-data-storage.ts";
 import { extensionDependencyStorage } from "./filesystem-capabilities.ts";
 import { ExecutionPathMapper } from "../../../../resources/extension-runtime/execution-paths.mjs";
 import { runtimeExecutableTarget, runtimeExecutablePath, runtimeVersions } from "../../../../resources/extension-runtime/runtime-manager.mjs";
@@ -22,6 +23,8 @@ import { createSupervisorPolicy, encodeSupervisorInput } from "./supervisor-poli
 import { invalidateWslEngine } from "./wsl-engine.ts";
 import { DockerNativeSources } from '../../system/docker-native-sources.ts';
 import { nativeSourceOwnerPath } from '../../system/native-source-view.ts';
+import { assertDetachedWorkspace, botContainerCpuCores, botContainerSourcePath, botSourceDependencyVolumeRoot, botWorkspaceRoot, botWorkspaceStagingTarget } from './task-workspace.ts';
+import { botRetainedFilesTarget } from '../../bots/storage-paths.ts';
 
 export const resolveContainerRuntime = resolveContainerEngine;
 /** Image contract required by the in-container Supervisor architecture. */
@@ -32,6 +35,10 @@ export const SUPERVISOR_IMAGE_VERSION = "5";
 // container's overall memory budget. Increase the demand-allocated limit as a
 // common container default, not a browser-specific exception.
 export const DEFAULT_CONTAINER_SHARED_MEMORY_BYTES = 512 * 1024 * 1024;
+// WSL launches this through Windows CreateProcess. Keep the trusted script
+// well below its command-line limit, independent of TS transpiler output.
+const supervisorBootstrap = "eval(require('node:zlib').inflateRawSync(Buffer.from(process.argv.splice(1,1)[0],'base64')).toString('utf8'))";
+const supervisorPayload = deflateRawSync(containerTaskSupervisor).toString("base64");
 function containerRuntime(language: "node" | "python") {
   const installed = resolveRuntimeInstallation(runtimeDir, language, "linux", process.arch);
   const version = installed?.version ?? runtimeVersions[language];
@@ -39,9 +46,11 @@ function containerRuntime(language: "node" | "python") {
     executable: installed?.executable ?? runtimeExecutablePath({ runtime: runtimeDir }, language, version, "linux", process.arch),
     target: runtimeExecutableTarget(language, version, "linux", process.arch) };
 }
-function hostDockerSource(source: string): string {
+function hostDockerSourceMapper(): (source: string) => string {
   let data = process.env.PINORY_HOST_DATA_DIR, runtime = process.env.PINORY_HOST_RUNTIME_DIR;
-  if ((!data || !runtime) && process.env.HOSTNAME) {
+  // The deployment entrypoint supplies these paths. Only a containerized
+  // host may need the fallback; a native Linux hostname is not a container.
+  if ((!data || !runtime) && process.env.HOSTNAME && existsSync("/.dockerenv")) {
     try {
       const mounts = JSON.parse(execFileSync("docker", ["inspect", process.env.HOSTNAME], { encoding: "utf8", timeout: 5000 }))[0]?.Mounts ?? [];
       data ||= mounts.find((item: { Destination?: string }) => item.Destination === "/data")?.Source;
@@ -57,7 +66,8 @@ function hostDockerSource(source: string): string {
     ...(appMirror ? [{ source: "/app", target: appMirror }] : []),
     ...(data ? [{ source: "/data", target: data }] : [])
   ];
-  return new ExecutionPathMapper("mapped", mappings).mapPath(source, "host", "execution") ?? source;
+  const mapper = new ExecutionPathMapper("mapped", mappings);
+  return source => mapper.mapPath(source, "host", "execution") ?? source;
 }
 
 function assertDockerMountSource(source: string): void {
@@ -95,34 +105,31 @@ export function ensureContainerImage(runtime: ContainerEngine, image: string, ru
   const previous = imagePreparations.get(key);
   if (previous) return previous;
   const preparation = (async () => {
-    const inspect = await run(runtime, ["image", "inspect", image], 15000);
-    let needsPreparation = inspect.code !== 0;
+    const inspect = await inspectSupervisorImage(runtime, image, run);
+    if (inspect.timedOut) throw new RunnerUnavailableError("container", "检查隔离镜像超时");
     if (inspect.code === 0) {
-      const label = await inspectSupervisorLabel(runtime, image, run);
-      if (label === SUPERVISOR_IMAGE_VERSION) return;
+      if (inspect.stdout?.trim() === SUPERVISOR_IMAGE_VERSION) return;
       if (image !== DEFAULT_SUPERVISOR_IMAGE)
         throw new RunnerUnavailableError("container", `隔离镜像缺少 Pinory Supervisor v${SUPERVISOR_IMAGE_VERSION} 合同，请配置正确的镜像`);
-      needsPreparation = true;
-    } else if (inspect.timedOut) {
-      throw new RunnerUnavailableError("container", "检查隔离镜像超时");
     } else if (!isMissingImage(inspect.stderr)) {
       throw new RunnerUnavailableError("container", "无法检查隔离镜像：" + inspect.stderr.trim());
     }
 
-    if (needsPreparation && image === DEFAULT_SUPERVISOR_IMAGE) {
+    if (image === DEFAULT_SUPERVISOR_IMAGE) {
       const context = runtime.distribution ? await pathInWsl(projectRoot, runtime.distribution) : projectRoot;
       const dockerfile = `${context}/docker/security-runner.Dockerfile`;
       const build = await run(runtime, ["build", ...runnerImageBuildArguments(), "-f", dockerfile, "-t", image, context], 1200000);
       if (build.code !== 0 || build.timedOut)
         throw new RunnerUnavailableError("container", "Pinory 隔离镜像自动构建失败：" + build.stderr.trim());
-    } else if (needsPreparation) {
+    } else {
       const pull = await run(runtime, ["pull", image], 600000);
       if (pull.code !== 0 || pull.timedOut)
         throw new RunnerUnavailableError("container", "自定义隔离镜像拉取失败：" + pull.stderr.trim());
     }
 
-    const preparedLabel = await inspectSupervisorLabel(runtime, image, run);
-    if (preparedLabel !== SUPERVISOR_IMAGE_VERSION)
+    const prepared = await inspectSupervisorImage(runtime, image, run);
+    if (prepared.timedOut) throw new RunnerUnavailableError("container", "检查隔离镜像版本超时");
+    if (prepared.code !== 0 || prepared.stdout?.trim() !== SUPERVISOR_IMAGE_VERSION)
       throw new RunnerUnavailableError("container", `准备后的隔离镜像未提供 Pinory Supervisor v${SUPERVISOR_IMAGE_VERSION} 合同`);
   })();
   imagePreparations.set(key, preparation);
@@ -134,10 +141,8 @@ export function invalidateContainerImage(runtime: ContainerEngine, image: string
   imagePreparations.delete(JSON.stringify([runtime.name, runtime.executable, runtime.distribution ?? "", image]));
 }
 
-async function inspectSupervisorLabel(runtime: ContainerEngine, image: string, run: RunContainerCommand): Promise<string | undefined> {
-  const result = await run(runtime, ["image", "inspect", "--format", `{{index .Config.Labels "${SUPERVISOR_IMAGE_LABEL}"}}`, image], 15000);
-  if (result.timedOut) throw new RunnerUnavailableError("container", "检查隔离镜像版本超时");
-  return result.code === 0 ? result.stdout?.trim() || undefined : undefined;
+function inspectSupervisorImage(runtime: ContainerEngine, image: string, run: RunContainerCommand) {
+  return run(runtime, ["image", "inspect", "--format", `{{index .Config.Labels "${SUPERVISOR_IMAGE_LABEL}"}}`, image], 15000);
 }
 
 function isMissingImage(stderr: string): boolean {
@@ -166,6 +171,7 @@ export const dockerAdapter: SandboxAdapter = {
   start: async context => {
     let engine: ContainerEngine | undefined, image: string | undefined;
     try {
+    assertDetachedWorkspace(context);
     engine = process.platform === "win32"
       ? await (await import("./wsl-engine.ts")).prepareWslEngine()
       : resolveContainerRuntime();
@@ -186,23 +192,38 @@ export const dockerAdapter: SandboxAdapter = {
     // view does not rebuild the project container or affect other tasks.
     const policy = createSupervisorPolicy({ ...context, executable: command.task[0]!, arguments: command.task.slice(1),
       cwd: command.workdir, projectDir: command.project, projectTarget: "/workspace",
-      writableMounts: [{ source: command.project, target: "/workspace" }, ...(context.writableMounts ?? [])],
+      writableMounts: context.workspace ? [] : [{ source: command.project, target: "/workspace" }, ...(context.writableMounts ?? [])],
       env: containerTaskEnvironment(context.env),
       },
-      { mountSource: mount => containerSourcePath(mount.source, command.project), dnsServers: effectiveRunnerConfig().dnsServers });
+      { mountSource: mount => context.workspace
+        ? botContainerSourcePath(mount.source, context.workspace.sourceProject)
+        : containerSourcePath(mount.source, command.project), dnsServers: effectiveRunnerConfig().dnsServers });
+    if (command.supervisorUser !== command.user) policy.taskUser = command.user;
+    if (context.workspace && process.env.PINORY_TRACE_BOT_STARTUP === "1") {
+      policy.traceStartup = true;
+      policy.env.PINORY_TRACE_BOT_STARTUP = "1";
+    }
+    const sourceVolume = context.workspace
+      ? extensionDependencyStorage(context.workspace.sourceProject) === "private-linux-volume"
+        ? { project: context.workspace.sourceProject, target: botSourceDependencyVolumeRoot, readOnly: true }
+        : null
+      : undefined;
     const lease = await projectContainers.acquire(command.project, command.runtime, command.specification, context.signal,
-      context.persistentService ? "service" : "task");
+      context.persistentService ? "service" : "task",
+      { dependencyVolume: sourceVolume, fixedResourceLimits: Boolean(context.workspace),sourceProject:context.workspace?.sourceProject });
     const task = randomUUID();
     const nativeSources = context.persistentService ? new DockerNativeSources({ engine: command.runtime, container: lease.name,
-      node: containerNodeRuntime().target, image: image!, owner: task, hostPath: hostDockerSource,
+      node: containerNodeRuntime().target, image: image!, owner: task, hostPath: hostDockerSourceMapper(),
       stop: async () => { await execution.terminate(); } }) : undefined;
     if (nativeSources) policy.nativeSourceOwner = task;
+    const checkpointPython = Object.keys(context.workspace?.retainedStorage?.keys ?? {}).length ? containerPythonRuntime() : undefined;
     const invocation = await containerInvocation(command.runtime, ["exec", "--interactive", "--workdir", "/workspace",
-      "--user", command.user, lease.name, containerNodeRuntime().target,
-      "-e", containerTaskSupervisor, task]);
+      "--user", command.supervisorUser, lease.name, containerNodeRuntime().target,
+      "-e", supervisorBootstrap, supervisorPayload, task, ...(checkpointPython ?
+        [existsSync(checkpointPython.executable) ? checkpointPython.target : "/usr/bin/python3"] : [])]);
     const cleanup = async () => {
       const usedNativeView = nativeSources?.beginClose();
-      const result = await runContainerCommand(command.runtime, ["exec", "--user", command.user, lease.name,
+      const result = await runContainerCommand(command.runtime, ["exec", "--user", command.supervisorUser, lease.name,
         containerNodeRuntime().target, "-e", containerTaskCleanup, task,
         ...(nativeSources && !usedNativeView ? ['empty-native-owner'] : [])], 10000);
       let containerStopped = false;
@@ -244,7 +265,8 @@ export function isContainerImageUnavailable(error: unknown): boolean {
   return /no such image|image .*(?:not found|does not exist)|unable to find image .* locally/i.test(message);
 }
 
-export function prepareContainerCommand(request: SandboxStartContext, cwd: string | undefined, constraints: ExecutionConstraints, runtimeOverride?: ContainerEngine): { runtime: ContainerEngine; project: string; specification: string[]; workdir: string; user: string; task: string[] } {
+export function prepareContainerCommand(request: SandboxStartContext, cwd: string | undefined, constraints: ExecutionConstraints, runtimeOverride?: ContainerEngine): { runtime: ContainerEngine; project: string; specification: string[]; workdir: string; user: string; supervisorUser: string; task: string[] } {
+  assertDetachedWorkspace(request);
   const runtime = runtimeOverride ?? resolveContainerRuntime(), image = resolveContainerImage(constraints);
   if (!runtime) throw new RunnerUnavailableError("container", "找不到可用的容器引擎，请准备环境");
   if (!image) throw new RunnerUnavailableError("container", "未配置容器镜像");
@@ -257,11 +279,17 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
   if (config.network.toLowerCase() === "host") throw new RunnerUnavailableError("container", "隔离项目不能使用宿主网络，请选择 bridge 或项目专用网络");
   if (config.network.toLowerCase() === "none" && constraints.network === "allow")
     throw new RunnerUnavailableError("container", "容器网络设为 none，无法为联网任务提供网络");
-  const rootSupervisor = user.split(":", 1)[0] === "0";
+  // The detached supervisor opens the owner's approved handles and can
+  // assemble the work overlay. The Bot still runs as the ordinary task uid.
+  const supervisorUser = request.workspace ? "0:0" : user;
+  const rootSupervisor = supervisorUser.split(":", 1)[0] === "0";
   // CHOWN lets the trusted init own the private volume parent before chmod;
   // root without FOWNER cannot chmod a directory owned by another UID.
   const args = ["--init", "--pull=never", "--read-only", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=SYS_ADMIN", "--device=/dev/fuse",
-    ...(rootSupervisor ? ["--cap-add=NET_ADMIN", "--cap-add=SETPCAP"] : []), "--security-opt=no-new-privileges",
+    ...(rootSupervisor ? ["--cap-add=NET_ADMIN", "--cap-add=SETPCAP"] : []),
+    ...(rootSupervisor && request.workspace ? ["--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER"] : []),
+    ...(rootSupervisor && supervisorUser !== user ? ["--cap-add=SETUID", "--cap-add=SETGID"] : []),
+    "--security-opt=no-new-privileges",
     // Bubblewrap is the trusted in-container Supervisor. Docker's default
     // seccomp profile blocks the namespace syscalls it must use; the outer
     // trusted management layer owns these capabilities; every task drops them.
@@ -272,22 +300,48 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
     "--security-opt=apparmor=unconfined",
     // Project ceilings stay fixed for the lifetime of the environment. Per
     // task limits belong to the Supervisor policy and do not rebuild Docker.
+    // Linux counts threads as PIDs. Chromium and the task worker share this
+    // budget, so the Bot pool needs the same thread ceiling as project runners.
     "--pids-limit", "1024",
-    "--shm-size", String(DEFAULT_CONTAINER_SHARED_MEMORY_BYTES),
-    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev", "--user", "0:0",
+    ...(request.workspace ? ["--memory", "768m", "--memory-swap", "768m", "--cpus", String(botContainerCpuCores)] : []),
+    "--shm-size", String(request.workspace ? 32 * 1024 * 1024 : DEFAULT_CONTAINER_SHARED_MEMORY_BYTES),
+    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev",
+    "--tmpfs", `${extensionDependencyTargetRoot}:ro,nosuid,nodev,size=64k`, "--user", "0:0",
     // The configured project network is infrastructure. Per-task allow/deny
     // is enforced in bubblewrap and therefore does not replace this container.
-    "--network", config.network];
+    "--network", request.workspace ? "none" : config.network];
   const mounts = new Map<string, { source: string; readonly: boolean }>();
-  mounts.set("/workspace", { source: workspaceRoot, readonly: false });
-  for (const mount of fixedProjectMounts(workspaceRoot)) mounts.set(mount.target, { source: mount.source, readonly: mount.readonly });
+  if (request.workspace) {
+    mounts.set(botWorkspaceStagingTarget, { source: botWorkspaceRoot, readonly: true });
+    if (request.workspace.retainedStorage)
+      mounts.set(botRetainedFilesTarget, { source: request.workspace.retainedStorage.root, readonly: true });
+    mounts.set('/pinory/bot-source-project', { source: request.workspace.sourceProject, readonly: true });
+    mounts.set('/pinory/global-agent', { source: agentDir, readonly: true });
+    mounts.set('/pinory/resources', { source: resourcesDir, readonly: true });
+    // Only managed program directories. Do not bind runtime/Temp or an
+    // arbitrary sibling folder on the host.
+    for (const component of ["node", "python", "dotnet", "dotnet-aspnetcore", "dotnet-sdk", "go", "rust", "commands"]) {
+      const source = join(runtimeDir, component);
+      if (existsSync(source)) mounts.set('/pinory/runtime/' + component, { source, readonly: true });
+    }
+  } else {
+    for (const mount of fixedProjectMounts(workspaceRoot)) mounts.set(mount.target, { source: mount.source, readonly: mount.readonly });
+  }
   // Task mounts must come from fixed roots; the request cannot add Docker binds.
   for (const entries of [request.readOnlyMounts ?? [], request.writableMounts ?? []]) {
     for (const mount of entries) {
-      if (mount.source.includes(",") || mount.target.includes(",") || !isAllowedContainerMountTarget(mount.target, mount.source, projectDir ?? workspaceRoot))
+      const detachedMount = request.workspace?.sourceMounts.some(source =>
+        source.target === mount.target && resolve(source.source) === resolve(mount.source));
+      const invalid = mount.source.includes(",") || mount.target.includes(",") ||
+        (request.workspace
+          ? !detachedMount || (request.writableMounts ?? []).includes(mount)
+          : !isAllowedContainerMountTarget(mount.target, mount.source, projectDir ?? workspaceRoot));
+      if (invalid)
         throw new RunnerUnavailableError("container", "无效的容器挂载");
       assertDockerMountSource(mount.source);
-      containerSourcePath(mount.source, projectDir ?? workspaceRoot);
+      request.workspace
+        ? botContainerSourcePath(mount.source, request.workspace.sourceProject)
+        : containerSourcePath(mount.source, projectDir ?? workspaceRoot);
     }
   }
   const taskMounts = [...(request.readOnlyMounts ?? []), ...(request.writableMounts ?? [])]
@@ -299,10 +353,11 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
     { source: workspaceRoot, target: "/workspace" },
     ...taskMounts.map(([target, mount]) => ({ source: mount.source, target }))
   ]);
-  const workdir = cwdMapper.mapPath(executionCwd, "either", "execution");
+  const workdir = request.workspace ? '/workspace' : cwdMapper.mapPath(executionCwd, "either", "execution");
   if (!workdir) throw new RunnerUnavailableError("container", "执行目录不在项目或已授权挂载内");
   // Only project-owned and explicitly required runtime resources become
   // Docker binds. Per-task grants may select from these roots, not the host.
+  const hostDockerSource = hostDockerSourceMapper();
   for (const [target, mount] of [...mounts].sort(([a], [b]) => a.localeCompare(b))) {
     const dockerSource = hostDockerSource(mount.source);
     assertDockerMountSource(dockerSource);
@@ -310,18 +365,21 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
       && resolve(source.source, target.slice(parent.length + 1)) === resolve(mount.source));
     if (!redundant) args.push("--mount", "type=bind,source=" + dockerSource + ",target=" + target + (mount.readonly ? ",readonly" : ""));
   }
-  const extensionDataRoots = [projectDir ?? workspaceRoot, join(agentDir, "data"), runtimeDir].filter(existsSync);
-  const privateDependencyVolume = extensionDataRoots.some(root => extensionDependencyStorage(root) === "private-linux-volume");
+  const privateDependencyVolume = !request.workspace && (extensionDependencyStorage(workspaceRoot) === "private-linux-volume"
+    || existsSync(runtimeDir) && extensionDependencyStorage(runtimeDir) === "private-linux-volume");
   if (privateDependencyVolume)
     args.push("--mount", `type=volume,source=${projectExtensionDataVolumeName(projectDir ?? workspaceRoot)},target=${extensionDataVolumeRoot}`);
   // Init owns permissions once per start, before publishing readiness. Only
   // the parent changes; extension subtrees and their files are never scanned.
   // Every task still sees only its authorized subtree, with no init capability.
   args.push("--entrypoint", "/bin/sh", image, "-ec", (privateDependencyVolume ? `chown 0:0 ${extensionDataVolumeRoot}; chmod 1777 ${extensionDataVolumeRoot}; ` : '')
+    // Root and non-root Supervisors can coexist, without either taking over
+    // the directory that holds their records and their private memory mounts.
+    + `mkdir -m 1777 ${supervisorControlRoot} ${supervisorSharedMemoryRoot}; `
     + "mkdir -m 1777 /tmp/pinory-native-owners; mount --bind /tmp/pinory-native-owners /tmp/pinory-native-owners; mount --make-rshared /tmp/pinory-native-owners; "
     + `touch ${PROJECT_CONTAINER_READY_FILE}; trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done`);
   const task = request.shell ? ["/bin/sh", "-c", [request.executable, ...(request.arguments ?? []).map(shellQuote)].join(" ")] : [request.executable, ...(request.arguments ?? [])];
-  return { runtime, project: projectDir ?? workspaceRoot, specification: args, workdir, user, task };
+  return { runtime, project: projectDir ?? workspaceRoot, specification: args, workdir, user, supervisorUser, task };
 }
 
 

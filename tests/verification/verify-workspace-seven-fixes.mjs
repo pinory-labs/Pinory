@@ -16,7 +16,7 @@ import {isolatedEnvironment,verificationTemp,verificationBrowserLaunchOptions} f
 import {projectAgentState,writeAgentTask,indexAgentSession,closeAgentStates} from '../../app/core/agent-state.ts';
 
 const root=mkdtempSync(join(verificationTemp(),'pinory-seven-ui-')),env=isolatedEnvironment(root),project=join(root,'project');
-const reports=resolve(process.env.PINORY_SCREENSHOT_DIR || 'docs/research/verification/assets/ui-interaction-2026-11-10/workspace');
+const reports=resolve(process.env.PINORY_SCREENSHOT_DIR || 'reports/verification/workspace');
 mkdirSync(project);mkdirSync(reports,{recursive:true});
 provisionProjects(env.PINORY_HOME,[{id:'seven-ui',name:'临时界面验证',path:project,summary:'',executionMode:'host-unrestricted'}]);
 mkdirSync(join(env.PINORY_HOME,'.pi'),{recursive:true});

@@ -1,4 +1,5 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { chatProtocolDefaults, resolveChatRequestHeaders } from "../shared/chat-protocol-defaults.ts";
 import { resolveModelConnection } from '../shared/model-connections.ts';
 import { resolveTemplateConfigValue, strictToolCompatKey, supportedApis } from "./model-config-values.ts";
@@ -11,6 +12,7 @@ export type TestProviderModelInput = {
   provider: string;
   baseUrl: string;
   apiKey: string;
+  literalCredential?: boolean;
   modelId: string;
   api: string;
   authHeader: boolean;
@@ -31,13 +33,32 @@ export type TestProviderModelResult = {
 
 export async function testProviderModel(input: TestProviderModelInput): Promise<TestProviderModelResult> {
   const baseUrl = input.baseUrl.trim().replace(/\/+$/, "");
-  const apiKey = resolveTemplateConfigValue(input.apiKey.trim());
+  const apiKey = input.literalCredential ? input.apiKey.trim() : resolveTemplateConfigValue(input.apiKey.trim());
   const modelId = input.modelId.trim();
   const api = input.api.trim();
   if (!baseUrl) throw new Error("baseUrl 不能为空");
   if (!modelId) throw new Error("模型 ID 不能为空");
   if (!supportedApis.has(api)) throw new Error(`api 必须是 ${Array.from(supportedApis).join(" / ")}`);
 
+  const compat = buildModelTestCompat(input);
+  const model = {
+    id: modelId, name: modelId, api: api as Api, provider: input.provider.trim() || "pinory-model-test",
+    baseUrl, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128000, maxTokens: 64, ...(Object.keys(compat).length > 0 ? { compat } : {})
+  } as Model<Api>;
+  const { completeSimple } = await import("@earendil-works/pi-ai/compat");
+  return runProbe(model, input, completeSimple, {
+    apiKey,
+    headers: resolveChatRequestHeaders(resolveModelConnection({ profile: input.profile, baseUrl, api }), apiKey, input.authHeader && apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+  });
+}
+
+export function testSavedModel(runtime: ModelRuntime, model: Model<Api>, input: Pick<TestProviderModelInput, 'testKind' | 'strictTools'>) {
+  return runProbe(model, input, runtime.completeSimple.bind(runtime));
+}
+
+async function runProbe(model: Model<Api>, input: Pick<TestProviderModelInput, 'testKind' | 'strictTools'>,
+  completeSimple: ModelRuntime['completeSimple'], auth?: Pick<ModelsSimpleStreamOptions, 'apiKey' | 'headers'>): Promise<TestProviderModelResult> {
   const started = Date.now();
   const testKind = input.testKind ?? (input.strictTools ? 'tools' : 'generation');
   const resultDetails = { testKind, checkedAt: new Date().toISOString() };
@@ -50,21 +71,7 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
     controller.abort();
   }, 30000);
   try {
-    const { completeSimple, Type } = await import("@earendil-works/pi-ai/compat");
-    const compat = buildModelTestCompat(input);
-    const model = {
-      id: modelId,
-      name: modelId,
-      api: api as Api,
-      provider: input.provider.trim() || "pinory-model-test",
-      baseUrl,
-      reasoning: false,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 128000,
-      maxTokens: 64,
-      ...(Object.keys(compat).length > 0 ? { compat } : {})
-    } as Model<Api>;
+    const { Type } = await import("@earendil-works/pi-ai/compat");
     const strictTool = testKind === 'tools'
       ? {
         name: "pinory_model_test",
@@ -83,10 +90,9 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
       }],
       ...(strictTool ? { tools: [strictTool] } : {})
     }, {
-      apiKey,
-      headers: resolveChatRequestHeaders(resolveModelConnection({ profile: input.profile, baseUrl, api }), apiKey, input.authHeader && apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...auth,
       signal: controller.signal,
-      ...(api === "google-generative-ai"
+      ...(model.api === "google-generative-ai"
         ? { fetch: requestFetch }
         : {
           async fetch(request: RequestInfo | URL, init?: RequestInit) {
@@ -95,7 +101,7 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
             return response;
           }
         }),
-      maxTokens: testKind === 'tools' ? 64 : 8,
+      maxTokens: Math.min(model.maxTokens || 64, testKind === 'tools' || !auth ? 64 : 8),
       maxRetries: 0,
       timeoutMs: 30000,
       onResponse(response) {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -27,6 +28,7 @@ test("isolated filesystem worker enforces roots and supports the Pi file operati
     assert.equal(grep.count, 1);
     assert.match(grep.text, /note\.txt:2: needle here/);
     await assert.rejects(workerClient.request({ operation: "writeFile", path: source, content: Buffer.from("blocked").toString("base64") }), /Write access was not authorized/);
+    await assert.rejects(workerClient.request({ operation: "undoWrite", path: source }), /Write access was not authorized/);
     await assert.rejects(workerClient.request({ operation: "readFile", path: outsideFile }), /outside the authorized filesystem roots/);
   } finally {
     await workerClient.close();
@@ -36,6 +38,14 @@ test("isolated filesystem worker enforces roots and supports the Pi file operati
   try {
     await writableWorker.request({ operation: "writeFile", path: join(root, "new", "result.txt"), content: Buffer.from("written").toString("base64") });
     assert.equal(await readFile(join(root, "new", "result.txt"), "utf8"), "written");
+    const original = await readFile(source);
+    const content = Buffer.from("edited");
+    const { before } = await writableWorker.request({ operation: "writeFile", path: source, content: content.toString("base64"), checkpoint:true });
+    assert.equal(before, original.toString("base64"));
+    const expected = createHash("sha256").update(content).digest("hex");
+    await assert.rejects(writableWorker.request({ operation: "undoWrite", path: outsideFile, before, expected }), /outside the authorized/);
+    await writableWorker.request({ operation: "undoWrite", path: source, before, expected });
+    assert.deepEqual(await readFile(source), original);
   } finally {
     await writableWorker.close();
     await rm(root, { recursive: true, force: true });
@@ -44,7 +54,7 @@ test("isolated filesystem worker enforces roots and supports the Pi file operati
 });
 
 function startWorker(root: string, writable: boolean) {
-  const policy = Buffer.from(JSON.stringify({ roots: [root], writable })).toString("base64url");
+  const policy = Buffer.from(JSON.stringify({ roots: [root], projectRoot:root, writable })).toString("base64url");
   const child = spawn(process.execPath, [worker, policy], { stdio: ["pipe", "pipe", "pipe"] });
   const lines = createInterface({ input: child.stdout });
   const pending = new Map<number, { resolve(value: any): void; reject(error: Error): void }>();

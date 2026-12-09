@@ -7,6 +7,7 @@ type AppHostContext,
 } from "../../../extension-runtime/app-client.ts";
 import Browser from "./Browser";
 import { installBrowserClient } from "./client.ts";
+import { language } from "./language";
 import "./styles.css";
 const state = observable({
   ready: false,
@@ -15,6 +16,7 @@ const state = observable({
   active: true,
 });
 const apply = (context: AppHostContext, theme: string) => {
+  language.setHostLocale(context.locale);
   state.projectId = context.project.id;
   state.dark = theme === "dark";
   state.active = context.active;

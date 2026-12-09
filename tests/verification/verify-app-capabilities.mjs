@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { build as buildUi } from "esbuild";
 import { build as buildHost } from "vite";
 import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
+import { serveAppHostAsset } from "./app-host-assets.mjs";
 import { chromium } from "playwright";
 import { buildAppUis } from "../../scripts/build-apps.mjs";
 import { projectContainers } from "../../app/core/security/sandbox/project-containers.ts";
@@ -39,9 +40,7 @@ const server = createServer(async (request, response) => {
     if (await handleAppApi({ request, response, url, findProject: id => id === "test" ? { id, path: project } : undefined,
       readBody: readJsonBody })) return;
     if (url.pathname === "/") { response.writeHead(200, { "content-type": "text/html" }).end('<link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
-    if (url.pathname === "/host.css") { response.writeHead(200, { "content-type": "text/css" }).end(readFileSync(join(root, "host/host.css"))); return; }
-    if (url.pathname !== "/host.js") { response.writeHead(404).end(); return; }
-    response.writeHead(200, { "content-type": "text/javascript" }).end(readFileSync(join(root, "host/host.js")));
+    serveAppHostAsset(response, join(root, "host"), url.pathname);
   } catch (error) { response.writeHead(500).end(String(error)); }
 });
 server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });

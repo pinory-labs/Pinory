@@ -9,12 +9,13 @@ import { Readable } from "node:stream";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { writeProjectRuntimeSettings } from "../project-settings.ts";
 import { beginProjectTransition } from "../project-execution-gate.ts";
+import { withRequestIdentity } from "../request-identity.ts";
 const directory = mkdtempSync(join(tmpdir(), "pinory-app-contract-"));
 const { readAppManifest } = await import("./manifest.ts");
 const { parseExtensionManifest } = await import("../plugin-manifest.ts");
 const { createMcpConnection } = await import("../mcp-client.ts");
 const { modelVisibleMcpTool } = await import("../../shared/mcp-policy.ts");
-const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, runAppOperation, appDiagnostics, setAppMcpOperation, invalidateAppConnections } = await import("./service.ts");
+const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, runAppOperation, appDiagnostics, setAppMcpOperation, invalidateAppConnections, revokeSessionAppConnections } = await import("./service.ts");
 after(() => { invalidateAppConnections(); rmSync(directory, { recursive: true, force: true }); });
 function install(id: string, patch: Record<string, unknown> = {}) {
   const path = join(directory, ".pi/apps", id); mkdirSync(path, { recursive: true }); writeFileSync(join(path, "ui.html"), "<html></html>");
@@ -33,6 +34,27 @@ test("Apps reject old and unspecified MCP versions and old UI contracts; plugins
   const { path, raw } = install("modern"); assert.equal(readAppManifest(path).apps[0]!.server, "main");
   writeFileSync(join(path, "app.json"), JSON.stringify({ ...raw, apps: [{ ...raw.apps[0], adapterVersion: 1 }] }));
   assert.throws(() => readAppManifest(path), /obsolete field/);
+});
+
+test("project revocation closes only that login's App view and active requests", () => {
+  install("revoke-view");
+  const open = (project: string, session: string) => withRequestIdentity({
+    provider: "oidc", instanceId: "host", userId: session, username: session, ownerSessionId: session,
+  }, () => openAppConnection(directory, project, "revoke-view:main"));
+  const removed = open("first", "primary");
+  const retained = open("second", "primary");
+  const peer = open("first", "peer");
+  const events: string[] = [];
+  subscribeApp(removed.token, event => events.push(event.type));
+  const signal = getAppConnection(removed.token).controller.signal;
+  revokeSessionAppConnections("primary", new Set(["first"]));
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(events, ["invalidated"]);
+  assert.throws(() => getAppConnection(removed.token), /连接已失效/);
+  assert.equal(getAppConnection(retained.token).projectId, "second");
+  assert.equal(getAppConnection(peer.token).projectId, "first");
+  closeAppConnection(retained.token);
+  closeAppConnection(peer.token);
 });
 test("App presentation opts into mobile immersion while legacy declarations stay in the workspace", () => {
   const legacy = install("legacy-presentation");
@@ -125,6 +147,77 @@ test("App MCP diagnostics retain the current operation stage without request pay
   } finally { closeAppConnection(opened.token); }
 });
 
+test("the first App resource read is not blocked by resource subscription setup", { timeout: 30_000 }, async t => {
+  writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted", approvalMode: "trusted" });
+  const uiUri = "ui://startup-subscription/main.html", stateUri = "state://startup-subscription/data";
+  const methods: string[] = [];
+  let subscriptionStarted = false, releaseSubscription!: () => void;
+  const subscriptionGate = new Promise<void>(resolve => { releaseSubscription = resolve; });
+  const handler = createMcpHandler(() => {
+    const server = new McpServer({ name: "startup-subscription", version: "1" }, {
+      supportedProtocolVersions: ["2026-07-28"], capabilities: { resources: { subscribe: true } }
+    });
+    server.registerResource("view", uiUri, { mimeType: "text/html;profile=mcp-app" }, async uri => ({
+      contents: [{ uri: uri.href, mimeType: "text/html;profile=mcp-app", text: "<main>ready</main>" }]
+    }));
+    server.registerResource("state", stateUri, { mimeType: "application/json" }, async uri => ({
+      contents: [{ uri: uri.href, mimeType: "application/json", text: "{\"ready\":true}" }]
+    }));
+    return server;
+  }, { legacy: "reject", keepAliveMs: 0 });
+  const endpoint = createServer(async (incoming, outgoing) => {
+    try {
+      const chunks: Buffer[] = [];
+      for await (const chunk of incoming) chunks.push(Buffer.from(chunk));
+      const body = Buffer.concat(chunks), message = body.length ? JSON.parse(body.toString()) : {};
+      if (message.method) methods.push(message.method);
+      if (message.method === "subscriptions/listen") {
+        subscriptionStarted = true;
+        await subscriptionGate;
+      }
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(incoming.headers)) if (value) headers.set(name, String(value));
+      const request = new Request(`http://localhost${incoming.url}`, {
+        method: incoming.method, headers, ...(body.length ? { body } : {})
+      });
+      const response = await handler.fetch(request);
+      outgoing.writeHead(response.status, Object.fromEntries(response.headers)); outgoing.flushHeaders();
+      if (response.body) {
+        const stream = Readable.fromWeb(response.body as any);
+        outgoing.on("close", () => stream.destroy());
+        stream.pipe(outgoing);
+      } else outgoing.end();
+    } catch (error) {
+      if (!outgoing.destroyed) { outgoing.writeHead(500); outgoing.end(String(error)); }
+    }
+  });
+  await new Promise<void>(resolve => endpoint.listen(0, "127.0.0.1", resolve));
+  const address = endpoint.address(); assert.ok(address && typeof address === "object");
+  const id = "startup-subscription";
+  install(id, {
+    apps: [{ id: "main", label: id, entry: "ui.html", instanceScope: "project", server: "main", resourceUri: uiUri }],
+    mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: `http://127.0.0.1:${address.port}/mcp` } } }
+  });
+  const opened = openAppConnection(directory, "p", `${id}:main`);
+  t.after(async () => {
+    releaseSubscription();
+    closeAppConnection(opened.token);
+    endpoint.closeAllConnections();
+    await new Promise<void>(resolve => endpoint.close(() => resolve()));
+  });
+
+  const client = await appMcp(opened.token);
+  assert.equal(appDiagnostics(directory, opened.instanceId).mcp.runtime?.status, "ready");
+  const deadline = Date.now() + 5_000;
+  while (!subscriptionStarted && Date.now() < deadline) await delay(10);
+  assert.ok(subscriptionStarted, "resource subscriptions are still established in the background");
+  const view = await client.readResource!({ uri: uiUri });
+  assert.ok(view.contents.some(item => "text" in item && item.text.includes("<main>ready</main>")));
+  assert.ok(methods.includes("resources/read"));
+  assert.equal(releaseSubscription instanceof Function, true);
+  releaseSubscription();
+});
+
 test("live streams survive delayed expiry checks; detached views receive bounded reconnect grace", (t) => {
   install("lease");
   t.mock.timers.enable({ apis: ["setInterval"] });
@@ -177,6 +270,12 @@ test("an App request queued behind a project transition retains its view lease",
     view.expiresAt = 0;
     assert.equal(getAppConnection(opened.token), view);
     assert.equal(executed, false);
+    const result = await runAppOperation(opened.token, "http", undefined, async done => {
+      done("succeeded"); return "host done";
+    }, "host");
+    assert.equal(result, "host done");
+    assert.equal(view.activeRequests, 1);
+    assert.equal(executed, false, "host services did not release the project transition to run");
     transition.release();
     assert.equal(await request, "done");
     assert.equal(view.activeRequests, 0);
@@ -301,6 +400,7 @@ test("Apps share MCP, avoid periodic keepalive, release it after five idle minut
   t.mock.timers.enable({ apis: ["setInterval"] });
   writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted", approvalMode: "trusted" });
   const methods: string[] = [];
+  const businessMethods = () => methods.filter(method => method !== "resources/list" && method !== "subscriptions/listen");
   let failProbe = false, failTool = false;
   let toolGate: Promise<void> | undefined;
   const handler = createMcpHandler(() => {
@@ -342,33 +442,33 @@ test("Apps share MCP, avoid periodic keepalive, release it after five idle minut
   assert.equal(appDiagnostics(directory, first.instanceId).mcp.runtime?.stage, "ready");
   assert.equal(appDiagnostics(directory, first.instanceId).mcp.runtime?.status, "ready");
   request.abort(); // Completing/aborting this request must not own the runtime lifetime.
-  const initialRequests = methods.length;
-  assert.equal(methods.filter(method => method === "server/discover").length, 1);
+  const initialRequests = businessMethods().length;
+  assert.equal(businessMethods().filter(method => method === "server/discover").length, 1);
   assert.equal(await appMcp(second.token), client);
-  assert.equal(methods.length, initialRequests, "another view reuses the connection without a new handshake");
+  assert.equal(businessMethods().length, initialRequests, "another view reuses the connection without a new handshake");
   closeAppConnection(first.token);
   assert.equal((await (await appMcp(second.token)).callTool({ name: "write-once" })).isError, undefined);
   const now = Date.now(); t.mock.method(Date, "now", () => now + 16000);
   const busy = openAppConnection(directory, "p", "runtime-lease:main");
   await appMcp(busy.token, undefined, false);
   const finish = beginAppOperation(busy.token);
-  const beforeBusyCheck = methods.length;
+  const beforeBusyCheck = businessMethods().length;
   assert.equal(await appMcp(second.token), client);
-  assert.equal(methods.length, beforeBusyCheck, "an idle view cannot probe a shared runtime while another view is operating");
+  assert.equal(businessMethods().length, beforeBusyCheck, "an idle view cannot probe a shared runtime while another view is operating");
   const another = beginAppOperation(busy.token);
   assert.equal(await appMcp(busy.token), client);
-  assert.equal(methods.length, beforeBusyCheck, "parallel requests in one view also suppress the idle probe");
+  assert.equal(businessMethods().length, beforeBusyCheck, "parallel requests in one view also suppress the idle probe");
   another("succeeded"); finish("succeeded"); closeAppConnection(busy.token);
   failProbe = true;
   const recovered = await appMcp(second.token);
   assert.notEqual(recovered, client);
-  assert.equal(methods.filter(method => method === "server/discover").length, 3, "one failed probe and one replacement handshake");
-  assert.equal(methods.filter(method => method === "tools/call").length, 1, "recovery must not replay a business operation");
-  const recoveredRequests = methods.length;
+  assert.equal(businessMethods().filter(method => method === "server/discover").length, 3, "one failed probe and one replacement handshake");
+  assert.equal(businessMethods().filter(method => method === "tools/call").length, 1, "recovery must not replay a business operation");
+  const recoveredRequests = businessMethods().length;
   failTool = true;
   await assert.rejects(recovered.callTool({ name: "write-once" }), /connection lost/);
-  assert.equal(methods.filter(method => method === "tools/call").length, 2);
-  assert.equal(methods.length, recoveredRequests + 1, "failed writes are reported without reconnection or replay");
+  assert.equal(businessMethods().filter(method => method === "tools/call").length, 2);
+  assert.equal(businessMethods().length, recoveredRequests + 1, "failed writes are reported without reconnection or replay");
   failTool = false;
   // View events and data updates do not keep MCP alive. A running tool does.
   t.mock.method(Date, "now", () => now + 32000);
@@ -377,11 +477,11 @@ test("Apps share MCP, avoid periodic keepalive, release it after five idle minut
   const third = openAppConnection(directory, "p", "runtime-lease:main"), stop = subscribeApp(third.token, () => {});
   t.after(() => { stop(); closeAppConnection(third.token); });
   const live = await appMcp(third.token);
-  const discoveries = methods.filter(method => method === "server/discover").length;
+  const discoveries = businessMethods().filter(method => method === "server/discover").length;
   let closed = false; live.onclose = () => { closed = true; };
   t.mock.method(Date, "now", () => now + 64000);
   t.mock.timers.tick(30000);
-  assert.equal(methods.filter(method => method === "server/discover").length, discoveries, "no periodic MCP probe");
+  assert.equal(businessMethods().filter(method => method === "server/discover").length, discoveries, "no periodic MCP probe");
   let releaseTool!: () => void;
   toolGate = new Promise<void>(resolve => { releaseTool = resolve; });
   const running = live.callTool({ name: "write-once" });
@@ -394,10 +494,10 @@ test("Apps share MCP, avoid periodic keepalive, release it after five idle minut
   for (let i = 0; i < 500 && !closed; i++) await delay(10);
   assert.equal(closed, true, "idle MCP is closed even while the view remains attached");
   assert.ok(getAppConnection(third.token));
-  assert.equal(methods.filter(method => method === "server/discover").length, discoveries, "idle cleanup does not reconnect");
+  assert.equal(businessMethods().filter(method => method === "server/discover").length, discoveries, "idle cleanup does not reconnect");
   const reopened = await appMcp(third.token);
   assert.notEqual(reopened, live);
-  assert.equal(methods.filter(method => method === "server/discover").length, discoveries + 1);
+  assert.equal(businessMethods().filter(method => method === "server/discover").length, discoveries + 1);
   assert.equal((await reopened.callTool({ name: "write-once" })).isError, undefined);
   closed = false; reopened.onclose = () => { closed = true; };
   closeAppConnection(third.token, { keepWarm: true });
@@ -418,9 +518,9 @@ test("Apps share MCP, avoid periodic keepalive, release it after five idle minut
   closeAppConnection(fifth.token);
   const sixth = openAppConnection(directory, "p", "runtime-lease:main");
   t.after(() => closeAppConnection(sixth.token));
-  const beforeReplacement = methods.length, replacement = appMcp(sixth.token);
+  const beforeReplacement = businessMethods().length, replacement = appMcp(sixth.token);
   await delay(20);
-  assert.equal(methods.length, beforeReplacement, "A reopened page waits for its previous transport to finish closing");
+  assert.equal(businessMethods().length, beforeReplacement, "A reopened page waits for its previous transport to finish closing");
   finishClose(); assert.notEqual(await replacement, retiring);
 });
 

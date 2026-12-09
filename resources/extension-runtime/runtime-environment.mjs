@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { randomUUID } from "node:crypto";
 import { dirname, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
+import { platformDependencyDirectory } from "./dependency-layout.mjs";
 
 // Shared by launchers, Core, maintenance and tests. No dependency on Core or cwd.
 export function resolveRuntimeLayout(installationRoot, env = process.env) {
@@ -37,25 +38,49 @@ export function versionMatches(actual, requirement) {
 export function listRuntimeInstallations(runtime, name, platform = process.platform, arch = process.arch) {
   const root = join(runtime, name);
   if (!existsSync(root)) return [];
-  const language = name.split("/").at(-1);
   const versions = readdirSync(root, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && /^\d+(?:\.\d+){2,3}(?:\.[A-Za-z0-9-]+)*$/.test(entry.name))
     .map(entry => entry.name)
     .sort((a, b) => compareRuntimeVersions(b, a));
-  const installations = [];
-  for (const version of versions) {
-    const directory = join(root, version, `${platform}-${arch}`);
-    try {
-      const manifest = JSON.parse(readFileSync(join(directory, ".pinory-runtime.json"), "utf8"));
-      if (manifest.language !== language || manifest.version !== version || manifest.platform !== platform || manifest.arch !== arch
-        || typeof manifest.executable !== "string" || !manifest.executable || pathApi(platform).isAbsolute(manifest.executable)) continue;
-      const executable = realpathSync(resolve(directory, manifest.executable));
-      const escaped = relative(realpathSync(directory), executable);
-      if (escaped === ".." || escaped.startsWith(`..${sep}`) || pathApi(platform).isAbsolute(escaped) || !existsSync(executable)) continue;
-      installations.push({ language, version, platform, arch, directory, executable, manifest });
-    } catch { /* A directory without a valid Pinory manifest is not an installed runtime. */ }
+  return versions.flatMap(version => {
+    const entry = inspectRuntimeInstallation(join(root, version, `${platform}-${arch}`), name.split("/").at(-1), version, platform, arch);
+    return entry ? [entry] : [];
+  });
+}
+
+export function inspectRuntimeInstallation(directory, language, version, platform, arch) {
+  try {
+    const manifest = JSON.parse(readFileSync(join(directory, ".pinory-runtime.json"), "utf8"));
+    if (manifest.language !== language || manifest.version !== version || manifest.platform !== platform || manifest.arch !== arch
+      || typeof manifest.executable !== "string" || !manifest.executable || pathApi(platform).isAbsolute(manifest.executable)) return;
+    const executable = realpathSync(resolve(directory, manifest.executable));
+    const escaped = relative(realpathSync(directory), executable);
+    if (escaped === ".." || escaped.startsWith(`..${sep}`) || pathApi(platform).isAbsolute(escaped) || !existsSync(executable)) return;
+    return { language, version, platform, arch, directory, executable, manifest };
+  } catch { /* A directory without a valid Pinory manifest is not an installed runtime. */ }
+}
+
+export function managedRuntimeDirectory(layout, language, version, platform = process.platform, arch = process.arch) {
+  if (!layout.extensionDependencies) return join(layout.runtime, language, version, `${platform}-${arch}`);
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(language) || !versionMatches(version)) throw new Error("Invalid private runtime identity");
+  return join(platformDependencyDirectory(layout.extensionDependencies, platform, arch), `${language}@${version}`);
+}
+
+export function managedRuntimeCandidates(layout, language, platform, arch, requirement) {
+  if (!layout.extensionDependencies) return resolveRuntimeCandidates(layout.runtime, language, platform, arch, requirement);
+  const root = platformDependencyDirectory(layout.extensionDependencies, platform, arch);
+  // Old layouts may be in use and Python paths are not safely relocatable.
+  // Read existing installations in place; only new ones use the platform slot.
+  const ready = new Map(resolveRuntimeCandidates(join(layout.extensionDependencies, "runtimes"), language, platform, arch, requirement)
+    .map(item => [item.version, item]));
+  if (existsSync(root)) for (const item of readdirSync(root, { withFileTypes: true })) {
+    if (!item.isDirectory() || !item.name.startsWith(language + "@")) continue;
+    const version = item.name.slice(language.length + 1);
+    if (!versionMatches(version, requirement)) continue;
+    const entry = inspectRuntimeInstallation(join(root, item.name), language, version, platform, arch);
+    if (entry) ready.set(version, entry);
   }
-  return installations;
+  return [...ready.values()].sort((a, b) => compareRuntimeVersions(b.version, a.version));
 }
 
 export function resolveRuntimeCandidates(runtime, name, platform = process.platform, arch = process.arch, requirement) {
@@ -70,6 +95,17 @@ export function resolveRuntimeInstallation(runtime, name, platform = process.pla
 export function resolveVersionedRuntimeDirectory(runtime, name, platform = process.platform, arch = process.arch) {
   return resolveRuntimeInstallation(runtime, name, platform, arch)?.directory;
 }
+
+export function resolveSystemChromium() {
+  const candidates = process.platform === "win32"
+    ? [process.env.PROGRAMW6432, process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA]
+      .filter(Boolean).map(root => join(root, "Google", "Chrome", "Application", "chrome.exe"))
+    : process.platform === "darwin"
+      ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+      : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
+  return candidates.find(existsSync);
+}
+
 export function prependPathEntries(existingPath, entries, platform = process.platform) {
   const delimiter = platform === "win32" ? ";" : ":";
   const seen = new Set();
@@ -148,10 +184,10 @@ function ensureRuntimeCommands(layout) {
   const resources = join(layout.root, "resources", "extension-runtime");
   const source = existsSync(join(resources, "runtime-command.mjs")) ? resources : dirname(fileURLToPath(import.meta.url));
   const node = resolveRuntimeInstallation(layout.runtime, "node")?.executable ?? process.execPath;
-  for (const name of ["runtime-lock.mjs", "runtime-command.mjs", "runtime-manager.mjs", "runtime-environment.mjs", "toolchain-manager.mjs", "package-fingerprint.mjs", "execution-paths.mjs"])
+  for (const name of ["runtime-lock.mjs", "runtime-command.mjs", "runtime-manager.mjs", "runtime-environment.mjs", "toolchain-manager.mjs", "package-fingerprint.mjs", "execution-paths.mjs", "dependency-layout.mjs"])
     update(name, readFileSync(join(source, name), "utf8"));
   // The bootstrap node must remain the real executable, never a dispatcher calling itself.
-  for (const name of ["python", "python3", "pip", "pip3", "go", "cargo", "rustc", "rustdoc", "pinory-runtime"]) {
+  for (const name of ["python", "python3", "pip", "pip3", "go", "cargo", "rustc", "rustdoc", "dotnet", "pinory-runtime"]) {
     update(name, `#!/bin/sh\nexec node "$(dirname "$0")/runtime-command.mjs" ${name} "$@"\n`, true);
     if (process.platform === "win32") update(`${name}.cmd`, `@echo off\r\n"${node}" "%~dp0runtime-command.mjs" ${name} %*\r\nexit /b %errorlevel%\r\n`);
   }

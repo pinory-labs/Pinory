@@ -13,6 +13,7 @@ export type RunnerStdioOptions = {
   cwd?: string;
   env?: Record<string, string>;
   readOnlyMounts?: CommandExecutionRequest["readOnlyMounts"];
+  dependencyUses?: CommandExecutionRequest["dependencyUses"];
   writableMounts?: CommandExecutionRequest["writableMounts"];
   authorization?: AuthorizedExecution;
   constraints?: ExecutionConstraints;
@@ -177,6 +178,7 @@ async function startRunnerStdio(options: RunnerStdioOptions): Promise<ManagedExe
     cwd: options.cwd ?? options.projectDir,
     env: options.env,
     readOnlyMounts: options.readOnlyMounts,
+    dependencyUses: options.dependencyUses,
     writableMounts: options.writableMounts,
     authorization,
     signal: options.signal,

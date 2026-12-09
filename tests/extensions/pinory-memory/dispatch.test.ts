@@ -13,7 +13,13 @@ const { closeAgentStates } = await import("../../../app/core/agent-state.ts");
 const { agentDir } = await import("../../../app/core/paths.ts");
 const { callExtensionServerApi } = await import("../../../app/server/extension-server-api.ts");
 const { disposeExtensionModules } = await import("../../../app/core/extension-module-host.ts");
-after(async () => { await disposeExtensionModules(); closeAgentStates(); rmSync(root, { recursive: true, force: true }); });
+const { closeControlPlane } = await import("../../../app/core/control-plane/index.ts");
+after(async () => {
+  await disposeExtensionModules();
+  closeAgentStates();
+  closeControlPlane();
+  rmSync(root, { recursive: true, force: true });
+});
 
 function project(name: string, enabled: boolean) {
   const cwd = join(root, name);

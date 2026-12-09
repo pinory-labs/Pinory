@@ -1,6 +1,4 @@
-import { projectMcpPlanDir } from "../../paths.ts";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +8,7 @@ import { createAgentSessionFromServices, createAgentSessionServices, SessionMana
 import { discoverExtensionResources } from "../../extension-discovery.ts";
 import { resolveExtensionRuntimeEntry } from "../../extension-assets.ts";
 import { readPluginEnableState } from "../../plugin-manifest.ts";
-import { pathKey } from "../../path-utils.ts";
+import type { McpServerPlan } from "../../mcp-plan.ts";
 import { AgentSessionWrapper } from "../../rpc-manager.ts";
 import type { AgentSessionLike } from "../../pi-types.ts";
 import mcpBridge, { resolveExactDeferredToolReferences, searchDeferredTools } from "./index.ts";
@@ -51,8 +49,6 @@ test("exact local-name collisions activate every qualified candidate", () => {
 
 test("get_tools exposes deferred search and exact searches activate upgraded browser tools", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "pinory-deferred-mcp-"));
-  const planDir = projectMcpPlanDir(cwd);
-  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const handlers = new Map<string, (event: unknown, context: unknown) => unknown>();
   const tools = new Map<string, { constrainedSampling?: unknown; execute: (...args: any[]) => Promise<unknown> }>();
   let active = ["read"];
@@ -76,16 +72,11 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
   } as unknown as ExtensionAPI;
 
   try {
-    mkdirSync(planDir, { recursive: true });
-    process.env.PINORY_MCP_PLAN_DIR = planDir;
-    const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
-    writeFileSync(join(planDir, `${hash}.json`), JSON.stringify({
-      cwd,
-      generatedAt: new Date().toISOString(),
-      servers: [{
+    const plans: McpServerPlan[] = [{
+        projectPath: cwd, manifestFingerprint: "fixture",
         pluginId: "sample",
         pluginName: "浏览器自动化",
-        pluginPath: planDir,
+        pluginPath: cwd,
         serverName: "main",
         toolPrefix: "mcp__sample__main__",
         config: {
@@ -105,10 +96,9 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
             { name: "workflow_replay", description: "Replay a workflow", inputSchema: { type: "object" } }
           ]
         }
-      }]
-    }), "utf8");
+    }];
 
-    mcpBridge(pi);
+    mcpBridge(pi, plans);
     await handlers.get("session_start")?.({}, { cwd });
     assert.deepEqual(active.sort(), [
       "pinory_search_tools",
@@ -182,122 +172,30 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
     assert.deepEqual(hiddenLookup.details.matches, []);
     await session.destroy();
   } finally {
-    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
-    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
     rmSync(cwd, { recursive: true, force: true });
   }
 });
-
-test("session start rejects a deferred MCP server whose tool metadata is unresolved", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "pinory-pending-mcp-"));
-  const planDir = projectMcpPlanDir(cwd);
-  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
-  const handlers = new Map<string, (event: unknown, context: unknown) => unknown>();
-  const pi = {
-    on(name: string, handler: (event: unknown, context: unknown) => unknown) {
-      handlers.set(name, handler);
-    },
-    registerTool() {},
-    getActiveTools() { return ["read"]; },
-    setActiveTools() {}
-  } as unknown as ExtensionAPI;
-
-  try {
-    mkdirSync(planDir, { recursive: true });
-    process.env.PINORY_MCP_PLAN_DIR = planDir;
-    const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
-    writeFileSync(join(planDir, `${hash}.json`), JSON.stringify({
-      cwd,
-      generatedAt: new Date().toISOString(),
-      servers: [{
-        pluginId: "pending",
-        pluginName: "Pending",
-        pluginPath: planDir,
-        serverName: "main",
-        toolPrefix: "mcp__pending__main__",
-        config: { transport: "stdio", command: "node", toolLoading: "deferred" }
-      }]
-    }), "utf8");
-
-    mcpBridge(pi);
-    await assert.rejects(
-      async () => handlers.get("session_start")?.({}, { cwd }),
-      /MCP tool metadata is pending: pending\/main/
-    );
-  } finally {
-    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
-    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
-
-for (const withHealthyServer of [false, true]) {
-  test(`failed extensions are reported to UI and Agent ${withHealthyServer ? "alongside healthy tools" : "without any healthy MCP server"}`, async () => {
-    const root = mkdtempSync(join(tmpdir(), "pinory-mcp-diagnostics-"));
-    const cwd = join(root, "project"), planDir = projectMcpPlanDir(cwd), previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
-    const handlers = new Map<string, (event: any, context: any) => any>();
-    const tools: string[] = [], notifications: string[] = [];
-    const pi = {
-      on: (name: string, handler: (event: any, context: any) => any) => handlers.set(name, handler),
-      registerTool: (tool: { name: string }) => tools.push(tool.name),
-      getActiveTools: () => ["read", ...tools], setActiveTools() {}
-    } as unknown as ExtensionAPI;
-    try {
-      mkdirSync(planDir, { recursive: true });
-      process.env.PINORY_MCP_PLAN_DIR = planDir;
-      const file = join(planDir, `${createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16)}.json`);
-      writeFileSync(file, JSON.stringify({ cwd, servers: withHealthyServer ? [{
-        extensionKind: "plugin", pluginId: "sample", pluginName: "Healthy", pluginPath: planDir,
-        serverName: "main", toolPrefix: "mcp__plugin__sample__main__",
-        config: { transport: "stdio", command: "node", tools: [{ name: "healthy", inputSchema: { type: "object" } }] }
-      }] : [], diagnostics: [{ extensionKind: "app", pluginId: "sample", serverName: "main", error: "Cannot find module missing-module.mjs; api_key=private-test-value" }] }));
-      mcpBridge(pi);
-      await handlers.get("session_start")?.({}, { cwd, ui: { notify: (text: string) => notifications.push(text) } });
-      assert.deepEqual(tools, withHealthyServer ? ["mcp__plugin__sample__main__healthy"] : []);
-      assert.match(notifications[0]!, /app:sample\/main.*missing-module/);
-      assert.doesNotMatch(notifications[0]!, /private-test-value/);
-      const promptEvent = { prompt: "hello", systemPromptOptions: { sections: {} as Record<string, string> } };
-      handlers.get("before_agent_start")?.(promptEvent, { cwd });
-      const prompt = promptEvent.systemPromptOptions.sections.pinory_mcp ?? "";
-      assert.match(prompt, /app:sample\/main.*missing-module/);
-      assert.doesNotMatch(prompt, /private-test-value/);
-      // Diagnostics must reset when the same session loads a repaired runtime plan.
-      writeFileSync(file, JSON.stringify({ cwd, servers: [], diagnostics: [] }));
-      await handlers.get("session_start")?.({}, { cwd });
-      assert.equal(handlers.get("before_agent_start")?.({ prompt: "hello" }, { cwd }), undefined);
-    } finally {
-      if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
-      else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-}
 
 test("project-enabled lazy native tools remain active and searchable when a saved session resumes", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-native-tool-discovery-"));
   const cwd = join(root, "project");
   const agentDir = join(root, "agent");
-  const planDir = projectMcpPlanDir(cwd);
-  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   let session: Awaited<ReturnType<typeof createAgentSessionFromServices>>["session"] | undefined;
   try {
-    for (const dir of [join(cwd, ".pi"), agentDir, planDir]) mkdirSync(dir, { recursive: true });
+    for (const dir of [join(cwd, ".pi"), agentDir]) mkdirSync(dir, { recursive: true });
     writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ plugins: { entries: { "pi-secrets-local": { enabled: false } } } }));
     writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "pi-secrets-local": { enabled: true } } } }));
     assert.equal(readPluginEnableState(cwd, agentDir, "pi-secrets-local").loadEnabled, true);
     const resource = discoverExtensionResources({ cwd, agentDir, kind: "plugin" }).find(item => item.manifest.id === "pi-secrets-local");
     assert.ok(resource);
     assert.equal(resource.manifest.lifecycle, "lazy");
-    process.env.PINORY_MCP_PLAN_DIR = planDir;
-    const hash = createHash("sha1").update(pathKey(cwd)).digest("hex").slice(0, 16);
-    writeFileSync(join(planDir, `${hash}.json`), JSON.stringify({
-      cwd, servers: [{
+    const plans: McpServerPlan[] = [{
+        projectPath: cwd, manifestFingerprint: "fixture",
         pluginId: "sample", pluginName: "Sample", pluginPath: root, serverName: "main", toolPrefix: "mcp__sample__main__",
         config: { transport: "stdio", command: process.execPath, toolLoading: "deferred", tools: [
           { name: "browse", description: "Navigate a browser", inputSchema: { type: "object" } }
         ] }
-      }]
-    }));
+    }];
 
     const fileManager = SessionManager.create(cwd, join(root, "sessions"));
     fileManager.appendMessage({ role: "user", content: [{ type: "text", text: "Resume fixture" }], timestamp: Date.now() });
@@ -312,7 +210,7 @@ test("project-enabled lazy native tools remain active and searchable when a save
         cwd, agentDir, settingsManager, resourceLoaderOptions: {
           noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true,
           additionalExtensionPaths: resource.manifest.runtimeEntries.map(entry => resolveExtensionRuntimeEntry(resource.path, entry).entryPath),
-          extensionFactories: [mcpBridge]
+          extensionFactories: [pi => mcpBridge(pi, plans)]
         }
       });
       const created = await createAgentSessionFromServices({ services, sessionManager: SessionManager.open(sessionFile) });
@@ -340,8 +238,6 @@ test("project-enabled lazy native tools remain active and searchable when a save
     assert.equal(discoverExtensionResources({ cwd, agentDir, kind: "plugin" }).some(item => item.manifest.id === "pi-secrets-local"), false);
   } finally {
     if (session) { await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); session.dispose(); }
-    if (previousPlanDir === undefined) delete process.env.PINORY_MCP_PLAN_DIR;
-    else process.env.PINORY_MCP_PLAN_DIR = previousPlanDir;
     rmSync(root, { recursive: true, force: true });
   }
 });

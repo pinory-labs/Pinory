@@ -1,9 +1,9 @@
 {
   "id": "/",
-  "name": "Pinory｜元栖",
+  "name": "Pinory",
   "short_name": "Pinory",
-  "description": "应用与智能，共栖一处。",
-  "lang": "zh-CN",
+  "description": "A local workspace for apps and AI agents.",
+  "lang": "en",
   "start_url": "/",
   "scope": "/",
   "display_override": ["standalone"],

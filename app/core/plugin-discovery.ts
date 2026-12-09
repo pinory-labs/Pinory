@@ -1,7 +1,7 @@
-import { basename, extname, join } from "node:path";
+import { basename, extname } from "node:path";
 import { extensionInstallations, extensionDataScopeError, type ExtensionInstallation } from "./extension-installations.ts";
 import { parseExtensionManifest, pluginEntryFromSettings, readPluginManifest } from "./plugin-manifest.ts";
-import { readSettingsRecord } from "./extension-settings.ts";
+import { extensionSettingsDocuments, type ExtensionSettingsDocuments } from "./extension-settings.ts";
 import type { UiExtensionManifest } from "./types.ts";
 
 export type PluginScope = "system" | "global" | "project";
@@ -39,12 +39,13 @@ export function readPluginResource(candidate: ExtensionInstallation, tolerateInv
   return { ...candidate, enabled: false, error, manifest };
 }
 
-export function pluginResourceState(resource: PluginResource & { manifest: UiExtensionManifest }, document: (path: string) => Record<string, unknown>, options: DiscoveryOptions) {
+export function pluginResourceState(resource: PluginResource & { manifest: UiExtensionManifest }, documents: ExtensionSettingsDocuments,
+  options: Pick<DiscoveryOptions, "tolerateInvalid">) {
   if (resource.error) return resource;
   try {
     const id = resource.manifest.id;
-    const global = resource.scope === "project" ? undefined : pluginEntryFromSettings(document(join(options.agentDir, "settings.json")), id).enabled;
-    const project = pluginEntryFromSettings(document(join(options.cwd, ".pi", "settings.json")), id).enabled;
+    const global = resource.scope === "project" ? undefined : pluginEntryFromSettings(documents.global, id).enabled;
+    const project = pluginEntryFromSettings(documents.project, id).enabled;
     return { ...resource, enabled: typeof project === "boolean" ? project : global === true };
   } catch (caught) {
     if (!options.tolerateInvalid) throw caught;
@@ -53,16 +54,11 @@ export function pluginResourceState(resource: PluginResource & { manifest: UiExt
 }
 
 /** One fresh snapshot per discovery, including manifests and both settings layers. */
-export function discoverPluginResourcesWithManifests(options: DiscoveryOptions): Array<PluginResource & { manifest: UiExtensionManifest }> {
+export function discoverPluginResourcesWithManifests(options: DiscoveryOptions, documents = extensionSettingsDocuments(options.cwd, options.agentDir)):
+  Array<PluginResource & { manifest: UiExtensionManifest }> {
   const selected = new Map<string, PluginResource & { manifest: UiExtensionManifest }>();
-  const documents = new Map<string, Record<string, unknown>>();
-  const document = (file: string) => {
-    let value = documents.get(file);
-    if (!value) { value = readSettingsRecord(file); documents.set(file, value); }
-    return value;
-  };
   for (const candidate of extensionInstallations(options.cwd, options.agentDir, "plugin")) {
-    const resource = pluginResourceState(readPluginResource(candidate, options.tolerateInvalid), document, options);
+    const resource = pluginResourceState(readPluginResource(candidate, options.tolerateInvalid), documents, options);
     // Disabled and invalid project installations also shadow lower layers.
     selected.set(resource.manifest.id, resource);
   }

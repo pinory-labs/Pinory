@@ -76,6 +76,26 @@ test("local secret provider encrypts values and keeps management responses secre
   }
 });
 
+test("a local automation slot exports only one field and cannot outlive a credential change", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-automation-vault-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const provider = createLocalSecretProvider({ dataDir: root });
+  const password = "fixture vault passphrase";
+  await provider.manage("create", { password });
+  const entry = record(record(await provider.manage("add", { label: "private label", username: "private username", secret: "private password" })).entry);
+  const ref = entry.secretRef as Parameters<typeof provider.automation.supports>[0];
+  assert.equal(provider.automation.supports(ref), true);
+  const slot = await provider.automation.export(ref, "secret");
+  assert.deepEqual(Object.keys(slot).sort(), ["revision", "value"]);
+  assert.equal(slot.value, "private password");
+  await provider.manage("lock", {});
+  assert.equal(await provider.automation.isCurrent(slot.revision), true);
+  await assert.rejects(provider.resolve(ref), /LOCKED/);
+  await provider.manage("unlock", { password });
+  await provider.manage("replace", { id: entry.id, secret: "new private password" });
+  assert.equal(await provider.automation.isCurrent(slot.revision), false);
+});
+
 test("local secret provider resolves only bounded Docker Secret files", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-docker-secrets-"));
   const dataDir = join(root, "vault");

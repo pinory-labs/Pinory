@@ -13,7 +13,7 @@ import {isolatedEnvironment,verificationTemp,verificationBrowserExecutable} from
 
 const root=mkdtempSync(join(verificationTemp(),'pinory-app-reload-'));
 const env=isolatedEnvironment(root), project=join(root,'project');
-const reports=resolve('docs/research/verification/assets/runtime-audit-2026-11-10/reload');
+const reports=resolve('reports/verification/app-reload');
 mkdirSync(project);mkdirSync(reports,{recursive:true});
 writeFileSync(join(project,'reload-proof.txt'),'Temporary file for real Files App listing verification.');
 mkdirSync(join(project,'shared-original'));writeFileSync(join(project,'shared-original','source.txt'),'original');

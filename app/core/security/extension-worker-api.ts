@@ -10,13 +10,13 @@ import { findExtensionResource } from "../extension-index.ts";
 import { readPluginManifest } from "../plugin-manifest.ts";
 import { readAppManifest } from "../apps/manifest.ts";
 import type { UiExtensionConfigState } from "../types.ts";
-import { parseChannelSlashCommand } from "../channel/slash-commands.ts";
 import type { PinoryHostApi } from "../extension-host-api.ts";
 import type { WorkerRpc } from "./worker-rpc.ts";
 import type { ExtensionDataDirectories } from "../../../resources/extension-runtime/extension-data.ts";
 import { currentSecurityContext } from "./context.ts";
 import { withSecurityContext } from "./context.ts";
 import { AsyncResource } from "node:async_hooks";
+import { createScopedExtensionHostApi, type ProjectExtensionHostPorts } from "./scoped-extension-host-api.ts";
 
 /** Files and callbacks stay in the worker. Only the enumerated asynchronous
  * operations cross the host RPC boundary. */
@@ -40,6 +40,7 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
     return file;
   };
   const remote = (method: string, params?: unknown) => rpc.call(method, params);
+  const serviceCall = (method: string, input: { signal?: AbortSignal }) => { const { signal, ...params } = input; return rpc.call(method, params, { signal }); };
   const ownService = <T extends Record<string, any>>(value: T): T => ({ ...value, cwd: context.projectDir, pluginId: context.pluginId, extensionKind: context.resource.kind });
   const channel = {
     dataDir: (cwd: string, pluginId: string, channelId: string) => {
@@ -67,10 +68,9 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
     runCompact: (options: unknown) => remote("channel.runCompact", options),
     resetSession: (options: unknown) => remote("channel.resetSession", options),
     shutdownReplyWorkers: () => { void remote("channel.shutdownReplyWorkers").catch(error => rpc.close(error)); },
-    getTurnContext: () => undefined,
-    parseSlashCommand: parseChannelSlashCommand
   };
-  const api: PinoryHostApi = {
+  const ports = {
+    services: { list: options => remote('services.list', options), request: input => serviceCall('services.request', input), packages: input => serviceCall('services.packages', input as typeof input & { signal?: AbortSignal }), authorization: input => serviceCall('services.authorization', input) },
     capabilities: () => remote("platform.capabilities"),
     activity: {
       async update(item, options) {
@@ -81,7 +81,6 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
       },
       list: () => remote("activity.list"), markRead: key => remote("activity.read", {key}), cancel: key => remote("activity.cancel", {key}),
     },
-    data: Object.freeze(context.data),
     runtime: {context:()=>remote("runtime.context")},
     sessions: {list:query=>remote("sessions.list",query),read:query=>remote("sessions.read",query)},
     files: { upload: async input => {
@@ -94,8 +93,6 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
     collaboration: {start:input=>remote("collaboration.start",input),read:taskId=>remote("collaboration.read",{taskId}),dispatch:(taskId,assignments)=>remote("collaboration.dispatch",{taskId,assignments}),wait:(taskId,branchIds)=>remote("collaboration.wait",{taskId,branchIds}),cancel:(taskId,branchId)=>remote("collaboration.cancel",{taskId,branchId})},
     locks: { acquire: (key, options) => rpc.call("locks.acquire", { key, wait: options?.wait }, { signal: options?.signal, timeoutMs: null }),
       release: lease => remote("locks.release", { lease }) },
-    version: 1, extensionId: context.pluginId, extensionKind: context.resource.kind, cwd: context.projectDir, agentDir: context.hostPaths?.agentDir ?? join(context.projectDir, ".pi"),
-    paths: context.hostPaths ?? { agentDir: join(context.projectDir, ".pi"), globalModelsFile: join(context.projectDir, ".pi", "models.json") },
     background: {
       schedule: value => remote("background.schedule", value),
       cancel: value => remote("background.cancel", value),
@@ -186,16 +183,25 @@ export function createWorkerExtensionApi(rpc: WorkerRpc, context: WorkerExtensio
     },
     extensions: {
       notifyDataChanged: options => remote("data.changed", options),
-      discoverResources: options => context.localModule ? discoverExtensionResources(options)
-        : options.kind && options.kind !== context.resource.kind ? [] : [context.resource],
-      readManifest: (path, kind = context.resource.kind) => { if (context.localModule) return kind === "app" ? readAppManifest(path) : readPluginManifest(path); if (pathKey(path) !== pathKey(context.pluginPath) || kind !== context.resource.kind) throw new Error("Extension path is outside worker code"); return context.resource.manifest; },
-      readConfigState: (cwd, id, _manifest, kind = context.resource.kind) => {
-        if (context.localModule) { const resource = findExtensionResource({ cwd, agentDir: context.hostPaths!.agentDir, kind, includeDisabled: true, id }); if (!resource) throw new Error("Extension unavailable"); return extensionConfigState(cwd, context.hostPaths!.agentDir, resource); }
-        if (pathKey(cwd) !== pathKey(context.projectDir) || id !== context.pluginId || kind !== context.resource.kind) throw new Error("Extension configuration is outside worker identity"); return context.config;
-      }
+      ...(context.localModule ? {
+        discoverResources: discoverExtensionResources,
+        readManifest: (path, kind = context.resource.kind) => kind === "app" ? readAppManifest(path) : readPluginManifest(path),
+        readConfigState: (cwd, id, _manifest, kind = context.resource.kind) => {
+          const resource = findExtensionResource({ cwd, agentDir: context.hostPaths!.agentDir, kind, includeDisabled: true, id });
+          if (!resource) throw new Error("Extension unavailable");
+          return extensionConfigState(cwd, context.hostPaths!.agentDir, resource);
+        },
+      } satisfies Partial<PinoryHostApi["extensions"]> : {}),
     },
-    path: { key: pathKey, isSameOrInsideDirectory }
+  } satisfies Omit<ProjectExtensionHostPorts, "channel" | "extensions"> & {
+    channel: Omit<PinoryHostApi["channel"], "getTurnContext" | "parseSlashCommand">;
+    extensions: Partial<PinoryHostApi["extensions"]> & Pick<PinoryHostApi["extensions"], "notifyDataChanged">;
   };
+  const api = createScopedExtensionHostApi({
+    extensionId: context.pluginId, extensionKind: context.resource.kind, cwd: context.projectDir,
+    resource: context.resource, config: context.config, data: context.data, paths: context.hostPaths,
+    path: { key: pathKey, isSameOrInsideDirectory },
+  }, ports);
   return {
     api,
     accepts(method: string, value: any) {

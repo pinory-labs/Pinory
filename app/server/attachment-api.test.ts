@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { uploadPreparedAttachment } from "../ui/app/attachment-upload.ts";
+import { attachmentImageUrl, chatImageUrl, resolveMediaUrl } from "../ui/app/media-url.ts";
+import { chatFileLink } from "../ui/app/chat-file-link.ts";
+import { encodePngRgba, readImageMetadataFromHeader } from "rastermill";
+import { messageDisplayBlocks, messageImageSrc, normalizeEventMessage } from "../ui/app/workspace-message-format.ts";
 import { isolatedEnvironment } from "../../tests/verification/context.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "pinory-attachment-api-"));
@@ -14,7 +19,10 @@ mkdirSync(directory);
 const { handleAttachmentApi } = await import("./attachment-api.ts");
 const { HttpError, sendJson } = await import("./http.ts");
 const { clearSecurityRuntime } = await import("../core/security/runtime.ts");
-after(() => { clearSecurityRuntime(); rmSync(root, { recursive: true, force: true }); });
+const { extractMessage } = await import("../core/session-message-projection.ts");
+const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
+const { closeControlPlane } = await import("../core/control-plane/index.ts");
+after(() => { clearSecurityRuntime(); closeControlPlane(); rmSync(root, { recursive: true, force: true }); });
 
 async function serve(t: test.TestContext) {
   const server = createServer((request, response) => {
@@ -41,7 +49,7 @@ test("the composer uploads images and files through the attachment endpoint", as
     ["archive.bin", "application/octet-stream", Buffer.from([0, 255, 42, 13, 10])]
   ] as const) {
     const response = await uploadPreparedAttachment(`${origin}/api/attachments?operation=upload`, {
-      name, mimeType, content: new Blob([content], { type: mimeType }), optimized: false
+      name, mimeType, content: new Blob([content], { type: mimeType })
     }, "p");
     assert.equal(response.status, 200, await response.clone().text());
     const uploaded = await response.json();
@@ -55,16 +63,114 @@ test("the composer uploads images and files through the attachment endpoint", as
   }
 });
 
-test("temporary image uploads retain their operation and type", async t => {
+test("chat preview shrinks a large upload without writing a second image", async t => {
   const origin = await serve(t);
-  const response = await uploadPreparedAttachment(`${origin}/api/attachments?operation=upload-temp`, {
-    name: "optimized.webp", mimeType: "image/webp", content: new Blob(["optimized image"]), optimized: true
+  const pixels = Buffer.alloc(1800 * 1800 * 4, 255);
+  const original = encodePngRgba(pixels, 1800, 1800, 0);
+  const response = await uploadPreparedAttachment(`${origin}/api/attachments?operation=upload`, {
+    name: "large-original.png", mimeType: "image/png", content: new Blob([new Uint8Array(original)])
   }, "p");
-  assert.equal(response.status, 200, await response.clone().text());
-  const uploaded = await response.json();
-  assert.equal(uploaded.relativePath, ".pi/tmp/optimized.webp");
-  assert.equal(uploaded.mimeType, "image/webp");
-  assert.equal(readFileSync(uploaded.path, "utf8"), "optimized image");
+  assert.equal(response.status, 200);
+  const { relativePath } = await response.json();
+  const snapshot = readdirSync(directory, { recursive: true });
+  const url = origin + resolveMediaUrl(relativePath, "p", directory);
+  const previewUrl = origin + chatImageUrl(resolveMediaUrl(relativePath, "p", directory));
+  const thumbnail = await fetch(previewUrl);
+  assert.equal(thumbnail.status, 200, await thumbnail.clone().text());
+  const bytes = Buffer.from(await thumbnail.arrayBuffer());
+  assert.ok(bytes.length < original.length / 4);
+  assert.equal(readImageMetadataFromHeader(bytes)?.width, 960);
+  assert.equal((await fetch(previewUrl, { headers: { "If-None-Match": thumbnail.headers.get("etag")! } })).status, 304);
+  const downloaded = await fetch(url);
+  assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), original);
+  assert.deepEqual(readdirSync(directory, { recursive: true }), snapshot);
+});
+
+test("a path-only user attachment loads the original PNG in both project modes", async t => {
+  const origin = await serve(t);
+  const data = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1sAAAAASUVORK5CYII=", "base64");
+  const upload = await uploadPreparedAttachment(`${origin}/api/attachments?operation=upload`, {
+    name: "path only.png", mimeType: "image/png", content: new Blob([data], { type: "image/png" })
+  }, "p");
+  assert.equal(upload.status, 200);
+  const { relativePath } = await upload.json();
+  const message = extractMessage({ role: "user", content: [
+    { type: "text", text: `<file name="${relativePath}">参考图路径</file>` },
+    { type: "text", text: "[图片见原文件]", pinoryImage: {
+      digest: createHash("sha256").update(data).digest("hex"), mimeType: "image/png", encodedBytes: data.toString("base64").length, source: { path: relativePath }
+    } }
+  ] });
+  assert.ok(message);
+  const images = messageDisplayBlocks(normalizeEventMessage(message, "file-reference")!).filter(block => block.type === "image");
+  assert.equal(images.length, 1);
+  t.after(() => writeProjectRuntimeSettings(directory, { executionMode: "project-isolated" }));
+  for (const executionMode of ["host-unrestricted", "project-isolated"] as const) {
+    writeProjectRuntimeSettings(directory, { executionMode });
+    const response = await fetch(origin + messageImageSrc(images[0]!, "p", directory));
+    assert.equal(response.status, 200, executionMode);
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), data);
+  }
+});
+
+test("internal image paths are unavailable through all attachment views in both project modes", async t => {
+  const origin = await serve(t);
+  const paths = [`.pi/media-cache/${"a".repeat(24)}.png`, ".pi/private/internal.png"];
+  for (const path of paths) {
+    mkdirSync(join(directory, path, ".."), { recursive: true });
+    writeFileSync(join(directory, path), "private");
+  }
+  t.after(() => writeProjectRuntimeSettings(directory, { executionMode: "project-isolated" }));
+  for (const executionMode of ["project-isolated", "host-unrestricted"] as const) {
+    writeProjectRuntimeSettings(directory, { executionMode });
+    for (const path of paths) {
+      const url = resolveMediaUrl(path, "p", directory);
+      for (const [target, method] of [[url, "GET"], [url,"HEAD"], [chatImageUrl(url), "GET"],
+        [`/api/attachments?operation=inspect&projectId=p&path=${encodeURIComponent(path)}`, "GET"]]) {
+        const response = await fetch(origin + target, { method });
+        assert.equal(response.status, 403, `${method} ${target} in ${executionMode}`);
+      }
+    }
+  }
+  const missing = await fetch(origin + resolveMediaUrl("missing.png", "p", directory));
+  assert.equal(missing.status, 404);
+  assert.ok(!(await missing.text()).includes(directory));
+});
+
+test("chat clicks inspect and open an authorized native screenshot or an isolated project file", async t => {
+  const origin = await serve(t);
+  const original = encodePngRgba(Buffer.alloc(16, 255), 2, 2);
+  const name = "chat picture.png";
+  writeFileSync(join(directory, name), original);
+  const outside = join(root, "other work", name);
+  mkdirSync(join(root, "other work")); writeFileSync(outside, original);
+  const inspect = (path: string, scope: "native" | "project") => fetch(origin + "/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId: "p", path, scope }));
+  t.after(() => writeProjectRuntimeSettings(directory, { executionMode: "project-isolated" }));
+  for (const executionMode of ["host-unrestricted", "project-isolated"] as const) {
+    writeProjectRuntimeSettings(directory, { executionMode });
+    const ref = executionMode === "host-unrestricted" ? outside : "/workspace/" + name;
+    const link = chatFileLink(ref, directory, executionMode);
+    assert.ok(link.kind === "file");
+    const resolved = await inspect(link.path, link.scope);
+    assert.equal(resolved.status, 200, await resolved.clone().text());
+    const file = await resolved.json();
+    assert.equal(file.name, name);
+    assert.equal(file.mimeType, "image/png");
+    const url = attachmentImageUrl("p", file.path, link.scope);
+    const response = await fetch(origin + url);
+    assert.equal(response.status, 200); assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(original));
+    assert.equal((await inspect("missing/screenshot.png", "project")).status, 404);
+    if (executionMode === "project-isolated") {
+      assert.equal(file.path, name);
+      assert.equal((await inspect(outside, "native")).status, 403);
+      assert.equal((await inspect(outside, "project")).status, 403);
+      assert.equal((await fetch(origin + attachmentImageUrl("p", outside, "native"))).status, 403);
+      for (const href of ["/tmp/chat%20picture.png", "/workspace/../tmp/chat%20picture.png"])
+        assert.equal(chatFileLink(href, directory, executionMode).kind, "outside-project");
+      assert.deepEqual(chatFileLink("/workspace/" + name + "#L7", directory, executionMode),
+        { kind: "file", scope: "project", path: name, fragment: "L7", line: 7 });
+    }
+  }
 });
 
 test('old base64 upload envelopes are rejected instead of silently retained', async t => {

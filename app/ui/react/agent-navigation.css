@@ -6,6 +6,9 @@
 .agent-circle.expanded { background:var(--ui-sidebar-hover); padding-right:7px; }
 .agent-circle.expanded.selected { color:var(--ui-sidebar-active-text); background:var(--ui-sidebar-active); }
 .agent-circle.selected .agent-circle-avatar { box-shadow:0 0 0 1px var(--ui-accent); }
+.bot-circle-mark { position:absolute; right:-2px; bottom:-1px; display:grid; place-items:center; width:14px; height:14px; box-sizing:border-box; border:1px solid var(--ui-sidebar-surface); border-radius:50%; color:var(--ui-accent); background:var(--ui-sidebar-surface); pointer-events:none; }
+.agent-circle-avatar:has(.bot-circle-mark) { position:relative; }
+.bot-circle-mark.external { color:var(--ui-sidebar-surface); background:var(--ui-accent); }
 .agent-circle-copy { display:grid; min-width:0; padding-left:6px; text-align:left; }
 .agent-circle-copy strong,.agent-circle-copy>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .agent-circle-copy strong { font-size:13px; font-weight:500; line-height:18px; }

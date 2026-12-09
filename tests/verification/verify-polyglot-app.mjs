@@ -25,7 +25,7 @@ const hostUnrestricted = process.argv.includes("--host-unrestricted");
 const report = { native, executionMode: hostUnrestricted ? "host-unrestricted" : "project-isolated", results: [] };
 let child, output = "";
 try {
-  cpSync(join(installation, "docs/examples/polyglot-app"), source, { recursive: true,
+  cpSync(join(installation, "docs/public/examples/polyglot-app"), source, { recursive: true,
     filter: file => !["node_modules", "client.js"].includes(file.split(/[\\/]/).at(-1)) });
   const nodeRuntime = resolveVersionedRuntimeDirectory(join(installation, "runtime"), "node");
   const node = nodeRuntime
@@ -47,7 +47,7 @@ try {
   cpSync(join(source, "package-lock.json"), verificationReport("polyglot-example-package-lock.json"));
 
   mkdirSync(release);
-  for (const item of ["build", "dist", "resources", "docs", "package.json", "README.md"]) {
+  for (const item of ["build", "dist", "resources", "docs/public", "package.json", "README.md"]) {
     cpSync(join(installation, item), join(release, item), { recursive: true,
       filter: file => !["vendor", "node_modules", ".pi"].includes(basename(file)) });
   }

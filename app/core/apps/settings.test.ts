@@ -129,7 +129,7 @@ test("App settings and custom panels have independent HTTP endpoints and invalid
     assert.equal((await fetch(origin + "/api/apps/config-panel/p/panel/..%2fapp.json")).status, 400);
     assert.equal((await post("config-panel/rpc", { projectId: "p", packageId: "panel", method: "read", payload: {} })).status, 400);
     const globalRpc = await post("config-panel/rpc", { projectId: "p", packageId: "rpc", scope: "global", method: "read", payload: {} });
-    assert.equal(globalRpc.status, 200); assert.deepEqual((await globalRpc.json()).config, { display: { compact: false, title: "Default" } });
+    assert.equal(globalRpc.status, 200, await globalRpc.clone().text()); assert.deepEqual((await globalRpc.json()).config, { display: { compact: false, title: "Default" } });
     const projectRpc = await post("config-panel/rpc", { projectId: "p", packageId: "rpc", scope: "project", method: "read", payload: {} });
     assert.equal(projectRpc.status, 200); assert.deepEqual(await projectRpc.json(), { scope: "project", config: { display: { compact: false, title: "Local RPC" } }, appDir: rpc });
     const saved = await post("settings", { projectId: "p", patches: [{ packageId: "panel", scope: "project", config: { display: { compact: true, title: "Saved" } } }] });
@@ -137,4 +137,51 @@ test("App settings and custom panels have independent HTTP endpoints and invalid
     assert.deepEqual(definition("panel").config.effective, { display: { compact: true, title: "Saved" } });
     assert.throws(() => getAppConnection(current.token)); assert.ok(getAppConnection(unrelated.token));
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test("single-language and privately localized Apps import, open and preview without a Pinory catalog", async () => {
+  const {manageServicePackage} = await import("../platform/packages.ts");
+  for (const id of ["single-language", "private-i18n"]) {
+    const source = install(join(root, "independent-author"), id, {dataScopes:["project"], description:"Internal capability description"});
+    if (id === "private-i18n") {
+      const dir = join(source, "locales", "en");
+      mkdirSync(dir, {recursive:true});
+      writeFileSync(join(dir, "translation.json"), '{"menu":{"title":"Home"}}');
+    }
+    const result = await applyResourceImport({kind:"app",scope:"project",projectDir:project,sourcePath:source,overwrite:false});
+    const app = definition(id);
+    assert.equal(app.label, id);
+    assert.equal(app.packageDisplayLocales, undefined);
+    if (id === "private-i18n") assert.equal(readFileSync(join(result.preview.targetPath, "locales/en/translation.json"), "utf8"), '{"menu":{"title":"Home"}}');
+    const view = openAppConnection(project, "p", id+":main");
+    assert.ok(getAppConnection(view.token));
+    const preview = await manageServicePackage(project, {action:"preview",extensionId:id,scope:"project",kind:"app"}) as {source:{name:string;summary?:string}};
+    assert.equal(preview.source.name, id);
+    assert.equal(preview.source.summary, undefined);
+  }
+});
+
+test("package display survives a rejected update; publication previews validate the source, not its derived index", async () => {
+  const {manageServicePackage} = await import("../platform/packages.ts");
+  const owner=join(root,"display-author"), id="catalog-check", source=install(owner,id,{dataScopes:["project"]});
+  const dir=join(source,"pinory-locales"); mkdirSync(dir);
+  const catalog=(language:string, display:object)=>JSON.stringify({language,sourceVersion:"1",display,messages:{}});
+  writeFileSync(join(dir,"en.json"),catalog("en",{description:"Test library"}));
+  writeFileSync(join(dir,"zh-CN.json"),JSON.stringify({display:{name:"测试库"}}));
+  writeFileSync(join(source,".pinory-display.json"),"forged");
+  const options={kind:"app",scope:"project",projectDir:project,sourcePath:source} as const;
+  const result=await applyResourceImport({...options,overwrite:false});
+  const target=result.preview.targetPath;
+  assert.equal(definition(id).packageDisplayLocales?.["zh-CN"]?.name,"测试库");
+  const preview={action:"preview",sourceId:"fixture",extensionId:id,scope:"project",kind:"app"} as const;
+  const info=await manageServicePackage(project,preview) as {source:{name:string;summary:string};files:{name:string}[]};
+  assert.equal(info.source.name,id); assert.equal(info.source.summary,"Test library");
+  assert.ok(info.files.some(f=>f.name==="pinory-locales/zh-CN.json"));
+  assert.ok(!info.files.some(f=>f.name===".pinory-display.json"));
+  writeFileSync(join(dir,"zh-CN.json"),catalog("zh-CN",{settings:{bogus:{advanced:true}}}));
+  await assert.rejects(applyResourceImport({...options,overwrite:true}),/zh-CN\.json/);
+  assert.equal(definition(id).packageDisplayLocales?.["zh-CN"]?.name,"测试库");
+  const manifest=JSON.parse(readFileSync(join(target,"app.json"),"utf8")); delete manifest.name;
+  writeFileSync(join(target,"app.json"),JSON.stringify(manifest));
+  await assert.rejects(manageServicePackage(project,preview),/English/);
 });

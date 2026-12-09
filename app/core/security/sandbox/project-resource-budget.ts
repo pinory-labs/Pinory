@@ -41,6 +41,14 @@ export function projectResourceBudgetKey(budget: ProjectResourceBudget): string 
   return JSON.stringify([budget.cpuCores ?? null, budget.memoryBytes ?? null]);
 }
 
+/** Omitted limits use the engine default at creation time. */
+export function projectResourceBudgetCreateArgs(budget: ProjectResourceBudget): string[] {
+  return [
+    ...(budget.cpuCores === undefined ? [] : ["--cpus", String(budget.cpuCores)]),
+    ...(budget.memoryBytes === undefined ? [] : ["--memory", String(budget.memoryBytes), "--memory-swap", String(budget.memoryBytes * 2)]),
+  ];
+}
+
 /** Docker create/update flags. These flags are deliberately kept outside the boundary specification hash. */
 export function projectResourceBudgetArgs(budget: ProjectResourceBudget, engineCpuCount: number): string[] {
   return ["--cpus", String(budget.cpuCores ?? engineCpuCount),

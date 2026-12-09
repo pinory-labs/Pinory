@@ -1,0 +1,120 @@
+.auth-screen {
+  min-height: 100%;
+  overflow-y: auto;
+  display: grid;
+  place-items: center;
+  padding: 24px 24px max(24px, var(--ui-safe-bottom));
+  background: var(--ui-canvas);
+}
+
+.auth-card {
+  width: min(360px, 100%);
+  display: grid;
+  gap: 14px;
+  padding: 22px;
+  color: var(--ui-text);
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-panel);
+  box-shadow: 0 18px 50px rgba(15, 23, 42, 0.12);
+}
+
+.auth-head {
+  display: grid;
+  gap: 10px;
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.auth-brand strong {
+  font-size: 21px;
+  line-height: 1.2;
+}
+
+.auth-brand span[lang] {
+  padding-inline-start: 9px;
+  border-inline-start: 1px solid var(--ui-border);
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.auth-card span,
+.auth-card p {
+  margin: 0;
+  color: var(--ui-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.auth-card label {
+  display: grid;
+  gap: 6px;
+  color: var(--ui-text-muted);
+  font-size: 12px;
+}
+
+.auth-card input {
+  height: 34px;
+  padding: 0 10px;
+  color: var(--ui-text);
+  background: var(--ui-surface-soft);
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  outline: 0;
+}
+
+.auth-card input:focus {
+  border-color: #4f7cff;
+  box-shadow: 0 0 0 3px rgba(79, 124, 255, 0.14);
+}
+
+.auth-card button,
+.auth-card .auth-login-link {
+  height: 34px;
+  color: #ffffff;
+  background: var(--ui-accent);
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.auth-login-link {
+  display: grid;
+  place-items: center;
+  text-decoration: none;
+}
+
+.auth-card button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.auth-card .auth-online-button {
+  min-height: 40px;
+  height: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--ui-border);
+  color: var(--ui-text);
+  background: var(--ui-surface);
+}
+
+.auth-card .auth-online-button:not(:disabled):hover {
+  border-color: var(--ui-accent);
+  background: var(--ui-surface-soft);
+}
+
+.auth-error {
+  color: var(--ui-danger) !important;
+}
+
+.auth-recovery { color: var(--ui-text-muted); font-size: 12px; line-height: 1.6; }
+.auth-recovery summary { cursor: pointer; width: fit-content; }
+.auth-recovery p { margin: 8px 0; }

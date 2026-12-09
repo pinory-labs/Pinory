@@ -20,6 +20,7 @@ import { SecretBroker } from "../secret-broker.ts";
 import { projectSecretAuthorization } from "./secret-authorization.ts";
 import { readSourcePermissions } from "./source-permissions.ts";
 import type { CapabilityRequest } from "./types.ts";
+import { withRequestIdentity } from "../request-identity.ts";
 
 const fixtures: Array<{ id: string; path: string }> = [];
 function fixture() {
@@ -80,6 +81,30 @@ test("queue loads once, never writes while polling or repeating an identical bac
   assert.deepEqual({ reads, writes }, { reads: 1, writes: 1 });
   queue.cancelWhere(() => false);
   assert.equal(writes, 1);
+});
+
+test("outbound confirmation requires the initiating account even with trusted permissions", async () => {
+  const policy = createDefaultSecurityPolicy();
+  policy.approvalMode = "trusted";
+  const broker = new CapabilityBroker({ policy }), queue = new ApprovalQueue(broker);
+  const identity = (userId: string) => ({ instanceId: "fixture", userId, username: userId, provider: "local-owner" as const });
+  const root = fixture();
+  const callerRequest = { ...request(root), interactive: true, approvalRequired: true };
+  const pending = withRequestIdentity(identity("initiator"), () => queue.confirmOnce(callerRequest, 10_000));
+  const [decision] = withRequestIdentity(identity("initiator"), () => queue.list());
+  assert.ok(decision?.onceOnly);
+  withRequestIdentity(identity("other member"), () => {
+    assert.deepEqual(queue.list(), []);
+    assert.throws(() => queue.approve(decision.id, "once"));
+  });
+  withRequestIdentity(identity("initiator"), () => {
+    queue.recheck();
+    assert.equal(queue.list().length, 1);
+    assert.throws(() => queue.approve(decision.id, "project"));
+    assert.equal(queue.approve(decision.id, "once").effect, "allow");
+  });
+  assert.equal((await pending).effect, "allow");
+  assert.deepEqual(broker.listGrants(), []);
 });
 
 test("a real helper authorizer and Skill cannot remove the originating denial", async () => {

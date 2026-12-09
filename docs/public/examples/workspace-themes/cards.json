@@ -1,0 +1,697 @@
+{
+  "format": "pinory-workspace-theme",
+  "schemaVersion": 3,
+  "id": "field-notes",
+  "name": "原野卡片",
+  "palettes": [
+    {
+      "id": "nightfall",
+      "name": "原野入夜",
+      "mode": "dark",
+      "colors": {
+        "canvas": "#101D19",
+        "surface": "#24332D",
+        "text": "#F4F5E9",
+        "accent": "#D2EE83"
+      }
+    }
+  ],
+  "wide": {
+    "layout": {
+      "grid": {
+        "initial": "home",
+        "pages": [
+          {
+            "id": "home",
+            "name": "原野 · 首页",
+            "columns": [
+              {
+                "weight": 1
+              },
+              {
+                "weight": 2
+              }
+            ],
+            "rows": [
+              {
+                "pixels": 234
+              },
+              {
+                "pixels": 250
+              },
+              {
+                "weight": 1
+              }
+            ],
+            "gap": 10,
+            "inset": 16,
+            "cells": [
+              {
+                "row": 1,
+                "column": 1,
+                "columns": 2,
+                "title": "从这里开始",
+                "content": [
+                  {
+                    "block": "apps",
+                    "display": "rail",
+                    "title": "应用横列",
+                    "source": "available",
+                    "limit": 10,
+                    "onSelect": {
+                      "page": "app-focus"
+                    }
+                  },
+                  {
+                    "block": "link",
+                    "label": "打开目录",
+                    "page": "library"
+                  },
+                  {
+                    "block": "settings"
+                  }
+                ]
+              },
+              {
+                "row": 2,
+                "column": 1,
+                "title": "切换工作",
+                "content": [
+                  {
+                    "container": "column",
+                    "children": [
+                      {
+                        "block": "projects",
+                        "display": "menu",
+                        "limit": 6,
+                        "onSelect": {
+                          "menu": "keep",
+                          "stay": true
+                        }
+                      },
+                      {
+                        "block": "agents",
+                        "display": "list",
+                        "limit": 5,
+                        "onSelect": {
+                          "page": "conversation"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "row": 2,
+                "column": 2,
+                "title": "继续对话",
+                "content": [
+                  {
+                    "block": "sessions",
+                    "display": "cards",
+                    "title": "会话卡片",
+                    "limit": 6,
+                    "onSelect": {
+                      "page": "conversation"
+                    }
+                  },
+                  {
+                    "block": "chat"
+                  },
+                  {
+                    "block": "link",
+                    "label": "会话与应用并排",
+                    "page": "split"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "library",
+            "name": "原野 · 工作目录",
+            "columns": [
+              {
+                "pixels": 380
+              },
+              {
+                "weight": 1
+              }
+            ],
+            "rows": [
+              {
+                "weight": 1
+              }
+            ],
+            "gap": 10,
+            "cells": [
+              {
+                "row": 1,
+                "column": 2,
+                "surface": "directory",
+                "sections": [
+                  {
+                    "section": "toolbar"
+                  },
+                  {
+                    "content": [
+                      {
+                        "block": "sessions",
+                        "display": "rail",
+                        "title": "快速切换",
+                        "onSelect": {
+                          "stay": true
+                        },
+                        "limit": 4
+                      }
+                    ]
+                  },
+                  {
+                    "section": "apps"
+                  },
+                  {
+                    "section": "projects"
+                  },
+                  {
+                    "section": "sessions"
+                  },
+                  {
+                    "section": "settings"
+                  }
+                ]
+              },
+              {
+                "row": 1,
+                "column": 1,
+                "title": "切到常用页面",
+                "content": [
+                  {
+                    "block": "link",
+                    "label": "卡片首页",
+                    "page": "home"
+                  },
+                  {
+                    "block": "chat"
+                  },
+                  {
+                    "block": "changes"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "conversation",
+            "name": "原野 · 对话",
+            "columns": [
+              {
+                "weight": 1
+              }
+            ],
+            "rows": [
+              {
+                "weight": 1
+              }
+            ],
+            "cells": [
+              {
+                "row": 1,
+                "column": 1,
+                "surface": "conversation"
+              }
+            ]
+          },
+          {
+            "id": "split",
+            "name": "原野 · 并排工作",
+            "columns": [
+              {
+                "weight": 1
+              },
+              {
+                "weight": 2
+              }
+            ],
+            "rows": [
+              {
+                "weight": 1
+              }
+            ],
+            "gap": 10,
+            "cells": [
+              {
+                "row": 1,
+                "column": 1,
+                "surface": "applications"
+              },
+              {
+                "row": 1,
+                "column": 2,
+                "surface": "conversation"
+              }
+            ]
+          },
+          {
+            "id": "app-focus",
+            "name": "原野 · 应用",
+            "columns": [
+              {
+                "weight": 1
+              }
+            ],
+            "rows": [
+              {
+                "weight": 1
+              }
+            ],
+            "cells": [
+              {
+                "row": 1,
+                "column": 1,
+                "surface": "applications"
+              }
+            ]
+          },
+          {
+            "id": "review",
+            "name": "原野 · 审阅",
+            "columns": [
+              {
+                "weight": 1
+              }
+            ],
+            "rows": [
+              {
+                "weight": 1
+              }
+            ],
+            "cells": [
+              {
+                "row": 1,
+                "column": 1,
+                "surface": "inspector"
+              }
+            ]
+          },
+          {
+            "id": "preferences",
+            "name": "原野 · 设置",
+            "columns": [
+              {
+                "weight": 1
+              }
+            ],
+            "rows": [
+              {
+                "weight": 1
+              }
+            ],
+            "cells": [
+              {
+                "row": 1,
+                "column": 1,
+                "surface": "settings"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "stylesheet": "styles/field.css",
+    "regions": {
+      "top": [
+        {
+          "block": "back"
+        }
+      ]
+    },
+    "ui": {
+      "looks": {
+        "deck": {
+          "flow": "column"
+        },
+        "deck-row": {
+          "flow": "row",
+          "align": "center",
+          "wrap": true,
+          "gap": 8,
+          "pad": 8,
+          "fill": "surfaceSoft"
+        },
+        "fill": {
+          "grow": true
+        },
+        "deck-name": {
+          "size": 13,
+          "weight": "strong"
+        },
+        "deck-tools": {
+          "flow": "row",
+          "align": "center",
+          "gap": 6,
+          "wrap": true
+        },
+        "deck-button": {
+          "flow": "row",
+          "align": "center",
+          "gap": 5,
+          "pad": 7,
+          "radius": 9,
+          "hover": "hover",
+          "selected": "accentSoft",
+          "minHeight": 36
+        },
+        "deck-icon": {
+          "iconSize": 16
+        },
+        "app-tabs": {
+          "flow": "row",
+          "grow": true,
+          "align": "center",
+          "gap": 5,
+          "overflow": "x"
+        },
+        "app-tab": {
+          "flow": "row",
+          "gap": 2,
+          "align": "center",
+          "fill": "surface",
+          "radius": 9
+        }
+      },
+      "panels": {
+        "chat": {
+          "label": "原野会话",
+          "look": "deck",
+          "children": [
+            {
+              "node": "slot",
+              "name": "chat-history"
+            },
+            {
+              "node": "slot",
+              "name": "chat-details"
+            },
+            {
+              "node": "box",
+              "look": "deck-row",
+              "children": [
+                {
+                  "node": "text",
+                  "value": "会话工具",
+                  "look": "deck-name"
+                },
+                {
+                  "node": "list",
+                  "source": "commands",
+                  "look": "deck-tools",
+                  "limit": 1,
+                  "children": [
+                    {
+                      "node": "button",
+                      "action": "open",
+                      "look": "deck-button",
+                      "label": {
+                        "field": "label"
+                      },
+                      "children": [
+                        {
+                          "node": "icon",
+                          "value": {
+                            "field": "icon"
+                          },
+                          "look": "deck-icon"
+                        },
+                        {
+                          "node": "text",
+                          "value": {
+                            "field": "name"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "filter": {
+                    "field": "type",
+                    "is": "directory"
+                  }
+                },
+                {
+                  "node": "list",
+                  "source": "commands",
+                  "look": "deck-tools",
+                  "limit": 1,
+                  "children": [
+                    {
+                      "node": "button",
+                      "action": "open",
+                      "look": "deck-button",
+                      "label": {
+                        "field": "label"
+                      },
+                      "children": [
+                        {
+                          "node": "icon",
+                          "value": {
+                            "field": "icon"
+                          },
+                          "look": "deck-icon"
+                        },
+                        {
+                          "node": "text",
+                          "value": {
+                            "field": "name"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "filter": {
+                    "field": "type",
+                    "is": "inspector"
+                  }
+                },
+                {
+                  "node": "list",
+                  "source": "commands",
+                  "look": "deck-tools",
+                  "limit": 1,
+                  "children": [
+                    {
+                      "node": "button",
+                      "action": "open",
+                      "look": "deck-button",
+                      "label": {
+                        "field": "label"
+                      },
+                      "children": [
+                        {
+                          "node": "icon",
+                          "value": {
+                            "field": "icon"
+                          },
+                          "look": "deck-icon"
+                        },
+                        {
+                          "node": "text",
+                          "value": {
+                            "field": "name"
+                          }
+                        }
+                      ],
+                      "state": "expanded"
+                    }
+                  ],
+                  "filter": {
+                    "field": "type",
+                    "is": "branches"
+                  }
+                },
+                {
+                  "node": "list",
+                  "source": "commands",
+                  "look": "deck-tools",
+                  "limit": 1,
+                  "children": [
+                    {
+                      "node": "button",
+                      "action": "open",
+                      "look": "deck-button",
+                      "label": {
+                        "field": "label"
+                      },
+                      "children": [
+                        {
+                          "node": "icon",
+                          "value": {
+                            "field": "icon"
+                          },
+                          "look": "deck-icon"
+                        },
+                        {
+                          "node": "text",
+                          "value": {
+                            "field": "name"
+                          }
+                        }
+                      ],
+                      "state": "expanded"
+                    }
+                  ],
+                  "filter": {
+                    "field": "type",
+                    "is": "system"
+                  }
+                },
+                {
+                  "node": "slot",
+                  "name": "chat-transfer"
+                }
+              ]
+            },
+            {
+              "node": "slot",
+              "name": "chat-composer"
+            }
+          ]
+        },
+        "bot-chat": {"label":"原野 Bot 会话","look":"deck","children":[{"node":"box","look":"deck-row","children":[{"node":"text","value":{"field":"name"},"look":"deck-name"},{"node":"text","value":{"field":"label"}}]},{"node":"slot","name":"chat-history"},{"node":"box","look":"deck-row","children":[{"node":"list","source":"commands","look":"deck-tools","limit":4,"children":[{"node":"button","action":"open","look":"deck-button","children":[{"node":"icon","value":{"field":"icon"},"look":"deck-icon"},{"node":"text","value":{"field":"name"}}]}]}]},{"node":"slot","name":"chat-composer"}]},
+        "inspector": {
+          "label": "审阅与扩展",
+          "look": "deck",
+          "children": [
+            {
+              "node": "text",
+              "value": "审阅与扩展",
+              "look": "deck-name"
+            },
+            {
+              "node": "slot",
+              "name": "inspector-tabs"
+            },
+            {
+              "node": "slot",
+              "name": "inspector-content"
+            }
+          ]
+        },
+        "app-navigation": {
+          "label": "已打开的应用",
+          "children": [
+            {
+              "node": "slot",
+              "name": "app-menu"
+            },
+            {
+              "node": "list",
+              "source": "windows",
+              "look": "app-tabs",
+              "label": "切换应用",
+              "children": [
+                {
+                  "node": "box",
+                  "look": "app-tab",
+                  "children": [
+                    {
+                      "node": "button",
+                      "action": "open",
+                      "state": "active",
+                      "look": "deck-button",
+                      "label": {
+                        "field": "label"
+                      },
+                      "children": [
+                        {
+                          "node": "text",
+                          "value": {
+                            "field": "name"
+                          }
+                        },
+                        {
+                          "node": "text",
+                          "value": "•",
+                          "when": {
+                            "field": "dirty"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "node": "button",
+                      "action": "close",
+                      "look": "deck-button",
+                      "children": [
+                        {
+                          "node": "icon",
+                          "value": "close",
+                          "look": "deck-icon"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "node": "list",
+              "source": "commands",
+              "filter": {
+                "field": "type",
+                "is": "directory"
+              },
+              "limit": 1,
+              "children": [
+                {
+                  "node": "button",
+                  "action": "open",
+                  "label": {
+                    "field": "label"
+                  },
+                  "look": "deck-button",
+                  "children": [
+                    {
+                      "node": "icon",
+                      "value": {
+                        "field": "icon"
+                      },
+                      "look": "deck-icon"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "node": "list",
+              "source": "commands",
+              "filter": {
+                "field": "type",
+                "is": "inspector"
+              },
+              "limit": 1,
+              "children": [
+                {
+                  "node": "button",
+                  "action": "open",
+                  "label": {
+                    "field": "label"
+                  },
+                  "look": "deck-button",
+                  "children": [
+                    {
+                      "node": "icon",
+                      "value": {
+                        "field": "icon"
+                      },
+                      "look": "deck-icon"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "look": "deck-row"
+        }
+      }
+    }
+  }
+}

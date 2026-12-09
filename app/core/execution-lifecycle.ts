@@ -12,18 +12,24 @@ import { invalidateSharedMcpRuntimesForScope } from "./mcp-runtime-coordinator.t
 import { stopMcpRuntimes } from "./mcp-runtime-registry.ts";
 import { pathKey } from "./path-utils.ts";
 import { agentDir } from "./paths.ts";
-import { registerProjectContainerTransitionHandler } from "./project-execution-gate.ts";
-import { listProjects } from "./project-store.ts";
+import { beginProjectTransition, registerProjectContainerTransitionHandler } from "./project-execution-gate.ts";
+import { findProject, listProjects } from "./project-store.ts";
+import { readProjectRuntimeSettings, writeProjectRuntimeSettings, type ProjectRuntimeSettings } from "./project-settings.ts";
+import { currentRequestIdentity } from "./request-identity.ts";
+import { getSecurityRuntime } from "./security/runtime.ts";
 import type { ResourceImportScope } from "./resource-import.ts";
 import { loadedRpcManager, loadMcpCache, loadMcpPlan, loadPiCodingAgent, loadRpcManager } from "./runtime-loader.ts";
 import { secretUnlocks } from "./secret-unlock.ts";
 import { currentSecurityContext } from "./security/context.ts";
 import { stopManagedExecutions } from "./security/runner.ts";
 import { projectContainers } from "./security/sandbox/project-containers.ts";
+import { botContainerRoot } from "./security/sandbox/task-workspace.ts";
 import { userInputs } from "./user-input.ts";
 
 export type ExtensionLifecyclePorts = {
   invalidateSecrets(extensionId: string, kind: ExtensionKind, projectDir?: string): Promise<void>;
+  resourceChanged?: (projectDir?: string) => void;
+  projectExecutionModeChanged?: (projectDir: string) => void;
 };
 let ports: ExtensionLifecyclePorts | undefined;
 
@@ -50,6 +56,7 @@ export function initializeExecutionLifecycle(value: ExtensionLifecyclePorts): vo
         });
         const projects = options.scope === "global" ? listProjects() : [controlPlane().projects.findByPath(options.projectDir)].filter(project => project !== undefined);
         for (const project of projects) scheduleExtensionServices(project, options.extensionId, options.extensionKind);
+        ports?.resourceChanged?.(options.scope === "project" ? options.projectDir : undefined);
         return;
       }
       return refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
@@ -59,6 +66,7 @@ export function initializeExecutionLifecycle(value: ExtensionLifecyclePorts): vo
       await refreshExtensionAfterMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, true, options.extensionKind);
     },
     async refreshResourceCatalog(options) {
+      ports?.resourceChanged?.(options.scope === "project" ? options.projectDir : undefined);
       if (options.scope === "global") await invalidateRpcSessions();
       else await invalidateRpcSessionsForProject(options.projectDir);
     }
@@ -115,6 +123,55 @@ export async function quiesceProjectExecutionServices(projectDir: string, option
   // checked against the new boundary when acquired; saving settings must not
   // start an engine merely to inspect a project that has never used Docker.
   if (retireActiveContainer) await projectContainers.closeProject(projectDir);
+}
+
+/** Remove both environments before deleting the registered source or its files. */
+export async function removeProjectExecutionEnvironments(projectDir: string): Promise<void> {
+  await projectContainers.removeProject(botContainerRoot(projectDir));
+  await projectContainers.removeProject(projectDir);
+}
+
+export class ProjectExecutionModePermissionError extends Error {
+  constructor() { super("执行模式由账号系统管理员设置"); }
+}
+
+/** Project members share the approval policy; only administrative callers may change the execution boundary. */
+export async function applyProjectExecutionSettings(projectId: string, patch: Partial<Pick<ProjectRuntimeSettings, "executionMode" | "approvalMode" | "approvalTimeoutMs">>, signal?: AbortSignal): Promise<ProjectRuntimeSettings> {
+  if (patch.executionMode !== undefined && currentRequestIdentity()?.provider === "oidc") {
+    throw new ProjectExecutionModePermissionError();
+  }
+  const project = findProject(projectId);
+  if (!project) throw new Error("项目不存在");
+  const transition = patch.executionMode === undefined ? undefined : beginProjectTransition(project.path, signal);
+  let reload = false;
+  try {
+    if (transition) {
+      await transition.ready;
+      signal?.throwIfAborted();
+      const current = findProject(projectId);
+      if (!current || pathKey(current.path) !== pathKey(project.path)) throw new Error("项目已更改，请重试");
+      const previous = readProjectRuntimeSettings(project.path);
+      if (patch.executionMode !== previous.executionMode) {
+        reload = true;
+        await quiesceProjectExecutionServices(project.path);
+        if (previous.executionMode === "project-isolated") await projectContainers.stopProject(project.path);
+      }
+    }
+    signal?.throwIfAborted();
+    const settings = writeProjectRuntimeSettings(project.path, patch);
+    getSecurityRuntime(project.path, settings);
+    if (reload) ports?.projectExecutionModeChanged?.(project.path);
+    return settings;
+  } finally {
+    if (transition) {
+      try {
+        if (reload) {
+          const current = findProject(projectId);
+          if (current) scheduleProjectPluginServicesReconcile([current], "reload");
+        }
+      } finally { transition.release(); }
+    }
+  }
 }
 
 export async function invalidateRpcSessionsForProject(projectDir: string): Promise<void> {
@@ -175,8 +232,12 @@ export async function stopExtensionResourcesForMutation(
   pluginId: string,
   pluginPath: string,
   extensionKind: "app" | "plugin" = "plugin",
-  reason?: "reload"
+  reason?: "reload" | "storage-clear"
 ): Promise<void> {
+  if (reason === "storage-clear") {
+    assertAppPackageReloadable(pluginPath, projectDir);
+    if (hasActiveExtensionWork(pluginId, extensionKind, projectDir)) throw new Error("扩展的任务尚未结束，请稍后清理");
+  }
   if (extensionKind === "app") {
     if (reason === "reload") await reloadAppConnections(pluginPath);
     else invalidateAppConnections(pluginId, scope === "global" ? undefined : projectDir);
@@ -193,7 +254,7 @@ export async function stopExtensionResourcesForMutation(
   secretUnlocks().cancelRequester(pluginId, scope === "project" ? projectDir : undefined);
   userInputs.cancelWhere(request => request.extensionId === pluginId && request.extensionKind === extensionKind && projects.some(project => project.id === request.projectId));
   await ports!.invalidateSecrets(pluginId, extensionKind, scope === "project" ? projectDir : undefined);
-  await Promise.all(projects.map(project => invalidateRpcSessionsForProject(project.path)));
+  if (reason !== "storage-clear") await Promise.all(projects.map(project => invalidateRpcSessionsForProject(project.path)));
 }
 
 export async function refreshExtensionAfterMutation(
@@ -204,6 +265,7 @@ export async function refreshExtensionAfterMutation(
   requireMcpSuccess = false,
   extensionKind: ExtensionKind = "plugin"
 ) {
+  ports?.resourceChanged?.(scope === "project" ? projectDir : undefined);
   await disposeExtensionModules(pluginPath, scope === "project" ? projectDir : undefined);
   const projects = scope === "global" ? listProjects() : [controlPlane().projects.findByPath(projectDir)].filter(project => project !== undefined);
   const cacheResults = (await Promise.all(projects.map((project) => refreshProjectMcpToolCaches(project.path, [pluginPath], true)))).flat();

@@ -380,3 +380,94 @@ diff --git a/dist/core/tools/grep.d.ts b/dist/core/tools/grep.d.ts
      /** Custom operations for grep. Default: local filesystem plus ripgrep */
      operations?: GrepOperations;
  }
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -16,6 +16,10 @@
+ 			"types": "./dist/index.d.ts",
+ 			"import": "./dist/index.js"
+ 		},
++		"./tools": {
++			"types": "./dist/core/tools/index.d.ts",
++			"import": "./dist/core/tools/index.js"
++		},
+ 		"./rpc-entry": {
+ 			"import": "./dist/bundle/rpc-entry.js"
+ 		}
+diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
+--- a/dist/core/session-manager.js
++++ b/dist/core/session-manager.js
+@@ -199,7 +199,9 @@
+  * compaction entry. Older summarized entries are omitted.
+  */
+ export function buildContextEntries(entries, leafId, byId) {
+-    const path = buildSessionPath(entries, leafId, byId);
++    return contextEntriesOnPath(buildSessionPath(entries, leafId, byId));
++}
++function contextEntriesOnPath(path) {
+     let compaction = null;
+     for (const entry of path) {
+         if (entry.type === "compaction") {
+@@ -252,13 +254,48 @@
+         return { ...message, content };
+     });
+ }
++/** Recover the user text cut out of the turn that was open at this checkpoint.
++ * Use the selected branch and its edits, never the generated summary or another branch.
++ * The result occupies one fixed position, even after the turn subsequently finishes.
++ */
++function openTurnRequest(path, checkpoint, edits) {
++    let beforeCut = checkpoint.firstKeptEntryId === checkpoint.id;
++    const inputs = [];
++    for (let i = path.indexOf(checkpoint) - 1; i >= 0; i--) {
++        const entry = path[i];
++        if (entry.type === "branch_summary") break;
++        if (entry.type === "message") {
++            const edit = edits.get(entry.id);
++            if (edit?.replacement !== null) {
++                const message = entry.message;
++                if (message.role === "assistant" && (message.stopReason === "stop" || message.stopReason === "aborted")) break;
++                if (beforeCut && message.role === "user") {
++                    const content = edit ? edit.replacement.content : message.content;
++                    const text = typeof content === "string" ? content : Array.isArray(content)
++                        ? content.filter(block => block?.type === "text" && typeof block.text === "string").map(block => block.text).join("\n") : "";
++                    if (text) inputs.push(text);
++                }
++            }
++        }
++        if (entry.id === checkpoint.firstKeptEntryId) beforeCut = true;
++    }
++    if (!inputs.length) return undefined;
++    let text = inputs.reverse().join("\n\n");
++    // Whole-context recovery must still make progress when the user's input alone
++    // exceeds the window. Keep both ends instead of silently claiming it is complete.
++    if (checkpoint.firstKeptEntryId === checkpoint.id && text.length > 4096) {
++        text = text.slice(0, 2048) + "\n[Middle omitted for context limits; the full text remains in the session history.]\n" + text.slice(-2048);
++    }
++    return createCustomMessage("compaction-open-turn", "User instructions for the turn in progress at this checkpoint:\n\n" + text,
++        false, undefined, checkpoint.timestamp);
++}
+ /** Build provenance-preserving, compaction-aware model context. */
+ export function buildSessionProjection(entries, leafId, byId) {
+     const path = buildSessionPath(entries, leafId, byId);
+     const { thinkingLevel, model } = getSessionContextSettings(path);
+-    const contextEntries = buildContextEntries(entries, leafId, byId);
++    const contextEntries = contextEntriesOnPath(path);
+     const edits = new Map();
+-    for (const entry of contextEntries) {
++    for (const entry of path) {
+         if (entry.type === "context_edit")
+             edits.set(entry.targetId, entry);
+     }
+@@ -271,6 +308,11 @@
+             ? []
+             : projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
+     }));
++    const checkpoint = projectedEntries[0];
++    if (checkpoint?.sourceEntry.type === "compaction") {
++        const request = openTurnRequest(path, checkpoint.sourceEntry, edits);
++        if (request) checkpoint.messages.push(request);
++    }
+     return {
+         entries: projectedEntries,
+         messages: projectedEntries.flatMap((entry) => entry.messages),

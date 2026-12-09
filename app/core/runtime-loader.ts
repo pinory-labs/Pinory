@@ -15,7 +15,10 @@ let rpcManagerPromise: Promise<typeof RpcManagerModule> | undefined;
 let sessionReaderPromise: Promise<typeof SessionReaderModule> | undefined;
 let preloadFoundationPromise: Promise<void> | undefined;
 let preloadRuntimePromise: Promise<void> | undefined;
-const preloadGapMs = 700;
+// Give the first request a small scheduling window, then load independent
+// runtime modules together. Per-module sleeps made background readiness take
+// several seconds without reducing any observable contention.
+const preloadGapMs = 100;
 
 export function loadPiAi(): Promise<typeof PiAiModule> {
   if (!piAiPromise) {
@@ -119,14 +122,13 @@ export function preloadRuntimeReady(): Promise<void> {
 }
 
 async function preloadRuntimeModules(modules: Array<[string, () => Promise<unknown>]>): Promise<void> {
-  for (const [name, load] of modules) {
+  await Promise.all(modules.map(async ([name, load]) => {
     try {
       await load();
     } catch (error) {
       console.warn(`[Pinory] runtime preload failed: ${name}: ${formatRuntimeLoadError(error)}`);
     }
-    await delay(preloadGapMs);
-  }
+  }));
 }
 
 function delay(ms: number): Promise<void> {

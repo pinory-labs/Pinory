@@ -90,11 +90,11 @@ export function buildExecutionBoundaryPrompt(projectDir: string): string | undef
   const settings = readProjectRuntimeSettings(projectDir);
   if (settings.executionMode !== "project-isolated") return undefined;
   return [
-    "文件访问范围：当前项目和已加入的共享文件。",
-    "项目文件以当前项目根目录 . 为基准；统一使用 reports/result.csv、.pi/AGENTS.md 这样的相对路径，不带 ./ 前缀。",
-    "Pinory 使用文档、规则文件和已启用 Skill 的说明与程序资源可读取；这不扩大业务文件的访问范围。",
-    "Pi 文件工具、Bash、App、插件和 Skill 默认从项目根操作同一份文件；新命令不会继承上一次命令的 cd。共享使用宿主给出的稳定文件引用，通过文件接口访问。",
-    "未映射到当前项目或已授权共享位置的路径会被拒绝；不要尝试使用 Windows 盘符或其他宿主机路径。"
+    "File access is limited to the current project and its authorized shares.",
+    "Use paths relative to the project root (.), such as reports/result.csv or .pi/AGENTS.md. Omit the ./ prefix.",
+    "You can also read Pinory documentation, rule files, and instructions and program resources for enabled Skills. These resources grant no additional access to project data.",
+    "Pi file tools, Bash, Apps, plugins, and Skills use the same project files and start at the project root by default. Each new command starts with a fresh working directory. Access shared files through the file API using the stable references supplied by the host.",
+    "Paths outside the project and its authorized shares are rejected. Do not use Windows drive letters or other host paths."
   ].join("\n");
 }
 

@@ -1,0 +1,51 @@
+:root {
+  color-scheme: light dark;
+  --ui-text: #17253a;
+  --ui-text-muted: #50617a;
+  --ui-canvas: #f1f5fa;
+  --ui-surface: #fff;
+  --ui-surface-soft: #f6f8fc;
+  --ui-border: #d8e2ef;
+  --ui-accent: #2058ba;
+  --ui-danger: #b72037;
+  --ui-radius-panel: 12px;
+  --ui-safe-bottom: env(safe-area-inset-bottom, 0px);
+  font: 15px/1.6 system-ui, sans-serif;
+  color: var(--ui-text);
+  background: var(--ui-canvas);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; cursor: pointer; border: 0; }
+button:disabled { opacity: .55; cursor: wait; }
+.auth-screen, .recovery-screen {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: max(20px, env(safe-area-inset-top)) 16px max(20px, var(--ui-safe-bottom));
+}
+.recovery-card {
+  width: min(100%, 440px);
+  padding: clamp(18px, 6vw, 32px);
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-panel);
+}
+.recovery-card h1 { margin: .25em 0; font-size: 1.45rem; }
+.recovery-card p { color: var(--ui-text-muted); }
+.recovery-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.recovery-actions button { padding: 8px 12px; border-radius: 6px; color: white; background: var(--ui-accent); }
+a { color: var(--ui-accent); }
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ui-text: #eaf1fb;
+    --ui-text-muted: #b3c0d2;
+    --ui-canvas: #151f2d;
+    --ui-surface: #202d40;
+    --ui-surface-soft: #172337;
+    --ui-border: #405371;
+    --ui-accent: #3673d4;
+    --ui-danger: #ffadb9;
+  }
+  a { color: #9ec0ff; }
+}

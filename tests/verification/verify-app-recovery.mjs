@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { build as buildUi } from "esbuild";
 import { build as buildHost } from "vite";
 import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
+import { serveAppHostAsset } from "./app-host-assets.mjs";
 import { chromium } from "playwright";
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { verificationTemp, verificationBrowserExecutable } from "./context.mjs";
@@ -60,8 +61,7 @@ const server = createServer(async (request, response) => {
     if (url.pathname === "/api/apps/mcp" && request.headers["x-pinory-app-connection"] === expireNext) { closeAppConnection(expireNext); expireNext = undefined; }
     if (await handleAppApi({ request, response, url, findProject: id => id === "test" ? { id, path: project } : undefined, readBody: readJsonBody })) return;
     if (url.pathname === "/") { response.writeHead(200, { "content-type": "text/html" }).end('<link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
-    if (!["/host.js", "/host.css"].includes(url.pathname)) { response.writeHead(404).end(); return; }
-    response.writeHead(200, { "content-type": url.pathname.endsWith("css") ? "text/css" : "text/javascript" }).end(readFileSync(join(root, "host", url.pathname.slice(1))));
+    serveAppHostAsset(response, join(root, "host"), url.pathname);
   } catch (error) { if (!response.headersSent) response.writeHead(500); response.end(String(error)); }
 });
 server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });

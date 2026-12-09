@@ -1,5 +1,5 @@
 /** Framework-neutral domains. Transports carry these contracts without adding authority. */
-export type RuntimeIdentity = { projectId: string; agentId?: string; sessionId?: string };
+export type RuntimeIdentity = { projectId: string; agentId?: string; sessionId?: string; scope?: "conversation" };
 export type SessionHistoryQuery = { agentId: string; cursor?: string; limit?: number };
 export type SessionHistoryPage = { entries: Array<{ id: string; revision: string; size: number }>; nextCursor?: string };
 export type SessionHistoryRead = { agentId: string; sessionId: string; offset?: number; limit?: number };

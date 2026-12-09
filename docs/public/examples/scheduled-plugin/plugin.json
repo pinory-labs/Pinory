@@ -1,0 +1,12 @@
+{
+  "id": "scheduled-example",
+  "name": "Background Scheduling Example",
+  "lifecycle": "project",
+  "projectServices": {
+    "tick": { "mode": "scheduled", "entry": "./background.mjs", "start": "register", "run": "run" }
+  },
+  "configSchema": {
+    "type": "object", "additionalProperties": false,
+    "properties": { "intervalSeconds": { "type": "integer", "minimum": 1, "default": 60 } }
+  }
+}

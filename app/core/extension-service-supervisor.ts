@@ -2,19 +2,20 @@ import { existsSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createExtensionModuleService } from "./extension-module-host.ts";
 import { agentDir } from "./paths.ts";
-import { authorizeExecutionAsync } from "./execution-policy.ts";
+import { authorizeExecutionAsync, ExecutionPolicyError } from "./execution-policy.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";
 import { RunnerUnavailableError } from "./security/runner.ts";
-import { discoverExtensionResources, extensionConfigState } from "./extension-discovery.ts";
+import { discoverIndexedExtensionResources } from "./extension-index.ts";
+import { extensionConfigState } from "./extension-discovery.ts";
 import { findExtensionResource } from "./extension-index.ts";
 import type { UiExtensionProjectService, UiProject } from "./types.ts";
 import { createExtensionServiceWorker, type ExtensionServiceWorker } from "./extension-worker-host.ts";
 import { getRunnerCapabilities } from "./security/runner.ts";
 import type { AuthorizedExecution } from "./security/runner.ts";
-import type { ExtensionKind } from "../shared/extension-runtime.ts";
+import type { ExtensionKind, ProjectServiceStatus } from "../shared/extension-runtime.ts";
 import { pathKey } from "./path-utils.ts";
 import { extensionBackgroundEnabled, reconcileExtensionBackground, removeExtensionBackground, requestExtensionRegistration } from "./extension-background.ts";
-import { extensionRevision } from "./extension-diagnostics.ts";
+import { beginExtensionDiagnostic, extensionRevision } from "./extension-diagnostics.ts";
 
 export type ProjectPluginServiceReason = "startup" | "reload" | "permission-change" | "shutdown" | "project-delete";
 
@@ -33,6 +34,12 @@ type LoadedProjectService = {
   stopping?: boolean;
   idle?: boolean;
   fingerprint?: string;
+  revision?: string;
+  runningSince?: number;
+  restartAttempts?: number;
+  restartTimer?: ReturnType<typeof setTimeout>;
+  failed?: boolean;
+  blocked?: boolean;
   http?: { apiId: string; handler: string; backend: boolean };
 };
 
@@ -50,8 +57,12 @@ const projectServiceStartGapMs = 250;
 // start can hold one supervisor concurrency slot before other plugins proceed.
 const projectServiceStartSlotWaitMs = 5000;
 const projectServiceStopStartWaitMs = 3000;
+const projectServiceRestartDelaysMs = [1000, 2000, 4000];
+const projectServiceStableRunMs = 60_000;
 const scheduledInitializers = new Map<string, string>();
 const projectServiceEpochs = new Map<string, object>();
+const enteredServiceEpochs = new WeakSet<object>();
+const reconcileFailures = new WeakSet<object>();
 function projectServiceEpoch(projectDir: string): object {
   const key = pathKey(projectDir);
   if (!projectServiceEpochs.has(key)) projectServiceEpochs.set(key, {});
@@ -75,9 +86,14 @@ export function scheduleProjectPluginServicesReconcile(
 export function scheduleProjectEntryServices(project: UiProject, reason: ProjectPluginServiceReason): void {
   const snapshot = { ...project };
   const epoch = projectServiceEpoch(snapshot.path);
+  if (reason === "startup") {
+    if (enteredServiceEpochs.has(epoch)) return;
+    enteredServiceEpochs.add(epoch);
+  }
   const timer = setTimeout(() => {
     if (projectServiceEpoch(snapshot.path) !== epoch) return;
     void reconcileProjectEntryServices(snapshot, reason).catch((error: unknown) => {
+      if (reason === "startup") enteredServiceEpochs.delete(epoch);
       console.warn(`[Pinory] project entry services failed: ${formatError(error)}`);
     });
   }, projectServiceScheduleDelay(reason));
@@ -101,10 +117,8 @@ export function reconcileProjectPluginServices(
   reason: ProjectPluginServiceReason
 ): Promise<void> {
   const epochs = new Map(projects.map(project => [pathKey(project.path), projectServiceEpoch(project.path)]));
-  const next = reconcileQueue.catch(() => {}).then(() => runProjectPluginServicesReconcile(projects, reason, epochs));
-  reconcileQueue = next.catch((error: unknown) => {
-    console.warn(`[Pinory] project plugin supervisor failed: ${formatError(error)}`);
-  });
+  const next = reconcileQueue.then(() => runProjectPluginServicesReconcile(projects, reason, epochs));
+  reconcileQueue = next.catch(() => {});
   return next;
 }
 
@@ -166,40 +180,86 @@ async function runProjectPluginServicesReconcile(
   await reconcileExtensionBackground();
 }
 
-async function reconcileProjectServices(projectDir: string, reason: ProjectPluginServiceReason, target?: { id: string; kind: ExtensionKind }): Promise<void> {
+type ServiceTarget = { id: string; kind: ExtensionKind; serviceId?: string };
+
+export function projectServiceStatus(projectDir: string): ProjectServiceStatus {
+  const key = normalizedProjectKey(projectDir);
+  return {
+    reconcileFailed: reconcileFailures.has(projectServiceEpoch(projectDir)),
+    failures: [...projectServiceRegistry().values()].filter(service => service.failed && normalizedProjectKey(service.cwd) === key)
+      .map(({ extensionKind, pluginId, serviceId }) => ({ kind: extensionKind, extensionId: pluginId, serviceId })),
+  };
+}
+
+async function reconcileProjectServices(projectDir: string, reason: ProjectPluginServiceReason, target?: ServiceTarget): Promise<void> {
+  const epoch = projectServiceEpoch(projectDir);
+  try {
+    const succeeded = await reconcileServices(projectDir, reason, target);
+    if (!succeeded) reconcileFailures.add(epoch);
+    else if (!target) reconcileFailures.delete(epoch);
+  } catch (error) {
+    reconcileFailures.add(epoch);
+    beginExtensionDiagnostic(projectDir, projectDir, "service-reconcile", "", target?.id ?? "project")("failed");
+    throw error;
+  }
+}
+
+async function reconcileServices(projectDir: string, reason: ProjectPluginServiceReason, target?: ServiceTarget): Promise<boolean> {
   const epoch = projectServiceEpoch(projectDir);
   if (!existsSync(projectDir)) {
     await stopLoadedProjectPlugins(projectDir, reason);
-    return;
+    return true;
   }
 
   const expected = new Set<string>();
+  let succeeded = true;
   const resources = target ? [findExtensionResource({ cwd: projectDir, agentDir, id: target.id, kind: target.kind, includeDisabled: true })].filter((resource): resource is NonNullable<typeof resource> => Boolean(resource))
-    : discoverExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true });
+    : discoverIndexedExtensionResources({ cwd: projectDir, agentDir, includeDisabled: true });
+  // A package revision is shared by all of its declared services. Computing it
+  // once here avoids walking the same package once per service during startup
+  // while keeping the revision fresh for every reconciliation.
+  const revisions = new Map<string, string>();
+  const revisionFor = (path: string) => {
+    const key = pathKey(path);
+    let revision = revisions.get(key);
+    if (revision === undefined) {
+      revision = extensionRevision(path);
+      revisions.set(key, revision);
+    }
+    return revision;
+  };
   for (const resource of resources) {
-    if (projectServiceEpoch(projectDir) !== epoch) return;
+    if (projectServiceEpoch(projectDir) !== epoch) return true;
     const manifest = resource.manifest;
     if (!resource.enabled || resource.error || manifest.lifecycle !== "project"
       || !extensionBackgroundEnabled({ projectDir, extensionId: manifest.id, extensionKind: resource.kind })) continue;
+    const effectiveConfig = extensionConfigState(projectDir, agentDir, resource).effective;
     for (const [serviceId, service] of Object.entries(manifest.projectServices)) {
+      if (target?.serviceId && serviceId !== target.serviceId) continue;
+      const revision = revisionFor(resource.path);
       if (service.mode === "scheduled") {
         const key = projectServiceKey(projectDir, manifest.id, serviceId, resource.kind);
         const previous = projectServiceRegistry().get(key);
-        if (previous) await stopLoadedProjectService(previous, "reload");
-        const fingerprint = JSON.stringify([resource.path, extensionRevision(resource.path), extensionConfigState(projectDir, agentDir, resource).effective]);
+        if (previous) await stopLoadedProjectService(previous, "reload", true);
+        const fingerprint = JSON.stringify([resource.path, revision, effectiveConfig]);
         expected.add(key);
         if (scheduledInitializers.get(key) !== fingerprint) {
           try {
             await requestExtensionRegistration({ projectDir, extensionId: manifest.id, extensionKind: resource.kind });
-            if (projectServiceEpoch(projectDir) !== epoch) return;
+            if (projectServiceEpoch(projectDir) !== epoch) return true;
             scheduledInitializers.set(key, fingerprint);
-          } catch (error) { console.warn(`[Pinory] background registration failed: ${manifest.id}.${serviceId}`, error); }
+          } catch (error) {
+            succeeded = false;
+            beginExtensionDiagnostic(projectDir, resource.path, "service-reconcile", revision, serviceId)("failed");
+            console.warn(`[Pinory] background registration failed: ${manifest.id}.${serviceId}: ${formatError(error)}`);
+          }
         }
         continue;
       }
       expected.add(projectServiceKey(projectDir, manifest.id, serviceId, resource.kind));
       await startProjectService({ projectDir, extensionKind: resource.kind, pluginId: manifest.id, pluginName: manifest.name,
         pluginPath: resource.path, serviceId, service, recheckIdle: reason === "reload",
+        revision, effectiveConfig,
         http: service.api ? { apiId: service.api, handler: manifest.serverApis[service.api]!.handler, backend: Boolean(manifest.serverApis[service.api]!.process) } : undefined });
     }
   }
@@ -207,12 +267,16 @@ async function reconcileProjectServices(projectDir: string, reason: ProjectPlugi
   const registry = projectServiceRegistry();
   const projectKey = normalizedProjectKey(projectDir);
   const prefix = target ? `${projectKey}|${target.kind}|${target.id}|` : `${projectKey}|`;
-  for (const key of scheduledInitializers.keys()) if (key.startsWith(prefix) && !expected.has(key)) scheduledInitializers.delete(key);
-  await Promise.allSettled(
+  const matches = (key: string) => target?.serviceId ? key === prefix + target.serviceId : key.startsWith(prefix);
+  for (const key of scheduledInitializers.keys()) if (matches(key) && !expected.has(key)) scheduledInitializers.delete(key);
+  const stopped = await Promise.allSettled(
     [...registry.values()]
-      .filter((service) => normalizedProjectKey(service.cwd) === projectKey && (!target || service.pluginId === target.id && service.extensionKind === target.kind) && !expected.has(serviceKey(service)))
-      .map((service) => stopLoadedProjectService(service, reason))
+      .filter((service) => matches(serviceKey(service)) && !expected.has(serviceKey(service)))
+      .map((service) => stopLoadedProjectService(service, reason, true))
   );
+  const stopErrors = stopped.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+  if (stopErrors.length) throw new AggregateError(stopErrors, "Failed to stop inactive project services");
+  return succeeded;
 }
 
 async function startProjectService(options: {
@@ -224,20 +288,27 @@ async function startProjectService(options: {
   serviceId: string;
   service: UiExtensionProjectService;
   recheckIdle?: boolean;
+  revision?: string;
+  effectiveConfig: unknown;
   http?: LoadedProjectService["http"];
 }): Promise<void> {
   const key = projectServiceKey(options.projectDir, options.pluginId, options.serviceId, options.extensionKind);
   const registry = projectServiceRegistry();
   const existing = registry.get(key);
-  const resource = findExtensionResource({ cwd: options.projectDir, agentDir, kind: options.extensionKind, id: options.pluginId });
-  const fingerprint = JSON.stringify([options.pluginPath, extensionRevision(options.pluginPath),
-    resource && extensionConfigState(options.projectDir, agentDir, resource).effective]);
+  const fingerprint = JSON.stringify([options.pluginPath, options.revision ?? extensionRevision(options.pluginPath),
+    options.effectiveConfig]);
   if (existing) {
-    if (existing.idle && existing.fingerprint === fingerprint && !options.recheckIdle) return;
-    existing.idle = false; existing.fingerprint = fingerprint;
-    existing.pluginName = options.pluginName;
-    queueProjectServiceStart(existing, options.service.start, options.projectDir);
-    return;
+    if (existing.fingerprint === fingerprint) {
+      if (existing.restartTimer || existing.startPromise || existing.worker
+        || (existing.failed && !(existing.blocked && options.recheckIdle)) || (existing.idle && !options.recheckIdle)) return;
+      existing.failed = false;
+      existing.blocked = false;
+      existing.idle = false;
+      queueProjectServiceStart(existing, options.service.start, options.projectDir);
+      return;
+    }
+    await stopLoadedProjectService(existing, "reload", true);
+    if (registry.has(key)) return;
   }
 
   const loaded: LoadedProjectService = {
@@ -251,6 +322,7 @@ async function startProjectService(options: {
     network: options.service.network,
     stopName: options.service.stop,
     fingerprint,
+    revision: options.revision,
     http: options.http
   };
   registry.set(key, loaded);
@@ -262,15 +334,19 @@ function queueProjectServiceStart(
   startName: string,
   projectDir: string
 ): void {
-  const previousServiceStart = service.startPromise ?? Promise.resolve();
-  const actualStart = runQueuedProjectServiceStart(service, startName, projectDir, previousServiceStart)
+  const actualStart = runQueuedProjectServiceStart(service, startName, projectDir)
+    .then(() => { if (service.worker) service.runningSince = performance.now(); })
     .catch((error: unknown) => {
-      if (!service.worker && projectServiceRegistry().get(serviceKey(service)) === service) {
-        projectServiceRegistry().delete(serviceKey(service));
+      if (trackedService(service) && !service.worker && !service.restartTimer && !service.failed) {
+        if (error instanceof ExecutionPolicyError || error instanceof RunnerUnavailableError) {
+          service.blocked = true;
+          failProjectService(service);
+        }
+        else scheduleServiceRestart(service);
       }
       console.warn(`[Pinory] project plugin service start failed: ${service.pluginId}.${service.serviceId}: ${formatError(error)}`);
       throw error;
-    });
+    }).finally(() => { if (service.startPromise === actualStart) service.startPromise = undefined; });
   service.startPromise = actualStart;
   // Keep the rejection available to shutdown bookkeeping while preventing an
   // unhandled rejection when no caller is waiting on the background start.
@@ -280,10 +356,8 @@ function queueProjectServiceStart(
 async function runQueuedProjectServiceStart(
   service: LoadedProjectService,
   startName: string,
-  projectDir: string,
-  previousServiceStart: Promise<void>
+  projectDir: string
 ): Promise<void> {
-  await previousServiceStart.catch(() => {});
   await acquireProjectServiceStartSlot();
   let startTask: Promise<void> | undefined;
   try {
@@ -312,7 +386,7 @@ async function runProjectServiceStart(
       entryPath: service.entryPath, pluginPath: service.pluginPath ?? dirname(service.entryPath),
       startName, stopName: service.stopName, authorization
     });
-    observeWorkerExit(service, projectDir);
+    observeWorkerExit(service);
     if (projectServiceRegistry().get(serviceKey(service)) !== service || service.stopping) { await service.worker.stop("shutdown"); service.worker = undefined; return; }
     const worker = service.worker;
     try {
@@ -323,7 +397,7 @@ async function runProjectServiceStart(
         await worker.stop("shutdown");
       }
     }
-    catch (error) { await worker.stop("shutdown"); service.worker = undefined; throw error; }
+    catch (error) { if (service.worker === worker) { service.worker = undefined; await worker.stop("shutdown"); } throw error; }
     return;
   }
   service.worker ??= await createExtensionModuleService({ projectDir, packagePath: service.pluginPath ?? dirname(service.entryPath),
@@ -332,7 +406,7 @@ async function runProjectServiceStart(
     http: service.http,
     context: { projectDir, background: true, constraints: authorization.result.snapshot.effectiveConstraints,
       chain: [...authorization.request.principal.chain, { kind: service.extensionKind, id: service.pluginId, label: service.pluginName }] } });
-  observeWorkerExit(service, projectDir);
+  observeWorkerExit(service);
   if (projectServiceRegistry().get(serviceKey(service)) !== service || service.stopping) return;
   const worker = service.worker;
   try {
@@ -344,26 +418,49 @@ async function runProjectServiceStart(
     }
   }
   catch (error) {
-    await worker.stop("shutdown");
-    if (service.worker === worker) service.worker = undefined;
+    if (service.worker === worker) { service.worker = undefined; await worker.stop("shutdown"); }
     throw error;
   }
 }
 
-function observeWorkerExit(service: LoadedProjectService, projectDir: string): void {
+function observeWorkerExit(service: LoadedProjectService): void {
   const worker = service.worker!;
   worker.onclose = () => {
     if (service.worker !== worker) return;
     service.worker = undefined;
-    if (service.stopping || projectServiceRegistry().get(serviceKey(service)) !== service) return;
-    // Restart receivers, never replay foreground writes whose result is unknown.
-    const timer = setTimeout(() => {
-      if (!service.stopping && projectServiceRegistry().get(serviceKey(service)) === service && !service.worker) {
-        scheduleProjectEntryServices({ path: projectDir } as UiProject, "reload");
-      }
-    }, 1000);
-    timer.unref();
+    if (!trackedService(service)) return;
+    if (service.runningSince !== undefined && performance.now() - service.runningSince >= projectServiceStableRunMs) service.restartAttempts = 0;
+    service.runningSince = undefined;
+    scheduleServiceRestart(service);
   };
+}
+
+function trackedService(service: LoadedProjectService): boolean {
+  return !service.stopping && projectServiceRegistry().get(serviceKey(service)) === service;
+}
+
+function failProjectService(service: LoadedProjectService): void {
+  service.failed = true;
+  beginExtensionDiagnostic(service.cwd, service.pluginPath ?? dirname(service.entryPath), "service", service.revision ?? "", service.serviceId)("failed");
+}
+
+function scheduleServiceRestart(service: LoadedProjectService): void {
+  const attempt = service.restartAttempts ?? 0;
+  const delayMs = projectServiceRestartDelaysMs[attempt];
+  if (delayMs === undefined) { failProjectService(service); return; }
+  service.restartAttempts = attempt + 1;
+  service.restartTimer = setTimeout(() => {
+    void (async () => {
+      await service.startPromise?.catch(() => {});
+      service.restartTimer = undefined;
+      if (!trackedService(service) || service.worker) return;
+      await reconcileProjectServices(service.cwd, "reload", { id: service.pluginId, kind: service.extensionKind, serviceId: service.serviceId });
+    })().catch(error => {
+      if (trackedService(service)) failProjectService(service);
+      console.warn(`[Pinory] project service restart failed: ${service.pluginId}.${service.serviceId}: ${formatError(error)}`);
+    });
+  }, delayMs);
+  service.restartTimer.unref();
 }
 
 /** Preflight the strict backend before creating approvals. Actual plugin import
@@ -390,7 +487,7 @@ async function authorizeProjectServiceStart(pluginId: string, serviceId: string,
   const projectRoots = settings.executionMode === "project-isolated"
     ? [projectDir]
     : undefined;
-  if (network === "allow" && settings.executionMode === "project-isolated") {
+  if (network === "allow") {
     await authorizeExecutionAsync({ projectDir, capability: "network-access", source, operation: `${extensionKind}.service.network`,
       resourceKind, resource: `${pluginId}:${serviceId}`, background: true,
       chain,
@@ -497,9 +594,11 @@ async function stopLoadedProjectService(
   const registry = projectServiceRegistry();
   const key = serviceKey(service);
   service.stopping = true;
+  clearTimeout(service.restartTimer);
+  service.restartTimer = undefined;
   try {
     const startStatus = await waitForProjectServiceBeforeStop(service);
-    if (service.idle && !service.worker) {
+    if ((service.idle || service.failed || service.restartAttempts) && !service.worker && startStatus !== "timeout") {
       if (registry.get(key) === service) registry.delete(key);
       return;
     }
@@ -517,7 +616,6 @@ async function stopLoadedProjectService(
       return;
     }
 
-    if (failOnTimeout) throw new Error(`Project service has no running worker or stop handler: ${service.pluginId}.${service.serviceId}`);
     if (registry.get(key) === service) registry.delete(key);
   } catch (error) {
     service.stopping = false;

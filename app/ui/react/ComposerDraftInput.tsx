@@ -1,9 +1,13 @@
 import type { Attachment, CapabilityItem } from "../app/types";
+import { useUiText } from "../app/interface-messages";
 
-export type ComposerDraftAttachment = Attachment & { imageUrl: string };
+export type ComposerDraftAttachment = Pick<Attachment, "id" | "name"> & { imageUrl: string };
 
 export type ComposerDraftInputProps = {
   value: string;
+  label?: string;
+  maxLength?: number;
+  disabled?: boolean;
   attachments: readonly ComposerDraftAttachment[];
   selectedCapabilities: readonly CapabilityItem[];
   isUploadingAttachments: boolean;
@@ -20,6 +24,7 @@ export type ComposerDraftInputProps = {
 };
 
 export function ComposerDraftInput(props: ComposerDraftInputProps) {
+  const text = useUiText();
   return <>
     {props.selectedCapabilities.length > 0 && <div className="composer-capability-strip">
       {props.selectedCapabilities.map(capability => <span
@@ -32,28 +37,31 @@ export function ComposerDraftInput(props: ComposerDraftInputProps) {
         </svg>
         <span>{capability.label}</span>
         {capability.pluginEnabled === false
-          ? <em>启用后发送</em>
-          : capability.availability === "metadata-pending" ? <em>发送时加载</em> : null}
-        <button type="button" title="移除所选能力" aria-label="移除所选能力" onClick={() => props.onRemoveCapability(capability.id)}>×</button>
+          ? <em>{text("sendAfterEnabling")}</em>
+          : capability.availability === "metadata-pending" ? <em>{text("loadOnSend")}</em> : null}
+        <button type="button" title={text("removeCapability")} aria-label={text("removeCapability")} onClick={() => props.onRemoveCapability(capability.id)}>×</button>
       </span>)}
     </div>}
     {props.attachments.length > 0 && <div className="attachment-strip">
       {props.attachments.map(attachment => <span key={attachment.id} className="attachment-chip">
-        {attachment.mimeType.startsWith("image/") && <img src={attachment.imageUrl} alt="" />}
+        {attachment.imageUrl && <img src={attachment.imageUrl} alt="" decoding="async" onError={event => { event.currentTarget.hidden = true; }} />}
         <span>{attachment.name}</span>
-        <button type="button" title="移除附件" onClick={() => props.onRemoveAttachment(attachment.id)}>×</button>
+        <button type="button" title={text("removeAttachment")} aria-label={text("removeNamedAttachment", { name: attachment.name })} onClick={() => props.onRemoveAttachment(attachment.id)}>×</button>
       </span>)}
     </div>}
     {props.isUploadingAttachments && <div className="attachment-upload-status" role="status">
       <span className="composer-live-spinner" aria-hidden="true"></span>
-      <span>正在上传 {props.pendingAttachmentUploadCount} 个附件</span>
+      <span>{text("uploadingAttachmentCount", { count: props.pendingAttachmentUploadCount })}</span>
     </div>}
     <textarea
       ref={props.onTextarea}
       value={props.value}
+      aria-label={props.label}
+      maxLength={props.maxLength}
+      disabled={props.disabled}
       rows={1}
       enterKeyHint="enter"
-      placeholder="输入你的问题或任务..."
+      placeholder={text("draftPlaceholder")}
       onChange={event => {
         props.onValueChange(event.currentTarget.value);
         props.onInput();

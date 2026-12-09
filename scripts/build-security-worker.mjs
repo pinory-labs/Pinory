@@ -8,7 +8,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 process.chdir(root);
 const outputDir = resolve(root, "build/server");
 const manifestPath = resolve(outputDir, ".security-worker-build.json");
-const buildVersion = 2;
+const buildVersion = 3;
 const fixedInputs = ["scripts/build-security-worker.mjs", "package.json", "pnpm-lock.yaml"];
 
 const fileHash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -46,8 +46,13 @@ const result = await build({
   logLevel: "info",
   metafile: true
 });
+const bot = await build({
+  entryPoints: { worker: "app/core/bots/workspace-worker.ts", "credential-browser": "app/builtin-apps/browser/credential-browser-worker.ts" },
+  outdir: "build/bot", outExtension: { ".js": ".mjs" },
+  bundle: true, platform: "node", target: "node22", format: "esm", packages: "external", metafile: true,
+});
 // Remove only obsolete chunks owned by this build, and only after success.
-const current = new Set(Object.keys(result.metafile.outputs).map(file => resolve(root, file)));
+const current = new Set([...Object.keys(result.metafile.outputs), ...Object.keys(bot.metafile.outputs)].map(file => resolve(root, file)));
 for (const file of readdirSync("build/server")) {
   if (!/^worker-.*\.mjs(?:\.map)?$/.test(file)) continue;
   const path = resolve(root, "build/server", file);
@@ -56,7 +61,7 @@ for (const file of readdirSync("build/server")) {
 
 const inputs = {};
 for (const file of fixedInputs) inputs[file] = fileHash(resolve(root, file));
-for (const file of Object.keys(result.metafile.inputs)) {
+for (const file of [...Object.keys(result.metafile.inputs), ...Object.keys(bot.metafile.inputs)]) {
   const relative = file.replaceAll("\\", "/");
   const path = resolve(root, relative);
   if (existsSync(path)) inputs[relative] = fileHash(path);

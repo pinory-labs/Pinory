@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ExecutionPathMapper } from "../../resources/extension-runtime/execution-paths.mjs";
+import { nodeDependencyLockHash, runtimeExecutableTarget } from "../../resources/extension-runtime/runtime-manager.mjs";
 import { runtimeEnvironment } from "../../resources/extension-runtime/runtime-environment.mjs";
-import { createMappedExtensionEnvironment, prepareExtensionPackageForLinuxWorker, prepareExtensionCommand } from "./extension-environment.ts";
+import { createMappedExtensionEnvironment, prepareExtensionPackageForWorker, prepareExtensionCommand, readPreparedNodePackage } from "./extension-environment.ts";
 import { authorizeExecutionAsync } from "./execution-policy.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { ExecutionRunner } from "./security/runner.ts";
@@ -30,7 +32,7 @@ test("cold runtime and dependency preparation keep the command receipt and retur
       if (attempts === 1) return { code: 1, stdout: "", stderr: JSON.stringify({ code: "RUNTIME_INSTALLATION_REQUIRED", directory: "python" }) };
       assert.equal(input.allowInstall, true);
       assert.equal(request.authorization.result.snapshot.effectiveConstraints.network, "allow");
-      if (attempts === 2) return { code: 1, stdout: "", stderr: JSON.stringify({ code: "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED" }) };
+      if (attempts === 2) return { code: 1, stdout: "", stderr: JSON.stringify({ code: "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED", stage: "runtime-install", language: "node" }) };
       assert.equal(input.allowDependencyInstall, true);
       return { code: 0, stderr: "", stdout: JSON.stringify({ executable: process.execPath, args: ["run.mjs"], env: {} }) };
     });
@@ -121,23 +123,70 @@ test("local Windows runtime keeps its managed APPDATA layout", () => {
   assert.equal(env.LOCALAPPDATA, `${runtimeHome}\\AppData\\Local`);
 });
 
-test("Linux Worker dependency preparation skips an extra Runner when the package declares no dependencies", async () => {
+test("Worker dependency preparation skips an extra Runner when the package declares no dependencies", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-no-dependencies-"));
   const packageRoot = join(root, "app"); mkdirSync(packageRoot);
   writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "fixture", type: "module" }));
   try {
-    const result = await prepareExtensionPackageForLinuxWorker({ projectDir: root, extensionId: "fixture", extensionKind: "app",
-      packageRoot, authorization: undefined as never });
+    writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "trusted" });
+    const authorization = await authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "command-execute",
+      operation: "bash", command: "node", constraints: { cwd: root } });
+    const result = await prepareExtensionPackageForWorker({ projectDir: root, extensionId: "fixture", extensionKind: "app",
+      packageRoot, authorization });
     assert.deepEqual(result, { packageRoot });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("Linux Worker dependency preparation still requires the package lock before starting a Runner", async () => {
+test("Worker dependency preparation still requires the package lock before starting a Runner", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-dependencies-without-lock-"));
   const packageRoot = join(root, "app"); mkdirSync(packageRoot);
   writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "fixture", dependencies: { zod: "4.3.6" } }));
   try {
-    await assert.rejects(prepareExtensionPackageForLinuxWorker({ projectDir: root, extensionId: "fixture", extensionKind: "app",
-      packageRoot, authorization: undefined as never }), /缺少 package-lock\.json/);
+    writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "trusted" });
+    const authorization = await authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "command-execute",
+      operation: "bash", command: "node", constraints: { cwd: root } });
+    await assert.rejects(prepareExtensionPackageForWorker({ projectDir: root, extensionId: "fixture", extensionKind: "app",
+      packageRoot, authorization }), /缺少 package-lock\.json/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("prepared Linux Node receipts can be reused only while lock, package and runtime identities match", () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-prepared-node-receipt-"));
+  const packageRoot = join(root, "app"), dependencyRoot = join(root, ".pi", "dependencies", "fixture");
+  const runtimeVersion = "22.21.1", arch = process.arch;
+  const packageHash = "a".repeat(64), dependencyInputsHash = "b".repeat(64);
+  const lockBytes = Buffer.from(JSON.stringify({ lockfileVersion: 3, packages: {} }));
+  const nodeRoot = join(dependencyRoot, `linux-${arch}`, "node"), packageCopy = join(nodeRoot, "package");
+  const expectedExecutable = runtimeExecutableTarget("node", runtimeVersion, "linux", arch);
+  const lockHash = nodeDependencyLockHash(lockBytes, dependencyInputsHash,
+    { executable: expectedExecutable, version: runtimeVersion }, "linux", arch);
+  const packageFingerprint = createHash("sha256").update(JSON.stringify([lockHash, packageHash])).digest("hex");
+  const prepare = () => {
+    mkdirSync(join(packageRoot), { recursive: true });
+    mkdirSync(join(packageCopy, "node_modules"), { recursive: true });
+    writeFileSync(join(packageRoot, "package-lock.json"), lockBytes);
+    writeFileSync(join(packageCopy, "package-lock.json"), lockBytes);
+    writeFileSync(join(packageCopy, ".pinory-package-ready"), packageFingerprint);
+    writeFileSync(join(nodeRoot, ".ready"), JSON.stringify({ schema: 1, runtime: { executable: expectedExecutable, version: runtimeVersion },
+      lockHash, packageHash, nodeInputs: dependencyInputsHash }));
+  };
+  try {
+    prepare();
+    const options = { packageRoot, dependencyRoot, packageHash, dependencyInputsHash, lockFile: "package-lock.json", runtimeVersion, arch };
+    assert.deepEqual(readPreparedNodePackage(options), { packageRoot: packageCopy, dependencyModulesRoot: join(packageCopy, "node_modules"),
+      packageFingerprint });
+
+    writeFileSync(join(packageRoot, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/changed": {} } }));
+    assert.equal(readPreparedNodePackage(options), undefined, "current lock changes invalidate the old artifact");
+    writeFileSync(join(packageRoot, "package-lock.json"), lockBytes);
+
+    writeFileSync(join(nodeRoot, ".ready"), JSON.stringify({ schema: 1, runtime: { executable: expectedExecutable, version: "20.0.0" },
+      lockHash, packageHash, nodeInputs: dependencyInputsHash }));
+    assert.equal(readPreparedNodePackage(options), undefined, "a receipt from another runtime version is never reused");
+    writeFileSync(join(nodeRoot, ".ready"), JSON.stringify({ schema: 1, runtime: { executable: expectedExecutable, version: runtimeVersion },
+      lockHash, packageHash, nodeInputs: dependencyInputsHash }));
+
+    rmSync(join(packageCopy, "node_modules"), { recursive: true });
+    assert.equal(readPreparedNodePackage(options), undefined, "a missing modules tree falls back to normal preparation");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

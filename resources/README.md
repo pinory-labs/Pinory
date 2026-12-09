@@ -19,4 +19,4 @@
 
 扩展代码属于本目录，数据属于 `.pi/data/<kind>.<id>`，例如知识索引默认 `<project>/.pi/data/plugin.pi-knowledge`；知识源默认 `<project>/Knowledge`。未启用插件不扫描或注册工具。解释器与浏览器二进制属于安装级 `runtime`，不会从某个插件 vendor 提供公共环境。
 
-完整规则见 [目录规范](../docs/directories.md)、[扩展合同](../docs/extension-contract.md)、[运行环境](../docs/runtime-environments.md)。
+完整规则见 [目录规范](../docs/public/directories.md)、[扩展合同](../docs/public/extension-contract.md)、[运行环境](../docs/public/runtime-environments.md)。

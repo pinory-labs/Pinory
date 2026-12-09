@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { packageInstallDirectory } from "./dependency-layout.mjs";
 
 const ignoredEntries = new Set(["node_modules", ".git", ".pi", "__pycache__"]);
 
 /** Ordinary source edits do not change an npm installation; local dependencies do. */
 export async function hashNodeDependencyInputs(root, lockFile) {
+  return (await readNodeDependencyInputs(root, lockFile)).fingerprint;
+}
+
+/** The consumer can use the same lock bytes that contributed to the fingerprint. */
+export async function readNodeDependencyInputs(root, lockFile) {
   const physicalRoot = realpathSync(root);
   const entryPath = entry => {
     if (isAbsolute(entry)) throw new Error("Expected a relative package path: " + entry);
@@ -39,12 +45,13 @@ export async function hashNodeDependencyInputs(root, lockFile) {
   };
   visitDependencies(lock.dependencies);
   for (const entry of [...localPaths].sort()) {
+    if (entry.replaceAll("\\", "/").split("/").includes(packageInstallDirectory)) throw new Error("Dependency references reserved installation data");
     const path = entryPath(entry);
     const hash = statSync(path).isDirectory() ? await hashExtensionPackage(path)
       : createHash("sha256").update(readFileSync(path)).digest("hex");
     digest.update(JSON.stringify([entry.split(sep).join("/"), hash]));
   }
-  return digest.digest("hex");
+  return { fingerprint: digest.digest("hex"), lockBytes };
 }
 
 /** Hash portable package paths and bytes before a Linux Worker reads them through WSL. */
@@ -57,9 +64,11 @@ export async function hashExtensionPackage(root) {
     if (ancestors.has(physical)) throw new Error("Cyclic directory link in extension package: " + directory);
     const branch = new Set([...ancestors, physical]);
     for (const name of readdirSync(directory).sort()) {
-      if (ignoredEntries.has(name)) continue;
+      if (ignoredEntries.has(name) || directory === absoluteRoot && name === packageInstallDirectory) continue;
       const entry = join(directory, name);
       const rel = relative(absoluteRoot, entry);
+      // Offline tarball identities and integrity already participate via the lock.
+      if (rel === join("vendor", "npm")) continue;
       const real = realpathSync(entry);
       const realRel = relative(physicalRoot, real);
       if (realRel === ".." || realRel.startsWith(".." + sep) || isAbsolute(realRel))

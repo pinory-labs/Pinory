@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, openSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, openSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureRuntimeLayout, resolveRuntimeLayout, runtimeEnvironment } from "../resources/extension-runtime/runtime-environment.mjs";
@@ -35,7 +35,9 @@ if (development) {
   child.on("error", error => { console.error(error.message); process.exitCode = 1; });
   child.on("exit", code => { process.exitCode = code ?? 1; });
 } else {
-  try { await ensureFreePinoryPorts(root, env); }
+  // A packaged host uses one production port. Leave other installations and
+  // a source checkout's development server under their own lifecycle manager.
+  try { if (!existsSync(join(root, "pinory-install.json"))) await ensureFreePinoryPorts(root, env); }
   catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); }
   const out = join(layout.logs, "server-current.out.log"), err = join(layout.logs, "server-current.err.log");
   const stdout = openSync(out, "w"), stderr = openSync(err, "w");
@@ -50,7 +52,9 @@ if (development) {
     if (server.pid) spawnSync("taskkill.exe", ["/pid", String(server.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" });
     process.exit(1);
   }
-  const browser = spawn("explorer.exe", [`http://127.0.0.1:${env.PINORY_PORT}/`], { detached: true, stdio: "ignore", windowsHide: true });
-  browser.on("error", error => console.error(`Open http://127.0.0.1:${env.PINORY_PORT}/ (${error.message})`));
-  browser.unref();
+  if (process.env.PINORY_OPEN_BROWSER !== "0") {
+    const browser = spawn("explorer.exe", [`http://127.0.0.1:${env.PINORY_PORT}/`], { detached: true, stdio: "ignore", windowsHide: true });
+    browser.on("error", error => console.error(`Open http://127.0.0.1:${env.PINORY_PORT}/ (${error.message})`));
+    browser.unref();
+  }
 }

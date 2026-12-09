@@ -8,7 +8,7 @@ function setup(overrides = {}) {
     disconnect() { this.closed = true; this.dispatchEvent(new Event("disconnect")); }
   }
   const connection = new BrowserDisplayConnection({ target: () => target, ticket: async () => "fresh", url: token => `ws://test/${token}`,
-    load: async () => RFB, ready() {}, error: e => errors.push(e),
+    load: async () => RFB, ready() {}, error: (message, code) => errors.push(code ?? message),
     timers: { setTimeout(fn) { timers.set(++next, fn); return next; }, clearTimeout(id) { timers.delete(id); } }, ...overrides });
   return { connection, clients, errors, timers, async tick() { const [id, fn] = timers.entries().next().value; timers.delete(id); fn(); await new Promise(resolve => setImmediate(resolve)); } };
 }
@@ -44,7 +44,7 @@ test("repeated immediate disconnects stop after three retries", async () => {
   const s = setup(); await s.connection.connect();
   for (let i = 0; i < 3; i++) { s.clients.at(-1).disconnect(); await s.tick(); }
   s.clients.at(-1).disconnect(); await s.connection.ensure();
-  assert.equal(s.clients.length, 4); assert.equal(s.timers.size, 0); assert.match(s.errors.at(-1), /请点重新连接/);
+  assert.equal(s.clients.length, 4); assert.equal(s.timers.size, 0); assert.equal(s.errors.at(-1), "displayDisconnected");
 });
 
 test("a cleared display releases its client and cancels retries until a view is available", async () => {
@@ -92,7 +92,7 @@ test("a socket that never opens reports failure once and releases the unpainted 
   assert.equal(s.clients[0].closed, true);
   assert.equal(s.connection.client, undefined);
   assert.equal(s.timers.size, 0);
-  assert.match(s.errors.at(-1), /画面连接未能建立/);
+  assert.equal(s.errors.at(-1), "displayConnectTimeout");
   await s.connection.ensure(); await s.connection.ensure();
   assert.equal(tickets, 1, "passive polling must not retry a failed handshake indefinitely");
   await s.connection.connect();

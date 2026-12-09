@@ -1,21 +1,28 @@
 import { readFileSync, readdirSync, existsSync } from "node:fs";
-import { dirname, extname, relative, resolve } from "node:path";
+import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import MarkdownIt from "markdown-it";
 
-// Public documentation is an interface: check links, examples and the published
-// Host API inventory without starting an extension or contacting a provider.
+// Check links, examples and the public Host API inventory without starting
+// an extension or contacting a provider. Maintainer material is opt-in.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const docs = resolve(root, "docs");
+const docs = resolve(root, "docs/public");
+const development = resolve(root, "development");
+const developmentOnly = [development, resolve(root, "reports")];
+const privateDocs = ["commercial", "planning"].map(name => resolve(root, "docs", name));
+function within(path, directory) {
+  const child = relative(directory, path);
+  return child !== ".." && !child.startsWith(".." + sep) && !isAbsolute(child);
+}
 const markdown = new MarkdownIt();
 const errors = [];
 const documents = new Map();
 const links = new Map();
-function walk(directory) {
+function walk(directory, exclude = []) {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
-    if (["node_modules", "dist", ".git"].includes(entry.name)) return [];
     const path = resolve(directory, entry.name);
-    return entry.isDirectory() ? walk(path) : [path];
+    if (["node_modules", "dist", ".git"].includes(entry.name) || exclude.includes(path)) return [];
+    return entry.isDirectory() ? walk(path, exclude) : [path];
   });
 }
 function readDocument(path) {
@@ -37,8 +44,19 @@ function readDocument(path) {
 }
 const label = path => relative(root, path).replaceAll("\\", "/");
 let linkCount = 0, jsonCount = 0;
-const files = walk(docs).filter(path => extname(path) === ".md");
-for (const path of [resolve(root, "README.md"), ...files]) {
+const markdownFiles = directory => existsSync(directory) ? walk(directory).filter(path => extname(path) === ".md") : [];
+const publicFiles = walk(docs, privateDocs).filter(path => extname(path) === ".md");
+const includeDevelopment = process.argv.includes("--development");
+const developmentFiles = includeDevelopment ? markdownFiles(development) : [];
+const includePrivate = process.argv.includes("--private");
+const privateFiles = includePrivate ? privateDocs.flatMap(markdownFiles) : [];
+const publicEntry = resolve(root, "README.md");
+const chineseEntry = resolve(root, "README.zh-CN.md");
+const isChinese = path => path.endsWith(".zh-CN.md");
+const counterpart = path => isChinese(path) ? path.replace(/\.zh-CN\.md$/, ".md") : path.replace(/\.md$/, ".zh-CN.md");
+const maintainerEntry = resolve(root, "AGENTS.md");
+const files = [publicEntry, chineseEntry, ...publicFiles, ...(includeDevelopment ? [maintainerEntry, ...developmentFiles] : []), ...privateFiles];
+for (const path of files) {
   const { tokens } = readDocument(path);
   for (const token of tokens) {
     if (token.type === "fence" && token.info.trim() === "json") {
@@ -52,6 +70,13 @@ for (const path of [resolve(root, "README.md"), ...files]) {
       const [destination, fragment] = href.split("#", 2);
       const target = destination ? resolve(dirname(path), decodeURIComponent(destination.split("?", 1)[0])) : path;
       const location = `${label(path)}:${(token.map?.[0] ?? 0) + 1}`;
+      const privateSource = privateDocs.some(directory => within(path, directory));
+      if (!privateSource && privateDocs.some(directory => within(target, directory))) {
+        errors.push(`${location}: documentation links to private commercial material ${href}`); continue;
+      }
+      if (!privateSource && (path === publicEntry || path === chineseEntry || within(path, docs)) && developmentOnly.some(directory => within(target, directory))) {
+        errors.push(`${location}: public documentation links to maintainer material ${href}`); continue;
+      }
       if (!existsSync(target)) errors.push(`${location}: missing link ${href}`);
       else if (extname(target) === ".md") {
         if (!links.has(path)) links.set(path, new Set());
@@ -63,14 +88,34 @@ for (const path of [resolve(root, "README.md"), ...files]) {
     }
   }
 }
-const reachable = new Set(), pending = [resolve(docs, "README.md")];
-while (pending.length) {
-  const path = pending.pop();
-  if (reachable.has(path)) continue;
-  reachable.add(path);
-  pending.push(...(links.get(path) ?? []));
+function checkNavigation(start, candidates, follow = () => true) {
+  const reachable = new Set(), pending = [start];
+  while (pending.length) {
+    const path = pending.pop();
+    if (reachable.has(path)) continue;
+    reachable.add(path);
+    pending.push(...[...(links.get(path) ?? [])].filter(follow));
+  }
+  for (const path of candidates) if (!reachable.has(path)) errors.push(`${label(path)}: not reachable from ${label(start)}`);
 }
-for (const path of files) if (!reachable.has(path)) errors.push(`${label(path)}: not reachable from docs/README.md`);
+const released = new Set([publicEntry, chineseEntry, ...publicFiles]);
+for (const path of released) {
+  const other = counterpart(path);
+  if (!released.has(other) || !links.get(path)?.has(other)) errors.push(`${label(path)}: missing corresponding language page or language switch`);
+  for (const target of links.get(path) ?? []) {
+    if (released.has(target) && isChinese(path) !== isChinese(target) && target !== other) {
+      errors.push(`${label(path)}: ordinary link changes language: ${label(target)}`);
+    }
+  }
+}
+for (const entry of [publicEntry, chineseEntry]) {
+  const sameLanguage = path => released.has(path) && isChinese(path) === isChinese(entry);
+  checkNavigation(entry, [...released].filter(sameLanguage), sameLanguage);
+}
+if (includeDevelopment) checkNavigation(maintainerEntry, developmentFiles);
+if (includePrivate) for (const directory of privateDocs.filter(existsSync)) {
+  checkNavigation(resolve(directory, "README.md"), privateFiles.filter(path => within(path, directory)));
+}
 const schema = JSON.parse(readFileSync(resolve(docs, "schemas/host-api-v1.openapi.json"), "utf8"));
 const host = readFileSync(resolve(root, "app/core/security/extension-host-http.ts"), "utf8");
 const sharedDispatch = readFileSync(resolve(root, "app/core/extension-host-dispatch.ts"), "utf8");
@@ -110,5 +155,5 @@ if (errors.length) {
   for (const error of errors) process.stderr.write(error + "\n");
   process.exitCode = 1;
 } else {
-  process.stdout.write(`Documentation OK: ${files.length + 1} Markdown files, ${linkCount} local links, ${jsonCount} JSON examples, ${methods.length} Host API methods.\n`);
+  process.stdout.write(`Documentation OK: ${files.length} Markdown files, ${linkCount} local links, ${jsonCount} JSON examples, ${methods.length} Host API methods.\n`);
 }

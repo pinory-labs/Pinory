@@ -1,8 +1,7 @@
 {
   "id": "pinory-files",
-  "name": "文件",
+  "name": "Files",
   "version": "1.0.0",
-  "description": "浏览、预览、编辑和管理项目文件。",
   "dataScopes": [
     "project"
   ],
@@ -31,17 +30,12 @@
     "additionalProperties": false
   },
   "uiHints": {
-    "showHiddenFiles": {
-      "help": "打开文件应用时显示以点开头的文件和目录。"
-    },
-    "previewWrap": {
-      "help": "文本预览的默认换行方式。"
-    }
+    "showHiddenFiles": {},
+    "previewWrap": {}
   },
   "apps": [
     {
       "id": "files",
-      "label": "文件",
       "icon": "folder",
       "entry": "./ui/dist/index.html",
       "uiSource": "entry",
@@ -51,6 +45,64 @@
       },
       "acceptsFiles": true,
       "fileOpenMode": "reference",
+      "preview": {
+        "icon": "document",
+        "entry": "./ui/dist/preview.html",
+        "placement": "auxiliary",
+        "fileTypes": [
+          "image/*",
+          "video/*",
+          "audio/*",
+          "text/*",
+          "application/json",
+          "application/xml",
+          "application/pdf",
+          ".bash",
+          ".c",
+          ".cmd",
+          ".cpp",
+          ".cs",
+          ".css",
+          ".csv",
+          ".env",
+          ".go",
+          ".h",
+          ".hpp",
+          ".java",
+          ".js",
+          ".jsx",
+          ".kt",
+          ".less",
+          ".log",
+          ".md",
+          ".mjs",
+          ".ps1",
+          ".py",
+          ".pyi",
+          ".rb",
+          ".rs",
+          ".scss",
+          ".sh",
+          ".sql",
+          ".swift",
+          ".toml",
+          ".ts",
+          ".tsx",
+          ".txt",
+          ".xml",
+          ".jsonl",
+          ".yaml",
+          ".yml",
+          ".mdx",
+          ".docx",
+          ".html",
+          ".htm",
+          "name:dockerfile*",
+          "name:makefile",
+          "name:gnumakefile",
+          "name:.env*"
+        ]
+      },
       "dataScopes": [
         "project"
       ],
@@ -79,6 +131,7 @@
         ".cpp",
         ".cs",
         ".css",
+        ".csv",
         ".env",
         ".go",
         ".h",
@@ -92,6 +145,7 @@
         ".jsx",
         ".kt",
         ".less",
+        ".log",
         ".md",
         ".mdx",
         ".mjs",

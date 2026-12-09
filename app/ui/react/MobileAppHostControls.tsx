@@ -1,3 +1,4 @@
+import { useUiText } from "../app/interface-messages";
 import { useEffect, useRef } from "react";
 
 export type MobileAppHostControlsProps = {
@@ -21,6 +22,7 @@ export type MobileAppHostControlsProps = {
 
 /** Compact App controls with outside-click, focus, and Escape dismissal. */
 export function MobileAppHostControls(props: MobileAppHostControlsProps) {
+  const text = useUiText();
   const root = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
   latest.current = props;
@@ -61,31 +63,31 @@ export function MobileAppHostControls(props: MobileAppHostControlsProps) {
       onBlur={event => {
         if (props.menuOpen && !event.currentTarget.contains(event.relatedTarget as Node | null)) props.onMenuOpen(false);
       }}>
-      <div className="mobile-app-host-capsule" role="group" aria-label="应用操作">
-        <button className="mobile-app-host-more" type="button" aria-label="更多选项" title="更多选项"
+      <div className="mobile-app-host-capsule" role="group" aria-label={text("appActions")}>
+        <button className="mobile-app-host-more" type="button" aria-label={text("moreOptions")} title={text("moreOptions")}
           aria-expanded={props.menuOpen} onClick={() => props.onMenuOpen(!props.menuOpen)}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2.2" /><circle cx="12" cy="12" r="2.2" /><circle cx="19" cy="12" r="2.2" /></svg>
         </button>
         {!props.exclusive && <span className="mobile-app-host-divider" aria-hidden="true" />}
         {!props.exclusive && (
-          <button className="mobile-app-host-workspace" type="button" aria-label="关闭应用" title="关闭应用" onClick={props.onClose}>
+          <button className="mobile-app-host-workspace" type="button" aria-label={text("closeApp")} title={text("closeApp")} onClick={props.onClose}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.5" /><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none" /></svg>
           </button>
         )}
       </div>
       {props.menuOpen && (
-        <div className="mobile-app-host-menu" role="menu" aria-label="Pinory 应用菜单">
-          {props.agentPanel !== false && <button type="button" role="menuitem" onClick={() => run(props.onChat)}>{props.exclusive ? "打开会话 / Agent" : "打开聊天 / Agent"}</button>}
-          {props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onClearSession)}>清空会话</button>}
-          {props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onRefresh)}>刷新界面</button>}
-          {props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onReload)}>重载应用</button>}
-          <button type="button" role="menuitem" onClick={() => run(props.onDetails)}>应用信息</button>
-          <button type="button" role="menuitem" onClick={() => run(props.onInstall)}>添加到主屏幕</button>
+        <div className="mobile-app-host-menu" role="menu" aria-label={text("pinoryAppMenu")}>
+          {props.agentPanel !== false && <button type="button" role="menuitem" onClick={() => run(props.onChat)}>{props.exclusive ? text("openAgentConversation") : text("openAgentChat")}</button>}
+          {props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onClearSession)}>{text("clearConversation")}</button>}
+          {props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onRefresh)}>{text("refreshAppView")}</button>}
+          {props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onReload)}>{text("reloadApp")}</button>}
+          <button type="button" role="menuitem" onClick={() => run(props.onDetails)}>{text("appDetails")}</button>
+          <button type="button" role="menuitem" onClick={() => run(props.onInstall)}>{text("addToHomeScreen")}</button>
           {!props.exclusive && props.browserFullscreenAvailable && (
-            <button type="button" role="menuitem" onClick={() => run(props.onBrowserFullscreen)}>{props.browserFullscreenActive ? "退出浏览器全屏" : "浏览器全屏"}</button>
+            <button type="button" role="menuitem" onClick={() => run(props.onBrowserFullscreen)}>{props.browserFullscreenActive ? text("exitBrowserFullscreen") : text("browserFullscreen")}</button>
           )}
-          {!props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onReload)}>重新载入</button>}
-          {!props.exclusive && <button type="button" role="menuitem" onClick={() => run(props.onWorkspace)}>返回工作区</button>}
+          {!props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onReload)}>{text("reloadView")}</button>}
+          {!props.exclusive && <button type="button" role="menuitem" onClick={() => run(props.onWorkspace)}>{text("returnToWorkspace")}</button>}
         </div>
       )}
     </div>

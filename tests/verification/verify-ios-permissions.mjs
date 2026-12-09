@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:net';
 import {spawn,execFileSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,createWriteStream,readdirSync,rmSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,writeFileSync,createWriteStream,readdirSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isolatedEnvironment,verificationBrowserExecutable,verificationTemp,verificationReport} from './context.mjs';
 import {preview} from 'vite';
 import {chromium} from 'playwright';
 import {permissionSettings} from '../../app/shared/permission-settings.ts';
+import {verifyApprovalPlacement} from './approval-placement.mjs';
 const installation=fileURLToPath(new URL('../../',import.meta.url));
 const out=process.env.PINORY_PERMISSION_SCREENSHOT_DIR??verificationReport('ios-permissions');mkdirSync(out,{recursive:true});
 const uiDir=process.env.PINORY_PERMISSION_UI_DIR??join(installation,'dist');
@@ -29,19 +30,16 @@ const {getSecurityRuntime}=await import(new URL('../../app/core/security/runtime
 const {createSystemPrincipal}=await import(new URL('../../app/core/security/broker.ts',import.meta.url).href);
 const path=join(root,'Privacy project');mkdirSync(path);execFileSync('git',['init',path],{windowsHide:true,stdio:'ignore'});
 const project=addProject(path);writeProjectRuntimeSettings(path,{approvalMode:'trusted',executionMode: 'project-isolated'});
-const recipientPath=join(root,'Recipient project');mkdirSync(recipientPath);execFileSync('git',['init',recipientPath],{windowsHide:true,stdio:'ignore'});
-addProject(recipientPath);writeProjectRuntimeSettings(recipientPath,{approvalMode:'trusted',executionMode:'project-isolated'});
-mkdirSync(join(path,'Shared folder'));
 const plugin={kind:'plugin',id:'privacy-fixture'},app={kind:'app',id:'pinory-files'};
 const install=join(path,'.pi/extensions/privacy-fixture');mkdirSync(install,{recursive:true});
 writeFileSync(join(install,'plugin.json'),JSON.stringify({id:plugin.id,name:'权限测试插件',version:'1.0.0',runtimeEntries:['./index.ts'],configPanel:{entry:'./panel.html',height:180},configSchema:{type:'object',properties:{note:{type:'string',default:''}}},uiHints:{note:{label:'测试配置'}}}));
 writeFileSync(join(install,'index.ts'),'export default function() {}');
 writeFileSync(join(install,'panel.html'),'<!doctype html><html><meta charset="utf-8"><label>面板草稿<input aria-label="面板草稿"></label></html>');
-const projectSettingsPath=join(path,'.pi/settings.json');writeFileSync(projectSettingsPath,JSON.stringify({...JSON.parse(readFileSync(projectSettingsPath,'utf8')),plugins:{entries:{[plugin.id]:{enabled:true}}}}));
+const projectSettingsPath=join(path,'.pi/settings.json');writeFileSync(projectSettingsPath,JSON.stringify({...existsSync(projectSettingsPath)?JSON.parse(readFileSync(projectSettingsPath,'utf8')):{},plugins:{entries:{[plugin.id]:{enabled:true}}}}));
 setSourcePermission(path,plugin,'network','ask');setSourcePermission(path,app,'agent-cooperation','allow');
 const runtime=getSecurityRuntime(path);
 await runtime.approvals.request({capability:'net.connect',operation:'privacy.test',interactive:false,
- principal:createSystemPrincipal({projectId:path,projectPath:path,taskId:'privacy-test-task',chain:[plugin]}),
+ principal:createSystemPrincipal({projectId:project.id,projectPath:path,taskId:'privacy-test-task',chain:[plugin]}),
  resource:{kind:'network',host:'example.invalid'}},100,undefined,false);
 const stream=createWriteStream(out+'/ios-permissions-server.log');
 const backend=spawn(process.execPath,[join(installation,'app/server/server.ts')],{cwd:installation,env:environment,stdio:['ignore','pipe','pipe']});
@@ -69,8 +67,7 @@ try{
   page.on('pageerror',e=>report.errors.push(String(e)));page.on('request',r=>{if(/\/mcp(?:[/?]|$)/.test(r.url()))report.requests.push(r.url());});
   await page.goto(uiOrigin);await page.waitForSelector('textarea',{timeout:45000});
   async function sidebar(){const nav=page.locator('.sidebar-footer');if(!await nav.isVisible())await page.locator('button[title="显示侧边栏"]').click();}
-  async function settings(){await sidebar();await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('navigation',{name:'设置分类'}).getByRole('button',{name:'通用',exact:true}).click();await page.getByRole('region',{name:'通用',exact:true}).waitFor();assert.equal(await page.locator('.privacy-category').count(),0);}
-  async function privacy(){await settings();await page.getByRole('navigation',{name:'设置页面导航'}).getByRole('button',{name:'权限',exact:true}).click();await page.locator('.privacy-category').first().waitFor();assert.equal(await page.locator('.privacy-category[data-permission=files]').count(),0);assert.equal(await page.locator('.file-association-settings').count(),0);}
+  async function privacy(){await sidebar();await page.getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('navigation',{name:'设置分类'}).getByRole('button',{name:'权限',exact:true}).click();await page.locator('.privacy-category').first().waitFor();assert.equal(await page.locator('.privacy-category[data-permission=files]').count(),0);assert.equal(await page.locator('.file-association-settings').count(),0);}
   async function extensions(tab){await sidebar();await page.locator('.sidebar-footer').getByRole('button',{name:'扩展',exact:true}).click();await page.getByRole('navigation',{name:'扩展分类'}).getByRole('button',{name:tab,exact:true}).click();}
   async function close(){await page.keyboard.press('Escape');if(await page.locator('.settings-page[inert]').count())await page.getByRole('button',{name:'放弃并离开',exact:true}).click();await page.locator('.settings-page').waitFor({state:'detached',timeout:5000});}
   async function checkSwitch(name,value){await page.getByRole('switch',{name,exact:true}).waitFor();await page.waitForFunction(({name,value})=>{const b=[...document.querySelectorAll('[role="switch"]')].find(b=>b.getAttribute('aria-label')===name);return b?.getAttribute('aria-checked')===String(value)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true';},{name,value});return page.getByRole('switch',{name,exact:true});}
@@ -83,40 +80,40 @@ try{
   const url=new URL('/api/workspace?projectId='+project.id,uiOrigin).href;
   if(width===1024){
    // The real host route derives the source from a persisted background request.
-   await privacy();await page.locator('.permissions-manager .approval-notice').click();
+   const prompt=page.locator('dialog.host-approval-dialog:modal');
+   await page.getByRole('button',{name:/待审批 1 项/}).click();
+   await prompt.getByRole('button',{name:'本次忽略',exact:true}).waitFor();
+   assert.equal(await prompt.count(),1);
    assert.equal(await page.getByLabel('允许范围',{exact:true}).count(),0);
    const decision=page.waitForResponse(r=>r.request().method()==='POST'&&r.url().includes('/api/security/approvals/'));
    await page.locator('.security-approval-card').getByRole('button',{name:'允许',exact:true}).click();
-   const response=await decision;assert.equal(response.status(),200);assert.equal(response.request().postDataJSON().remember,true);
+   const response=await decision;assert.equal(response.status(),200,await response.text());assert.equal(response.request().postDataJSON().remember,true);
    await page.locator('.security-approval-card').waitFor({state:'detached'});
    const authorized=await(await page.request.get(url)).json();assert.equal(authorized.sources.find(s=>s.source.id===plugin.id).permissions.find(p=>p.category==='network').allowed,true);
-   await page.locator('.privacy-category').filter({hasText:'调用在线服务'}).first().click();
+   await privacy();await page.locator('.privacy-category').filter({hasText:'调用在线服务'}).first().click();
    await page.waitForFunction(()=>document.activeElement?.classList.contains('privacy-back'));
    await checkSwitch('权限测试插件 · 调用在线服务',true);
    report.checks.push({firstRequestAllowsPersistently:true,noScopeDropdownForExtensions:true});await close();
   }
   await privacy();assert.equal(await page.locator('.privacy-category').count(),permissionSettings.length);
-  if(width===1024){
-   await page.getByRole('button',{name:'添加共享',exact:true}).click();
-   const shareDialog=page.getByRole('dialog',{name:'添加共享'});
-   await shareDialog.getByLabel('名称').fill('UI shared folder');
-   await shareDialog.getByRole('button',{name:'选择服务器位置',exact:true}).click();
-   const sharedFolder=page.locator('.access-browser > button').filter({hasText:'Shared folder'});await sharedFolder.waitFor();await sharedFolder.click();
-   await shareDialog.getByRole('button',{name:'使用此文件夹',exact:true}).click();
-   const recipientRow=shareDialog.locator('.access-share-participant').filter({hasText:'Recipient project'});
-   await recipientRow.locator('input[type=checkbox]').check();await recipientRow.locator('select').selectOption('edit');
-   await shareDialog.getByRole('button',{name:'确定',exact:true}).click();
-   const shareRow=page.locator('.access-share').filter({hasText:'UI shared folder'});await shareRow.waitFor();
-   assert.match(await shareRow.innerText(),/Recipient project · 协作编辑/);
-   await shareRow.getByRole('button',{name:'管理',exact:true}).click();
-   const editDialog=page.getByRole('dialog',{name:'管理共享'});
-   const editRecipient=editDialog.locator('.access-share-participant').filter({hasText:'Recipient project'});
-   assert.equal(await editRecipient.locator('select').inputValue(),'edit');await editRecipient.locator('select').selectOption('read');
-   await editDialog.getByRole('button',{name:'确定',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.access-share')?.textContent?.includes('Recipient project · 查看'));
-   await shareRow.getByRole('button',{name:'管理',exact:true}).click();
-   await page.getByRole('dialog',{name:'管理共享'}).getByRole('button',{name:'停止共享',exact:true}).click();
-   await shareRow.waitFor({state:'detached'});
-   report.checks.push({shareCreateThroughBrowse:true,recipientAccessEdited:true,shareRevoked:true});
+  await verifyApprovalPlacement(page,project.id,width,out);
+  report.checks.push({width,placementWithSimulatedRequests:true});
+  if(process.argv.includes('--placement')){
+    const device=await page.evaluate(()=>localStorage.getItem('pinory.workspace.device'));
+    const {session}=await(await page.request.get(uiOrigin+'/api/auth/status')).json();
+    const presentation=data=>page.request.post(uiOrigin+'/api/workspace-presentation',{data,headers:{'X-Pinory-Session':session.id,'X-Pinory-Workspace-Device':device}});
+    const {revision}=await(await presentation({action:'boot'})).json();
+    assert.equal((await presentation({action:'activate',preset:'desktop',revision})).status(),200);
+    await page.reload();await page.locator('main[data-workspace-preset="desktop"]').waitFor();
+    if(width===1024){
+      await page.locator('.workspace-desktop-dock').getByRole('button',{name:'设置',exact:true}).click();
+      const nav=page.locator('nav.settings-page-navigation');
+      const menu=nav.getByLabel('选择设置',{exact:true});if(await menu.isVisible())await menu.click();
+      await nav.getByRole('button',{name:'权限',exact:true}).click();
+    }
+    await verifyApprovalPlacement(page,project.id,width,out,'desktop',width!==1024);
+    report.checks.push({theme:'desktop',width,placementWithSimulatedRequests:true});
+    await context.close();continue;
   }
   const firstCategory=page.locator('.privacy-category').first();await firstCategory.focus();await page.keyboard.press('Enter');
   const backToPermissions=page.getByRole('button',{name:'‹ 所有权限',exact:true});await backToPermissions.waitFor();
@@ -126,8 +123,8 @@ try{
   await page.locator('.privacy-category').filter({hasText:'使用 Agent 与模型'}).click();await page.getByRole('switch',{name:'权限测试插件 · 使用 Agent 与模型',exact:true}).waitFor();await page.getByRole('button',{name:'所有权限'}).click();
   const timeoutSetting=page.getByRole('combobox',{name:'审批等待时间',exact:true}),timeoutDraft=await timeoutSetting.inputValue()==='120000'?'300000':'120000';
   await timeoutSetting.selectOption(timeoutDraft);
-  const settingsNavigation=page.getByRole('navigation',{name:'设置页面导航'});
-  await settingsNavigation.getByRole('button',{name:'通用',exact:true}).click();assert.equal(await page.locator('.privacy-category').count(),0);
+  const settingsNavigation=page.locator('nav.settings-page-navigation');
+  await settingsNavigation.getByRole('button',{name:'Agent',exact:true}).click();assert.equal(await page.locator('.privacy-category').count(),0);
   await settingsNavigation.getByRole('button',{name:'权限',exact:true}).focus();await page.keyboard.press('Enter');await page.getByRole('region',{name:'权限',exact:true}).waitFor();
   assert.equal(await page.getByRole('combobox',{name:'审批等待时间',exact:true}).inputValue(),timeoutDraft);
   await page.getByRole('button',{name:'保存设置',exact:true}).click();await page.locator('.permission-save-state').filter({hasText:'已保存'}).waitFor();
@@ -139,7 +136,7 @@ try{
   const scope=(await(await page.request.get(url)).json()).sources.find(s=>s.source.kind==='app'&&s.source.id===app.id);assert.equal('mode' in scope,false);assert.equal(scope.permissions.find(p=>p.category==='network').allowed,false);
   const fit=await page.locator('.privacy-row').filter({has:page.getByRole('switch',{name:'文件 · 调用在线服务',exact:true})}).evaluate(e=>({row:e.getBoundingClientRect().toJSON(),button:e.querySelector('[role="switch"]').getBoundingClientRect().toJSON(),viewport:innerWidth}));
   assert.ok(fit.row.left>=0&&fit.button.right<=fit.viewport);await page.screenshot({path:out+`/ios-permission-files-${width}.png`,fullPage:true});await close();
-  const appRefresh=await delayedRefresh('**/api/apps/catalog?*',data=>({...data,apps:data.apps.map(a=>a.packageId===app.id?{...a,description:'应用配置刷新已完成'}:a)}));
+  const appRefresh=await delayedRefresh('**/api/apps/catalog?*',data=>({...data,apps:data.apps.map(a=>a.packageId===app.id?{...a,description:'应用配置刷新已完成',displayLocales:undefined,packageDisplayLocales:undefined}:a)}));
   const appRefreshStarted=page.waitForRequest(r=>r.url().includes('/api/apps/catalog?'));
   await extensions('应用');await appRefreshStarted;await page.locator('.manager-list-item').filter({hasText:/^文件$/}).click();
   const appConfigField=page.locator('.plugin-config-field').filter({hasText:'显示隐藏文件'}).locator('input');

@@ -1,0 +1,1117 @@
+{
+  "format": "pinory-workspace-theme",
+  "schemaVersion": 3,
+  "id": "river-desktop",
+  "name": "河畔桌面",
+  "palettes": [
+    {
+      "id": "river-mist",
+      "name": "河湾晨雾",
+      "mode": "light",
+      "colors": {
+        "canvas": "#E6F0ED",
+        "surface": "#F8FCFA",
+        "text": "#1C3733",
+        "accent": "#256C61"
+      }
+    },
+    {
+      "id": "river-dusk",
+      "name": "河畔暮色",
+      "mode": "dark",
+      "colors": {
+        "canvas": "#132623",
+        "surface": "#1B312E",
+        "text": "#E0F2EB",
+        "accent": "#76C9B4"
+      }
+    }
+  ],
+  "customization": {
+    "backgroundColor": true,
+    "wallpapers": [
+      {
+        "id": "river",
+        "name": "河湾",
+        "asset": "assets/river-wide.png"
+      }
+    ]
+  },
+  "wide": {
+    "layout": {
+      "windows": true,
+      "chrome": [
+        {
+          "view": "shortcuts",
+          "items": [
+            "project",
+            "pinned-apps",
+            "settings"
+          ],
+          "display": "grid"
+        },
+        {
+          "view": "tasks",
+          "display": "bar",
+          "items": [
+            "applications",
+            "conversation",
+            "settings",
+            "windows",
+            "inspector",
+            "approvals"
+          ]
+        },
+        {
+          "view": "dock",
+          "edge": "end",
+          "target": "conversation"
+        }
+      ],
+      "interactions": [
+        {
+          "event": "task.activate",
+          "when": {
+            "fact": "front",
+            "is": true
+          },
+          "then": [
+            "view.minimize"
+          ]
+        },
+        {
+          "event": "task.activate",
+          "then": [
+            "view.focus"
+          ]
+        },
+        {
+          "event": "window.drop",
+          "then": [
+            "view.dock"
+          ]
+        },
+        {
+          "event": "dock.release",
+          "when": {
+            "fact": "manually-opened",
+            "is": true
+          },
+          "then": [
+            "view.undock",
+            "dock.keep"
+          ]
+        },
+        {
+          "event": "dock.release",
+          "then": [
+            "view.undock",
+            "dock.hide"
+          ]
+        }
+      ]
+    },
+    "density": "standard",
+    "wallpaper": "assets/river-wide.png",
+    "stylesheet": "styles/river.css",
+    "ui": {
+      "programs": {
+        "write-position": {
+          "args": [
+            "saved",
+            "key",
+            "point"
+          ],
+          "body": [
+            "set",
+            [
+              "if",
+              [
+                "record",
+                [
+                  "var",
+                  "saved"
+                ]
+              ],
+              [
+                "var",
+                "saved"
+              ],
+              [
+                "object"
+              ]
+            ],
+            [
+              "var",
+              "key"
+            ],
+            [
+              "var",
+              "point"
+            ]
+          ]
+        },
+        "river-move": {
+          "args": [
+            "target",
+            "prior",
+            "area",
+            "metrics",
+            "regions",
+            "neighbors"
+          ],
+          "body": [
+            "list",
+            [
+              "max",
+              0,
+              [
+                "min",
+                [
+                  "sub",
+                  [
+                    "get",
+                    [
+                      "var",
+                      "area"
+                    ],
+                    0
+                  ],
+                  [
+                    "get",
+                    [
+                      "var",
+                      "metrics"
+                    ],
+                    0
+                  ]
+                ],
+                [
+                  "round",
+                  [
+                    "get",
+                    [
+                      "var",
+                      "target"
+                    ],
+                    0
+                  ]
+                ]
+              ]
+            ],
+            [
+              "max",
+              0,
+              [
+                "min",
+                [
+                  "sub",
+                  [
+                    "get",
+                    [
+                      "var",
+                      "area"
+                    ],
+                    1
+                  ],
+                  [
+                    "get",
+                    [
+                      "var",
+                      "metrics"
+                    ],
+                    1
+                  ]
+                ],
+                [
+                  "round",
+                  [
+                    "get",
+                    [
+                      "var",
+                      "target"
+                    ],
+                    1
+                  ]
+                ]
+              ]
+            ]
+          ]
+        },
+        "river-layout": {
+          "args": [
+            "area",
+            "metrics",
+            "regions",
+            "keys",
+            "saved"
+          ],
+          "body": [
+            "let",
+            "cols",
+            [
+              "max",
+              1,
+              [
+                "floor",
+                [
+                  "div",
+                  [
+                    "add",
+                    [
+                      "get",
+                      [
+                        "var",
+                        "area"
+                      ],
+                      0
+                    ],
+                    [
+                      "get",
+                      [
+                        "var",
+                        "metrics"
+                      ],
+                      2
+                    ]
+                  ],
+                  [
+                    "add",
+                    [
+                      "get",
+                      [
+                        "var",
+                        "metrics"
+                      ],
+                      0
+                    ],
+                    [
+                      "get",
+                      [
+                        "var",
+                        "metrics"
+                      ],
+                      2
+                    ]
+                  ]
+                ]
+              ]
+            ],
+            [
+              "let",
+              "extent",
+              [
+                "list",
+                [
+                  "max",
+                  [
+                    "get",
+                    [
+                      "var",
+                      "area"
+                    ],
+                    0
+                  ],
+                  [
+                    "get",
+                    [
+                      "var",
+                      "metrics"
+                    ],
+                    0
+                  ]
+                ],
+                [
+                  "max",
+                  [
+                    "get",
+                    [
+                      "var",
+                      "area"
+                    ],
+                    1
+                  ],
+                  [
+                    "mul",
+                    [
+                      "ceil",
+                      [
+                        "div",
+                        [
+                          "length",
+                          [
+                            "var",
+                            "keys"
+                          ]
+                        ],
+                        [
+                          "var",
+                          "cols"
+                        ]
+                      ]
+                    ],
+                    [
+                      "add",
+                      [
+                        "get",
+                        [
+                          "var",
+                          "metrics"
+                        ],
+                        1
+                      ],
+                      [
+                        "get",
+                        [
+                          "var",
+                          "metrics"
+                        ],
+                        2
+                      ]
+                    ]
+                  ]
+                ]
+              ],
+              [
+                "list",
+                [
+                  "var",
+                  "extent"
+                ],
+                [
+                  "map",
+                  [
+                    "range",
+                    [
+                      "length",
+                      [
+                        "var",
+                        "keys"
+                      ]
+                    ]
+                  ],
+                  "index",
+                  [
+                    "let",
+                    "prior",
+                    [
+                      "get",
+                      [
+                        "var",
+                        "saved"
+                      ],
+                      [
+                        "get",
+                        [
+                          "var",
+                          "keys"
+                        ],
+                        [
+                          "var",
+                          "index"
+                        ]
+                      ]
+                    ],
+                    [
+                      "if",
+                      [
+                        "and",
+                        [
+                          "number",
+                          [
+                            "get",
+                            [
+                              "var",
+                              "prior"
+                            ],
+                            0
+                          ]
+                        ],
+                        [
+                          "number",
+                          [
+                            "get",
+                            [
+                              "var",
+                              "prior"
+                            ],
+                            1
+                          ]
+                        ]
+                      ],
+                      [
+                        "call",
+                        "river-move",
+                        [
+                          "var",
+                          "prior"
+                        ],
+                        null,
+                        [
+                          "var",
+                          "extent"
+                        ],
+                        [
+                          "var",
+                          "metrics"
+                        ],
+                        null,
+                        null
+                      ],
+                      [
+                        "list",
+                        [
+                          "mul",
+                          [
+                            "mod",
+                            [
+                              "var",
+                              "index"
+                            ],
+                            [
+                              "var",
+                              "cols"
+                            ]
+                          ],
+                          [
+                            "add",
+                            [
+                              "get",
+                              [
+                                "var",
+                                "metrics"
+                              ],
+                              0
+                            ],
+                            [
+                              "get",
+                              [
+                                "var",
+                                "metrics"
+                              ],
+                              2
+                            ]
+                          ]
+                        ],
+                        [
+                          "mul",
+                          [
+                            "floor",
+                            [
+                              "div",
+                              [
+                                "var",
+                                "index"
+                              ],
+                              [
+                                "var",
+                                "cols"
+                              ]
+                            ]
+                          ],
+                          [
+                            "add",
+                            [
+                              "get",
+                              [
+                                "var",
+                                "metrics"
+                              ],
+                              1
+                            ],
+                            [
+                              "get",
+                              [
+                                "var",
+                                "metrics"
+                              ],
+                              2
+                            ]
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        }
+      },
+      "state": [
+        "river-positions"
+      ],
+      "looks": {
+        "dock": {
+          "flow": "row",
+          "gap": 5,
+          "align": "center",
+          "fill": "#1a3d39",
+          "ink": "#fbf6ff",
+          "pad": 4,
+          "stroke": "#518275",
+          "radius": 0,
+          "blur": 20,
+          "shadow": "medium",
+          "padInline": 10,
+          "padBlock": 4
+        },
+        "project-row": {
+          "flow": "row",
+          "gap": 4,
+          "align": "center"
+        },
+        "task-toggle": {
+          "flow": "column",
+          "gap": 3,
+          "align": "center",
+          "width": 56,
+          "justify": "center",
+          "minHeight": 50,
+          "padInline": 5,
+          "padBlock": 4,
+          "radius": 7,
+          "hover": "#d7bff225",
+          "selected": "#b6a5f06c",
+          "textAlign": "center",
+          "fill": "#306258"
+        },
+        "task-icon": {
+          "size": 19,
+          "width": 26,
+          "minHeight": 24,
+          "radius": 8
+        },
+        "task-label": {
+          "size": 11,
+          "weight": "medium",
+          "lines": 1
+        },
+        "task-list": {
+          "flow": "row",
+          "gap": 4,
+          "align": "center",
+          "grow": true,
+          "overflow": "x",
+          "pad": 1
+        },
+        "task-button": {
+          "flow": "column",
+          "gap": 3,
+          "align": "center",
+          "width": 63,
+          "justify": "center",
+          "minHeight": 50,
+          "padInline": 5,
+          "padBlock": 4,
+          "radius": 10,
+          "hover": "#d7bff225",
+          "selected": "#b6a5f044",
+          "textAlign": "center"
+        },
+        "running-dot": {
+          "width": 16,
+          "minHeight": 2,
+          "radius": 2,
+          "fill": "#d5c5fc"
+        },
+        "task-tool": {
+          "flow": "column",
+          "gap": 3,
+          "align": "center",
+          "width": 53,
+          "justify": "center",
+          "minHeight": 50,
+          "padInline": 5,
+          "padBlock": 4,
+          "radius": 7,
+          "hover": "#d7bff225",
+          "selected": "#b6a5f044",
+          "textAlign": "center",
+          "fill": "#306258"
+        },
+        "app-menu": {
+          "flow": "column",
+          "gap": 9,
+          "align": "stretch",
+          "width": 360,
+          "pad": 13,
+          "radius": 17,
+          "fill": "surface",
+          "ink": "text",
+          "stroke": "border",
+          "shadow": "large"
+        },
+        "menu-top": {
+          "flow": "row",
+          "gap": 6,
+          "align": "center",
+          "justify": "space-between"
+        },
+        "heading": {
+          "size": 16,
+          "weight": "strong",
+          "lines": 1
+        },
+        "dismiss": {
+          "flow": "row",
+          "gap": 6,
+          "align": "center",
+          "justify": "center",
+          "width": 34,
+          "minHeight": 34,
+          "radius": 9,
+          "hover": "hover",
+          "ink": "textMuted"
+        },
+        "small-icon": {
+          "size": 16
+        },
+        "search": {
+          "padInline": 9,
+          "padBlock": 5,
+          "fill": "surfaceSoft",
+          "ink": "text",
+          "stroke": "border",
+          "radius": 9,
+          "size": 13
+        },
+        "app-grid": {
+          "flow": "grid",
+          "columns": 4,
+          "gap": 4,
+          "maxHeight": 280,
+          "overflow": "y"
+        },
+        "app-tile": {
+          "flow": "column",
+          "gap": 5,
+          "align": "center",
+          "justify": "center",
+          "minHeight": 65,
+          "pad": 5,
+          "radius": 10,
+          "hover": "hover",
+          "selected": "accentSoft",
+          "textAlign": "center"
+        },
+        "tile-icon": {
+          "size": 21,
+          "width": 33,
+          "minHeight": 33,
+          "radius": 8,
+          "fill": "accentSoft",
+          "ink": "accentText"
+        },
+        "tile-label": {
+          "size": 11,
+          "lines": 2
+        },
+        "muted": {
+          "size": 12,
+          "ink": "textMuted",
+          "lines": 2
+        },
+        "shortcut-list": {
+          "gap": 12
+        },
+        "shortcut-button": {
+          "flow": "column",
+          "gap": 5,
+          "align": "center",
+          "width": 72,
+          "minHeight": 64,
+          "justify": "center",
+          "pad": 3,
+          "ink": "#fbf6ff",
+          "hover": "#2d1e425c",
+          "radius": 10
+        },
+        "shortcut-icon": {
+          "size": 22,
+          "width": 39,
+          "minHeight": 39,
+          "radius": 9,
+          "fill": "#295951",
+          "stroke": "#91c7b8",
+          "shadow": "small"
+        },
+        "window-band": {
+          "flow": "row",
+          "align": "stretch",
+          "gap": 4,
+          "padInline": 9
+        },
+        "fill": {
+          "grow": true
+        },
+        "conversation-column": {
+          "flow": "column"
+        },
+        "composer-row": {
+          "flow": "row",
+          "align": "center",
+          "gap": 6,
+          "padInline": 3,
+          "wrap": true
+        },
+        "chrome-button": {
+          "flow": "row",
+          "align": "center",
+          "gap": 5,
+          "padInline": 8,
+          "minHeight": 30,
+          "radius": 8,
+          "hover": "hover"
+        },
+        "small-control": {
+          "iconSize": 15
+        }
+      },
+      "panels": {
+        "tasks": {
+          "label": "桌面任务栏",
+          "look": "dock",
+          "children": [
+            {
+              "node": "list",
+              "source": "windows",
+              "look": "project-row",
+              "limit": 1,
+              "children": [
+                {
+                  "node": "button",
+                  "action": "open",
+                  "state": "expanded",
+                  "look": "task-toggle",
+                  "children": [
+                    {
+                      "node": "icon",
+                      "value": "auxiliary",
+                      "look": "task-icon"
+                    },
+                    {
+                      "node": "text",
+                      "value": "辅助栏",
+                      "look": "task-label"
+                    }
+                  ]
+                }
+              ],
+              "filter": {
+                "field": "type",
+                "is": "toggle"
+              }
+            },
+            {
+              "node": "list",
+              "source": "windows",
+              "look": "task-list",
+              "label": "打开的窗口",
+              "limit": 32,
+              "children": [
+                {
+                  "node": "button",
+                  "action": "open",
+                  "state": "active",
+                  "look": "task-button",
+                  "children": [
+                    {
+                      "node": "icon",
+                      "value": {
+                        "field": "icon"
+                      },
+                      "look": "task-icon"
+                    },
+                    {
+                      "node": "text",
+                      "value": {
+                        "field": "name"
+                      },
+                      "look": "task-label"
+                    },
+                    {
+                      "node": "box",
+                      "look": "running-dot",
+                      "children": [
+                        {
+                          "node": "text",
+                          "value": ""
+                        }
+                      ],
+                      "when": {
+                        "field": "running"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "filter": {
+                "field": "type",
+                "is": "action"
+              }
+            },
+            {
+              "node": "menu",
+              "label": "应用",
+              "look": "task-tool",
+              "trigger": [
+                {
+                  "node": "text",
+                  "value": "应用",
+                  "look": "task-label"
+                },
+                {
+                  "node": "icon",
+                  "value": "apps",
+                  "look": "task-icon"
+                }
+              ],
+              "children": [
+                {
+                  "node": "box",
+                  "look": "menu-top",
+                  "children": [
+                    {
+                      "node": "text",
+                      "value": "所有应用",
+                      "look": "heading"
+                    },
+                    {
+                      "node": "button",
+                      "action": "dismiss",
+                      "label": "关闭应用菜单",
+                      "look": "dismiss",
+                      "children": [
+                        {
+                          "node": "icon",
+                          "value": "close",
+                          "look": "small-icon"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "node": "search",
+                  "label": "搜索应用",
+                  "look": "search"
+                },
+                {
+                  "node": "list",
+                  "source": "applications",
+                  "look": "app-grid",
+                  "limit": 48,
+                  "children": [
+                    {
+                      "node": "button",
+                      "action": "open",
+                      "state": "active",
+                      "look": "app-tile",
+                      "children": [
+                        {
+                          "node": "icon",
+                          "value": {
+                            "field": "icon"
+                          },
+                          "look": "tile-icon"
+                        },
+                        {
+                          "node": "text",
+                          "value": {
+                            "field": "name"
+                          },
+                          "look": "tile-label"
+                        }
+                      ]
+                    }
+                  ],
+                  "empty": [
+                    {
+                      "node": "text",
+                      "value": "没有匹配的应用",
+                      "look": "muted"
+                    }
+                  ]
+                }
+              ],
+              "contentLook": "app-menu",
+              "align": "end"
+            }
+          ]
+        },
+        "shortcuts": {
+          "label": "桌面快捷方式",
+          "children": [
+            {
+              "node": "list",
+              "source": "shortcuts",
+              "look": "shortcut-list",
+              "label": "河畔快捷方式",
+              "scene": {
+                "arrange": "river-layout",
+                "width": 76,
+                "height": 70,
+                "gap": 12,
+                "edit": {
+                  "move": "river-move",
+                  "step": 10,
+                  "data": "river-positions",
+                  "commit": "write-position",
+                  "instructions": "可以拖动图标；用键盘时按 Alt 和方向键移动，Enter 保存，Esc 取消。"
+                }
+              },
+              "children": [
+                {
+                  "node": "button",
+                  "action": "open",
+                  "look": "shortcut-button",
+                  "children": [
+                    {
+                      "node": "icon",
+                      "value": {
+                        "field": "icon"
+                      },
+                      "look": "shortcut-icon"
+                    },
+                    {
+                      "node": "text",
+                      "value": {
+                        "field": "name"
+                      },
+                      "look": "task-label"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "window": {
+          "label": "河畔标题栏",
+          "look": "window-band",
+          "children": [
+            {
+              "node": "slot",
+              "name": "window-title",
+              "look": "fill"
+            },
+            {
+              "node": "slot",
+              "name": "window-app-controls"
+            },
+            {
+              "node": "slot",
+              "name": "window-menu"
+            },
+            {
+              "node": "list",
+              "source": "commands",
+              "look": "window-band",
+              "limit": 1,
+              "children": [
+                {
+                  "node": "button",
+                  "action": "open",
+                  "look": "chrome-button",
+                  "label": {
+                    "field": "label"
+                  },
+                  "children": [
+                    {
+                      "node": "icon",
+                      "value": {
+                        "field": "icon"
+                      },
+                      "look": "small-control"
+                    },
+                    {
+                      "node": "text",
+                      "value": {
+                        "field": "name"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "filter": {
+                "field": "type",
+                "is": "dock"
+              }
+            },
+            {
+              "node": "slot",
+              "name": "window-controls"
+            }
+          ]
+        },
+        "chat": {
+          "label": "河畔会话",
+          "look": "conversation-column",
+          "children": [
+            {
+              "node": "slot",
+              "name": "chat-toolbar"
+            },
+            {
+              "node": "slot",
+              "name": "chat-details"
+            },
+            {
+              "node": "slot",
+              "name": "chat-history"
+            },
+            {
+              "node": "slot",
+              "name": "chat-composer"
+            }
+          ]
+        },
+        "composer": {
+          "label": "河畔编辑区",
+          "look": "conversation-column",
+          "children": [
+            {
+              "node": "slot",
+              "name": "composer-tools"
+            },
+            {
+              "node": "box",
+              "look": "composer-row",
+              "children": [
+                {
+                  "node": "slot",
+                  "name": "composer-submit"
+                },
+                {
+                  "node": "slot",
+                  "name": "composer-input",
+                  "look": "fill"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  },
+  "narrow": {
+    "layout": {},
+    "wallpaper": "assets/river-phone.png",
+    "regions": {
+      "bottom": [
+        {
+          "block": "project"
+        },
+        {
+          "block": "sessions",
+          "display": "menu"
+        },
+        {
+          "block": "apps",
+          "display": "menu"
+        }
+      ]
+    }
+  }
+}

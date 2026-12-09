@@ -1,0 +1,62 @@
+& {
+    $ErrorActionPreference = 'Stop'
+    $version = '@VERSION@'
+    $sourceUrl = '@SOURCE@'
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if ($arch -ne 'AMD64' -or $env:OS -ne 'Windows_NT') { throw 'This installer requires Windows x64.' }
+    $platform = 'windows-x64'
+    $suffix = 'zip'
+    $hash = '@WINDOWS_X64@'
+    if ($env:PINORY_INSTALL_MODE -eq 'docker') {
+        $platform = 'docker-x64'
+        $suffix = 'tar.gz'
+        $hash = '@DOCKER_X64@'
+        docker compose version | Out-Null
+        if ($LASTEXITCODE) { throw 'Install Docker with Compose first.' }
+    } elseif ($env:PINORY_INSTALL_MODE -and $env:PINORY_INSTALL_MODE -ne 'native') {
+        throw 'PINORY_INSTALL_MODE must be native or docker.'
+    }
+    $name = "pinory-$version-$platform"
+    $root = if ($env:PINORY_INSTALL_DIR) { $env:PINORY_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\Pinory' }
+    if (![IO.Path]::IsPathRooted($root)) { throw 'Use an absolute PINORY_INSTALL_DIR.' }
+    $root = [IO.Path]::GetFullPath($root)
+    $marker = Join-Path $root '.pinory-remote-install'
+    if (Test-Path -LiteralPath $root) {
+        if (!(Test-Path -LiteralPath $marker -PathType Leaf) -or [IO.File]::ReadAllText($marker).Trim() -ne $name -or
+            !(Test-Path -LiteralPath "$root\scripts\pinory.cmd" -PathType Leaf)) {
+            throw "Existing installation or files at $root. Use the documented update procedure."
+        }
+    } else {
+        $parent = [IO.Directory]::CreateDirectory((Split-Path -Parent $root)).FullName
+        $work = [IO.Directory]::CreateDirectory((Join-Path $parent ('.pinory-install-' + [guid]::NewGuid()))).FullName
+        try {
+            $archive = Join-Path $work "package.$suffix"
+            Write-Host "Downloading $name ..."
+            & curl.exe -fL --retry 2 --proto '=https,http' --proto-redir '=https' -o $archive "$sourceUrl/$name.$suffix"
+            if ($LASTEXITCODE) { throw 'Download failed.' }
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $hash) { throw 'Download failed SHA-256 verification.' }
+            # The offline Docker bundle also has Unix Node trees with symbolic links.
+            # Only the Windows CLI runtime is needed on this host.
+            $excludes = if ($platform -eq 'docker-x64') {
+                @('--exclude', "$name/runtime/node/*/linux-*", '--exclude', "$name/runtime/node/*/darwin-*")
+            } else { @() }
+            & tar.exe @excludes -xf $archive -C $work
+            if ($LASTEXITCODE) { throw 'Could not extract the release archive.' }
+            $package = Join-Path $work $name
+            if (!(Test-Path -LiteralPath "$package\install.ps1" -PathType Leaf)) { throw 'Incomplete release archive.' }
+            & "$package\scripts\pinory.cmd" version
+            if ($LASTEXITCODE) { throw 'Bundled CLI failed to start.' }
+            [IO.File]::WriteAllText("$package\.pinory-remote-install", $name)
+            [IO.Directory]::Move($package, $root)
+        } finally {
+            if ((Split-Path -Parent $work) -eq $parent -and (Split-Path -Leaf $work) -like '.pinory-install-*') {
+                Remove-Item -LiteralPath $work -Recurse -Force
+            }
+        }
+    }
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\install.ps1"
+    if ($LASTEXITCODE) { throw 'CLI registration failed. Run the install command again to retry.' }
+    $scripts = Join-Path $root 'scripts'
+    $env:Path = (@($scripts) + @($env:Path -split ';' | Where-Object { $_ -and $_ -ne $scripts })) -join ';'
+    Write-Host 'Installed. Run: pinory start'
+}

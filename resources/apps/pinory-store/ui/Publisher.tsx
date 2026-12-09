@@ -1,0 +1,145 @@
+import { useEffect, useRef, useState } from 'react';
+import { Requirements } from './Requirements.tsx';
+import { allTargets, editRequirements, emptyGroup, releaseRequirements, type PublishDraft } from './release-targets.ts';
+import type { PackageListing, PackagePreview, PackageSource } from '../../../extension-runtime/service-contract.ts';
+import { ProductIcon } from './Media.tsx';
+import { useStoreText } from './store-language.tsx';
+
+export type MarketRequest = (body: Record<string, unknown>, signal?: AbortSignal) => Promise<any>;
+type Listing = { id: string; extension_id?: string; kind: string; name: string; summary: string; description: string; status: string; product_id: string; license_mode: string };
+const key = (item: PackageSource) => item.scope + ':' + item.kind + ':' + item.id + (item.workspaceThemeKey ? ':' + item.workspaceThemeKey : '');
+const scopes = { project: 'currentProject', global: 'global', system: 'builtIn', workspace: 'themeLibrary' } as const;
+export function Publisher({ request, close, selection, accountUrl, marketId }: { request: MarketRequest; close: () => void; selection?: Record<string, unknown>; accountUrl?: string; marketId?: string }) {
+  const { text } = useStoreText();
+  const [ready, setReady] = useState(false), [items, setItems] = useState<Listing[]>([]), [installed, setInstalled] = useState<PackageSource[]>([]);
+  const [selected, setSelected] = useState(''), [source, setSource] = useState(''), [version, setVersion] = useState(''), [notes, setNotes] = useState('');
+  const [license, setLicense] = useState<NonNullable<PackageListing['licenseMode']>>('free');
+  const [listingSummary, setListingSummary] = useState<string>(), [listingDescription, setListingDescription] = useState('');
+  const [draft, setDraft] = useState<PublishDraft>({ version: 1, groups: [emptyGroup()] }), [preview, setPreview] = useState<PackagePreview>(), [confirmed, setConfirmed] = useState(false);
+  const requirements = releaseRequirements(draft);
+  const [message, setMessage] = useState(''), [busy, setBusy] = useState(true), [releases, setReleases] = useState<any[]>([]);
+  const [notice, setNotice] = useState<'submitted' | 'submissionCancelled'>();
+  const [submitting, setSubmitting] = useState(false);
+  const operation = useRef<AbortController | undefined>(undefined);
+  const item = items.find(p => p.id === selected);
+  const resource = installed.find(i => key(i) === source);
+  const sourcePreview = preview && key(preview.source) === source ? preview : undefined;
+  const lockedVersion = resource?.kind === 'app' || resource?.kind === 'plugin';
+  const summaryFromSource = sourcePreview?.source.summary ?? '';
+  const listingFor = (candidate: PackageSource) => items.find(p => p.kind === candidate.kind && p.extension_id === candidate.id);
+  const fillListing = (id: string, list = items) => {
+    setSelected(list.some(p => p.id === id) ? id : '');
+  };
+  const chooseSource = (value: string) => {
+    setSource(value); setPreview(undefined); setConfirmed(false); setMessage(''); setNotice(undefined); setNotes(''); setListingSummary(undefined); setListingDescription(''); setLicense('free');
+    const candidate = installed.find(i => key(i) === value);
+    if (candidate && !item) {
+      const existing = listingFor(candidate);
+      if (existing) fillListing(existing.id);
+    }
+  };
+  const run = async (fn: (signal: AbortSignal) => Promise<void>) => {
+    if (operation.current) return; const controller = new AbortController(); operation.current = controller; setBusy(true); setMessage(''); setNotice(undefined);
+    try { await fn(controller.signal); } catch (e) { if (!controller.signal.aborted) setMessage(e instanceof Error ? e.message : text('operationFailed')); }
+    finally { if (operation.current === controller) { operation.current = undefined; setBusy(false); } }
+  };
+  const loadListings = async (signal: AbortSignal): Promise<Listing[]> => {
+    const list = await request({ action: 'publishing' }, signal);
+    signal.throwIfAborted();
+    setItems(list.items);
+    return list.items;
+  };
+  useEffect(() => {
+    void run(async signal => {
+      const [list, local] = await Promise.all([loadListings(signal), request({ action: 'installed' }, signal)]);
+      if (signal.aborted) return; setInstalled(local.items); setReady(true);
+      const candidate = (local.items as PackageSource[]).find(i => i.id === selection?.extensionId && i.kind === selection?.kind && (!selection.scope || i.scope === selection.scope));
+      if (candidate) {
+        setSource(key(candidate)); fillListing(list.find(p => p.kind === candidate.kind && p.extension_id === candidate.id)?.id ?? '', list);
+      }
+    });
+    return () => { operation.current?.abort(); operation.current = undefined; };
+  }, []);
+  useEffect(() => {
+    setReleases([]); if (!selected) return; const controller = new AbortController();
+    request({ action: 'releases', packageId: selected }, controller.signal).then(r => { if (!controller.signal.aborted) setReleases(r.items); }).catch(e => { if (!controller.signal.aborted) setMessage(e.message); });
+    return () => controller.abort();
+  }, [selected]);
+  useEffect(() => {
+    setPreview(undefined); setConfirmed(false); if (!source) return;
+    if (!resource) return;
+    const controller = new AbortController(); setVersion(resource.version ?? (lockedVersion ? '' : selected ? '' : '1.0.0'));
+    request({ action: 'preview', extensionId: resource.id, kind: resource.kind, scope: resource.scope, workspaceThemeKey: resource.workspaceThemeKey }, controller.signal).then(r => {
+      if (!controller.signal.aborted) { setPreview(r); setDraft(r.requirements ? editRequirements(r.requirements) : { version: 1,
+        groups: [{ ...emptyGroup(), targets: resource.kind === 'theme' ? allTargets : [] }], minPinoryVersion: r.versions?.pinory, minHostApiVersion: r.versions?.hostApi }); }
+    }).catch(e => { if (!controller.signal.aborted) setMessage(e.message); });
+    return () => controller.abort();
+  }, [source, installed]);
+  const choosePackage = (id: string) => {
+    fillListing(id); setNotes(''); setMessage(''); setNotice(undefined); setPreview(undefined); setConfirmed(false);
+    setListingSummary(undefined); setListingDescription(''); setLicense('free');
+    const found = items.find(p => p.id === id);
+    const candidate = found?.extension_id ? installed.find(i => i.id === found.extension_id && i.kind === found.kind) : undefined;
+    if (candidate && key(candidate) === source) { setConfirmed(false); setPreview(preview); }
+    setSource(candidate ? key(candidate) : '');
+  };
+  const publish = async (signal: AbortSignal) => {
+    if (!resource || !sourcePreview || !requirements) throw new Error(text('pickInstalled'));
+    setSubmitting(true);
+    try {
+      const result = await request({ action: 'publish', ...(item ? { packageId: item.id } : { listing: { summary: listingSummary ?? summaryFromSource, description: listingDescription, licenseMode: license } }),
+        kind: resource.kind, extensionId: resource.id, scope: resource.scope, workspaceThemeKey: resource.workspaceThemeKey, version, notes, requirements, redistributionConfirmed: confirmed }, signal);
+      if (signal.aborted) return;
+      setConfirmed(false); setNotice('submitted');
+      if (item) {
+        setReleases(current => [{ ...result, version, notes, manifest: { requirements } }, ...current.filter(r => r.id !== result.id)]);
+      } else {
+        await loadListings(signal).then(list => {
+          if (list.some(p => p.id === result.packageId)) fillListing(result.packageId, list);
+        }).catch(() => {});
+      }
+    } catch (e) {
+      if (item && !signal.aborted) {
+        await request({ action: 'releases', packageId: item.id }, signal).then(r => { if (!signal.aborted) setReleases(r.items); }).catch(() => {});
+      }
+      throw e;
+    } finally { if (!signal.aborted) setSubmitting(false); }
+  };
+  const submitted = releases.some(r => r.version === version && r.status !== 'draft');
+  return <article className="publisher"><button onClick={close}>{text('backToStore')}</button><h1>{text('myReleases')}</h1>
+    {message && <p role="alert" className="error">{message}</p>}
+    {notice && <p role="status">{text(notice)}</p>}
+    {!ready ? busy && <p role="status">{text('loadingRelease')}</p> : <>
+      {items.length > 0 && <label>{text('myExtensions')}<select aria-label={text('myExtensions')} disabled={busy} value={selected} onChange={e => choosePackage(e.target.value)}><option value="">{text('publishLocal')}</option>{items.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
+      <form className="publish-form" onSubmit={e => { e.preventDefault(); void run(publish); }}>
+        <label>{text('installedExtensions')}<select aria-label={text('installedExtensions')} disabled={busy} required value={source} onChange={e => chooseSource(e.target.value)}><option value="">{text('pickExtension')}</option>{installed.filter(i => !item || (item.kind === i.kind && (!item.extension_id || item.extension_id === i.id))).map(i => <option key={key(i)} value={key(i)}>{i.name} · {text(scopes[i.scope])}{i.workspaceThemeKey ? ` · ${i.version ?? i.workspaceThemeKey.slice(0, 8)}` : ''}</option>)}</select></label>
+        {!source && installed.length === 0 && <p className="identity">{text('installBeforePublish')}</p>}
+        {source && !sourcePreview && !message && <p role="status">{text('loadingExtensionInfo')}</p>}
+        {sourcePreview && <><div className="listing-heading">
+          <ProductIcon name={sourcePreview.source.name} dataUrl={sourcePreview.source.iconBase64 && 'data:image/png;base64,' + sourcePreview.source.iconBase64} />
+          <div><strong>{sourcePreview.source.name}</strong><small>{text(sourcePreview.source.kind)}{lockedVersion && version ? ' · ' + version : ''}</small></div>
+        </div>
+        {!lockedVersion && <label>{text('version')}<input required disabled={busy} placeholder="1.0.0" value={version} onChange={e => setVersion(e.target.value)} /></label>}
+        {lockedVersion && !version && <p className="error">{text('missingVersion')}</p>}
+        {submitted && <small>{text('alreadySubmitted')}</small>}
+        {!item && <label>{text('summary')}<input disabled={busy} maxLength={200} placeholder={text('summaryHint')} value={listingSummary ?? summaryFromSource} onChange={e => setListingSummary(e.target.value)} /></label>}
+        <Requirements value={draft} onChange={setDraft} disabled={busy} theme={resource?.kind === 'theme'} />
+        <details className="publish-options"><summary>{text('moreOptions')} <span>{text(item ? 'releaseOptions' : 'listingOptions')}</span></summary>
+          {!item && <><label>{text('licenseMode')}<select value={license === 'licensed' ? 'licensed' : 'free'} disabled={busy} onChange={e => setLicense(e.target.value as typeof license)}><option value="free">{text('freeToUse')}</option><option value="licensed">{text('licenseRequired')}</option></select></label>
+          {license !== 'licensed' && <label><input type="checkbox" disabled={busy} checked={license === 'identity'} onChange={e => setLicense(e.target.checked ? 'identity' : 'free')}/>{text('verifyOnly')}</label>}
+          <label>{text('description')}<textarea disabled={busy} maxLength={20000} value={listingDescription} onChange={e => setListingDescription(e.target.value)} /></label></>}
+          <label>{text('releaseNotes')}<input disabled={busy} maxLength={10000} value={notes} onChange={e => setNotes(e.target.value)} /></label>
+        </details>
+        <details className="package-preview"><summary>{text('packageContents')} <span>{text('fileCount', { count: sourcePreview.totalFiles })} · {(sourcePreview.totalBytes / 1024).toFixed(1)} KB</span></summary><ul>{sourcePreview.files.map(f => <li key={f.name}><code>{f.name}</code><small>{Math.ceil(f.size / 1024)} KB</small></li>)}</ul>{sourcePreview.totalFiles > sourcePreview.files.length && <small>{text('showingFiles', { count: sourcePreview.files.length })}</small>}{sourcePreview.excluded.length > 0 && <p className="identity">{text('excluded', { entries: sourcePreview.excluded.join(', ') })}</p>}</details>
+        {sourcePreview.previousPublisher && <small>{text('redistributionWarning')}</small>}
+        <label className="check"><input required type="checkbox" disabled={busy || submitted} checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />{text('redistributionConfirm')}</label>
+        <div className="row"><button className="publish-submit" disabled={busy || submitted || !version || !requirements || !confirmed}>{text(submitting ? 'submitting' : 'submit')}</button>{submitting && <button type="button" onClick={() => { operation.current?.abort(); setSubmitting(false); setNotice('submissionCancelled'); }}>{text('cancel')}</button>}</div>
+        {submitting && <progress aria-label={text('submissionProgress')} />}
+        </>}
+      </form>
+      {accountUrl && <a href={new URL('/?' + new URLSearchParams({ page: 'market-publications',
+        ...(marketId ? { market: marketId } : {}), ...(item ? { productId: item.product_id } : {}),
+      }), accountUrl).href} target="_blank" rel="noreferrer">{text('manageReleases')}</a>}
+    </>}
+  </article>;
+}

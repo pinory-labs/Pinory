@@ -1,14 +1,33 @@
 import { defineConfig } from "vite";
-import { hostUiPlugins } from "./scripts/host-ui-plugins.mjs";
+import { compressedWorkspaceAssets, hostUiBuildOptions, hostUiPlugins } from "./scripts/host-ui-plugins.mjs";
 import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { readWebAccessSettings } from "./app/core/web-settings.ts";
 import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./app/server/web-host-policy.ts";
 import { buildAppUis } from "./scripts/build-apps.mjs";
 import { decorateAppLaunchHtml } from "./app/core/apps/launch.ts";
 import { closeControlPlane } from "./app/core/control-plane/index.ts";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { isRecoveryEntry, recoveryDocument } from "./app/server/workspace-recovery-navigation.ts";
+
+const serveRecovery = (readHtml: () => Promise<string>) =>
+  async (request: IncomingMessage, response: ServerResponse, next: (error?: unknown) => void) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    if (!isRecoveryEntry(url.pathname) || !["GET","HEAD"].includes(request.method ?? "")) return next();
+    try {
+      const html = recoveryDocument(await readHtml(), request, response, url);
+      response.setHeader("Content-Type", "text/html; charset=utf-8");
+      response.end(request.method === "HEAD" ? undefined : html);
+    } catch (error) { next(error); }
+  };
 
 const runtimeDataPath = normalizeWatchPath(resolve(process.env.PINORY_HOME ?? "userdata"));
 const webAccess = readWebAccessSettings(resolve(runtimeDataPath, ".pi/settings.json"));
+const backend = `http://127.0.0.1:${process.env.PINORY_PORT ?? "30143"}`;
+const distOutput = process.env.PINORY_DIST_DIR ? resolve(process.env.PINORY_DIST_DIR) : "dist";
+if (process.env.PINORY_DIST_DIR && existsSync(distOutput))
+  throw new Error("PINORY_DIST_DIR must point to a new directory");
 
 function normalizeWatchPath(value: string): string {
   const normalized = resolve(value).replace(/\\/g, "/");
@@ -27,7 +46,11 @@ function ignoredDevelopmentPath(value: string): boolean {
 }
 
 export default defineConfig({
-  plugins: [...hostUiPlugins(), {
+  // Other HTML files belong to installed Apps, tests or previous builds.
+  // Only the two host documents are Vite dependency discovery entrypoints.
+  optimizeDeps: { entries: ["index.html", "safe-mode.html"] },
+  build: { ...hostUiBuildOptions(resolve(".")), outDir: distOutput },
+  plugins: [...hostUiPlugins(), compressedWorkspaceAssets, {
     name: "pinory-app-launch-metadata",
     transformIndexHtml(html, context) { return decorateAppLaunchHtml(html, new URL(context.originalUrl ?? context.path, "http://localhost")); },
     configureServer(server) {
@@ -67,12 +90,15 @@ export default defineConfig({
       server.middlewares.use((request, response, next) => {
         if (!rejectDisallowedWebHost(request, response, webAccess)) next();
       });
+      server.middlewares.use(serveRecovery(async () => server.transformIndexHtml("/safe-mode.html",
+        await readFile(resolve(server.config.root, "safe-mode.html"), "utf8"))));
       server.httpServer?.prependListener("upgrade", (request, socket) => rejectDisallowedWebUpgrade(request, socket, webAccess));
     },
     configurePreviewServer(server) {
       server.middlewares.use((request, response, next) => {
         if (!rejectDisallowedWebHost(request, response, webAccess)) next();
       });
+      server.middlewares.use(serveRecovery(() => readFile(resolve(server.config.root, server.config.build.outDir, "safe-mode.html"), "utf8")));
     }
   }],
   server: {
@@ -81,6 +107,11 @@ export default defineConfig({
     host: process.env.PINORY_WEB_HOST ?? "0.0.0.0",
     port: 30142,
     strictPort: true,
+    fs: {
+      // Vite replaces its default deny list when one is supplied.
+      deny: [".env", ".env.*", "*.{crt,pem,key,p12,pfx,cer,der}", ".npmrc", ".yarnrc.yml", "**/.git/**",
+        "**/docs/commercial/**", "**/docs/planning/**"],
+    },
     // Shared Pinory middleware enforces the global rules, including IP and deny entries.
     allowedHosts: true,
     watch: {
@@ -89,9 +120,11 @@ export default defineConfig({
       ignored: ignoredDevelopmentPath
     },
     proxy: {
-      "^/launch/[a-f0-9]{32}/(?:manifest\\.webmanifest|icon(?:\\.png)?)(?:\\?|$)": { target: "http://127.0.0.1:30143" },
+      "^/launch/[a-f0-9]{32}/(?:manifest\\.webmanifest|icon(?:\\.png)?)(?:\\?|$)": { target: backend },
+      // These are full-page login navigations, not SPA routes.
+      "^/platform/(?:login|callback)(?:\\?|$)": { target: backend },
       "/api": {
-        target: "http://127.0.0.1:30143",
+        target: backend,
         ws: true,
         xfwd: true
       }

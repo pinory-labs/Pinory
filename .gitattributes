@@ -1,2 +1,4 @@
 *.sh text eol=lf
+scripts/pinory text eol=lf
+scripts/pinory-cli.mjs text eol=lf
 *.patch text eol=lf

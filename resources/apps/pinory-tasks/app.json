@@ -1,7 +1,7 @@
 {
   "id": "pinory-tasks",
-  "name": "任务",
-  "description": "项目任务、定时任务和心跳执行",
+  "name": "Tasks",
+
   "version": "1.0.0",
   "lifecycle": "project",
   "dataScopes": [
@@ -10,8 +10,7 @@
   "apps": [
     {
       "id": "tasks",
-      "label": "任务",
-      "icon": "app",
+      "icon": "checklist",
       "entry": "./ui/dist/index.html",
       "uiSource": "entry",
       "instanceScope": "project",
@@ -60,15 +59,10 @@
   },
   "uiHints": {
     "maxDuePerTick": {
-      "label": "每次最多触发任务数",
       "advanced": true
     },
-    "displayTriggeredMessages": {
-      "label": "在会话显示任务结果"
-    },
-    "dryRun": {
-      "label": "仅模拟执行"
-    }
+    "displayTriggeredMessages": {},
+    "dryRun": {}
   },
   "projectServices": {
     "scheduler": {
@@ -90,6 +84,7 @@
     "servers": {
       "main": {
         "transport": "streamable-http",
+        "requiresProjectHost": true,
         "protocolVersion": "2026-07-28",
         "entry": "./runtime/mcp.ts",
         "handler": "handleMcp"

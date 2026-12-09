@@ -1,0 +1,48 @@
+{
+  "id": "http-process-example",
+  "name": "Cross-language HTTP Example",
+  "version": "1.0.0",
+  "lifecycle": "project",
+  "dataScopes": ["project"],
+  "projectServices": {
+    "refresh": { "api": "business", "mode": "scheduled", "start": "/background/register", "run": "/background/run" }
+  },
+  "serverApis": {
+    "business": {
+      "transport": "http",
+      "process": {
+        "command": "python",
+        "entry": "./backend.py",
+        "environment": { "language": "python", "version": "3.12" }
+      }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "main": {
+        "transport": "streamable-http",
+        "protocolVersion": "2026-07-28",
+        "adapter": {
+          "api": "business",
+          "tools": [{
+            "name": "calculate",
+
+            "inputSchema": {
+              "type": "object",
+              "properties": { "quantity": { "type": "integer", "minimum": 0 }, "unitPriceCents": { "type": "integer", "minimum": 0 } },
+              "required": ["quantity", "unitPriceCents"],
+              "additionalProperties": false
+            },
+            "path": "/calculate",
+            "annotations": { "readOnlyHint": true },
+            "_meta": { "ui": { "resourceUri": "ui://http-process-example/main.html" } }
+          }]
+        }
+      }
+    }
+  },
+  "apps": [{
+    "id": "main", "label": "HTTP Example", "icon": "code", "entry": "./ui.html", "uiSource": "entry",
+    "server": "main", "resourceUri": "ui://http-process-example/main.html", "instanceScope": "project"
+  }]
+}

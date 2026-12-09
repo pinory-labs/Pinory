@@ -1,0 +1,57 @@
+import "../../tests/isolated-host.ts";
+import assert from "node:assert/strict";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { createProjectFilesystemTools } from "./security/project-files.ts";
+import { writeProjectRuntimeSettings } from "./project-settings.ts";
+import { reviewUndo } from "./review-undo.ts";
+import { readLatestTurnReview, undoLatestTurnFile } from "./turn-review.ts";
+
+test("Review undoes only this turn's completed, uninterrupted project file writes", async t => {
+  const project = join(process.env.PINORY_HOME!, "review-project");
+  const session = "review-session", log = join(project, "session.jsonl");
+  mkdirSync(project);
+  writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "host-unrestricted" });
+  const tools = createProjectFilesystemTools({projectDir: project, sessionId: session});
+  t.after(() => reviewUndo.close());
+  const entry = (message: object) => appendFileSync(log, JSON.stringify({ type: "message", message }) + "\n");
+  entry({ role: "user", content: "edit project" });
+  let sequence = 0;
+  const run = async (name: string, args: Record<string, unknown>) => {
+    const id = `call-${++sequence}`;
+    entry({ role: "assistant", content: [{ type: "toolCall", id, name, arguments: args }] });
+    const result = await tools.find(tool => tool.name === name)!.execute(id, args);
+    entry({ role: "toolResult", toolName: name, toolCallId: id, ...result });
+    assert.equal(typeof result.details.reviewUndo, "string");
+    assert.deepEqual(Object.keys(result.details).filter(k => /before|original/.test(k)), []);
+  };
+  const file = (name: string, sid = session) => readLatestTurnReview(project, sid, log).files.find(f => f.path === name)!;
+  const undo = (name: string, token = file(name).undoToken!) => undoLatestTurnFile(project, session, log, name, token);
+  const original = Buffer.from("\uFEFF草稿\r\nbefore\r\n");
+  writeFileSync(join(project, "notes.txt"), original);
+  await run("write", { path: "notes.txt", content: "first\n" });
+  await run("edit", { path: "notes.txt", edits: [{ oldText: "first", newText: "second" }] });
+  await run("write", { path: "new.txt", content: "brand new" });
+  const token = file("notes.txt").undoToken!;
+  assert.ok(token);
+  assert.equal(file("notes.txt", "different-session").undoToken, undefined);
+  await assert.rejects(undo("notes.txt", file("new.txt").undoToken), /unavailable/i);
+  await undo("notes.txt");
+  assert.deepEqual(readFileSync(join(project, "notes.txt")), original);
+  assert.equal(file("notes.txt").undone, true);
+  await assert.rejects(undo("notes.txt", token), /unavailable/i);
+  await undo("new.txt");
+  assert.equal(existsSync(join(project, "new.txt")), false);
+
+  await run("write", { path: "overlap.txt", content: "first" });
+  writeFileSync(join(project, "overlap.txt"), "human edit");
+  await assert.rejects(undo("overlap.txt"), /changed/i);
+  assert.equal(readFileSync(join(project, "overlap.txt"), "utf8"), "human edit");
+  await run("write", { path: "overlap.txt", content: "second" });
+  assert.equal(file("overlap.txt").undoToken, undefined);
+  await run("write", { path: "stale.txt", content: "previous turn" });
+  const stale = file("stale.txt").undoToken!;
+  entry({role: "user", content: "another turn"});
+  await assert.rejects(undo("stale.txt", stale), /unavailable/i);
+});

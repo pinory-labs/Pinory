@@ -10,7 +10,8 @@ process.env.PINORY_HOME = join(root, "home");
 mkdirSync(process.env.PINORY_HOME);
 const { readAppLauncherPreferences, updateAppLauncherPreferences } = await import("./launcher.ts");
 const { handleAppApi } = await import("../../server/app-api.ts");
-after(() => { rmSync(root, { recursive: true, force: true }); });
+const { closeControlPlane } = await import("../control-plane/index.ts");
+after(() => { closeControlPlane(); rmSync(root, { recursive: true, force: true }); });
 function project(name: string) { const path = join(root, name); mkdirSync(path); return path; }
 
 test("launcher preferences persist in the project and do not change Agent or extension settings", () => {

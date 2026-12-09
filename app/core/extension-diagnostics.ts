@@ -3,7 +3,7 @@ import { readdirSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { pathKey } from "./path-utils.ts";
 
-export type ExtensionDiagnostic = { id: string; at: string; stage: "mcp" | "json" | "http" | "websocket" | "reload"; status: "pending" | "succeeded" | "failed" | "cancelled"; durationMs?: number; revision: string; runtimeId: string };
+export type ExtensionDiagnostic = { id: string; at: string; stage: "mcp" | "json" | "http" | "websocket" | "reload" | "service" | "service-reconcile"; status: "pending" | "succeeded" | "failed" | "cancelled"; durationMs?: number; revision: string; runtimeId: string };
 const records: Array<ExtensionDiagnostic & { project: string; path: string }> = [];
 
 /** An allowlist, rather than a logger: no payloads or arbitrary error text enter this store. */

@@ -8,7 +8,7 @@ import type { PrincipalRef } from "./security/types.ts";
 const provenance = Symbol("bundled-operation");
 const shipped = {
   plugin: new Set(["pi-channels", "pi-knowledge", "pi-secrets-local", "pinory-memory"]),
-  app: new Set(["pinory-browser", "pinory-files", "pinory-starbreaker", "pinory-tasks"])
+  app: new Set(["pinory-browser", "pinory-files", "pinory-starbreaker", "pinory-tasks", "pinory-store"])
 };
 export function isBundledInstallation(kind: string, id: string, path: string): boolean {
   if (kind !== "plugin" && kind !== "app" || !shipped[kind].has(id)) return false;

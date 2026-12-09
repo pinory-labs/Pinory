@@ -88,6 +88,20 @@ test("real Agent opens and closes the production workspace exactly like a click,
   };
   const catalog = await api("/api/apps/catalog?projectId=ui-project");
   assert.ok(catalog.apps.some((app: any) => app.key === "fixture:page" && app.enabled && app.available), JSON.stringify(catalog));
+  const opened = await api("/api/apps/open", { projectId: "ui-project", key: "fixture:page" });
+  const deliveryList = () => fetch(origin + "/api/apps/platform", {
+    method: "POST", headers: { cookie, "content-type": "application/json", "x-pinory-app-connection": opened.token },
+    body: JSON.stringify({ action: "delivery.schedule", input: { action: "list" } }),
+  });
+  const allowedDelivery = await deliveryList();
+  assert.equal(allowedDelivery.status, 200, await allowedDelivery.clone().text());
+  assert.deepEqual(await allowedDelivery.json(), { enabled: false, targets: [], tasks: [], runs: [] });
+  const networkPermission = { projectId: "ui-project", action: "permission", source: { kind: "app", id: "fixture" }, category: "network" };
+  await api("/api/workspace", { ...networkPermission, choice: "deny" });
+  const deniedDelivery = await deliveryList();
+  assert.equal(deniedDelivery.status, 400);
+  assert.match((await deniedDelivery.json()).error, /安全策略阻止/);
+  await api("/api/workspace", { ...networkPermission, choice: "default" });
   const { build: buildWeb, preview } = await import("vite");
   const webOutput = join(root, "web");
   await buildWeb({ configFile: false, root: resolve("."), cacheDir: join(root, "vite-cache"), plugins: hostUiPlugins(),
@@ -104,6 +118,9 @@ test("real Agent opens and closes the production workspace exactly like a click,
   const browser = await chromium.launch(verificationBrowserLaunchOptions({ width: 1366, height: 900 }));
   closeUi = async () => { await browser.close(); await closeWeb(); };
   const context = await browser.newContext({ viewport: { width: 1366, height: 900 }, hasTouch: true });
+  await context.addInitScript(() => {
+    if (window === window.top) localStorage.setItem("pinory.interface-language", "zh-CN");
+  });
   await context.addCookies([{ name: cookie.split("=")[0]!, value: cookie.slice(cookie.indexOf("=") + 1), url: webOrigin, httpOnly: true, sameSite: "Lax" }]);
   const page = await context.newPage(), errors: string[] = [], opens: any[] = [], receipts: any[] = [];
   page.on("pageerror", error => errors.push(error.message));

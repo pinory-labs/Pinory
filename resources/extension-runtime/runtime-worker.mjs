@@ -19,7 +19,7 @@ try {
   const run = async (executable, args, settings) => {
     const started = performance.now();
     try { return await executeProcess(executable, args, settings); }
-    finally { preparationStages.push({ stage: args.includes("--version") ? "runtime-probe"
+    finally { preparationStages.push({ stage: args.includes("--version") || ["--list-runtimes", "--list-sdks"].includes(args[0]) ? "runtime-probe"
       : args.includes("ci") ? "dependency-install" : "runtime-subprocess", durationMs: performance.now() - started }); }
   };
   started = performance.now();

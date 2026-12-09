@@ -18,8 +18,56 @@ import { createMcpConnection } from "../../core/mcp-client.ts";
 import { disposeExtensionModules } from "../../core/extension-module-host.ts";
 import { browserRoot } from "./plan.ts";
 import { installBuiltinBrowserService } from "./host-port.ts";
+import { createServer } from "node:http";
+import { verificationBrowserExecutable } from "../../../tests/verification/context.mjs";
 
 installBuiltinBrowserService();
+
+test("manual browsing exits only its own tabs and releases the last Chromium process", { skip: process.env.PINORY_BROWSER_E2E !== "1", timeout: 150000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-manual-browsing-"));
+  const server = createServer((req, res) => { res.setHeader("Content-Type", "text/html"); res.end(`<title>${req.url}</title>`); });
+  let opened: ReturnType<typeof openAppConnection> | undefined;
+  try {
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "off" });
+    const app = discoverApps(root).find(value => value.packageId === "pinory-browser")!;
+    opened = openAppConnection(root, "fixture", app.key);
+    const host = createExtensionHostApi({ cwd: root, extensionKind: "app", extensionId: "pinory-browser" });
+    const panel = (action: string, viewer?: string, payload = {}) => withSecurityContext({ projectDir: root, appConnectionId: opened!.instanceId }, () => host.browser.panel(action, viewer, payload));
+    const tool = async (name: string, args: Record<string, unknown>) => {
+      const result = await host.browser.call(name, args);
+      assert.ok(!result.isError, JSON.stringify(result.structuredContent));
+      return result.structuredContent as any;
+    };
+    const viewer = await panel("observe");
+    assert.equal(viewer.session, null);
+    await tool("account_save", { accountId: "default", mode: "chrome", browserPath: verificationBrowserExecutable(), allowedDomains: ["127.0.0.1"], confirm: true });
+    const { pid } = await tool("browser_launch", { session: "manual", url: `${base}/agent`, headed: false, confirm: true });
+    const watching = await panel("refresh", viewer.viewerId);
+    await assert.rejects(panel("exit_manual", viewer.viewerId, { session: watching.session }), /manual browser/);
+    const own = await panel("open_manual", viewer.viewerId, { url: `${base}/mine` });
+    assert.equal(own.lease.heldByCurrentPanel, true);
+    assert.equal(own.session, viewer.manualSession);
+    assert.notEqual(own.session, watching.session);
+    assert.equal(own.view.url, `${base}/mine`);
+    const remaining = await panel("exit_manual", viewer.viewerId, { session: watching.session });
+    assert.equal(remaining.view.url, `${base}/agent`);
+    assert.equal(remaining.runtimes.length, 1);
+    const solo = await panel("open_manual", viewer.viewerId, { url: `${base}/solo` });
+    await tool("browser_stop", { session: "manual", confirm: true });
+    assert.ok(Number.isInteger(pid) && pid > 0);
+    assert.ok(solo.lease.heldByCurrentPanel);
+    process.kill(pid, 0);
+    assert.equal((await panel("exit_manual", viewer.viewerId)).session, null);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  } finally {
+    if (opened) closeAppConnection(opened.token);
+    await stopBrowserServices(root); await flushSecurityAuditLogs();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
 
 test("browser App views bind permissions to the App and closing a view invalidates its viewer", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-app-"));

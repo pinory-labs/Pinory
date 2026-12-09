@@ -32,7 +32,7 @@ test("bundled App file watching runs independently and still delivers changes", 
 
 test("App watchers skip managed trees but follow new business directories and explicit data roots", { timeout: 10000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-app-watch-filter-"));
-  const ignored = [".pi", "node_modules", "dependencies", "runtime-home"];
+  const ignored = [".pi", "node_modules", "dependencies", ".pinory-installed", "runtime-home"];
   for (const name of ignored) mkdirSync(join(root, name, "nested"), { recursive: true });
   let events = 0;
   const stop = watchAppFiles([root], () => { events++; });

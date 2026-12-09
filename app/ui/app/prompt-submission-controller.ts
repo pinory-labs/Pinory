@@ -51,7 +51,7 @@ export class PromptSubmissionController {
       let stage = "发送准备";
       try {
         message = request.rawMessage ? await ports.prepare.message(request.rawMessage, request.model)
-          : { message: "", images: [], optimizedCount: 0, skippedCount: 0, recentMediaCount: 0 };
+          : { message: "", readProjectImages: false, recentMediaCount: 0 };
         if (!submission.current()) return;
         stage = "能力准备"; capabilities = await ports.prepare.capabilities(request.draft);
         if (!submission.current()) return;

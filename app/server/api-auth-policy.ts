@@ -14,5 +14,6 @@ export function isAppAssetPath(pathname: string): boolean {
 }
 
 export function isAppSandboxPath(pathname: string): boolean {
-  return isAppViewPath(pathname) || isAppAssetPath(pathname);
+  return isAppViewPath(pathname) || isAppAssetPath(pathname) || previewResourceRoute.test(pathname);
 }
+import { previewResourceRoute } from "../shared/preview-route.ts";

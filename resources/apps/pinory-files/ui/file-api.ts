@@ -8,6 +8,7 @@ const directoryCache = new Map<string, { expiresAt: number; value: ProjectDirect
 const directoryCacheTtlMs = 750;
 const directoryCacheLimit = 64;
 let directoryRevision = 0;
+export const fileListPageSize = 120;
 
 export function invalidateDirectoryCache() {
   directoryRevision++;
@@ -21,26 +22,39 @@ export async function fetchProjectDirectory(options: {
   cursor?: string;
   limit?: number;
   showHidden?: boolean;
+  foldersOnly?: boolean;
 }): Promise<ProjectDirectoryPage> {
+  const path = normalizeProjectPath(options.path ?? ".");
   const params = new URLSearchParams({
     projectId: options.projectId,
-    path: normalizeProjectPath(options.path ?? "."),
+    path,
     limit: String(options.limit ?? 200)
   });
   if (options.cursor) params.set("cursor", options.cursor);
   if (options.showHidden) params.set("showHidden", "1");
+  if (options.foldersOnly) params.set("foldersOnly", "1");
   params.set("operation", "directory");
   const url = fileUrl(params.get("operation" )!, Object.fromEntries(params));
+  // External locations must use live authority. A continuation belongs to
+  // one reader, so it cannot be reused even by an identical request.
+  if (options.cursor || isNativeAbsolutePath(path) || parseSharedFileReference(path) || parseExtensionDataReference(path))
+    return requestJson<ProjectDirectoryPage>(url);
   const cached = directoryCache.get(url);
   if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
   if (cached) directoryCache.delete(url);
   const existing = directoryRequests.get(url);
-  if (existing) return existing;
-  const request = requestJson<ProjectDirectoryPage>(url);
   const revision = directoryRevision;
+  if (existing) {
+    const page = await existing;
+    // A paginated first response owns a single-use server cursor. A different
+    // reader must start its own enumeration, even when the URL is identical.
+    if (revision !== directoryRevision) return fetchProjectDirectory(options);
+    return page.nextCursor ? requestJson<ProjectDirectoryPage>(url) : page;
+  }
+  const request = requestJson<ProjectDirectoryPage>(url);
   directoryRequests.set(url, request);
   void request.then(value => {
-    if (revision === directoryRevision) {
+    if (revision === directoryRevision && !value.nextCursor) {
       directoryCache.delete(url);
       directoryCache.set(url, { expiresAt: Date.now() + directoryCacheTtlMs, value });
       if (directoryCache.size > directoryCacheLimit) directoryCache.delete(directoryCache.keys().next().value!);

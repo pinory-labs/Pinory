@@ -5,8 +5,10 @@ import { randomUUID } from 'node:crypto';
 import { Readable, Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { prepareProjectStorage } from './project-storage-policy.ts';
+import { projectPiWriteIssue } from "./project-pi-layout.ts";
 
 export class UploadLimitError extends Error { readonly status = 413; }
+export const projectUploadFolder = "Attachments";
 /** Same-directory atomic create. Never buffers a file or overwrites an existing destination. */
 export async function streamProjectFile(projectDir: string, destination: string, source: Readable | AsyncIterable<Uint8Array>, options: { signal?: AbortSignal; contentLength?: number; validate?: () => void | Promise<void> } = {}) {
   const policy = await prepareProjectStorage(projectDir);
@@ -15,6 +17,8 @@ export async function streamProjectFile(projectDir: string, destination: string,
   if (limit !== undefined && options.contentLength !== undefined && options.contentLength > limit) throw new UploadLimitError('单个上传文件超过容量限制');
   options.signal?.throwIfAborted();
   const parent = await realpath(dirname(destination));
+  const issue = projectPiWriteIssue(projectDir, destination, "file") ?? projectPiWriteIssue(await realpath(projectDir), join(parent, basename(destination)), "file");
+  if (issue) throw new Error(issue);
   const temporary = join(parent, '.pinory-upload-' + randomUUID());
   const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
   let bytes = 0;

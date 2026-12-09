@@ -1,23 +1,53 @@
+import { useUiText } from "../app/interface-messages";
 import {observer} from 'mobx-react-lite';
 import type {WorkspaceView} from '../app/workspace-controller';
 import {clsx as cx} from 'clsx';
+import {useState} from 'react';
+import {ArrowUpRight, PackagePlus, Store} from 'lucide-react';
 import {ExtensionSettingsSummary,ExtensionConfigForm,WorkspaceAccessPanel} from './settings-components';
+import {ExtensionPanelFrame} from './ExtensionPanelFrame';
 
 export const WorkspaceExtensionSettings=observer(function WorkspaceExtensionSettings({v}:{v:WorkspaceView}) {
+  const text = useUiText();
 const {selectedSkillUninstallResource}=v;
-return (<div className={cx("manager-layout skill-manager",{ 'resource-import-active': v.skillAddMode })}><aside className={cx("manager-list")}>{(v.extensionTab === 'apps') ? (<>{(v.apps).map((app) => (<button key={app.key}
+const [marketError, setMarketError] = useState('');
+const openMarket = async (publication?: { kind: string; extensionId: string; scope?: string }) => {
+  setMarketError('');
+  const entry = v.apps.find(app => app.packageId === 'pinory-store');
+  if (!entry?.enabled || !entry.available) {
+    setMarketError(text("marketAppDisabled"));
+    return;
+  }
+  try {
+    const opened = await (publication ? v.navigateApp(entry, {
+      action: 'publish', ...publication, scope: publication.scope === 'builtin' ? 'system' : publication.scope,
+    }) : v.openApp(entry));
+    if (!opened) setMarketError(text("marketOpenFailed"));
+    else if (publication) v.closeDialog();
+  } catch (error) {
+    setMarketError(error instanceof Error ? error.message : text("marketOpenFailed"));
+  }
+};
+const publish = (kind: string, extensionId?: string, scope?: string) =>
+  extensionId && void openMarket({ kind, extensionId, scope });
+const serviceStatus = v.projectServiceStatus;
+const failedServices = serviceStatus?.failures.filter(service => v.extensionTab === (service.kind === 'app' ? 'apps' : 'plugins')) ?? [];
+return (<div className={cx("manager-layout skill-manager",{ 'resource-import-active': v.skillAddMode })}>
+<aside className="manager-list extension-manager-sidebar">
+<div className="extension-manager-entries">
+{(v.extensionTab === 'apps') ? (<>{(v.apps).map((app) => (<button key={app.key}
 type="button"
 onClick={() => { v.selectApp(app); }}
-className={cx("manager-list-item skill-list-item",{ active: v.selectedApp?.key === app.key, muted: !app.enabled || !app.available })}><span className={cx("skill-status-dot",{ muted: !app.enabled || !app.available })} />
+className={cx("manager-list-item skill-list-item",{ active: !v.skillAddMode && v.selectedApp?.key === app.key, muted: !app.enabled || !app.available })}><span className={cx("skill-status-dot",{ muted: !app.enabled || !app.available })} />
 <strong >{app.label}
 </strong>
 </button>))}
-{(!v.apps.length) ? (<div className={cx("manager-empty")}>{v.appCatalogError || v.appError || '没有扫描到应用。导入含 app.json 的应用包后即可使用。'}
+{(!v.apps.length) ? (<div className={cx("manager-empty")}>{v.appCatalogError || v.appError || text("noScannedApps")}
 </div>) : (null)}
 </>) : (null)}
 {(v.extensionTab === 'skills') ? (<><span className={cx("manager-group-label")}>{"Skill"}
 </span>
-{(v.isLoadingSkills) ? (<div className={cx("manager-empty")}>{"正在加载 Skill..."}
+{(v.isLoadingSkills) ? (<div className={cx("manager-empty")}>{text("loadingSkills")}
 </div>) : ((v.skillError) ? (<div className={cx("manager-empty error")}>{v.skillError}
 </div>) : (<>{(v.skills).map((skill) => (<button key={skill.filePath}
 type="button"
@@ -28,11 +58,11 @@ className={cx("manager-list-item skill-list-item",{ active: v.selectedSkillPath 
 <strong >{skill.name}
 </strong>
 </button>))}
-{(v.skills.length === 0) ? (<div className={cx("manager-empty")}>{"当前没有 Skill。"}
+{(v.skills.length === 0) ? (<div className={cx("manager-empty")}>{text("noSkills")}
 </div>) : (null)}
 </>))}
 </>) : (null)}
-{(v.extensionTab === 'plugins') ? (<><span className={cx("manager-group-label")}>{"插件"}
+{(v.extensionTab === 'plugins') ? (<><span className={cx("manager-group-label")}>{text("plugins")}
 </span>
 {(v.extensionResources).map((resource) => (<button key={resource.path}
 type="button"
@@ -41,54 +71,65 @@ className={cx("manager-list-item skill-list-item",{ active: v.skillPluginMode &&
 <strong >{resource.name}
 </strong>
 </button>))}
-{(v.extensionResources.length === 0) ? (<div className={cx("manager-empty")}>{"没有扫描到插件。"}
+{(v.extensionResources.length === 0) ? (<div className={cx("manager-empty")}>{text("noScannedPlugins")}
 </div>) : (null)}
 </>) : (null)}
-<button type="button"
+</div>
+<div className="extension-manager-actions" role="group" aria-label={text("extensionActions")}>
+<button type="button" className="extension-market-link" onClick={() => void openMarket()}>
+  <Store size={15} aria-hidden="true" /><span>{text("extensionMarketplace")}</span><ArrowUpRight size={12} aria-hidden="true" />
+</button>
+<button type="button" aria-pressed={v.skillAddMode}
 onClick={() => { v.skillAddMode = true;
 v.skillPluginMode = false;
 v.selectedSkillPath = '';
-v.setResourceImportKind(v.extensionTab === 'skills' ? 'skill' : v.extensionTab === 'apps' ? 'app' : 'plugin'); }}
-className={cx("manager-list-item skill-add-item",{ active: v.skillAddMode })}><strong >{v.extensionTab === 'skills' ? '添加 Skill' : v.extensionTab === 'apps' ? '导入应用包' : '导入插件包'}
-</strong>
+v.setResourceImportKind(v.extensionTab === 'skills' ? 'skill' : v.extensionTab === 'apps' ? 'app' : 'plugin'); }}>
+  <PackagePlus size={15} aria-hidden="true" /><span>{v.extensionTab === 'skills' ? text("addSkill") : v.extensionTab === 'apps' ? text("importAppPackage") : text("importPluginPackage")}</span>
 </button>
+{marketError && <p className="manager-empty error" role="alert">{marketError}</p>}
+</div>
 </aside>
-<section className={cx("manager-detail")}>{(v.extensionTab === 'apps' && !v.skillAddMode) ? (<>{(v.appError) ? (<div className={cx("manager-empty error")}>{v.appError}
+<section className={cx("manager-detail")}>
+{v.extensionTab !== 'skills' && serviceStatus?.reconcileFailed && <p className="manager-empty error" role="status">{text("projectServicesSyncFailed")}</p>}
+{failedServices.length > 0 && <p className="manager-empty error" role="status">{text("projectServicesFailed", {
+  services: failedServices.map(service => `${service.extensionId}/${service.serviceId}`).join(", "),
+})}</p>}
+{(v.extensionTab === 'apps' && !v.skillAddMode) ? (<>{(v.appError) ? (<div className={cx("manager-empty error")}>{v.appError}
 </div>) : (null)}
 {(v.selectedApp) ? (<div className={cx("extension-detail")}><div className={cx("manager-title skill-detail-title")}><span ><strong >{v.selectedApp.label}
 </strong>
-<em >{{ system: '内置', global: '全局安装', project: '项目安装' }[v.selectedApp.installationScope]}
+<em >{{ system: text("builtIn"), global: text("globalInstall"), project: text("projectInstall") }[v.selectedApp.installationScope]}
 {" · "}
 {v.selectedApp.packageId}
 {" · "}
-{v.selectedApp.packageVersion || '未标记版本'}
+{v.selectedApp.packageVersion || text("unversioned")}
 </em>
 </span>
-<span className={cx("extension-toggle-group")}>{(v.selectedApp.installationScope !== 'system') ? (<button type="button"
+<span className={cx("extension-toggle-group")}><button type="button" onClick={() => publish('app', v.selectedApp?.packageId, v.selectedApp?.installationScope)}>{text("publishToMarketplace")}</button>{(v.selectedApp.installationScope !== 'system') ? (<button type="button"
 disabled={v.appAvailabilityBusy}
 onClick={() => { void v.uninstallApp(v.selectedApp); }}
-className={cx("manager-danger")}>{"卸载"}
+className={cx("manager-danger")}>{text("uninstall")}
 </button>) : (null)}
 {(v.selectedApp.hasBackgroundServices) ? (<button type="button"
 disabled={v.appAvailabilityBusy}
-title="允许当前项目定时工作或消息监听；关闭后仍可手动使用应用"
+title={text("appBackgroundHint")}
 onClick={() => { v.toggleAppBackground(v.selectedApp); }}
-className={cx("skill-toggle labeled",{ active: v.appBackgroundEnabled(v.selectedApp) })}><em >{"后台运行"}
+className={cx("skill-toggle labeled",{ active: v.appBackgroundEnabled(v.selectedApp) })}><em >{text("backgroundExecution")}
 </em>
 <span  />
 </button>) : (null)}
 <button type="button"
 disabled={v.appAvailabilityBusy}
-title="仅影响当前项目"
+title={text("currentProjectOnly")}
 onClick={() => { v.toggleAppEnabled(v.selectedApp); }}
-className={cx("skill-toggle labeled",{ active: v.appSettingEnabled(v.selectedApp) })}><em >{"启用"}
+className={cx("skill-toggle labeled",{ active: v.appSettingEnabled(v.selectedApp) })}><em >{text("enable")}
 </em>
 <span  />
 </button>
 </span>
 </div>
 <nav role="tablist"
-aria-label="应用设置页面"
+aria-label={text("appSettingsPage")}
 onKeyDown={event => { v.handleSettingsTabsKeydown((event as unknown as KeyboardEvent)); }}
 className={cx("extension-detail-tabs")}><button id="app-detail-tab-settings"
 type="button"
@@ -96,7 +137,7 @@ role="tab"
 aria-controls="app-detail-panel-settings"
 aria-selected={v.extensionDetailTab === 'settings'}
 tabIndex={v.extensionDetailTab === 'settings' ? 0 : -1}
-onClick={() => { v.extensionDetailTab = 'settings'; }}>{"设置"}
+onClick={() => { v.extensionDetailTab = 'settings'; }}>{text("settings")}
 </button>
 <button id="app-detail-tab-permissions"
 type="button"
@@ -104,7 +145,7 @@ role="tab"
 aria-controls="app-detail-panel-permissions"
 aria-selected={v.extensionDetailTab === 'permissions'}
 tabIndex={v.extensionDetailTab === 'permissions' ? 0 : -1}
-onClick={() => { v.extensionDetailTab = 'permissions'; }}>{"权限"}
+onClick={() => { v.extensionDetailTab = 'permissions'; }}>{text("permissions")}
 </button>
 </nav>
 <section id="app-detail-panel-settings"
@@ -120,34 +161,34 @@ skills={v.selectedApp.skills} />
 disabled={!v.selectedApp.available || !v.selectedApp.enabled}
 onClick={() => { void v.openApp(v.selectedApp);
 v.closeDialog(); }}
-className={cx("primary")}>{"打开"}
+className={cx("primary")}>{text("openAction")}
 </button>
 <button type="button"
-onClick={() => { v.togglePinnedApp(v.selectedApp); }}>{v.appIsPinned(v.selectedApp) ? '取消固定' : '固定到常用'}
+onClick={() => { v.togglePinnedApp(v.selectedApp); }}>{v.appIsPinned(v.selectedApp) ? text("unpin") : text("pinToFavorites")}
 </button>
 </div>
-<div className={cx("extension-config-head")}><span ><strong >{"应用配置"}
+<div className={cx("extension-config-head")}><span ><strong >{text("appConfiguration")}
 </strong>
-<em >{"当前项目的有效配置；按系统、全局、项目依次覆盖，保存时只写项目差异"}
+<em >{text("effectiveExtensionSettingsHint")}
 </em>
 </span>
 {(v.hiddenAppFieldCount) ? (<button type="button"
 onClick={() => { v.appAdvancedOpen = !v.appAdvancedOpen; }}
-className={cx("manager-add compact-add extension-advanced-toggle")}>{v.appAdvancedOpen ? '收起高级配置' : '显示高级配置'}
+className={cx("manager-add compact-add extension-advanced-toggle")}>{v.appAdvancedOpen ? text("collapseAdvancedConfiguration") : text("showAdvancedConfiguration")}
 </button>) : (null)}
 </div>
-{(v.selectedApp.configPanel && v.selectedApp.enabled) ? (<div className={cx("extension-panel-host")}><iframe src={v.appConfigPanelUrl(v.selectedApp)}
-title="应用配置面板"
+{(v.selectedApp.configPanel && v.selectedApp.enabled) ? (<div className={cx("extension-panel-host")}><ExtensionPanelFrame src={v.appConfigPanelUrl(v.selectedApp)}
+title={text("appConfigPanel")}
 sandbox="allow-scripts allow-forms allow-same-origin allow-modals"
 allow="clipboard-write"
 className={cx("extension-config-panel-frame")}
 style={{ height: `${v.selectedApp.configPanel.height || 640}px` }} />
-</div>) : ((v.selectedApp.configPanel && !v.selectedApp.enabled) ? (<p className={cx("manager-empty detail")}>{"启用并保存后可使用应用面板。"}
+</div>) : ((v.selectedApp.configPanel && !v.selectedApp.enabled) ? (<p className={cx("manager-empty detail")}>{text("appPanelNeedsEnable")}
 </p>) : (null))}
 {(v.selectedAppFields.length) ? (<ExtensionConfigForm key={v.selectedApp.packageId}
 fields={v.visibleAppFields}
 modelOptions={v.pluginModelOptionsForField}
-onUpdate={v.updateAppConfigFieldValue} />) : ((!v.selectedApp.configPanel) ? (<div className={cx("manager-empty detail")}>{"这个应用没有声明可配置项。"}
+onUpdate={v.updateAppConfigFieldValue} />) : ((!v.selectedApp.configPanel) ? (<div className={cx("manager-empty detail")}>{text("noConfigurableAppSettings")}
 </div>) : (null))}
 </section>
 {(v.extensionDetailTab === 'permissions') ? (<section id="app-detail-panel-permissions"
@@ -155,7 +196,7 @@ role="tabpanel"
 aria-labelledby="app-detail-tab-permissions"><WorkspaceAccessPanel projectId={v.activeProjectId}
 sourceOnly={{ kind: 'app', id: v.selectedApp.packageId }} />
 </section>) : (null)}
-</div>) : (<div className={cx("manager-empty detail")}>{"导入应用包以添加应用。"}
+</div>) : (<div className={cx("manager-empty detail")}>{text("importFirstApp")}
 </div>)}
 </>) : ((v.extensionTab === 'plugins' && !v.skillAddMode) ? (<>{(v.extensionError) ? (<div className={cx("manager-empty error")}>{v.extensionError}
 </div>) : (null)}
@@ -165,34 +206,34 @@ sourceOnly={{ kind: 'app', id: v.selectedApp.packageId }} />
 {" · "}
 {v.selectedExtension.pluginId || v.selectedExtension.manifest?.id}
 {" · "}
-{v.selectedExtension.manifest?.version || '未标记版本'}
+{v.selectedExtension.manifest?.version || text("unversioned")}
 </em>
 </span>
-<span className={cx("extension-toggle-group")}>{(v.selectedExtension.canUninstall) ? (<button type="button"
+<span className={cx("extension-toggle-group")}><button type="button" onClick={() => publish('plugin', v.selectedExtension?.pluginId || v.selectedExtension?.manifest?.id)}>{text("publishToMarketplace")}</button>{(v.selectedExtension.canUninstall) ? (<button type="button"
 disabled={v.isSavingExtensions}
 onClick={() => { void v.uninstallExtensionResource(v.selectedExtension); }}
-className={cx("manager-danger")}>{"卸载"}
+className={cx("manager-danger")}>{text("uninstall")}
 </button>) : (null)}
 {(v.extensionHasBackground(v.selectedExtension)) ? (<button type="button"
 disabled={v.isSavingExtensions}
-title="允许当前项目定时工作或消息监听；关闭后仍可手动使用插件"
+title={text("pluginBackgroundHint")}
 onClick={() => { v.toggleExtensionBackground(v.selectedExtension); }}
-className={cx("skill-toggle labeled",{ active: v.extensionBackgroundEnabled(v.selectedExtension) })}><em >{"后台运行"}
+className={cx("skill-toggle labeled",{ active: v.extensionBackgroundEnabled(v.selectedExtension) })}><em >{text("backgroundExecution")}
 </em>
 <span  />
 </button>) : (null)}
 <button type="button"
 disabled={v.isSavingExtensions}
-title="仅影响当前项目"
+title={text("currentProjectOnly")}
 onClick={() => { void v.toggleExtensionResource(v.selectedExtension); }}
-className={cx("skill-toggle labeled",{ active: v.extensionSettingEnabled(v.selectedExtension) })}><em >{"启用"}
+className={cx("skill-toggle labeled",{ active: v.extensionSettingEnabled(v.selectedExtension) })}><em >{text("enable")}
 </em>
 <span  />
 </button>
 </span>
 </div>
 <nav role="tablist"
-aria-label="插件设置页面"
+aria-label={text("pluginSettingsPage")}
 onKeyDown={event => { v.handleSettingsTabsKeydown((event as unknown as KeyboardEvent)); }}
 className={cx("extension-detail-tabs")}><button id="plugin-detail-tab-settings"
 type="button"
@@ -200,7 +241,7 @@ role="tab"
 aria-controls="plugin-detail-panel-settings"
 aria-selected={v.extensionDetailTab === 'settings'}
 tabIndex={v.extensionDetailTab === 'settings' ? 0 : -1}
-onClick={() => { v.extensionDetailTab = 'settings'; }}>{"设置"}
+onClick={() => { v.extensionDetailTab = 'settings'; }}>{text("settings")}
 </button>
 <button id="plugin-detail-tab-permissions"
 type="button"
@@ -208,7 +249,7 @@ role="tab"
 aria-controls="plugin-detail-panel-permissions"
 aria-selected={v.extensionDetailTab === 'permissions'}
 tabIndex={v.extensionDetailTab === 'permissions' ? 0 : -1}
-onClick={() => { v.extensionDetailTab = 'permissions'; }}>{"权限"}
+onClick={() => { v.extensionDetailTab = 'permissions'; }}>{text("permissions")}
 </button>
 </nav>
 <section id="plugin-detail-panel-settings"
@@ -218,11 +259,11 @@ className={cx("extension-settings-panel")}
 style={{ display: (v.extensionDetailTab === 'settings') ? undefined : 'none' }}><ExtensionSettingsSummary kind="plugin"
 id={v.selectedExtension.pluginId || v.selectedExtension.manifest?.id || ''}
 description={v.selectedExtension.description}
-displayPath={v.selectedExtension.displayPath || '路径暂不可用'}
+displayPath={v.selectedExtension.displayPath || text("pathUnavailable")}
 skills={v.selectedExtension.manifest?.skills || []} />
 {(v.selectedExtension.manifest?.mcp?.servers) ? (<div className={cx("extension-mcp-list")}><div className={cx("extension-config-head compact")}><span ><strong >{"MCP"}
 </strong>
-<em >{"随插件启用加载，停用时不启动、不注册工具"}
+<em >{text("pluginBackgroundLifecycle")}
 </em>
 </span>
 </div>
@@ -238,44 +279,44 @@ className={cx("extension-mcp-card")}><span ><strong >{serverName}
 </small>
 </div>))}
 </div>) : (null)}
-<div className={cx("extension-config-head")}><span ><strong >{"插件配置"}
+<div className={cx("extension-config-head")}><span ><strong >{text("pluginConfiguration")}
 </strong>
-<em >{"当前项目的有效配置；按系统、全局、项目依次覆盖，保存时只写项目差异"}
+<em >{text("effectiveExtensionSettingsHint")}
 </em>
 </span>
 {(v.hiddenExtensionFieldCount > 0) ? (<button type="button"
 onClick={() => { v.extensionAdvancedOpen = !v.extensionAdvancedOpen; }}
-className={cx("manager-add compact-add extension-advanced-toggle")}>{v.extensionAdvancedOpen ? '收起高级配置' : '显示高级配置'}
+className={cx("manager-add compact-add extension-advanced-toggle")}>{v.extensionAdvancedOpen ? text("collapseAdvancedConfiguration") : text("showAdvancedConfiguration")}
 </button>) : (null)}
 </div>
-{(v.selectedExtension.manifest?.configPanel && v.selectedExtension.enabled) ? (<div className={cx("extension-panel-host")}><iframe src={v.extensionConfigPanelUrl(v.selectedExtension)}
-title="插件配置面板"
+{(v.selectedExtension.manifest?.configPanel && v.selectedExtension.enabled) ? (<div className={cx("extension-panel-host")}><ExtensionPanelFrame src={v.extensionConfigPanelUrl(v.selectedExtension)}
+title={text("pluginConfigPanel")}
 sandbox="allow-scripts allow-forms allow-same-origin allow-modals"
 allow="clipboard-write"
 className={cx("extension-config-panel-frame")}
 style={{ height: v.extensionConfigPanelHeight(v.selectedExtension) }} />
-</div>) : ((v.selectedExtension.manifest?.configPanel && !v.selectedExtension.enabled) ? (<p className={cx("manager-empty detail")}>{"启用并保存后可使用插件面板。"}
+</div>) : ((v.selectedExtension.manifest?.configPanel && !v.selectedExtension.enabled) ? (<p className={cx("manager-empty detail")}>{text("pluginPanelNeedsEnable")}
 </p>) : (null))}
 {(v.selectedExtensionHasConfig) ? (<ExtensionConfigForm key={v.selectedExtension.path}
 fields={v.visibleExtensionFields}
 modelOptions={v.pluginModelOptionsForField}
-onUpdate={v.updateExtensionConfigFieldValue} />) : ((!v.selectedExtension.manifest?.configPanel) ? (<div className={cx("manager-empty detail")}>{"这个插件没有声明可配置项。"}
+onUpdate={v.updateExtensionConfigFieldValue} />) : ((!v.selectedExtension.manifest?.configPanel) ? (<div className={cx("manager-empty detail")}>{text("noConfigurablePluginSettings")}
 </div>) : (null))}
 </section>
 {(v.extensionDetailTab === 'permissions') ? (<section id="plugin-detail-panel-permissions"
 role="tabpanel"
 aria-labelledby="plugin-detail-tab-permissions">{(v.selectedExtension.pluginId || v.selectedExtension.manifest?.id) ? (<WorkspaceAccessPanel projectId={v.activeProjectId}
-sourceOnly={{ kind: 'plugin', id: v.selectedExtension.pluginId || v.selectedExtension.manifest?.id || '' }} />) : (<p className={cx("manager-empty detail")}>{"此扩展没有独立的应用或插件身份，操作沿用 Agent 权限。"}
+sourceOnly={{ kind: 'plugin', id: v.selectedExtension.pluginId || v.selectedExtension.manifest?.id || '' }} />) : (<p className={cx("manager-empty detail")}>{text("standaloneExtensionPermissions")}
 </p>)}
 </section>) : (null)}
-</div>) : (<div className={cx("manager-empty detail")}>{"没有扫描到插件。"}
+</div>) : (<div className={cx("manager-empty detail")}>{text("noScannedPlugins")}
 </div>)}
-</>) : ((v.skillAddMode) ? (<><div className={cx("manager-title skill-detail-title")}><span ><strong >{v.extensionTab === 'skills' ? '添加 Skill' : v.extensionTab === 'apps' ? '导入应用包' : '导入插件包'}
+</>) : ((v.skillAddMode) ? (<><div className={cx("manager-title skill-detail-title")}><span ><strong >{v.extensionTab === 'skills' ? text("addSkill") : v.extensionTab === 'apps' ? text("importAppPackage") : text("importPluginPackage")}
 </strong>
 </span>
 </div>
 {(v.extensionTab === 'skills') ? (<nav role="tablist"
-aria-label="添加 Skill 方式"
+aria-label={text("skillImportMethod")}
 onKeyDown={event => { v.handleSettingsTabsKeydown((event as unknown as KeyboardEvent)); }}
 className={cx("extension-detail-tabs")}><button id="skill-add-tab-search"
 type="button"
@@ -283,7 +324,7 @@ role="tab"
 aria-controls="skill-add-panel-search"
 aria-selected={v.skillAddSource === 'search'}
 tabIndex={v.skillAddSource === 'search' ? 0 : -1}
-onClick={() => { v.skillAddSource = 'search'; }}>{"在线搜索"}
+onClick={() => { v.skillAddSource = 'search'; }}>{text("searchOnline")}
 </button>
 <button id="skill-add-tab-local"
 type="button"
@@ -291,44 +332,44 @@ role="tab"
 aria-controls="skill-add-panel-local"
 aria-selected={v.skillAddSource === 'local'}
 tabIndex={v.skillAddSource === 'local' ? 0 : -1}
-onClick={() => { v.skillAddSource = 'local'; }}>{"本地导入"}
+onClick={() => { v.skillAddSource = 'local'; }}>{text("localImport")}
 </button>
 </nav>) : (null)}
 {(v.extensionTab === 'skills' && v.skillAddSource === 'search') ? (<section id="skill-add-panel-search"
 role="tabpanel"
 aria-labelledby="skill-add-tab-search"
 className={cx("skill-discovery-panel")}><div className={cx("resource-import-field")}><span id="skill-search-scope-label"
-className={cx("resource-import-label")}>{"安装位置"}
+className={cx("resource-import-label")}>{text("installLocation")}
 </span>
 <div role="group"
 aria-labelledby="skill-search-scope-label"
 className={cx("skill-scope-tabs")}><button type="button"
 aria-pressed={v.skillInstallScope === 'project'}
 onClick={() => { v.skillInstallScope = 'project'; }}
-className={cx({ active: v.skillInstallScope === 'project' })}>{"当前项目"}
+className={cx({ active: v.skillInstallScope === 'project' })}>{text("currentProject")}
 </button>
 <button type="button"
 aria-pressed={v.skillInstallScope === 'global'}
 onClick={() => { v.skillInstallScope = 'global'; }}
-className={cx({ active: v.skillInstallScope === 'global' })}>{"全局"}
+className={cx({ active: v.skillInstallScope === 'global' })}>{text("globalScope")}
 </button>
 </div>
 </div>
 <div className={cx("resource-import-field")}><label htmlFor="skill-add-search"
-className={cx("resource-import-label")}>{"搜索 Skill"}
+className={cx("resource-import-label")}>{text("searchSkills")}
 </label>
 <div className={cx("skill-search-row")}><input id="skill-add-search"
 type="text"
-placeholder="例如 react、测试、部署"
+placeholder={text("skillSearchExample")}
 value={typeof v.skillSearchQuery==='boolean'?String(v.skillSearchQuery):v.skillSearchQuery ?? ''}
 onKeyDown={event => { if(event.key!=="Enter")return;v.searchSkills(); }}
 onChange={event => {const currentValue=v.skillSearchQuery;v.skillSearchQuery=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 <button type="button"
 disabled={v.isSearchingSkills || !v.skillSearchQuery.trim()}
-onClick={() => { void v.searchSkills(); }}>{v.isSearchingSkills ? '搜索中' : '搜索'}
+onClick={() => { void v.searchSkills(); }}>{v.isSearchingSkills ? text("searching") : text("searchAction")}
 </button>
 </div>
-<p className={cx("resource-import-hint")}>{"从 skills.sh 搜索并安装。"}
+<p className={cx("resource-import-hint")}>{text("skillSearchHint")}
 </p>
 </div>
 {(v.skillSearchError) ? (<div className={cx("manager-empty error")}>{v.skillSearchError}
@@ -343,7 +384,7 @@ className={cx("skill-search-result")}><span ><strong >{result.package.split('@')
 </small>
 <button type="button"
 disabled={!!v.installingSkillPackage}
-onClick={() => { void v.installSkillPackage(result); }}>{v.installingSkillPackage === result.package ? '安装中' : '安装'}
+onClick={() => { void v.installSkillPackage(result); }}>{v.installingSkillPackage === result.package ? text("installing") : text("installAction")}
 </button>
 </div>))}
 </div>) : (null)}
@@ -352,28 +393,28 @@ onClick={() => { void v.installSkillPackage(result); }}>{v.installingSkillPackag
 role={v.extensionTab === 'skills' ? 'tabpanel' : undefined}
 aria-labelledby={v.extensionTab === 'skills' ? 'skill-add-tab-local' : undefined}
 className={cx("resource-import-panel")}><div className={cx("resource-import-field")}><span id="resource-import-scope-label"
-className={cx("resource-import-label")}>{"安装位置"}
+className={cx("resource-import-label")}>{text("installLocation")}
 </span>
 <div role="group"
 aria-labelledby="resource-import-scope-label"
 className={cx("skill-scope-tabs")}><button type="button"
 aria-pressed={v.resourceImportScope === 'project'}
 onClick={() => { v.setResourceImportScope('project'); }}
-className={cx({ active: v.resourceImportScope === 'project' })}>{"当前项目"}
+className={cx({ active: v.resourceImportScope === 'project' })}>{text("currentProject")}
 </button>
 <button type="button"
 aria-pressed={v.resourceImportScope === 'global'}
 onClick={() => { v.setResourceImportScope('global'); }}
-className={cx({ active: v.resourceImportScope === 'global' })}>{"全局"}
+className={cx({ active: v.resourceImportScope === 'global' })}>{text("globalScope")}
 </button>
 </div>
 </div>
 <div className={cx("resource-import-field")}><label htmlFor="resource-import-path"
-className={cx("resource-import-label")}>{"来源路径"}
+className={cx("resource-import-label")}>{text("sourcePath")}
 </label>
 <div className={cx("skill-search-row resource-import-row")}><input id="resource-import-path"
 type="text"
-placeholder="填写文件或文件夹的完整路径"
+placeholder={text("fullPathHint")}
 aria-describedby="resource-import-path-hint"
 spellCheck="false"
 value={typeof v.resourceImportPath==='boolean'?String(v.resourceImportPath):v.resourceImportPath ?? ''}
@@ -383,32 +424,32 @@ onKeyDown={event => { if(event.key!=="Enter")return;v.previewResourceImport(); }
 onChange={event => {const currentValue=v.resourceImportPath;v.resourceImportPath=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 <button type="button"
 disabled={v.isPreviewingResourceImport || !v.resourceImportPath.trim()}
-onClick={() => { void v.previewResourceImport(); }}>{v.isPreviewingResourceImport ? '检查中…' : '检查并预览'}
+onClick={() => { void v.previewResourceImport(); }}>{v.isPreviewingResourceImport ? text("checkingImport") : text("checkAndPreview")}
 </button>
 </div>
 <p id="resource-import-path-hint"
-className={cx("resource-import-hint")}>{v.resourceImportKind === 'app' ? '应用目录内需有 app.json。' : v.resourceImportKind === 'plugin' ? '支持插件目录或单个 .ts / .js 文件。' : '支持 SKILL.md 文件或所在目录。'}
-{"使用运行 Pinory 的电脑上的路径。"}
+className={cx("resource-import-hint")}>{v.resourceImportKind === 'app' ? text("appImportHint") : v.resourceImportKind === 'plugin' ? text("pluginImportHint") : text("skillImportHint")}
+{text("localImportPathHint")}
 </p>
 </div>
 {(v.resourceImportError) ? (<div className={cx("manager-empty error")}>{v.resourceImportError}
 </div>) : (null)}
-{(v.resourceImportPreview) ? (<div className={cx("resource-import-preview")}><div className={cx("list-row")}><strong >{"名称"}
+{(v.resourceImportPreview) ? (<div className={cx("resource-import-preview")}><div className={cx("list-row")}><strong >{text("agentName")}
 </strong>
 <span >{v.resourceImportPreview.name}
 </span>
 </div>
-<div className={cx("list-row")}><strong >{"来源"}
+<div className={cx("list-row")}><strong >{text("extensionSource")}
 </strong>
 <span >{v.resourceImportPreview.manifestFormat === 'openclaw' ? 'OpenClaw manifest' : v.resourceImportPreview.kind === 'plugin' ? 'plugin.json' : v.resourceImportPreview.kind === 'app' ? 'app.json' : 'SKILL.md'}
 </span>
 </div>
-<div className={cx("list-row")}><strong >{"安装到"}
+<div className={cx("list-row")}><strong >{text("installTo")}
 </strong>
 <span >{v.resourceImportPreview.targetLabel}
 </span>
 </div>
-{(v.resourceImportPreview.skills.length) ? (<div className={cx("list-row")}><strong >{"附带 Skill"}
+{(v.resourceImportPreview.skills.length) ? (<div className={cx("list-row")}><strong >{text("bundledSkills")}
 </strong>
 <span >{v.resourceImportPreview.skills.join('、')}
 </span>
@@ -416,13 +457,13 @@ className={cx("resource-import-hint")}>{v.resourceImportKind === 'app' ? '应用
 <div className={cx("resource-import-actions")}>{(v.resourceImportPreview.exists) ? (<label className={cx("check-line compact-check")}><input type="checkbox"
 checked={Boolean(v.resourceImportOverwrite)}
 onChange={event => {const currentValue=v.resourceImportOverwrite;v.resourceImportOverwrite=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.checked)) as typeof currentValue;}} />
-<span >{"覆盖已存在目标"}
+<span >{text("replaceExistingTarget")}
 </span>
 </label>) : (null)}
 <button type="button"
 disabled={v.isApplyingResourceImport || (v.resourceImportPreview.exists && !v.resourceImportOverwrite)}
 onClick={() => { void v.applyResourceImport(); }}
-className={cx("primary")}>{v.isApplyingResourceImport ? '导入中' : '确认导入'}
+className={cx("primary")}>{v.isApplyingResourceImport ? text("importing") : text("confirmImport")}
 </button>
 </div>
 {(v.resourceImportPreview.warnings).map((warning) => (<p key={warning}
@@ -435,16 +476,16 @@ className={cx("settings-note")}>{warning}
 <em >{v.skillSourceLabel(v.selectedSkill)}
 </em>
 </span>
-<span className={cx("extension-toggle-group")}>{(selectedSkillUninstallResource) ? (<button type="button"
+<span className={cx("extension-toggle-group")}><button type="button" onClick={() => publish('skill', v.selectedSkill?.name)}>{text("publishToMarketplace")}</button>{(selectedSkillUninstallResource) ? (<button type="button"
 disabled={v.isSavingExtensions}
 onClick={() => { v.uninstallExtensionResource(selectedSkillUninstallResource); }}
-className={cx("manager-danger")}>{"卸载"}
+className={cx("manager-danger")}>{text("uninstall")}
 </button>) : (null)}
 <button type="button"
 disabled={v.skillTogglePath === v.selectedSkill.filePath || !v.skillCanToggleModelInvocation(v.selectedSkill)}
 title={v.skillToggleTitle(v.selectedSkill)}
 onClick={() => { void v.toggleSkillModelInvocation(v.selectedSkill); }}
-className={cx("skill-toggle labeled",{ active: !v.selectedSkill.disableModelInvocation })}><em >{v.selectedSkill.disableModelInvocation ? '关闭' : '开启'}
+className={cx("skill-toggle labeled",{ active: !v.selectedSkill.disableModelInvocation })}><em >{v.selectedSkill.disableModelInvocation ? text("closeAction") : text("turnOn")}
 </em>
 <span  />
 </button>
@@ -452,22 +493,22 @@ className={cx("skill-toggle labeled",{ active: !v.selectedSkill.disableModelInvo
 </div>
 {(v.skillError) ? (<div className={cx("manager-empty error")}>{v.skillError}
 </div>) : (null)}
-<div className={cx("skill-detail-block")}><small >{"路径"}
+<div className={cx("skill-detail-block")}><small >{text("pathLabel")}
 </small>
 <code >{v.selectedSkill.displayPath ?? v.shortPath(v.selectedSkill.filePath)}
 </code>
 </div>
-<div className={cx("skill-detail-block")}><small >{"描述"}
+<div className={cx("skill-detail-block")}><small >{text("descriptionLabel")}
 </small>
-<p >{v.selectedSkill.description || '无描述'}
+<p >{v.selectedSkill.description || text("noDescription")}
 </p>
 </div>
-<div className={cx("skill-detail-block")}><small >{"模型可见性"}
+<div className={cx("skill-detail-block")}><small >{text("modelVisibility")}
 </small>
-<p >{v.selectedSkill.disableModelInvocation ? '默认不放进模型提示词，只能手动 /skill:name 调用。' : '会出现在模型提示词里，模型可以自动选择调用。'}
+<p >{v.selectedSkill.disableModelInvocation ? text("manualSkillVisibility") : text("autoSkillVisibility")}
 </p>
 </div>
-</>) : (<div className={cx("manager-empty detail")}>{"选择左侧 Skill 查看详情。"}
+</>) : (<div className={cx("manager-empty detail")}>{text("chooseSkillForDetails")}
 </div>))))}
 </section>
 </div>);

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+  <defs>
+    <linearGradient id="sky" x2=".8" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#22183c"/><stop offset=".52" stop-color="#674a79"/><stop offset="1" stop-color="#d1898d"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".74" cy=".47" r=".48" gradientTransform="matrix(1 0 0 1.3 0 -.14)">
+      <stop stop-color="#ffc493" stop-opacity=".95"/><stop offset=".46" stop-color="#e38f9e" stop-opacity=".61"/><stop offset="1" stop-color="#a17bd7" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sun" x2=".22" y2="1">
+      <stop stop-color="#ffebd2"/><stop offset="1" stop-color="#ffa49d"/>
+    </linearGradient>
+    <linearGradient id="ridge" x2=".62" y2="1">
+      <stop stop-color="#765782"/><stop offset=".52" stop-color="#9c688f"/><stop offset="1" stop-color="#d08b9c"/>
+    </linearGradient>
+    <linearGradient id="middle" x2=".46" y2="1">
+      <stop stop-color="#b97593"/><stop offset=".41" stop-color="#805587"/><stop offset="1" stop-color="#3f2c58"/>
+    </linearGradient>
+    <linearGradient id="fold" x2=".53" y2="1">
+      <stop stop-color="#b86687"/><stop offset=".43" stop-color="#583762"/><stop offset="1" stop-color="#281d48"/>
+    </linearGradient>
+    <linearGradient id="foreground" x2=".66" y2="1">
+      <stop stop-color="#65436e"/><stop offset=".42" stop-color="#422b5c"/><stop offset="1" stop-color="#211733"/>
+    </linearGradient>
+    <linearGradient id="glint" x2="1" y2=".13">
+      <stop stop-color="#ffe8ca" stop-opacity="0"/><stop offset=".45" stop-color="#ffe8ca" stop-opacity=".42"/><stop offset="1" stop-color="#ffe8ca" stop-opacity=".02"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v1000H0z"/>
+  <path fill="url(#light)" d="M0 0h1600v1000H0z"/>
+  <g fill="#ffefe4">
+    <circle cx="318" cy="146" r="1.2" opacity=".48"/><circle cx="490" cy="244" r="1.4" opacity=".7"/>
+    <circle cx="825" cy="176" r="1.7" opacity=".64"/><circle cx="1008" cy="99" r="1.2" opacity=".61"/>
+    <circle cx="1338" cy="233" r="1.4" opacity=".67"/><circle cx="1410" cy="124" r="2" opacity=".8"/>
+    <path opacity=".54" d="M677 124l1.1 3.9 3.9 1.1-3.9 1.1-1.1 3.9-1.1-3.9-3.9-1.1 3.9-1.1z"/>
+  </g>
+  <circle cx="1163" cy="435" r="118" fill="url(#sun)"/>
+  <path fill="url(#ridge)" d="M0 576C165 501 234 479 357 507c139 32 212 120 333 111 108-8 187-107 285-129 133-29 238 29 342 24 107-5 184-55 283-67v554H0z"/>
+  <path fill="none" stroke="url(#glint)" stroke-width="1.3" d="M573 602c176 74 276-85 402-113 133-29 238 29 342 24 107-5 184-55 283-67"/>
+  <path fill="url(#middle)" d="M0 479c193 17 322 92 500 163 146 58 271 88 427 44 112-32 203-117 324-147 134-33 233-12 349 19v442H0z"/>
+  <path fill="none" stroke="url(#glint)" stroke-width="1.5" d="M492 639c146 58 279 91 435 47 112-32 203-117 324-147 134-33 233-12 349 19"/>
+  <path fill="url(#fold)" d="M0 863c173-39 306-76 459-142 158-68 266-87 392-65 145 26 259 92 385 94 139 2 220-40 364-82v332H0z"/>
+  <path fill="none" stroke="url(#glint)" d="M0 863c173-39 306-76 459-142 158-68 266-87 392-65 145 26 259 92 385 94"/>
+  <path fill="url(#foreground)" d="M0 670c205 25 372 176 579 197 150 15 211-31 361-37 230-10 407 53 660-21v191H0z"/>
+  <path fill="none" stroke="url(#glint)" d="M0 670c205 25 372 176 579 197 150 15 211-31 361-37 230-10 407 53 660-21"/>
+</svg>

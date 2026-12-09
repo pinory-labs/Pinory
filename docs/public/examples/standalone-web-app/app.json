@@ -1,0 +1,24 @@
+{
+  "id": "pinory-standalone-web-example",
+  "name": "Quick Checklist",
+  "version": "1.0.0",
+  "dataScopes": [
+    "project"
+  ],
+  "runtimeEntries": [],
+  "serverApis": {
+    "items": {
+      "transport": "http",
+      "entry": "./http.mjs",
+      "handler": "handleHttp"
+    }
+  },
+  "apps": [
+    {
+      "id": "list",
+      "entry": "./ui/index.html",
+      "connection": "page",
+      "instanceScope": "project"
+    }
+  ]
+}

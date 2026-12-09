@@ -1,7 +1,6 @@
 {
   "id": "pinory-browser",
-  "name": "浏览器",
-  "description": "查看和接管项目浏览器，管理账号并运行浏览器工具与工作流。",
+  "name": "Browser",
   "version": "0.25.0",
   "lifecycle": "lazy",
   "dataScopes": [
@@ -16,6 +15,7 @@
     "servers": {
       "browser": {
         "transport": "streamable-http",
+        "requiresProjectHost": true,
         "toolLoading": "deferred",
         "requestTimeoutMs": 120000,
         "connectionTimeoutMs": 30000,
@@ -37,8 +37,7 @@
   "apps": [
     {
       "id": "browser",
-      "label": "浏览器",
-      "icon": "app",
+      "icon": "compass",
       "entry": "./ui/dist/index.html",
       "connection": "page",
       "instanceScope": "project",

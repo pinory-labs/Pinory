@@ -3,11 +3,12 @@ import { extensionSdkMounts } from "./security/sandbox/sdk-mounts.ts";
 import { sandboxLayout } from "./security/sandbox/registry.ts";
 import { planRuntimeAssetMounts } from "./security/sandbox/runtime-mounts.ts";
 import { executionProjectPath } from "./security/sandbox/environment.ts";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { authorizeDependencyInstallation, authorizeRuntimePreparation, sharedRuntimeInstallationAvailable } from "./runtime-installation.ts";
 import { isAbsolute, join } from "node:path";
 import type { RuntimeEnvironmentDeclaration } from "../../resources/extension-runtime/runtime-manager.mjs";
-import { packagePath, resolveDependencyLockFile } from "../../resources/extension-runtime/runtime-manager.mjs";
+import { nodeDependencyLockHash, packagePath, resolveDependencyLockFile, runtimeExecutableTarget, runtimeLanguageForCommand, runtimeProxyEnvironment } from "../../resources/extension-runtime/runtime-manager.mjs";
 import { resolveRuntimeInstallation, resolveRuntimeLayout, runtimeEnvironment } from "../../resources/extension-runtime/runtime-environment.mjs";
 import { pathKey } from "./path-utils.ts";
 import { projectRoot, resourcesDir, runtimeDir } from "./paths.ts";
@@ -20,10 +21,13 @@ import { createExtensionDataDirectories, planExtensionDataAccess } from "./exten
 import { findExtensionResource } from "./extension-index.ts";
 import { extensionDataEnvironment, prepareExtensionDataDirectories } from "../../resources/extension-runtime/extension-data.ts";
 import { ExecutionPathMapper } from "../../resources/extension-runtime/execution-paths.mjs";
-import { extensionDataStorageSource } from "./security/sandbox/extension-data-storage.ts";
+import { ensureExtensionDependencyDirectory, extensionDependencyMount } from "./security/sandbox/extension-data-storage.ts";
 import { extensionDependencyStorage } from "./security/sandbox/filesystem-capabilities.ts";
 import { planNodeInstallerCacheMounts } from "./security/sandbox/installer-cache.ts";
 import { hashExtensionPackage, hashNodeDependencyInputs } from "../../resources/extension-runtime/package-fingerprint.mjs";
+import { captureDependencyUse, changeExtensionDependencies, extensionDependencySlot, isDependencyUseCurrent, type DependencyUse } from "./extension-dependency-lifecycle.ts";
+import { dependencyPlatformKey } from "../../resources/extension-runtime/dependency-layout.mjs";
+import { withDependencyPreparation, type DependencyPhase } from "./extension-preparation-events.ts";
 
 type RuntimeResourceKind = "app" | "plugin" | "skill";
 
@@ -65,6 +69,7 @@ export type ExtensionExecutionPlan = Readonly<{
   preparedPackageRoot?: string;
   preparedDependencyModulesRoot?: string;
   preparedPackageFingerprint?: string;
+  dependencyUses?: readonly DependencyUse[];
   env: Readonly<Record<string, string>>;
   authorization: AuthorizedExecution;
   constraints: Readonly<ExecutionConstraints>;
@@ -76,15 +81,15 @@ export type ExtensionExecutionPlan = Readonly<{
 export function nodeExtensionEnvironment(packageRoot: string, platform = process.platform, arch = process.arch): RuntimeEnvironmentDeclaration {
   const manifest = join(packageRoot, "package.json");
   if (!existsSync(manifest)) return { language: "node" };
-  const value = JSON.parse(readFileSync(manifest, "utf8")) as { dependencies?: Record<string, unknown>; optionalDependencies?: Record<string, unknown> };
-  if (!Object.keys(value.dependencies ?? {}).length && !Object.keys(value.optionalDependencies ?? {}).length) return { language: "node" };
+  const value = JSON.parse(readFileSync(manifest, "utf8"));
+  if (!["dependencies", "optionalDependencies", "peerDependencies"].some(field => Object.keys(value[field] ?? {}).length)) return { language: "node" };
   if (!existsSync(join(packageRoot, "package-lock.json")))
     throw new Error("严格隔离的 Node 扩展声明了依赖，但缺少 package-lock.json；请在扩展包中提供锁文件");
   return { language: "node", dependencies: { lockFiles: { [`${platform}-${arch}`]: "package-lock.json" } } };
 }
 
 type PreparedWorkerPackage = { packageRoot: string; dependencyModulesRoot?: string; packageFingerprint?: string;
-  preparationStages?: Array<{ stage: string; durationMs: number }>; invalidate?: () => void };
+  dependencyUses?: readonly DependencyUse[]; preparationStages?: Array<{ stage: string; durationMs: number }>; invalidate?: () => void };
 // Receipts only: no authorization, environment, connection or process survives
 // in this registry. Supervisor verifies the backing files on every Worker launch.
 type PreparedWorkerPackageEntry = { ready?: PreparedWorkerPackage; preparing?: Promise<PreparedWorkerPackage> };
@@ -95,20 +100,89 @@ function preparedPackageInvalidator(key: string, entry: PreparedWorkerPackageEnt
   return () => { if (preparedWorkerPackages.get(key) === entry) preparedWorkerPackages.delete(key); };
 }
 
+/**
+ * Reuse a prepared Linux Node package without starting the preparation Runner.
+ *
+ * This is deliberately a bounded receipt check. It never traverses or imports
+ * extension code; the Supervisor performs the same package receipt check again
+ * immediately before the Worker starts. Docker named volumes used by Windows
+ * and unsupported Linux filesystems are excluded because the host cannot
+ * inspect their backing files safely.
+ */
+export function readPreparedNodePackage(options: {
+  packageRoot: string; dependencyRoot: string; packageHash: string; dependencyInputsHash: string;
+  lockFile: string; runtimeVersion: string; arch: string;
+}): PreparedWorkerPackage | undefined {
+  const platformKey = dependencyPlatformKey("linux", options.arch);
+  const platformRoot = join(options.dependencyRoot, platformKey);
+  const nodeRoot = join(options.dependencyRoot, platformKey, "node");
+  const packageCopy = join(nodeRoot, "package");
+  const modules = join(packageCopy, "node_modules");
+  const readyPath = join(nodeRoot, ".ready");
+  const packageReadyPath = join(packageCopy, ".pinory-package-ready");
+  const expectedExecutable = runtimeExecutableTarget("node", options.runtimeVersion, "linux", options.arch);
+  let expectedLock: string, lockBytes: Buffer;
+  try {
+    expectedLock = packagePath(options.packageRoot, options.lockFile);
+    lockBytes = readFileSync(expectedLock);
+  } catch { return; }
+  const readFile = (path: string, maxBytes: number) => {
+    try {
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.size > maxBytes) return;
+      return readFileSync(path);
+    } catch { return; }
+  };
+  const readJson = (path: string) => {
+    const bytes = readFile(path, 8192);
+    if (!bytes) return;
+    try { return JSON.parse(bytes.toString("utf8")) as Record<string, unknown>; }
+    catch { return; }
+  };
+  const directory = (path: string) => {
+    try {
+      const stat = lstatSync(path);
+      return stat.isDirectory() && !stat.isSymbolicLink();
+    } catch { return false; }
+  };
+  if (!directory(options.dependencyRoot) || !directory(platformRoot) || !directory(nodeRoot)
+    || !directory(packageCopy) || !directory(modules)) return;
+  const ready = readJson(readyPath);
+  if (!ready || ready.schema !== 1 || typeof ready.lockHash !== "string" || !/^[a-f0-9]{24}$/.test(ready.lockHash)
+    || ready.packageHash !== options.packageHash || ready.nodeInputs !== options.dependencyInputsHash
+    || !ready.runtime || typeof ready.runtime !== "object"
+    || (ready.runtime as Record<string, unknown>).executable !== expectedExecutable
+    || (ready.runtime as Record<string, unknown>).version !== options.runtimeVersion) return;
+  let packageFingerprint: string, expectedLockHash: string;
+  try {
+    expectedLockHash = nodeDependencyLockHash(lockBytes, options.dependencyInputsHash,
+      { executable: expectedExecutable, version: options.runtimeVersion }, "linux", options.arch);
+    if (ready.lockHash !== expectedLockHash) return;
+    packageFingerprint = createHash("sha256").update(JSON.stringify([expectedLockHash, options.packageHash])).digest("hex");
+    if (readFile(packageReadyPath, 128)?.toString("utf8") !== packageFingerprint
+      || !readFile(join(packageCopy, "package-lock.json"), 4 * 1024 * 1024)?.equals(lockBytes)) return;
+  } catch { return; }
+  return { packageRoot: packageCopy, dependencyModulesRoot: modules, packageFingerprint };
+}
+
 /** Prepare an extension's dependencies through the same Runner used for execution. */
-export async function prepareExtensionPackageForLinuxWorker(options: {
+export async function prepareExtensionPackageForWorker(options: {
   projectDir: string; extensionId: string; extensionKind: RuntimeResourceKind; agentDir?: string; packageRoot: string;
-  authorization: AuthorizedExecution; signal?: AbortSignal;
+  authorization: AuthorizedExecution; signal?: AbortSignal; environment?: RuntimeEnvironmentDeclaration;
 }): Promise<PreparedWorkerPackage> {
-  const environment = nodeExtensionEnvironment(options.packageRoot, "linux", process.arch);
+  const backend = resolveBackend(options.authorization.result.snapshot.effectiveConstraints.runner ?? "restricted-local",
+    options.authorization.result.snapshot.effectiveConstraints, options.projectDir);
+  const backendLayout = sandboxLayout(backend);
+  const platform = backendLayout.runtimePlatform ?? process.platform;
+  if (backendLayout.dependencies === "host" && existsSync(join(options.packageRoot, "node_modules")))
+    return { packageRoot: options.packageRoot };
+  const environment = options.environment ?? nodeExtensionEnvironment(options.packageRoot, platform, process.arch);
   if (!environment.dependencies) return { packageRoot: options.packageRoot };
   const startedAt = performance.now();
   const [packageHash, dependencyInputsHash] = await Promise.all([hashExtensionPackage(options.packageRoot),
-    hashNodeDependencyInputs(options.packageRoot, resolveDependencyLockFile(environment.dependencies.lockFiles, "linux", process.arch))]);
+    hashNodeDependencyInputs(options.packageRoot, resolveDependencyLockFile(environment.dependencies.lockFiles, platform, process.arch))]);
   const fingerprintMs = performance.now() - startedAt;
-  const backend = resolveBackend(options.authorization.result.snapshot.effectiveConstraints.runner ?? "restricted-local",
-    options.authorization.result.snapshot.effectiveConstraints, options.projectDir);
-  const runtime = resolveRuntimeInstallation(runtimeDir, "node", "linux", process.arch);
+  const runtime = resolveRuntimeInstallation(runtimeDir, "node", platform, process.arch);
   const executableStat = runtime ? statSync(runtime.executable) : undefined;
   const key = backend === "container" && !options.signal ? JSON.stringify([
     pathKey(options.projectDir), pathKey(options.packageRoot), options.extensionKind, options.extensionId, options.agentDir,
@@ -116,31 +190,58 @@ export async function prepareExtensionPackageForLinuxWorker(options: {
     executableStat?.size, executableStat?.mtimeMs, executableStat?.ctimeMs
   ]) : undefined;
   const existing = key ? preparedWorkerPackages.get(key) : undefined;
-  if (existing) {
+  if (existing && (!existing.ready?.dependencyUses || existing.ready.dependencyUses.every(isDependencyUseCurrent))) {
     preparedWorkerPackages.delete(key!); preparedWorkerPackages.set(key!, existing);
     const result = existing.ready ?? await existing.preparing!;
     return { ...result, preparationStages: [{ stage: "package-fingerprints", durationMs: fingerprintMs },
       { stage: "prepared-artifact-reuse", durationMs: performance.now() - startedAt - fingerprintMs }] };
   }
   const entry: PreparedWorkerPackageEntry = {};
+  if (key) {
+    preparedWorkerPackages.set(key, entry);
+    if (preparedWorkerPackages.size > MAX_PREPARED_WORKER_PACKAGES) preparedWorkerPackages.delete(preparedWorkerPackages.keys().next().value!);
+  }
+  // On Linux, project dependencies live in the project filesystem itself.
+  // Reusing a valid receipt avoids a second Runner/container round-trip after
+  // a host restart while keeping the normal preparation path as fallback.
+  if (process.platform === "linux" && platform === "linux" && backend === "container"
+    && backendLayout.filesystem === "mapped" && options.extensionId) {
+    const dependency = extensionDependencyMount(options.projectDir, options.extensionId, options.extensionKind, backend, true);
+    if (!dependency.volume && ensureExtensionDependencyDirectory(options.projectDir, dependency.path)) {
+      const lockFile = resolveDependencyLockFile(environment.dependencies.lockFiles, platform, process.arch);
+      const runtimeVersion = runtime?.version;
+      if (runtimeVersion) {
+        const reuseStartedAt = performance.now();
+        const reused = readPreparedNodePackage({ packageRoot: options.packageRoot, dependencyRoot: dependency.path,
+          packageHash, dependencyInputsHash, lockFile, runtimeVersion, arch: process.arch });
+        if (reused) {
+          const storeUse = captureDependencyUse(extensionDependencySlot(dependency.path));
+          const nodeUse = captureDependencyUse(extensionDependencySlot(join(dependency.path, dependencyPlatformKey("linux", process.arch), "node")));
+          const result = { ...reused, dependencyUses: [storeUse, nodeUse],
+            preparationStages: [{ stage: "package-fingerprints", durationMs: fingerprintMs },
+              { stage: "disk-prepared-artifact-reuse", durationMs: performance.now() - reuseStartedAt }],
+            ...(key ? { invalidate: preparedPackageInvalidator(key, entry) } : {}) };
+          entry.ready = result;
+          return result;
+        }
+      }
+    }
+  }
   const prepare = async (): Promise<PreparedWorkerPackage> => {
     const preparationStages: Array<{ stage: string; durationMs: number }> = [{ stage: "package-fingerprints", durationMs: fingerprintMs }];
-    const plan = await prepareExtensionCommand({ ...options, command: "node", args: ["-e", ""], environment, nodePackageMode: "module",
+    const plan = await prepareExtensionCommand({ ...options, command: "node", args: ["-e", ""], environment,
+      nodePackageMode: backendLayout.filesystem === "mapped" ? "module" : undefined,
       packageFingerprints: { packageHash, dependencyInputsHash }, onPreparationTiming: (stage, durationMs) => preparationStages.push({ stage, durationMs }) });
     if (key && !/^[a-f0-9]{64}$/.test(plan.preparedPackageFingerprint ?? "")) throw new Error("Prepared Node package is missing its readiness receipt");
     // Import the prepared source generation together with its dependencies;
     // the original host node_modules must not shadow target-platform modules.
     return { packageRoot: plan.preparedPackageRoot ?? options.packageRoot, preparationStages,
-      packageFingerprint: plan.preparedPackageFingerprint,
+      packageFingerprint: plan.preparedPackageFingerprint, dependencyUses: plan.dependencyUses,
       ...(plan.preparedDependencyModulesRoot ? { dependencyModulesRoot: plan.preparedDependencyModulesRoot } : {}),
       ...(key ? { invalidate: preparedPackageInvalidator(key, entry) } : {}) };
   };
   const preparing = prepare();
   entry.preparing = preparing;
-  if (key) {
-    preparedWorkerPackages.set(key, entry);
-    if (preparedWorkerPackages.size > MAX_PREPARED_WORKER_PACKAGES) preparedWorkerPackages.delete(preparedWorkerPackages.keys().next().value!);
-  }
   try {
     entry.ready = await preparing;
     return entry.ready;
@@ -154,6 +255,13 @@ export async function prepareExtensionPackageForLinuxWorker(options: {
   }
 }
 
+/** Preflight the native module contract without starting a dependency installer. */
+export function nativeWorkerDependencyEnvironment(packageRoot: string): RuntimeEnvironmentDeclaration | undefined {
+  if (!statSync(packageRoot).isDirectory() || existsSync(join(packageRoot, "node_modules"))) return;
+  const environment = nodeExtensionEnvironment(packageRoot);
+  return environment.dependencies ? environment : undefined;
+}
+
 /** Convert a prepared plan into the only supported Runner launch request shape. */
 export function extensionExecutionRequest(plan: ExtensionExecutionPlan, overrides: {
   stdin?: string; signal?: AbortSignal; onData?: (data: Buffer) => void;
@@ -164,7 +272,7 @@ export function extensionExecutionRequest(plan: ExtensionExecutionPlan, override
   return { executable: plan.executable, arguments: [...plan.args], cwd: plan.cwd, env: { ...plan.env },
     readOnlyMounts: plan.readOnlyMounts.map(mount => ({ ...mount })),
     writableMounts: plan.writableMounts.map(mount => ({ ...mount })),
-    constraints, authorization, ...overrides };
+    dependencyUses: plan.dependencyUses, constraints, authorization, ...overrides };
 }
 
 function pinExecutionBackend(authorization: AuthorizedExecution, constraints: ExecutionConstraints, backend: RunnerBackend): AuthorizedExecution {
@@ -178,6 +286,8 @@ export async function prepareExtensionCommand(options: {
   projectDir: string; extensionId?: string; extensionKind?: RuntimeResourceKind; agentDir?: string; packageRoot?: string;
   command: string; args?: string[]; cwd?: string; env?: Record<string, string>;
   environment?: RuntimeEnvironmentDeclaration; authorization: AuthorizedExecution; signal?: AbortSignal;
+  /** Internal install transaction only; never populated from an extension request. */
+  maintainPackage?: true;
   nodePackageMode?: "module";
   packageFingerprints?: { packageHash: string; dependencyInputsHash: string };
   onPreparationTiming?: (stage: string, durationMs: number) => void;
@@ -201,6 +311,10 @@ export async function prepareExtensionCommand(options: {
   const resource = options.extensionId && !options.packageRoot && extensionKind !== "skill"
     ? findExtensionResource({ cwd: options.projectDir, agentDir: options.agentDir ?? join(layout.home, ".pi"), kind: extensionKind, id: options.extensionId }) : undefined;
   const packageRoot = options.packageRoot ?? resource?.path ?? options.cwd ?? options.projectDir;
+  if (options.maintainPackage && (virtual || constraints.readOnly
+    || options.authorization.request.operation !== "extension.dependencies.prepare-package"
+    || !constraints.extensionStorage?.packagePath || pathKey(constraints.extensionStorage.packagePath) !== pathKey(packageRoot)))
+    throw new Error("Package preparation requires installation authority for this native package");
   const data = options.extensionId ? extensionKind === "skill"
     ? prepareExtensionDataDirectories({ id: options.extensionId, kind: "skill", projectDir: options.projectDir, dataScopes: ["project"] })
     : createExtensionDataDirectories({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind, agentDir: options.agentDir }) : {};
@@ -211,25 +325,35 @@ export async function prepareExtensionCommand(options: {
       : packageMountTarget(packageRoot) : packageRoot };
   const runtimeMount = { source: runtimeDir, target: virtual ? "/pinory/runtime" : runtimeDir };
   const mappedData = access.data.default;
-  const dependencyRoot = mappedData ? `${mappedData.replace(/\/$/, "")}/dependencies` : undefined;
-  const privateDependencyStorage = virtual && Boolean(options.extensionId && data.default)
-    && extensionDependencyStorage(data.default ?? options.projectDir) === "private-linux-volume";
-  const dependencyStorageMount = privateDependencyStorage && options.extensionId && dependencyRoot
-    ? { source: extensionDataStorageSource(options.extensionId, extensionKind), target: dependencyRoot }
-    : undefined;
+  const dependency = options.extensionId
+    ? extensionDependencyMount(options.projectDir, options.extensionId, extensionKind, backend, virtual) : undefined;
+  const dependencyStorageMount = dependency?.mount;
+  const dependencyRoot = dependencyStorageMount?.target;
+  const volumeProject = dependency?.volume ? options.projectDir : undefined;
+  const storeUse = dependencyStorageMount ? captureDependencyUse(extensionDependencySlot(dependencyStorageMount.source, volumeProject)) : undefined;
+  const dependencySlots = new Map<string, ReturnType<typeof extensionDependencySlot>>();
+  const platformKey = dependencyPlatformKey(sandboxLayout(backend).runtimePlatform ?? process.platform, process.arch);
+  for (const declaration of [options.environment, ...Object.values(options.environment?.subprocesses ?? {})]) {
+    if (!declaration?.dependencies || !dependencyStorageMount || !["node", "python"].includes(declaration.language)) continue;
+    const suffix = `${platformKey}/${declaration.language}`;
+    const slot = extensionDependencySlot(dependency?.volume ? `${dependencyStorageMount.source}/${suffix}`
+      : join(dependencyStorageMount.source, suffix), volumeProject);
+    dependencySlots.set(declaration.language, slot);
+  }
   const commandMounts = [...access.readOnlyMounts, ...access.writableMounts, ...sdkMounts, packageMount, runtimeMount];
   const extensionEnvironment = options.extensionId ? {
     ...extensionDataEnvironment(options.extensionId, extensionKind, access.data),
     PINORY_PROJECT_DIR: mappedProjectDir ?? ""
   } : {};
-  const pathMapper = new ExecutionPathMapper(sandboxFilesystem, commandMounts);
+  const pathMapper = new ExecutionPathMapper(sandboxFilesystem, [...commandMounts,
+    ...(dependency ? [{ source: dependency.path, target: dependency.mount.target }] : [])]);
   // The backing store is a Supervisor mount source, not a host filesystem path.
   // Keep it out of cwd authorization and caller-visible path/environment mapping.
   const dependencyStorageMapper = dependencyStorageMount
     ? new ExecutionPathMapper(sandboxFilesystem, [dependencyStorageMount]) : pathMapper;
   const mapValue = (value: string) => isAbsolute(value) ? pathMapper.requirePath(value, "either", "execution") : value;
   const args = options.args?.map(mapValue);
-  const readOnlyMounts = [...sdkMounts, packageMount, ...(dependencyStorageMount ? [dependencyStorageMount] : []),
+  const readOnlyMounts = [...sdkMounts, packageMount,
     ...(existsSync(runtimeDir) ? [runtimeMount] : [])];
   const mappedPackage = pathMapper.requirePath(packageRoot, "host", "execution");
   const fingerprintStartedAt = performance.now();
@@ -250,22 +374,41 @@ export async function prepareExtensionCommand(options: {
     executable: sandboxLayout(backend).nodeExecutable
   }, extensionEnvironment) : { ...env!, ...extensionEnvironment };
   // Native backends use the same environment and mounts, without requiring an interpreter.
-  if (!options.environment && !/\{(?:platform|arch|exe)\}/.test(options.command) && !/^(?:node|python|python3|go|cargo|rustc|rustdoc)(?:\.exe)?$/.test(options.command)) {
+  if (!options.environment && !/\{(?:platform|arch|exe)\}/.test(options.command) && !runtimeLanguageForCommand(options.command)) {
     const executable = options.command.startsWith(".") ? packagePath(packageRoot, options.command) : options.command;
+    const usingDependency = Boolean(dependency && [executable, ...options.args ?? [], ...Object.values(requested)]
+      .some(value => isAbsolute(value) && pathMapper.mapPath(value, "either", "execution")?.startsWith(dependency.mount.target + "/")));
+    if (usingDependency && dependency && !dependency.volume) ensureExtensionDependencyDirectory(options.projectDir, dependency.path);
     return createPlan({ backend, executable: mapValue(executable), args, cwd, env: workerEnv,
-      authorization: baseAuthorization, constraints: { ...constraints, runner: backend }, readOnlyMounts,
+      authorization: baseAuthorization, constraints: { ...constraints, runner: backend },
+      dependencyUses: usingDependency && storeUse ? [storeUse] : undefined,
+      readOnlyMounts: usingDependency && dependencyStorageMount ? [...readOnlyMounts, dependencyStorageMount] : readOnlyMounts,
       writableMounts: [...access.writableMounts] });
   }
+  if (dependency && !dependency.volume) ensureExtensionDependencyDirectory(options.projectDir, dependency.path, true);
   const preparation = { ...baseAuthorization, result: { ...baseAuthorization.result, snapshot: { ...baseAuthorization.result.snapshot,
     effectiveConstraints: { ...constraints, runner: backend, timeoutMs: constraints.timeoutMs ?? 300000, allowedEnvironment: Object.keys(workerEnv) } } } };
   let preparationAttempt = 0;
   let runtimeStorage: "shared" | "extension" = virtual && options.extensionId ? "extension" : "shared";
-  const runPreparation = async (authorization: AuthorizedExecution, directories: readonly string[] = [], allowDependencyInstall = false) => {
+  let dependencyUses: readonly DependencyUse[] | undefined;
+  const runPreparation = async (authorization: AuthorizedExecution, directories: readonly string[] = [],
+    allowDependencyInstall = false, mutate?: string) => {
     const attempt = ++preparationAttempt, startedAt = performance.now();
-    try { return await prepare(authorization, directories, allowDependencyInstall); }
+    const execute = () => {
+      const uses = Array.from(dependencySlots, ([language, slot]) => ({ language, use: captureDependencyUse(slot) }));
+      dependencyUses = [...(storeUse ? [storeUse] : []), ...uses.map(({ use }) => use)];
+      return prepare(authorization, directories, allowDependencyInstall, mutate,
+        [...(storeUse ? [storeUse] : []), ...uses.filter(({ language }) => language !== mutate).map(({ use }) => use)]);
+    };
+    try {
+      const slot = mutate && dependencySlots.get(mutate);
+      if (mutate && !slot) throw new Error("Dependency preparation requires an assigned extension storage slot");
+      return slot ? await changeExtensionDependencies(slot, execute) : await execute();
+    }
     finally { options.onPreparationTiming?.(`runner-attempt-${attempt}`, performance.now() - startedAt); }
   };
-  const prepare = (authorization: AuthorizedExecution, directories: readonly string[] = [], allowDependencyInstall = false) => {
+  const prepare = (authorization: AuthorizedExecution, directories: readonly string[] = [],
+    allowDependencyInstall = false, mutate?: string, retained: readonly DependencyUse[] = []) => {
     const installerMounts = allowDependencyInstall && backend === "container"
       ? planNodeInstallerCacheMounts(runtimeDir, options.environment, extensionDependencyStorage(runtimeDir)) : [];
     const runtimeComponents = new Set(directories.map(directory => directory.split("/")[0]));
@@ -282,8 +425,13 @@ export async function prepareExtensionCommand(options: {
       // approved runtime or dependency installation, that authorization also
       // carries the short-lived network permission needed by the installer.
       constraints: authorization.result.snapshot.effectiveConstraints,
+      dependencyUses: retained,
       stdin: JSON.stringify({ environment: options.environment ? { ...options.environment, executable: options.environment.executable ? mapValue(options.environment.executable) : undefined } : undefined,
-        command: mapValue(options.command), args, allowDependencyInstall, runtimeStorage,
+        command: mapValue(options.command), args, allowDependencyInstall, allowDependencyMutation: mutate ?? false, runtimeStorage,
+        maintainPackage: options.maintainPackage === true && runtimeStorage === "shared",
+        // Proxy credentials are supplied only to the ephemeral runtime installer.
+        // They do not become part of the prepared extension's process environment.
+        runtimeDownloadProxy: runtimeProxyEnvironment(),
         packageRoot: mappedPackage, dataRoot: mappedData, dependencyRoot,
         packageHash, dependencyInputsHash, nodePackageMode: options.nodePackageMode,
         layout: mappedLayout, env: workerEnv, allowInstall: directories.length > 0 }),
@@ -295,30 +443,49 @@ export async function prepareExtensionCommand(options: {
   };
   let activeAuthorization: AuthorizedExecution = preparation;
   const runtimeDirectories = new Set<string>();
-  let dependencyAuthorized = false;
+  const authorizedDependencies = new Set<string>();
   let result = await runPreparation(activeAuthorization);
-  const maxPreparationRetries = 3 + Object.keys(options.environment?.subprocesses ?? {}).length;
+  const maxPreparationRetries = 4 + Object.keys(options.environment?.subprocesses ?? {}).length;
   for (let attempt = 0; attempt < maxPreparationRetries && result.code !== 0 && !result.timedOut; attempt++) {
-    let failure: { code?: string; directory?: string; networkRequired?: boolean; stage?: string; message?: string } = {};
+    let failure: { code?: string; directory?: string; networkRequired?: boolean; language?: string; stage?: string; message?: string } = {};
     try { failure = JSON.parse(result.stderr.trim()); } catch { /* Ordinary errors are reported below. */ }
     if (failure.code === "RUNTIME_INSTALLATION_REQUIRED" && !runtimeDirectories.has(failure.directory ?? "")
       && /^[a-z][a-z0-9-]{0,31}(?:\/[A-Za-z0-9_.-]+)*$/.test(failure.directory ?? "")) {
       if (options.extensionId && runtimeStorage === "shared"
         && !sharedRuntimeInstallationAvailable(options.projectDir, [failure.directory!], activeAuthorization)) {
         runtimeStorage = "extension";
-        result = await runPreparation(activeAuthorization, [], dependencyAuthorized);
+        result = await runPreparation(activeAuthorization, [], authorizedDependencies.size > 0);
         continue;
       }
       activeAuthorization = await authorizeRuntimePreparation(options.projectDir, [failure.directory!], activeAuthorization, options.signal);
       runtimeDirectories.add(failure.directory!);
-      result = await runPreparation(activeAuthorization, [...runtimeDirectories], dependencyAuthorized);
+      result = await runPreparation(activeAuthorization, [...runtimeDirectories], authorizedDependencies.size > 0);
       continue;
     }
-    if (failure.code === "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED" && !dependencyAuthorized && options.extensionId) {
-      activeAuthorization = await authorizeDependencyInstallation(options.projectDir, activeAuthorization,
-        { kind: extensionKind, id: options.extensionId, dataRoot: data.default, networkRequired: failure.networkRequired }, options.signal);
-      dependencyAuthorized = true;
-      result = await runPreparation(activeAuthorization, [...runtimeDirectories], true);
+    const privateRuntime = failure.stage === "runtime-install";
+    const authorizationKey = `${privateRuntime ? "runtime" : "package"}:${failure.language ?? ""}`;
+    if (failure.code === "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED" && !authorizedDependencies.has(authorizationKey) && options.extensionId
+      && (privateRuntime || failure.language && dependencySlots.has(failure.language))) {
+      const id = options.extensionId;
+      const stage = <T>(phase: DependencyPhase, action: () => Promise<T>) => extensionKind === "app"
+        ? withDependencyPreparation(options.projectDir, id, phase, action) : action();
+      activeAuthorization = await stage("approval", () => authorizeDependencyInstallation(options.projectDir, activeAuthorization,
+        { kind: extensionKind, id, networkRequired: failure.networkRequired }, options.signal));
+      authorizedDependencies.add(authorizationKey);
+      // Authorizing a private runtime download covers the same extension
+      // directory and network scope as its lock-file install. Admit the
+      // corresponding slot in this attempt so Python need not launch twice.
+      const language = failure.language;
+      const mutate = language && dependencySlots.has(language) ? language : undefined;
+      if (privateRuntime && mutate && failure.networkRequired !== false)
+        authorizedDependencies.add(`package:${mutate}`);
+      result = await stage(failure.networkRequired === false ? "offline" : "online",
+        () => runPreparation(activeAuthorization, [...runtimeDirectories], true, mutate));
+      continue;
+    }
+    if (failure.code === "EXTENSION_DEPENDENCY_MUTATION_REQUIRED" && failure.language && dependencySlots.has(failure.language)) {
+      result = await runPreparation(activeAuthorization, [...runtimeDirectories],
+        authorizedDependencies.has(authorizationKey), failure.language);
       continue;
     }
     break;
@@ -340,11 +507,10 @@ export async function prepareExtensionCommand(options: {
   // Module resolution follows the absolute prepared entry, not process.cwd().
   // Dependency preparation must never change the base of business file paths.
   return createPlan({ backend, ...prepared, cwd,
-    preparedPackageRoot, preparedDependencyModulesRoot, preparedPackageFingerprint: prepared.packageFingerprint,
+    preparedPackageRoot, preparedDependencyModulesRoot, preparedPackageFingerprint: prepared.packageFingerprint, dependencyUses,
     authorization: baseAuthorization, constraints: { ...constraints, runner: backend },
     readOnlyMounts: [...sdkMounts, ...access.readOnlyMounts, packageMount,
-      ...(dependencyStorageMount ? [dependencyStorageMount] : dependencyRoot && data.default && existsSync(join(data.default, "dependencies"))
-        ? [{ source: join(data.default!, "dependencies"), target: dependencyRoot }] : []),
+      ...(dependencyStorageMount ? [dependencyStorageMount] : []),
       ...(existsSync(runtimeDir) ? [runtimeMount] : [])],
     writableMounts: [...access.writableMounts] });
 }
@@ -354,6 +520,7 @@ function createPlan(value: {
   preparedPackageRoot?: string;
   preparedDependencyModulesRoot?: string; env: Record<string, string>;
   preparedPackageFingerprint?: string;
+  dependencyUses?: readonly DependencyUse[];
   authorization: AuthorizedExecution; constraints: ExecutionConstraints;
   readOnlyMounts: Array<{ source: string; target: string }>;
   writableMounts: Array<{ source: string; target: string }>;
@@ -363,6 +530,7 @@ function createPlan(value: {
     ...(value.preparedPackageRoot ? { preparedPackageRoot: value.preparedPackageRoot } : {}),
     ...(value.preparedDependencyModulesRoot ? { preparedDependencyModulesRoot: value.preparedDependencyModulesRoot } : {}),
     ...(value.preparedPackageFingerprint ? { preparedPackageFingerprint: value.preparedPackageFingerprint } : {}),
+    ...(value.dependencyUses?.length ? { dependencyUses: Object.freeze([...value.dependencyUses]) } : {}),
     env: Object.freeze({ ...value.env }), authorization: value.authorization,
     constraints: Object.freeze({ ...value.constraints }),
     readOnlyMounts: Object.freeze(value.readOnlyMounts.map(mount => Object.freeze({ ...mount }))),
@@ -373,8 +541,15 @@ function formatPreparationFailure(command: string, stderr: string, timedOut: boo
   let failure: { message?: string; stage?: string; code?: string } = {};
   try { failure = JSON.parse(stderr.trim()); } catch { /* Use raw process output for non-JSON errors. */ }
   const detail = failure.message ?? (stderr.trim() || "preparation timed out");
-  const error = (message: string) => Object.assign(new Error(message),
-    { ...(failure.code ? { code: failure.code } : {}), stage: failure.stage ?? "runtime", ...(timedOut ? { timedOut: true } : {}) });
+  const error = (message: string) => {
+    const result = new Error(message);
+    Object.defineProperties(result, {
+      ...(failure.code ? { code: { value: failure.code, enumerable: true } } : {}),
+      stage: { value: failure.stage ?? "runtime", enumerable: true },
+      ...(timedOut ? { timedOut: { value: true, enumerable: true } } : {})
+    });
+    return result;
+  };
   if (failure.code === "EXTENSION_DEPENDENCY_INSTALL_FAILED" || failure.code === "EXTENSION_RUNTIME_INSTALL_FAILED") {
     const subject = failure.code === "EXTENSION_RUNTIME_INSTALL_FAILED" ? "扩展运行环境" : "扩展依赖";
     if (/Temporary failure in name resolution|Name or service not known|EAI_AGAIN|ENOTFOUND/i.test(detail))

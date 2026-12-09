@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { runtimeDir } from "../../app/core/paths.ts";
@@ -23,21 +23,23 @@ test("Linux Fingerprint Chromium recovers crashed pages through the common proje
   skip: available && testImage ? false : "Requires PINORY_TEST_SUPERVISOR_IMAGE and Linux Fingerprint Chromium", timeout: 120000
 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-sandbox-"));
+  const innerTest = join(root, "tests", "browser", "crash-recovery.integration.test.mjs");
+  const browserMount = join(root, ".pi", "test-browser");
+  mkdirSync(dirname(innerTest), { recursive: true });
+  mkdirSync(browserMount, { recursive: true });
+  copyFileSync(join(repo, "tests", "browser", "crash-recovery.integration.test.mjs"), innerTest);
   const broker = new CapabilityBroker({ policy: createDefaultSecurityPolicy([root]) });
   broker.addGrant({ scope: "session", sessionId: "browser-test", principalId: "fixture", capability: "process.exec", effect: "allow" });
   const principal = createSystemPrincipal({ projectId: root, projectPath: root, sessionId: "browser-test", chain: [{ kind: "user", id: "fixture" }] });
   try {
     const result = await new ExecutionRunner(broker).run({
-      executable: "node", arguments: ["--test", "/pinory/source/tests/browser/crash-recovery.integration.test.mjs"], cwd: root, principal,
-      env: { PINORY_TEST_BROWSER_PATH: "/pinory/test-browser/" + relative(directory, binary).replaceAll("\\", "/"), PINORY_TEST_BROWSER_MODE: "fingerprint" },
+      executable: "node", arguments: ["--test", "/workspace/tests/browser/crash-recovery.integration.test.mjs"], cwd: root, principal,
+      env: { PINORY_TEST_BROWSER_PATH: "/workspace/.pi/test-browser/" + relative(directory, binary).replaceAll("\\", "/"),
+        PINORY_TEST_BROWSER_MODE: "fingerprint", PINORY_TEST_RESOURCE_ROOT: "/pinory/resources" },
       constraints: { runner: "isolated-strict", roots: [root], network: "deny", timeoutMs: 100000,
         containerImage: testImage,
-        allowedEnvironment: ["PINORY_TEST_BROWSER_PATH", "PINORY_TEST_BROWSER_MODE"] },
-      readOnlyMounts: [
-        { source: join(repo, "resources"), target: "/pinory/source/resources" },
-        { source: join(repo, "tests", "browser"), target: "/pinory/source/tests/browser" },
-        { source: directory, target: "/pinory/test-browser" }
-      ]
+        allowedEnvironment: ["PINORY_TEST_BROWSER_PATH", "PINORY_TEST_BROWSER_MODE", "PINORY_TEST_RESOURCE_ROOT"] },
+      readOnlyMounts: [{ source: directory, target: "/workspace/.pi/test-browser" }]
     });
     assert.equal(result.timedOut, false, result.stderr);
     assert.equal(result.code, 0, result.stdout + result.stderr);

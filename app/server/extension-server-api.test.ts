@@ -22,7 +22,10 @@ after(async () => {
   await (await import("../core/extension-module-host.ts")).disposeExtensionModules();
   const { projectContainers } = await import("../core/security/sandbox/project-containers.ts");
   for (const project of isolatedProjects) await projectContainers.removeProject(project);
-  clearSecurityRuntime(); rmSync(root, { recursive: true, force: true });
+  clearSecurityRuntime();
+  await (await import("../core/security/audit.ts")).flushSecurityAuditLogs();
+  (await import("../core/control-plane/index.ts")).closeControlPlane();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 function fixture(name: string, kind: "app" | "plugin") {

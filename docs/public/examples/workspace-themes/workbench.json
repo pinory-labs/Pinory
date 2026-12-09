@@ -1,0 +1,58 @@
+{
+  "format": "pinory-workspace-theme",
+  "schemaVersion": 3,
+  "id": "quiet-workbench",
+  "name": {"$text": "name"},
+  "localization": {
+    "defaultLanguage": "zh-CN",
+    "catalogs": {
+      "zh-CN": {"name": "清爽工作台", "directory": "项目与会话"},
+      "en": {"name": "Quiet Workbench", "directory": "Project and conversations"}
+    }
+  },
+  "wide": {
+    "layout": {},
+    "density": "compact",
+    "regions": {
+      "top": [
+        {
+          "block": "project"
+        },
+        {
+          "block": "sessions",
+          "display": "menu"
+        },
+        {
+          "block": "apps",
+          "display": "menu"
+        }
+      ]
+    },
+    "ui": {
+      "looks": {},
+      "panels": {
+        "sidebar": {
+          "label": {"$text": "directory"},
+          "children": [
+            {
+              "node": "slot",
+              "name": "sidebar-toolbar"
+            },
+            {
+              "node": "slot",
+              "name": "sidebar-projects"
+            },
+            {
+              "node": "slot",
+              "name": "sidebar-lists"
+            },
+            {
+              "node": "slot",
+              "name": "sidebar-settings"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

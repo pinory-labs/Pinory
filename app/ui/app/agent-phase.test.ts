@@ -39,11 +39,11 @@ test("a partially generated tool call stays waiting until its own execution star
   const waiting = transitionAgentPhase({ kind: "waiting_model" }, {
     type: "model_request_stage", stage: "first_toolcall_delta"
   });
-  assert.deepEqual(pendingToolActivity(waiting, "account-list", true), { state: "waiting", status: "等待执行" });
+  assert.deepEqual(pendingToolActivity(waiting, "account-list", true), { state: "waiting", status: "Waiting to run" });
   const running = transitionAgentPhase(waiting, { type: "tool_execution_start", toolCallId: "environment", toolName: "browser_environment" }, 100);
-  assert.deepEqual(pendingToolActivity(running, "account-list", true), { state: "waiting", status: "等待执行" });
-  assert.deepEqual(pendingToolActivity(running, "environment", true, 2100), { state: "running", status: "运行中 · 2s" });
-  assert.deepEqual(pendingToolActivity(null, "account-list", false), { state: "waiting", status: "未返回结果" });
+  assert.deepEqual(pendingToolActivity(running, "account-list", true), { state: "waiting", status: "Waiting to run" });
+  assert.deepEqual(pendingToolActivity(running, "environment", true, 2100), { state: "running", status: "Running · 2s" });
+  assert.deepEqual(pendingToolActivity(null, "account-list", false), { state: "waiting", status: "No result returned" });
 });
 
 test("tool and custom messages do not change the PiAgent model/tool phase", () => {

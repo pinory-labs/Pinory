@@ -1,0 +1,13 @@
+{
+  "language": "zh-CN",
+  "sourceVersion": "1",
+  "display": {
+    "name": "笔记示例",
+    "settings": {
+      "placeholder": {
+        "label": "输入提示"
+      }
+    }
+  },
+  "messages": {}
+}

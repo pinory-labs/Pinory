@@ -1,99 +1,45 @@
-# Pinory｜元栖
+# Pinory
 
-Pinory 是一个轻量图形界面和后端适配层，自带用户数据目录和绿色运行时目录，不依赖外部旧安装。
+**English** · [简体中文](README.zh-CN.md)
 
-由 Pi 出发，让应用与智能能力共同栖居的本地运行空间。应用与智能，共栖一处。
+Pinory gives you a local workspace for chatting with agents, running apps and working with project files. Its runtime hosts Pi 1.4.0, its web interface runs in a browser, and its SDK lets you build extensions as independent packages. Backends written in other languages can use the versioned Host API. See [the Pi runtime contract](docs/public/pi-runtime.md).
 
-当前内核为 Pi 1.4.0。Pinory Runtime｜元栖运行时提供宿主能力，Pinory Studio｜元栖工作台沿用现有 Web 工作界面；Pinory SDK｜元栖开发套件提供可纳入独立包构建的扩展 SDK，跨语言后端通过版本化 Host API 接入。升级详情见 [Pi 运行时契约](docs/pi-runtime.md)。
+## Start Pinory
 
-## 目录
+For a fresh machine, use the [one-command installer for Windows, Linux, macOS or Docker](docs/public/releasing.md#one-command-install). It downloads the prebuilt release and registers the CLI.
 
-```text
-app\          Pinory 程序代码
-resources\    Pinory 内置 prompt / skill / extension / theme 默认资源
-docs\         Pinory 文档
-node_modules\ 程序主体依赖，pnpm hoisted 布局，未纳入 Git
-patches\      pnpm 依赖补丁源码，随 Git 保存，安装时应用到 node_modules
-runtime\      绿色运行时，未纳入 Git
-userdata\     用户配置、会话、插件数据，未纳入 Git
-```
+In the Windows release, double-click `Pinory.exe` to open Pinory without a console window. Windows, Linux, macOS and Docker releases also provide `pinory start`, `pinory status`, `pinory logs --follow` and `pinory stop`. The default release address is `http://127.0.0.1:30143`. See [installation and updates](docs/public/releasing.md).
 
-## 启动
+On another device on the same network, open `http://<host-IP>:30143` for a release installation. Pinory can run in a separate window from the home screen. Use **Share → Add to Home Screen** in Safari on [iPhone or iPad](docs/public/iphone.md), or **Add to Home screen / Install app** in Chrome on [Android](docs/public/android.md).
 
-```cmd
-start.cmd
-```
+For development on Windows:
 
-启动后打开：
-
-```text
-http://127.0.0.1:30142
-```
-
-启动脚本会先确认后端 `30143` 可用，再启动前端。后端启动失败时查看：
-
-```text
-userdata\logs\server-current.out.log
-userdata\logs\server-current.err.log
-```
-
-局域网访问使用本机 IP：
-
-```text
-http://<本机IP>:30142
-```
-
-iPhone / iPad 可用 Safari 打开地址，通过「分享 → 添加到主屏幕」添加 Pinory 图标；Android 可用 Chrome 菜单中的「添加到主屏幕」或「安装应用」添加。以后点图标即可在独立窗口中使用，无需开发者账号。页面内「设置 → 添加到主屏幕」提供操作说明，详见 [iPhone / iPad 主屏幕应用](docs/iphone.md) 和 [Android 主屏幕应用](docs/android.md)。
-
-开发时也可以分开启动：
-
-```cmd
+```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\start-pinory.ps1 -Development
 ```
 
-启动器会从 `runtime/node/<版本>/win32-<架构>` 选择最高的已安装版本，至少需要 Node 22.21.1；没有可用版本时会下载并校验该默认版本。Agent 的 `node` 命令跟随当前 Pinory 进程使用的 Node，App、插件和 Skill 的显式版本要求由运行环境解析器单独匹配。
+The launcher chooses the newest compatible Node installation under `runtime/node/<version>/win32-<arch>`. It requires at least 22.21.1 and downloads and verifies that default version if none is available. Agents use the host's Node version; extensions can declare their own runtime requirements. The default listening addresses are `0.0.0.0:30142` for the frontend and `0.0.0.0:30143` for the backend.
 
-默认地址：
+## Sign in
 
-```text
-前端：http://0.0.0.0:30142
-后端：http://0.0.0.0:30143
-```
+Create the owner account on first launch, with a password of at least six characters. There is no built-in password or sign-in bypass for local users. If you are setting up the owner over the network or through a proxy, enter the one-time code from `userdata/.pi/pinory/owner-setup-code` on the host. Direct loopback setup does not require that code. Pinory removes the file once setup succeeds.
 
-## 登录
+The sign-in cookie lasts 30 days and survives browser and server restarts. Sign out, revoke a device session in account settings, or change the password to invalidate the corresponding session. A temporary network interruption does not clear your open workspace.
 
-首次启动先设置本机所有者账号和密码（至少 6 个字符）。本机与远程访问都使用同一登录会话，没有默认账号、固定口令或本机免登录入口。身份、会话摘要和项目登记保存在：
+To recover local sign-in, use `pinory account-status` to confirm the data directory, then `pinory recover-owner` to reset the password. Recovery revokes previous sessions. See the [operator CLI](docs/public/cli.md) for Windows and SSH commands. Back up the entire data directory. `userdata/.pi/pinory/control.sqlite` stores identities, session records and the project registry. Copying only the main file of a live SQLite database can omit changes in its WAL.
 
-```text
-userdata\.pi\pinory\control.sqlite
-```
+## Find your way around
 
-从远程页面首次初始化时，还需输入 Pinory 所在机器上 `userdata/.pi/pinory/owner-setup-code` 中的一次性初始化码。直接在服务所在机器的回环地址访问可完成初始化；经代理访问仍需要初始化码。设置完成后该文件自动删除。
+| Directory | Contents |
+| --- | --- |
+| `app/` | Host and web interface source |
+| `resources/` | Bundled apps, extensions, prompts, skills and themes |
+| `docs/public/` | Public guides for users, agents and extension authors |
+| `patches/` | Source patches applied during dependency installation |
+| `node_modules/` | Program dependencies installed by pnpm |
+| `runtime/` | Portable runtime installations |
+| `userdata/` | Local configuration, sessions and extension data |
 
-登录 Cookie 有效期为 30 天；关闭页面或重启服务不使它失效，主动退出、撤销设备会话或修改密码会使对应会话失效。设置中的“本机账号”可查看和撤销登录会话。临时网络断开不清空已打开的工作区。
+Resources are resolved in this order of precedence: bundled defaults, user overrides, then the current project's `.pi`. Placing a plugin on disk does not enable it: only enabled plugins load.
 
-忘记密码时，在服务所在机器运行 `node build/tools/recover-owner.js`，按提示输入账号和新密码；此命令会撤销全部旧会话。命令使用与服务相同的 `PINORY_HOME`，默认是安装目录下的 `userdata`。身份库应连同整个用户数据目录一起备份；运行中的 SQLite 数据库不能只复制主文件而漏掉 WAL。
-
-## 文档
-
-Pinory 的使用和开发规则从这里进入：
-
-[公开文档入口](docs/README.md)
-
-核心规则：
-
-```text
-resources < userdata\.pi < 当前项目\.pi
-```
-
-插件目录存在不等于加载，只有 Pinory 启用清单里的插件才会加载。
-
-## 已接入能力
-
-- 项目列表、项目切换、项目改名、工作目录扫描。
-- 会话列表、切换会话、新建会话、当前会话改名、安全归档会话。
-- 真实 RPC 聊天、引导、停止、总结、分叉、克隆、导出 HTML。
-- 模型选择、思考等级、模型 provider/models 配置保存和重载。
-- Skill/Prompt/Extension 资源扫描。
-- 文件/图片附件上传、工作目录文件引用，按默认打开方式交给文件 App 或其它查看器。
-- 自动总结、自动重试动作、引导/跟进队列模式。
+The [public handbook](docs/public/README.md) covers projects and files, sessions and attachments, model selection, prompts, skills, extension APIs and themes. English is the default. For Simplified Chinese or browser language matching, see [interface language](docs/public/interface-language.md).

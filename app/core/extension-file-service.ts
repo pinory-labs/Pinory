@@ -1,4 +1,4 @@
-import type { createFilePaths } from "../../resources/extension-runtime/file-paths.ts";
+import { validateExtensionFilePathRequest, type createFilePaths } from "../../resources/extension-runtime/file-paths.ts";
 import { parseSharedFileReference } from "../../resources/extension-runtime/file-references.mjs";
 import { basename, dirname } from "node:path";
 import { controlPlane } from "./control-plane/index.ts";
@@ -13,10 +13,6 @@ import type { ExecutionRequest } from "./execution-policy.ts";
 
 type PathRequest = Parameters<PinoryHostApi["files"]["path"]>[0];
 type ConnectionOptions = Parameters<typeof connectionNativePath>[0];
-function validateRequest(value: PathRequest): void {
-  if (!value || (value.direction !== "native" && value.direction !== "reference") || !Array.isArray(value.paths)
-    || value.paths.length > 1000 || value.paths.some(path => typeof path !== "string")) throw new Error("Invalid extension file path request");
-}
 
 /** Direct host callers have no execution-owned mount capability. */
 export async function resolveHostExtensionPaths(binding: {
@@ -24,7 +20,7 @@ export async function resolveHostExtensionPaths(binding: {
   filePaths(): ReturnType<typeof createFilePaths>; hostFilesystem: boolean;
   authorize(request: ExecutionRequest): Promise<unknown>;
 }, value: PathRequest): Promise<{ paths: string[] }> {
-  validateRequest(value);
+  validateExtensionFilePathRequest(value);
   const { projectDir, extensionId, extensionKind, hostFilesystem, authorize } = binding;
   const filePaths = binding.filePaths();
   return {
@@ -64,7 +60,7 @@ export type ExtensionFileBinding = {
 export async function resolveBoundExtensionPaths(binding: ExtensionFileBinding, value: PathRequest): Promise<{ paths: string[] }> {
   const { projectDir, extensionId, extensionKind, filesystem, filePaths, hostPath, nativeSources, connectionOptions, bindNativeGrants, retire } = binding;
   const { signal, authorize } = connectionOptions;
-  validateRequest(value);
+  validateExtensionFilePathRequest(value);
   return {
     paths: await Promise.all(value.paths.map(async (path: string) => {
 

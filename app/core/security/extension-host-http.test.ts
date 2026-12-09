@@ -157,6 +157,10 @@ test("every published HTTP method uses the bound Worker API rather than a second
   // identity, arguments and results must survive HTTP serialization unchanged.
   const cases: Array<[string, object, () => unknown]> = [
     ["runtime.context",{},()=>api.runtime.context()],
+    ["services.list",{},()=>api.services.list()],
+    ["services.request",{sourceId:"account:store",scope:"market:read",path:"/catalog"},()=>api.services.request({sourceId:"account:store",scope:"market:read",path:"/catalog",signal})],
+    ["services.packages",{action:"installed"},()=>api.services.packages({action:"installed"})],
+    ["services.authorization",{sourceId:"account:store",action:"inspect"},()=>api.services.authorization({sourceId:"account:store",action:"inspect",signal})],
     ["sessions.list",{agentId:"first"},()=>api.sessions.list({agentId:"first"})],
     ["sessions.read",{agentId:"first",sessionId:"conversation",offset:12,limit:128},()=>api.sessions.read({agentId:"first",sessionId:"conversation",offset:12,limit:128})],
     ["agent.list",{},()=>api.agent.list()],
@@ -255,7 +259,7 @@ test("every published HTTP method uses the bound Worker API rather than a second
     assert.match(received, /"id":"remote-job"/);
     assert.match(received, /"requestId":"work-1"/);
     assert.match(received, /"id":"owned-command","stream":"stdout","data":"b3V0cHV0"/);
-    const schema = JSON.parse(readFileSync(new URL("../../../docs/schemas/host-api-v1.openapi.json", import.meta.url), "utf8"));
+    const schema = JSON.parse(readFileSync(new URL("../../../docs/public/schemas/host-api-v1.openapi.json", import.meta.url), "utf8"));
     const methods = schema.paths["/v1/call/{method}"].post.parameters.find((item: any) => item.name === "method").schema.enum;
     assert.deepEqual(covered.sort(), methods.sort(), "publishing a Host API method requires transport coverage");
     assert.ok(sharedHostMethodNames.every(method=>covered.includes(method)), "every shared JSON binding has public transport coverage");

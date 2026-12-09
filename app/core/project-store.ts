@@ -5,10 +5,19 @@ import { defaultExecutionMode,isExecutionMode } from "../shared/execution-mode.t
 import { closeAgentStateAt } from "./agent-state.ts";
 import { controlPlane } from "./control-plane/index.ts";
 import { adoptHostApprovalPolicy } from "./control-plane/security.ts";
+import { forgetDeletedWorkspaceThemeData } from "./control-plane/workspace-presentation.ts";
+import { nativeCanonicalPath } from "./security/resources.ts";
 import { isPathInsideDirectory,isSameOrInsideDirectory,normalizePathInput,pathKey } from "./path-utils.ts";
 import { appHomeDir,defaultProjectDir,projectRoot,projectsFile } from "./paths.ts";
 import { forgetProjectSessions } from "./session-store.ts";
 import type { UiProject,UiProjectFile } from "./types.ts";
+import { currentRequestIdentity } from './request-identity.ts';
+import { BotRepository } from "./bots/repository.ts";
+
+function visibleProject(project: UiProject): boolean { const identity = currentRequestIdentity();
+  return identity?.provider !== 'oidc' || identity.projectIds?.includes(project.id) === true;
+}
+function assertProjectOwner(): void { if (currentRequestIdentity()?.provider === 'oidc') throw new Error('项目登记和执行权限由宿主管理员管理'); }
 
 export type ProjectSecuritySettings = Required<Pick<UiProject, "executionMode">>;
 
@@ -31,10 +40,11 @@ export function listProjects(): UiProject[] {
       database.sql.exec("INSERT INTO metadata VALUES ('projects_initialized','1')");
     });
   }
-  return projects.list();
+  return projects.list().filter(visibleProject);
 }
 
 export function addProject(path: string, name?: string): UiProject {
+  assertProjectOwner();
   const projectPath = normalizeProjectPath(path);
   listProjects();
   const { database, projects } = controlPlane();
@@ -66,6 +76,7 @@ export function writeProjectSecuritySettings(
   projectPath: string,
   patch: Partial<ProjectSecuritySettings>
 ): ProjectSecuritySettings {
+  assertProjectOwner();
   const normalizedPath = normalizeProjectPath(projectPath);
   const current = readProjectSecuritySettings(normalizedPath);
   if (patch.executionMode !== undefined && !isExecutionMode(patch.executionMode)) throw new Error("执行模式无效");
@@ -83,12 +94,14 @@ export function writeProjectSecuritySettings(
 }
 
 export function findProject(projectId: string): UiProject | undefined {
-  return controlPlane().projects.find(projectId);
+  const project = controlPlane().projects.find(projectId); return project && visibleProject(project) ? project : undefined;
 }
 
 /** Only an omitted project ID selects a default; unknown IDs must fail. */
 export function findProjectOrDefault(projectId?: string | null): UiProject | undefined {
-  return projectId ? findProject(projectId) : listProjects()[0];
+  const project = projectId ? findProject(projectId) : listProjects()[0];
+  if (!project && currentRequestIdentity()?.provider === 'oidc') throw new Error('系统不存在或无访问权');
+  return project;
 }
 
 export function findProjectNameByPath(projectPath: string): string | undefined {
@@ -96,18 +109,24 @@ export function findProjectNameByPath(projectPath: string): string | undefined {
 }
 
 export function renameProject(projectId: string, name: string): UiProject[] {
+  assertProjectOwner();
   const projectName = normalizeAssistantName(name);
   if (projectName) controlPlane().projects.update(projectId, { name: projectName });
   return listProjects();
 }
 
 export function deleteProject(projectId: string, mode: DeleteProjectMode): UiProject[] {
+  assertProjectOwner();
   const projects = listProjects();
   const target = projects.find((project) => project.id === projectId);
   if (!target) throw new Error("项目不存在");
+  if (target.managedStorage) throw new Error("在账号系统开通的托管项目不能从此处删除");
 
+  new BotRepository(controlPlane().database).assertSourceRemovable(projectId);
   if (mode === "deleteData") {
+    const canonicalPath = nativeCanonicalPath(target.path);
     deleteProjectData(target.path);
+    if (!existsSync(canonicalPath)) forgetDeletedWorkspaceThemeData(canonicalPath);
   }
 
   controlPlane().database.transaction(() => {

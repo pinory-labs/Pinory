@@ -1,0 +1,503 @@
+{
+  "format": "pinory-workspace-theme",
+  "schemaVersion": 3,
+  "id": "desktop",
+  "name": {"$text":"theme-desktop"},
+  "localization": {
+    "defaultLanguage": "zh-CN",
+    "catalogs": {
+      "zh-CN": {
+        "agents-and-bots": "Agent 和 Bot",
+        "all-apps": "所有应用",
+        "apps": "应用",
+        "apps-grid": "应用网格",
+        "arrangement-balanced": "舒展",
+        "arrangement-dense": "紧凑",
+        "assistants": "助手",
+        "auxiliary": "辅助栏",
+        "auxiliary-views": "辅助栏视图",
+        "bot-chat": "Bot 会话",
+        "chat": "聊天",
+        "close": "关闭",
+        "close-app-menu": "关闭应用菜单",
+        "close-conversations": "关闭会话列表",
+        "conversation-list": "会话列表",
+        "conversations": "会话",
+        "current-conversation": "当前对话",
+        "delete": "删除",
+        "desktop-arrangement": "桌面排列",
+        "desktop-shortcuts": "桌面快捷方式",
+        "desktop-taskbar": "桌面任务栏",
+        "external-bot": "外部 Bot",
+        "hide-auxiliary": "隐藏辅助栏",
+        "icon-size": "桌面图标大小",
+        "manage-project-assistants": "项目和助手管理",
+        "move-icons": "拖到桌面任意空格，图标会沿横竖格线对齐。按 Alt 和方向键也可移动，按 Enter 保存，按 Esc 取消。",
+        "no-app-results": "没有匹配的应用",
+        "no-assistants": "暂无助手",
+        "no-conversations": "还没有会话",
+        "open-conversations": "打开会话列表",
+        "open-settings": "打开设置",
+        "open-windows": "打开的窗口",
+        "own-bot": "自用 Bot",
+        "palette-berry": "莓夜微光",
+        "palette-graphite": "深暮紫",
+        "palette-morning": "雾蓝晨光",
+        "palette-porcelain": "浅丁香",
+        "pin": "固定会话",
+        "pinned-apps": "常用应用",
+        "pins-hint": "常用应用显示在这里",
+        "pop-out": "弹出为窗口",
+        "project-conversations": "项目与会话",
+        "recent-conversations": "最近会话",
+        "rename": "改名",
+        "retry": "重试",
+        "scrollable-pins": "常用应用，可左右滑动",
+        "search-apps": "搜索应用",
+        "settings": "设置",
+        "settings-navigation": "设置页面导航",
+        "show-earlier": "显示更早会话",
+        "size-large": "大",
+        "size-small": "小",
+        "size-standard": "标准",
+        "theme-desktop": "元栖桌面",
+        "title-bar": "标题栏",
+        "unpin": "取消固定会话",
+        "unsaved-note": "• 有未保存的修改",
+        "wallpaper-dunes": "莓紫沙丘",
+        "wallpaper-horizon": "紫暮天际",
+        "wallpaper-iris": "虹膜极光",
+        "wallpaper-tidal": "潮汐蓝调",
+        "web-app-navigation": "Web App 导航"
+      },
+      "en": {
+        "agents-and-bots": "Agents and Bots",
+        "all-apps": "All apps",
+        "apps": "Apps",
+        "apps-grid": "App grid",
+        "arrangement-balanced": "Spacious",
+        "arrangement-dense": "Compact",
+        "assistants": "Assistants",
+        "auxiliary": "Auxiliary panel",
+        "auxiliary-views": "Auxiliary views",
+        "bot-chat": "Bot chat",
+        "chat": "Chat",
+        "close": "Close",
+        "close-app-menu": "Close app menu",
+        "close-conversations": "Close conversations",
+        "conversation-list": "Conversation list",
+        "conversations": "Conversations",
+        "current-conversation": "Current chat",
+        "delete": "Delete",
+        "desktop-arrangement": "Desktop spacing",
+        "desktop-shortcuts": "Desktop shortcuts",
+        "desktop-taskbar": "Desktop taskbar",
+        "external-bot": "External Bot",
+        "hide-auxiliary": "Hide auxiliary panel",
+        "icon-size": "Desktop icon size",
+        "manage-project-assistants": "Manage project and assistants",
+        "move-icons": "Drag to an empty grid cell, or press Alt and an arrow key. Press Enter to save or Esc to cancel.",
+        "no-app-results": "No matching apps",
+        "no-assistants": "No assistants yet",
+        "no-conversations": "No conversations yet",
+        "open-conversations": "Show conversations",
+        "open-settings": "Open settings",
+        "open-windows": "Open windows",
+        "own-bot": "Own Bot",
+        "palette-berry": "Midnight berry",
+        "palette-graphite": "Deep violet",
+        "palette-morning": "Blue dawn",
+        "palette-porcelain": "Soft lilac",
+        "pin": "Pin conversation",
+        "pinned-apps": "Pinned apps",
+        "pins-hint": "Pinned apps appear here",
+        "pop-out": "Pop out as a window",
+        "project-conversations": "Project and conversations",
+        "recent-conversations": "Recent conversations",
+        "rename": "Rename",
+        "retry": "Retry",
+        "scrollable-pins": "Pinned apps, swipe to scroll",
+        "search-apps": "Search apps",
+        "settings": "Settings",
+        "settings-navigation": "Settings navigation",
+        "show-earlier": "Show earlier conversations",
+        "size-large": "Large",
+        "size-small": "Small",
+        "size-standard": "Standard",
+        "theme-desktop": "Pinory Desktop",
+        "title-bar": "Title bar",
+        "unpin": "Unpin conversation",
+        "unsaved-note": "• Unsaved changes",
+        "wallpaper-dunes": "Berry dunes",
+        "wallpaper-horizon": "Violet horizon",
+        "wallpaper-iris": "Iris aurora",
+        "wallpaper-tidal": "Blue tide",
+        "web-app-navigation": "Web app navigation"
+      }
+    }
+  },
+  "palettes": [
+    {"id":"porcelain","name":{"$text":"palette-porcelain"},"mode":"light","colors":{"surface":"#fbf8fe","surfaceSoft":"#f2ebfa","canvas":"#f6f0fb","hover":"#ece2f6","border":"#e1d5eb","text":"#2a2038","textMuted":"#665772","accent":"#6856d9","accentStrong":"#4b39a6","accentSoft":"#eee9ff","accentText":"#4b39a6","sidebarSurface":"#eee5f6","sidebarText":"#342544","sidebarTextMuted":"#665673","sidebarHover":"#e8dcf3","sidebarActive":"#e5d5f5","sidebarActiveText":"#4c2f7a"}},
+    {"id":"graphite","name":{"$text":"palette-graphite"},"mode":"dark","colors":{"surface":"#231c2d","surfaceSoft":"#2f253b","canvas":"#271f33","hover":"#3b2e48","border":"#4e405c","text":"#f5eef9","textMuted":"#bcacc9","accent":"#bcb0ff","accentStrong":"#d6cdff","accentSoft":"#403461","accentText":"#e3d9ff","sidebarSurface":"#2c2238","sidebarText":"#f0e6f8","sidebarTextMuted":"#bba9c9","sidebarHover":"#392b46","sidebarActive":"#47335d","sidebarActiveText":"#e6d1ff"}},
+    {"id":"morning","name":{"$text":"palette-morning"},"mode":"light","colors":{"surface":"#f7faff","surfaceSoft":"#edf3fc","canvas":"#eff4fc","hover":"#e4edfa","border":"#d8e3f2","text":"#202b43","textMuted":"#566782","accent":"#524ed1","accentStrong":"#3f3bb1","accentSoft":"#e8e9ff","accentText":"#37358f","sidebarSurface":"#e8effa","sidebarText":"#28354e","sidebarTextMuted":"#57708c","sidebarHover":"#dce9f9","sidebarActive":"#dbe2fd","sidebarActiveText":"#37358f"}},
+    {"id":"berry","name":{"$text":"palette-berry"},"mode":"dark","colors":{"surface":"#2b1e33","surfaceSoft":"#392842","canvas":"#271a2f","hover":"#462e50","border":"#543d60","text":"#faedf7","textMuted":"#c9adc7","accent":"#e5a9ef","accentStrong":"#f3c6f9","accentSoft":"#51345a","accentText":"#f8d4ff","sidebarSurface":"#34243b","sidebarText":"#f6eaf5","sidebarTextMuted":"#cfb1ca","sidebarHover":"#422c4a","sidebarActive":"#503252","sidebarActiveText":"#f8d7f7"}}
+  ],
+  "customization": {"backgroundColor":true,"wallpapers":[{"id":"horizon","name":{"$text":"wallpaper-horizon"},"asset":"assets/desktop-horizon.png"},{"id":"tidal","name":{"$text":"wallpaper-tidal"},"asset":"assets/desktop-tidal.png"},{"id":"iris","name":{"$text":"wallpaper-iris"},"asset":"assets/desktop-iris.png"},{"id":"dunes","name":{"$text":"wallpaper-dunes"},"asset":"assets/desktop-dunes.png"}]},
+  "wide": {
+    "layout": {
+      "windows": true,
+      "canvas": {"columns":[{"weight":1},{"pixels":292}],"rows":["auto",{"weight":1}],"inset":24,"cells":[{"column":2,"row":1,"title":{"$text":"recent-conversations"},"content":[{"block":"sessions","display":"custom","limit":4}],"frame":"none"}]},
+      "chrome": [{"view":"shortcuts","items":["pinned-apps"],"display":"grid","avoid":["agents","tasks","canvas"]},{"view":"agents","edge":"start","panel":"end"},{"view":"tasks","display":"floating","items":["applications","conversation","settings","windows","inspector","approvals"]},{"view":"dock","edge":"end","target":"conversation","resizable":true}],
+      "interactions": [{"event":"agent.select","when":{"fact":"expanded","is":true},"then":["directory.hide"]},{"event":"agent.select","then":["directory.show"]},{"event":"session.opened","then":["directory.hide","view.dock"]},{"event":"task.activate","when":{"fact":"front","is":true},"then":["view.minimize"]},{"event":"task.activate","then":["view.focus"]},{"event":"window.drop","then":["view.dock"]},{"event":"dock.release","when":{"fact":"manually-opened","is":true},"then":["view.undock","dock.keep"]},{"event":"dock.release","then":["view.undock","dock.hide"]}]
+    },
+    "density": "standard",
+    "wallpaper": "assets/desktop-horizon.png",
+    "stylesheet": "styles/desktop.css",
+    "ui": {
+      "programs": {
+        "write-position": {"args":["saved","key","point"],"body":["set",["if",["record",["var","saved"]],["var","saved"],["object"]],["var","key"],["var","point"]]},
+        "misses": {"args":["point","box","metrics"],"body":["or",["lte",["add",["add",["get",["var","point"],0],["get",["var","metrics"],0]],["get",["var","metrics"],2]],["get",["var","box"],0]],["lte",["add",["add",["get",["var","box"],0],["get",["var","box"],2]],["get",["var","metrics"],2]],["get",["var","point"],0]],["lte",["add",["add",["get",["var","point"],1],["get",["var","metrics"],1]],["get",["var","metrics"],2]],["get",["var","box"],1]],["lte",["add",["add",["get",["var","box"],1],["get",["var","box"],3]],["get",["var","metrics"],2]],["get",["var","point"],1]]]},
+        "clear": {"args":["point","regions","metrics"],"body":["not",["some",["var","regions"],"box",["not",["call","misses",["var","point"],["var","box"],["var","metrics"]]]]]},
+        "cell-index": {"args":["pixel","pitch","max"],"body":["max",0,["min",["var","max"],["round",["div",["var","pixel"],["var","pitch"]]]]]},
+        "grid": {"args":["index","rows","metrics"],"body":["list",["mul",["floor",["div",["var","index"],["var","rows"]]],["add",["get",["var","metrics"],0],["get",["var","metrics"],2]]],["mul",["mod",["var","index"],["var","rows"]],["add",["get",["var","metrics"],1],["get",["var","metrics"],2]]]]},
+        "claim": {"args":["plan","index","cell","next","rows","metrics"],"body":["list",["set",["get",["var","plan"],0],["var","index"],["call","grid",["var","cell"],["var","rows"],["var","metrics"]]],["set",["get",["var","plan"],1],["var","cell"],true],["var","next"]]},
+        "restore": {
+          "args": ["plan","index","rows","cols","metrics","regions","input"],
+          "body": [
+            "let",
+            "prior",
+            ["get",["get",["var","input"],1],["get",["get",["var","input"],0],["var","index"]]],
+            [
+              "if",
+              ["and",["number",["get",["var","prior"],0]],["number",["get",["var","prior"],1]]],
+              [
+                "let",
+                "x",
+                ["call","cell-index",["get",["var","prior"],0],["add",["get",["var","metrics"],0],["get",["var","metrics"],2]],["sub",["var","cols"],1]],
+                ["let","y",["call","cell-index",["get",["var","prior"],1],["add",["get",["var","metrics"],1],["get",["var","metrics"],2]],["sub",["var","rows"],1]],["let","cell",["add",["mul",["var","x"],["var","rows"]],["var","y"]],["if",["and",["not",["get",["get",["var","plan"],1],["var","cell"]]],["call","clear",["call","grid",["var","cell"],["var","rows"],["var","metrics"]],["var","regions"],["var","metrics"]]],["call","claim",["var","plan"],["var","index"],["var","cell"],["get",["var","plan"],2],["var","rows"],["var","metrics"]],["var","plan"]]]]
+              ],
+              ["var","plan"]
+            ]
+          ]
+        },
+        "fill": {"args":["plan","index","rows","total","metrics","regions"],"body":["if",["get",["get",["var","plan"],0],["var","index"]],["var","plan"],["let","cursor",["get",["var","plan"],2],["let","cell",["find",["range",["var","cursor"],["sub",["var","total"],["var","cursor"]]],"cell",["and",["not",["get",["get",["var","plan"],1],["var","cell"]]],["call","clear",["call","grid",["var","cell"],["var","rows"],["var","metrics"]],["var","regions"],["var","metrics"]]]],["if",["number",["var","cell"]],["call","claim",["var","plan"],["var","index"],["var","cell"],["add",["var","cell"],1],["var","rows"],["var","metrics"]],["var","plan"]]]]]},
+        "desktop-layout": {
+          "args": ["area","metrics","regions","keys","saved"],
+          "body": [
+            "let",
+            "rows",
+            ["min",32,["max",1,["floor",["div",["add",["get",["var","area"],1],["get",["var","metrics"],2]],["add",["get",["var","metrics"],1],["get",["var","metrics"],2]]]]]],
+            [
+              "let",
+              "visible",
+              ["max",1,["floor",["div",["add",["get",["var","area"],0],["get",["var","metrics"],2]],["add",["get",["var","metrics"],0],["get",["var","metrics"],2]]]]],
+              [
+                "let",
+                "cols",
+                ["min",["floor",["div",1024,["var","rows"]]],["max",["add",["var","visible"],1],["add",["var","visible"],["ceil",["div",["length",["var","keys"]],["var","rows"]]]]]],
+                [
+                  "let",
+                  "total",
+                  ["mul",["var","rows"],["var","cols"]],
+                  [
+                    "let",
+                    "all",
+                    ["range",["length",["var","keys"]]],
+                    [
+                      "let",
+                      "empty",
+                      ["list",["map",["var","all"],"unused",null],["map",["range",["var","total"]],"unused",false],0],
+                      [
+                        "let",
+                        "saved-plan",
+                        ["reduce",["var","all"],["var","empty"],"plan","index",["call","restore",["var","plan"],["var","index"],["var","rows"],["var","cols"],["var","metrics"],["var","regions"],["list",["var","keys"],["var","saved"]]]],
+                        [
+                          "let",
+                          "plan",
+                          ["reduce",["var","all"],["var","saved-plan"],"plan","index",["call","fill",["var","plan"],["var","index"],["var","rows"],["var","total"],["var","metrics"],["var","regions"]]],
+                          ["let","points",["map",["var","all"],"index",["if",["get",["get",["var","plan"],0],["var","index"]],["get",["get",["var","plan"],0],["var","index"]],["list",["mul",["add",["var","cols"],["var","index"]],["add",["get",["var","metrics"],0],["get",["var","metrics"],2]]],0]]],["let","extent",["reduce",["var","points"],["var","area"],"size","point",["list",["max",["get",["var","size"],0],["add",["get",["var","point"],0],["get",["var","metrics"],0]]],["max",["get",["var","size"],1],["add",["get",["var","point"],1],["get",["var","metrics"],1]]]]],["list",["var","extent"],["var","points"]]]]
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ]
+        },
+        "desktop-move": {
+          "args": ["target","prior","area","metrics","regions","neighbors"],
+          "body": [
+            "let",
+            "x",
+            ["mul",["call","cell-index",["get",["var","target"],0],["add",["get",["var","metrics"],0],["get",["var","metrics"],2]],["floor",["div",["sub",["get",["var","area"],0],["get",["var","metrics"],0]],["add",["get",["var","metrics"],0],["get",["var","metrics"],2]]]]],["add",["get",["var","metrics"],0],["get",["var","metrics"],2]]],
+            ["let","y",["mul",["call","cell-index",["get",["var","target"],1],["add",["get",["var","metrics"],1],["get",["var","metrics"],2]],["floor",["div",["sub",["get",["var","area"],1],["get",["var","metrics"],1]],["add",["get",["var","metrics"],1],["get",["var","metrics"],2]]]]],["add",["get",["var","metrics"],1],["get",["var","metrics"],2]]],["let","point",["list",["var","x"],["var","y"]],["if",["and",["call","clear",["var","point"],["var","regions"],["var","metrics"]],["not",["some",["var","neighbors"],"other",["and",["eq",["get",["var","other"],0],["var","x"]],["eq",["get",["var","other"],1],["var","y"]]]]]],["var","point"],null]]]
+          ]
+        }
+      },
+      "state": ["shortcut-positions"],
+      "looks": {
+        "view-column": {"flow":"column"},
+        "view-row": {"flow":"row","align":"center","gap":3},
+        "view-icon": {"iconSize":16},
+        "chat-head": {"flow":"row","align":"center","gap":5,"minHeight":39,"padInline":8,"ink":"textMuted","fill":"surfaceSoft"},
+        "chat-command": {"flow":"row","align":"center","justify":"center","width":32,"minHeight":32,"radius":9,"hover":"hover","selected":"accentSoft"},
+        "chat-stat": {"grow":true,"flow":"row","justify":"end","align":"center"},
+        "window-head": {"flow":"row","align":"stretch","gap":2,"padInline":8},
+        "window-command": {"flow":"row","align":"center","justify":"center","width":28,"minHeight":28,"radius":8,"ink":"textMuted","hover":"hover"},
+        "window-close": {"flow":"row","align":"center","justify":"center","width":28,"minHeight":28,"radius":8,"ink":"textMuted","hover":"accentSoft"},
+        "window-icon": {"iconSize":13},
+        "rail": {"flow":"column","gap":8,"align":"stretch","pad":9,"fill":"sidebarSurface","ink":"sidebarText","stroke":"border","radius":20,"blur":20,"shadow":"small"},
+        "rail-heading": {"flow":"row","gap":8,"align":"center","padInline":7,"justify":"space-between"},
+        "eyebrow": {"size":10,"weight":"strong","ink":"sidebarTextMuted","lines":1},
+        "rail-list": {"flow":"column","gap":4,"align":"stretch","maxHeight":425,"overflow":"y"},
+        "agent-row": {"flow":"row","gap":10,"align":"center","width":"fill","minHeight":57,"padInline":7,"padBlock":6,"radius":11,"hover":"sidebarHover","selected":"sidebarActive","textAlign":"start"},
+        "avatar": {"width":34,"minHeight":34,"flow":"grid","align":"center","justify":"center","radius":11,"fill":"accentSoft","ink":"accentText","size":14,"weight":"strong","textAlign":"center"},
+        "identity": {"flow":"column","gap":3,"align":"stretch","grow":true},
+        "name-line": {"flow":"row","gap":5,"align":"center","wrap":true},
+        "agent-name": {"size":13,"weight":"strong","lines":1},
+        "agent-role": {"size":11,"lines":1,"ink":"sidebarTextMuted"},
+        "badge": {"size":10,"ink":"accentText","fill":"accentSoft","padInline":5,"padBlock":1,"radius":5},
+        "badge-external": {"size":10,"ink":"accentStrong","fill":"surface","padInline":5,"padBlock":1,"radius":5},
+        "project-row": {"flow":"row","gap":4,"align":"center"},
+        "project": {"flow":"row","gap":7,"align":"center","justify":"start","grow":true,"minHeight":36,"padInline":7,"radius":9,"hover":"sidebarHover","selected":"sidebarActive","textAlign":"start"},
+        "project-title": {"grow":true,"size":12,"weight":"strong","lines":1},
+        "project-more": {"flow":"row","gap":6,"align":"center","width":36,"justify":"center","minHeight":36,"radius":9,"hover":"sidebarHover","selected":"sidebarActive"},
+        "small-icon": {"size":16},
+        "directory": {"flow":"column","gap":6,"align":"stretch","pad":10,"radius":18,"fill":"surfaceSoft","ink":"text","stroke":"border","shadow":"medium"},
+        "menu-top": {"flow":"row","gap":6,"align":"center","justify":"space-between"},
+        "heading": {"size":16,"weight":"strong","lines":1},
+        "muted": {"size":12,"ink":"textMuted","lines":2},
+        "dismiss": {"flow":"row","gap":6,"align":"center","justify":"center","width":34,"minHeight":34,"radius":9,"hover":"hover","ink":"textMuted"},
+        "command": {"flow":"row","gap":4,"align":"center","justify":"center","minHeight":32,"padInline":8,"radius":8,"ink":"accentStrong","hover":"accentSoft","size":12,"weight":"strong"},
+        "session-list": {"flow":"column","gap":4,"align":"stretch","maxHeight":198,"overflow":"y","pad":1},
+        "session-row": {"flow":"row","gap":3,"align":"center","width":"fill"},
+        "session-button": {"flow":"column","gap":2,"align":"start","grow":true,"minHeight":46,"padInline":9,"padBlock":5,"radius":9,"hover":"surface","selected":"accentSoft","textAlign":"start"},
+        "session-title": {"size":13,"weight":"medium","lines":1},
+        "session-meta": {"size":10,"ink":"textMuted","lines":1},
+        "dock": {"flow":"row","gap":5,"align":"center","fill":"#21182fdf","ink":"#fbf6ff","pad":4,"stroke":"#eadcff40","radius":16,"blur":20,"shadow":"medium"},
+        "task-list": {"flow":"row","gap":4,"align":"center","grow":true,"overflow":"x","pad":1},
+        "task-button": {"flow":"column","gap":3,"align":"center","width":63,"justify":"center","minHeight":50,"padInline":5,"padBlock":4,"radius":10,"fill":"#a58ad01a","hover":"#d7bff238","selected":"#b6a5f050","textAlign":"center"},
+        "task-label": {"size":11,"weight":"medium","lines":1},
+        "task-icon": {"size":19,"width":28,"minHeight":28},
+        "running-dot": {"width":16,"minHeight":2,"radius":2,"fill":"#d5c5fc"},
+        "app-menu": {"flow":"column","gap":9,"align":"stretch","width":378,"pad":13,"radius":17,"fill":"surface","ink":"text","stroke":"border","shadow":"large"},
+        "search": {"padInline":9,"padBlock":5,"fill":"surface","ink":"text","stroke":"border","radius":10,"size":13},
+        "app-grid": {"flow":"grid","columns":4,"gap":4,"maxHeight":312,"overflow":"y","align":"stretch"},
+        "app-cell": {"flow":"stack"},
+        "app-tile": {"flow":"column","gap":4,"align":"center","justify":"center","minHeight":74,"padBlock":6,"padInline":4,"radius":10,"hover":"hover","selected":"accentSoft","textAlign":"center"},
+        "tile-icon": {"iconSize":25,"width":36,"minHeight":36},
+        "tile-label": {"size":11,"lines":2},
+        "shortcut-list": {"gap":9},
+        "shortcut-button": {"flow":"column","gap":3,"align":"center","width":"fill","justify":"start","padInline":3,"padBlock":1,"ink":"#fbf6ff","hover":"#2d1e425c","radius":10,"grow":true,"textAlign":"center"},
+        "shortcut-icon": {"iconSize":34,"width":44,"minHeight":44},
+        "settings-navigation": {"flow":"row","gap":4,"overflow":"x","pad":2},
+        "settings-tab": {"flow":"row","align":"center","gap":4,"minHeight":32,"padInline":10,"radius":8,"ink":"text","hover":"hover","selected":"accentSoft","size":12},
+        "full-role": {"size":12,"ink":"textMuted","padInline":5},
+        "directory-header": {"flow":"column","gap":1},
+        "directory-name": {"grow":true,"size":14,"weight":"strong","lines":1,"padInline":5},
+        "row-action": {"width":28,"minHeight":31,"flow":"row","align":"center","justify":"center","radius":7,"ink":"textMuted","hover":"hover","selected":"transparent"},
+        "aux-chrome": {"flow":"column","gap":6,"pad":9,"fill":"surfaceSoft"},
+        "aux-heading": {"flow":"row","align":"center","gap":7,"minHeight":32,"padInline":4,"ink":"accentStrong"},
+        "aux-title": {"grow":true,"size":13,"weight":"strong","ink":"text","lines":1},
+        "aux-tabs": {"flow":"row","align":"center","gap":4,"overflow":"x","pad":2,"radius":9,"fill":"surface"},
+        "aux-tab": {"flow":"row","align":"center","gap":5,"minHeight":31,"padInline":8,"size":12,"weight":"medium","ink":"textMuted","radius":7,"hover":"hover","selected":"accentSoft"},
+        "recent-panel": {"flow":"column","gap":8,"pad":10,"radius":17,"fill":"surfaceSoft","ink":"text","stroke":"border","shadow":"small"},
+        "recent-title": {"flow":"row","align":"center","gap":8,"ink":"accentStrong","size":13,"padInline":4,"padBlock":3},
+        "recent-list": {"flow":"column","gap":3},
+        "recent-item": {"flow":"row","align":"center","gap":8,"pad":5,"padInline":8,"width":"fill","minHeight":42,"radius":9,"fill":"surface","hover":"hover","selected":"accentSoft","textAlign":"start"},
+        "recent-details": {"flow":"column","grow":true,"gap":1},
+        "recent-icon": {"size":15,"width":25,"minHeight":25,"radius":7,"ink":"accentStrong","fill":"accentSoft"},
+        "shortcut-caption": {"size":11,"weight":"strong","lines":1,"textHalo":"#211638","ink":"#fbf6ff"},
+        "bot-identity": {"flow":"row","align":"center","gap":6,"grow":true},
+        "bot-name": {"ink":"text","size":13,"weight":"strong","lines":1},
+        "bot-badge": {"fill":"accentSoft","ink":"accentStrong","padInline":6,"padBlock":2,"radius":6,"size":10},
+        "bot-share": {"flow":"row","align":"center","justify":"center","gap":5,"padInline":8,"minHeight":30,"radius":8,"ink":"accentStrong","hover":"hover"},
+        "window-caption": {"flow":"row","align":"center","grow":true,"gap":7,"padInline":8,"minHeight":36},
+        "window-name": {"ink":"text","weight":"strong","size":12,"lines":1},
+        "window-context": {"ink":"textMuted","size":12,"lines":1},
+        "app-pin": {"flow":"row","align":"center","justify":"center","alignSelf":"start","justifySelf":"end","width":24,"minHeight":24,"ink":"textMuted","fill":"surfaceSoft","hover":"hover","selected":"accentSoft","radius":8}
+      },
+      "panels": {
+        "bot-chat": {
+          "label": {"$text":"bot-chat"},
+          "look": "view-column",
+          "children": [
+            {
+              "node": "box",
+              "look": "chat-head",
+              "children": [
+                {"node":"list","source":"commands","limit":1,"filter":{"field":"type","is":"directory"},"children":[{"node":"button","action":"open","look":"chat-command","children":[{"node":"icon","value":{"field":"icon"},"look":"view-icon"}]}]},
+                {"node":"list","source":"commands","limit":1,"filter":{"field":"type","is":"back"},"children":[{"node":"button","action":"open","look":"chat-command","children":[{"node":"icon","value":{"field":"icon"},"look":"view-icon"}]}]},
+                {"node":"box","look":"bot-identity","children":[{"node":"icon","value":"bot","look":"view-icon"},{"node":"text","value":{"field":"name"},"look":"bot-name"},{"node":"text","value":{"field":"label"},"look":"bot-badge"}]},
+                {"node":"list","source":"commands","limit":1,"filter":{"field":"type","is":"recommend"},"children":[{"node":"button","action":"open","look":"bot-share","children":[{"node":"icon","value":{"field":"icon"},"look":"view-icon"},{"node":"text","value":{"field":"name"},"look":"window-name"}]}]},
+                {"node":"list","source":"commands","limit":1,"filter":{"field":"type","is":"settings"},"children":[{"node":"button","action":"open","look":"chat-command","children":[{"node":"icon","value":{"field":"icon"},"look":"view-icon"}]}]}
+              ]
+            },
+            {"node":"slot","name":"chat-history"},
+            {"node":"slot","name":"chat-composer"}
+          ]
+        },
+        "chat": {
+          "label": {"$text":"chat"},
+          "look": "view-column",
+          "children": [
+            {
+              "node": "box",
+              "look": "chat-head",
+              "children": [
+                {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"chat-command","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"view-icon"}],"state":"expanded"}],"filter":{"field":"type","is":"directory"}},
+                {"node":"slot","name":"chat-transfer"},
+                {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"chat-command","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"view-icon"}],"state":"expanded"}],"filter":{"field":"type","is":"branches"}},
+                {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"chat-command","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"view-icon"}],"state":"expanded"}],"filter":{"field":"type","is":"system"}},
+                {"node":"slot","name":"chat-statistics","look":"chat-stat"},
+                {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"chat-command","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"view-icon"}],"state":"expanded"}],"filter":{"field":"type","is":"inspector"}}
+              ]
+            },
+            {"node":"slot","name":"chat-details"},
+            {"node":"slot","name":"chat-history"},
+            {"node":"slot","name":"chat-composer"}
+          ]
+        },
+        "window": {
+          "label": {"$text":"title-bar"},
+          "look": "window-head",
+          "children": [
+            {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"window-close","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"window-icon"}]}],"filter":{"field":"type","is":"close"}},
+            {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"window-command","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"window-icon"}]}],"filter":{"field":"type","is":"minimize"}},
+            {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"window-command","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"window-icon"}]}],"filter":{"field":"type","is":"maximize"}},
+            {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"window-command","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"view-icon"}]}],"filter":{"field":"type","is":"dock"}},
+            {"node":"handle","gesture":"move","look":"window-caption","children":[{"node":"text","value":{"field":"name"},"look":"window-name"},{"node":"text","value":"／","look":"window-context","when":{"field":"description"}},{"node":"text","value":{"field":"description"},"look":"window-context","when":{"field":"description"}},{"node":"text","value":{"$text":"unsaved-note"},"look":"window-context","when":{"field":"dirty"}}]},
+            {"node":"slot","name":"window-app-controls"},
+            {"node":"slot","name":"window-menu"}
+          ]
+        },
+        "settings": {"label":{"$text":"settings-navigation"},"children":[{"node":"list","source":"settings","look":"settings-navigation","children":[{"node":"button","look":"settings-tab","action":"open","state":"active","children":[{"node":"text","value":{"field":"name"}},{"node":"text","value":"*","look":"full-role","when":{"field":"dirty"}},{"node":"text","value":{"field":"count"},"look":"full-role","when":{"field":"pending"}}]}]}]},
+        "rail": {
+          "label": {"$text":"agents-and-bots"},
+          "look": "rail",
+          "children": [
+            {"node":"slot","name":"project-management"},
+            {"node":"box","look":"rail-heading","children":[{"node":"text","value":{"$text":"assistants"},"look":"eyebrow"}]},
+            {
+              "node": "list",
+              "source": "entries",
+              "look": "rail-list",
+              "limit": 48,
+              "children": [{"node":"button","action":"open","state":"both","look":"agent-row","children":[{"node":"text","value":{"field":"initial"},"look":"avatar"},{"node":"box","look":"identity","children":[{"node":"box","look":"name-line","children":[{"node":"text","value":{"field":"name"},"look":"agent-name"},{"node":"text","value":"Agent","look":"badge","when":{"field":"type","is":"Agent"}},{"node":"text","value":{"$text":"own-bot"},"look":"badge","when":{"field":"type","is":"自用 Bot"}},{"node":"text","value":{"$text":"external-bot"},"look":"badge-external","when":{"field":"type","is":"外部 Bot"}}]},{"node":"text","value":{"field":"description"},"look":"agent-role"}]}]}],
+              "empty": [{"node":"text","value":{"$text":"no-assistants"},"look":"agent-role"}]
+            }
+          ]
+        },
+        "project": {"label":{"$text":"manage-project-assistants"},"children":[{"node":"list","source":"entries","look":"project-row","limit":2,"children":[{"node":"button","action":"open","state":"expanded","look":"project","when":{"field":"type","is":"project"},"children":[{"node":"icon","value":"project","look":"small-icon"},{"node":"text","value":{"field":"name"},"look":"project-title"},{"node":"icon","value":"switch","look":"small-icon"}]},{"node":"button","action":"open","state":"expanded","look":"project-more","when":{"field":"type","is":"manage"},"children":[{"node":"icon","value":"more","look":"small-icon"}]}]}]},
+        "directory": {
+          "label": {"$text":"conversations"},
+          "look": "directory",
+          "children": [
+            {"node":"box","look":"directory-header","children":[{"node":"box","look":"menu-top","children":[{"node":"text","value":{"field":"name"},"look":"directory-name"},{"node":"button","action":"new-session","look":"command","children":[{"node":"icon","value":"plus","look":"small-icon","when":{"field":"pending","is":false}},{"node":"text","value":{"field":"label"}}]},{"node":"button","action":"dismiss","label":{"$text":"close-conversations"},"look":"dismiss","children":[{"node":"icon","value":"close","look":"small-icon"}]}]},{"node":"text","value":{"field":"description"},"look":"full-role","when":{"field":"description"}}]},
+            {"node":"text","value":{"field":"note"},"look":"muted","when":{"field":"note"}},
+            {"node":"button","action":"retry","label":{"$text":"retry"},"look":"settings-tab","children":[{"node":"text","value":{"$text":"retry"}}]},
+            {
+              "node": "list",
+              "source": "sessions",
+              "look": "session-list",
+              "label": {"$text":"conversation-list"},
+              "children": [
+                {
+                  "node": "box",
+                  "look": "session-row",
+                  "children": [
+                    {"node":"button","action":"open","state":"active","look":"session-button","children":[{"node":"text","value":{"field":"name"},"look":"session-title"},{"node":"text","value":{"field":"description"},"look":"session-meta","when":{"field":"description"}}]},
+                    {"node":"button","action":"pin","label":{"$text":"unpin"},"look":"row-action","when":{"field":"pinned","is":true},"children":[{"node":"icon","value":"pin","look":"small-icon"}]},
+                    {"node":"button","action":"pin","label":{"$text":"pin"},"look":"row-action","when":{"field":"pinned","is":false},"children":[{"node":"icon","value":"pin","look":"small-icon"}]},
+                    {"node":"button","action":"rename","label":{"$text":"rename"},"look":"row-action","children":[{"node":"icon","value":"rename","look":"small-icon"}]},
+                    {"node":"button","action":"delete","label":{"$text":"delete"},"look":"row-action","children":[{"node":"icon","value":"delete","look":"small-icon"}]}
+                  ],
+                  "when": {"field":"editing","is":false}
+                },
+                {"node":"slot","name":"session-editor","when":{"field":"editing","is":true}}
+              ]
+            },
+            {"node":"button","action":"load-more","label":{"$text":"show-earlier"},"look":"settings-tab","children":[{"node":"text","value":{"$text":"show-earlier"}}]}
+          ]
+        },
+        "tasks": {
+          "label": {"$text":"desktop-taskbar"},
+          "look": "dock",
+          "children": [
+            {
+              "node": "menu",
+              "label": {"$text":"apps"},
+              "look": "task-button",
+              "trigger": [{"node":"icon","value":"apps","look":"task-icon"},{"node":"text","value":{"$text":"apps"},"look":"task-label"}],
+              "children": [
+                {"node":"box","look":"menu-top","children":[{"node":"text","value":{"$text":"all-apps"},"look":"heading"},{"node":"button","action":"dismiss","label":{"$text":"close-app-menu"},"look":"dismiss","children":[{"node":"icon","value":"close","look":"small-icon"}]}]},
+                {"node":"search","label":{"$text":"search-apps"},"look":"search"},
+                {"node":"text","value":{"field":"note"},"look":"muted","when":{"field":"pending"}},
+                {
+                  "node": "list",
+                  "source": "applications",
+                  "look": "app-grid",
+                  "label": {"$text":"apps-grid"},
+                  "children": [{"node":"box","look":"app-cell","children":[{"node":"button","action":"open","state":"active","look":"app-tile","children":[{"node":"icon","value":{"field":"icon"},"look":"tile-icon"},{"node":"text","value":{"field":"name"},"look":"tile-label"}]},{"node":"button","action":"pin","label":{"field":"pinLabel"},"look":"app-pin","reveal":"hover","children":[{"node":"icon","value":"pin","look":"small-icon","when":{"field":"pinned","is":false}},{"node":"icon","value":"pin-off","look":"small-icon","when":{"field":"pinned","is":true}}]}]}],
+                  "empty": [{"node":"text","value":{"$text":"no-app-results"},"look":"muted"}]
+                }
+              ],
+              "contentLook": "app-menu"
+            },
+            {"node":"list","source":"windows","look":"task-list","label":{"$text":"open-windows"},"limit":32,"children":[{"node":"button","action":"open","state":"active","look":"task-button","children":[{"node":"icon","value":{"field":"icon"},"look":"task-icon"},{"node":"text","value":{"field":"name"},"look":"task-label"},{"node":"box","look":"running-dot","children":[{"node":"text","value":""}],"when":{"field":"running"}}]}],"filter":{"field":"type","is":"action"}},
+            {"node":"list","source":"windows","look":"project-row","limit":1,"children":[{"node":"button","action":"open","state":"expanded","look":"task-button","children":[{"node":"icon","value":"auxiliary","look":"task-icon"},{"node":"text","value":{"$text":"auxiliary"},"look":"task-label"}]}],"filter":{"field":"type","is":"toggle"}}
+          ]
+        },
+        "shortcuts": {"label":{"$text":"desktop-shortcuts"},"children":[{"node":"list","source":"shortcuts","look":"shortcut-list","label":{"$text":"pinned-apps"},"scene":{"arrange":"desktop-layout","width":84,"height":66,"gap":9,"edit":{"move":"desktop-move","step":64,"data":"shortcut-positions","commit":"write-position","instructions":{"$text":"move-icons"}}},"children":[{"node":"button","action":"open","look":"shortcut-button","children":[{"node":"icon","value":{"field":"icon"},"look":"shortcut-icon"},{"node":"text","value":{"field":"name"},"look":"shortcut-caption"}]}]}]},
+        "auxiliary": {
+          "label": {"$text":"auxiliary"},
+          "look": "aux-chrome",
+          "children": [
+            {"node":"box","look":"aux-heading","children":[{"node":"icon","value":"auxiliary","look":"small-icon"},{"node":"text","value":{"field":"name"},"look":"aux-title"},{"node":"button","action":"undock","label":{"$text":"pop-out"},"look":"row-action","children":[{"node":"icon","value":"popout","look":"small-icon"}]},{"node":"button","action":"dismiss","label":{"$text":"hide-auxiliary"},"look":"row-action","children":[{"node":"icon","value":"close","look":"small-icon"}]}]},
+            {"node":"list","source":"tabs","label":{"$text":"auxiliary-views"},"look":"aux-tabs","children":[{"node":"button","action":"open","label":{"field":"name"},"look":"aux-tab","children":[{"node":"icon","value":{"field":"icon"},"look":"small-icon"},{"node":"text","value":{"field":"name"},"look":"session-title"}],"state":"active"}]}
+          ]
+        },
+        "recent": {
+          "label": {"$text":"recent-conversations"},
+          "look": "recent-panel",
+          "children": [
+            {"node":"box","look":"recent-title","children":[{"node":"icon","value":"chat","look":"small-icon"},{"node":"text","value":{"$text":"recent-conversations"},"emphasis":true}]},
+            {"node":"list","source":"sessions","look":"recent-list","children":[{"node":"button","action":"open","label":{"field":"name"},"look":"recent-item","children":[{"node":"icon","value":{"field":"icon"},"look":"recent-icon"},{"node":"box","look":"recent-details","children":[{"node":"text","value":{"field":"name"},"look":"session-title"},{"node":"text","value":{"field":"description"},"look":"session-meta","when":{"field":"description"}}]}],"state":"active"}],"empty":[{"node":"text","value":{"$text":"no-conversations"},"look":"muted"}]}
+          ]
+        }
+      }
+    },
+    "layoutOptions": [{"id":"icon-size","name":{"$text":"icon-size"},"choices":[{"id":"standard","name":{"$text":"size-standard"}},{"id":"large","name":{"$text":"size-large"},"looks":{"shortcut-icon":{"iconSize":44,"width":54,"minHeight":54},"shortcut-list":{"rowHeight":80}}},{"id":"compact","name":{"$text":"size-small"},"looks":{"shortcut-icon":{"iconSize":26,"width":36,"minHeight":36},"shortcut-list":{"rowHeight":56}}}]},{"id":"icon-spacing","name":{"$text":"desktop-arrangement"},"choices":[{"id":"balanced","name":{"$text":"arrangement-balanced"}},{"id":"dense","name":{"$text":"arrangement-dense"},"looks":{"shortcut-list":{"gap":4,"width":82}}}]}]
+  },
+  "narrow": {
+    "layout": {},
+    "ui": {
+      "looks": {
+        "bottom": {"flow":"row","gap":5,"align":"center","padInline":7,"padBlock":4,"fill":"surface","ink":"textMuted"},
+        "nav-list": {"flow":"row","gap":3,"align":"center"},
+        "nav-button": {"flow":"column","gap":2,"align":"center","width":54,"minHeight":48,"justify":"center","pad":3,"radius":10,"selected":"accentSoft","hover":"hover"},
+        "nav-icon": {"size":20},
+        "nav-label": {"size":11,"lines":1,"textAlign":"center"},
+        "app-rail": {"flow":"row","gap":3,"align":"center","grow":true,"overflow":"x","minHeight":48},
+        "helper": {"size":12,"padInline":6,"lines":1,"ink":"textMuted"},
+        "app-button": {"flow":"column","gap":2,"align":"center","width":49,"minHeight":48,"justify":"center","pad":3,"radius":10,"selected":"accentSoft","hover":"hover"}
+      },
+      "panels": {
+        "sidebar": {"label":{"$text":"project-conversations"},"children":[{"node":"slot","name":"sidebar-toolbar"},{"node":"slot","name":"sidebar-projects"},{"node":"slot","name":"sidebar-lists"},{"node":"slot","name":"sidebar-settings"}]},
+        "bottom": {
+          "label": {"$text":"web-app-navigation"},
+          "look": "bottom",
+          "children": [
+            {"node":"list","source":"navigation","look":"nav-list","limit":4,"children":[{"node":"button","action":"open","label":{"$text":"open-conversations"},"state":"expanded","look":"nav-button","when":{"field":"type","is":"directory"},"children":[{"node":"icon","value":{"field":"icon"},"look":"nav-icon"},{"node":"text","value":{"$text":"conversation-list"},"look":"nav-label"}]}]},
+            {"node":"list","source":"shortcuts","look":"app-rail","label":{"$text":"scrollable-pins"},"children":[{"node":"button","action":"open","state":"active","look":"app-button","children":[{"node":"icon","value":{"field":"icon"},"look":"nav-icon"},{"node":"text","value":{"field":"name"},"look":"nav-label"}]}],"empty":[{"node":"text","value":{"$text":"pins-hint"},"look":"helper"}]},
+            {"node":"list","source":"navigation","look":"nav-list","limit":4,"when":{"field":"active","is":false},"children":[{"node":"button","action":"open","label":{"$text":"open-settings"},"state":"active","look":"nav-button","when":{"field":"type","is":"settings"},"children":[{"node":"icon","value":{"field":"icon"},"look":"nav-icon"},{"node":"text","value":{"$text":"settings"},"look":"nav-label"}]}]},
+            {"node":"list","source":"navigation","look":"nav-list","limit":4,"children":[{"node":"button","action":"open","look":"nav-button","when":{"field":"type","is":"close"},"children":[{"node":"icon","value":{"field":"icon"},"look":"nav-icon"},{"node":"text","value":{"$text":"close"},"look":"nav-label"}]},{"node":"button","action":"open","state":"expanded","look":"nav-button","when":{"field":"type","is":"chat"},"children":[{"node":"icon","value":{"field":"icon"},"look":"nav-icon"},{"node":"text","value":{"$text":"current-conversation"},"look":"nav-label"}]}]}
+          ],
+          "visibility": "always"
+        }
+      }
+    }
+  },
+  "previews": {"wide":"assets/preview-wide.png","narrow":"assets/preview-narrow.png"}
+}

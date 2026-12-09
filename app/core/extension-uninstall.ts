@@ -1,10 +1,16 @@
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { installedPackageIdentity as identity } from "./project-storage-packages.ts";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
 import { pathKey } from "./path-utils.ts";
 import { extensionInstallations } from "./extension-installations.ts";
 import { extensionDataPath } from "../../resources/extension-runtime/extension-data.ts";
 import { removeManagedResource } from "./extension-lifecycle-coordinator.ts";
+import { extensionDependencySlot, reserveExtensionDependencyChanges } from "./extension-dependency-lifecycle.ts";
+import { extensionDependencyStorage } from "./security/sandbox/filesystem-capabilities.ts";
+import { extensionDataStorageSource, extensionDependencyPath } from "./security/sandbox/extension-data-storage.ts";
+import { projectContainers } from "./security/sandbox/project-containers.ts";
+import { resolveContainerImage } from "./security/sandbox/docker.ts";
 import type { ExtensionUninstallPlan, UninstallResourceKind } from "../shared/extension-uninstall.ts";
 
 type UninstallContext = {
@@ -13,35 +19,37 @@ type UninstallContext = {
 };
 const folders = { app: "apps", plugin: "extensions", skill: "skills" } as const;
 
+export class ExtensionUninstallRequestError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = "ExtensionUninstallRequestError";
+    this.statusCode = statusCode;
+  }
+}
+export class ExtensionUninstallConflictError extends ExtensionUninstallRequestError {
+  constructor(message: string) {
+    super(message, 409);
+    this.name = "ExtensionUninstallConflictError";
+  }
+}
+export class ExtensionUninstallSelectionError extends ExtensionUninstallRequestError {}
+
 /** Check every component without following a junction into another owner's data. */
 function assertOwnedPath(owner: string, path: string, optional = false): boolean {
   const segments = relative(resolve(owner), resolve(path)).split(/[\\/]/);
-  if (!segments.length || segments.some(segment => !segment || segment === "..") || /^[A-Za-z]:/.test(segments[0]!)) throw new Error("Invalid extension removal path");
+  if (!segments.length || segments.some(segment => !segment || segment === "..") || /^[A-Za-z]:/.test(segments[0]!)) throw new ExtensionUninstallRequestError("Invalid extension removal path");
   let current = resolve(owner);
   for (let index = 0; index < segments.length; index++) {
     current = join(current, segments[index]!);
     let stat;
     try { stat = lstatSync(current); }
     catch (error) { if (optional && (error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
-    if (stat.isSymbolicLink() || index < segments.length - 1 && !stat.isDirectory()) throw new Error(`Cannot uninstall through a linked path: ${current}`);
+    if (stat.isSymbolicLink() || index < segments.length - 1 && !stat.isDirectory())
+      throw new ExtensionUninstallRequestError("Cannot uninstall through a linked path", 403);
   }
   return true;
-}
-
-function identity(path: string, kind: UninstallResourceKind): { id: string; name: string } {
-  const fallback = lstatSync(path).isDirectory() ? basename(path) : basename(path, extname(path));
-  const manifest = join(path, `${kind}.json`);
-  // Removal must remain possible for an invalid or disabled package. Only its identity is needed.
-  if (kind !== "skill" && existsSync(manifest)) {
-    const stat = lstatSync(manifest);
-    if (stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024) throw new Error("Invalid extension manifest for uninstall");
-    try {
-      const raw = JSON.parse(readFileSync(manifest, "utf8"));
-      const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : fallback;
-      return { id, name: typeof raw.name === "string" && raw.name.trim() ? raw.name : id };
-    } catch { /* A malformed manifest has only the installed directory identity. */ }
-  }
-  return { id: fallback, name: fallback };
 }
 
 function hasOtherInstallation(options: UninstallContext, projectDir: string, id: string, globalData: boolean): boolean {
@@ -54,17 +62,22 @@ function hasOtherInstallation(options: UninstallContext, projectDir: string, id:
 }
 
 export function planExtensionUninstall(options: UninstallContext): ExtensionUninstallPlan {
-  if (!Object.hasOwn(folders, options.kind)) throw new Error("Invalid uninstall resource kind");
+  if (!Object.hasOwn(folders, options.kind)) throw new ExtensionUninstallRequestError("Invalid uninstall resource kind");
   const ownerAgent = resolve(options.agentDir ?? agentDir);
   const targetPath = resolve(options.targetPath);
   const globalRoot = join(ownerAgent, folders[options.kind]);
   const projectRoot = join(resolve(options.projectDir), ".pi", folders[options.kind]);
   const parent = pathKey(dirname(targetPath));
   const scope = parent === pathKey(globalRoot) ? "global" : parent === pathKey(projectRoot) ? "project" : undefined;
-  if (!scope || basename(targetPath).startsWith(".")) throw new Error("Only installed global or project extensions can be uninstalled");
+  if (!scope || basename(targetPath).startsWith(".")) throw new ExtensionUninstallRequestError("Only installed global or project extensions can be uninstalled");
   assertOwnedPath(scope === "global" ? dirname(ownerAgent) : options.projectDir, targetPath);
-  const stat = lstatSync(targetPath);
-  if (!stat.isDirectory() && !(stat.isFile() && (options.kind === "plugin" ? [".ts", ".js"] : options.kind === "skill" ? [".md"] : []).includes(extname(targetPath)))) throw new Error("Invalid installed extension path");
+  let stat;
+  try { stat = lstatSync(targetPath); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new ExtensionUninstallRequestError("Installed extension is unavailable");
+    throw error;
+  }
+  if (!stat.isDirectory() && !(stat.isFile() && (options.kind === "plugin" ? [".ts", ".js"] : options.kind === "skill" ? [".md"] : []).includes(extname(targetPath)))) throw new ExtensionUninstallRequestError("Invalid installed extension path");
   const resource = identity(targetPath, options.kind);
   const dataDirectories: ExtensionUninstallPlan["dataDirectories"] = [];
   const projects = [...new Map([{ path: resolve(options.projectDir) }, ...options.projects].map(project => [pathKey(project.path), project])).values()];
@@ -90,12 +103,39 @@ export async function uninstallExtension(options: UninstallContext & {
   const selected = [...new Set(options.deleteDataPaths ?? [])];
   const validate = () => {
     const current = planExtensionUninstall(options);
-    if (current.resourceId !== options.resourceId || current.scope !== options.scope) throw new Error("Extension installation changed; reopen the uninstall dialog");
-    if (selected.some(path => !current.dataDirectories.some(item => pathKey(item.path) === pathKey(path)))) throw new Error("Data deletion is limited to the listed extension data directories");
+    if (current.resourceId !== options.resourceId || current.scope !== options.scope)
+      throw new ExtensionUninstallConflictError("Extension installation changed; reopen the uninstall dialog");
+    if (selected.some(path => !current.dataDirectories.some(item => pathKey(item.path) === pathKey(path))))
+      throw new ExtensionUninstallSelectionError("Data deletion is limited to the listed extension data directories");
   };
   validate();
   const dataPaths = selected.map(path => plan.dataDirectories.find(item => pathKey(item.path) === pathKey(path))!.path);
+  const projects = plan.scope === "global"
+    ? [...new Map([options.projectDir, ...options.projects.map(project => project.path)].map(path => [pathKey(path), path])).values()]
+    : [options.projectDir];
+  const exclusiveProjects = () => projects.filter(project => !hasOtherInstallation(options, project, plan.resourceId, false));
+  const owningProjects = exclusiveProjects();
+  const dependencyPaths = owningProjects.map(project => extensionDependencyPath(project, plan.resourceId, plan.kind));
+  const validateDependencies = () => {
+    if (exclusiveProjects().length !== owningProjects.length ||
+        owningProjects.some(project => hasOtherInstallation(options, project, plan.resourceId, false)))
+      throw new ExtensionUninstallConflictError("扩展的依赖归属已变更，请重新卸载");
+    for (let i = 0; i < owningProjects.length; i++) assertOwnedPath(owningProjects[i]!, dependencyPaths[i]!, true);
+  };
+  const volumeProjects = owningProjects.filter(project => extensionDependencyStorage(project) === "private-linux-volume");
+  const volumeStore = extensionDataStorageSource(plan.resourceId, plan.kind);
+  const stores = [...dependencyPaths.map(path => extensionDependencySlot(path)),
+    ...volumeProjects.map(project => extensionDependencySlot(volumeStore, project))];
+  const cleanup = volumeProjects.length ? async () => {
+    const image = resolveContainerImage({});
+    if (!image) throw new Error("扩展已卸载；当前未配置隔离镜像，无法回收 Linux 依赖");
+    const results = await Promise.allSettled(volumeProjects.map(project => projectContainers.removeExtensionDependencies(project, plan.resourceId, plan.kind, image)));
+    const errors = results.flatMap(result => result.status === "rejected" ? [String(result.reason)] : []);
+    if (errors.length) throw new Error(errors.join("；"));
+  } : undefined;
   const transaction = await removeManagedResource({ projectDir: options.projectDir, kind: plan.kind, scope: plan.scope,
-    resourceId: plan.resourceId, targetPath: plan.targetPath, dataPaths, validate });
+    resourceId: plan.resourceId, targetPath: plan.targetPath, dataPaths: [...dataPaths, ...dependencyPaths],
+    validate: () => { validate(); validateDependencies(); }, cleanup,
+    reserveRemoval: () => reserveExtensionDependencyChanges(stores) });
   return { plan, transaction };
 }

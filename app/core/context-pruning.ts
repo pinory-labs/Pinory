@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
 import type { ContextPruningStats } from "../shared/context-pruning.ts";
+import { isMcpResultPath } from "./project-temp-layout.ts";
 
 /** Large historical tool output can be shortened only when the full result is reloadable. */
 export const DEFAULT_MIN_TOOL_RESULT_CHARS = 12_000;
@@ -118,7 +119,7 @@ function reloadableArtifactPath(details: unknown): string | undefined {
   const value = details.mcpResultArtifactPath;
   if (typeof value !== "string") return undefined;
   const path = value.trim();
-  return /^\.pi\/tmp\/mcp-results\/mcp-result-[0-9a-f-]{36}\.json$/i.test(path) ? path : undefined;
+  return isMcpResultPath(path) ? path : undefined;
 }
 
 function headTailExcerpt(value: string, maxChars: number): string {

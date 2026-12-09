@@ -3,9 +3,7 @@ dist/
 build/
 .vite/
 reports/
-!reports/
-reports/**
-!reports/2026-10-31-project-container-supervisor-proposal.md
+/.test-output/
 .tmp-*/
 __pycache__/
 *.py[cod]
@@ -15,6 +13,36 @@ userdata/
 docker-data/
 /runtime/
 release/
+
+# Private commercial manuals and planning; never publish either directory.
+/docs/commercial/
+/pinory.system.json
+/docs/planning/
+/development/releasing.md
+/docs/releasing.md
+/development/research/verification/
+/development/research/next-development-plan.md
+/development/research/deepseek-harness-competitive-audit-2026-11-07.md
+/development/research/project-resource-enforcement.md
+/development/research/bot-extension-dependency-assembly.md
+
+# Rebuilt from package locks when preparing the public release tree.
+/resources/apps/*/vendor/
+/resources/extensions/*/vendor/
+
+# Local NAS and release-maintenance scripts may contain private host paths,
+# account names or operator credentials. Keep them available locally, never in Git.
+/scripts/build-image-nas.ps1
+/scripts/build-image.ps1
+/scripts/package-release.ps1
+/scripts/build-image-nas.sh
+/scripts/cleanup-nas-images.sh
+/scripts/deploy-nas.ps1
+/scripts/nas-compose.mjs
+/scripts/nas-runtime.sh
+/scripts/rename-nas-directory.sh
+/scripts/update-nas.ps1
+/tests/maintenance/nas-*
 
 *.log
 *.tmp

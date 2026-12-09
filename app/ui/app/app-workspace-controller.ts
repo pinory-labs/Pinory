@@ -140,7 +140,6 @@ export class AppWorkspaceController {
     this.update({ projectId, apps: [], appError: "", appCatalogError: "", appDetails: null,
       appBusy: false, closeConfirmAppKey: "", openingAppKey: "" });
     this.showLauncher(projectId, this.launcherState(projectId));
-    void this.loadApps();
   };
   dispose = () => {
     if (this.disposed) return;

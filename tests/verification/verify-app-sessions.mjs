@@ -3,7 +3,7 @@ let fetch = globalThis.fetch;
 import { verificationReport, verificationBrowserLaunchOptions } from "./context.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve } from "node:path";
 import { createServer as createSocket } from "node:net";
@@ -20,12 +20,6 @@ const home = join(root, "home"), project = join(root, "project"), reportDir = re
 const executionMode = process.argv.includes("--isolated") ? "project-isolated" : "host-unrestricted";
 const projectId = "app-sessions";
 mkdirSync(home); mkdirSync(project); mkdirSync(reportDir, { recursive: true });
-cpSync(join(workspace, "resources/apps/pinory-files"), join(project, ".pi/apps/pinory-files"), {
-  recursive: true, filter: path => !["node_modules", ".git"].includes(path.split(/[\\/]/).at(-1) ?? "")
-});
-// Built-ins import the installation's framework-neutral SDK beside apps/.
-// Reproduce that installation layout in this disposable project.
-cpSync(join(workspace, "resources/extension-runtime"), join(project, ".pi/extension-runtime"), { recursive: true });
 const packageDir = join(project, ".pi/apps/session-fixture"); mkdirSync(join(packageDir, "ui"), { recursive: true });
 writeFileSync(join(packageDir, "app.json"), JSON.stringify({ id: "session-fixture", name: "会话测试", mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", entry: "runtime.mjs", handler: "handleMcp" } } },
   apps: [{ id: "main", label: "会话测试", icon: "document", entry: "ui/index.html", instanceScope: "project", server: "main", resourceUri: "ui://session-fixture/main.html" }] }));
@@ -56,8 +50,9 @@ const socket = createSocket(); await new Promise(done => socket.listen(0, "127.0
 const origin = `http://127.0.0.1:${port}`, checks = [], errors = [], failedRequests = [], initializedViews = new Set(), openedViews = new Map();
 const appRequests = new Map();
 let resourceListRequests = 0;
-let log = "", browser, page;
-const child = spawn(process.execPath, ["build/server/server.js"], { cwd: workspace, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env,
+let log = "", browser, page, web;
+const source = process.argv.includes("--source");
+const child = spawn(process.execPath, [source ? "app/server/server.ts" : "build/server/server.js"], { cwd: workspace, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env,
   PINORY_HOME: home, PINORY_CACHE_DIR: join(root, "cache"), PINORY_RUNTIME_HOME: join(root, "runtime-home"), PINORY_HOST: "127.0.0.1", PINORY_PORT: String(port), PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1" } });
 child.stdout.on("data", data => { log += data; }); child.stderr.on("data", data => { log += data; });
 const check = name => { checks.push(name); console.log("PASS", name); };
@@ -72,9 +67,18 @@ try {
   const policy = await fetch(origin + "/api/project-runtime-settings", { method: "PATCH", headers: { "content-type": "application/json" },
     body: JSON.stringify({ projectId, approvalMode: "trusted" }) });
   assert.equal(policy.status, 200, await policy.text());
+  let webOrigin = origin;
+  if (source) {
+    process.env.PINORY_PORT = String(port);
+    const vite = await import("vite");
+    const config = { logLevel: "warn", cacheDir: join(root, "vite-cache"), build: { outDir: join(root, "dist") } };
+    await vite.build(config);
+    web = await vite.preview({ ...config, preview: { host: "127.0.0.1", port: 0 } });
+    webOrigin = `http://127.0.0.1:${web.httpServer.address().port}`;
+  }
   const viewport = { width: 1440, height: 1000 };
   browser = await chromium.launch(verificationBrowserLaunchOptions(viewport));
-  page = await browser.newPage({ viewport });
+  page = await browser.newPage({ viewport, locale: "zh-CN" });
   await fetch.addBrowserSession(page.context()); page.setDefaultTimeout(20000);
   page.on("pageerror", error => errors.push(error.message));
   page.on("websocket", socket => {
@@ -136,8 +140,8 @@ try {
     localStorage.setItem("pinory.activeProjectId", projectId);
     const NativeEventSource = window.EventSource;
     window.EventSource = class extends NativeEventSource { constructor(url, options) { const target = new URL(url, location.href); super(origin + target.pathname + target.search, options); } };
-  }, { origin, projectId });
-  await page.goto(origin); await page.locator(".new-button").click();
+  }, { origin: webOrigin, projectId });
+  await page.goto(webOrigin); await page.locator(".new-button").click();
   await page.getByRole("button", { name: "全部", exact: true }).click();
   await page.getByRole("button", { name: "打开 会话测试", exact: true }).click();
   const workspace = page.locator(".workspace");
@@ -242,6 +246,13 @@ try {
   assert.doesNotMatch(JSON.stringify(await history(secondId)), /delayed business result|draft-at-start/);
   check("Fresh App messages use B while the previous operation remains in A");
 
+  const independent = await frame.evaluate(() => window.sessionApp.start("independent App work"));
+  assert.ok(independent.sessionId !== firstId && independent.sessionId !== secondId);
+  await completed(independent.id);
+  assert.equal((await context()).sessionId, secondId);
+  assert.doesNotMatch(JSON.stringify(await history(secondId)), /independent App work/);
+  check("Independent App work stays in the App's own conversation");
+
   const held = await frame.evaluate(() => window.sessionApp.ask("hold-agent"));
   await wait(() => typeof releaseReply === "function", "held model stream");
   const closedCapture = await frame.evaluate(() => window.sessionApp.begin({ selected: "closed-view" }));
@@ -273,7 +284,8 @@ try {
     body: JSON.stringify({ projectId, key: "pinory-files:files", enabled: true, scope: "project" }) });
   assert.equal(enableFiles.status, 200, await enableFiles.text());
   await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("button", { name: "通用", exact: true }).click();
+  await page.getByRole("button", { name: "打开方式", exact: true }).click();
+  await page.getByRole("heading", { name: "默认打开方式", exact: true }).waitFor();
   await page.getByRole("button", { name: "关闭设置", exact: true }).click();
   writeFileSync(join(project, "analysis.txt"), "File context belongs to this operation.");
   // Closing the last App returns to the compact launcher; expand it before
@@ -322,7 +334,9 @@ try {
   throw error;
 }
 finally {
-  releaseReply?.(); await browser?.close(); child.kill();
+  releaseReply?.(); await browser?.close();
+  if (web) await new Promise(done => web.httpServer.close(done));
+  child.kill();
   if (child.exitCode === null) await new Promise(done => { const timeout = setTimeout(done, 3000); child.once("exit", () => { clearTimeout(timeout); done(); }); });
   if (executionMode === "project-isolated") {
     const { projectContainers } = await import("../../app/core/security/sandbox/project-containers.ts");

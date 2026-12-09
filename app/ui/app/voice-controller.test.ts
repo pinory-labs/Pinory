@@ -60,11 +60,11 @@ test("idle initialization, scope reset, and disconnect keep voice status empty",
     const env = environment(t);
     const controller = createVoiceController(options, { onTranscript() {}, onConfigure() {} });
     const disconnect = controller.connect();
-    assert.equal(controller.getSnapshot().statusText, "");
+    assert.equal(controller.getSnapshot().status, "");
     controller.updateOptions({ ...options, projectId: "b" });
-    assert.equal(controller.getSnapshot().statusText, "");
+    assert.equal(controller.getSnapshot().status, "");
     disconnect();
-    assert.equal(controller.getSnapshot().statusText, "");
+    assert.equal(controller.getSnapshot().status, "");
     assert.equal(env.tracks.length, 0);
 });
 test("continuous voice ending because the draft changed leaves no composer status", async (t) => {
@@ -76,7 +76,7 @@ test("continuous voice ending because the draft changed leaves no composer statu
     assert.equal(controller.getSnapshot().isVoiceMode, true);
     controller.updateOptions({ ...options, canAutoSend: false });
     assert.equal(controller.getSnapshot().isVoiceMode, false);
-    assert.equal(controller.getSnapshot().statusText, "");
+    assert.equal(controller.getSnapshot().status, "");
 });
 test("configuration actions do not acquire a microphone or submit speech", async (t) => {
     const env = environment(t);

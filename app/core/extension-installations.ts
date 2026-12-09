@@ -8,13 +8,16 @@ import type { ExtensionKind } from "../shared/extension-runtime.ts";
 export type ExtensionInstallation = { path: string; scope: ExtensionInstallationScope };
 
 /** Both resource kinds use the same installation layers and stable discovery order. */
-export function extensionInstallations(cwd: string, agentDir: string, kind: ExtensionKind): ExtensionInstallation[] {
+export function extensionInstallations(cwd: string, agentDir: string, kind: ExtensionKind, options: { skipInvalidRoot?: boolean } = {}): ExtensionInstallation[] {
   const folder = kind === "app" ? "apps" : "extensions";
   const systemRoot = kind === "app" ? resourceAppsDir : resourceExtensionsDir;
   return ([[systemRoot, "system"], [join(agentDir, folder), "global"], [join(cwd, ".pi", folder), "project"]] as const).flatMap(([root, scope]) => {
     if (!existsSync(root)) return [];
     const stat = lstatSync(root);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Invalid extension installation directory");
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      if (options.skipInvalidRoot) return [];
+      throw new Error("Invalid extension installation directory");
+    }
     return readdirSync(root, { withFileTypes: true })
       .filter(entry => !entry.name.startsWith(".") && !entry.isSymbolicLink()
         && (entry.isDirectory() || kind === "plugin" && entry.isFile() && [".ts", ".js"].includes(extname(entry.name))))

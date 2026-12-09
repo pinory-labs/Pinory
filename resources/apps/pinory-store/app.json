@@ -1,0 +1,10 @@
+{
+  "id": "pinory-store", "name": "Extension Store", "version": "1.0.0",
+
+  "lifecycle": "lazy", "dataScopes": ["project"], "runtimeEntries": [],
+  "serverApis": { "market": { "entry": "./runtime/index.ts", "handler": "handleMarketHttp", "transport": "http" } },
+  "apps": [{ "id": "store", "icon": "store", "entry": "./ui/dist/index.html", "connection": "page",
+    "uiSource": "entry", "instanceScope": "project", "dataScopes": ["project"], "hostCapabilities": { "optional": ["theme"] },
+    "runtime": { "contractVersion": "1.1", "preferred": ["web"], "minimum": "web", "requiredCapabilities": ["viewport", "pauseResume"], "optionalCapabilities": [] },
+    "presentation": { "mobile": "workspace", "browserFullscreen": "never" } }]
+}

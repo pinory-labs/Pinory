@@ -1,3 +1,4 @@
+import { useUiText } from "../app/interface-messages";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import "./app-actions-menu.css";
@@ -10,6 +11,7 @@ export type AppActionsMenuProps = {
 };
 
 export function AppActionsMenu({ busy, dark, onAction }: AppActionsMenuProps) {
+  const text = useUiText();
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -71,8 +73,8 @@ export function AppActionsMenu({ busy, dark, onAction }: AppActionsMenuProps) {
       ref={trigger}
       type="button"
       className="app-nav-action topbar-icon-button"
-      title={busy ? "正在处理应用操作…" : "应用操作"}
-      aria-label="应用操作"
+      title={busy ? text("appOperationPending") : text("appActions")}
+      aria-label={text("appActions")}
       aria-haspopup="menu"
       aria-expanded={open}
       aria-busy={busy}
@@ -81,10 +83,10 @@ export function AppActionsMenu({ busy, dark, onAction }: AppActionsMenuProps) {
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></svg>
     </button>
     {open && createPortal(<div ref={menu} className={`app-actions-popup${dark ? " dark" : ""}`} role="menu" style={position} onKeyDown={onKeyDown}>
-      <button role="menuitem" type="button" disabled={busy} onClick={() => choose("refresh")}>刷新界面</button>
-      <button role="menuitem" type="button" disabled={busy} onClick={() => choose("reload")}>重载应用</button>
-      <button role="menuitem" type="button" onClick={() => choose("details")}>应用信息</button>
-      <button role="menuitem" type="button" onClick={() => choose("install")}>添加到主屏幕</button>
+      <button role="menuitem" type="button" disabled={busy} onClick={() => choose("refresh")}>{text("refreshAppView")}</button>
+      <button role="menuitem" type="button" disabled={busy} onClick={() => choose("reload")}>{text("reloadApp")}</button>
+      <button role="menuitem" type="button" onClick={() => choose("details")}>{text("appDetails")}</button>
+      <button role="menuitem" type="button" onClick={() => choose("install")}>{text("addToHomeScreen")}</button>
     </div>, document.body)}
   </>;
 }

@@ -11,12 +11,15 @@ import { createNetworkMcpClient } from "./mcp-network-client.ts";
 import { createRunnerNetworkMcpConnection } from "./mcp-network-worker.ts";
 import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
 import { modernMcpClient, modernMcpConnection } from "./mcp-modern-client.ts";
+import { piMcpConnection } from "./mcp-connection.ts";
+export { connectMcpConnection } from "./mcp-connection.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { agentDir } from "./paths.ts";
 import { extensionExecutionRequest, prepareExtensionCommand } from "./extension-environment.ts";
 import { ExecutionTimeoutError, withExecutionDeadline } from "./user-wait.ts";
 import { runProjectTask } from "./project-execution-gate.ts";
+import { mcpToolInvocation, stdioMcpStart } from "./mcp-operation.ts";
 
 export type McpCallOptions = {
   timeout?: number;
@@ -44,8 +47,6 @@ export type HostMcpConnection = {
   onerror?: (error: Error) => void;
   onstderr?: (chunk: string) => void;
 };
-
-const identity = { name: "pinory", version: "0.1.0" };
 
 export type McpExecutionOptions = {
   agentDir?: string;
@@ -132,11 +133,7 @@ async function createRawMcpConnection(config: UiMcpServerConfig, extraEnv?: Reco
     const context = currentSecurityContext();
     await (execution?.authorize ?? authorizeExecutionAsync)({
       projectDir,
-      capability: "mcp-invoke",
-      source: "mcp",
-      operation: `tools/call:${name}`,
-      resourceKind: "mcp",
-      resource: config.command ?? config.url ?? "mcp-server",
+      ...mcpToolInvocation(config.command ?? config.url, name),
       sessionId: context ? context.sessionId : execution?.sessionId,
       taskId: context ? context.taskId : execution?.taskId,
       parentRequestId: connectionAuthorization?.request.principal.requestId,
@@ -162,30 +159,11 @@ async function createRawMcpConnection(config: UiMcpServerConfig, extraEnv?: Reco
   const stdioOptions = await createRunnerStdioOptions(config, env, projectDir, execution);
   connectionAuthorization = stdioOptions.authorization;
   if (config.protocolVersion !== "2026-07-28") {
-    const pi = await import("@earendil-works/pi-mcp");
-    const client = new pi.McpClient({ ...identity, capabilities: {}, requestTimeoutMs: config.requestTimeoutMs,
-      protocolVersion: config.protocolVersion as import("@earendil-works/pi-mcp").SupportedProtocolVersion | undefined });
     const transport = new RunnerPiStdioTransport(stdioOptions);
-    const requestOptions = (options?: McpCallOptions) => ({ signal: options?.signal,
-      timeoutMs: options?.maxTotalTimeout ?? options?.timeout, onProgress: options?.onprogress });
-    const connection: HostMcpConnection = {
-      backend: "pi",
-      get pid() { return transport instanceof RunnerPiStdioTransport ? transport.pid : undefined; },
-      async connect() { await client.connect(transport); },
-      async listTools(options) { return await client.listTools(requestOptions(options)) as Tool[]; },
-      async callTool(params, options) {
-        await authorizeToolCall(params.name, options);
-        const result = await client.request<CallToolResult>("tools/call", params, requestOptions(options));
-        return requireCompleteResult(result);
-      },
-      async close() { try { await client.close(); } finally { await transport.close(); } }
-    };
-    if (stdioOptions) stdioOptions.onStderr = (chunk) => connection.onstderr?.(chunk);
-    // Read the managed process' close reason directly. The protocol client's
-    // close callback has no exit metadata and can otherwise mask a Worker
-    // failure as the generic "disconnected" error.
-    transport.onClose(error => connection.onclose?.(error));
-    client.onError((error) => connection.onerror?.(error));
+    const connection = await piMcpConnection(transport, config);
+    const call = connection.callTool.bind(connection);
+    connection.callTool = async (params, options) => { await authorizeToolCall(params.name, options); return call(params, options); };
+    stdioOptions.onStderr = chunk => connection.onstderr?.(chunk);
     return connection;
   }
 
@@ -224,12 +202,7 @@ async function createRunnerStdioOptions(
   };
   let authorization = execution?.authorization ?? await (execution?.authorize ?? authorizeExecutionAsync)({
     projectDir,
-    capability: "mcp-start",
-    source: "mcp",
-    operation: "stdio.start",
-    resourceKind: "command",
-    resource: config.command,
-    command: config.command,
+    ...stdioMcpStart(config.command),
     sessionId: execution?.sessionId,
     taskId: execution?.taskId,
     constraints
@@ -254,6 +227,7 @@ async function createRunnerStdioOptions(
     cwd: launch.cwd,
     env: launch.env,
     readOnlyMounts: launch.readOnlyMounts,
+    dependencyUses: launch.dependencyUses,
     writableMounts: launch.writableMounts,
     authorization,
     constraints: effectiveConstraints,
@@ -263,29 +237,8 @@ async function createRunnerStdioOptions(
   };
 }
 
-function requireCompleteResult(result: unknown): CallToolResult {
-  if (!result || typeof result !== "object") throw new Error("MCP tool returned invalid result");
-  const modern = result as CallToolResult & { resultType?: string };
-  if (modern.resultType && modern.resultType !== "complete") {
-    throw new Error(`MCP ${modern.resultType} requires explicit host support; the operation was not replayed`);
-  }
-  if (!Array.isArray(modern.content)) throw new Error("MCP tool returned invalid content");
-  return modern;
-}
-
 export function isMcpTimeout(error: unknown): boolean {
   return error instanceof ExecutionTimeoutError || error instanceof Error && (error.name === "McpTimeoutError" || ("code" in error && (error.code === -32001 || error.code === "REQUEST_TIMEOUT")));
-}
-
-/** Shared connection deadline starts after execution-environment preparation. */
-export async function connectMcpConnection(connection: HostMcpConnection, timeoutMs: number, message: string): Promise<void> {
-  await connection.prepare?.();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([connection.connect(), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
-    })]);
-  } finally { clearTimeout(timer); }
 }
 
 export function isMcpConnectionClosed(error: unknown): boolean {

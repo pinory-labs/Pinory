@@ -57,6 +57,7 @@ export type PrincipalContext = {
   chain: PrincipalRef[];
   projectId?: string;
   projectPath?: string;
+  agentId?: string;
   sessionId?: string;
   taskId?: string;
   pluginId?: string;
@@ -71,7 +72,7 @@ export type ResourceSelector =
   | { kind: "execution-path"; path: string; access: "read" | "write" }
   | { kind: "command"; executable: string; arguments?: string[]; cwd?: string; shell?: string }
   | { kind: "network"; protocol?: string; host: string; port?: number; direction?: "outbound" | "inbound" }
-  | { kind: "secret"; provider: string; reference?: string; field?: string; origin?: string }
+  | { kind: "secret"; provider: string; reference?: string; field?: string; origin?: string; operationBinding?: string }
   | { kind: "mcp"; server: string; tool?: string; configuration?: string; argumentsHash?: string }
   | { kind: "plugin"; plugin: string; version?: string; fingerprint?: string }
   | { kind: "app"; app: string; version?: string; fingerprint?: string }
@@ -171,6 +172,9 @@ export type SecurityGrant = {
   operation?: string;
   resourceFingerprint?: string;
   principalFingerprint?: string;
+  /** Host-approved, noninteractive credential use for one source Agent. */
+  automaticSecretAgentId?: string;
+  credentialAction?: { definition: import("../../shared/credential-actions.ts").CredentialActionDefinition; secretRef: import("../secret-ref.ts").SecretRef };
 };
 
 export type PolicySnapshot = {

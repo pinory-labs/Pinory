@@ -17,7 +17,14 @@ const { clearSecurityRuntime } = await import("./security/runtime.ts");
 const { openAppConnection, closeAppConnection, getAppConnection, getAppAssetCapability, invalidateAppConnections, reloadAppConnections, reloadAppInstance, beginAppOperation, subscribeApp, appDiagnostics } = await import("./apps/service.ts");
 const { setExtensionLifecycleCoordinator } = await import("./extension-lifecycle-coordinator.ts");
 const { beginExtensionDiagnostic, extensionDiagnostics } = await import("./extension-diagnostics.ts");
-after(async () => { invalidateAppConnections(); await disposeExtensionModules(); clearSecurityRuntime(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); });
+const { closeControlPlane } = await import("./control-plane/index.ts");
+after(async () => {
+  invalidateAppConnections();
+  await disposeExtensionModules();
+  clearSecurityRuntime();
+  closeControlPlane();
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+});
 
 test("an idle local module worker does not prevent its host from exiting", async () => {
   const source = new URL("./extension-local-worker.ts", import.meta.url).href;
@@ -100,7 +107,8 @@ test("an abandoned handler ignoring abort is terminated and the project can open
     entry: f.entry, handler: "read", mode: "json", context: { projectDir: f.projectDir, signal: controller.signal } }, { hang: true });
   const rejected = assert.rejects(pending, /取消|aborted|closed/);
   const { existsSync } = await import("node:fs");
-  await waitUntil(async () => existsSync(entered));
+  // This waits for the fixture's Worker startup, not for cancellation of the handler.
+  await waitUntil(async () => existsSync(entered), 10_000);
   const old = extensionModuleStatus(f.packagePath).instances[0]!.id;
   closeAppConnection(opened.token); controller.abort(); await rejected;
   await waitUntil(async () => extensionModuleStatus(f.packagePath).instances.length === 0, 15_000);

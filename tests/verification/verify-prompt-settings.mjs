@@ -37,7 +37,7 @@ writeFileSync(join(home, ".pi/settings.json"), JSON.stringify({ plugins: { entri
 
 let origin;
 try {
-  for (const item of ["resources", "docs", "package.json", "README.md"]) cpSync(join(source, item), join(release, item), {
+  for (const item of ["resources", "docs/public", "package.json", "README.md"]) cpSync(join(source, item), join(release, item), {
     recursive: true, filter: path => !["vendor", "node_modules", ".pi"].includes(basename(path))
   });
   symlinkSync(join(source, "node_modules"), join(release, "node_modules"), process.platform === "win32" ? "junction" : "dir");
@@ -61,7 +61,7 @@ try {
   fetch = await ownerClient(origin);
   browser = await chromium.launch({ headless: true, executablePath: verificationBrowserExecutable() });
   async function visit(options = {}, mobile = false) {
-    const context = await browser.newContext(options);
+    const context = await browser.newContext({ ...options, locale: "zh-CN" });
   await fetch.addBrowserSession(context);
     page = await context.newPage();
     page.on("pageerror", error => errors.push(error.message));

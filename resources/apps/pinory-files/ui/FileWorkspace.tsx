@@ -1,3 +1,4 @@
+import { language, text } from "./language";
 import {
 compareStructural,
 observable,
@@ -18,6 +19,8 @@ import {
 createProjectEntry,
 deleteProjectEntries,
 fetchProjectDirectory,
+fileListPageSize,
+invalidateDirectoryCache,
 moveProjectEntries,
 moveProjectEntry,
 normalizeProjectPath,
@@ -103,6 +106,7 @@ function createFileWorkspaceController(
   const ui = observable(
     {
       currentPath: ".",
+      site: null as {path:string;entries:string[];entry:string}|null,
       showPathInput: false,
       pathInput: "",
       locations: [] as Location[],
@@ -151,7 +155,7 @@ function createFileWorkspaceController(
       const groups=new Map<string,{id:string;name:string;locations:Location[]}>();
       for(const location of ui.locations){
         const id=location.originId??'local';let group=groups.get(id);
-        if(!group){group={id,name:location.originName?location.originName+(location.protocol?'（'+location.protocol+'）':'的共享'):'',locations:[]};groups.set(id,group);}
+        if(!group){group={id,name:location.originName?location.protocol?text("locationProtocol",{name:location.originName,protocol:location.protocol}):text("sharedBy",{name:location.originName}):'',locations:[]};groups.set(id,group);}
         group.locations.push(location);
       }
       return [...groups.values()];
@@ -174,7 +178,7 @@ function createFileWorkspaceController(
         : (derived.activeLocation?.path ?? ".");
     },
     get locationName() {
-      return derived.activeLocation?.name ?? "服务器位置";
+      return derived.activeLocation?.name ?? text("serverLocation");
     },
     get atLocationRoot() {
       return Boolean(
@@ -208,7 +212,7 @@ function createFileWorkspaceController(
         props.projectPath
           .replace(/[\\/]+$/, "")
           .split(/[\\/]/)
-          .pop() || "项目"
+          .pop() || text("project")
       );
     },
     get breadcrumbs() {
@@ -265,10 +269,10 @@ function createFileWorkspaceController(
     },
     get operationTitle() {
       return {
-        "new-file": "新建文件",
-        "new-folder": "新建文件夹",
-        rename: "重命名",
-        move: "移动到",
+        "new-file": text("newFile"),
+        "new-folder": text("newFolder"),
+        rename: text("rename"),
+        move: text("moveTo"),
       }[ui.operation?.kind ?? "new-file"];
     },
   });
@@ -282,7 +286,7 @@ function createFileWorkspaceController(
   }
   const navigationStorage = () => `pinory.files.locations:${props.projectId}`;
   let locationRequestSeq=0;
-  async function loadLocations() {
+  async function loadLocations(reconcileCurrent = true) {
     const project = props.projectId,requestId=++locationRequestSeq;
     try {
       const result = await filesClient().fileLocations();
@@ -291,15 +295,15 @@ function createFileWorkspaceController(
           (location) => !location.id.startsWith("data-"),
         );
         const current=parseSharedFileReference(ui.currentPath);
-        if(current&&!ui.locations.some(location=>parseSharedFileReference(location.path)?.id===current.id)){
+        if(reconcileCurrent&&current&&!ui.locations.some(location=>parseSharedFileReference(location.path)?.id===current.id)){
           ui.recentPaths=ui.recentPaths.filter(path=>parseSharedFileReference(path)?.id!==current.id);
           const fallback=ui.locations.find(location=>location.id==='project');
           if(fallback)await openDirectory(fallback.path);
-          else{directoryRequestSeq++;ui.currentPath='.';ui.page=null;ui.entries=[];ui.nextCursor=undefined;ui.error='此来源已断开';ui.loading=false;}
+          else{directoryRequestSeq++;ui.currentPath='.';ui.page=null;ui.entries=[];ui.nextCursor=undefined;ui.error=text("sourceDisconnected");ui.loading=false;}
         }
       }
     } catch (cause) {
-      if(project===props.projectId&&requestId===locationRequestSeq)ui.error = String(cause);
+      if(reconcileCurrent&&project===props.projectId&&requestId===locationRequestSeq)ui.error = String(cause);
     }
   }
   async function openLocation(location: Location) {
@@ -396,8 +400,7 @@ function createFileWorkspaceController(
   );
   async function restoreLocation() {
     const project = props.projectId;
-    await loadLocations();
-    if (project !== props.projectId) return;
+    const locations = loadLocations(false);
     try {
       const saved = JSON.parse(
         localStorage.getItem(navigationStorage()) ?? "[]",
@@ -412,19 +415,20 @@ function createFileWorkspaceController(
       await openInitialEntry();
       return;
     }
+    const recent = ui.recentPaths[0], first = recent ?? ".";
+    const opening = openDirectory(first);
+    const requestId = directoryRequestSeq;
+    await opening;
+    if (project !== props.projectId || requestId !== directoryRequestSeq || !ui.error) return;
+    await locations;
+    if (project !== props.projectId || requestId !== directoryRequestSeq || !ui.error) return;
+    if (recent !== undefined)
+      ui.recentPaths = ui.recentPaths.filter((path) => path !== recent);
     const fallback =
       ui.locations.find((location) => location.id === "project")?.path ??
       ui.locations.find((location) => location.type === "folder")?.path;
-    const recent = ui.recentPaths[0];
-    if (recent === undefined && fallback === undefined) {
-      ui.error ||= "没有可浏览的位置，请在权限设置中开启文件访问。";
-      return;
-    }
-    await openDirectory(recent ?? fallback!);
-    if (ui.error && recent !== undefined) {
-      ui.recentPaths = ui.recentPaths.filter((path) => path !== recent);
-      if (fallback !== undefined) await openDirectory(fallback);
-    }
+    if (fallback !== undefined && normalizeProjectPath(fallback) !== normalizeProjectPath(first))
+      await openDirectory(fallback);
   }
   disposers.push(
     reaction(
@@ -436,7 +440,7 @@ function createFileWorkspaceController(
   disposers.push(
     reaction(
       () => props.refreshKey,
-      () => void refreshAll(),
+      () => void refreshFromSource(),
       { equals: compareStructural },
     ),
   );
@@ -501,7 +505,7 @@ function createFileWorkspaceController(
         projectId,
         path,
         showHidden: ui.showHidden,
-        limit: 300,
+        limit: fileListPageSize,
       });
       if (requestId !== directoryRequestSeq || projectId !== props.projectId)
         return;
@@ -537,6 +541,10 @@ function createFileWorkspaceController(
     if (derived.searchActive) await runSearch();
     else await openDirectory(ui.currentPath);
   }
+  async function refreshFromSource() {
+    invalidateDirectoryCache();
+    await refreshAll();
+  }
   async function loadMore() {
     if (!ui.nextCursor) return;
     const projectId = props.projectId;
@@ -548,7 +556,7 @@ function createFileWorkspaceController(
       path,
       cursor,
       showHidden: ui.showHidden,
-      limit: 300,
+      limit: fileListPageSize,
     });
     if (
       projectId !== props.projectId ||
@@ -564,6 +572,16 @@ function createFileWorkspaceController(
     }
   }
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
+  function selectSite(entry:ProjectFile) {
+    clearTimeout(previewTimer);
+    const path=normalizeProjectPath(entry.path), entries:string[]=[];
+    let dir=projectParentPath(path), suffix=entry.name;
+    while(dir!==projectParentPath(dir) || dir===".") {
+      entries.push(suffix); if(dir===".")break;
+      suffix=dir.split("/").at(-1)+"/"+suffix; dir=projectParentPath(dir);
+    }
+    if(entries.length)ui.site={path,entries,entry:entries[0]!};
+  }
   function selectEntry(entry: ProjectFile, event?: MouseEvent) {
     clearTimeout(previewTimer);
     const modifier = Boolean(event?.ctrlKey || event?.metaKey);
@@ -591,7 +609,9 @@ function createFileWorkspaceController(
     ui.selectedPath = entry.path;
     ui.selectionAnchorPath = entry.path;
     if (event && !modifier && !event.shiftKey) {
-      if (window.matchMedia("(hover: none)").matches) void openEntry(entry);
+      if (window.matchMedia("(hover: none)").matches) {
+        if(hasDetachedPreview(entry))props.onPreview?.(entry);else void openEntry(entry);
+      }
       else if (entry.type !== "folder")
         previewTimer = setTimeout(() => props.onPreview?.(entry), 220);
     }
@@ -698,7 +718,7 @@ function createFileWorkspaceController(
         });
       } else if (pending.kind === "rename") {
         const sourcePath = pending.sourcePaths[0];
-        if (!sourcePath) throw new Error("未选择文件");
+        if (!sourcePath) throw new Error(text("noSelection"));
         await moveProjectEntry({
           projectId: props.projectId,
           sourcePath,
@@ -706,7 +726,7 @@ function createFileWorkspaceController(
           name: pending.name,
         });
       } else {
-        if (pending.sourcePaths.length === 0) throw new Error("未选择文件");
+        if (pending.sourcePaths.length === 0) throw new Error(text("noSelection"));
         if (pending.sourcePaths.length === 1) {
           await moveProjectEntry({
             projectId: props.projectId,
@@ -722,7 +742,7 @@ function createFileWorkspaceController(
         }
       }
       ui.operation = null;
-      await changed("文件操作已完成。");
+      await changed(text("operationDone"));
     } catch (cause) {
       pending.error = cause instanceof Error ? cause.message : String(cause);
       pending.busy = false;
@@ -748,16 +768,16 @@ function createFileWorkspaceController(
         selected.map((entry) => entry.path),
       );
       ui.pendingDeleteEntries = [];
-      await changed(`已删除 ${selected.length} 项。`);
+      await changed(text("itemsDeleted", { v1: String(selected.length) }));
     } catch (cause) {
-      ui.deleteError = `删除失败：${cause instanceof Error ? cause.message : String(cause)}`;
+      ui.deleteError = text("deleteFailed", { v1: String(cause instanceof Error ? cause.message : String(cause)) });
     } finally {
       ui.deleting = false;
     }
   }
   async function referenceSelectedEntries() {
     for (const entry of derived.selectedEntries) props.onReference?.(entry);
-    ui.status = `已引用 ${derived.selectedEntries.length} 项。`;
+    ui.status = text("itemsReferenced", { v1: String(derived.selectedEntries.length) });
   }
   async function handleUploadInput(event: Event) {
     const input = event.target;
@@ -771,8 +791,8 @@ function createFileWorkspaceController(
     if (!derived.canUpload) {
       reportUploadStatus(
         ui.page?.canWrite === false
-          ? "当前目录为只读，无法上传文件。"
-          : "当前目录暂不可上传，请等待目录加载或文件操作完成。",
+          ? text("readOnlyUpload")
+          : text("busyUpload"),
         true,
       );
       return;
@@ -780,18 +800,18 @@ function createFileWorkspaceController(
     const projectId = props.projectId,
       directory = ui.currentPath;
     ui.uploading = true;
-    reportUploadStatus(`正在上传 ${files.length} 个文件…`);
+    reportUploadStatus(text("uploadingFiles", { v1: String(files.length) }));
     let uploaded = 0;
     try {
       for (const file of files) {
         await uploadProjectFile(projectId, directory, file);
         uploaded++;
       }
-      await changed(`已上传 ${uploaded} 个文件。`);
+      await changed(text("uploadedFiles", { v1: String(uploaded) }));
       reportUploadStatus(ui.status);
     } catch (cause) {
       reportUploadStatus(
-        `${uploaded ? `已上传 ${uploaded} 个文件；` : ""}上传失败：${cause instanceof Error ? cause.message : String(cause)}`,
+        text("uploadFailed", { v1: String(uploaded ? text("partiallyUploaded", { v1: String(uploaded) }) : ""), v2: String(cause instanceof Error ? cause.message : String(cause)) }),
         true,
       );
       if (uploaded > 0) {
@@ -822,7 +842,7 @@ function createFileWorkspaceController(
         ).replace(/\\/g, "/")
       : selected.path;
     await navigator.clipboard.writeText(value);
-    ui.status = absolute ? "已复制绝对路径。" : "已复制相对路径。";
+    ui.status = absolute ? text("absolutePathCopied") : text("relativePathCopied");
   }
   function downloadUrl(entry: ProjectFile) {
     return fileUrl("download", { path: entry.path });
@@ -864,7 +884,7 @@ function createFileWorkspaceController(
     const date = new Date(value);
     return Number.isNaN(date.getTime())
       ? ""
-      : new Intl.DateTimeFormat("zh-CN", {
+      : new Intl.DateTimeFormat(language.current(), {
           month: "2-digit",
           day: "2-digit",
           hour: "2-digit",
@@ -915,7 +935,7 @@ function createFileWorkspaceController(
   };
   return {
     api: {
-      refresh: refreshAll,
+      refresh: refreshFromSource,
       uploadFiles,
       get canUpload() {
         return derived.canUpload;
@@ -928,7 +948,7 @@ function createFileWorkspaceController(
           path || props.projectPath,
           props.projectPath,
         );
-        if (link.kind !== "file") throw new Error("目录路径无效");
+        if (link.kind !== "file") throw new Error(text("invalidFolderPath"));
         await openDirectory(link.path);
         if (ui.error || ui.currentPath !== link.path)
           throw new Error(ui.error || "Navigation not applied");
@@ -953,8 +973,8 @@ function createFileWorkspaceController(
             <button
               ref={refs.navigationTrigger}
               type="button"
-              title="浏览位置与文件夹"
-              aria-label="浏览位置与文件夹"
+              title={text("browseLocations")}
+              aria-label={text("browseLocations")}
               aria-expanded={ui.navigationOpen}
               aria-controls="file-location-navigation"
               className={appClasses(
@@ -973,8 +993,8 @@ function createFileWorkspaceController(
             </button>
             <button
               type="button"
-              title="返回上一级"
-              aria-label="返回上一级"
+              title={text("goToParent")}
+              aria-label={text("goToParent")}
               disabled={!derived.canGoBack || ui.loading}
               className={appClasses("file-toolbar-button")}
               onClick={() => {
@@ -989,7 +1009,7 @@ function createFileWorkspaceController(
             </button>
             <nav
               ref={refs.breadcrumbsElement}
-              aria-label="当前目录"
+              aria-label={text("currentFolder")}
               className={appClasses("file-breadcrumbs")}
             >
               {derived.activeLocation ? (
@@ -1032,7 +1052,7 @@ function createFileWorkspaceController(
             </nav>
             <button
               type="button"
-              title="输入服务器目录路径"
+              title={text("enterServerPath")}
               aria-expanded={ui.showPathInput}
               className={appClasses("file-toolbar-button")}
               onClick={() => {
@@ -1041,7 +1061,7 @@ function createFileWorkspaceController(
                 })();
               }}
             >
-              {"路径"}
+              {text("path")}
             </button>
           </header>
           {ui.showPathInput ? (
@@ -1056,8 +1076,8 @@ function createFileWorkspaceController(
             >
               <input
                 value={ui.pathInput ?? ""}
-                aria-label="服务器目录路径"
-                placeholder="项目相对目录或服务器绝对目录"
+                aria-label={text("serverFolderPath")}
+                placeholder={text("pathHint")}
                 onChange={(event) => {
                   (() => {
                     ui.pathInput = event.currentTarget
@@ -1066,15 +1086,15 @@ function createFileWorkspaceController(
                 }}
               />
               <button type="submit" disabled={ui.loading}>
-                {"前往"}
+                {text("go")}
               </button>
             </form>
           ) : null}
           <div className={appClasses("file-workspace-toolbar")}>
             <button
               type="button"
-              title={ui.page?.operations?.createFile === false ? '此来源暂不支持受管新建文件' : '新建文件'}
-              aria-label="新建文件"
+              title={ui.page?.operations?.createFile === false ? text("managedCreateUnsupported") : text("newFile")}
+              aria-label={text("newFile")}
               disabled={ui.page?.canWrite === false || ui.page?.operations?.createFile === false}
               className={appClasses("file-toolbar-button")}
               onClick={() => {
@@ -1090,8 +1110,8 @@ function createFileWorkspaceController(
             </button>
             <button
               type="button"
-              title="新建文件夹"
-              aria-label="新建文件夹"
+              title={text("newFolder")}
+              aria-label={text("newFolder")}
               disabled={ui.page?.canWrite === false}
               className={appClasses("file-toolbar-button")}
               onClick={() => {
@@ -1107,8 +1127,8 @@ function createFileWorkspaceController(
             </button>
             <button
               type="button"
-              title={ui.page?.operations?.upload === false ? '此来源暂不支持受管上传' : '上传到当前目录'}
-              aria-label="上传到当前目录"
+              title={ui.page?.operations?.upload === false ? text("managedUploadUnsupported") : text("uploadHere")}
+              aria-label={text("uploadHere")}
               disabled={!derived.canUpload}
               className={appClasses("file-toolbar-button")}
               onClick={() => {
@@ -1135,13 +1155,13 @@ function createFileWorkspaceController(
             />
             <button
               type="button"
-              title="刷新当前目录"
-              aria-label="刷新当前目录"
+              title={text("refreshFolder")}
+              aria-label={text("refreshFolder")}
               disabled={ui.loading}
               className={appClasses("file-toolbar-button")}
               onClick={() => {
                 (() => {
-                  void refreshAll();
+                  void refreshFromSource();
                 })();
               }}
             >
@@ -1153,8 +1173,8 @@ function createFileWorkspaceController(
             </button>
             <button
               type="button"
-              title="显示隐藏文件"
-              aria-label="显示隐藏文件"
+              title={text("showHidden")}
+              aria-label={text("showHidden")}
               className={appClasses("file-toolbar-button", {
                 active: ui.showHidden,
               })}
@@ -1185,10 +1205,10 @@ function createFileWorkspaceController(
               <input
                 value={ui.searchQuery ?? ""}
                 type="search"
-                placeholder="搜索文件"
-                aria-label="搜索文件"
-                disabled={ui.page?.operations?.search === false}
-                title={ui.page?.operations?.search === false ? '此来源不执行远端递归搜索' : undefined}
+                placeholder={text("searchFiles")}
+                aria-label={text("searchFiles")}
+                disabled={!ui.page || ui.loading || ui.page.operations?.search === false}
+                title={ui.page?.operations?.search === false ? text("remoteSearchUnsupported") : undefined}
                 onChange={(event) => {
                   (() => {
                     ui.searchQuery = event.currentTarget
@@ -1199,8 +1219,8 @@ function createFileWorkspaceController(
               {ui.searchQuery ? (
                 <button
                   type="button"
-                  title="清除搜索"
-                  aria-label="清除搜索"
+                  title={text("clearSearch")}
+                  aria-label={text("clearSearch")}
                   onClick={() => {
                     (() => {
                       clearSearch();
@@ -1217,14 +1237,12 @@ function createFileWorkspaceController(
             {derived.selectedEntries.length > 0 ? (
               <>
                 <span className={appClasses("file-selection-summary")}>
-                  {"已选 "}
-                  {derived.selectedEntries.length}
-                  {" 项"}
+                  {text("selectionCount", { count: derived.selectedEntries.length })}
                 </span>
                 <button
                   type="button"
-                  title="加入引用"
-                  aria-label="加入引用"
+                  title={text("addReference")}
+                  aria-label={text("addReference")}
                   className={appClasses("file-toolbar-button")}
                   onClick={() => {
                     (() => {
@@ -1241,8 +1259,8 @@ function createFileWorkspaceController(
                   <a
                     href={downloadUrl(derived.selectedEntry)}
                     download={true}
-                    title="下载"
-                    aria-label="下载"
+                    title={text("download")}
+                    aria-label={text("download")}
                     className={appClasses("file-toolbar-button")}
                   >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -1255,8 +1273,8 @@ function createFileWorkspaceController(
                 derived.selectedEntry?.canWrite !== false ? (
                   <button
                     type="button"
-                    title="重命名"
-                    aria-label="重命名"
+                    title={text("rename")}
+                    aria-label={text("rename")}
                     className={appClasses("file-toolbar-button")}
                     onClick={() => {
                       (() => {
@@ -1275,8 +1293,8 @@ function createFileWorkspaceController(
                 ) ? (
                   <button
                     type="button"
-                    title="移动"
-                    aria-label="移动"
+                    title={text("move")}
+                    aria-label={text("move")}
                     className={appClasses("file-toolbar-button")}
                     onClick={() => {
                       (() => {
@@ -1293,8 +1311,8 @@ function createFileWorkspaceController(
                 {derived.selectedEntries.length === 1 ? (
                   <button
                     type="button"
-                    title="复制相对路径"
-                    aria-label="复制相对路径"
+                    title={text("copyRelativePath")}
+                    aria-label={text("copyRelativePath")}
                     className={appClasses("file-toolbar-button")}
                     onClick={() => {
                       (() => {
@@ -1311,8 +1329,8 @@ function createFileWorkspaceController(
                 {derived.selectedEntries.every((entry) => entry.canDelete) ? (
                   <button
                     type="button"
-                    title="删除所选项目"
-                    aria-label="删除所选项目"
+                    title={text("deleteSelection")}
+                    aria-label={text("deleteSelection")}
                     className={appClasses("file-toolbar-button danger")}
                     onClick={() => {
                       (() => {
@@ -1327,8 +1345,8 @@ function createFileWorkspaceController(
                 ) : null}
                 <button
                   type="button"
-                  title="清除选择"
-                  aria-label="清除选择"
+                  title={text("clearSelection")}
+                  aria-label={text("clearSelection")}
                   className={appClasses("file-toolbar-button")}
                   onClick={() => {
                     (() => {
@@ -1348,7 +1366,7 @@ function createFileWorkspaceController(
               <button
                 type="button"
                 tabIndex={-1}
-                aria-label="收起位置导航"
+                aria-label={text("collapseLocations")}
                 className={appClasses("file-navigation-backdrop")}
                 onClick={() => {
                   (() => {
@@ -1366,7 +1384,7 @@ function createFileWorkspaceController(
               aria-modal={
                 ui.compactNavigation && ui.navigationOpen ? true : undefined
               }
-              aria-label="位置与文件夹"
+              aria-label={text("locationsAndFolders")}
               className={appClasses("file-folder-pane")}
               onKeyDown={(event) => {
                 (() => {
@@ -1375,10 +1393,10 @@ function createFileWorkspaceController(
               }}
             >
               <header className={appClasses("file-navigation-heading")}>
-                <strong>{"位置"}</strong>
+                <strong>{text("locations")}</strong>
                 <button
                   type="button"
-                  aria-label="收起位置导航"
+                  aria-label={text("collapseLocations")}
                   className={appClasses(
                     "file-toolbar-button file-navigation-close",
                   )}
@@ -1392,7 +1410,7 @@ function createFileWorkspaceController(
                 </button>
               </header>
               <nav
-                aria-label="文件位置"
+                aria-label={text("fileLocations")}
                 className={appClasses("file-location-links")}
               >
                 {derived.locationGroups.map(group=><section key={group.id} className={appClasses('file-source-section')}>
@@ -1433,10 +1451,10 @@ function createFileWorkspaceController(
                       </svg>
                       <span>{location.name}</span>
                       {location.access === "read" ? (
-                        <svg className="file-location-lock" viewBox="0 0 24 24" role="img" aria-label="只读"><rect x="6" y="10" width="12" height="10" rx="2"/><path d="M9 10V7a3 3 0 0 1 6 0v3"/></svg>
+                        <svg className="file-location-lock" viewBox="0 0 24 24" role="img" aria-label={text("readOnly")}><rect x="6" y="10" width="12" height="10" rx="2"/><path d="M9 10V7a3 3 0 0 1 6 0v3"/></svg>
                       ) : null}
                     </button>
-                    {derived.activeLocation?.id === location.id ? (
+                    {ui.page && derived.activeLocation?.id === location.id ? (
                       <ProjectDirectoryTree
                         rootPath={derived.activeRoot}
                         projectId={props.projectId}
@@ -1456,7 +1474,7 @@ function createFileWorkspaceController(
                 {!derived.activeLocation && ui.page ? (
                   <section className={appClasses("file-location-group")}>
                     <strong className={appClasses("file-navigation-caption")}>
-                      {"当前服务器目录"}
+                      {text("currentServerFolder")}
                     </strong>
                     <ProjectDirectoryTree
                       rootPath={ui.currentPath}
@@ -1476,7 +1494,7 @@ function createFileWorkspaceController(
               </nav>
               {ui.recentPaths.length ? (
                 <details className={appClasses("file-recent-locations")}>
-                  <summary>{"最近访问"}</summary>
+                  <summary>{text("recentLocations")}</summary>
                   {(ui.recentPaths ?? []).map((recent) => (
                     <button
                       key={recent}
@@ -1502,9 +1520,9 @@ function createFileWorkspaceController(
                   })();
                 }}
               >
-                {"管理共享位置…"}
+                {text("manageSharedLocations")}
               </button>
-              <button type="button" className="file-manage-locations" onClick={()=>{closeNavigation();props.onConnectServer?.();}}>连接服务器…</button>
+              <button type="button" className="file-manage-locations" onClick={()=>{closeNavigation();props.onConnectServer?.();}}>{text("connectServerAction")}</button>
               </div>
             </aside>
             <section className={appClasses("file-list-pane")}>
@@ -1518,21 +1536,21 @@ function createFileWorkspaceController(
                         derived.someEntriesSelected &&
                         !derived.allEntriesSelected;
                   }}
-                  aria-label="选择当前列表"
+                  aria-label={text("selectListedItems")}
                   onChange={() => {
                     (() => {
                       toggleSelectAll();
                     })();
                   }}
                 />
-                <span>{"名称"}</span>
-                <span>{"大小"}</span>
-                <span>{"修改时间"}</span>
+                <span>{text("name")}</span>
+                <span>{text("size")}</span>
+                <span>{text("modifiedAt")}</span>
                 <span />
               </div>
               {ui.loading || ui.searching ? (
                 <div className={appClasses("file-workspace-status")}>
-                  {"加载中..."}
+                  {text("loadingList")}
                 </div>
               ) : ui.error ? (
                 <div className={appClasses("file-workspace-status error")}>
@@ -1540,13 +1558,13 @@ function createFileWorkspaceController(
                 </div>
               ) : derived.displayEntries.length === 0 ? (
                 <div className={appClasses("file-workspace-status")}>
-                  {"目录为空"}
+                  {text("emptyFolder")}
                 </div>
               ) : (
                 <div
                   role="listbox"
                   aria-label={
-                    derived.searchActive ? "搜索结果" : "当前目录文件"
+                    derived.searchActive ? text("searchResults") : text("folderItems")
                   }
                   tabIndex={0}
                   className={appClasses("file-list")}
@@ -1598,7 +1616,7 @@ function createFileWorkspaceController(
                       <input
                         type="checkbox"
                         checked={ui.selectedPaths.has(entry.path)}
-                        aria-label={`选择 ${entry.name}`}
+                        aria-label={text("selectEntry", { v1: String(entry.name) })}
                         onClick={(event) => {
                           (() => {
                             event.stopPropagation();
@@ -1652,12 +1670,13 @@ function createFileWorkspaceController(
                       </span>
                       <span>{formatModifiedAt(entry.modifiedAt)}</span>
                       <span className={appClasses("file-list-row-actions")}>
+                        {entry.type==="file" && /\.html?$/i.test(entry.name) && !/^pinory-(?:data|share):/i.test(entry.path) && <button type="button" className={appClasses("file-row-action")} title={text("previewSite")} aria-label={text("previewSite")} onClick={event=>{event.stopPropagation();selectSite(entry);}}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg></button>}
                         {entry.type === "file" ? (
                           <a
                             href={downloadUrl(entry)}
                             download={entry.name}
-                            title="下载"
-                            aria-label="下载"
+                            title={text("download")}
+                            aria-label={text("download")}
                             className={appClasses("file-row-action")}
                             onClick={(event) => {
                               (() => {
@@ -1674,8 +1693,8 @@ function createFileWorkspaceController(
                         {entry.type === "file" ? (
                           <button
                             type="button"
-                            title="加入引用"
-                            aria-label="加入引用"
+                            title={text("addReference")}
+                            aria-label={text("addReference")}
                             className={appClasses("file-row-action")}
                             onClick={(event) => {
                               (() => {
@@ -1693,8 +1712,8 @@ function createFileWorkspaceController(
                         {entry.canWrite !== false ? (
                           <button
                             type="button"
-                            title="重命名"
-                            aria-label="重命名"
+                            title={text("rename")}
+                            aria-label={text("rename")}
                             className={appClasses("file-row-action")}
                             onClick={(event) => {
                               (() => {
@@ -1713,8 +1732,8 @@ function createFileWorkspaceController(
                         {entry.canDelete ? (
                           <button
                             type="button"
-                            title="删除"
-                            aria-label="删除"
+                            title={text("delete")}
+                            aria-label={text("delete")}
                             onClick={(event) => {
                               (() => {
                                 event.stopPropagation();
@@ -1740,7 +1759,7 @@ function createFileWorkspaceController(
                         })();
                       }}
                     >
-                      {"加载更多"}
+                      {text("loadMore")}
                     </button>
                   ) : null}
                 </div>
@@ -1748,9 +1767,10 @@ function createFileWorkspaceController(
             </section>
           </div>
           <footer className={appClasses("file-workspace-footer")}>
-            <span>{ui.status || `${derived.displayEntries.length} 项`}</span>
-            {ui.searchResult?.truncated ? <span>{"结果已截断"}</span> : null}
+            <span>{ui.status || text("itemCount", { v1: String(derived.displayEntries.length) })}</span>
+            {ui.searchResult?.truncated ? <span>{text("truncatedResults")}</span> : null}
           </footer>
+          {ui.site && <div className={appClasses("file-operation-backdrop")} onKeyDown={e=>{if(e.key==="Escape")ui.site=null;}}><section role="dialog" aria-modal="true" aria-label={text("previewSite")} className={appClasses("file-operation-dialog")}><header><strong>{text("previewSite")}</strong></header><label>{text("siteDirectory")}<select autoFocus value={ui.site.entry} onChange={e=>{if(ui.site)ui.site.entry=e.currentTarget.value;}}>{ui.site.entries.map(entry=><option key={entry} value={entry}>{ui.site!.path.slice(0,-entry.length).replace(/\/$/,"") || "."}</option>)}</select></label><footer><button type="button" onClick={()=>{ui.site=null;}}>{text("cancel")}</button><button type="button" onClick={()=>{const site=ui.site!;ui.site=null;void filesClient().previewDocument(site.path,{handler:"self",siteEntry:site.entry}).catch(err=>{ui.error=String(err);});}}>{text("previewSite")}</button></footer></section></div>}
           {ui.operation ? (
             <div
               className={appClasses("file-operation-backdrop")}
@@ -1766,8 +1786,8 @@ function createFileWorkspaceController(
                   <strong>{derived.operationTitle}</strong>
                   <button
                     type="button"
-                    title="关闭"
-                    aria-label="关闭"
+                    title={text("close")}
+                    aria-label={text("close")}
                     onClick={() => {
                       (() => {
                         ui.operation = null;
@@ -1779,7 +1799,7 @@ function createFileWorkspaceController(
                 </header>
                 {ui.operation.kind !== "move" ? (
                   <label>
-                    {" 名称 "}
+                    {text("name")}
                     <input
                       ref={refs.operationInput}
                       value={ui.operation.name ?? ""}
@@ -1806,7 +1826,7 @@ function createFileWorkspaceController(
                     </div>
                     <select
                       value={ui.operationRoot ?? ""}
-                      aria-label="移动到哪个位置"
+                      aria-label={text("moveDestination")}
                       onChange={(event) => {
                         (() => {
                           ui.operationRoot = event.currentTarget
@@ -1858,7 +1878,7 @@ function createFileWorkspaceController(
                       })();
                     }}
                   >
-                    {"取消"}
+                    {text("cancel")}
                   </button>
                   <button
                     type="button"
@@ -1870,7 +1890,7 @@ function createFileWorkspaceController(
                       })();
                     }}
                   >
-                    {ui.operation.busy ? "处理中..." : "确认"}
+                    {ui.operation.busy ? text("working") : text("confirm")}
                   </button>
                 </footer>
               </section>
@@ -1893,14 +1913,12 @@ function createFileWorkspaceController(
               >
                 <header>
                   <strong>
-                    {"删除 "}
-                    {ui.pendingDeleteEntries.length}
-                    {" 项？"}
+                    {text("deleteCount", { count: ui.pendingDeleteEntries.length })}
                   </strong>
                   <button
                     type="button"
-                    title="关闭"
-                    aria-label="关闭"
+                    title={text("close")}
+                    aria-label={text("close")}
                     onClick={() => {
                       (() => {
                         ui.pendingDeleteEntries = [];
@@ -1910,16 +1928,14 @@ function createFileWorkspaceController(
                     {"×"}
                   </button>
                 </header>
-                <p>{"文件夹及其内容会一并删除，此操作无法撤销。"}</p>
+                <p>{text("deleteWarning")}</p>
                 <ul>
                   {(ui.pendingDeleteEntries.slice(0, 8) ?? []).map((entry) => (
                     <li key={entry.path}>{entry.path}</li>
                   ))}
                   {ui.pendingDeleteEntries.length > 8 ? (
                     <li>
-                      {"还有 "}
-                      {ui.pendingDeleteEntries.length - 8}
-                      {" 项"}
+                      {text("moreItems", { count: ui.pendingDeleteEntries.length - 8 })}
                     </li>
                   ) : null}
                 </ul>
@@ -1938,7 +1954,7 @@ function createFileWorkspaceController(
                       })();
                     }}
                   >
-                    {"取消"}
+                    {text("cancel")}
                   </button>
                   <button
                     type="button"
@@ -1950,7 +1966,7 @@ function createFileWorkspaceController(
                       })();
                     }}
                   >
-                    {ui.deleting ? "删除中..." : "确认删除"}
+                    {ui.deleting ? text("deleting") : text("confirmDelete")}
                   </button>
                 </footer>
               </section>
@@ -1964,3 +1980,4 @@ function createFileWorkspaceController(
 export type FileWorkspaceHandle = ReturnType<
   typeof createFileWorkspaceController
 >["api"];
+import { hasDetachedPreview } from "./detached-preview";

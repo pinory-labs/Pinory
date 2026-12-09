@@ -1,3 +1,4 @@
+import { currentInterfaceText, type InterfaceNotice } from "./interface-messages.ts";
 import type { ExecutableCapabilityKind } from './workspace-types.ts';
 import { WorkspaceLifecycle } from './workspace-lifecycle.ts';
 import type { SettingsPageKey } from './types.ts';
@@ -11,7 +12,7 @@ import { providerProfiles, providerProfile, recommendedCapabilityApi } from "../
 import { resolveModelConnection } from '../../shared/model-connections.ts';
 import { chatProtocolDefaults } from "../../shared/chat-protocol-defaults.ts";
 import { thinkingLevels } from "./constants.ts";
-import { mergeFetchedModelDrafts, modelConfigFingerprint, nextProviderId } from "./model-manager-state.ts";
+import { modelConfigFingerprint, nextProviderId } from "./model-manager-state.ts";
 export const executableCapabilityKinds: ExecutableCapabilityKind[] = ['imageGeneration', 'videoGeneration', 'textToSpeech', 'speechToText'];
 export const defaultDisabledCapabilityTools: ExecutableCapabilityKind[] = [...executableCapabilityKinds];
 export function createModelSettingsController(options: {
@@ -78,6 +79,8 @@ export function createModelSettingsController(options: {
             testKind: string;
         }>,
         hasFetchedProviderModels: (false) as boolean,
+        editingModelTypes: false,
+        catalogBatchType: 'chat' as ModelManagerTab,
         isFetchingProviderModels: (false) as boolean,
         capabilityFetchedModelIds: ({}) as Record<string, string[]>,
         capabilityFetchedCatalogs: ({}) as Record<string, {
@@ -95,7 +98,7 @@ export function createModelSettingsController(options: {
             latencyMs?: number;
             status?: number;
         } | null,
-        modelSaveStatus: ("") as string,
+        modelSaveStatus: undefined as InterfaceNotice | undefined,
         pendingModelNavigation: (null) as (() => void) | null,
         modelAuthOperation: (null) as ModelAuthOperation | null,
         modelAuthPromptValue: ("") as string,
@@ -137,7 +140,15 @@ export function createModelSettingsController(options: {
         const index = modelSettings.selectedCapabilityModelIndex;
         return group && index !== null ? group.models[index] ?? null : null;
     });
-    const capabilityProviderOptions = computed(() => modelSettings.modelsConfig?.providers ?? []);
+    const capabilityProviderOptions = computed<ModelConfigProvider[]>(() => {
+        const providers = modelSettings.modelsConfig?.providers ?? [];
+        const name = draftProviderId();
+        if (!name || !modelSettings.providerBaseUrl.trim()) return providers;
+        const active = { ...currentProviderConnection(), name, displayName: modelSettings.providerDisplayNameDraft || name,
+            supportsDeveloperRole: modelSettings.providerDeveloperRoleMode !== 'unsupported', models: modelSettings.modelDrafts };
+        return modelSettings.selectedProviderName ? providers.map(p => p.name === name ? { ...p, ...active } : p)
+            : providers.some(p => p.name === name) ? providers : [...providers, active];
+    });
     const providerSupportsChat = computed(() => providerProfiles.find(item => item.id === modelSettings.providerProfileDraft)?.supportsChat !== false);
     lifecycle.react(() => capabilityProviderOptions.get(), () => {
         for (const kind of Object.keys(modelSettings.capabilityModelDrafts) as ModelCapabilityKind[]) {
@@ -204,15 +215,17 @@ export function createModelSettingsController(options: {
             api: selectedModelEffectiveApi.get()
         }, model);
         const available = thinkingLevels.filter(level => typeof thinkingLevelMap[level.id] === "string");
-        return available.map(level => available.filter(item => item.id !== "off").length === 1 && level.id !== "off" ? "开启" : level.label).join(" / ") || "未声明可用等级";
+        const text = currentInterfaceText();
+        const singleEnabledLevel = available.filter(item => item.id !== "off").length === 1;
+        return available.map(level => text(singleEnabledLevel && level.id !== "off" ? "thinkingOn" : level.labelKey)).join(" / ") || text("thinkingUnspecified");
     });
     const isChatModelConfigDirty = computed(() => providerDraftFingerprint() !== modelSettings.providerDraftBaseline);
     const isCapabilityModelConfigDirty = computed(() => capabilityDraftFingerprint() !== modelSettings.capabilityDraftBaseline);
-    const modelSaveFeedback = computed(() => {
+    const modelSaveFeedback = computed((): InterfaceNotice | undefined => {
         const dirty = isChatModelConfigDirty.get() || isCapabilityModelConfigDirty.get();
         if (dirty && !modelSettings.isSavingModelProvider && !modelSettings.isSavingCapabilityModels && !modelSettings.isDeletingModelProvider
-            && (!modelSettings.modelSaveStatus || modelSettings.modelSaveStatus.includes("已保存"))) {
-            return "有未保存的修改，点击“保存设置”后生效。";
+            && (!modelSettings.modelSaveStatus || modelSettings.modelSaveStatus.tone === "success")) {
+            return { key: "modelsUnsavedHint" };
         }
         return modelSettings.modelSaveStatus;
     });
@@ -280,10 +293,8 @@ export function createModelSettingsController(options: {
         return items;
     });
     function providerCapabilityNodes(name: string) {
-        if (name === '__draft__')
-            return [];
         return capabilityManagerTabs.flatMap(tab => modelSettings.capabilityModelDrafts[tab.id].models.map((model, index) => ({ kind: tab.id, label: tab.label, model, index }))
-            .filter(node => node.model.provider === (name === '__draft__' ? '' : name)));
+            .filter(node => node.model.provider === (name === '__draft__' ? draftProviderId() : name)));
     }
     function matchesModelFilter(kind: ModelManagerTab, id: string, name = '', providerLabel = '') {
         const query = modelSettings.modelManagerSearch.trim().toLowerCase();
@@ -302,14 +313,75 @@ export function createModelSettingsController(options: {
         key: provider.name + ':' + model.id, label: (provider.displayName || provider.name) + ' / ' + (model.name || model.id)
     }))));
     const filteredFetchedProviderModels = computed(() => modelSettings.fetchedProviderModelIds.filter(id => id.toLowerCase().includes(modelSettings.providerModelSearch.trim().toLowerCase())));
+    function draftProviderId() { return modelSettings.selectedProviderName || modelSettings.providerNameDraft.trim().replace(/\s+/g, '-'); }
+    const catalogTypes = computed(() => {
+        const types = new Map<string, ModelManagerTab>();
+        for (const model of modelSettings.modelDrafts) if (model.id.trim()) types.set(model.id.trim(), 'chat');
+        for (const { id: kind } of capabilityManagerTabs) for (const model of modelSettings.capabilityModelDrafts[kind].models) {
+            if (model.provider === draftProviderId() && model.id.trim() && !types.has(model.id.trim())) types.set(model.id.trim(), kind);
+        }
+        return types;
+    });
+    function catalogModelType(id: string) { return catalogTypes.get().get(id); }
+    function editModelType(target: ModelManagerTab, catalogId?: string, focus = true) {
+        if (modelConfigReadOnly.get()) return;
+        const source = catalogId === undefined ? modelSettings.activeModelManagerTab : catalogModelType(catalogId);
+        const providerId = draftProviderId();
+        const sourceIndex = catalogId === undefined
+            ? (source === 'chat' ? modelSettings.selectedModelIndex : modelSettings.selectedCapabilityModelIndex) ?? -1
+            : source === 'chat' ? modelSettings.modelDrafts.findIndex(model => model.id.trim() === catalogId)
+            : source ? modelSettings.capabilityModelDrafts[source].models.findIndex(model => model.provider === providerId && model.id.trim() === catalogId) : -1;
+        const chat = source === 'chat' ? modelSettings.modelDrafts[sourceIndex] : undefined;
+        const capability = source && source !== 'chat' ? modelSettings.capabilityModelDrafts[source].models[sourceIndex] : undefined;
+        const id = (catalogId ?? chat?.id ?? capability?.id ?? '').trim();
+        const provider = capability?.provider ?? providerId;
+        if (provider.startsWith('account_') || !capability && selectedModelProviderSource.get() === 'account') return;
+        if (target === 'chat' && (!provider || provider !== providerId || !providerSupportsChat.get() || capability?.apiKey)) return;
+        const open = (index: number) => {
+            if (!focus) return;
+            modelSettings.showModelDefaults = false;
+            if (modelSettings.modelManagerFilter !== 'all') modelSettings.modelManagerFilter = target;
+            if (target === 'chat') { openChatModelManager(); selectModelDraft(index); }
+            else selectCapabilityModel(target, index);
+        };
+        if (target === source && sourceIndex >= 0) { open(sourceIndex); return; }
+        const group = target === 'chat' ? null : modelSettings.capabilityModelDrafts[target];
+        const existingIndex = !id ? -1 : group ? group.models.findIndex(model => model.provider === provider && model.id.trim() === id)
+            : modelSettings.modelDrafts.findIndex(model => model.id.trim() === id);
+        const shared = { id, name: chat?.name ?? capability?.name, baseUrl: chat?.baseUrl ?? capability?.baseUrl };
+        if (source === 'chat') {
+            modelSettings.modelDrafts.splice(sourceIndex, 1);
+            if (modelSettings.defaultChatModelDraft === `${provider}:${id}`) modelSettings.defaultChatModelDraft = '';
+        } else if (source) removeCapabilityModel(source, sourceIndex);
+        delete workspace.selectedFetchedModelIds[id];
+        modelSettings.editingModelTypes = true;
+        if (existingIndex >= 0) {
+            open(existingIndex);
+            modelSettings.modelSaveStatus = { key: 'modelTypeExistingDestination', args: { id } };
+            return;
+        }
+        if (target === 'chat') {
+            const draft = createModelDraft({ ...shared, catalog: !shared.baseUrl ? modelSettings.fetchedChatMetadata[id] : undefined });
+            modelSettings.modelDrafts.push(draft);
+            open(modelSettings.modelDrafts.length - 1);
+        } else {
+            const connection = provider === providerId ? currentProviderConnection() : capabilityProviderOptions.get().find(p => p.name === provider);
+            const draft = createCapabilityModelDraft(target, { ...shared, provider, protocolMode: 'auto', api: recommendedCapabilityApi(target, connection),
+                apiKey: capability?.apiKey, authHeader: capability?.authHeader ?? connection?.authHeader });
+            const dest = modelSettings.capabilityModelDrafts[target];
+            dest.models.push(draft);
+            if (!dest.defaultModel && id) dest.defaultModel = capabilityModelKey(draft);
+            open(dest.models.length - 1);
+        }
+        modelSettings.modelSaveStatus = undefined;
+    }
     function selectFilteredFetchedModels(selected: boolean) {
-        workspace.selectedFetchedModelIds = { ...workspace.selectedFetchedModelIds, ...Object.fromEntries(filteredFetchedProviderModels.get().map(id => [id, selected || modelSettings.modelDrafts.some(model => model.id === id)])) };
+        workspace.selectedFetchedModelIds = { ...workspace.selectedFetchedModelIds, ...Object.fromEntries(filteredFetchedProviderModels.get().map(id => [id, selected && !catalogModelType(id)])) };
     }
     function applyFetchedModelSelection() {
-        modelSettings.modelDrafts = buildModelsForSave();
-        for (const model of modelSettings.modelDrafts)
-            updateAutomaticModelCapabilities(model);
-        modelSettings.modelSaveStatus = '所选模型已加入草稿，请保存设置。';
+        const ids = modelSettings.fetchedProviderModelIds.filter(id => workspace.selectedFetchedModelIds[id] && !catalogModelType(id));
+        for (const id of ids) editModelType(modelSettings.catalogBatchType, id, ids.length === 1);
+        modelSettings.modelSaveStatus = { key: "selectedModelsAdded" };
     }
     function catalogStatusLabel(status?: {
         catalogSource: string;
@@ -351,13 +423,13 @@ export function createModelSettingsController(options: {
         for (const model of modelSettings.modelDrafts)
             updateAutomaticModelCapabilities(model);
     }, false);
-    function openModelDefaults() { modelSettings.showModelDefaults = true; modelSettings.modelSaveStatus = ''; }
+    function openModelDefaults() { modelSettings.showModelDefaults = true; modelSettings.modelSaveStatus = undefined; }
     function selectProviderCapability(kind: ModelCapabilityKind, index: number) {
         selectCapabilityModel(kind, index);
     }
     function addProviderCapability(kind: ModelCapabilityKind) {
         if (!modelSettings.selectedProviderName || isChatModelConfigDirty.get()) {
-            modelSettings.modelSaveStatus = '先保存供应商连接，再添加功能模型。';
+            modelSettings.modelSaveStatus = { key: "modelConnectionSaveFirst" };
             return;
         }
         addCapabilityModel(kind, modelSettings.selectedProviderName);
@@ -369,7 +441,7 @@ export function createModelSettingsController(options: {
             addProviderCapability(tab.id);
         target.value = '';
     }
-    const selectedFetchedModelCount = computed(() => modelSettings.fetchedProviderModelIds.filter((modelId) => workspace.selectedFetchedModelIds[modelId]).length);
+    const selectedFetchedModelCount = computed(() => modelSettings.fetchedProviderModelIds.filter(id => catalogModelType(id) || workspace.selectedFetchedModelIds[id]).length);
     const capabilityQuickItems = computed<CapabilityQuickItem[]>(() => executableCapabilityKinds.map((kind) => {
         const group = modelSettings.capabilityModelDrafts[kind];
         const modelOptions = group.models
@@ -542,8 +614,8 @@ export function createModelSettingsController(options: {
     function requestModelProviderNavigation(action: () => void) {
         if (modelSettings.isSavingModelProvider || modelSettings.isDeletingModelProvider || modelSettings.isSavingCapabilityModels)
             return;
-        if (isChatModelConfigDirty.get()) {
-            modelSettings.modelSaveStatus = "";
+        if (isChatModelConfigDirty.get() || modelSettings.editingModelTypes && isCapabilityModelConfigDirty.get()) {
+            modelSettings.modelSaveStatus = undefined;
             modelSettings.pendingModelNavigation = action;
             return;
         }
@@ -557,8 +629,9 @@ export function createModelSettingsController(options: {
         const action = modelSettings.pendingModelNavigation;
         if (!action || modelSettings.isSavingModelProvider)
             return;
-        if (save && !await saveModelProvider())
+        if (save && !await (modelSettings.editingModelTypes ? saveTypedModels() : saveModelProvider()))
             return;
+        if (!save && modelSettings.editingModelTypes) resetModelSettingsDrafts();
         modelSettings.pendingModelNavigation = null;
         action();
     }
@@ -568,7 +641,7 @@ export function createModelSettingsController(options: {
         syncSelectedCapabilityModelIndex();
     }
     function selectCapabilityModel(kind: ModelCapabilityKind, index: number) {
-        const target = capabilityProviderOptions.get().find(provider => provider.name === modelSettings.capabilityModelDrafts[kind].models[index]?.provider);
+        const target = modelSettings.modelsConfig?.providers.find(provider => provider.name === modelSettings.capabilityModelDrafts[kind].models[index]?.provider);
         const select = () => {
             if (target && target.name !== modelSettings.selectedProviderName) {
                 const provider = modelSettings.modelsConfig?.providers.find(provider => provider.name === target.name);
@@ -828,14 +901,14 @@ export function createModelSettingsController(options: {
         modelSettings.providerCatalogStatus = null;
         modelSettings.providerCatalogConnectionKey = '';
         modelSettings.providerModelSearch = '';
+        modelSettings.catalogBatchType = 'chat';
         modelSettings.fetchedChatMetadata = {};
     }
     function createFetchedModelSelection(modelIds: string[]) {
-        const existingModelIds = new Set(modelSettings.modelDrafts.map((model) => model.id.trim()).filter(Boolean));
         const previousSelection = workspace.selectedFetchedModelIds;
         const selection: Record<string, boolean> = {};
         for (const modelId of modelIds) {
-            selection[modelId] = previousSelection[modelId] ?? existingModelIds.has(modelId);
+            selection[modelId] = !!previousSelection[modelId] && !catalogModelType(modelId);
         }
         return selection;
     }
@@ -849,10 +922,7 @@ export function createModelSettingsController(options: {
         };
     }
     function buildModelsForSave() {
-        const currentModels = modelSettings.modelDrafts.filter((model) => model.id.trim());
-        if (!modelSettings.hasFetchedProviderModels)
-            return currentModels;
-        return mergeFetchedModelDrafts(currentModels, modelSettings.fetchedProviderModelIds, workspace.selectedFetchedModelIds, (modelId) => createModelDraft({ id: modelId, catalog: modelSettings.fetchedChatMetadata[modelId] }));
+        return modelSettings.modelDrafts.filter(model => model.id.trim());
     }
     function buildProviderSavePayload() {
         return {
@@ -870,6 +940,17 @@ export function createModelSettingsController(options: {
             supportsDeveloperRole: modelSettings.providerDeveloperRoleMode !== "unsupported",
             models: buildModelsForSave()
         };
+    }
+    function buildModelPreferencesPayload() {
+        const saved = modelSettings.modelsConfig?.providers.find(item => item.name === modelSettings.selectedProviderName);
+        const fields = ['name', 'reasoningMode', 'visionMode', 'inputTokenLimit', 'maxTokens'] as const;
+        const models = modelSettings.modelDrafts.flatMap(model => {
+            const original = saved?.models.find(item => item.id === model.id);
+            if (!original) return [];
+            const entries = fields.filter(key => (model[key] || null) !== (original[key] || null)).map(key => [key, model[key]]);
+            return entries.length ? [{ id: model.id, ...Object.fromEntries(entries) }] : [];
+        });
+        return { projectId: workspace.activeProjectId, scope: modelSettings.modelConfigScope, provider: saved?.name, models };
     }
     async function changeModelConfigScope(event: Event) {
         const next = (event.target as HTMLSelectElement).value;
@@ -935,13 +1016,15 @@ export function createModelSettingsController(options: {
     function defaultThinkingLevelValue(level: ThinkingLevelId) {
         return level;
     }
-    async function loadModelsConfig() {
+    async function loadModelsConfig(includeAuth = true) {
         const projectId = workspace.activeProjectId;
         const scope = modelSettings.modelConfigScope;
         const requestId = ++modelsConfigLoadSeq;
         const query = new URLSearchParams({ scope: modelSettings.modelConfigScope });
         if (projectId)
             query.set("projectId", projectId);
+      if (!includeAuth)
+          query.set("includeAuth", "0");
         const response = await fetch(`/api/models-config?${query}`);
         if (!response.ok)
             return;
@@ -1121,7 +1204,7 @@ export function createModelSettingsController(options: {
         modelSettings.selectedModelIndex = null;
         resetFetchedProviderModels();
         modelSettings.modelTestResult = null;
-        modelSettings.modelSaveStatus = "";
+        modelSettings.modelSaveStatus = undefined;
         modelSettings.modelAuthOperation = null;
         modelSettings.modelAuthError = "";
         modelSettings.providerDraftBaseline = providerDraftFingerprint();
@@ -1145,12 +1228,13 @@ export function createModelSettingsController(options: {
         modelSettings.selectedModelIndex = null;
         resetFetchedProviderModels();
         modelSettings.modelTestResult = null;
-        modelSettings.modelSaveStatus = "";
+        modelSettings.modelSaveStatus = undefined;
         modelSettings.modelAuthOperation = null;
         modelSettings.modelAuthError = "";
         modelSettings.providerDraftBaseline = providerDraftFingerprint();
     }
     function resetModelSettingsDrafts() {
+        modelSettings.editingModelTypes = false;
         const config = modelSettings.modelsConfig;
         const provider = config?.providers.find((item) => item.name === modelSettings.selectedProviderName) ?? config?.providers[0];
         const modelIndex = modelSettings.selectedModelIndex;
@@ -1258,10 +1342,22 @@ export function createModelSettingsController(options: {
         modelSettings.modelTestResult = null;
         workspace.notice = `正在测试模型：${model.id}`;
         try {
+            const provider = modelSettings.modelsConfig?.providers.find(item => item.name === modelSettings.selectedProviderName);
+            const savedModel = provider?.models.find(item => item.id === model.id);
+            const saved = provider && savedModel && (provider.source === 'account' ||
+                provider.name === modelSettings.providerNameDraft
+                && provider.baseUrl === modelSettings.providerBaseUrl && provider.apiKey === modelSettings.providerApiKey
+                && provider.api === modelSettings.providerApiType && providerProfile(provider).id === modelSettings.providerProfileDraft
+                && provider.authHeader === modelSettings.providerAuthHeader
+                && (provider.developerRoleMode ?? (provider.supportsDeveloperRole ? 'inherit' : 'unsupported')) === modelSettings.providerDeveloperRoleMode
+                && (['api', 'baseUrl', 'strictTools', 'developerRoleMode', 'maxTokensField', 'sessionAffinityFormat'] as const).every(key => savedModel[key] === model[key]));
             const response = await fetch("/api/models-config/test", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
+                body: JSON.stringify(saved ? {
+                    saved: true, projectId: workspace.activeProjectId, configScope: modelSettings.modelConfigScope,
+                    provider: provider.name, modelId: model.id, testKind: modelSettings.modelTestKind,
+                } : {
                     provider: modelSettings.providerNameDraft,
                     profile: modelSettings.providerProfileDraft,
                     baseUrl: model.baseUrl.trim() || modelSettings.providerBaseUrl,
@@ -1319,14 +1415,15 @@ export function createModelSettingsController(options: {
         const projectId = workspace.activeProjectId, scope = modelSettings.modelConfigScope;
         const current = () => !disposed && projectId === workspace.activeProjectId && scope === modelSettings.modelConfigScope;
         const originalProviderName = modelSettings.selectedProviderName;
+        const account = selectedModelProviderSource.get() === 'account';
         const preserveCapabilityDrafts = isCapabilityModelConfigDirty.get();
         workspace.notice = "正在保存模型配置...";
-        modelSettings.modelSaveStatus = "正在保存...";
+        modelSettings.modelSaveStatus = { key: "savingSettings" };
         try {
-            const response = await fetch("/api/models-config/provider", {
+            const response = await fetch(account ? "/api/models-config/preferences" : "/api/models-config/provider", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(buildProviderSavePayload())
+                body: JSON.stringify(account ? buildModelPreferencesPayload() : buildProviderSavePayload())
             });
             if (!response.ok) {
                 const data = (await response.json()) as {
@@ -1377,14 +1474,14 @@ export function createModelSettingsController(options: {
                 if (!current())
                     return true;
                 workspace.notice = data.updateScope === 'affected' ? '已保存，使用该供应商的会话将在空闲时更新。' : '已保存，会话继续运行。';
-                modelSettings.modelSaveStatus = workspace.notice;
+                modelSettings.modelSaveStatus = { key: data.updateScope === "affected" ? "modelProviderSavedAffected" : "modelProviderSavedRunning", tone: "success" };
             }
             catch (reloadError) {
                 if (!current())
                     return true;
                 const message = reloadError instanceof Error ? reloadError.message : String(reloadError);
                 workspace.notice = `模型配置已保存，但状态刷新失败：${message}。手动刷新即可。`;
-                modelSettings.modelSaveStatus = `已保存，状态刷新失败：${message}`;
+                modelSettings.modelSaveStatus = { key: "modelSavedRefreshFailed", tone: "error", args: { detail: message } };
             }
             return true;
         }
@@ -1393,7 +1490,7 @@ export function createModelSettingsController(options: {
                 return false;
             const message = error instanceof Error ? error.message : String(error);
             workspace.notice = `保存模型失败：${message}`;
-            modelSettings.modelSaveStatus = `保存失败：${message}`;
+            modelSettings.modelSaveStatus = { key: "saveFailedDetails", tone: "error", args: { detail: message } };
             return false;
         }
         finally {
@@ -1415,7 +1512,7 @@ export function createModelSettingsController(options: {
         const projectId = workspace.activeProjectId, scope = modelSettings.modelConfigScope;
         const current = () => !disposed && projectId === workspace.activeProjectId && scope === modelSettings.modelConfigScope;
         workspace.notice = "正在删除供应商并重载 PiAgent...";
-        modelSettings.modelSaveStatus = "正在删除并重载...";
+        modelSettings.modelSaveStatus = { key: "deletingAndReloading" };
         try {
             const response = await fetch("/api/models-config/provider", {
                 method: "DELETE",
@@ -1444,14 +1541,14 @@ export function createModelSettingsController(options: {
                 if (!current())
                     return;
                 workspace.notice = "供应商及其聊天模型配置已删除并重载。";
-                modelSettings.modelSaveStatus = "已删除并重载。";
+                modelSettings.modelSaveStatus = { key: "deletedAndReloaded", tone: "success" };
             }
             catch (reloadError) {
                 if (!current())
                     return;
                 const message = reloadError instanceof Error ? reloadError.message : String(reloadError);
                 workspace.notice = `供应商已删除，但状态刷新失败：${message}。手动刷新即可。`;
-                modelSettings.modelSaveStatus = `已删除，状态刷新失败：${message}`;
+                modelSettings.modelSaveStatus = { key: "deletedRefreshFailed", tone: "error", args: { detail: message } };
             }
         }
         catch (error) {
@@ -1459,13 +1556,19 @@ export function createModelSettingsController(options: {
                 return;
             const message = error instanceof Error ? error.message : String(error);
             workspace.notice = `删除供应商失败：${message}`;
-            modelSettings.modelSaveStatus = `删除失败：${message}`;
+            modelSettings.modelSaveStatus = { key: "deleteFailedDetails", tone: "error", args: { detail: message } };
         }
         finally {
             modelSettings.isDeletingModelProvider = false;
         }
     }
-    async function saveCapabilityModels() {
+    async function saveTypedModels() {
+        const chatDirty = isChatModelConfigDirty.get();
+        const success = isCapabilityModelConfigDirty.get() ? await saveCapabilityModels(chatDirty) : await saveModelProvider();
+        if (success) modelSettings.editingModelTypes = false;
+        return success;
+    }
+    async function saveCapabilityModels(includeProvider = false) {
         if (modelConfigReadOnly.get())
             return;
         if (modelSettings.isSavingCapabilityModels || modelSettings.isDeletingModelProvider || !isCapabilityModelConfigDirty.get())
@@ -1474,14 +1577,15 @@ export function createModelSettingsController(options: {
         const projectId = workspace.activeProjectId, scope = modelSettings.modelConfigScope;
         const current = () => !disposed && projectId === workspace.activeProjectId && scope === modelSettings.modelConfigScope;
         workspace.notice = "正在保存能力模型配置...";
-        modelSettings.modelSaveStatus = "正在保存能力模型...";
+        modelSettings.modelSaveStatus = { key: "savingToolModels" };
         try {
-            const response = await fetch("/api/models-config/capabilities", {
+            const response = await fetch(includeProvider ? "/api/models-config/typed-models" : "/api/models-config/capabilities", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     projectId: workspace.activeProjectId,
                     scope: modelSettings.modelConfigScope,
+                    ...(includeProvider ? { providerDraft: buildProviderSavePayload() } : {}),
                     capabilityModels: modelSettings.capabilityModelDrafts,
                     disabledCapabilityTools: modelSettings.disabledCapabilityTools,
                     defaultChatModel: modelSettings.defaultChatModelDraft ? {
@@ -1490,6 +1594,8 @@ export function createModelSettingsController(options: {
                     } : null
                 })
             });
+            if (includeProvider && (response.status === 404 || response.status === 405))
+                throw new Error(currentInterfaceText()('modelTypeRestartHost'));
             if (!response.ok) {
                 const data = (await response.json()) as {
                     error?: string;
@@ -1502,18 +1608,29 @@ export function createModelSettingsController(options: {
             if (!current())
                 return;
             if (data.config) {
+                const selectedId = modelSettings.activeModelManagerTab === 'chat' ? selectedModelDraft.get()?.id : undefined;
                 modelSettings.modelsConfig = data.config;
                 syncCapabilityModelDrafts(data.config);
+                if (includeProvider) {
+                    const saved = data.config.providers.find(provider => provider.name === modelSettings.providerNameDraft.trim().replace(/\s+/g, '-'));
+                    if (saved) {
+                        selectProviderConfig(saved);
+                        const index = modelSettings.modelDrafts.findIndex(model => selectedId && model.id === selectedId);
+                        if (index >= 0) selectModelDraft(index);
+                    }
+                }
             }
             workspace.notice = "能力模型配置已保存。";
-            modelSettings.modelSaveStatus = "能力模型已保存。";
+            modelSettings.modelSaveStatus = { key: "toolModelsSaved", tone: "success" };
+            await (includeProvider ? refreshModelStateAfterSave() : loadModels()).catch(() => {});
+            return true;
         }
         catch (error) {
             if (!current())
                 return;
             const message = error instanceof Error ? error.message : String(error);
             workspace.notice = `保存能力模型失败：${message}`;
-            modelSettings.modelSaveStatus = `保存失败：${message}`;
+            modelSettings.modelSaveStatus = { key: "saveFailedDetails", tone: "error", args: { detail: message } };
         }
         finally {
             modelSettings.isSavingCapabilityModels = false;
@@ -1536,5 +1653,5 @@ export function createModelSettingsController(options: {
         throw lastError instanceof Error ? lastError : new Error(String(lastError));
     }
     function invalidateConfigRequests() { modelsConfigLoadSeq++; }
-    return { modelSettings, isChatModelConfigDirty, isCapabilityModelConfigDirty, cancelModelProviderNavigation, isThinkingLevelAvailable, loadModelsConfig, resetModelSettingsDrafts, openCapabilityModelManager, activeCapabilityKind, isExecutableCapabilityKind, setCapabilityToolEnabled, saveCapabilityModels, setCapabilityDefaultModel, visibleProviderTreeItems, modelConfigReadOnly, selectedModelProviderSource, standaloneCapabilityNodes, defaultChatModelOptions, filteredFetchedProviderModels, selectedModelConnection, selectedModelCapabilityState, selectedModelAvailability, activeChatProviderKey, activeCapabilityGroup, activeCapabilityLabel, activeCapabilityDescription, selectedCapabilityModel, providerSupportsChat, capabilityProviderOptions, capabilityQuickItems, modelSaveFeedback, selectedProviderAuth, modelAuthProviderId, modelAuthEvents, selectedModelDraft, selectedModelInputCounting, selectedModelUsesOpenAICompat, selectedModelUsesOpenAICompletions, selectedModelThinkingSummary, selectedFetchedModelCount, selectedProviderDisplayName, addManualModel, changeModelConfigScope, providerCapabilityNodes, matchesModelFilter, selectProviderCapability, handleAddProviderCapability, openModelDefaults, selectFilteredFetchedModels, applyFetchedModelSelection, catalogStatusLabel, capabilityConnection, capabilityStateLabel, resetChatConnection, resetCapabilityConnection, capabilityTimeoutSeconds, isCapabilityToolEnabled, handleCapabilityToolEnabledChange, applyProviderProfile, capabilityProtocolRecommendation, capabilityProtocolTitle, changeCapabilityProtocol, capabilityProvider, capabilityVisibleProtocolOptions, capabilityFetchedModels, showCapabilityModelPicker, hideCapabilityModelPickerSoon, openChatModelManager, selectChatProviderTreeItem, startNewProviderDraft, selectCapabilityModel, confirmModelProviderNavigation, startModelOAuthLogin, submitModelAuthPrompt, logoutModelOAuth, fetchProviderModels, saveModelProvider, deleteModelProvider, setFetchedModelSelected, handleThinkingLevelModeChange, handleThinkingLevelValueInput, selectModelDraft, removeManualModel, testSelectedModel, addCapabilityModel, removeCapabilityModel, handleCapabilityProviderChange, resetCapabilityModelDetails, fetchCapabilityModels, capabilityFetchKey, capabilityModelKey, capabilityModelTitle, thinkingLevelMode, thinkingLevelValue, invalidateConfigRequests };
+    return { modelSettings, isChatModelConfigDirty, isCapabilityModelConfigDirty, cancelModelProviderNavigation, isThinkingLevelAvailable, loadModelsConfig, resetModelSettingsDrafts, openCapabilityModelManager, activeCapabilityKind, isExecutableCapabilityKind, setCapabilityToolEnabled, saveCapabilityModels, setCapabilityDefaultModel, visibleProviderTreeItems, modelConfigReadOnly, selectedModelProviderSource, standaloneCapabilityNodes, defaultChatModelOptions, filteredFetchedProviderModels, selectedModelConnection, selectedModelCapabilityState, selectedModelAvailability, activeChatProviderKey, activeCapabilityGroup, activeCapabilityLabel, activeCapabilityDescription, selectedCapabilityModel, providerSupportsChat, capabilityProviderOptions, capabilityQuickItems, modelSaveFeedback, selectedProviderAuth, modelAuthProviderId, modelAuthEvents, selectedModelDraft, selectedModelInputCounting, selectedModelUsesOpenAICompat, selectedModelUsesOpenAICompletions, selectedModelThinkingSummary, selectedFetchedModelCount, selectedProviderDisplayName, addManualModel, changeModelConfigScope, providerCapabilityNodes, matchesModelFilter, selectProviderCapability, handleAddProviderCapability, openModelDefaults, selectFilteredFetchedModels, applyFetchedModelSelection, catalogModelType, editModelType, saveTypedModels, catalogStatusLabel, capabilityConnection, capabilityStateLabel, resetChatConnection, resetCapabilityConnection, capabilityTimeoutSeconds, isCapabilityToolEnabled, handleCapabilityToolEnabledChange, applyProviderProfile, capabilityProtocolRecommendation, capabilityProtocolTitle, changeCapabilityProtocol, capabilityProvider, capabilityVisibleProtocolOptions, capabilityFetchedModels, showCapabilityModelPicker, hideCapabilityModelPickerSoon, openChatModelManager, selectChatProviderTreeItem, startNewProviderDraft, selectCapabilityModel, confirmModelProviderNavigation, startModelOAuthLogin, submitModelAuthPrompt, logoutModelOAuth, fetchProviderModels, saveModelProvider, deleteModelProvider, setFetchedModelSelected, handleThinkingLevelModeChange, handleThinkingLevelValueInput, selectModelDraft, removeManualModel, testSelectedModel, addCapabilityModel, removeCapabilityModel, handleCapabilityProviderChange, resetCapabilityModelDetails, fetchCapabilityModels, capabilityFetchKey, capabilityModelKey, capabilityModelTitle, thinkingLevelMode, thinkingLevelValue, invalidateConfigRequests };
 }

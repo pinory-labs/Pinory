@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { createPortal } from "react-dom";
+import { HostApprovalDialog } from "./HostApprovalDialog";
 import type { PendingSecretRequest, SecretApprovalStatus } from "../app/secret-approval";
+import { useUiText } from "../app/interface-messages";
 import "./secret-approval-dialog.css";
 
 type Scope = "once" | "task" | "project";
@@ -12,29 +13,23 @@ export type SecretApprovalDialogProps = {
   busy: boolean;
   error: string;
   dark: boolean;
-  onApprove: (password: string, scope: Scope) => void;
+  onApprove: (password: string, scope: Scope, automatic: boolean) => void;
   onDeny: () => void;
 };
 
 export function SecretApprovalDialog(props: SecretApprovalDialogProps) {
+  const text = useUiText();
   const [password, setPassword] = useState("");
-  const [scope, setScope] = useState<Scope>(props.request.kind === "use" && props.request.permissionSource ? "project" : "once");
+  const [scope, setScope] = useState<Scope>(props.request.kind === "use" && (props.request.permissionSource || props.request.credentialAction) ? "project" : "once");
+  const [automatic, setAutomatic] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const denyButton = useRef<HTMLButtonElement>(null);
-  const previousFocus = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const scopeId = useId();
   const unlockRequest = props.request.kind === "unlock" ? props.request : null;
   const useRequest = props.request.kind === "use" ? props.request : null;
-
-  useLayoutEffect(() => {
-    previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    (passwordInput.current ?? denyButton.current)?.focus();
-    return () => {
-      if (previousFocus.current?.isConnected) previousFocus.current.focus();
-    };
-  }, []);
+  const action = useRequest?.credentialAction;
 
   useLayoutEffect(() => {
     if (!props.busy && props.error) (passwordInput.current ?? denyButton.current)?.focus();
@@ -42,10 +37,10 @@ export function SecretApprovalDialog(props: SecretApprovalDialogProps) {
 
   const approve = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (props.busy) return;
+    if (props.busy || action && !props.status.supportsAutomation) return;
     const value = password;
     setPassword("");
-    props.onApprove(value, scope);
+    props.onApprove(value, scope, Boolean(useRequest && scope === "project" && props.status.supportsAutomation && (action || automatic)));
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
@@ -70,53 +65,63 @@ export function SecretApprovalDialog(props: SecretApprovalDialogProps) {
     }
   };
 
-  const fieldsLabel = useRequest?.approvalFields.includes("username") && useRequest.approvalFields.includes("secret")
-    ? "账号和秘密值" : useRequest?.field === "username" ? "账号" : "秘密值";
-  const scopeHint = scope === "once" ? "仅允许本次凭据请求。"
-    : "记住此来源使用这个账号、字段和用途的授权；更换账号、目标网站或用途会再次确认。";
+  const fieldsLabel = text(useRequest?.approvalFields.includes("username") && useRequest.approvalFields.includes("secret")
+    ? "credentialFields" : useRequest?.field === "username" ? "accountField" : "secretField");
 
-  return createPortal(
-    <div className={`secret-approval-backdrop${props.dark ? " dark" : ""}`}>
-      <form ref={form} className="secret-approval-dialog" role="dialog" aria-modal="true"
+  return (
+    <HostApprovalDialog credential label={text(action ? "approveQuery" : unlockRequest ? "unlockVault" : "useCredential")}>
+      <form ref={form} className="secret-approval-dialog"
         aria-labelledby={titleId} aria-describedby={scopeId} onSubmit={approve} onKeyDown={handleKeyDown}>
-        <h2 id={titleId}>{unlockRequest ? "解锁凭据保险库" : "使用凭据"}</h2>
+        <h2 id={titleId}>{text(action ? "approveQuery" : unlockRequest ? "unlockVault" : "useCredential")}</h2>
         {unlockRequest
-          ? <p><strong>{props.pluginLabel}</strong> 正在等待 <strong>{unlockRequest.label || `${unlockRequest.provider} 凭据保险库`}</strong> 解锁。</p>
-          : <p><strong>{props.pluginLabel}</strong> 请求使用 <strong>{props.status.label || `${useRequest?.secretRef.provider} 凭据`}</strong>。</p>}
+          ? <p>{text("vaultWaiting", { app: props.pluginLabel, vault: unlockRequest.label || text("providerVault", { name: unlockRequest.provider }) })}</p>
+          : <p>{text("credentialWaiting", { app: action ? props.status.sourceAgentName || text("sourceAgent") : props.pluginLabel,
+            credential: props.status.label || text("providerCredential", { name: useRequest?.secretRef.provider ?? "" }) })}</p>}
         {useRequest && <dl>
-          <dt>凭据</dt><dd>{useRequest.secretRef.id}</dd>
-          {useRequest.origin && <><dt>目标网站</dt><dd>{useRequest.origin}</dd></>}
-          <dt>操作</dt><dd>{useRequest.action === "browser_type" ? "浏览器输入" : useRequest.action}</dd>
-          <dt>允许字段</dt><dd>{fieldsLabel}{useRequest.approvalFields.includes("secret") ? "（明文交给此扩展）" : ""}</dd>
+          <dt>{text("credential")}</dt><dd>{useRequest.secretRef.id}</dd>
+          {action ? <>
+            <dt>{text("credentialOperation")}</dt><dd>{action.name}</dd>
+            <dt>{text("queryUrl")}</dt><dd>{action.url}</dd>
+            <dt>{text("allowedResult")}</dt><dd>{action.publicResult
+              ? `${action.publicResult.field}: ${action.publicResult.values.join(", ")}` : text("queryStatusOnly")}</dd>
+          </> : <>
+            {useRequest.origin && <><dt>{text("targetSite")}</dt><dd>{useRequest.origin}</dd></>}
+            <dt>{text("operation")}</dt><dd>{useRequest.action === "browser_type" ? text("browserTyping") : useRequest.action}</dd>
+            <dt>{text("allowedFields")}</dt><dd>{useRequest.approvalFields.includes("secret") ? text("plaintextField", { name: fieldsLabel }) : fieldsLabel}</dd>
+          </>}
         </dl>}
         <p id={scopeId} className="secret-approval-hint">
-          {unlockRequest
-            ? "解锁后自动继续当前操作。主密码不会发送给 Agent；解锁不会新增任何权限授权。"
-            : <>{scopeHint} 凭据库解锁、运行身份和声明范围仍生效。</>}
+          {text(action ? props.status.supportsAutomation ? "queryApprovedHint" : "unsupportedCredentialAutomation"
+            : unlockRequest ? "vaultUnlockHint" : scope === "once" ? "useCredentialOnce" : "rememberCredential")}
         </p>
         {props.status.requiresUnlock && <label className="secret-approval-password" htmlFor="secret-approval-password">
-          保险库主密码
-          <input ref={passwordInput} id="secret-approval-password" value={password} onChange={event => setPassword(event.target.value)}
+          {text("masterPassword")}
+          <input ref={passwordInput} data-approval-initial-focus id="secret-approval-password" value={password} onChange={event => setPassword(event.target.value)}
             type="password" autoComplete="off" required disabled={props.busy} />
-          <span className="secret-approval-hint">{unlockRequest ? "仅解锁所需保险库，无需前往设置页。" : "输入后直接解锁并授权，无需前往凭据设置页。"}</span>
+          <span className="secret-approval-hint">{text(unlockRequest ? "unlockHere" : "authorizeHere")}</span>
+        </label>}
+        {useRequest && !action && props.status.supportsAutomation && <label className="secret-approval-automation">
+          <input type="checkbox" checked={automatic && scope === "project"} disabled={props.busy}
+            onChange={event => { setAutomatic(event.target.checked); if (event.target.checked) setScope("project"); }} />
+          {text("allowCredentialAutomation")}
+          <span className="secret-approval-hint">{text("credentialAutomationHint")}</span>
         </label>}
         {props.error && <p role="alert" className="secret-approval-error">{props.error}</p>}
         <div className="secret-approval-actions">
-          {useRequest && <select value={scope} aria-label="凭据授权范围" disabled={props.busy}
-            onChange={event => setScope(event.target.value as Scope)}>
-            <option value="once">仅这一次</option>
-            {useRequest.taskId && <option value="task">这个任务记住</option>}
-            <option value="project">这个项目记住</option>
+          {useRequest && !action && <select value={scope} aria-label={text("credentialScope")} disabled={props.busy}
+            onChange={event => { const next = event.target.value as Scope; setScope(next); if (next !== "project") setAutomatic(false); }}>
+            <option value="once">{text("onlyOnce")}</option>
+            {useRequest.taskId && <option value="task">{text("rememberTask")}</option>}
+            <option value="project">{text("rememberProject")}</option>
           </select>}
-          <button ref={denyButton} type="button" disabled={props.busy} onClick={props.onDeny}>
-            {unlockRequest ? "取消" : "拒绝"}
+          <button ref={denyButton} data-approval-initial-focus type="button" disabled={props.busy} onClick={props.onDeny}>
+            {text(unlockRequest ? "cancel" : "deny")}
           </button>
-          <button type="submit" disabled={props.busy} className="primary">
-            {props.busy ? "处理中…" : unlockRequest ? "解锁并继续" : props.status.requiresUnlock ? "解锁并允许" : "允许"}
+          <button type="submit" disabled={props.busy || Boolean(action && !props.status.supportsAutomation)} className="primary">
+            {text(props.busy ? "workingApproval" : action ? "allowAutomation" : unlockRequest ? "unlockContinue" : props.status.requiresUnlock ? "unlockAllow" : "allow")}
           </button>
         </div>
       </form>
-    </div>,
-    document.body,
+    </HostApprovalDialog>
   );
 }

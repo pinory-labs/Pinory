@@ -3,6 +3,15 @@ import { mkdirSync, openSync, closeSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { currentRequestIdentity } from "../request-identity.ts";
+import { botSchema, hostedBotSchema, botReceiptSchema, botFilesSchema, botReferenceSchema,
+  botConversationSchema, botConversationAttachmentsSchema, botPresentationSchema, botProfileSchema, botPresentationProfilesSchema,
+  botDataLifecycleSchema, botOutputRetentionSchema, botFileMaintenanceSchema, botPromptContextSchema, botHostStorageSchema,
+  botWorkspaceSchema, botConversationPlanSchema, botDataAccessSchema, botRetiredRecordSchema, botRetainedStorageSchema,
+  botReferenceRetirementSchema, botDirectoryStorageSchema, botRunFileGroupsSchema, botSettlementSchema,
+  botConversationLifecycleSchema, botHostMeteringSchema, botRuntimeRetentionSchema, botCommittedDataAccessSchema } from "../bots/schema.ts";
+import { BotDiskFiles, botFilesRoot } from "../bots/disk-files.ts";
+import { storageObservationSchema } from "./project-storage-reports.ts";
+import { migrateBotPayloads } from "../bots/disk-migration.ts";
 
 const migrations = [String.raw`
   CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -83,16 +92,65 @@ const migrations = [String.raw`
     id TEXT NOT NULL, value TEXT NOT NULL CHECK(json_valid(value)),
     PRIMARY KEY(project_id,id)
   ) STRICT;
-`];
+`, String.raw`
+  CREATE TABLE platform_accounts (
+    id TEXT PRIMARY KEY, issuer TEXT NOT NULL, summary TEXT NOT NULL CHECK(json_valid(summary)),
+    credentials TEXT NOT NULL, directory TEXT CHECK(directory IS NULL OR json_valid(directory))
+  ) STRICT;
+  CREATE INDEX platform_account_owner ON platform_accounts(coalesce(json_extract(summary,'$.ownerId'),'local'));
+`, String.raw`
+  CREATE TABLE platform_host_connection (id TEXT PRIMARY KEY, summary TEXT NOT NULL, credentials TEXT NOT NULL) STRICT;
+  CREATE TABLE external_sessions (
+    id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, identity TEXT NOT NULL CHECK(json_valid(identity)),
+    credentials TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, checked_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  ) STRICT;
+  CREATE INDEX external_session_expiry ON external_sessions(expires_at);
+`, String.raw`
+  ALTER TABLE sessions ADD COLUMN user_agent TEXT NOT NULL DEFAULT '';
+  ALTER TABLE sessions ADD COLUMN ip_address TEXT NOT NULL DEFAULT '';
+  ALTER TABLE sessions ADD COLUMN last_active_at INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE external_sessions ADD COLUMN user_agent TEXT NOT NULL DEFAULT '';
+  ALTER TABLE external_sessions ADD COLUMN ip_address TEXT NOT NULL DEFAULT '';
+  ALTER TABLE external_sessions ADD COLUMN last_active_at INTEGER NOT NULL DEFAULT 0;
+`, String.raw`
+  CREATE TABLE platform_openings(id TEXT PRIMARY KEY,project_id TEXT UNIQUE NOT NULL REFERENCES projects(id) ON DELETE CASCADE) STRICT;
+`, String.raw`
+  CREATE TABLE platform_device_identity(id INTEGER PRIMARY KEY CHECK(id=1), secret TEXT NOT NULL) STRICT;
+  CREATE TABLE platform_local_licenses(
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    certificate TEXT NOT NULL,
+    keys TEXT NOT NULL CHECK(json_valid(keys))
+  ) STRICT;
+  CREATE INDEX platform_local_license_account ON platform_local_licenses(account_id,subject,product_id);
+`, botSchema, hostedBotSchema, botReceiptSchema, botFilesSchema, botReferenceSchema,
+  botConversationSchema, botConversationAttachmentsSchema, botPresentationSchema, botProfileSchema, botPresentationProfilesSchema,
+  botDataLifecycleSchema, botOutputRetentionSchema, botFileMaintenanceSchema, botPromptContextSchema, botHostStorageSchema,
+  botWorkspaceSchema, botConversationPlanSchema, botDataAccessSchema, botRetiredRecordSchema, botRetainedStorageSchema,
+  botReferenceRetirementSchema, botDirectoryStorageSchema, botRunFileGroupsSchema, botSettlementSchema,
+  botConversationLifecycleSchema, botHostMeteringSchema, botRuntimeRetentionSchema, botCommittedDataAccessSchema,
+  'ALTER TABLE file_connections ADD COLUMN host_key TEXT', String.raw`
+  CREATE TABLE project_compute_limits (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    cpu_cores REAL CHECK(cpu_cores>0),
+    memory_bytes INTEGER CHECK(memory_bytes>=67108864),
+    CHECK(cpu_cores IS NOT NULL OR memory_bytes IS NOT NULL)
+  ) STRICT;`, String.raw`
+  CREATE TABLE project_retirements(project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, volume TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0) STRICT;`, storageObservationSchema];
 
 /** Host metadata only. Never mount this database into a project runner. */
 export class ControlDatabase {
   readonly sql: DatabaseSync;
   private depth = 0;
   readonly file: string;
+  readonly botFiles: BotDiskFiles;
 
   constructor(file: string) {
     this.file = file;
+    this.botFiles = new BotDiskFiles(botFilesRoot(file));
     if (file !== ":memory:") {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       closeSync(openSync(file, "a", 0o600));
@@ -106,7 +164,7 @@ export class ControlDatabase {
   }
 
   private migrate(): void {
-    this.transaction(() => {
+    this.botFiles.transaction(() => this.transaction(() => {
       this.sql.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, checksum TEXT NOT NULL) STRICT");
       const applied = this.sql.prepare("SELECT version,checksum FROM schema_migrations ORDER BY version").all();
       if (applied.length > migrations.length) throw new Error("Control database requires a newer Pinory version");
@@ -116,13 +174,14 @@ export class ControlDatabase {
           if (Number(row.version) !== index + 1 || row.checksum !== checksum) throw new Error("Control database schema checksum mismatch");
         } else {
           this.sql.exec(source);
+          if (source === botDirectoryStorageSchema) migrateBotPayloads(this.sql, this.botFiles);
           this.sql.prepare("INSERT INTO schema_migrations VALUES (?,?)").run(index + 1, checksum);
         }
       }
       this.sql.prepare("INSERT OR IGNORE INTO metadata VALUES ('instance_id',?)").run(randomUUID());
       this.sql.prepare("INSERT OR IGNORE INTO metadata VALUES ('owner_id',?)").run(randomUUID());
       this.sql.prepare("INSERT OR IGNORE INTO local_owner (id,created_at) VALUES (?,?)").run(this.metadata("owner_id"), Date.now());
-    });
+    }));
   }
 
   metadata(key: string): string {
@@ -162,5 +221,8 @@ export class ControlDatabase {
       || this.sql.prepare("PRAGMA foreign_key_check").all().length) throw new Error("Control database integrity check failed");
   }
 
-  close(): void { this.sql.close(); }
+  close(): void {
+    this.sql.close();
+    if (this.file === ":memory:") this.botFiles.closeMemory();
+  }
 }

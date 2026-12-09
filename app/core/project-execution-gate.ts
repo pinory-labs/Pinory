@@ -4,6 +4,7 @@ import { currentSecurityContext, withSecurityContext } from "./security/context.
 import { pathKey } from "./path-utils.ts";
 
 type ProjectGate = {
+  retired?:boolean;
   projectDir: string;
   generation: number;
   active: number;
@@ -73,6 +74,7 @@ export async function acquireProjectTask(projectDir: string, signal?: AbortSigna
     // A transition may have been queued while the barrier resolved. Recheck
     // before incrementing so no task slips between generations.
     if (gate.transitionTail !== barrier) continue;
+    if (gate.retired) throw new Error("此项目已退役");
     const wasActive = gate.active > 0;
     gate.active++;
     const context = { id: randomUUID(), key, gate, references: 1, suspended: false };
@@ -81,6 +83,9 @@ export async function acquireProjectTask(projectDir: string, signal?: AbortSigna
     return lease(context);
   }
 }
+
+/** Called under the project's exclusive transition before queued work resumes. */
+export function markProjectRetired(projectDir:string) {gateFor(projectDir).retired=true;}
 
 /** Run a submitted task with a host-owned identity that can cross extension RPC. */
 export async function runProjectTask<T>(projectDir: string, execute: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -137,7 +142,7 @@ export function installAgentToolTaskGate(agent: AgentTaskRuntime, projectDir: st
  * Block new project tasks and wait for the current generation to finish.
  * Call release after the new configuration and services are ready.
  */
-export function beginProjectTransition(projectDir: string): ProjectTransition {
+export function beginProjectTransition(projectDir: string, signal?: AbortSignal): ProjectTransition {
   const gate = gateFor(projectDir);
   const previous = gate.transitionTail;
   let releaseTail!: () => void;
@@ -147,7 +152,7 @@ export function beginProjectTransition(projectDir: string): ProjectTransition {
   gate.transitionTail = queued;
   let released = false;
   return {
-    ready,
+    ready: waitFor(ready, signal),
     release() {
       if (released) return;
       released = true;
@@ -193,7 +198,7 @@ export async function withProjectExecutionTransitions<T>(
   const projects = [...new Map(projectDirs.map(projectDir => [pathKey(projectDir), projectDir])).values()]
     .sort((left, right) => pathKey(left).localeCompare(pathKey(right)));
   const resumes = projects.map(suspendCurrentProjectTask);
-  const transitions = projects.map(beginProjectTransition);
+  const transitions = projects.map(projectDir => beginProjectTransition(projectDir));
   try {
     await Promise.all(transitions.map(transition => transition.ready));
     await Promise.all(projects.map(beforeApply));

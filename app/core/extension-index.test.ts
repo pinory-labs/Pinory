@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { indexedExtensionResources, findExtensionResource } from "./extension-index.ts";
+import { discoverIndexedExtensionResources, indexedExtensionResources, findExtensionResource } from "./extension-index.ts";
 import { findAppPackage } from "./apps/registry.ts";
 
 test("parsed extension index observes disabling, broken shadows, replacement and asset repair immediately", () => {
@@ -94,5 +94,44 @@ test("the live index reuses unchanged manifests and resolves renamed packages wi
     assert.ok(findAppPackage(project, "stable-id", agent).error, "invalid higher layer must not fall back to global");
     rmSync(folder, { recursive: true });
     assert.equal(findAppPackage(project, "stable-id", agent).scope, "global");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("indexed discovery matches selection rules, reuses parsed manifests, and keeps edits live", t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-index-discovery-")), agent = join(root, "agent"), project = join(root, "project");
+  const global = join(agent, "extensions", "shared"), local = join(project, ".pi/extensions/shared");
+  try {
+    mkdirSync(global, { recursive: true }); mkdirSync(local, { recursive: true });
+    writeFileSync(join(global, "plugin.json"), JSON.stringify({ id: "shared", name: "Global" }));
+    writeFileSync(join(local, "plugin.json"), JSON.stringify({ id: "shared", name: "Project" }));
+    writeFileSync(join(agent, "settings.json"), JSON.stringify({ plugins: { entries: { shared: { enabled: true } } } }));
+    writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { shared: { enabled: false } } } }));
+
+    const selected = () => discoverIndexedExtensionResources({ cwd: project, agentDir: agent }).find(resource => resource.manifest.id === "shared");
+    const all = () => discoverIndexedExtensionResources({ cwd: project, agentDir: agent, includeDisabled: true }).find(resource => resource.manifest.id === "shared");
+    assert.equal(selected(), undefined);
+    assert.equal(all()?.manifest.name, "Project");
+
+    const originalRead = fs.readFileSync;
+    let manifestReads = 0;
+    t.mock.method(fs, "readFileSync", (file: Parameters<typeof fs.readFileSync>[0], ...args: unknown[]) => {
+      if (String(file) === join(local, "plugin.json")) manifestReads++;
+      return (originalRead as Function)(file, ...args);
+    });
+    syncBuiltinESMExports();
+    assert.equal(selected(), undefined);
+    assert.equal(all()?.manifest.name, "Project");
+    assert.equal(manifestReads, 0, "unchanged package metadata is reused after its file signatures pass");
+
+    writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { shared: { enabled: true } } } }));
+    assert.equal(selected()?.enabled, true);
+    writeFileSync(join(local, "plugin.json"), JSON.stringify({ id: "shared", name: "Updated" }));
+    assert.equal(selected()?.manifest.name, "Updated");
+    assert.ok(manifestReads > 0, "a changed manifest is reparsed before it is returned");
+
+    writeFileSync(join(local, "plugin.json"), "{broken");
+    assert.throws(() => discoverIndexedExtensionResources({ cwd: project, agentDir: agent }), /invalid|manifest|json/i);
+    assert.ok(discoverIndexedExtensionResources({ cwd: project, agentDir: agent, tolerateInvalid: true, includeDisabled: true })
+      .find(resource => resource.manifest.id === "shared")?.error);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

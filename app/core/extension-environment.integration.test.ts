@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { authorizeExecutionAsync } from "./execution-policy.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
-import { extensionExecutionRequest, prepareExtensionCommand, prepareExtensionPackageForLinuxWorker } from "./extension-environment.ts";
+import { extensionExecutionRequest, prepareExtensionCommand, prepareExtensionPackageForWorker } from "./extension-environment.ts";
 import { containerNodeRuntime, containerSourcePath, resolveContainerRuntime } from "./security/sandbox/docker.ts";
 import { projectContainerName } from "./security/sandbox/project-containers.ts";
 import { runContainerCommand } from "./security/sandbox/container-command.ts";
@@ -23,6 +23,39 @@ const image = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
 if (image) process.env.PINORY_CONTAINER_IMAGE = image;
 const available = getRunnerCapabilities().some(item => item.backend === "container" && item.available);
 
+test("native Node Worker resolves the managed lock when the App ships no node_modules", { timeout: 45000 }, async () => {
+  const project = mkdtempSync(join(tmpdir(), "pinory-native-app-dependencies-"));
+  const id = "native-prepared-fixture", packagePath = join(project, ".pi", "apps", id);
+  const entry = join(packagePath, "read.mjs");
+  try {
+    mkdirSync(join(packagePath, "vendor"), { recursive: true });
+    writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted", approvalMode: "trusted" });
+    const manifest = { name: id, version: "1.0.0", type: "module", dependencies: { "pinory-native-value": "file:vendor" } };
+    writeFileSync(join(packagePath, "package.json"), JSON.stringify(manifest));
+    writeFileSync(join(packagePath, "package-lock.json"), JSON.stringify({ name: id, version: manifest.version, lockfileVersion: 3,
+      packages: { "": manifest, "node_modules/pinory-native-value": { resolved: "vendor", link: true },
+        vendor: { name: "pinory-native-value", version: "1.0.0" } } }));
+    writeFileSync(join(packagePath, "vendor", "package.json"), JSON.stringify({ name: "pinory-native-value", version: "1.0.0", main: "index.cjs" }));
+    writeFileSync(join(packagePath, "vendor", "index.cjs"), "module.exports = 'native-locked-module';");
+    writeFileSync(join(packagePath, "app.json"), JSON.stringify({ id, name: "Native fixture",
+      mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://127.0.0.1:1/mcp" } } },
+      apps: [{ id: "main", label: "Fixture", entry: "ui.html", uiSource: "entry", instanceScope: "project", server: "main",
+        resourceUri: "ui://fixture/main.html" }] }));
+    writeFileSync(join(packagePath, "ui.html"), "<main>Fixture</main>");
+    writeFileSync(entry, 'import value from "pinory-native-value"; export const read = () => ({value, uri: import.meta.url});');
+    const result = await callExtensionModuleJson({ projectDir: project, packagePath, extensionId: id, extensionKind: "app",
+      entry, handler: "read", mode: "json", context: { projectDir: project } }, {}) as { value: string; uri: string };
+    assert.equal(result.value, "native-locked-module");
+    assert.match(result.uri, /\/dependencies\/[a-f0-9]{32}\/(?:win|macos|linux)-[^/]+\/node\/package\/read\.mjs$/);
+    assert.equal(existsSync(join(packagePath, "node_modules")), false);
+  } finally {
+    await disposeExtensionModules(packagePath, project);
+    await flushSecurityAuditLogs();
+    clearSecurityRuntime(project);
+    rmSync(project, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 test("isolated Node Workers use prepared dependencies instead of a bundled host node_modules", {
   skip: !image || !available ? "Set PINORY_TEST_SUPERVISOR_IMAGE and configure a container runtime" : false,
   timeout: 180_000
@@ -31,6 +64,9 @@ test("isolated Node Workers use prepared dependencies instead of a bundled host 
   mkdirSync(dirname(globalSettingsFile), { recursive: true });
   if (!existsSync(globalSettingsFile)) writeFileSync(globalSettingsFile, "{}");
   writeProjectRuntimeSettings(project, { executionMode: "project-isolated", approvalMode: "trusted" });
+  const projectSettingsFile = join(project, ".pi", "settings.json");
+  mkdirSync(dirname(projectSettingsFile), { recursive: true });
+  if (!existsSync(projectSettingsFile)) writeFileSync(projectSettingsFile, "{}");
   t.after(async () => {
     try {
       await disposeExtensionModules(undefined, project);
@@ -119,7 +155,7 @@ test("isolated Node Workers use prepared dependencies instead of a bundled host 
         extensionKind: kind, expectedPath: packagePath });
       const authorization = await authorizeExtension({ projectDir: project, source: kind, capability: "command-execute",
         extensionId: manifest.name, extensionKind: kind, command: "node <prepared-fixture>", constraints: { cwd: project, network: "deny" } });
-      const prepared = await prepareExtensionPackageForLinuxWorker({ projectDir: project, packageRoot: packagePath,
+      const prepared = await prepareExtensionPackageForWorker({ projectDir: project, packageRoot: packagePath,
         extensionId: manifest.name, extensionKind: kind, authorization });
       const receipt = containerSourcePath(prepared.packageRoot, project) + "/.pinory-package-ready";
       // Raw docker exec is trusted host-side fault injection outside the
@@ -197,18 +233,24 @@ test("Node dependencies survive source updates and switching host/isolated/host 
       const coldMs = performance.now() - coldStart;
       await execute(first, before);
       t.diagnostic(executionMode + ": initial source execution completed");
-      if (roots.has(executionMode)) assert.equal(first.preparedDependencyModulesRoot, roots.get(executionMode));
+      const oldRoot = roots.get(executionMode);
+      if (oldRoot) assert.equal(first.preparedDependencyModulesRoot, oldRoot);
       roots.set(executionMode, first.preparedDependencyModulesRoot!);
       writeFileSync(join(pkg, "run.mjs"), source(after));
+      if (index === 1) {
+        const active = await runner.start({ ...extensionExecutionRequest(first), arguments: ["-e", "process.stdin.resume()"] });
+        try { await assert.rejects(prepare("allow"), /依赖正在使用/); }
+        finally { await active.terminate(); }
+      }
       const updateStart = performance.now();
       const updated = await prepare(executionMode === "project-isolated" ? "deny" : "allow");
       t.diagnostic(executionMode + ": source-only preparation completed");
       const sourceUpdateMs = performance.now() - updateStart;
       assert.equal(updated.preparedDependencyModulesRoot, first.preparedDependencyModulesRoot);
       assert.equal(updated.cwd, first.cwd);
-      assert.notEqual(updated.preparedPackageRoot, first.preparedPackageRoot);
+      assert.notEqual(updated.preparedPackageFingerprint, first.preparedPackageFingerprint);
       await execute(updated, after);
-      await execute(first, before);
+      await assert.rejects(runner.run(extensionExecutionRequest(first)), { code: "PREPARED_ARTIFACT_UNAVAILABLE" });
       t.diagnostic(JSON.stringify({ executionMode, preparationMs: Math.round(coldMs), sourceUpdateMs: Math.round(sourceUpdateMs) }));
     }
     assert.equal(existsSync(join(pkg, "node_modules")), false);

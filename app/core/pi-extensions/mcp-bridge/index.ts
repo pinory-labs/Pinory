@@ -1,15 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
-import { modelVisibleMcpTool } from "../../../shared/mcp-policy.ts";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openResultDirectory } from "../../project-temp-results.ts";
+import { resultDay, resultDirectory, resultRetention } from "../../project-temp-layout.ts";
 import { pathKey } from "../../path-utils.ts";
 import type { CallToolResult, Progress } from "@modelcontextprotocol/sdk/types.js";
 import { createMcpConnection, connectMcpConnection, isMcpTimeout, isMcpConnectionClosed, type HostMcpConnection } from "../../mcp-client.ts";
 import { createMcpAuthorizer } from "../../mcp-authorization.ts";
-import type { UiMcpServerConfig } from "../../types.ts";
-import { createToolSearchExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Type, Unsafe } from "typebox";
-import { preferJsonSchemaConstrainedSampling } from "../constrained-sampling.ts";
+import { listMcpToolMetadata, qualifiedMcpToolName } from "../../mcp-tool-definition.ts";
+import { McpToolCatalog, prepareMcpArguments, toJsonValue, type McpToolExecutor } from "../../mcp-tool-catalog.ts";
+export { resolveExactDeferredToolReferences, searchDeferredTools } from "../../mcp-tool-catalog.ts";
+import type { McpServerPlan } from "../../mcp-plan.ts";
+import { writeMcpToolCache } from "../../mcp-cache.ts";
+import type { UiMcpToolConfig } from "../../types.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   collectSensitiveValues,
   externalizeMcpSensitiveValues,
@@ -26,69 +30,13 @@ import {
 } from "../../mcp-runtime-coordinator.ts";
 import { registerMcpRuntime, waitForMcpProcessExit } from "../../mcp-runtime-registry.ts";
 import { secretBroker, type SecretPermission } from "../../secret-broker.ts";
-import { agentDir, runtimeDir, mcpPlanFileForCwd } from "../../paths.ts";
+import { agentDir, runtimeDir } from "../../paths.ts";
+import { currentProjectAgent } from "../../agent-context.ts";
 import { createMcpWorkerEnvironment } from "../../mcp-worker-env.ts";
 import { currentSecurityContext, withSecurityContext } from "../../security/context.ts";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = Record<string, unknown>;
-
-type McpTransportKind = "stdio" | "sse" | "streamable-http";
-
-type McpServerConfig = {
-  transport: McpTransportKind;
-  protocolVersion?: UiMcpServerConfig["protocolVersion"];
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  cwd?: string;
-  url?: string;
-  headers?: Record<string, string>;
-  connectionTimeoutMs?: number;
-  requestTimeoutMs?: number;
-  toolTimeouts?: Record<string, number>;
-  idleTimeoutMs?: number;
-  restartMaxAttempts?: number;
-  restartBackoffMs?: number;
-  tools?: McpToolPlan[];
-  toolLoading?: "eager" | "deferred";
-};
-
-type McpToolPlan = {
-  _meta?: Record<string, unknown>;
-  name: string;
-  title?: string;
-  description?: string;
-  inputSchema: JsonValue;
-};
-
-type McpServerPlan = {
-  agentDir?: string;
-  extensionKind?: "app" | "plugin";
-  projectId?: string;
-  pluginId: string;
-  pluginName: string;
-  pluginPath: string;
-  pluginVersion?: string;
-  manifestFingerprint?: string;
-  serverName: string;
-  toolPrefix: string;
-  secrets?: {
-    permissions: Array<{
-      secretRef?: { source: "provider"; provider: string; id: string };
-      provider?: string;
-      actions: string[];
-    }>;
-  };
-  config: McpServerConfig;
-};
-
-type McpRuntimePlan = {
-  cwd: string;
-  generatedAt: string;
-  servers: McpServerPlan[];
-  diagnostics: import("../../mcp-plan.ts").McpServerDiagnostic[];
-};
 
 type ActiveMcpServer = {
   runtimeId: string;
@@ -104,18 +52,6 @@ type ActiveMcpServer = {
   revokeSecretBrokerRuntime?: () => void;
 };
 
-type McpToolExecutor = Parameters<ExtensionAPI["registerTool"]>[0]["execute"];
-
-type McpToolCatalogEntry = {
-  name: string;
-  localName: string;
-  description: string;
-  pluginId: string;
-  pluginName: string;
-  serverName: string;
-  deferred: boolean;
-};
-
 type McpModelToolResult = Awaited<ReturnType<McpToolExecutor>>;
 
 export type McpResultBudget = {
@@ -128,30 +64,24 @@ const defaultRequestTimeoutMs = 60_000;
 const defaultIdleTimeoutMs = 3 * 60_000;
 const defaultRestartMaxAttempts = 2;
 const defaultRestartBackoffMs = 500;
-const deferredToolSearchName = "pinory_search_tools";
-const defaultDeferredToolSearchLimit = 3;
-const maxDeferredToolSearchLimit = 6;
 export const MCP_SINGLE_RESULT_MAX_BYTES = 50 * 1024;
 export const MCP_TURN_RESULT_MAX_BYTES = 128 * 1024;
 const mcpTurnBudgetRatio = 0.16;
 const mcpTurnBudgetMinBytes = 16 * 1024;
-const mcpResultArtifactMaxAgeMs = 7 * 24 * 60 * 60 * 1000;
-const mcpResultArtifactDirectory = join(".pi", "tmp", "mcp-results");
 
 class McpBusinessError extends Error {}
 
-export default function pinoryMcpBridge(pi: ExtensionAPI) {
-  const registeredTools = new Set<string>();
+export default function pinoryMcpBridge(pi: ExtensionAPI, plans: readonly McpServerPlan[]) {
   const sensitiveToolSchemas = new Map<string, JsonValue>();
   const sensitiveValues = new Map<string, unknown>();
   const restartStates = new Map<string, { failures: number; nextAttemptAt: number }>();
-  let toolCatalog: McpToolCatalogEntry[] = [];
-  let unavailableServers: McpRuntimePlan["diagnostics"] = [];
+  const catalog = new McpToolCatalog(pi);
   const instanceId = randomUUID();
   let generation = 0;
   let ownerId = `${instanceId}:0`;
   let currentCwd = process.cwd();
   let currentSessionId: string | undefined;
+  let sourceAgentId: string | undefined;
   let resultBudget: McpResultBudget = createMcpResultBudget();
   let secretTaskId: string | undefined;
 
@@ -176,100 +106,55 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     generation += 1;
     ownerId = `${instanceId}:${generation}`;
     currentCwd = ctx.cwd;
+    sourceAgentId = currentProjectAgent(ctx.cwd)?.agentId;
     currentSessionId = ctx.sessionManager?.getSessionId?.();
     resultBudget = createMcpResultBudget(ctx.model?.contextWindow);
-    cleanupMcpResultArtifacts(currentCwd);
     await releaseSharedMcpRuntimesForOwner(previousOwnerId);
-    registeredTools.clear();
+    catalog.reset();
     sensitiveToolSchemas.clear();
     sensitiveValues.clear();
     restartStates.clear();
-    toolCatalog = [];
-    unavailableServers = [];
-    const plan = readRuntimePlan(ctx.cwd);
-    if (!plan) return;
-    unavailableServers = plan.diagnostics;
-    for (const diagnostic of unavailableServers) {
-      ctx.ui?.notify(`扩展工具暂不可用 [${diagnostic.extensionKind}:${diagnostic.pluginId}/${diagnostic.serverName}]：${diagnostic.error}`, "warning");
+    for (const serverPlan of plans) {
+      catalog.add({ plan: serverPlan, tools: serverPlan.config.tools,
+        discover: async signal => {
+          signal?.throwIfAborted();
+          let lease: Awaited<ReturnType<typeof getMcpServer>> | undefined;
+          try {
+            lease = await getMcpServer(serverPlan);
+            signal?.throwIfAborted();
+            const server = lease.value;
+            const tools = await listMcpToolMetadata(server.connection, { signal,
+              timeout: serverPlan.config.requestTimeoutMs ?? defaultRequestTimeoutMs });
+            signal?.throwIfAborted();
+            restartStates.delete(mcpServerKey(serverPlan));
+            try { writeMcpToolCache(serverPlan, tools); }
+            catch { /* A cache write must not prevent use of an available extension. */ }
+            return tools;
+          } catch (error) {
+            signal?.throwIfAborted();
+            const message = redactMcpText(formatError(error), [
+              ...collectSensitiveValues(serverPlan.config.env, undefined),
+              ...collectSensitiveValues(serverPlan.config.headers, undefined),
+              ...(lease?.value.sensitiveValues ?? []),
+            ]);
+            lease?.value.updateRuntimeError?.(message);
+            throw new Error(`无法读取扩展服务「${serverPlan.pluginName} / ${serverPlan.serverName}」的工具清单：${message}`);
+          } finally {
+            if (lease) {
+              scheduleMcpIdleStop(lease.value);
+              lease.release();
+            }
+          }
+        },
+        execute(tool) {
+          sensitiveToolSchemas.set(qualifiedMcpToolName(serverPlan, tool.name), tool.inputSchema);
+          return createMcpToolExecutor(serverPlan, tool, sensitiveValues, () => getMcpServer(serverPlan),
+            scheduleMcpIdleStop, () => restartStates.delete(mcpServerKey(serverPlan)), () => currentCwd,
+            () => currentSessionId, () => resultBudget, () => secretTaskId);
+        },
+      });
     }
-
-    for (const serverPlan of plan.servers) {
-      const tools = await resolveMcpToolsForSession(serverPlan);
-      for (const tool of tools) {
-        if (!modelVisibleMcpTool(tool)) continue;
-        const qualifiedName = qualifiedMcpToolName(serverPlan, tool.name);
-        sensitiveToolSchemas.set(qualifiedName, tool.inputSchema);
-        const execute = createMcpToolExecutor(
-          serverPlan,
-          tool,
-          sensitiveValues,
-          async () => getMcpServer(serverPlan),
-          scheduleMcpIdleStop,
-          () => restartStates.delete(mcpServerKey(serverPlan)),
-          () => currentCwd,
-          () => currentSessionId,
-          () => resultBudget,
-          () => secretTaskId
-        );
-        toolCatalog.push({
-          name: qualifiedName,
-          localName: tool.name,
-          description: tool.description ?? tool.title ?? tool.name,
-          pluginId: serverPlan.pluginId,
-          pluginName: serverPlan.pluginName,
-          serverName: serverPlan.serverName,
-          deferred: serverPlan.config.toolLoading === "deferred"
-        });
-        registerMcpTool(pi, registeredTools, serverPlan, tool, execute);
-      }
-    }
-    const deferredCatalog = toolCatalog.filter((tool) => tool.deferred);
-    const deferredNames = new Set(deferredCatalog.map((tool) => tool.name));
-    if (deferredNames.size > 0) {
-      registerDeferredToolSearch(pi, registeredTools, deferredCatalog);
-      const initialTools = pi.getActiveTools().filter((name) => !deferredNames.has(name));
-      pi.setActiveTools([...new Set([...initialTools, deferredToolSearchName])]);
-    }
-  });
-
-  pi.on("before_agent_start", (event) => {
-    if (event.messageType === "user") activateReferencedDeferredTools(pi, toolCatalog, event.prompt);
-    if (!toolCatalog.length && !unavailableServers.length) return;
-    // Pi diffs each round against the base options. Omission removes a section;
-    // provide the stable value every round and let Pi deduplicate it.
-    const discovery = registeredTools.has(deferredToolSearchName)
-      ? "未提供的能力先用 pinory_search_tools 按本地工具名或能力搜索，再使用返回的准确全名调用。"
-      : "请使用本轮工具列表中的准确名称。";
-    const unavailable = unavailableServers.length
-      ? `\n以下扩展服务初始化失败，其工具本轮不可用。涉及这些能力时说明错误，不声称已执行：\n${unavailableServers.map(item => `[${item.extensionKind}:${item.pluginId}/${item.serverName}] ${item.error}`).join("\n")}`
-      : "";
-    const sections = event.systemPromptOptions?.sections;
-    if (!sections) return;
-    sections.pinory_mcp = `扩展工具以本轮工具列表为准。历史会话和 Skill 中的名称不能代替当前注册名；${discovery}Tool not found 表示该名称不可调用，不表示浏览器或 MCP 服务断开；不要反复调用同一失效名称。${unavailable}`;
-  });
-
-  pi.on("context", (event) => {
-    // Unknown calls bypass Pi's tool_result hook. Supply recovery guidance in
-    // model context without rewriting history or registering obsolete aliases.
-    for (let index = event.messages.length - 1; index >= 0; index -= 1) {
-      const message = event.messages[index]!;
-      if (message.role === "user" || message.role === "toolResult" && !message.isError) break;
-      if (message.role !== "toolResult" || !message.isError || !message.toolName.startsWith("mcp__")) continue;
-      if (toolResultText(message.content).trim() !== `Tool ${message.toolName} not found`) continue;
-      const matches = searchDeferredTools(toolCatalog, message.toolName);
-      const discovery = registeredTools.has(deferredToolSearchName)
-        ? "先用 pinory_search_tools 搜索并激活所需工具，按返回的准确名称调用。"
-        : "请按本轮工具列表中的准确名称调用。";
-      const guidance = `${matches.length ? `当前候选工具：${matches.join(", ")}。` : ""}${discovery}不要重试这个未注册名称。`;
-      const messages = [...event.messages];
-      messages[index] = { ...message, content: [...message.content, { type: "text", text: guidance }] };
-      return { messages };
-    }
-  });
-
-  pi.on("tool_result", (event) => {
-    if (event.toolName !== "read" || !isSkillPath(event.input.path ?? event.input.file_path)) return;
-    activateReferencedDeferredTools(pi, toolCatalog, toolResultText(event.content));
+    catalog.activate();
   });
 
   pi.on("session_shutdown", async () => {
@@ -278,12 +163,10 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     generation += 1;
     ownerId = `${instanceId}:${generation}`;
     await releaseSharedMcpRuntimesForOwner(previousOwnerId);
-    registeredTools.clear();
+    catalog.reset();
     sensitiveToolSchemas.clear();
     sensitiveValues.clear();
     restartStates.clear();
-    toolCatalog = [];
-    unavailableServers = [];
     resultBudget = createMcpResultBudget();
   });
 
@@ -299,13 +182,14 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
     const serverGeneration = generation;
     const serverOwnerId = ownerId;
     const serverCwd = currentCwd;
-    const runtimeId = mcpRuntimeId(serverCwd, plan);
+    const ownerAgentId = plan.config.transport === "stdio" && plan.projectId ? sourceAgentId : undefined;
+    const runtimeId = mcpRuntimeId(serverCwd, plan, ownerAgentId);
     try {
       const lease = await acquireSharedMcpRuntimeTask({
         id: runtimeId,
         ownerId: serverOwnerId,
         scope: pathKey(serverCwd),
-        start: () => startMcpServer(plan, runtimeId, serverCwd, currentSessionId, () => {
+        start: () => startMcpServer(plan, runtimeId, serverCwd, currentSessionId, ownerAgentId, () => {
           recordMcpRestartFailure(plan, restartStates, key);
         }),
         stop: stopMcpServer
@@ -331,231 +215,19 @@ export default function pinoryMcpBridge(pi: ExtensionAPI) {
   }
 }
 
-function registerDeferredToolSearch(
-  pi: ExtensionAPI,
-  registeredTools: Set<string>,
-  catalog: McpToolCatalogEntry[]
-): void {
-  const directory = buildDeferredPluginDirectory(catalog);
-
-  if (!registeredTools.has(deferredToolSearchName)) {
-    registeredTools.add(deferredToolSearchName);
-    const nativeSearch = createToolSearchExtension();
-    const catalogNames = new Set(catalog.map(tool => tool.name));
-    // Search the live session registry, including native and already-active tools.
-    // The MCP catalog adds local names and package metadata, not an allowlist.
-    nativeSearch(new Proxy(pi, { get(target, key) {
-      if (key === "getAllTools") return () => target.getAllTools().filter(tool => tool.exposure !== "hidden" && tool.name !== deferredToolSearchName);
-      if (key !== "registerTool") return Reflect.get(target, key);
-      return (nativeTool: ToolDefinition) => target.registerTool({
-        name: deferredToolSearchName,
-        exposure: nativeTool.exposure,
-        reachesTools: () => "all",
-        defaultActive: true,
-        label: "搜索工具",
-        description: `搜索当前会话的工具，包括原生插件、App、MCP 和已经启用的工具；未启用的匹配工具会被激活。指令或 Skill 提到准确工具名时，按该名称搜索；能力未知时按任务搜索。MCP 插件：${directory}`,
-        parameters: Type.Object({
-          query: Type.String({ description: "需要查找的能力或任务" }),
-          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxDeferredToolSearchLimit }))
-        }),
-        constrainedSampling: preferJsonSchemaConstrainedSampling,
-        async execute(_toolCallId, params, signal, onUpdate, ctx) {
-          const limit = Math.min(maxDeferredToolSearchLimit, Math.max(1, params.limit ?? defaultDeferredToolSearchLimit));
-          const query = params.query.trim().toLowerCase();
-          const localQuery = query.includes("__") ? query.split("__").at(-1)! : query;
-          const liveCatalog = target.getAllTools()
-            .filter(tool => tool.exposure !== "hidden" && tool.name !== deferredToolSearchName)
-            .map(tool => catalog.find(entry => entry.name === tool.name) ?? {
-              name: tool.name, localName: tool.name, description: tool.description ?? "",
-              pluginId: tool.sourceInfo?.path ?? "", pluginName: "", serverName: "", deferred: false
-            });
-          const matches = searchDeferredTools(liveCatalog, params.query, limit);
-          const exact = liveCatalog.some(tool => tool.name.toLowerCase() === query || tool.localName.toLowerCase() === localQuery);
-          const hasNativeMatch = matches.some(name => !catalogNames.has(name));
-          if (!exact && !hasNativeMatch && !/[\p{Script=Han}]/u.test(query)) {
-            const result = await nativeTool.execute(_toolCallId, { query: params.query, limit }, signal, onUpdate, ctx);
-            if ((result.details as { loaded?: string[] } | undefined)?.loaded?.length) return result;
-          }
-          if (matches.length === 0) {
-            return {
-              content: [{ type: "text", text: `当前会话工具列表中未找到与“${params.query}”匹配的工具。搜索未命中不能判断插件是否启用、保险库是否解锁或服务是否运行。` }],
-              details: { matches: [], added: [] }
-            };
-          }
-          const active = pi.getActiveTools();
-          const added = matches.filter((name) => !active.includes(name));
-          pi.setActiveTools([...new Set([...active, ...added])]);
-          const summaries = matches.map((name) => formatDeferredToolMatch(requireCatalogToolByName(liveCatalog, name)));
-          return {
-            content: [{ type: "text", text: summaries.join("\n") }],
-            details: { matches, added }
-          };
-        }
-      });
-    } }));
-  }
-}
-
-export function searchDeferredTools(
-  catalog: Array<{
-    name: string;
-    description: string;
-    localName?: string;
-    pluginId?: string;
-    pluginName?: string;
-    serverName?: string;
-  }>,
-  query: string,
-  limit = defaultDeferredToolSearchLimit
-): string[] {
-  const normalizedQuery = query.trim().toLowerCase();
-  const terms = tokenizeToolSearch(normalizedQuery);
-  if (!normalizedQuery || terms.length === 0) return [];
-  return catalog
-    .map((tool) => {
-      const name = tool.name.toLowerCase();
-      const localName = (tool.localName ?? tool.name).toLowerCase();
-      const description = tool.description.toLowerCase();
-      const plugin = `${tool.pluginName ?? ""} ${tool.pluginId ?? ""} ${tool.serverName ?? ""}`.toLowerCase();
-      let score = name === normalizedQuery || localName === normalizedQuery
-        ? 20
-        : name.includes(normalizedQuery) || localName.includes(normalizedQuery)
-          ? 10
-          : 0;
-      for (const term of terms) {
-        if (name === term || localName === term) score += 8;
-        else if (name.includes(term) || localName.includes(term)) score += 4;
-        if (description.includes(term)) score += 1;
-        if (plugin.includes(term)) score += 2;
-      }
-      return { name: tool.name, score };
-    })
-    .filter((item) => item.score > 0)
-    .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name))
-    .slice(0, Math.min(maxDeferredToolSearchLimit, Math.max(1, Math.trunc(limit))))
-    .map((item) => item.name);
-}
-
-function tokenizeToolSearch(value: string): string[] {
-  const tokens = value.match(/[\p{L}\p{N}_]+/gu) ?? [];
-  const expanded = [...tokens, ...tokens.flatMap(token => token.includes("__") ? token.split("__").filter(Boolean) : [])];
-  for (const token of tokens) {
-    const sequences = token.match(/[\p{Script=Han}]+/gu) ?? [];
-    for (const sequence of sequences) {
-      const chars = [...sequence];
-      for (let index = 0; index < chars.length - 1; index += 1) {
-        expanded.push(`${chars[index]}${chars[index + 1]}`);
-      }
-    }
-  }
-  return [...new Set(expanded)];
-}
-
-export function resolveExactDeferredToolReferences(
-  catalog: Array<{ name: string; localName: string }>,
-  text: string
-): string[] {
-  if (!text.trim()) return [];
-  const matches: Array<{ name: string; index: number }> = [];
-  for (const tool of catalog) {
-    const aliases = [...new Set([tool.localName, tool.name])];
-    let firstIndex = -1;
-    for (const alias of aliases) {
-      const escaped = escapeRegExp(alias);
-      const patterns = [
-        new RegExp(`(?:^|[^\\p{L}\\p{N}_])${escaped}\\s*\\(`, "u"),
-        new RegExp(`\"tool\"\\s*:\\s*\"${escaped}\"`)
-      ];
-      for (const pattern of patterns) {
-        const index = text.search(pattern);
-        if (index >= 0 && (firstIndex < 0 || index < firstIndex)) firstIndex = index;
-      }
-    }
-    if (firstIndex >= 0) matches.push({ name: tool.name, index: firstIndex });
-  }
-  return matches
-    .sort((left, right) => left.index - right.index || left.name.localeCompare(right.name))
-    .map((match) => match.name);
-}
-
-function activateReferencedDeferredTools(
-  pi: ExtensionAPI,
-  catalog: McpToolCatalogEntry[],
-  text: string
-): string[] {
-  const deferredCatalog = catalog.filter((tool) => tool.deferred);
-  if (deferredCatalog.length === 0 || !text.trim()) return [];
-  const referenced = resolveExactDeferredToolReferences(deferredCatalog, text);
-  if (referenced.length === 0) return [];
-  const active = pi.getActiveTools();
-  const added = referenced.filter((name) => !active.includes(name));
-  if (added.length > 0) pi.setActiveTools([...new Set([...active, ...added])]);
-  return added;
-}
-
-function isSkillPath(value: unknown): boolean {
-  return typeof value === "string" && basename(value).toLowerCase() === "skill.md";
-}
-
-function toolResultText(content: unknown): string {
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((block) => isObject(block) && block.type === "text" && typeof block.text === "string" ? block.text : "")
-    .filter(Boolean)
-    .join("\n");
-}
-
-function buildDeferredPluginDirectory(catalog: McpToolCatalogEntry[]): string {
-  const plugins = new Map<string, { name: string; count: number }>();
-  for (const tool of catalog) {
-    const current = plugins.get(tool.pluginId);
-    if (current) current.count += 1;
-    else plugins.set(tool.pluginId, { name: compactDirectoryLabel(tool.pluginName || tool.pluginId), count: 1 });
-  }
-  return [...plugins.values()]
-    .sort((left, right) => left.name.localeCompare(right.name))
-    .map((plugin) => `${plugin.name}(${plugin.count})`)
-    .join("；");
-}
-
-function compactDirectoryLabel(value: string): string {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  return normalized.length <= 64 ? normalized : `${normalized.slice(0, 61)}...`;
-}
-
-function formatDeferredToolMatch(tool: McpToolCatalogEntry): string {
-  return `${tool.localName} [${tool.name}] - ${tool.description}`;
-}
-
-function requireCatalogToolByName(catalog: McpToolCatalogEntry[], name: string): McpToolCatalogEntry {
-  const tool = catalog.find((entry) => entry.name === name);
-  if (!tool) throw new Error(`Deferred tool catalog entry disappeared: ${name}`);
-  return tool;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-async function resolveMcpToolsForSession(plan: McpServerPlan): Promise<McpToolPlan[]> {
-  if (plan.config.tools === undefined) {
-    throw new Error(`MCP tool metadata is pending: ${plan.pluginId}/${plan.serverName}. Refresh tools/list before creating the Session.`);
-  }
-  return plan.config.tools;
-}
-
 async function startMcpServer(
   plan: McpServerPlan,
   runtimeId: string,
   cwd: string,
   sessionId: string | undefined,
+  ownerAgentId: string | undefined,
   onCrashed: () => void
 ): Promise<ActiveMcpServer> {
   const configSensitiveValues = [
     ...collectSensitiveValues(plan.config.env, undefined),
     ...collectSensitiveValues(plan.config.headers, undefined)
   ];
-  const brokerEnv = createSecretBrokerEnvironment(plan, runtimeId, cwd);
+  const brokerEnv = createSecretBrokerEnvironment(plan, runtimeId, cwd, ownerAgentId);
   const workerEnv = createMcpWorkerEnvironment(plan.config.env, {
     ...brokerEnv,
     PINORY_AGENT_DIR: agentDir,
@@ -570,92 +242,88 @@ async function startMcpServer(
     maxOutputBytes: 4 * 1024 * 1024,
     allowedEnvironment: Object.keys(workerEnv)
   };
-  const authorize = createMcpAuthorizer(plan, cwd);
-  const authorization = await authorize({
-    projectDir: cwd,
-    capability: "mcp-start",
-    source: "mcp",
-    operation: "start",
-    networkHost: plan.config.url,
-    resourceKind: plan.config.transport === "stdio" ? "command" : "network",
-    resource: plan.config.transport === "stdio" ? plan.config.command : plan.config.url,
-    command: plan.config.transport === "stdio" ? plan.config.command : undefined,
-    usesSecret: Boolean(plan.secrets),
-    sessionId,
-    constraints: executionConstraints
-  });
   let server: ActiveMcpServer | undefined;
-  const runtime = registerMcpRuntime({
-    id: runtimeId,
-    ownerId: `shared:${runtimeId}`,
-    cwd,
-    pluginId: plan.pluginId,
-    pluginPath: plan.pluginPath,
-    extensionKind: plan.extensionKind,
-    serverName: plan.serverName,
-    transport: plan.config.transport,
-    executable: plan.config.transport === "stdio" ? plan.config.command : undefined,
-    sensitiveValues: configSensitiveValues,
-    onSensitiveValues(values) {
-      for (const value of values) server?.sensitiveValues.add(value);
-    },
-    onSensitiveValuesRemoved(values) {
-      for (const value of values) server?.sensitiveValues.delete(value);
-    },
-    stop: async () => {
-      if (server) await stopMcpServer(server);
-    }
-  });
+  let runtime: ReturnType<typeof registerMcpRuntime> | undefined;
+  let connection: HostMcpConnection | undefined;
+  const revokeBroker = brokerEnv ? () => secretBroker().revokeRuntime(runtimeId) : undefined;
   const brokerToken = brokerEnv?.PINORY_SECRET_BROKER_TOKEN;
-  if (brokerToken) {
-    configSensitiveValues.push(brokerToken);
-    runtime.addSensitiveValues([brokerToken]);
-  }
-  const connection = await createMcpConnection(plan.config, workerEnv, {
-    agentDir: plan.agentDir,
-    extensionKind: plan.extensionKind, extensionId: plan.pluginId,
-    projectDir: cwd,
-    sessionId,
-    authorization,
-    authorize,
-    constraints: executionConstraints
-  });
-  server = {
-    runtimeId,
-    plan,
-    connection,
-    idleTimer: undefined,
-    closing: false,
-    sensitiveValues: new Set(configSensitiveValues),
-    revokeSecretBrokerRuntime: brokerEnv ? () => secretBroker().revokeRuntime(runtimeId) : undefined
-  };
-  server.unregisterRuntime = runtime.unregister;
-  server.updateRuntimeError = (lastError) => runtime.update({ lastError });
-  server.addRuntimeSensitiveValues = runtime.addSensitiveValues;
-  connection.onstderr = (chunk) => runtime.appendStderr(chunk);
+  if (brokerToken) configSensitiveValues.push(brokerToken);
   try {
+    const authorize = createMcpAuthorizer(plan, cwd);
+    const authorization = await authorize({
+      projectDir: cwd,
+      capability: "mcp-start",
+      source: "mcp",
+      operation: "start",
+      networkHost: plan.config.url,
+      resourceKind: plan.config.transport === "stdio" ? "command" : "network",
+      resource: plan.config.transport === "stdio" ? plan.config.command : plan.config.url,
+      command: plan.config.transport === "stdio" ? plan.config.command : undefined,
+      usesSecret: Boolean(plan.secrets),
+      sessionId,
+      constraints: executionConstraints
+    });
+    const registered = runtime = registerMcpRuntime({
+      id: runtimeId,
+      ownerId: `shared:${runtimeId}`,
+      cwd,
+      pluginId: plan.pluginId,
+      pluginPath: plan.pluginPath,
+      extensionKind: plan.extensionKind,
+      serverName: plan.serverName,
+      transport: plan.config.transport,
+      executable: plan.config.transport === "stdio" ? plan.config.command : undefined,
+      sensitiveValues: configSensitiveValues,
+      onSensitiveValues(values) {
+        for (const value of values) server?.sensitiveValues.add(value);
+      },
+      onSensitiveValuesRemoved(values) {
+        for (const value of values) server?.sensitiveValues.delete(value);
+      },
+      stop: async () => {
+        if (server) await stopMcpServer(server);
+      }
+    });
+    const connected = connection = await createMcpConnection(plan.config, workerEnv, {
+      agentDir: plan.agentDir,
+      extensionKind: plan.extensionKind, extensionId: plan.pluginId,
+      projectDir: cwd,
+      sessionId,
+      authorization,
+      authorize,
+      constraints: executionConstraints
+    });
+    const active: ActiveMcpServer = server = {
+      runtimeId, plan, connection: connected, idleTimer: undefined, closing: false,
+      sensitiveValues: new Set(configSensitiveValues),
+      revokeSecretBrokerRuntime: revokeBroker,
+      unregisterRuntime: registered.unregister,
+      updateRuntimeError: lastError => registered.update({ lastError }),
+      addRuntimeSensitiveValues: registered.addSensitiveValues,
+    };
+    connected.onstderr = chunk => registered.appendStderr(chunk);
     await connectMcpConnection(
-      connection,
+      connected,
       plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs,
       `MCP server connection timed out: ${plan.serverName}`
     );
-    runtime.update({ status: "running", pid: connection.pid });
-    observeMcpServer(server, {
+    registered.update({ status: "running", pid: connected.pid });
+    observeMcpServer(active, {
       onClosed(error) {
-        if (server.closing) return;
-        server.revokeSecretBrokerRuntime?.();
-        forgetSharedMcpRuntime(server.runtimeId, server);
+        if (active.closing) return;
+        revokeBroker?.();
+        forgetSharedMcpRuntime(active.runtimeId, active);
         onCrashed();
-        void server.unregisterRuntime?.("crashed", error);
+        void active.unregisterRuntime?.("crashed", error);
       }
     });
-    return server;
+    return active;
   } catch (error) {
-    const failedPid = connection.pid;
-    if (failedPid) runtime.update({ pid: failedPid });
-    server?.revokeSecretBrokerRuntime?.();
-    await runtime.unregister("crashed", formatError(error));
-    await connection.close().catch(() => {});
+    const failedPid = connection?.pid;
+    if (failedPid) runtime?.update({ pid: failedPid });
+    revokeBroker?.();
+    await connection?.close().catch(() => {});
+    await runtime?.unregister("crashed", redactMcpText(formatError(error), configSensitiveValues));
     throw error;
   }
 }
@@ -697,37 +365,9 @@ function clearMcpIdleTimer(server: ActiveMcpServer): void {
   server.idleTimer = undefined;
 }
 
-function registerMcpTool(
-  pi: ExtensionAPI,
-  registeredTools: Set<string>,
-  plan: McpServerPlan,
-  tool: McpToolPlan,
-  execute: McpToolExecutor
-): void {
-  const toolName = qualifiedMcpToolName(plan, tool.name);
-  if (registeredTools.has(toolName)) return;
-  registeredTools.add(toolName);
-
-  pi.registerTool({
-    name: toolName,
-    label: tool.title ?? tool.name,
-    description: tool.description ?? `MCP tool ${tool.name} from ${plan.serverName}`,
-    exposure: plan.config.toolLoading === "deferred" ? "deferred" : "direct",
-    namespace: { name: plan.toolPrefix.replace(/__$/, ""), aliases: [plan.pluginId, plan.serverName, plan.pluginName],
-      description: `Tools from ${plan.pluginId} / ${plan.serverName}` },
-    outputSchema: Unsafe({ type: "object", properties: { content: { type: "array", items: { type: "object" } },
-      structuredContent: {}, isError: { type: "boolean" } }, required: ["content"], additionalProperties: true }),
-    parameters: Unsafe(normalizeInputSchema(tool.inputSchema)),
-    prepareArguments(args) {
-      return prepareMcpArguments(args, tool.inputSchema);
-    },
-    execute
-  });
-}
-
 function createMcpToolExecutor(
   plan: McpServerPlan,
-  tool: McpToolPlan,
+  tool: UiMcpToolConfig,
   secrets: ReadonlyMap<string, unknown>,
   getServer: () => Promise<{ value: ActiveMcpServer; release(): void }>,
   scheduleIdleStop: (server: ActiveMcpServer) => void,
@@ -868,81 +508,6 @@ function normalizeCallToolResult(result: unknown): CallToolResult {
   };
 }
 
-function normalizeInputSchema(schema: JsonValue): Record<string, unknown> {
-  if (!isObject(schema)) return { type: "object", properties: {} };
-  return schema;
-}
-
-function prepareMcpArguments(args: unknown, schema: JsonValue): JsonObject {
-  if (isObject(args)) return args;
-  const propertyName = singleObjectSchemaProperty(schema);
-  if (!propertyName) return {};
-  return {
-    [propertyName]: coerceMcpValue(args, objectSchemaProperty(schema, propertyName))
-  };
-}
-
-function singleObjectSchemaProperty(schema: JsonValue): string | undefined {
-  if (!isObject(schema) || !schemaHasType(schema, "object") || !isObject(schema.properties)) return undefined;
-  const propertyNames = Object.keys(schema.properties);
-  if (propertyNames.length === 0) return undefined;
-  if (Array.isArray(schema.required)) {
-    const requiredNames = schema.required.filter((item): item is string => typeof item === "string");
-    if (requiredNames.length === 1 && propertyNames.includes(requiredNames[0])) return requiredNames[0];
-  }
-  return propertyNames.length === 1 ? propertyNames[0] : undefined;
-}
-
-function objectSchemaProperty(schema: JsonValue, propertyName: string): JsonValue | undefined {
-  if (!isObject(schema) || !isObject(schema.properties)) return undefined;
-  const value = schema.properties[propertyName];
-  return isJsonValue(value) ? value : undefined;
-}
-
-function coerceMcpValue(value: unknown, schema: JsonValue | undefined): JsonValue {
-  if (schema && isObject(schema)) {
-    if (schemaHasType(schema, "string") && (typeof value === "number" || typeof value === "boolean")) return String(value);
-    if (schemaHasType(schema, "number") || schemaHasType(schema, "integer")) {
-      if (typeof value === "string" && value.trim() !== "") {
-        const parsed = Number(value);
-        if (Number.isFinite(parsed)) return parsed;
-      }
-    }
-    if (schemaHasType(schema, "boolean") && typeof value === "string") {
-      const normalized = value.trim().toLowerCase();
-      if (normalized === "true") return true;
-      if (normalized === "false") return false;
-    }
-  }
-  return toJsonValue(value) ?? null;
-}
-
-function schemaHasType(schema: JsonObject, typeName: string): boolean {
-  return schema.type === typeName || (Array.isArray(schema.type) && schema.type.includes(typeName));
-}
-
-function isJsonValue(value: unknown): value is JsonValue {
-  return toJsonValue(value) !== undefined;
-}
-
-function toJsonValue(value: unknown): JsonValue | undefined {
-  if (value === undefined) return undefined;
-  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") return value;
-  if (Array.isArray(value)) {
-    const items = value
-      .map((item) => toJsonValue(item))
-      .filter((item): item is JsonValue => item !== undefined);
-    return items;
-  }
-  if (!isObject(value)) return undefined;
-  const result: Record<string, JsonValue> = {};
-  for (const [key, item] of Object.entries(value)) {
-    const jsonValue = toJsonValue(item);
-    if (jsonValue !== undefined) result[key] = jsonValue;
-  }
-  return result;
-}
-
 function toPiToolResult(result: CallToolResult, plan: McpServerPlan, toolName: string, sensitiveValues: string[]) {
   const content = result.content.map((item) => {
     if (item.type === "text") return { type: "text" as const, text: redactMcpText(item.text, sensitiveValues) };
@@ -1019,7 +584,7 @@ export function limitMcpResultForModel(
   const markerPrefix = [
     "[MCP result truncated before model context]",
     `Original size: ${formatByteCount(originalBytes)}.`,
-    artifactPath ? `Full result: ${artifactPath}` : "Full result file: unavailable"
+    artifactPath ? `Full result: ${artifactPath}\nTemporary file, retained for ${resultRetention / resultDay} days.` : "Full result file: unavailable"
   ];
   if (artifactError) markerPrefix.push(`Artifact write failed: ${artifactError}`);
   const markerSuffix = "Use read on the full result path for targeted inspection.";
@@ -1056,12 +621,7 @@ function writeMcpResultArtifact(
   value: { pluginId: string; serverName: string; toolName: string },
   serializedResult: string
 ): string {
-  const directory = resolve(cwd, mcpResultArtifactDirectory);
-  mkdirSync(directory, { recursive: true });
-  cleanupMcpResultArtifacts(cwd);
   const fileName = `mcp-result-${randomUUID()}.json`;
-  const target = join(directory, fileName);
-  const temporary = join(directory, `.${fileName}.${process.pid}.tmp`);
   const metadata = JSON.stringify({
     version: 1,
     createdAt: new Date().toISOString(),
@@ -1070,32 +630,17 @@ function writeMcpResultArtifact(
     toolName: value.toolName
   });
   const payload = `${metadata.slice(0, -1)},"result":${serializedResult}}\n`;
+  const directory = openResultDirectory(cwd, "mcp-results", true);
+  const target = join(directory.path, fileName);
+  const temporary = join(directory.path, `.${fileName}.${process.pid}.tmp`);
   try {
     writeFileSync(temporary, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
     renameSync(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;
-  }
-  return relative(cwd, target).split("\\").join("/");
-}
-
-function cleanupMcpResultArtifacts(cwd: string): void {
-  const directory = resolve(cwd, mcpResultArtifactDirectory);
-  const cutoff = Date.now() - mcpResultArtifactMaxAgeMs;
-  try {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.startsWith("mcp-result-") || !entry.name.endsWith(".json")) continue;
-      const filePath = join(directory, entry.name);
-      try {
-        if (statSync(filePath).mtimeMs < cutoff) rmSync(filePath, { force: true });
-      } catch {
-        // Best-effort cleanup must not block an MCP result.
-      }
-    }
-  } catch {
-    // The result directory is created lazily when the first large result arrives.
-  }
+  } finally { directory.close(); }
+  return `${resultDirectory("mcp-results")}/${fileName}`;
 }
 
 function extractMcpResultText(result: McpModelToolResult): string {
@@ -1187,64 +732,11 @@ function normalizeProgress(value: Progress["progress"] | Progress["total"]): num
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function readRuntimePlan(cwd: string): McpRuntimePlan | undefined {
-  const filePath = mcpPlanFileForCwd(cwd);
-  if (!filePath || !existsSync(filePath)) return undefined;
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
-    if (!isObject(parsed) || !Array.isArray(parsed.servers)) return undefined;
-    return {
-      cwd: typeof parsed.cwd === "string" ? parsed.cwd : cwd,
-      generatedAt: typeof parsed.generatedAt === "string" ? parsed.generatedAt : "",
-      servers: parsed.servers.filter(isMcpServerPlan),
-      diagnostics: Array.isArray(parsed.diagnostics) ? parsed.diagnostics.filter(isMcpServerDiagnostic).map(item => ({ ...item, error: redactMcpText(item.error) })) : []
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function isMcpServerDiagnostic(value: unknown): value is McpRuntimePlan["diagnostics"][number] {
-  return isObject(value) && (value.extensionKind === "app" || value.extensionKind === "plugin")
-    && typeof value.pluginId === "string" && typeof value.serverName === "string" && typeof value.error === "string";
-}
-
-
-function isMcpServerPlan(value: unknown): value is McpServerPlan {
-  if (!isObject(value) || !isObject(value.config)) return false;
-  return (
-    (value.extensionKind === undefined || value.extensionKind === "plugin" || value.extensionKind === "app") &&
-    (value.projectId === undefined || typeof value.projectId === "string") &&
-    typeof value.pluginId === "string" &&
-    typeof value.pluginName === "string" &&
-    typeof value.pluginPath === "string" &&
-    typeof value.serverName === "string" &&
-    typeof value.toolPrefix === "string" &&
-    (value.secrets === undefined || isSecretDeclaration(value.secrets)) &&
-    isMcpServerConfig(value.config)
-  );
-}
-
-function isSecretDeclaration(value: unknown): boolean {
-  if (!isObject(value) || !Array.isArray(value.permissions)) return false;
-  return value.permissions.every((item) =>
-    isObject(item)
-    && (
-      (isObject(item.secretRef)
-        && item.secretRef.source === "provider"
-        && typeof item.secretRef.provider === "string"
-        && typeof item.secretRef.id === "string")
-      || (typeof item.provider === "string" && (item.provider === "*" || /^[a-z0-9][a-z0-9-]{0,63}$/.test(item.provider)))
-    )
-    && Array.isArray(item.actions)
-    && item.actions.every((action) => typeof action === "string")
-  );
-}
-
 function createSecretBrokerEnvironment(
   plan: McpServerPlan,
   runtimeId: string,
-  projectPath: string
+  projectPath: string,
+  ownerAgentId?: string,
 ): Record<string, string> | undefined {
   if (plan.config.transport !== "stdio" || !plan.projectId) return undefined;
   const brokerUrl = process.env.PINORY_SECRET_BROKER_URL;
@@ -1262,6 +754,7 @@ function createSecretBrokerEnvironment(
     projectPath,
     pluginId: plan.pluginId,
     runtimeId,
+    agentId: ownerAgentId,
     chain: [{ kind: "project", id: projectPath }, ...(plan.extensionKind ? [{ kind: plan.extensionKind, id: plan.pluginId, label: plan.pluginName }] : [])],
     permissions
   });
@@ -1293,35 +786,25 @@ function readSecretPermissions(value: McpServerPlan["secrets"]): SecretPermissio
   return permissions;
 }
 
-function isMcpServerConfig(value: JsonObject): value is McpServerConfig {
-  return value.transport === "stdio" || value.transport === "sse" || value.transport === "streamable-http";
-}
-
-
-
-function sanitizeToolName(name: string): string {
-  return name.trim().replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "tool";
-}
-
-function qualifiedMcpToolName(plan: McpServerPlan, name: string): string {
-  return `${plan.toolPrefix}${sanitizeToolName(name)}`;
-}
-
 function mcpServerKey(plan: McpServerPlan): string {
   return `${plan.extensionKind ?? "core"}:${plan.pluginId}:${plan.serverName}`;
 }
 
-function mcpRuntimeId(cwd: string, plan: McpServerPlan): string {
+function mcpRuntimeId(cwd: string, plan: McpServerPlan, agentId?: string): string {
+  // Discovering a schema does not change the worker that produced it.
+  const { tools: _tools, ...config } = plan.config;
   const identity = JSON.stringify({
     agentDir: plan.agentDir,
     extensionKind: plan.extensionKind,
     cwd: pathKey(cwd),
     projectId: plan.projectId,
+    agentId,
     pluginId: plan.pluginId,
     pluginPath: pathKey(plan.pluginPath),
+    manifestFingerprint: plan.manifestFingerprint,
     serverName: plan.serverName,
     secrets: plan.secrets,
-    config: plan.config
+    config
   });
   return `mcp:${createHash("sha256").update(identity).digest("hex").slice(0, 32)}`;
 }

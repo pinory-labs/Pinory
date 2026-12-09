@@ -22,9 +22,10 @@ function buildPaths(projectRoot, agentRoot) {
   const projectDataRoot = requireExtensionDataDirectory(data, "project");
   if (!process.env.PINORY_RUNTIME_DIR) throw new Error("PINORY_RUNTIME_DIR is required for shared runtime lookup");
   const sharedRuntimeRoot = resolve(process.env.PINORY_RUNTIME_DIR);
-  const privateRuntimeRoot = join(projectDataRoot, "dependencies", "runtimes");
+  const privateRuntimeRoot = process.env.PINORY_EXTENSION_DEPENDENCY_DIR
+    ? join(process.env.PINORY_EXTENSION_DEPENDENCY_DIR, "runtimes") : undefined;
   const runtimeRoot = sharedRuntimeRoot;
-  const runtimeRoots = [...new Set([sharedRuntimeRoot, privateRuntimeRoot])];
+  const runtimeRoots = privateRuntimeRoot ? [sharedRuntimeRoot, privateRuntimeRoot] : [sharedRuntimeRoot];
   const globalPath = (...parts) => globalDataRoot ? join(globalDataRoot, ...parts) : undefined;
   return {
     pluginRoot,
@@ -39,6 +40,7 @@ function buildPaths(projectRoot, agentRoot) {
     globalAccountsFile: globalPath("accounts.json"),
     runtimesFile: join(projectDataRoot, "runtimes.json"),
     workflowsDir: join(projectDataRoot, "workflows"),
+    sourceWorkflowsDir: data.globalDefaults ? join(data.globalDefaults, "workflows") : undefined,
     workflowRunsDir: join(projectDataRoot, "workflow-runs"),
     workflowInputsDir: join(projectDataRoot, "workflow-inputs"),
     panelsDir: join(projectDataRoot, "ui-panels"),

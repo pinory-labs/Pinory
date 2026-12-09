@@ -11,6 +11,7 @@ import type { AppDefinition } from "../../shared/apps.ts";
 import { indexedExtensionResources, findExtensionResource } from "../extension-index.ts";
 import { readProjectRuntimeSettings } from "../project-settings.ts";
 import { extensionPackageDisplayPath } from "../extension-display-path.ts";
+import { installedDisplayCatalog, directoryConfigHints } from "../extension-display-catalog.ts";
 import type { AppResource } from "./resource.ts";
 export type { AppResource } from "./resource.ts";
 
@@ -28,6 +29,8 @@ function appDefinitions(projectDir: string, globalAgentDir: string, resources: A
   const isolated = readProjectRuntimeSettings(projectDir).executionMode === "project-isolated";
   return resources.flatMap(resource => {
     const { manifest, scope } = resource;
+    const display = installedDisplayCatalog(resource.path);
+    const uiHints = directoryConfigHints(manifest.uiHints, display);
     const global = extensionEntry(globalSettings, "apps", manifest.id);
     const project = extensionEntry(projectSettings, "apps", manifest.id);
     const globalEnabled = typeof global.enabled === "boolean" ? global.enabled : true;
@@ -37,9 +40,10 @@ function appDefinitions(projectDir: string, globalAgentDir: string, resources: A
       const error = resource.error ?? (declaration.instanceScope === "global" && (scope === "project" || !declaration.dataScopes?.includes("global"))
         ? "Global App instance storage requires global data scope and a system or global installation" : undefined);
       return { ...declaration, key: `${manifest.id}:${declaration.id}`, packageId: manifest.id, packageName: manifest.name,
-        packageVersion: manifest.version, description: manifest.description, displayPath: extensionPackageDisplayPath(resource.path, isolated, projectDir),
+        packageVersion: manifest.version, displayLocales: display?.apps[declaration.id], packageDisplayLocales: display?.package,
+        description: display?.package.en?.description, displayPath: extensionPackageDisplayPath(resource.path, isolated, projectDir),
         skills: manifest.skills, configSchema: manifest.configSchema,
-        uiHints: manifest.uiHints, configPanel: manifest.configPanel, uiPanels: manifest.uiPanels, config, installationScope: scope,
+        uiHints, configPanel: manifest.configPanel, uiPanels: manifest.uiPanels, config, installationScope: scope,
         globalEnabled, projectEnabled, globalConfigured: typeof global.enabled === "boolean", projectConfigured: typeof project.enabled === "boolean",
         hasBackgroundServices: Object.keys(manifest.projectServices).length > 0,
         ...readExtensionBackgroundState(projectDir, globalAgentDir, "apps", manifest.id, { global: globalSettings, project: projectSettings }),

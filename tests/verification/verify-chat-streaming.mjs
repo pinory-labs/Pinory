@@ -30,6 +30,7 @@ for (const [directory, manifestName, namespace] of [
 mkdirSync(join(project, ".pi"), { recursive: true });
 writeFileSync(join(project, ".pi/settings.json"), JSON.stringify(extensionSettings));
 const rounds = [], observations = [], baseline = process.argv.includes("--baseline");
+const layout = process.argv.includes("--layout");
 let child, browser, output = "", release;
 const upstream = createServer(async (request, response) => {
   for await (const _ of request) { /* consume request */ }
@@ -42,7 +43,7 @@ const upstream = createServer(async (request, response) => {
       ...(finish ? { usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } } : {}) })}\n\n`);
   };
   const gate = () => new Promise(done => { release = done; });
-  chunk(`round-${round.number}-first`); await gate();
+  chunk(`${layout ? "\n\n" : ""}round-${round.number}-first`); await gate();
   if (round.number === 3) for (let i = 0; i < 140; i++) { chunk(`:${i}`); await new Promise(done => setTimeout(done, 2)); }
   else {
     chunk("-middle");
@@ -51,8 +52,14 @@ const upstream = createServer(async (request, response) => {
       for (let i = 0; i < 140; i++) { chunk(`:${i}`); await new Promise(done => setTimeout(done, 2)); }
     }
   }
+  if (layout) {
+    for (let index = 0; index < 32; index++) {
+      chunk("\n\n"); await pause(40);
+      chunk(`Paragraph ${index}: streaming text should stay attached without an extra blank row.`); await pause(40);
+    }
+  }
   if (process.argv.includes("--message-actions")) chunk("\n\n![test image](<Attachments/picture.png>)\n\n[test video](<Attachments/video.mp4>)");
-  await gate(); chunk("-last"); chunk(null, "stop"); round.finished = true; response.end("data: [DONE]\n\n");
+  await gate(); chunk(`-last${layout ? "\n\n" : ""}`); chunk(null, "stop"); round.finished = true; response.end("data: [DONE]\n\n");
 });
 const pause = ms => new Promise(done => setTimeout(done, ms));
 try {
@@ -165,6 +172,32 @@ try {
       if (status && window.streamFixture.statuses.at(-1)?.text !== status) window.streamFixture.statuses.push({ at: Date.now(), text: status });
     }).observe(document, { childList: true, subtree: true, characterData: true });
   }, { origin, projectId: registered.project.id });
+  if (layout) await page.addInitScript(() => {
+    window.layoutFrames = [];
+    const measure = () => {
+      const list = document.querySelector(".message-list"), article = document.querySelector(".streaming-message");
+      if (list && article) {
+        const text = article.querySelector(".message-text"), header = article.querySelector(".assistant-meta");
+        let leadingGap = null, trailingGap = null;
+        if (text?.firstChild?.nodeType === Node.TEXT_NODE && header) {
+          const range = document.createRange(), value = text.firstChild.textContent;
+          const first = value.search(/\S/);
+          if (first >= 0) {
+            range.setStart(text.firstChild, first); range.setEnd(text.firstChild, first + 1);
+            leadingGap = range.getBoundingClientRect().top - header.getBoundingClientRect().bottom;
+            const last = value.trimEnd().length - 1;
+            range.setStart(text.firstChild, last); range.setEnd(text.firstChild, last + 1);
+            trailingGap = text.getBoundingClientRect().bottom - range.getBoundingClientRect().bottom;
+          }
+        }
+        window.layoutFrames.push({ top: list.scrollTop, height: list.scrollHeight, client: list.clientHeight,
+          distance: list.scrollHeight - list.scrollTop - list.clientHeight, leadingGap, trailingGap, textLength: text?.textContent.length ?? 0,
+          following: !list.classList.contains("reading-history") });
+      }
+      requestAnimationFrame(measure);
+    };
+    requestAnimationFrame(measure);
+  });
   await page.goto(origin);
   await page.locator(".send-button").waitFor().catch(async error => {
     throw new Error(JSON.stringify({ error: String(error), errors, server: output.slice(-4000) }));
@@ -174,7 +207,7 @@ try {
   await draft.fill("Desktop newline"); await draft.press("Shift+Enter");
   assert.equal(await draft.inputValue(), "Desktop newline\n");
   assert.equal(rounds.length, 0, "Shift+Enter must not submit on a touch desktop");
-  const roundCount = baseline ? 3 : process.argv.includes("--capabilities-only") || process.argv.includes("--message-actions") ? 1 : 5;
+  const roundCount = layout ? 1 : baseline ? 3 : process.argv.includes("--capabilities-only") || process.argv.includes("--message-actions") ? 1 : 5;
   for (let number = 1; number <= roundCount; number++) {
     const pendingReadDeadline = Date.now() + 3000;
     while (apiReads.some(item => item.status === null) && Date.now() < pendingReadDeadline) await pause(25);
@@ -196,6 +229,14 @@ try {
         server: output.slice(-2000) }));
     });
     assert.equal(rounds[number - 1].finished, false, "first chunk must display while upstream remains unfinished");
+    if (layout) await page.evaluate(() => {
+      const list = document.querySelector(".message-list"), content = document.querySelector(".message-list-content");
+      window.resizeFrames = [];
+      window.layoutResizeObserver = new ResizeObserver(() => {
+        if (!list.classList.contains("reading-history")) window.resizeFrames.push(list.scrollHeight - list.scrollTop - list.clientHeight);
+      });
+      window.layoutResizeObserver.observe(content);
+    });
     if (number === 1) {
       const status = page.locator(".composer-live-status:not(.composer-submit-status) strong");
       assert.equal(await status.innerText(), "正在生成");
@@ -259,6 +300,12 @@ try {
       observations.at(-1).liveStatus = streamMetrics.status;
       assert.ok(streamMetrics.deltaEvents >= 100, `expected a dense stream, saw ${streamMetrics.deltaEvents} deltas`);
       assert.equal(streamMetrics.status, "正在生成");
+    }
+    if (layout) {
+      // Reading an older paragraph must remain stable while the response ends.
+      await page.locator(".message-list").evaluate(list => { list.scrollTop = 160; });
+      await page.locator(".conversation-jump-button").waitFor();
+      observations.at(-1).readingTop = await page.locator(".message-list").evaluate(list => list.scrollTop);
     }
     const completionSentAt = Date.now();
     let recoveryFailures = 0, recoveryRequests = 0;
@@ -356,6 +403,31 @@ try {
     }));
     assert.equal(await page.locator("article.assistant-message").filter({ hasText: `round-${number}-first` }).count(), 1,
       "a completed PiAgent turn must render once after reconciliation");
+    if (layout) {
+      const frames = await page.evaluate(() => window.layoutFrames);
+      const gaps = frames.map(frame => frame.leadingGap).filter(value => value !== null);
+      const trailingGaps = frames.map(frame => frame.trailingGap).filter(value => value !== null);
+      const resizeDistances = await page.evaluate(() => window.resizeFrames);
+      observations.at(-1).layout = { frames: frames.length, maxLeadingGap: Math.max(...gaps),
+        maxTrailingGap: Math.max(...trailingGaps), maxResizeFollowDistance: Math.max(...resizeDistances),
+        automaticUpwardJumps: frames.slice(1).flatMap((frame, index) => frame.following && frame.top < frames[index].top - 1 && frame.height >= frames[index].height
+          ? [{ previous: frames[index], next: frame }] : []) };
+      const reportPath = process.argv.find(arg => arg.endsWith(".json"));
+      if (reportPath) writeFileSync(resolve(reportPath), JSON.stringify(observations, null, 2) + "\n");
+      assert.ok(Math.max(...gaps) < 24, `Streaming inserts blank lines above the answer: ${Math.max(...gaps)}px`);
+      assert.ok(Math.max(...trailingGaps) < 24, "Chunk-ending whitespace must not add temporary lines below the answer");
+      assert.ok(Math.max(...resizeDistances) <= 1, `Following must catch content resize before paint: ${Math.max(...resizeDistances)}px`);
+      assert.deepEqual(observations.at(-1).layout.automaticUpwardJumps, [], "Growing text must not pull a following viewport upwards");
+      assert.equal(await page.locator(".message-list").evaluate(list => list.scrollTop), observations.at(-1).readingTop,
+        "Finishing a reply must not pull the reader away from older content");
+      await page.locator(".conversation-jump-button").click();
+      await page.waitForFunction(() => {
+        const list = document.querySelector(".message-list");
+        return list.scrollHeight - list.scrollTop - list.clientHeight <= 1;
+      });
+      observations.at(-1).layout.readingPositionPreserved = true;
+      observations.at(-1).layout.jumpToBottomWorks = true;
+    }
   }
   const capabilities = { desktopEnterSends: true, touchDesktopShiftEnterNewline: true };
   const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,

@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { browserPanelCall, authorizeBrowser, onBrowserRevoked, browserStreams, type BrowserCaller } from "./service.ts";
+import { browserCall, browserPanelCall, authorizeBrowser, onBrowserRevoked, browserStreams, type BrowserCaller } from "./service.ts";
+import { browserSessionNamespace } from "./session-routing.ts";
 import { DisplayTickets, type DisplayViewer } from "./display-tickets.ts";
 import { getAppConnectionById } from "../../core/apps/service.ts";
 import { pathKey } from "../../core/path-utils.ts";
@@ -52,6 +53,9 @@ function ownedViewer(projectDir: string, caller: Caller, id: string): Viewer {
 }
 export async function browserPanel(projectDir: string, caller: Caller, action: string, viewerId?: string, payload: Record<string, unknown> = {}, signal?: AbortSignal): Promise<any> {
   const owner = connection(projectDir, caller);
+  const manualCaller = { ...caller, panelOwner: owner.ownerSessionId ? `login:${owner.ownerSessionId}` : `view:${owner.id}` };
+  const manualName = "manual";
+  const manualSession = browserSessionNamespace(manualCaller).arguments({ session: manualName }).session;
   if (action === "observe") {
     for (const v of viewers.values()) if (v.expires <= Date.now()) closeViewer(v);
     const prior = viewers.get(viewerId ?? "");
@@ -65,18 +69,36 @@ export async function browserPanel(projectDir: string, caller: Caller, action: s
     const viewer: Viewer = { id, projectDir, connectionId: owner.id, session: result.session ?? "", expires: Date.now() + 300000, generation: generations.get(projectDir) ?? 0 };
     viewers.set(id, viewer);
     if (!reusable) owner.controller.signal.addEventListener("abort", () => { const current = viewers.get(id); if (current) closeViewer(current); }, { once: true });
-    return { ...result, viewerId: id, ticket: result.display?.backend === "rfb" ? displayTickets.mint(viewer) : undefined };
+    return { ...result, manualSession, viewerId: id, ticket: result.display?.backend === "rfb" ? displayTickets.mint(viewer) : undefined };
   }
   const viewer = ownedViewer(projectDir, caller, viewerId ?? "");
   viewer.expires = Date.now() + 300000;
+  if (action === "open_manual" || action === "exit_manual") {
+    const opening = action === "open_manual";
+    if (!opening) {
+      if (viewer.session !== manualSession) throw new Error("Select your manual browser before exiting.");
+      await browserPanel(projectDir, caller, "release_control", viewer.id, { expectedSession: manualSession, ifHeld: true }, signal);
+    }
+    const result = await browserCall(projectDir, opening ? "browser_open" : "browser_stop",
+      { session: manualName, confirm: true, ...(opening ? { url: payload.url } : {}) }, manualCaller, { signal });
+    if (result.isError) {
+      const details = result.content?.find(part => part.type === "text");
+      throw new Error(String(result.structuredContent?.message ?? details?.text ?? "Browser operation failed"));
+    }
+    if (!opening) return browserPanel(projectDir, caller, "refresh", viewer.id, {}, signal);
+    const selected = await browserPanel(projectDir, caller, "select_session", viewer.id, { session: manualSession }, signal);
+    if (selected.session !== manualSession) throw new Error("Manual browser session is no longer available.");
+    return browserPanel(projectDir, caller, "take_control", viewer.id, { expectedSession: manualSession, waitForIdle: true }, signal);
+  }
   if (action === "ticket") return { ticket: displayTickets.mint(viewer) };
   if (!["refresh", "take_control", "release_control", "renew_control", "select_session", "switch_tab", "new_tab", "close_tab", "navigate", "history", "pointer", "wheel", "key", "close_panel"].includes(action)) throw new Error("未知浏览器面板操作");
   if (action === "select_session") await authorizeBrowser(projectDir, "display.observe", { session: payload.session }, caller, signal);
   const result = await browserPanelCall(projectDir, viewer.id, action, payload, signal, caller);
-  if (typeof result.session === "string" && viewer.session !== result.session) {
-    if (action !== "select_session") await authorizeBrowser(projectDir, "display.observe", { session: result.session }, caller, signal);
+  if ((typeof result.session === "string" || result.session === null) && viewer.session !== (result.session ?? "")) {
+    if (result.session && action !== "select_session") await authorizeBrowser(projectDir, "display.observe", { session: result.session }, caller, signal);
     for (const [id, stream] of streams) if (stream.viewer.id === viewer.id) closeStream(id);
-    viewer.session = result.session;
+    viewer.session = result.session ?? "";
+    controllers.delete(viewer.id);
   }
   if (action === "take_control") {
     for (const other of viewers.values()) if (other.id !== viewer.id && other.projectDir === projectDir && other.session === viewer.session && controllers.has(other.id)) {

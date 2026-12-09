@@ -363,7 +363,8 @@ test("secret broker expires requests, revokes credentials, and adds runtime reda
       runtimeId: "runtime-redaction",
       secretRef,
       action: "browser_type",
-      nonce: "nonce_redaction_12345678"
+      nonce: "nonce_redaction_12345678",
+      timeoutMs: null
     });
     broker.confirm("project-1", pending.id);
     const lease = await broker.consume(token, { runtimeId: "runtime-redaction", requestId: pending.id, nonce: "nonce_redaction_12345678" });

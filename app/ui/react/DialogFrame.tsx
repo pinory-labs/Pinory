@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useId, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useUiText } from "../app/interface-messages";
 
 export type DialogFrameProps = {
   title: string;
@@ -13,6 +14,7 @@ export type DialogFrameProps = {
 };
 
 export function DialogFrame(props: DialogFrameProps) {
+  const text = useUiText();
   const panel = useRef<HTMLElement>(null);
   const titleId = useId();
   const previousFocus = useRef<HTMLElement | null>(null);
@@ -61,7 +63,7 @@ export function DialogFrame(props: DialogFrameProps) {
     >
       <header className="dialog-header">
         <span className="dialog-title-block"><strong id={titleId}>{props.title}</strong>{props.subtitle && <span className="dialog-subtitle">{props.subtitle}</span>}</span>
-        <button type="button" className="dialog-close" title="关闭" aria-label="关闭" onClick={props.onClose}>
+        <button type="button" className="dialog-close" title={text("closeAction")} aria-label={text("closeAction")} onClick={props.onClose}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
         </button>
       </header>

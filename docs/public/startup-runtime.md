@@ -1,0 +1,29 @@
+# Start Pinory and recover a workspace
+
+**English** · [简体中文](startup-runtime.zh-CN.md)
+
+In a release installation, run `pinory start` and open `http://127.0.0.1:30143`. On Windows, double-clicking `Pinory.exe` also opens the browser. A Windows source checkout uses `start.cmd` and serves its development frontend on port `30142`. For another computer or phone, substitute the host's LAN address. Set up the owner and sign in. Remote first-time setup also requires the one-time code from the host. See the [installation guide](releasing.md).
+
+## If startup fails
+
+If the host is not listening, inspect `server-current.err.log` and `server-current.out.log` under `<PINORY_HOME>/logs/`. Check an occupied port before starting a second instance. If the sign-in page or workspace fails to load, retry at the same address. Slow loading, a network interruption or closing the tab does not reset the selected theme or personal layout.
+
+After sign-in, Pinory switches to the default theme in place when it detects a fault in the selected theme, such as a missing or invalid theme asset. If the theme prevents access to settings, enter `/safe-mode` in the address bar. With a verified session, direct entry restores the default theme and resets this account's personal layout in this browser. If asked to sign in first, or if you followed an external link, confirm the reset afterwards. Project files, conversations and background work are preserved.
+
+## Runtime and loading
+
+The host and Agent use the managed Node runtime. Other languages are selected on demand under their declared versions; missing Python is prepared and verified rather than silently borrowing an arbitrary system interpreter. See [runtime environments](runtime-environments.md). The HTTP listener, authentication, project registry and static configuration should be available before optional warmup. A browser request need not connect every MCP server or launch every project service.
+
+Use [Docker deployment](docker.md) for containers; keep user state and project files separate from replaceable program assets. For host access settings, the public format is:
+
+```json
+{
+  "pinory": {
+    "web": {
+      "allowLocalHosts": true,
+      "allowedHosts": [],
+      "deniedHosts": []
+    }
+  }
+}
+```

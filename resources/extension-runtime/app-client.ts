@@ -9,6 +9,7 @@ import type { AgentRequestOptions, AgentWork } from "./agent-contract.ts";
 import type { AppLayout, PlatformCapabilities, AppOpenTarget, AppLaunch, FileSelection, FileSaveResult, PlatformFile, ActivityInput, ActivityItem } from "./platform-contract.ts";
 import { applyAppLayout } from "./app-layout.ts";
 import { requestAppApi } from "./app-http-client.ts";
+import { canonicalLocale } from "./localization.mjs";
 export { applyAppLayout } from "./app-layout.ts";
 export type * from "./platform-contract.ts";
 export type { AgentRequestOptions, AgentSessionTarget, AgentWork, AgentToolCall, AgentWorkProgress } from "./agent-contract.ts";
@@ -16,6 +17,8 @@ export { AppCallError, type AppCallOptions, type AppCallState } from "./app-oper
 export type AppHostContext = {
   project: { id: string; path: string }; packageId: string; instanceId: string; agentId?: string; sessionId?: string; sessionPending?: boolean;
   config: Record<string, unknown>; platform?: "desktop" | "mobile"; presentation?: "workspace" | "mobile-immersive";
+  /** Host interface language; an App may render a language chosen by its user. */
+  locale?: string;
   active: boolean; obscured?: boolean; visible?: boolean; browserFullscreen?: boolean;
   viewport?: AppLayout;
   styles?: { variables?: HostThemeVariables };
@@ -125,6 +128,7 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     const variables = selectHostThemeVariables(host.styles?.variables);
     context = {
       ...(host.pinory as unknown as AppHostContext),
+      locale: canonicalLocale(host.locale),
       ...(variables ? { styles: { variables } } : {}),
     };
     if (variables) {
@@ -321,7 +325,13 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     async waitCollaboration(taskId:string,branchIds?:string[],options?:AppCallOptions){return call<import("./collaboration-contract.ts").CollaborationResult>("pinory.collaboration.wait",{taskId,branchIds},options);},
     async cancelCollaboration(taskId:string,branchId?:string,options?:AppCallOptions){return call("pinory.collaboration.cancel",{taskId,branchId},options);},
     async openDocument(path: string, location: { fragment?: string; line?: number; chooseApp?: boolean } = {}, options?: AppCallOptions) { return call("pinory.files.openDocument", { path, ...location }, options); },
+    async previewDocument(path:string, location:{placement?:import("./document-preview.ts").PreviewPlacement;handler?:"self"|"association";fragment?:string;line?:number;siteEntry?:string}={}, options?:AppCallOptions) {
+      return call("pinory.files.preview",{path,...location},options);
+    },
     async readFile(path: string, options?: AppCallOptions) { return (await call<{ file: PlatformFile }>("pinory.files.read", { path }, options)).file; },
+    async scheduleDelivery<T>(input: Record<string, unknown>, options?: AppCallOptions) {
+      return call<T>("pinory.delivery.schedule", input, options);
+    },
     async saveFile(file: PlatformFile, options?: AppCallOptions) { return call<FileSaveResult>("pinory.files.save", { file }, options); },
     async saveFileAs(file: PlatformFile, options?: AppCallOptions) { return call<FileSaveResult>("pinory.files.saveAs", { file }, options); },
     async updateActivity(item: ActivityInput, options?: AppCallOptions) { return call<ActivityItem>("pinory.activity.update", { item }, options); },

@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { ControlDatabase } from "./database.ts";
 
 export type AgentRegistration = { id: string; projectId: string; archived: boolean };
+export class LastProjectAgentError extends Error {
+  constructor() { super("请先创建另一位 Agent"); }
+}
+
 export class SqliteAgentRepository {
   private readonly db: ControlDatabase;
   constructor(db: ControlDatabase) { this.db = db; }
@@ -23,7 +27,7 @@ export class SqliteAgentRepository {
     this.db.transaction(() => {
       const agents = this.list(projectId);
       if (!agents.some(agent => agent.id === id)) throw new Error("Agent 不存在");
-      if (agents.length === 1) throw new Error("请先创建另一位 Agent");
+      if (agents.length === 1) throw new LastProjectAgentError();
       this.db.sql.prepare("UPDATE project_agents SET archived=1 WHERE project_id=? AND id=?").run(projectId, id);
       this.db.sql.prepare("UPDATE projects SET assistant_id=? WHERE id=? AND assistant_id=?").run(agents.find(agent => agent.id !== id)!.id, projectId, id);
       this.db.audit("agent.archive", id);

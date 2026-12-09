@@ -1,3 +1,5 @@
+import type { CredentialActionDefinition } from "../../shared/credential-actions.ts";
+
 type PendingSecretUseRequest = {
   kind: "use";
   id: string;
@@ -9,6 +11,7 @@ type PendingSecretUseRequest = {
   taskId?: string;
   taskLabel?: string;
   origin?: string;
+  credentialAction?: CredentialActionDefinition;
   approvalFields: Array<"secret" | "username">;
   permissionSource?: {kind:'app'|'plugin';id:string};
   expiresAt: string | null;
@@ -26,4 +29,4 @@ type PendingSecretUnlockRequest = {
 };
 export type PendingSecretRequest = PendingSecretUseRequest | PendingSecretUnlockRequest;
 
-export type SecretApprovalStatus = { requiresUnlock: boolean; label?: string };
+export type SecretApprovalStatus = { requiresUnlock: boolean; label?: string; supportsAutomation?: boolean; sourceAgentName?: string };

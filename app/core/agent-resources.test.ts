@@ -113,7 +113,7 @@ test("virtual Runner path mapping changes only resource operands and preserves q
 test("project rule files and tool artifacts are readable without exposing private directories", async t => {
   const f = fixture(t);
   const artifacts = ["tmp/mcp-results/mcp-result-12345678-1234-1234-1234-123456789abc.json",
-    `tmp/tool-results/tool-result-${"a".repeat(64)}.txt`, `media-cache/${"a".repeat(24)}.png`];
+    `tmp/tool-results/tool-result-${"a".repeat(64)}.txt`];
   for (const name of ["SYSTEM.md", "APPEND_SYSTEM.md", ...artifacts]) {
     const path = join(f.project, ".pi", name);
     mkdirSync(resolve(path, ".."), { recursive: true }); writeFileSync(path, "fixture");
@@ -121,19 +121,19 @@ test("project rule files and tool artifacts are readable without exposing privat
   const resources = agentResources([], { agentDir: f.global, projectDir: f.project });
   for (const name of ["SYSTEM.md", "APPEND_SYSTEM.md", ...artifacts])
     assert.equal((await authorizeExecutionAsync(markAgentResourceRead({ projectDir: f.project, capability: "file-read", source: "pi", resource: join(f.project, ".pi", name) }, resources))).result.effect, "allow");
-  for (const name of ["settings.json", "auth.json", "tmp/mcp-results/private.json", "tmp/tool-results", "media-cache/token.png", "data/plugin.example/store.db"])
+  for (const name of ["settings.json", "auth.json", "tmp/mcp-results/private.json", "tmp/tool-results", `media-cache/${"a".repeat(24)}.png`, "data/plugin.example/store.db"])
     assert.equal(agentResourceReadPath(markAgentResourceRead({ projectDir: f.project, capability: "file-read", source: "pi", resource: join(f.project, ".pi", name) }, resources)), undefined, name);
   const outside = join(f.home, "private"); mkdirSync(outside);
-  writeFileSync(join(outside, "b".repeat(24) + ".png"), "private");
-  symlinkSync(outside, join(f.project, ".pi", "media-cache", "escape"), process.platform === "win32" ? "junction" : "dir");
-  assert.equal(agentResourceReadPath(markAgentResourceRead({ projectDir: f.project, capability: "file-read", source: "pi", resource: join(f.project, ".pi", "media-cache", "escape", "b".repeat(24) + ".png") }, resources)), undefined);
+  const area = join(f.project, ".pi", "tmp", "tool-results"), result = `tool-result-${"b".repeat(64)}.txt`;
+  writeFileSync(join(outside, result), "private");
+  symlinkSync(outside, join(area, "escape"), process.platform === "win32" ? "junction" : "dir");
+  assert.equal(agentResourceReadPath(markAgentResourceRead({ projectDir: f.project, capability: "file-read", source: "pi", resource: join(area, "escape", result) }, resources)), undefined);
   const privateRoot = join(f.project, ".pi", "data", "private");
   mkdirSync(privateRoot, { recursive: true });
-  const image = "c".repeat(24) + ".png";
-  writeFileSync(join(privateRoot, image), "private");
-  rmSync(join(f.project, ".pi", "media-cache"), { recursive: true, force: true });
-  symlinkSync(privateRoot, join(f.project, ".pi", "media-cache"), process.platform === "win32" ? "junction" : "dir");
-  assert.equal(agentResourceReadPath(markAgentResourceRead({ projectDir: f.project, capability: "file-read", source: "pi", resource: join(f.project, ".pi", "media-cache", image) }, agentResources([], { projectDir: f.project }))), undefined);
+  writeFileSync(join(privateRoot, result), "private");
+  rmSync(area, { recursive: true, force: true });
+  symlinkSync(privateRoot, area, process.platform === "win32" ? "junction" : "dir");
+  assert.equal(agentResourceReadPath(markAgentResourceRead({ projectDir: f.project, capability: "file-read", source: "pi", resource: join(area, result) }, agentResources([], { projectDir: f.project }))), undefined);
 });
 
 test("native temporary output is only readable by the session that produced it", async t => {

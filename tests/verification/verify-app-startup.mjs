@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { build as buildUi } from 'esbuild';
 import { build as buildHost } from 'vite';
@@ -10,6 +10,7 @@ import { hostUiPlugins } from '../../scripts/host-ui-plugins.mjs';
 import { chromium } from 'playwright';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { verificationTemp, verificationReport, verificationBrowserExecutable } from './context.mjs';
+import { serveAppHostAsset } from './app-host-assets.mjs';
 
 const workspace = resolve(import.meta.dirname, '../..');
 const root = mkdtempSync(join(verificationTemp(), 'pinory-app-startup-races-'));
@@ -82,8 +83,7 @@ const server = createServer(async (request, response) => {
       return body;
     } })) return;
     if (url.pathname === '/') { response.writeHead(200, { 'content-type': 'text/html' }).end('<link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
-    if (!['/host.js', '/host.css'].includes(url.pathname)) { response.writeHead(404).end(); return; }
-    response.writeHead(200, { 'content-type': url.pathname.endsWith('.css') ? 'text/css' : 'text/javascript' }).end(readFileSync(join(root, 'host', url.pathname.slice(1))));
+    serveAppHostAsset(response, join(root, 'host'), url.pathname);
   } catch (error) { if (!response.headersSent) response.writeHead(500); response.end(String(error)); }
 });
 server.on('upgrade', (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
@@ -109,7 +109,12 @@ try {
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   page = await browser.newPage();
   page.on('pageerror', error => errors.push(error.message));
+  const bridgeRequests = [];
+  page.on('request', request => {
+    if (/^\/assets\/app-bridge-[\w-]+\.js$/.test(new URL(request.url()).pathname)) bridgeRequests.push(request.url());
+  });
   await page.goto(origin); await page.waitForFunction(() => window.recoveryHost);
+  assert.deepEqual(bridgeRequests, [], 'the host does not fetch the bridge before opening an App');
   const open = id => page.evaluate(id => window.recoveryHost.open('startup:' + id), id);
   const close = id => page.evaluate(id => window.recoveryHost.close('startup:' + id), id);
   async function findFrame(id) {
@@ -123,8 +128,10 @@ try {
   }
   let release; gate = new Promise(done => { release = done; });
   await open('first'); const a = await initialized('first');
+  assert.equal(bridgeRequests.length, 1, 'the first App fetches the bridge');
   await a.evaluate(() => window.startupClient.draft('draft before backend ready'));
   await open('second'); const b = await initialized('second');
+  assert.equal(bridgeRequests.length, 1, 'other App views reuse the loaded bridge');
   await a.getByText('data-ready', { exact: true }).waitFor();
   await b.getByText('data-ready', { exact: true }).waitFor();
   await page.waitForTimeout(1200);
@@ -254,7 +261,7 @@ try {
 
   writeFileSync(join(packageDir, 'index.html'), html('updated'));
   invalidateAppConnections('startup', project);
-  await page.getByText('应用需要重载，页面内容已保留', { exact: false }).waitFor();
+  await page.getByText('The app needs to reload. Your page was kept.', { exact: false }).waitFor();
   assert.equal(await recovered.evaluate(() => window.startupClient.marker), marker);
   assert.equal(await recovered.locator('input').inputValue(), 'preserve draft on backend failure');
   await close('first');

@@ -23,7 +23,7 @@ async function binding(options:Options,source:FileConnection,write=false):Promis
   const provider=source.credentialRef?.provider,generation=provider?fileConnectionCredentialGeneration(provider):0;
   const assertCurrent=()=>{fresh(options,source);if(provider&&fileConnectionCredentialGeneration(provider)!==generation)throw new Error('共享凭据已失效，请重新连接');};
   const credential=options.sources.contains?.(source.id,source.revision)?undefined:await fileConnectionCredential(options.projectDir,source,options.signal);assertCurrent();
-  return {id:source.id,revision:source.revision,root:'',access:source.access,protocol:{url:source.url,assertCurrent,...(provider?{credentialProvider:provider,credentialGeneration:generation}:{}),...(credential?{credential}:{})}};
+  return {id:source.id,revision:source.revision,root:'',access:source.access,protocol:{url:source.url,hostKey:source.hostKey,assertCurrent,...(provider?{credentialProvider:provider,credentialGeneration:generation}:{}),...(credential?{credential}:{})}};
 }
 /** Undefined means a different domain owns this reference. No probing is done. */
 export async function connectionNativePath(options:Options,path:string):Promise<string|undefined>{

@@ -29,16 +29,23 @@ export async function runExtensionConfigPanelProcess(options: {
   const dataRequest = { projectDir, capability: "file-write" as const, source: "rpc" as const, resource: dataDir,
     extensionKind: options.kind, extensionId: options.id,
     extensionDataScopes: options.dataScopes, extensionInstallationScope: options.installationScope };
-  const dataDecision = evaluateExecutionRequest(dataRequest);
-  if (dataDecision.effect === "deny") throw new ExecutionPolicyError(dataDecision, dataRequest);
   let env = createPinoryEnvironment({ FORCE_COLOR: "0", PINORY_PROJECT_DIR: projectDir,
     ...extensionDataEnvironment(options.id, options.kind, resolveExtensionDataDirectories(dataOptions)) }) as Record<string, string>;
-  const constraints = { cwd: projectDir, timeoutMs: panel.timeoutMs ?? 120_000, maxOutputBytes: 2 * 1024 * 1024, allowedEnvironment: Object.keys(env) };
+  const method = options.input.method;
+  const needsNetwork = typeof method === "string" && panel.networkMethods?.includes(method);
+  const chain = [{ kind: "project" as const, id: projectDir }, { kind: options.kind, id: options.id }];
+  const network = needsNetwork ? await authorizeExecutionAsync({ projectDir, capability: "network-access", source: options.kind,
+    extensionKind: options.kind, extensionId: options.id, operation: `${options.kind}.config-panel.network`,
+    resourceKind: options.kind, resource: `${options.id}:${method}`, chain, background: false,
+    constraints: { cwd: projectDir, network: "allow" } }) : undefined;
+  const constraints = { cwd: projectDir, timeoutMs: panel.timeoutMs ?? 120_000, maxOutputBytes: 2 * 1024 * 1024, allowedEnvironment: Object.keys(env),
+    ...(network ? { network: network.result.snapshot.effectiveConstraints.network ?? "deny" as const } :
+      panel.networkMethods ? { network: "deny" as const } : {}) };
   const authorization = await authorizeExecutionAsync(markExtensionPackage({ projectDir, capability: "command-execute", source: options.kind,
     operation: `${options.kind}.config-panel.rpc`, resourceKind: "command", command: process.execPath, background: false,
     extensionKind: options.kind, extensionId: options.id,
     extensionDataScopes: options.dataScopes, extensionInstallationScope: options.installationScope,
-    chain: [{ kind: "project", id: projectDir }, { kind: options.kind, id: options.id }],
+    chain,
     constraints }, packageDir));
   // The path mapper alone cannot expose package code: Supervisor admits only
   // the package bound to the authorized extension identity. Fail before exec
@@ -50,6 +57,10 @@ export async function runExtensionConfigPanelProcess(options: {
   const backend = resolveBackend(authorization.result.snapshot.effectiveConstraints.runner ?? "restricted-local", authorization.result.snapshot.effectiveConstraints, projectDir);
   const mounts = planExtensionCodeMounts(packageDir, backend);
   const assignedData = prepareExtensionDataDirectories(dataOptions);
+  // Only the host can allocate an extension slot. Check the worker's write
+  // permission on that allocated slot before exposing it to the process.
+  const dataDecision = evaluateExecutionRequest(dataRequest);
+  if (dataDecision.effect === "deny") throw new ExecutionPolicyError(dataDecision, dataRequest);
   const access = planExtensionDataAccess(assignedData, backend, projectDir);
   mounts.push(...access.readOnlyMounts);
   const pathMounts = [{ source: projectDir, target: executionProjectPath(projectDir, sandboxLayout(backend).filesystem)! }, ...mounts, ...access.writableMounts];
@@ -61,7 +72,7 @@ export async function runExtensionConfigPanelProcess(options: {
   const result = await new ExecutionRunner(getSecurityRuntime(projectDir).broker).run({ executable: sandboxLayout(backend).nodeExecutable,
     arguments: ["--experimental-strip-types", workerPath(entryPath)!], cwd: projectDir, readOnlyMounts: mounts, writableMounts: access.writableMounts,
     env, stdin: `${JSON.stringify(input)}\n`, authorization,
-    constraints: { ...authorization.result.snapshot.effectiveConstraints, ...constraints } });
+    constraints: { ...constraints, ...authorization.result.snapshot.effectiveConstraints } });
   if (result.timedOut) throw new Error("配置面板 RPC 超时");
   if (result.code !== 0) throw new Error((result.stderr || result.stdout).slice(-1000) || `配置面板 RPC 退出：${result.code}`);
   return result.stdout;

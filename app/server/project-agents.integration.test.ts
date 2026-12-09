@@ -1,22 +1,30 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as reservePort } from "node:net";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { provisionProjects } from "../../tests/fixtures/control-plane.ts";
-import { verificationBrowserExecutable } from "../../tests/verification/context.mjs";
+import { verificationBrowserExecutable, verificationTemp } from "../../tests/verification/context.mjs";
 import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
+import { openControlPlane } from "../core/control-plane/index.ts";
+import { BotRepository } from "../core/bots/repository.ts";
+import { botSourceModelRequired } from "../shared/bots.ts";
 
 test("real multi-Agent APIs and React menus/settings preserve identity, permissions and mobile layout", { timeout: 240_000 }, async t => {
-  const root = mkdtempSync(join(tmpdir(), "pinory-multi-agent-ui-")), home = join(root, "home"), project = join(root, "project");
+  const root = mkdtempSync(join(verificationTemp(), "pinory-multi-agent-ui-")), home = join(root, "home"), project = join(root, "project");
   mkdirSync(project, { recursive: true });
   provisionProjects(home, [{ id: "ui-project", name: "验收项目", path: project, summary: "", executionMode: "host-unrestricted" }]);
   // This fixture cannot contact a real model, business database or runtime.
   mkdirSync(join(project, ".pi"), { recursive: true });
   writeFileSync(join(project, ".pi/settings.json"), "{}");
+  const projectModels = JSON.stringify({ providers: {
+    fixture: { name: "验收供应商", api: "openai-completions", baseUrl: "http://127.0.0.1:1/v1", apiKey: "fixture-only",
+      models: [{ id: "fixture-chat", name: "验收文字模型" }, { id: "another-model", name: "会话自选模型" }] },
+  } });
+  writeFileSync(join(project, ".pi/models.json"), projectModels);
+  mkdirSync(join(project, "参考资料"));
   const reservation = reservePort(); reservation.listen(0, "127.0.0.1"); await once(reservation, "listening");
   const port = (reservation.address() as { port: number }).port; await new Promise<void>(done => reservation.close(() => done()));
   const origin = `http://127.0.0.1:${port}`;
@@ -73,6 +81,18 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
     }
   };
   const base = "/api/agents?projectId=ui-project", first = (await call(base)).value.agents[0];
+  const firstAgentConfig = join(project, ".pi", "agents", first.id, "agent.json");
+  const savedAgentConfig = readFileSync(firstAgentConfig);
+  try {
+    writeFileSync(firstAgentConfig, "{\"name\":");
+    const failedRead = await call(`/api/agents/${first.id}?projectId=ui-project`);
+    assert.equal(failedRead.status, 500);
+    assert.deepEqual(failedRead.value, { error: "服务器内部错误" });
+    assert.equal(JSON.stringify(failedRead.value).includes("Unexpected end"), false);
+  } finally { writeFileSync(firstAgentConfig, savedAgentConfig); }
+  assert.deepEqual((await call("/api/models?projectId=ui-project")).value.defaultModel, { provider: "fixture", modelId: "fixture-chat" });
+  const startupModelsConfig = (await call("/api/models-config?projectId=ui-project&includeAuth=0")).value;
+  assert.ok(startupModelsConfig.providers.every((provider: any) => provider.auth === undefined));
   assert.equal(first.description, "日常事务");
   assert.equal((await call("/api/agents?projectId=other")).status, 404);
   assert.equal((await call(base, "POST", { name: "乙", description: "" })).status, 400);
@@ -89,7 +109,17 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   assert.equal(isolatedMode.status, 200, JSON.stringify(isolatedMode.value));
   assert.equal((await call("/api/project-name", "POST", { projectId: "ui-project", permissionProjectId: "ui-project", name: "Denied" })).status, 403);
   const localMode = await call("/api/project-runtime-settings", "PATCH", { projectId: "ui-project", executionMode: "host-unrestricted" });
-  assert.equal(localMode.status, 200, JSON.stringify(localMode.value));
+  assert.equal(localMode.status, 200, `${JSON.stringify(localMode.value)}\n${output}`);
+  assert.equal((await call("/api/bots?projectId=ui-project", "POST", { agentId: second.id })).status, 403);
+  assert.equal((await call(item, "PATCH", {
+    model: { mode: "select", provider: "missing-fixture", modelId: "missing-fixture" },
+  })).status, 200);
+  // Retained local previews still belong in the Agent picker after hosting
+  // became a prerequisite for creating new Bots.
+  const plane = openControlPlane(join(home, ".pi", "pinory", "control.sqlite"));
+  try {
+    new BotRepository(plane.database).create("ui-project", second.id, plane.identity.ownerId, "核对助手", "检查业务结果", true);
+  } finally { plane.database.close(); }
 
   const browserExecutable = verificationBrowserExecutable();
   if (!browserExecutable) { t.diagnostic("Browser unavailable: API checks completed; browser checks not run"); return; }
@@ -100,13 +130,87 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   const { chromium } = await import("playwright");
   const browser = await chromium.launch({ executablePath: browserExecutable, headless: true });
   closeUi = async () => { await browser.close(); await web.close(); };
-  const context = await browser.newContext({ hasTouch: true, viewport: { width: 1366, height: 900 } });
+  const context = await browser.newContext({ locale: "zh-CN", hasTouch: true, viewport: { width: 1366, height: 900 } });
+  await context.addInitScript(() => {
+    if (window === window.top) localStorage.setItem("pinory.interface-language", "zh-CN");
+  });
   await context.addCookies([{ name: cookie.slice(0, cookie.indexOf("=")), value: cookie.slice(cookie.indexOf("=") + 1), url: webOrigin, httpOnly: true, sameSite: "Lax" }]);
   const page = await context.newPage(), errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(webOrigin, { waitUntil: "commit", timeout: 120_000 }); await page.getByRole("button", { name: "Agent 菜单", exact: true }).waitFor({ timeout: 90_000 });
   await page.getByRole("button", { name: "Agent 菜单", exact: true }).click();
   assert.equal(await page.locator(".agent-project-link").count(), 0, "Agent menu no longer nests project navigation");
+  const retainedBot = page.getByRole("button", { name: "核对助手 自用 Bot", exact: true });
+  await retainedBot.waitFor();
+  assert.equal(await page.getByRole("button", { name: "创建 Bot", exact: true }).count(), 0);
+  await retainedBot.click();
+  const selfBot = page.getByRole("region", { name: "核对助手" });
+  await selfBot.getByText("自用 Bot", { exact: true }).waitFor();
+  await selfBot.getByRole("textbox", { name: "消息", exact: true }).waitFor();
+  assert.equal(await page.locator(".chat-panel:visible").count(), 1, "Bot replaces the main chat, rather than opening a dialog");
+  assert.deepEqual(await selfBot.getByRole("group", { name: "消息附件" }).getByRole("button").evaluateAll(buttons =>
+    buttons.map(button => button.getAttribute("aria-label"))), ["添加图片", "添加文件"]);
+  assert.equal(await page.getByRole("dialog").count(), 0, "Author management does not interrupt normal Bot use");
+  await selfBot.getByRole("button", { name: "Bot 设置", exact: true }).click();
+  const botSettings = page.getByRole("dialog", { name: "Bot 设置" });
+  for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const positions = await Promise.all(
+      ["上下文预算（Token）", "文件保留天数", "暂存上限（MiB）"].map(async name => [
+        (await botSettings.getByText(name, { exact: true }).boundingBox())?.y,
+        (await botSettings.getByRole("spinbutton", { name, exact: true }).boundingBox())?.y,
+      ]),
+    );
+    assert.ok(positions[0].every(y => typeof y === "number"));
+    assert.deepEqual(positions, [positions[0], positions[0], positions[0]], `Bot settings fields align at ${width}px`);
+  }
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await botSettings.getByRole("button", { name: "运行配置", exact: true }).click();
+  const dataAccess = botSettings.getByRole("region", { name: "作者资料与扩展数据" });
+  await dataAccess.getByRole("button", { name: "📁 参考资料", exact: true }).waitFor();
+  await dataAccess.getByRole("heading", { name: "作者项目里的扩展数据（可选）" }).waitFor();
+  await botSettings.getByRole("button", { name: "关闭", exact: true }).click();
+  const rejected = page.waitForResponse(response =>
+    /\/api\/bots\/[^/]+\/runs$/.test(new URL(response.url()).pathname) && response.request().method() === "POST");
+  await selfBot.getByRole("textbox", { name: "消息", exact: true }).fill("Model setup check");
+  await selfBot.getByRole("button", { name: "发送", exact: true }).click();
+  assert.equal((await (await rejected).json()).code, botSourceModelRequired);
+  await selfBot.getByRole("button", { name: "去来源 Agent 选模型" }).click();
+  const sourceSettings = page.getByRole("region", { name: "Agent 设置" });
+  await sourceSettings.getByLabel("Agent 模型", { exact: true }).waitFor();
+  assert.equal(await sourceSettings.getByLabel("正在设置的 Agent").inputValue(), second.id);
+  await page.getByRole("button", { name: "关闭设置", exact: true }).click();
+  await selfBot.getByRole("button", { name: "返回 Agent", exact: true }).click();
+  await selfBot.waitFor({ state: "detached" });
+  const circle = page.getByRole("button", { name: "切换到 自用 Bot 核对助手", exact: true });
+  const botTouch = await context.newCDPSession(page);
+  const agentBox = await page.locator(".agent-circle.selected").boundingBox();
+  assert.ok(agentBox);
+  const cardX = agentBox.x + agentBox.width - 10, cardY = agentBox.y + 20;
+  await botTouch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: cardX, y: cardY }] });
+  await botTouch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: cardX - 44, y: cardY }] });
+  await botTouch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: cardX - 78, y: cardY }] });
+  await circle.getByText("检查业务结果", { exact: true }).waitFor();
+  await botTouch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  assert.equal(await circle.getAttribute("aria-pressed"), "false", "Swipe previews without opening the Bot");
+  await circle.tap();
+  await selfBot.waitFor();
+  assert.equal(await circle.getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "Agent 菜单", exact: true }).click();
+  const entry = page.getByRole("button", { name: "核对助手 自用 Bot", exact: true });
+  await entry.getByText("检查业务结果", { exact: true }).waitFor();
+  await entry.locator("..").getByRole("button", { name: "改名 核对助手", exact: true }).click();
+  await page.getByLabel("名称", { exact: true }).fill("我的核对 Bot");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  const renamed = page.getByRole("region", { name: "我的核对 Bot", exact: true });
+  await renamed.waitFor();
+  await page.getByRole("button", { name: "切换到 自用 Bot 我的核对 Bot", exact: true }).waitFor();
+  assert.equal((await call(item)).value.agent.name, "核对助手");
+  await page.getByRole("button", { name: "核对助手 检查业务结果", exact: true }).click();
+  await renamed.waitFor({ state: "detached" });
+  if (!(await page.getByRole("button", { name: "新建 Agent", exact: true }).isVisible())) {
+    await page.getByRole("button", { name: "Agent 菜单", exact: true }).click();
+  }
   await page.getByRole("button", { name: "新建 Agent", exact: true }).click();
   await page.getByLabel("名称", { exact: true }).fill("写作助手"); await page.getByLabel("职责", { exact: true }).fill("撰写和整理文稿");
   await page.getByRole("button", { name: "创建", exact: true }).click();
@@ -114,9 +218,14 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: "Agent", exact: true }).click();
   await page.getByRole("region", { name: "Agent 设置" }).waitFor();
+  const writer = (await call(base)).value.agents.find((agent: any) => agent.name === "写作助手");
+  assert.ok(writer);
+  await page.getByLabel("正在设置的 Agent").selectOption(writer.id);
+  await page.getByRole("button", { name: "身份与职责", exact: true }).click();
   await page.getByLabel("补充指令", { exact: true }).fill("简练清楚，先检查文件再动笔。");
   await page.getByRole("navigation", { name: "Agent 设置分类" }).getByRole("button", { name: "模型", exact: true }).click();
   assert.equal(await page.getByLabel("使用项目默认模型").isChecked(), true);
+  await page.getByText("当前：验收供应商 · 验收文字模型", { exact: true }).waitFor();
   await page.getByRole("button", { name: "可用扩展", exact: true }).click();
   await page.getByLabel("单独选择扩展").check();
   assert.equal(await page.locator('.agent-extension-list input[type="checkbox"]').count() > 0, true);
@@ -125,9 +234,10 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "Mobile page must not overflow");
   if (screenshotDirectory) await page.screenshot({ path: join(screenshotDirectory, "agent-settings-mobile.png") });
+  const savingWriter = page.waitForResponse(response => response.request().method() === "PATCH"
+    && new URL(response.url()).pathname === `/api/agents/${writer.id}`);
   await page.getByRole("button", { name: "保存设置", exact: true }).click();
-  await page.getByRole("button", { name: "保存设置", exact: true }).waitFor();
-  const list = (await call(base)).value.agents, writer = list.find((agent: any) => agent.name === "写作助手");
+  assert.equal((await savingWriter).status(), 200);
   const saved = (await call(`/api/agents/${writer.id}?projectId=ui-project`)).value.agent;
   assert.equal(saved.instructions, "简练清楚，先检查文件再动笔。"); assert.equal(saved.extensions.mode, "select");
   // Exercise the production navigation, not a separate mockup component.
@@ -140,6 +250,16 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
     await page.locator(".agent-circle.selected").waitFor();
   };
   await page.setViewportSize({ width: 1366, height: 900 });
+  await page.getByRole("button", { name: "关闭设置", exact: true }).click();
+  const composerModel = page.getByTitle("切换模型", { exact: true });
+  await composerModel.getByText("验收文字模型", { exact: true }).waitFor();
+  await composerModel.click();
+  await page.getByRole("button", { name: "会话自选模型 验收供应商", exact: true }).click();
+  await composerModel.getByText("会话自选模型", { exact: true }).waitFor();
+  const sidebar = page.locator(".sidebar");
+  if (!await sidebar.isVisible()) await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
+  await sidebar.getByTitle("新会话", { exact: true }).click();
+  await composerModel.getByText("验收文字模型", { exact: true }).waitFor();
   await shot("agent-navigation-desktop-fits");
   for (let index = 0; index < 7; index++) assert.equal((await call(base, "POST", { name: "资料助手" + index, description: "整理项目资料" })).status, 201);
   await reloadWorkspace();
@@ -188,8 +308,18 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   const createdProject = (await call("/api/bootstrap")).value.projects.find((entry: any) => entry.name === "导航临时项目");
   assert.ok(createdProject);
   createdPaths.add(createdProject.path);
+  mkdirSync(join(createdProject.path, ".pi"), { recursive: true });
+  writeFileSync(join(createdProject.path, ".pi/models.json"), projectModels);
+  writeFileSync(join(createdProject.path, ".pi/settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "another-model" }));
   await page.getByRole("button", { name: "项目菜单", exact: true }).click();
   await page.locator(".project-menu-item").filter({ hasText: "验收项目" }).click();
+  await composerModel.getByText("验收文字模型", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "项目菜单", exact: true }).click();
+  await page.locator(".project-menu-item").filter({ hasText: "导航临时项目" }).click();
+  await composerModel.getByText("会话自选模型", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "项目菜单", exact: true }).click();
+  await page.locator(".project-menu-item").filter({ hasText: "验收项目" }).click();
+  await composerModel.getByText("验收文字模型", { exact: true }).waitFor();
   await page.getByRole("button", { name: "项目菜单", exact: true }).click();
   const projectRow = page.locator(".project-menu-row").filter({ hasText: "导航临时项目" });
   await projectRow.getByRole("button", { name: "改名", exact: true }).click();
@@ -206,8 +336,12 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   const deleted = await deletion; assert.equal(deleted.status(), 200, await deleted.text());
   await page.locator(".project-menu-row").filter({ hasText: "导航项目二" }).waitFor({ state: "detached" });
   await page.getByRole("button", { name: "项目菜单", exact: true }).click();
-  const night = page.getByRole("button", { name: "切换夜间模式", exact: true });
-  if (await night.count()) await night.click();
+  const settingsNav = page.locator(".sidebar .settings-nav");
+  await settingsNav.getByRole("button", { name: "设置", exact: true }).click();
+  await settingsNav.getByRole("button", { name: "主题", exact: true }).click();
+  await page.getByRole("group", { name: "配色方案" }).getByRole("button", { name: "深暮紫", exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+  await page.getByRole("button", { name: "关闭设置", exact: true }).click();
   await shot("agent-navigation-desktop-night");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
@@ -226,7 +360,8 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   await touch.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:x-85,y}]});
   // Raw CDP input dispatch does not wait for React to commit the new preview.
   // Observe the last move before comparing it with the selection on release.
-  await page.waitForFunction(index=>document.querySelector(".agent-circle.expanded")?.getAttribute("data-agent-index")===String(index),Math.min(agentCount-1,initialPreview+2));
+  // The navigation advances one card per 72px to keep touch previews deliberate.
+  await page.waitForFunction(index=>document.querySelector(".agent-circle.expanded")?.getAttribute("data-agent-index")===String(index),Math.min(agentCount-1,initialPreview+1));
   assert.equal(await page.locator(".agent-circle.selected").getAttribute("data-agent-index"),original,"Dragging only previews");
   const target=await page.locator(".agent-circle.expanded").getAttribute("data-agent-index"); assert.notEqual(target,original);
   await touch.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});

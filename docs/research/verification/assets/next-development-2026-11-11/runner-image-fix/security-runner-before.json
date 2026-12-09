@@ -1,8 +1,0 @@
-{
-  "runtime": "auto",
-  "image": "pinory-security-runner:supervisor-v4",
-  "backend": "auto",
-  "network": "bridge",
-  "dnsServers": [],
-  "probeTarget": ""
-}

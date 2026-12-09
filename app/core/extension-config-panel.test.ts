@@ -14,6 +14,32 @@ import { spawnSync } from "node:child_process";
 import { ExecutionRunner, type CommandExecutionRequest } from "./security/runner.ts";
 import { createSupervisorPolicy } from "./security/sandbox/supervisor-policy.ts";
 import { packageMountTarget } from "./security/sandbox/mount-identity.ts";
+import { decideExtensionPermission, setSourcePermission } from "./security/permission-settings.ts";
+
+test("panel network access: ignore once, remember approval, revoke; local status never asks for egress", async t => {
+  const root=mkdtempSync(join(tmpdir(),"pinory-panel-consent-")), owner={kind:"plugin" as const,id:"fixture"};
+  const dir=join(root,".pi","extensions",owner.id), entered:Array<string|undefined>=[];
+  mkdirSync(dir,{recursive:true});writeFileSync(join(dir,"plugin.json"),JSON.stringify({id:owner.id,name:"Fixture"}));
+  const invoke=(method:string)=>runExtensionConfigPanelProcess({projectDir:root,entryPath:join(dir,"rpc.ts"),packageDir:dir,kind:owner.kind,id:owner.id,
+    installationScope:"project",panel:{entry:"index.html",networkMethods:["connect"]},input:{method}});
+  t.mock.method(ExecutionRunner.prototype,"run",async (r:CommandExecutionRequest)=>{
+    entered.push(r.authorization!.result.snapshot.effectiveConstraints.network);
+    return {code:0,stdout:"{}",stderr:""};
+  });
+  try {
+    writeProjectRuntimeSettings(root,{executionMode:"project-isolated",approvalMode:"smart"});
+    setSourcePermission(root,owner,"execution","allow");
+    setSourcePermission(root,owner,"network","ask");
+    const queue=getSecurityRuntime(root).approvals;
+    const first=invoke("connect"); const pending=queue.list()[0]!;
+    assert.equal(pending.request.capability,"net.connect"); assert.deepEqual(entered,[]);
+    queue.deny(pending.id); await assert.rejects(first);assert.deepEqual(entered,[]);
+    const second=invoke("connect");decideExtensionPermission(root,queue.list()[0]!.id,true);await second;
+    await invoke("connect"); await invoke("status");
+    assert.equal(queue.list().length,0);assert.deepEqual(entered,["allow","allow","deny"]);
+    setSourcePermission(root,owner,"network","deny"); await assert.rejects(invoke("connect")); assert.equal(entered.length,3);
+  } finally { clearSecurityRuntime(root);await flushSecurityAuditLogs();rmSync(root,{recursive:true,force:true}); }
+});
 
 test("isolated panel maps package and project paths without mapping Core settings", () => {
   const root = join(tmpdir(), "pinory-panel-mapped-project");

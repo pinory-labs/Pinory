@@ -36,15 +36,17 @@ function fixture() {
   return { project, definition, projectId: registered.id };
 }
 test("associations persist patches without replacing other settings and format declarations do not imply access", () => {
-  const settings = join(root, "associations.json");
+  const project = mkdtempSync(join(root, "file-associations-"));
+  mkdirSync(join(project, ".pi"));
+  const settings = join(project, ".pi", "settings.json");
   writeFileSync(settings, JSON.stringify({ unrelated: { keep: 1 } }));
-  updateFileAssociations({ ".md": "document-test:view" }, settings);
-  updateFileAssociations({ ".txt": "another:view" }, settings);
-  assert.deepEqual(readFileAssociations(settings), { ".md": "document-test:view", ".txt": "another:view" });
-  updateFileAssociations({ ".md": null }, settings);
-  assert.deepEqual(readFileAssociations(settings), { ".txt": "another:view" });
+  updateFileAssociations(project, { ".md": "document-test:view" });
+  updateFileAssociations(project, { ".txt": "another:view" });
+  assert.deepEqual(readFileAssociations(project), { ".md": "document-test:view", ".txt": "another:view" });
+  updateFileAssociations(project, { ".md": null });
+  assert.deepEqual(readFileAssociations(project), { ".txt": "another:view" });
   assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")).unrelated, { keep: 1 });
-  assert.throws(() => updateFileAssociations(JSON.parse('{"__proto__":"x:y"}'), settings));
+  assert.throws(() => updateFileAssociations(project, JSON.parse('{"__proto__":"x:y"}')));
   assert.equal(fileAssociationType({ name: "Readme.MD", mimeType: "text/plain", type: "file" }), ".md");
   assert.equal(appOpensFile({ fileOpenMode: "copy", fileTypes: [".md"] }, { name: "a.md", mimeType: "text/plain", type: "file" }), false);
   assert.equal(appOpensFile({ fileOpenMode: "reference", fileTypes: ["image/*"] }, { name: "a.png", mimeType: "image/png", type: "file" }), true);

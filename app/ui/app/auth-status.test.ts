@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readAuthStatus } from "./auth-status.ts";
 
-const authenticated = { required: true, authenticated: true, initialized: true, setupCodeRequired: false };
+const authenticated = { required: true, authenticated: true, initialized: true, setupCodeRequired: false,
+  user: { userId: "owner" }, session: { id: "verified-session" } };
 
 function pendingUntilAborted(init?: RequestInit): Promise<Response> {
   return new Promise((_resolve, reject) => {
@@ -77,4 +78,9 @@ test("an incomplete status cannot authorize the workspace", async t => {
   const request = t.mock.method(globalThis, "fetch", async () => Response.json({ authenticated: true }));
   await assert.rejects(readAuthStatus(), /无效的认证状态/);
   assert.equal(request.mock.callCount(), 1);
+});
+
+test("a signed-in flag alone cannot authorize recovery for a user or session", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ...authenticated, session: undefined }));
+  await assert.rejects(readAuthStatus(), /无效的认证状态/);
 });

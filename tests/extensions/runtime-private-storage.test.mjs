@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { dirname, join } from "node:path";
 import { verificationTemp } from "../verification/context.mjs";
 import { prepareExtensionEnvironment, runtimeExecutablePath } from "../../resources/extension-runtime/runtime-manager.mjs";
+import { dependencyPlatformKey } from "../../resources/extension-runtime/dependency-layout.mjs";
 
 const root = mkdtempSync(join(verificationTemp(), "private-runtime-"));
 test.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -13,7 +14,7 @@ function fixture(name) {
   const directory = join(root, name), dataRoot = join(directory, "data"), packageRoot = join(directory, "package");
   mkdirSync(packageRoot, { recursive: true });
   const layout = { runtime: join(directory, "shared-runtime") };
-  return { packageRoot, dataRoot, dependencyRoot: join(dataRoot, "dependencies"), layout, runtimeStorage: "extension", env: {} };
+  return { packageRoot, dataRoot, dependencyRoot: join(directory, ".pi", "dependencies", "fixture"), layout, runtimeStorage: "extension", env: {} };
 }
 
 function installed(layout, language, version) {
@@ -78,12 +79,36 @@ test("missing private toolchain requests approval before download, installs once
   assert.equal(downloads, 0);
   const [first, concurrent] = await Promise.all([prepare({ allowDependencyInstall: true }), prepare({ allowDependencyInstall: true })]);
   assert.equal(first.executable, concurrent.executable);
-  assert.ok(first.executable.startsWith(join(options.dependencyRoot, "runtimes")));
+  const platformRoot = join(options.dependencyRoot, dependencyPlatformKey());
+  assert.equal(first.executable, join(platformRoot, "fixture-tool@1.2.3", "bin", "tool"));
   assert.equal((await prepare({})).executable, first.executable);
   assert.equal(downloads, 1);
   assert.equal(extractions, 1);
   assert.equal(existsSync(options.layout.runtime), false);
-  assert.deepEqual(readdirSync(join(options.dependencyRoot, "runtimes", "fixture-tool", "1.2.3")), [`${process.platform}-${process.arch}`]);
+  assert.deepEqual(readdirSync(platformRoot), ["fixture-tool@1.2.3"]);
+});
+
+test("failed private runtime installation preserves readonly error codes when adding host context", async () => {
+  const options = fixture("readonly-code-error");
+  const environment = { language: "fixture-tool", version: "^1", distribution: { version: "1.2.3", platforms: {
+    [`${process.platform}-${process.arch}`]: { url: "https://fixture.invalid/tool.tar.gz", sha256: "a".repeat(64),
+      root: "tool", executable: "bin/tool" }
+  } } };
+  const cause = new Error("download failed");
+  Object.defineProperty(cause, "code", { get: () => "EHOSTUNREACH" });
+  await assert.rejects(prepareExtensionEnvironment({ ...options, command: "fixture-tool", environment, allowDependencyInstall: true,
+    run: async () => ({ code: 0, stdout: "fixture-tool 1.2.3", stderr: "" }),
+    download: async () => { throw cause; }
+  }), error => {
+    assert.equal(error.code, "EXTENSION_RUNTIME_INSTALL_FAILED");
+    assert.equal(error.stage, "runtime-install");
+    assert.equal(error.storage, "extension");
+    assert.equal(error.language, "fixture-tool");
+    assert.equal(error.cause, cause);
+    assert.equal(cause.code, "EHOSTUNREACH");
+    assert.equal(cause.stage, undefined);
+    return true;
+  });
 });
 
 test("broken shared runtime and invalid explicit executable never trigger private fallback or downloads", async () => {
@@ -101,8 +126,8 @@ test("broken shared runtime and invalid explicit executable never trigger privat
 
 test("a foreign dependency directory is rejected before any private runtime preparation", async () => {
   const options = fixture("foreign-root");
-  await assert.rejects(prepareExtensionEnvironment({ ...options, command: "python", dependencyRoot: join(root, "another-extension"),
+  await assert.rejects(prepareExtensionEnvironment({ ...options, command: "python", layout: { ...options.layout, root: "/pinory" }, dependencyRoot: join(root, "another-extension"),
     allowDependencyInstall: true, run: () => assert.fail("no interpreter may run for an invalid destination"),
-    download: () => assert.fail("no download may run for an invalid destination") }), /extension's own data\/dependencies/);
+    download: () => assert.fail("no download may run for an invalid destination") }), /allocated dependency directory/);
   assert.equal(existsSync(options.dataRoot), false);
 });

@@ -13,6 +13,7 @@ import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
 import { createApprovalGrant } from "./approval.ts";
 import { getSecurityRuntime, clearSecurityRuntime } from "./runtime.ts";
 import { flushSecurityAuditLogs } from "./audit.ts";
+import { withRequestIdentity } from "../request-identity.ts";
 import { setSourcePermission, decideExtensionPermission } from "./permission-settings.ts";
 import { readPermissionUsage } from "./permission-usage.ts";
 import { controlDatabaseFile } from "../control-plane/index.ts";
@@ -49,6 +50,19 @@ function registerProject(path: string) {
   return project;
 }
 const source = { kind: "plugin" as const, id: "fixture" };
+test("a one-time confirmation cannot change an extension's saved permission", async () => {
+  const root=fixture(), runtime=getSecurityRuntime(root);
+  await withRequestIdentity({instanceId:"fixture",userId:"initiator",username:"initiator",provider:"local-owner"},async()=>{
+    const waiting=runtime.approvals.confirmOnce({...request(root),interactive:true},10_000);
+    const [row]=runtime.approvals.list();
+    assert.ok(row?.onceOnly);
+    const before=readSourcePermissions(root);
+    for(const allowed of [true,false])assert.throws(()=>decideExtensionPermission(root,row.id,allowed),/只能确认本次/);
+    assert.deepEqual(readSourcePermissions(root),before);
+    runtime.approvals.deny(row.id);
+    assert.equal((await waiting).effect,"deny");
+  });
+});
 function request(root: string, capability: CapabilityRequest["capability"] = "net.connect"): CapabilityRequest {
   return { capability, operation: "test", principal: createSystemPrincipal({
     projectId: root, projectPath: root, sessionId: "session", taskId: "task",
@@ -103,7 +117,7 @@ test("project configuration requires explicit originating extension grants and p
   setSourcePermission(root, { kind: "app", id: "origin" }, "project-config", "allow");
   policy.sourcePermissions = readSourcePermissions(root);
   assert.equal(evaluateCapabilityRequest(nested, { policy }).effect, "allow");
-  const projectLocalState = join(root, ".pi/pinory/project-state.json");
+  const projectLocalState = join(root, ".pi/pinory/app-launches.json");
   assert.equal(evaluateCapabilityRequest({ ...nested, operation: "workspace.delete",
     resource: { kind: "path", path: projectLocalState, access: "write" } }, { policy }).effect, "allow",
   "project-config applies to project-local .pi/pinory data too");
@@ -180,10 +194,9 @@ test("permission changes recheck pending requests without letting stale grants a
 test("project-scoped sources can cooperate; denied cooperation still blocks accepted task access", async () => {
   const a=fixture(),pa=registerProject(a),pb=createProjectAgent(a,"合作助手","处理事务"),installation=join(a,".pi/apps/fixture-app");
   mkdirSync(installation,{recursive:true});
-  const manifest=JSON.parse(readFileSync("resources/apps/pinory-files/app.json","utf8"));
-  manifest.id="fixture-app";writeFileSync(join(installation,"app.json"),JSON.stringify(manifest));
-  mkdirSync(join(installation,"runtime"),{recursive:true});mkdirSync(join(installation,"ui/dist"),{recursive:true});
-  writeFileSync(join(installation,"runtime/index.ts"),"export function handleFilesHttp() {}");writeFileSync(join(installation,"runtime/mcp.ts"),"export function handleMcp() {}");writeFileSync(join(installation,"ui/dist/index.html"),"<!doctype html><title>Fixture</title>");
+  writeFileSync(join(installation,"app.json"),JSON.stringify({id:"fixture-app",name:"Cooperation fixture",version:"1.0.0",
+    apps:[{id:"main",label:"Cooperation fixture",entry:"index.html",connection:"page",instanceScope:"project"}]}));
+  writeFileSync(join(installation,"index.html"),"<!doctype html><title>Fixture</title>");
   const app={kind:"app" as const,id:"fixture-app"},caller={projectId:pa.id,sessionId:"extension:fixture-app",source:app,installation};
   setSourcePermission(a,app,"agent-cooperation","allow");
   let calls=0;
@@ -247,9 +260,9 @@ test("permission discovery and switches use one source of truth without starting
     for(const capability of ['mcp.invoke','browser.control'] as const)
       assert.equal(getSecurityRuntime(root).broker.authorize({...browserRequest,capability}).effect,'allow');
     assert.equal(getSecurityRuntime(root).broker.authorize({...browserRequest,capability:'secret.use'}).effect,'ask','tool access does not grant credentials');
-    assert.equal((await post({action:"permission",source:{kind:"plugin",id:"missing"},category:"network",choice:"allow"})).status,400);
+    assert.equal((await post({action:"permission",source:{kind:"plugin",id:"missing"},category:"network",choice:"allow"})).status,404);
     assert.equal((await post({action:"permission",source:{kind:"plugin",id:"pinory-memory"},category:"system",choice:"allow"})).status,400);
-    assert.equal((await post({action:"permission",source:{kind:"agent",id:"project-agent"},category:"network",choice:"deny"},true)).status,400);
+    assert.equal((await post({action:"permission",source:{kind:"agent",id:"project-agent"},category:"network",choice:"deny"},true)).status,403);
     assert.equal((await post({action:"permission",source:{kind:"agent",id:"project-agent"},category:"network",choice:"deny"})).status,200);
     assert.equal(readSourcePermissions(root)["runtime:pinory-runtime"]!.network,"deny");
     const plugin={kind:'plugin' as const,id:'pinory-memory'};
@@ -257,7 +270,7 @@ test("permission discovery and switches use one source of truth without starting
     runtime.broker.authorize(net);
     assert.deepEqual(readPermissionUsage(root)['plugin:pinory-memory'],['network']);
     let pluginState=(await get()).sources.find((s:any)=>s.source.kind==='plugin'&&s.source.id===plugin.id);
-    assert.equal(pluginState.permissions.find((p:any)=>p.category==='network').allowed,true,'bundled default is reflected');
+    assert.equal(pluginState.permissions.find((p:any)=>p.category==='network').allowed,false,'bundled origin does not grant network access');
     assert.equal((await post({action:'permissionSetting',source:plugin,setting:'network',allowed:false})).status,200);
     pluginState=(await get()).sources.find((s:any)=>s.source.kind==='plugin'&&s.source.id===plugin.id);
     assert.equal(pluginState.permissions.find((p:any)=>p.category==='network').allowed,false);

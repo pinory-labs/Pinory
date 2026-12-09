@@ -61,7 +61,7 @@ test("Files HTTP gates project configuration while preserving outer boundaries a
   const root=mkdtempSync(join(tmpdir(),"pinory-files-sharing-")),projectDir=join(root,"project"),shared=join(root,"shared");
   mkdirSync(projectDir);mkdirSync(shared);mkdirSync(join(projectDir,".pi","pinory"),{recursive:true});writeFileSync(join(shared,"quote.md"),"base\n");
   writeFileSync(join(root, "host-control.sqlite"), 'host-owned');
-  writeFileSync(join(projectDir, ".pi", "pinory", "project-state.json"), '{"state":"project"}\n');
+  writeFileSync(join(projectDir, ".pi", "pinory", "platform-activity.json"), '{"state":"project"}\n');
   writeFileSync(join(projectDir, ".pi", "settings.json"), '{}\n');
   mkdirSync(join(projectDir, ".pi", "apps", "example"), { recursive: true });
   writeFileSync(join(projectDir, ".pi", "apps", "example", "entry.mjs"), 'export default 1;\n');
@@ -83,7 +83,7 @@ test("Files HTTP gates project configuration while preserving outer boundaries a
     assert.equal(project.canWrite, true, "project root still permits creating ordinary files");
     assert.ok(!project.entries.some((e:any)=>e.name===".pi"), "configuration is hidden by default");
     assert.equal((await read("preview", ".pi/settings.json")).status, 400);
-    assert.equal((await read("preview", ".pi/pinory/project-state.json")).status, 400);
+    assert.equal((await read("preview", ".pi/pinory/platform-activity.json")).status, 400);
     setSourcePermission(projectDir, owner, "project-config", "allow");
     project=await(await read("directory","")).json();
     assert.ok(project.entries.some((e:any)=>e.name===".pi"));
@@ -92,13 +92,13 @@ test("Files HTTP gates project configuration while preserving outer boundaries a
     const config = await(await read("directory", ".pi")).json();
     assert.equal(config.canWrite, true, "grant allows creating files inside .pi");
     assert.ok(config.entries.some((e:any)=>e.name==="pinory"), "project Pinory data follows the project-config grant");
-    const localState = await read("preview", ".pi/pinory/project-state.json");
+    const localState = await read("preview", ".pi/pinory/platform-activity.json");
     assert.equal(localState.status, 200, await localState.clone().text());
     const stateFile = await localState.json();
     const stateSave = await fetch(origin + '/?operation=text', { method: "PATCH", headers: { "content-type": "application/json" },
       body: JSON.stringify({ path: stateFile.path, expectedRevision: stateFile.revision, content: '{"state":"updated"}\n' }) });
     assert.equal(stateSave.status, 200, await stateSave.text());
-    assert.equal(readFileSync(join(projectDir, ".pi", "pinory", "project-state.json"), "utf8"), '{"state":"updated"}\n');
+    assert.equal(readFileSync(join(projectDir, ".pi", "pinory", "platform-activity.json"), "utf8"), '{"state":"updated"}\n');
     for (const path of [".pi/settings.json", ".pi/apps/example/entry.mjs", ".pi/data/plugin.example/fixture-state.json"]) {
       const response = await read("preview", path);
       assert.equal(response.status, 200, await response.clone().text());
@@ -111,7 +111,7 @@ test("Files HTTP gates project configuration while preserving outer boundaries a
     }
     setSourcePermission(projectDir, owner, "project-config", "deny");
     assert.equal((await read("preview", ".pi/settings.json")).status, 400);
-    assert.equal((await read("preview", ".pi/pinory/project-state.json")).status, 400);
+    assert.equal((await read("preview", ".pi/pinory/platform-activity.json")).status, 400);
     assert.ok(!(await(await read("directory", "")).json()).entries.some((e:any)=>e.name===".pi"));
     setSourcePermission(projectDir, owner, "project-config", "allow");
     const search = await (await fetch(origin + '/?operation=search&path=.pi%2Fdata&query=fixture-state')).json();
@@ -120,8 +120,12 @@ test("Files HTTP gates project configuration while preserving outer boundaries a
       "project configuration permission does not open host-owned control data");
     const create = await fetch(origin + '/?operation=entry', { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ parentPath: ".pi", name: "temporary.txt", type: "file" }) });
-    assert.equal(create.status, 200, await create.text());
+    assert.equal(create.status, 400, "configuration access cannot create an unmanaged .pi file");
+    assert.equal(existsSync(join(projectDir,'.pi/temporary.txt')), false);
+    // Simulate a legacy file; it is visible and removable, but not writable.
     writeFileSync(join(projectDir,'.pi/temporary.txt'),'preserve original');
+    const legacy = (await (await read("directory", ".pi")).json()).entries.find((e:any)=>e.name==="temporary.txt");
+    assert.equal(legacy.canWrite, false);
     const duplicate = await fetch(origin + '/?operation=entry', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ parentPath: '.pi', name: 'temporary.txt', type: 'file' }) });
     assert.equal(duplicate.status,400);
@@ -169,7 +173,9 @@ test("Files HTTP gates project configuration while preserving outer boundaries a
       body:JSON.stringify({path:created.entry.path})});
     assert.equal(deleteShared.status,200,await deleteShared.text());
     assert.equal(existsSync(join(shared,"created.txt")),false,"shared delete removes the selected original");
-    await workspaceAccess.remove(projectDir,edit.id,edit.revision);assert.equal((await read("preview",shareFile)).status,400);
+    await workspaceAccess.remove(projectDir,edit.id,edit.revision);
+    assert.equal((await read("directory",shareRoot)).status,400);
+    assert.equal((await read("preview",shareFile)).status,400);
   }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await flushSecurityAuditLogs();clearSecurityRuntime(projectDir);rmSync(root,{recursive:true,force:true});}
 });
 

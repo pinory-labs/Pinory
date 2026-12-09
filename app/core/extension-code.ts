@@ -2,7 +2,7 @@ import { existsSync, lstatSync } from "node:fs";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { extensionInstallations } from "./extension-installations.ts";
 import { agentDir, resourceAppsDir, resourceExtensionsDir } from "./paths.ts";
-import { canonicalPath, nativeCanonicalPath, pathInside } from "./security/resources.ts";
+import { canonicalPath, nativeCanonicalPath, pathInside, type CanonicalPathReader } from "./security/resources.ts";
 import { pathKey } from "./path-utils.ts";
 
 const packageIdentity = Symbol("verified-extension-package");
@@ -36,7 +36,7 @@ export function isPackageCodePath(path: string): boolean {
 }
 
 /** Installed App/plugin code changes go through the resource transaction API. */
-export function installedExtensionPackagePath(projectDir: string, path: string): string | undefined {
+export function installedExtensionPackagePath(projectDir: string, path: string, readPath?: CanonicalPathReader): string | undefined {
   const target = resolve(path);
   const roots = [resourceAppsDir, resourceExtensionsDir, resolve(agentDir, "apps"), resolve(agentDir, "extensions"),
     resolve(projectDir, ".pi", "apps"), resolve(projectDir, ".pi", "extensions")];
@@ -44,20 +44,20 @@ export function installedExtensionPackagePath(projectDir: string, path: string):
     const resolvedRoot = resolve(root);
     const rest = relative(resolvedRoot, target);
     const lexicalMatch = rest === "" || !isAbsolute(rest) && rest !== ".." && !rest.startsWith(`..${sep}`);
-    if (lexicalMatch || pathInside(resolvedRoot, target)) return resolvedRoot;
+    if (lexicalMatch || pathInside(resolvedRoot, target, undefined, readPath)) return resolvedRoot;
   }
 }
 
 /** Read source/docs/assets of actual installed packages, never their data or secrets. */
-export function markInstalledPackageRead<T extends ReadRequest>(request: T): T {
+export function markInstalledPackageRead<T extends ReadRequest>(request: T, readPath?: CanonicalPathReader): T {
   request = { ...request };
   delete (request as unknown as Record<symbol, unknown>)[packageRead];
   if (request.capability !== "file-read" || !request.projectDir || typeof request.resource !== "string" || !request.source) return request;
   const target = resolve(request.projectDir, request.resource);
-  if (pathInside(request.projectDir, target)) return request;
+  if (pathInside(request.projectDir, target, undefined, readPath)) return request;
   const candidates = [resourceAppsDir, resourceExtensionsDir, resolve(agentDir, "apps"), resolve(agentDir, "extensions"),
     resolve(request.projectDir, ".pi/apps"), resolve(request.projectDir, ".pi/extensions")];
-  if (!candidates.some(root => pathInside(root, target))) return request;
+  if (!candidates.some(root => pathInside(root, target, undefined, readPath))) return request;
   for (const kind of ["app", "plugin"] as const) {
     let installations;
     try { installations = extensionInstallations(request.projectDir, agentDir, kind); } catch { continue; }

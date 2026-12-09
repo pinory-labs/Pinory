@@ -1,11 +1,11 @@
 import type { UiMcpServerConfig } from "./types.ts";
-import type { HostMcpConnection, McpCallOptions } from "./mcp-client.ts";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { HostMcpConnection } from "./mcp-client.ts";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import { mcpClientIdentity, piMcpConnection, requireCompleteMcpResult } from "./mcp-connection.ts";
 
 /** Protocol adapters only. Authorization belongs to the host; when isolated,
  * every fetch/EventSource created here runs in the Runner worker. */
 export async function createNetworkMcpClient(config: UiMcpServerConfig, customFetch?: typeof fetch): Promise<HostMcpConnection> {
-  const identity = { name: "pinory", version: "0.1.0" };
   if (config.protocolVersion === "2026-07-28") {
     const { StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
     const { modernMcpClient, modernMcpConnection } = await import("./mcp-modern-client.ts");
@@ -15,27 +15,16 @@ export async function createNetworkMcpClient(config: UiMcpServerConfig, customFe
   }
 
   if (config.transport !== "sse") {
-    const pi = await import("@earendil-works/pi-mcp");
-    const client = new pi.McpClient({ ...identity, capabilities: {}, requestTimeoutMs: config.requestTimeoutMs,
-      protocolVersion: config.protocolVersion as import("@earendil-works/pi-mcp").SupportedProtocolVersion | undefined });
-    const transport = new pi.StreamableHttpTransport({ url: config.url!, headers: config.headers, reconnect: { maxRetries: 0 } });
-    const optionsFor = (options?: McpCallOptions) => ({ signal: options?.signal, timeoutMs: options?.maxTotalTimeout ?? options?.timeout, onProgress: options?.onprogress });
-    const connection: HostMcpConnection = {
-      backend: "pi", pid: undefined,
-      async connect() { await client.connect(transport); },
-      async listTools(options) { return await client.listTools(optionsFor(options)) as Tool[]; },
-      async callTool(params, options) { return complete(await client.request("tools/call", params, optionsFor(options))); },
-      async close() { try { await client.close(); } finally { await transport.close(); } }
-    };
-    client.onClose(() => connection.onclose?.()); client.onError(error => connection.onerror?.(error));
-    return connection;
+    const { StreamableHttpTransport } = await import("@earendil-works/pi-mcp");
+    return piMcpConnection(new StreamableHttpTransport({ url: config.url!, headers: config.headers,
+      reconnect: { maxRetries: 0 } }), config);
   }
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { SSEClientTransport } = await import("@modelcontextprotocol/sdk/client/sse.js");
   const transport = new SSEClientTransport(new URL(config.url!), {
     requestInit: { headers: config.headers }, eventSourceInit: { fetch: (input, init) => fetch(input, { ...init, headers: config.headers }) }
   });
-  const client = new Client(identity, { capabilities: {} });
+  const client = new Client(mcpClientIdentity, { capabilities: {} });
   const connection: HostMcpConnection = {
     backend: "legacy-sse", pid: undefined,
     connect: () => client.connect(transport),
@@ -45,16 +34,9 @@ export async function createNetworkMcpClient(config: UiMcpServerConfig, customFe
         if (cursor && seen.has(cursor)) throw new Error("MCP tools/list repeated its cursor"); if (cursor) seen.add(cursor);
       } while (cursor); return tools;
     },
-    async callTool(params, options) { return complete(await client.callTool(params, undefined, options)); },
+    async callTool(params, options) { return requireCompleteMcpResult(await client.callTool(params, undefined, options)); },
     async close() { try { await client.close(); } finally { await transport.close(); } }
   };
   client.onclose = () => connection.onclose?.(); client.onerror = error => connection.onerror?.(error);
   return connection;
-}
-
-function complete(result: unknown): CallToolResult {
-  const value = result as CallToolResult & { resultType?: string };
-  if (!value || typeof value !== "object" || !Array.isArray(value.content)) throw new Error("MCP tool returned invalid content");
-  if (value.resultType && value.resultType !== "complete") throw new Error(`MCP ${value.resultType} requires explicit host support; the operation was not replayed`);
-  return value;
 }

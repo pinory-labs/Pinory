@@ -1,0 +1,68 @@
+{
+  "language": "zh-CN",
+  "sourceVersion": "1",
+  "display": {
+    "name": "知识库",
+    "description": "项目级轻量知识库，默认索引项目 Knowledge 目录，支持子目录和本地混合检索。",
+    "settings": {
+      "sourceDir": {
+        "label": "知识源目录",
+        "help": "留空使用当前项目的 Knowledge 目录；相对路径按项目目录解析。"
+      },
+      "autoIndex": {
+        "label": "打开项目后自动索引"
+      },
+      "autoSearch": {
+        "label": "发送消息时自动检索"
+      },
+      "includeExtensions": {
+        "label": "索引文件类型",
+        "help": "用逗号或换行分隔。首版只处理文本类文件。"
+      },
+      "maxFileBytes": {
+        "label": "单文件最大字节"
+      },
+      "chunkChars": {
+        "label": "片段长度"
+      },
+      "chunkOverlap": {
+        "label": "片段重叠"
+      },
+      "embedding": {
+        "label": "Embedding"
+      },
+      "embedding.mode": {
+        "label": "向量模式",
+        "help": "默认使用本地哈希向量；选择模型后，索引和检索会调用 OpenAI-compatible /embeddings。",
+        "enumLabels": {
+          "local": "本地哈希",
+          "model": "Embedding 模型"
+        }
+      },
+      "embedding.model.primary": {
+        "label": "Embedding 模型",
+        "help": "选择一个已配置的 provider/model。只在更新索引和检索时调用，不影响启动。"
+      },
+      "embedding.batchSize": {
+        "label": "Embedding 批量大小",
+        "help": "每次请求 /embeddings 的片段数量。"
+      },
+      "topK": {
+        "label": "默认返回条数"
+      },
+      "keywordWeight": {
+        "label": "关键词权重"
+      },
+      "vectorWeight": {
+        "label": "向量权重"
+      },
+      "maxInjectedChars": {
+        "label": "自动注入最大字符"
+      },
+      "searchTimeoutMs": {
+        "label": "自动检索超时毫秒"
+      }
+    }
+  },
+  "messages": {}
+}

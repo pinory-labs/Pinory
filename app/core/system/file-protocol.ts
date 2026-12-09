@@ -1,13 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve, isAbsolute, posix } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileServerAddress } from '../../../resources/extension-runtime/file-server-address.ts';
+import { fileSourceHostKey, knownHostLine } from './file-source-trust.ts';
 
 export type ProtocolCredential = { username: string; password: string };
-export type ProtocolSource = { id: string; revision: number; url: string; credentialRef?: string; access: 'read' | 'edit' };
+export type ProtocolSource = { id: string; revision: number; url: string; credentialRef?: string; hostKey?: string; access: 'read' | 'edit' };
 export type NativeSourceLease = { path: string; release(): Promise<void> };
 type Exit = { code: number | null; signal: NodeJS.Signals | null; error?: Error };
 type Process = { child: ChildProcess; exited: Promise<Exit>; exit?: Exit; diagnostics: string };
@@ -185,11 +186,28 @@ export class LinuxFileProtocols {
       if (entry.retiring || this.closed) throw failure('SOURCE_CLOSING','共享来源正在关闭');
       const domainUser=address.protocol==='smb'?credential?.username.split('\\'):undefined;
       if(domainUser&&(domainUser.length>2||domainUser.some(part=>!part)))throw new Error('SMB 用户名应使用“域名\\用户名”或普通用户名');
-      const protocolEnvironment:Record<string,string>=address.protocol==='webdav'
-        ? { RCLONE_WEBDAV_URL: entry.source.url, ...(credential ? { RCLONE_WEBDAV_USER:credential.username, RCLONE_WEBDAV_PASS:obscure!.trim() } : {}) }
-        : { RCLONE_SMB_HOST:address.host.includes(':')?'['+address.host+']':address.host,RCLONE_SMB_PORT:String(address.port),RCLONE_SMB_USER:domainUser?.at(-1)??'guest',
-          ...(credential?{RCLONE_SMB_PASS:obscure!.trim()}:{}),...(domainUser?.length===2?{RCLONE_SMB_DOMAIN:domainUser[0]!}:{}) };
-      entry.process = launch(this.options.rclone, ['mount',address.protocol==='smb'?':smb:'+address.root:':webdav:',entry.path,'--config','/dev/null',
+      let protocolEnvironment: Record<string,string>;
+      switch (address.protocol) {
+        case 'webdav':
+          protocolEnvironment = { RCLONE_WEBDAV_URL: entry.source.url, ...(credential ? { RCLONE_WEBDAV_USER:credential.username, RCLONE_WEBDAV_PASS:obscure!.trim() } : {}) };
+          break;
+        case 'smb':
+          protocolEnvironment = { RCLONE_SMB_HOST:address.host.includes(':')?'['+address.host+']':address.host,RCLONE_SMB_PORT:String(address.port),
+            RCLONE_SMB_USER:domainUser?.at(-1)??'guest', ...(credential?{RCLONE_SMB_PASS:obscure!.trim()}:{}),
+            ...(domainUser?.length===2?{RCLONE_SMB_DOMAIN:domainUser[0]!}:{}) };
+          break;
+        case 'sftp': {
+          const knownHosts = join(entry.directory, 'known_hosts');
+          await writeFile(knownHosts, knownHostLine(address, entry.source.hostKey!), { mode: 0o600, flag: 'wx' });
+          protocolEnvironment = { RCLONE_SFTP_HOST:address.host, RCLONE_SFTP_PORT:String(address.port),
+            RCLONE_SFTP_USER:credential!.username, RCLONE_SFTP_PASS:obscure!.trim(), RCLONE_SFTP_KNOWN_HOSTS_FILE:knownHosts,
+            RCLONE_SFTP_SHELL_TYPE:'none', RCLONE_SFTP_DISABLE_HASHCHECK:'true', RCLONE_SFTP_SKIP_LINKS:'true' };
+          break;
+        }
+      }
+      controller.signal.throwIfAborted();
+      const remoteRoot = address.protocol==='sftp' ? '/' : address.protocol==='smb' ? address.root : '';
+      entry.process = launch(this.options.rclone, ['mount',`:${address.protocol}:${remoteRoot}`,entry.path,'--config','/dev/null',
         '--timeout','3s','--contimeout','2s','--low-level-retries','1','--retries','1',
         // SMB receives asynchronously: the socket's idle I/O timeout can expire
         // while a pooled connection is unused. Drain it before that deadline,
@@ -202,8 +220,10 @@ export class LinuxFileProtocols {
       while (!await isMounted(entry.path)) {
         controller.signal.throwIfAborted();
         if (entry.process.exit) {
-          if(address.protocol==='smb'&&/didn't find backend|unknown backend/i.test(entry.process.diagnostics))
-            throw failure('SOURCE_UNSUPPORTED','当前系统镜像缺少 SMB 后端，请更新协议组件');
+          if(/didn't find backend|unknown backend/i.test(entry.process.diagnostics))
+            throw failure('SOURCE_UNSUPPORTED',`当前系统镜像缺少 ${address.label} 后端，请更新协议组件`);
+          if(address.protocol==='sftp'&&/key mismatch|key is unknown|knownhosts:/i.test(entry.process.diagnostics))
+            throw failure('SOURCE_HOST_KEY_MISMATCH','SFTP 服务器公钥与已保存的公钥不符，请联系服务器管理员核对');
           throw failure('SOURCE_START_FAILED','无法建立原生共享目录，请检查系统协议组件、凭据和连接配置');
         }
         await delay(20, undefined, { signal: controller.signal });
@@ -242,7 +262,9 @@ export function validateSource(source: ProtocolSource, allowInsecure = false): v
   if (!source || !uuid.test(source.id) || !Number.isSafeInteger(source.revision) || source.revision < 1
     || !['read','edit'].includes(source.access) || typeof source.url !== 'string'
     || source.credentialRef !== undefined && (typeof source.credentialRef !== 'string' || !source.credentialRef || source.credentialRef.length > 512)) throw new Error('Invalid protocol source');
-  const url = new URL(fileServerAddress(source.url).url);
+  const address = fileServerAddress(source.url), url = new URL(address.url);
+  fileSourceHostKey(address, source.hostKey);
+  if (address.protocol === 'sftp' && !source.credentialRef) throw new Error('SFTP 需要保险库凭据');
   if (url.protocol === 'http:' && !allowInsecure && !['127.0.0.1','[::1]','localhost'].includes(url.hostname)) throw new Error('Invalid or insecure WebDAV URL');
 }
 export function nativeSourceChild(root: string, path: string): string {

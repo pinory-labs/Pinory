@@ -4,6 +4,7 @@ import { mkdtemp,mkdir,writeFile,readFile,rm,chmod } from 'node:fs/promises';
 import { join,dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID,randomInt } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { controlPlane,closeControlPlane } from '../control-plane/index.ts';
 import { globalSettingsFile } from '../paths.ts';
 import { writeProjectRuntimeSettings } from '../project-settings.ts';
@@ -14,11 +15,12 @@ import { projectContainers,projectContainerName } from '../security/sandbox/proj
 import { resolveContainerEngine } from '../security/sandbox/container-engine.ts';
 import { runContainerCommand } from '../security/sandbox/container-command.ts';
 import { setSourcePermission } from '../security/permission-settings.ts';
+import { getSecurityRuntime } from '../security/runtime.ts';
 import { nativeFileSourceResourceCounts,closeNativeFileSources } from './docker-native-sources.ts';
 
 const image=process.env.PINORY_TEST_NATIVE_IMAGE;
 const smbImage=process.env.PINORY_TEST_SMB_IMAGE;
-for(const protocol of ['webdav','smb'] as const)test('real external '+protocol+' through ordinary Worker: saved metadata, native and managed access, read-only, offline and disconnect',{
+for(const protocol of ['webdav','smb','sftp'] as const)test('real external '+protocol+' through ordinary Worker: saved metadata, native and managed access, read-only, offline and disconnect',{
   skip:process.platform!=='linux'||!image||(protocol==='smb'&&!smbImage),timeout:160_000
 },async t=>{
   const root=await mkdtemp(join(tmpdir(),'pinory-external-acceptance-')),project=join(root,'receiver'),original=join(root,'external-server');
@@ -33,10 +35,24 @@ for(const protocol of ['webdav','smb'] as const)test('real external '+protocol+'
     await writeFile(join(project,'.pi/settings.json'),JSON.stringify({plugins:{entries:{'external-fixture':{enabled:true}}}}));
     for(const category of ['files-read','files-write','network','credentials','file-sharing'] as const)setSourcePermission(project,{kind:'plugin',id:'external-fixture'},category,'allow');
     await writeFile(entry,"import fs from 'node:fs';export async function run({context,body:v}){const api=context.pinory;if(v.kind==='ping')return {ok:true};if(v.kind==='managed')return api.files.request(v.input);if(v.kind==='source'){const result=await api.files.sources(v.input);if(v.hold)await new Promise(done=>setTimeout(done,v.hold));return result;}const {paths:[path]}=await api.files.path({direction:'native',paths:[v.path]});if(v.text)fs.writeFileSync(path,v.text);const {paths:[reference]}=await api.files.path({direction:'reference',paths:[path]});return {text:fs.readFileSync(path,'utf8'),reference};}");
+    const approvals=getSecurityRuntime(project).approvals;
+    const approved=new Set<string>();
+    const approve=setInterval(()=>{
+      for(const pending of approvals.list()){
+        const operation=pending.request.operation;
+        if(!['files.connection.native','files.connection.connect','files.connection.credential'].includes(operation)){
+          approvals.deny(pending.id,'Unexpected approval in fixture: '+operation);continue;
+        }
+        if(!approved.has(operation)){approved.add(operation);t.diagnostic('Fixture approved '+operation);}
+        approvals.approve(pending.id,'project');
+      }
+    },25);
+    t.after(()=>clearInterval(approve));
     const call=(body:Record<string,unknown>)=>callExtensionModuleJson({projectDir:project,packagePath,entry,extensionId:'external-fixture',extensionKind:'plugin',handler:'run',mode:'json',context:{projectDir:project}},body);
     assert.deepEqual(await call({kind:'ping'}),{ok:true});
     const info=await runContainerCommand(engine,['inspect','--format','{{json .NetworkSettings.Networks}}',projectContainerName(project)],5000);assert.equal(info.code,0);
     const gateway=(Object.values(JSON.parse(info.stdout!))[0] as {Gateway:string}).Gateway,port=randomInt(32768,61000),password=randomUUID();
+    let hostKey:string|undefined,wrongHostKey:string|undefined;
     if(protocol==='smb'){
       await chmod(original,0o777);await chmod(join(original,'report.txt'),0o666);
       const config=join(root,'smb.conf');
@@ -59,12 +75,28 @@ for(const protocol of ['webdav','smb'] as const)test('real external '+protocol+'
       for(;;){const ready=await runContainerCommand(engine,['exec',server,'bash','-c','exec 3<>/dev/tcp/'+gateway+'/'+port],2000);
         if(ready.code===0)break;assert.ok(performance.now()<until,ready.stderr);await new Promise(done=>setTimeout(done,100));}
     }else{
-      const start=await runContainerCommand(engine,['run','--detach','--rm','--name',server,'--user','0:0','--network','host','--read-only','--cap-drop=ALL','--pids-limit','32','--memory','128m','--cpus','1',
-        '--tmpfs','/tmp:rw,nosuid,nodev','--mount','type=bind,source='+original+',target=/export','--env','RCLONE_USER=fixture','--env','RCLONE_PASS='+password,'--entrypoint','/usr/bin/rclone',image!,
-        'serve','webdav','/export','--addr',gateway+':'+port,'--config','/dev/null','--log-level','ERROR'],10_000);assert.equal(start.code,0,start.stderr);published=true;
+      if(protocol==='sftp'){
+        for(const name of ['host','wrong-host'])execFileSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',join(root,name)]);
+        hostKey=(await readFile(join(root,'host.pub'),'utf8')).trim();
+        wrongHostKey=(await readFile(join(root,'wrong-host.pub'),'utf8')).trim();
+      }
+      const start=await runContainerCommand(engine,['run','--detach','--rm','--name',server,'--user',`${process.getuid!()}:${process.getgid!()}`,'--network','host','--read-only','--cap-drop=ALL','--pids-limit','32','--memory','128m','--cpus','1',
+        '--tmpfs','/tmp:rw,nosuid,nodev','--mount','type=bind,source='+original+',target=/export',
+        ...(hostKey?['--mount','type=bind,source='+join(root,'host')+',target=/fixture/host,readonly']:[]),
+        '--env','RCLONE_USER=fixture','--env','RCLONE_PASS='+password,'--entrypoint','/usr/bin/rclone',image!,
+        'serve',protocol,'/export','--addr',gateway+':'+port,'--config','/dev/null','--log-level','ERROR',...(hostKey?['--key','/fixture/host']:[])],10_000);assert.equal(start.code,0,start.stderr);published=true;
     }
     setFileConnectionCredentialResolver(async(_project,ref)=>{assert.equal(ref.id,'fixture-record');credentialReads++;return {username:protocol==='smb'?'WORKGROUP\\pinory':'fixture',password};});
-    const input={action:'connect' as const,name:'External documents',url:(protocol==='smb'?'smb://':'http://')+gateway+':'+port+(protocol==='smb'?'/documents/':'/'),access:'edit' as const,credentialRef:{source:'provider' as const,provider:'local',id:'fixture-record'}};
+    const input={action:'connect' as const,name:'External documents',url:(protocol==='webdav'?'http':protocol)+'://'+gateway+':'+port+(protocol==='smb'?'/documents/':'/'),access:'edit' as const,credentialRef:{source:'provider' as const,provider:'local',id:'fixture-record'},...(hostKey?{hostKey}:{})};
+    if(wrongHostKey){
+      await assert.rejects(manageFileSources(project,{...input,hostKey:undefined}),/公钥/);
+      await manageFileSources(project,{...input,hostKey:wrongHostKey});
+      const wrong=listFileConnections(project)[0]!;
+      await assert.rejects(call({path:'pinory-share://'+wrong.id+'/report.txt'}),/公钥.*不符/);
+      assert.equal(await readFile(join(original,'report.txt'),'utf8'),'external original');
+      await manageFileSources(project,{action:'disconnect',id:wrong.id,revision:wrong.revision});
+      credentialReads=0;
+    }
     await manageFileSources(project,input);await manageFileSources(project,input);const source=listFileConnections(project)[0]!,reference='pinory-share://'+source.id+'/report.txt';
     assert.equal(listFileConnections(project).length,1);assert.equal(credentialReads,0,'Saving/listing does not unlock a vault or contact a server');
     assert.equal(nativeFileSourceResourceCounts().publishers,0,'External origins do not create a Pinory publication');

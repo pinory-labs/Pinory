@@ -54,6 +54,21 @@ test("Skill runtime manifests reject paths that could escape the package", t => 
   assert.throws(() => readSkillScriptEnvironments(root), /package-relative/);
 });
 
+test("loaded Skills can select a .NET runtime for a packaged DLL (not for a build command)", t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-skill-dotnet-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const filePath = join(root, "SKILL.md");
+  writeFileSync(filePath, "fixture");
+  writeFileSync(join(root, "worker.dll"), "fixture");
+  writeFileSync(join(root, "pinory.runtime.json"), JSON.stringify({ version: 1, scripts: {
+    "worker.dll": { language: "dotnet-aspnetcore", version: "10.0" }
+  } }));
+  const skills = [{ id: "web-fixture", filePath }];
+  assert.equal(findSkillScriptInvocations("dotnet ./worker.dll", root, skills)[0]?.environment.language, "dotnet-aspnetcore");
+  assert.equal(findSkillScriptInvocations("dotnet exec ./worker.dll", root, skills)[0]?.scriptRelativePath, "worker.dll");
+  assert.deepEqual(findSkillScriptInvocations("dotnet build ./worker.dll", root, skills), []);
+});
+
 test("changed Skill instructions stop the script before execution and identify the fresh-read action", t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-skill-revision-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

@@ -20,7 +20,8 @@ export function acquireManualControl(session, owner, now = Date.now()) {
     const state = readControlState(session);
     const existing = activeManualLease(state, now);
     // A takeover replaces another viewer; the server lease decides input ownership.
-    if (Number(state.agentActiveUntil) > now) throw controlError("Agent browser input is still active; retry after it becomes idle");
+    if (Number(state.agentActiveUntil) > now) throw Object.assign(controlError("Agent browser input is still active; retry after it becomes idle"),
+      { retryAfterMs: Math.min(agentQuietWindowMs, Number(state.agentActiveUntil) - now) });
     const lease = {
       epoch: Number(state.epoch ?? 0) + (existing?.owner === owner ? 0 : 1),
       owner,

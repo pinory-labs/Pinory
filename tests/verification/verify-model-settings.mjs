@@ -30,6 +30,8 @@ const upstream = createHttpServer(async (request, response) => {
     response.end(JSON.stringify(catalogAvailable ? { data: [
       { id: 'fixture-reasoner', supported_parameters: ['reasoning'], reasoning: { mandatory: true, supported_efforts: ['low', 'high'] }, architecture: { input_modalities: ['text', 'image'] }, context_length: 64000, top_provider: { max_completion_tokens: 4000 } },
       { id: 'fixture-chat-extra', supported_parameters: [], architecture: { input_modalities: ['text'] } },
+      { id: 'fixture-catalog-media' },
+      { id: 'fixture-batch-a' }, { id: 'fixture-batch-b' },
       { id: 'gpt-6.1-sol' }
     ] } : { error: { message: 'fixture catalog unavailable' } }));
     return;
@@ -74,19 +76,20 @@ try {
   browser = await chromium.launch({ headless: true, ...(chromePath ? { executablePath: chromePath } : {}) });
   page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   await authenticated.addBrowserSession(page.context());
+  await page.addInitScript(() => { localStorage.setItem('pinory.interface-language', 'zh-CN'); localStorage.setItem('pinory.activeProjectId', 'models-ui-project'); });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const configWrites = [];
   page.on('request', request => {
-    if (request.method() === 'POST' && /\/api\/models-config\/(provider|capabilities)$/.test(request.url())) configWrites.push(request.url());
+    if (request.method() === 'POST' && /\/api\/models-config\/(provider|capabilities|typed-models)$/.test(request.url())) configWrites.push(request.url());
   });
   await page.route('**/*', route => route.request().url().startsWith(origin) || route.request().url().startsWith('data:') ? route.continue() : route.abort());
   const manager = page.locator('.model-settings-dialog');
   const supplier = () => page.locator('.provider-node').filter({ hasText: '工作账号' });
   const modelNode = name => page.locator('.model-provider-tree .model-node').filter({ hasText: name });
-  const save = async endpoint => {
-    const pending = page.waitForResponse(response => response.url().endsWith('/api/models-config/' + endpoint) && response.request().method() === 'POST');
+  const save = async (...endpoints) => {
+    const pending = page.waitForResponse(response => endpoints.some(endpoint => response.url().endsWith('/api/models-config/' + endpoint)) && response.request().method() === 'POST');
     await manager.getByRole('button', { name: '保存设置', exact: true }).click();
     const response = await pending; assert.equal(response.status(), 200);
     const result = await response.json();
@@ -96,11 +99,15 @@ try {
   };
   const screenshot = async name => { if (screenshots) { mkdirSync(screenshots, { recursive: true }); await manager.screenshot({ path: join(screenshots, name + '.png') }); } };
   await page.goto(origin);
-  assert.equal(await page.title(), 'Pinory｜元栖');
-  await page.locator('.brand-title').filter({ hasText: 'Pinory｜元栖' }).waitFor();
+  await page.locator('main.workspace').waitFor();
   if (screenshots) { mkdirSync(screenshots, { recursive: true }); await page.screenshot({ path: join(screenshots, 'pinory-settings-desktop.png') }); }
   await page.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
   await supplier().click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const scopeBox = await manager.getByLabel('模型配置范围').boundingBox();
+  const usageBox = await manager.getByLabel('按用途筛选模型').boundingBox();
+  assert.ok(scopeBox && usageBox && scopeBox.y === usageBox.y && usageBox.x > scopeBox.x);
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const otherSupplier = () => manager.locator('.provider-node').filter({ hasText: '备用账号' });
   const navigationConfirm = page.locator('.model-navigation-confirm-dialog');
   const displayName = () => manager.getByLabel('显示名称（可选）', { exact: true });
@@ -126,7 +133,7 @@ try {
   const initialImageTool = await imageTool.isChecked();
   await imageTool.setChecked(!initialImageTool);
   await unsaved().waitFor();
-  await manager.locator('.settings-page-footer').getByRole('button', { name: '关闭', exact: true }).click();
+  await manager.locator('.settings-page-close').click();
   await page.getByRole('dialog', { name: '有未保存的设置', exact: true }).getByRole('button', { name: '放弃并离开', exact: true }).click();
   await reopen();
   assert.equal(await displayName().inputValue(), '工作账号');
@@ -228,8 +235,8 @@ try {
     const ability = manager.getByLabel('思考能力', { exact: true });
     assert.equal(await ability.inputValue(), 'auto');
     assert.match(await ability.innerText(), /自动 · 支持/);
-    await manager.getByText('思考等级：低 / 中 / 高 / 极高 / 最高。在聊天输入框中选择；请求参数自动适配接口。', { exact: true }).waitFor();
-    const chatModels = await (await page.request.get(origin + '/api/models')).json();
+    await manager.getByText(/思考等级：低 \/ 中 \/ 高 \/ 很高 \/ 最高/).waitFor();
+    const chatModels = await (await page.request.get(origin + '/api/models?projectId=models-ui-project')).json();
     assert.deepEqual(chatModels.thinkingLevels['fixture:gpt-6.1-sol'], ['low', 'medium', 'high', 'xhigh', 'max']);
   };
   await assertAutomaticGpt();
@@ -249,6 +256,50 @@ try {
   await manager.getByRole('button', { name: '添加所选模型', exact: true }).click();
   await save('provider');
   assert.equal(JSON.parse(readFileSync(modelsFile, 'utf8')).providers.fixture.models.length, 3);
+  await supplier().click();
+  await manager.getByRole('button', {name: '拉取模型', exact: true}).click();
+  const catalogType = () => manager.getByLabel('fixture-catalog-media 的模型类型', {exact: true});
+  await catalogType().selectOption('imageGeneration');
+  const type = () => manager.getByLabel('模型类型', {exact: true});
+  assert.equal(await type().inputValue(), 'imageGeneration');
+  assert.ok(!readFileSync(modelsFile, 'utf8').includes('fixture-catalog-media'));
+  await save('capabilities', 'typed-models');
+  await type().selectOption('chat');
+  await save('typed-models');
+  assert.ok(JSON.parse(readFileSync(modelsFile, 'utf8')).providers.fixture.models.some(m => m.id === 'fixture-catalog-media'));
+  const beforeFailedMove = readFileSync(modelsFile, 'utf8');
+  await type().selectOption('videoGeneration');
+  await page.route('**/api/models-config/typed-models', route => route.fulfill({status: 404, body: ''}));
+  await manager.getByRole('button', {name: '保存设置', exact: true}).click();
+  await manager.locator('.dialog-status.error').filter({hasText: '重启 Pinory'}).waitFor();
+  assert.equal(readFileSync(modelsFile, 'utf8'), beforeFailedMove);
+  await page.unroute('**/api/models-config/typed-models');
+  await page.route('**/api/models-config/typed-models', route => {
+    const payload = route.request().postDataJSON();
+    payload.capabilityModels.videoGeneration.models.find(m => m.id === 'fixture-catalog-media').timeoutMs = -1;
+    return route.continue({postData: JSON.stringify(payload)});
+  });
+  const failed = page.waitForResponse(r => r.url().endsWith('/api/models-config/typed-models'));
+  await manager.getByRole('button', {name: '保存设置', exact: true}).click();
+  assert.ok(!(await failed).ok());
+  await manager.locator('.dialog-status.error').waitFor();
+  assert.equal(readFileSync(modelsFile, 'utf8'), beforeFailedMove);
+  await page.unroute('**/api/models-config/typed-models');
+  await save('typed-models');
+  const moved = JSON.parse(readFileSync(modelsFile, 'utf8'));
+  assert.equal(moved.providers.fixture.models.filter(m => m.id === 'fixture-catalog-media').length, 0);
+  assert.equal(moved.pinory.capabilityModels.videoGeneration.models.filter(m => m.id === 'fixture-catalog-media').length, 1);
+  await supplier().click();
+  await manager.getByRole('button', {name: '拉取模型', exact: true}).click();
+  assert.equal(await catalogType().inputValue(), 'videoGeneration');
+  await manager.getByLabel('搜索目录模型', { exact: true }).fill('fixture-batch-');
+  await manager.getByRole('button', { name: '选择筛选结果', exact: true }).click();
+  await manager.getByLabel('所选模型的类型', { exact: true }).selectOption('embedding');
+  await manager.getByRole('button', { name: '添加所选模型', exact: true }).click();
+  await save('capabilities', 'typed-models');
+  const batched = JSON.parse(readFileSync(modelsFile, 'utf8'));
+  assert.deepEqual(batched.pinory.capabilityModels.embedding.models.map(m => m.id).sort(), ['fixture-batch-a', 'fixture-batch-b']);
+  assert.ok(!batched.providers.fixture.models.some(m => m.id.startsWith('fixture-batch-')));
   await assertAutomaticGpt();
   await modelNode('fixture-reasoner').click();
   await page.waitForFunction(() => document.querySelector('.model-section input')?.value === 'fixture-reasoner');
@@ -265,7 +316,7 @@ try {
   await manager.getByRole('button', { name: '测试模型', exact: true }).click();
   await manager.locator('.model-test-result.ok').waitFor();
   await manager.getByLabel('聊天接口', { exact: true }).selectOption('openai-responses');
-  assert.match(await manager.getByLabel('图像输入', { exact: true }).innerText(), /自动 · 未知/);
+  assert.match(await manager.getByLabel('图像输入', { exact: true }).innerText(), /自动 · 资料未知/);
   await manager.getByLabel('API 地址（可选）', { exact: true }).fill(upstreamOrigin + '/override');
   assert.match(await manager.locator('.model-availability').innerText(), /未测试/);
   await manager.getByRole('button', { name: '恢复继承', exact: true }).click();
@@ -331,7 +382,7 @@ try {
   assert.equal(calls.length, 2);
   assert.equal(calls[0].body.tools, undefined);
   assert.equal(calls[1].body.tools.length, 1);
-  await manager.getByRole('button', { name: '关闭', exact: true }).first().click();
+  await manager.locator('.settings-page-close').click();
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.reload();
   await page.locator('.sidebar-footer').getByRole('button', { name: '设置', exact: true }).click();
@@ -341,12 +392,31 @@ try {
   const permissions = page.locator('.permission-settings-dialog');
   await permissions.getByRole('button', { name: '保存设置', exact: true }).waitFor();
   assert.equal(await permissions.locator('.compaction-settings-section').count(), 0);
-  await permissions.getByRole('button', { name: '关闭', exact: true }).first().click();
+  await permissions.locator('.settings-page-close').click();
   await page.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
   await modelNode('fixture-reasoner').click();
   await manager.getByLabel('单次输入预算（token）', { exact: true }).waitFor();
   await manager.getByLabel('单次回复输出上限（token）', { exact: true }).waitFor();
   await manager.getByText('输入预算包含系统提示、工具、历史、图片和缓存输入，也适用于总结请求。准确计数超过预算时会先缩减并重新检查。模型总容量还要留出回复空间。留空时使用默认总结策略，不额外计数。', { exact: true }).waitFor();
+  // A previously partial move left a chat entry beside the configured image entry.
+  const duplicateConfig = JSON.parse(readFileSync(modelsFile, 'utf8'));
+  const originalImage = duplicateConfig.pinory.capabilityModels.imageGeneration.models.find(m => m.id === 'fixture-image');
+  duplicateConfig.providers.fixture.models.push({id: originalImage.id, name: '重复的聊天条目'});
+  writeFileSync(modelsFile, JSON.stringify(duplicateConfig));
+  await page.reload();
+  await reopen();
+  await modelNode('重复的聊天条目').click();
+  await type().selectOption('imageGeneration');
+  await manager.locator('.dialog-status').filter({hasText: '移除原类型中的条目'}).waitFor();
+  assert.equal(await manager.locator('[data-default-field="quality"]').inputValue(), originalImage.defaults.quality);
+  await save('provider');
+  const repaired = JSON.parse(readFileSync(modelsFile, 'utf8'));
+  assert.ok(!repaired.providers.fixture.models.some(m => m.id === originalImage.id));
+  assert.deepEqual(repaired.pinory.capabilityModels.imageGeneration.models.filter(m => m.id === originalImage.id), [originalImage]);
+  await page.reload();
+  await reopen();
+  assert.equal(await modelNode('重复的聊天条目').count(), 0);
+  assert.equal(await modelNode('图片模型').count(), 1);
   assert.deepEqual(errors, []);
   console.log('PASS: unsaved provider/chat/capability/default/tool edits discarded after confirmation on close, Escape and return; new drafts discarded, failed saves stay unsaved, saved edits persist, further edits clear saved feedback; automatic proxy reasoning, navigation, model tests, defaults, cached fallback, model-based compaction settings; no page errors.');
 } catch (error) {

@@ -1,3 +1,5 @@
+import { sessionImagePreview } from "../shared/session-image-reference.ts";
+
 type ImageLikeBlock = {
   type?: unknown;
   data?: unknown;
@@ -5,6 +7,8 @@ type ImageLikeBlock = {
 };
 
 export function stripImageDataForTransport(value: unknown): unknown {
+  const preview = sessionImagePreview(value);
+  if (preview) return preview;
   if (isImageBlock(value) && hasEmbeddedImageData(value)) {
     return { type: "text", text: "[image available through its media reference]" };
   }
@@ -22,7 +26,10 @@ export function stripImageDataForTransport(value: unknown): unknown {
     if (!frame) break;
     for (const [key, item] of Object.entries(frame.source)) {
       let next: unknown = item;
-      if (isImageBlock(item) && hasEmbeddedImageData(item)) {
+      const preview = sessionImagePreview(item);
+      if (preview) {
+        next = preview;
+      } else if (isImageBlock(item) && hasEmbeddedImageData(item)) {
         next = { type: "text", text: "[image available through its media reference]" };
       } else if (isTransportContainer(item)) {
         if (seen.has(item)) {

@@ -1,3 +1,4 @@
+import { currentInterfaceText, useUiText } from "../app/interface-messages";
 import { useEffect, useRef, useState } from "react";
 import type { RunnerConfig } from "../../core/security/runner-config";
 import type { ExecutionMode } from "../../shared/execution-mode";
@@ -20,11 +21,12 @@ export type SecurityRunnerSettingsProps = { executionMode: ExecutionMode };
 async function requestJson(url: string, signal: AbortSignal, options?: RequestInit) {
   const response = await fetch(url, { ...options, signal });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? "无法连接环境配置服务");
+  if (!response.ok) throw new Error(data.error ?? currentInterfaceText()("runnerServiceUnavailable"));
   return data;
 }
 
 export function SecurityRunnerSettings({ executionMode }: SecurityRunnerSettingsProps) {
+  const text = useUiText();
   const [status, setStatus] = useState<Status | null>(null);
   const [runtime, setRuntime] = useState<RunnerConfig["runtime"]>("auto");
   const [image, setImage] = useState("pinory-security-runner:supervisor-v4");
@@ -81,7 +83,7 @@ export function SecurityRunnerSettings({ executionMode }: SecurityRunnerSettings
     if (busyRef.current || !status) return;
     busyRef.current = true;
     setBusy(true);
-    setMessage("正在准备环境并检查文件、网络隔离。首次安装或构建镜像可能需要数分钟…");
+    setMessage(text("runnerPreparingHint"));
     setFailed(false);
     let pollBusy = false;
     const poll = setInterval(async () => {
@@ -121,46 +123,46 @@ export function SecurityRunnerSettings({ executionMode }: SecurityRunnerSettings
     }
   }
 
-  const statusLabel = busy || status?.preparation?.state === "preparing" ? "正在准备"
-    : status?.preparation?.state === "ready" ? "检查通过"
-      : status?.preparation?.state === "failed" ? "检查未通过"
-        : status?.strictConfigured ? "环境可用" : "需要准备";
+  const statusLabel = busy || status?.preparation?.state === "preparing" ? text("runnerPreparing")
+    : status?.preparation?.state === "ready" ? text("runnerCheckPassed")
+      : status?.preparation?.state === "failed" ? text("runnerCheckFailed")
+        : status?.strictConfigured ? text("runnerReady") : text("runnerNotPrepared");
 
   return <details className="runner-setup">
-    <summary>隔离环境 {status && <span>{statusLabel}</span>}</summary>
+    <summary>{text("isolationEnvironment")} {status && <span>{statusLabel}</span>}</summary>
     <div className="runner-setup-body">
-      {executionMode === "host-unrestricted" && <p>当前项目使用本机完整访问，不需要隔离环境。</p>}
-      <p>Windows、Linux 和 macOS 的项目隔离统一使用 Docker 容器。容器不可用时，项目任务会停止，不会改为本机执行。</p>
-      <p>准备结果适用于这台设备上的所有项目。</p>
+      {executionMode === "host-unrestricted" && <p>{text("runnerNotNeeded")}</p>}
+      <p>{text("runnerDockerRequirement")}</p>
+      <p>{text("runnerAppliesToDevice")}</p>
       {status?.platform === "win32"
-        ? <p>Windows 首次准备可能需要 WSL 2 和一次系统重启；Pinory 会自动准备其余环境，按系统提示完成后再检查。</p>
-        : <p>首次准备可能需要下载隔离运行环境。缺少系统前置条件时，Pinory 会显示具体原因。</p>}
+        ? <p>{text("runnerWindowsSetupHint")}</p>
+        : <p>{text("runnerFirstSetupHint")}</p>}
       {!message && status?.reason && <p className="runner-result error" role="status">{status.reason}</p>}
       {!message && status?.preparation && <p className={`runner-result${status.preparation.state === "failed" ? " error" : ""}`} role="status">{status.preparation.message}</p>}
-      <button type="button" className="primary" disabled={busy || !status} onClick={() => void saveAndCheck()}>{busy ? "正在准备并检查…" : "自动准备并检查"}</button>
+      <button type="button" className="primary" disabled={busy || !status} onClick={() => void saveAndCheck()}>{busy ? text("runnerPrepareInProgress") : text("runnerPrepareAction")}</button>
       {message && <p className={`runner-result${failed ? " error" : ""}`} role="status">{message}</p>}
       <details className="advanced-settings">
-        <summary>本机部署选项 <span>一般无需修改</span></summary>
+        <summary>{text("runnerDeploymentOptions")} <span>{text("runnerDeploymentOptionsHint")}</span></summary>
         <div className="runner-setup-body">
-          <p>隔离后端：Docker 容器</p>
-          {status?.platform === "win32" && <label className="field-line wide-field">WSL 发行版
+          <p>{text("runnerBackendDocker")}</p>
+          {status?.platform === "win32" && <label className="field-line wide-field">{text("wslDistribution")}
             <select value={wslDistribution} disabled={busy} onChange={event => setWslDistribution(event.target.value)}>
-              <option value="">自动选择</option>{status.wslDistributions.map(name => <option key={name} value={name}>{name}</option>)}
+              <option value="">{text("autoSelect")}</option>{status.wslDistributions.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>}
-          <p>同一项目的任务复用一个环境。Pinory 退出或切换该项目的运行模式时会停止并保留；再次使用直接启动。删除项目或修改固定隔离配置时才移除容器。</p>
-          {status?.platform !== "win32" && <label className="field-line wide-field">容器程序
+          <p>{text("runnerReuseHint")}</p>
+          {status?.platform !== "win32" && <label className="field-line wide-field">{text("containerExecutable")}
             <select value={runtime} disabled={busy || status?.effective.overridden.runtime} onChange={event => setRuntime(event.target.value as RunnerConfig["runtime"])}>
-              <option value="auto">自动选择</option><option value="docker">Docker</option><option value="podman">Podman</option>
+              <option value="auto">{text("autoSelect")}</option><option value="docker">Docker</option><option value="podman">Podman</option>
             </select>
           </label>}
-          <label className="field-line wide-field">镜像名称<input value={image} placeholder="pinory-security-runner:supervisor-v4" disabled={busy || status?.effective.overridden.image} onChange={event => setImage(event.target.value)} /></label>
-          <label className="field-line wide-field">容器网络<input value={network} placeholder="bridge" disabled={busy || status?.effective.overridden.network} onChange={event => setNetwork(event.target.value)} /></label>
-          <small>默认 bridge 为每个项目环境建立带内置 DNS 的独立桥接网络，随环境回收；自定义网络按管理员配置使用。禁止联网的任务始终使用禁网环境。</small>
-          <label className="field-line wide-field">DNS 服务器<input value={dnsInput} placeholder="留空使用引擎默认值，或用逗号分隔 IP" disabled={busy || status?.effective.overridden.dnsServers} onChange={event => setDnsInput(event.target.value)} /></label>
-          <label className="field-line wide-field">网络连通测试地址<input value={probeTarget} placeholder="可选，例如 database.example:1433" disabled={busy || status?.effective.overridden.probeTarget} onChange={event => setProbeTarget(event.target.value)} /></label>
-          <small>填写后额外检查沙箱中的 DNS 和 TCP 连接。不填写仍会检查文件隔离和禁网效果。</small>
-          {status?.buildDirectory && <small>安装目录：{status.buildDirectory}</small>}
+          <label className="field-line wide-field">{text("containerImage")}<input value={image} placeholder="pinory-security-runner:supervisor-v4" disabled={busy || status?.effective.overridden.image} onChange={event => setImage(event.target.value)} /></label>
+          <label className="field-line wide-field">{text("containerNetwork")}<input value={network} placeholder="bridge" disabled={busy || status?.effective.overridden.network} onChange={event => setNetwork(event.target.value)} /></label>
+          <small>{text("containerNetworkHint")}</small>
+          <label className="field-line wide-field">{text("dnsServers")}<input value={dnsInput} placeholder={text("dnsServerHint")} disabled={busy || status?.effective.overridden.dnsServers} onChange={event => setDnsInput(event.target.value)} /></label>
+          <label className="field-line wide-field">{text("networkTestAddress")}<input value={probeTarget} placeholder={text("networkTestAddressHint")} disabled={busy || status?.effective.overridden.probeTarget} onChange={event => setProbeTarget(event.target.value)} /></label>
+          <small>{text("networkTestHint")}</small>
+          {status?.buildDirectory && <small>{text("installationFolderPrefix")}{status.buildDirectory}</small>}
         </div>
       </details>
     </div>

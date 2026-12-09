@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveFileLink, textFileLinks } from "../../resources/extension-runtime/file-links.ts";
+import { resolveFileLink } from "../../resources/extension-runtime/file-links.ts";
 import { renderFileMarkdown } from "../../resources/extension-runtime/file-markdown.ts";
 
 test("server file links resolve Windows, Linux, file URLs, encoded names and line suffixes", () => {
@@ -37,14 +37,6 @@ test("document links resolve outside-project paths without granting access, and 
   assert.deepEqual(resolveFileLink("https://example.com/a?b#c", "/project"), { kind: "external", url: "https://example.com/a?b#c" });
 });
 
-test("chat links preserve normal prose and recognize explicit links and path references", () => {
-  const text = '请看 [报告](F:/Pinory/reports/a.md:8)，或 `reports/中文 文档.md`，另见 /data/project/a.md。普通 `someOption` 和 UI/HTTP 保留。';
-  const parts = textFileLinks(text);
-  assert.deepEqual(parts.filter(part => part.href).map(part => part.href), ['F:/Pinory/reports/a.md:8', 'reports/中文 文档.md', '/data/project/a.md']);
-  assert.ok(parts.some(part => part.text.includes('普通 `someOption` 和 UI/HTTP 保留。')));
-  assert.deepEqual(textFileLinks('文件 file:///data/project/a.md。').filter(part => part.href).map(part => part.href), ['file:///data/project/a.md']);
-});
-
 test("Markdown preview never navigates to browser filesystem or script URLs", () => {
   const html = renderFileMarkdown('# 标题\n\n[相对](../other.md) [Win](F:/project/a.md) [File](file:///F:/project/a.md) [网页](https://example.com) [锚点](#标题)\n\n![图片](../images/pic.png)\n\n<script>bad()</script> [坏](javascript:alert(1))', {
     projectPath: 'F:/project', documentPath: 'docs/readme.md', fileUrl: path => '/api/file?path=' + encodeURIComponent(path)
@@ -53,12 +45,4 @@ test("Markdown preview never navigates to browser filesystem or script URLs", ()
   assert.match(html, /data-file-link="F:\/project\/a.md"/); assert.match(html, /data-file-link="file:\/\/\/F:\/project\/a.md"/);
   assert.match(html, /src="\/api\/file\?path=images%2Fpic.png"/);
   assert.doesNotMatch(html, /href="(?:file:|F:|javascript:)|<script>/);
-});
-
-test("chat does not turn tool identifiers, extensions and private directory names into files", () => {
-  const text = '执行 `functions.bash`，保存 `.mjs`，不要开放 `.pi`。报告在 `宿主限制问题复现.md`，源码在 `.pi/apps/example/runtime.mjs`，也可用 `./.env` 或 [自定义格式](result.custom)。';
-  assert.deepEqual(textFileLinks(text).filter(part => part.href).map(part => part.href),
-    ['宿主限制问题复现.md', '.pi/apps/example/runtime.mjs', './.env', 'result.custom']);
-  for (const value of ['.mjs', '.pi', 'functions.bash', 'foo.bar', 'object.method'])
-    assert.deepEqual(textFileLinks('`' + value + '`'), [{ text: '`' + value + '`' }]);
 });

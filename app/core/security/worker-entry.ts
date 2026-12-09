@@ -10,6 +10,7 @@ import { createMessagePortStreams } from "./worker-message-transport.ts";
 import { currentWorkerHostApi, withWorkerHostApi } from "./extension-worker-context.ts";
 import { currentSecurityContext, withSecurityContext } from "./context.ts";
 import { createPiRuntimeWorker } from "./pi-runtime-worker.ts";
+import { installNativeWorkerSdkView } from "./worker-sdk-view.ts";
 const workerBootstrapMs = process.uptime() * 1000;
 
 if (process.env.PINORY_RUNNER_MANAGED !== "1") throw new Error("Security worker must be launched by ExecutionRunner");
@@ -125,6 +126,7 @@ const rpc = new WorkerRpc(messageTransport?.input ?? process.stdin, output, asyn
         return api;
       } };
       globalThis.__pinoryExtensionHostApi = registry;
+      if (value.nativeSdkView) installNativeWorkerSdkView(value.pluginPath, value.nativeSdkView);
       if (Array.isArray(value.piRuntimeEntries)) {
         if (!value.piRuntimeEntries.length) throw new Error("Isolated Pi runtime needs an entry");
         piRuntime = createPiRuntimeWorker((callId, update) => {

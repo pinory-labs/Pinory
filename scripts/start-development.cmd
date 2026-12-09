@@ -31,7 +31,8 @@ if not exist "%LOG_DIR%" mkdir "%LOG_DIR%"
 type NUL > "%SERVER_OUT_LOG%"
 type NUL > "%SERVER_ERR_LOG%"
 
-start "Pinory Runtime" /min cmd /d /c ""%PINORY_NODE%" --experimental-strip-types "%ROOT%\app\server\server.ts" 1>>"%SERVER_OUT_LOG%" 2>>"%SERVER_ERR_LOG%""
+"%PINORY_NODE%" "%ROOT%\scripts\start-development-server.mjs" "%SERVER_OUT_LOG%" "%SERVER_ERR_LOG%"
+if errorlevel 1 exit /b 1
 "%PINORY_NODE%" --experimental-strip-types "%ROOT%\scripts\wait-pinory-server.mjs" "http://127.0.0.1:%PINORY_PORT%/api/auth/status" 30000 "%SERVER_OUT_LOG%" "%SERVER_ERR_LOG%"
 if errorlevel 1 (
   echo.

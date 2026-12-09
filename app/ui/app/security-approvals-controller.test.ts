@@ -78,3 +78,13 @@ test("disconnect aborts requests and reconnect uses only the current generation"
   assert.deepEqual(queue.getSnapshot().approvals, []);
   stop();
 });
+
+test("returning to a tab refreshes even while a cancelled background read is settling",async t=>{
+  const env=environment(t),old=deferred();let calls=0;
+  t.mock.method(globalThis,"fetch",()=>++calls===1?old.promise:Promise.resolve(Response.json({approvals:[approval]})));
+  const queue=new SecurityApprovalsController(options);env.connect(queue);
+  Object.assign(document,{visibilityState:"hidden"});document.dispatchEvent(new Event("visibilitychange"));
+  Object.assign(document,{visibilityState:"visible"});document.dispatchEvent(new Event("visibilitychange"));await tick();
+  assert.equal(calls,2);old.resolve(Response.json({approvals:[]}));await tick();
+  assert.deepEqual(queue.getSnapshot().approvals.map(a=>a.id),[approval.id]);
+});

@@ -1,0 +1,79 @@
+.storage-settings-dialog > .settings-page-body {
+  display: block;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-color: var(--ui-text-muted) transparent;
+}
+
+.project-storage {
+  box-sizing: border-box;
+  margin: 0 auto;
+  max-width: 58rem;
+  padding: clamp(16px, 3%, 32px);
+  color: var(--ui-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.project-storage h2, .project-storage h3, .project-storage dl, .project-storage dd { margin: 0; }
+.project-storage h2 { font-size: 1.15rem; }
+.project-storage h3 { font-size: 1rem; }
+.project-storage p, .project-storage small, .storage-overview header span { color: var(--ui-text-muted); }
+.project-storage p { margin: .45rem 0; line-height: 1.5; font-size: .85rem; }
+.storage-overview, .storage-packages details {
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: var(--ui-surface);
+}
+.storage-overview { padding: clamp(14px, 3%, 24px); }
+.storage-overview header, .storage-packages summary, .storage-categories dl > div, .storage-packages dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .75rem;
+}
+.storage-overview header div, .storage-packages summary span { min-width: 0; overflow-wrap: anywhere; }
+.storage-overview header span, .storage-packages small { font-size: .78rem; }
+.project-storage button {
+  border: 1px solid var(--ui-border);
+  border-radius: 7px;
+  padding: .32rem .65rem;
+  color: var(--ui-text);
+  background: var(--ui-surface);
+  cursor: pointer;
+}
+.project-storage button:enabled:hover { background: var(--ui-surface-soft); }
+.project-storage button:disabled { opacity: .55; cursor: default; }
+.storage-overview header button { display: grid; place-items: center; width: 34px; height: 34px; }
+.storage-summary { margin-top: 14px; font-size: .9rem; color: var(--ui-text-muted); }
+.storage-summary strong { color: var(--ui-text); font-size: clamp(1.35rem, 3vw, 1.9rem); }
+.storage-summary progress, .storage-strip { display: flex; width: 100%; height: 7px; margin-top: 12px; }
+.storage-summary progress { accent-color: var(--ui-accent); }
+.storage-strip { border-radius: 8px; overflow: hidden; background: var(--ui-surface-soft); }
+.project-storage [data-kind] { background: var(--category-color, #77869b); }
+.project-storage [data-kind="files"] { --category-color: #657fd3; }
+.project-storage [data-kind="agents"] { --category-color: #9f77bb; }
+.project-storage [data-kind="extensionData"] { --category-color: #449480; }
+.project-storage [data-kind="programs"] { --category-color: #ce9854; }
+.project-storage [data-kind="bot"] { --category-color: #649bb3; }
+.project-storage [data-kind="unrecognized"] { --category-color: #b67469; }
+.storage-categories, .storage-packages, .storage-unknown { margin-top: 22px; }
+.storage-categories dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); column-gap: 1.6rem; }
+.storage-categories dl > div, .storage-packages dl > div { padding: .55rem 0; border-bottom: 1px solid var(--ui-border); font-size: .86rem; }
+.storage-categories dt { display: flex; align-items: center; gap: .5rem; }
+.storage-categories dt i { flex: none; width: .6rem; height: .6rem; border-radius: 50%; }
+.storage-packages details { margin-top: 6px; }
+.project-storage summary { cursor: pointer; }
+.storage-packages summary { padding: .55rem .8rem; list-style: none; }
+.storage-packages summary::-webkit-details-marker { display: none; }
+.storage-packages summary::before { content: ""; width: .4rem; height: .4rem; flex: none; border: solid var(--ui-text-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.storage-packages details[open] > summary::before { transform: rotate(45deg); }
+.storage-packages summary span { flex: 1; }
+.storage-packages summary small { display: block; }
+.storage-packages summary strong, .storage-categories dd { white-space: nowrap; font-size: .85rem; }
+.storage-packages dl, .storage-confirm { margin: 0 .8rem .65rem; }
+.storage-packages dl > div { flex-wrap: wrap; }
+.storage-packages dd { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.storage-confirm { border-radius: 8px; padding: .7rem; background: var(--ui-surface-soft); }
+.storage-confirm button { margin-inline-end: .45rem; }
+.storage-unknown code { display: block; font-size: .8rem; overflow-wrap: anywhere; }

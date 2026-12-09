@@ -1,0 +1,313 @@
+{
+  "language": "zh-CN",
+  "sourceVersion": "1",
+  "display": {
+    "name": "通道",
+    "description": "连接消息平台，与当前项目助手对话。",
+    "settings": {
+      "telegram": {
+        "label": "Telegram"
+      },
+      "telegram.autoStart": {
+        "label": "监听消息"
+      },
+      "telegram.token": {
+        "label": "机器人令牌"
+      },
+      "telegram.allowedUsers": {
+        "label": "允许的 Telegram 用户 ID",
+        "help": "多个 ID 用逗号分隔，留空不接收任何人的消息。"
+      },
+      "discord": {
+        "label": "Discord"
+      },
+      "discord.autoStart": {
+        "label": "监听消息"
+      },
+      "discord.token": {
+        "label": "机器人令牌"
+      },
+      "discord.allowedUsers": {
+        "label": "允许的 Discord 用户 ID",
+        "help": "多个 ID 用逗号分隔，留空不接收任何人的消息。"
+      },
+      "slack": {
+        "label": "Slack"
+      },
+      "slack.autoStart": {
+        "label": "监听消息"
+      },
+      "slack.token": {
+        "label": "机器人令牌 (xoxb)"
+      },
+      "slack.appToken": {
+        "label": "应用级令牌 (xapp)"
+      },
+      "slack.allowedUsers": {
+        "label": "允许的成员 ID",
+        "help": "多个 ID 用逗号分隔，留空不接收任何人的消息。"
+      },
+      "wechat": {
+        "label": "微信"
+      },
+      "feishu": {
+        "label": "飞书"
+      },
+      "wechat.autoStart": {
+        "label": "微信自动监听",
+        "help": "插件启用并保存重载后按项目启动微信监听。扫码绑定成功会自动开启；关闭后需保存并重载才会停止已运行监听。"
+      },
+      "wechat.replyPrefix": {
+        "label": "微信回复前缀",
+        "help": "发送到微信前追加在回复开头，默认不追加。"
+      },
+      "wechat.pollTimeoutMs": {
+        "label": "微信轮询超时毫秒"
+      },
+      "wechat.workerTimeoutMs": {
+        "label": "微信回复超时毫秒"
+      },
+      "wechat.sessionPrefix": {
+        "label": "微信会话前缀"
+      },
+      "wechat.model.primary": {
+        "label": "微信主力模型",
+        "help": "格式 provider/model；留空表示使用默认模型。",
+        "placeholder": "deepseek/deepseek-v4-flash"
+      },
+      "wechat.model.fallbacks": {
+        "label": "微信备用模型",
+        "help": "一行或顿号分隔；主力模型失败后按顺序重试。",
+        "placeholder": "newapi/gpt-5.5、newapi/gpt-5.4-mini"
+      },
+      "feishu.autoStart": {
+        "label": "飞书自动监听",
+        "help": "插件启用并保存重载后按项目启动飞书监听。扫码绑定成功会自动开启；关闭后需保存并重载才会停止已运行监听。"
+      },
+      "feishu.transport": {
+        "label": "飞书接入方式",
+        "help": "默认使用扫码绑定后的 WebSocket。Webhook 只作为高级备用方式。"
+      },
+      "feishu.baseUrl": {
+        "label": "飞书 API 地址"
+      },
+      "feishu.accountsUrl": {
+        "label": "飞书扫码地址"
+      },
+      "feishu.appId": {
+        "label": "飞书 App ID"
+      },
+      "feishu.appSecret": {
+        "label": "飞书 App Secret"
+      },
+      "feishu.verificationToken": {
+        "label": "飞书 Verification Token"
+      },
+      "feishu.callbackHost": {
+        "label": "飞书监听地址"
+      },
+      "feishu.callbackPort": {
+        "label": "飞书监听端口"
+      },
+      "feishu.callbackPath": {
+        "label": "飞书回调路径"
+      },
+      "feishu.groupPolicy": {
+        "label": "飞书群聊策略",
+        "help": "忽略=不处理群聊；提示=只回复未启用提示；回复=允许群聊进入项目助手。",
+        "enumLabels": {
+          "ignore": "忽略",
+          "notice": "提示",
+          "reply": "回复"
+        }
+      },
+      "feishu.replyPrefix": {
+        "label": "飞书回复前缀"
+      },
+      "feishu.workerTimeoutMs": {
+        "label": "飞书回复超时毫秒"
+      },
+      "feishu.sessionPrefix": {
+        "label": "飞书会话前缀"
+      },
+      "feishu.model.primary": {
+        "label": "飞书主力模型",
+        "help": "格式 provider/model；留空表示使用默认模型。",
+        "placeholder": "deepseek/deepseek-v4-flash"
+      },
+      "feishu.model.fallbacks": {
+        "label": "飞书备用模型",
+        "help": "一行或顿号分隔；主力模型失败后按顺序重试。",
+        "placeholder": "newapi/gpt-5.5、newapi/gpt-5.4-mini"
+      },
+      "wechat.groupPolicy": {
+        "label": "微信群聊策略",
+        "help": "忽略=不处理群聊；提示=只回复未启用提示；回复=允许群聊进入项目助手。",
+        "enumLabels": {
+          "ignore": "忽略",
+          "notice": "提示",
+          "reply": "回复"
+        }
+      },
+      "wechat.groupSessionMode": {
+        "label": "微信群会话",
+        "help": "按群=整个群共用一个会话；按群成员=每个发言人独立会话。",
+        "enumLabels": {
+          "group": "按群",
+          "group-user": "按群成员"
+        }
+      },
+      "wechat.allowedGroups": {
+        "label": "微信允许群 ID",
+        "help": "一行或逗号分隔。留空表示所有群都按群聊策略处理。",
+        "placeholder": "留空表示所有群"
+      },
+      "feishu.groupSessionMode": {
+        "label": "飞书群会话",
+        "help": "按群=整个群共用一个会话；按群成员=每个发言人独立会话。",
+        "enumLabels": {
+          "group": "按群",
+          "group-user": "按群成员"
+        }
+      },
+      "feishu.allowedGroups": {
+        "label": "飞书允许群 ID",
+        "help": "一行或逗号分隔。留空表示所有群都按群聊策略处理。",
+        "placeholder": "留空表示所有群"
+      },
+      "whatsapp": {
+        "label": "WhatsApp"
+      },
+      "whatsapp.autoStart": {
+        "label": "监听消息"
+      },
+      "whatsapp.account": {
+        "label": "电话号码 ID"
+      },
+      "whatsapp.token": {
+        "label": "访问令牌"
+      },
+      "whatsapp.appToken": {
+        "label": "签名密钥"
+      },
+      "whatsapp.verifyToken": {
+        "label": "Webhook 验证令牌"
+      },
+      "whatsapp.allowedUsers": {
+        "label": "允许的发件人 ID"
+      },
+      "whatsapp.port": {
+        "label": "本地回调端口"
+      },
+      "messenger": {
+        "label": "Messenger"
+      },
+      "messenger.autoStart": {
+        "label": "监听消息"
+      },
+      "messenger.account": {
+        "label": "接收账号 ID"
+      },
+      "messenger.token": {
+        "label": "访问令牌"
+      },
+      "messenger.appToken": {
+        "label": "签名密钥"
+      },
+      "messenger.verifyToken": {
+        "label": "Webhook 验证令牌"
+      },
+      "messenger.allowedUsers": {
+        "label": "允许的发件人 ID"
+      },
+      "messenger.port": {
+        "label": "本地回调端口"
+      },
+      "instagram": {
+        "label": "Instagram"
+      },
+      "instagram.autoStart": {
+        "label": "监听消息"
+      },
+      "instagram.account": {
+        "label": "接收账号 ID"
+      },
+      "instagram.token": {
+        "label": "访问令牌"
+      },
+      "instagram.appToken": {
+        "label": "签名密钥"
+      },
+      "instagram.verifyToken": {
+        "label": "Webhook 验证令牌"
+      },
+      "instagram.allowedUsers": {
+        "label": "允许的发件人 ID"
+      },
+      "instagram.port": {
+        "label": "本地回调端口"
+      },
+      "line": {
+        "label": "LINE"
+      },
+      "line.autoStart": {
+        "label": "监听消息"
+      },
+      "line.token": {
+        "label": "访问令牌"
+      },
+      "line.appToken": {
+        "label": "签名密钥"
+      },
+      "line.allowedUsers": {
+        "label": "允许的发件人 ID"
+      },
+      "line.port": {
+        "label": "本地回调端口"
+      },
+      "teams": {
+        "label": "Microsoft Teams"
+      },
+      "teams.autoStart": {
+        "label": "监听消息"
+      },
+      "teams.account": {
+        "label": "应用 ID"
+      },
+      "teams.tenant": {
+        "label": "租户 ID"
+      },
+      "teams.token": {
+        "label": "客户端密码"
+      },
+      "teams.allowedUsers": {
+        "label": "允许的发件人 ID"
+      },
+      "teams.port": {
+        "label": "本地回调端口"
+      },
+      "googlechat": {
+        "label": "Google Chat"
+      },
+      "googlechat.autoStart": {
+        "label": "监听消息"
+      },
+      "googlechat.token": {
+        "label": "服务账号 JSON 密钥"
+      },
+      "googlechat.audience": {
+        "label": "公网 HTTPS 回调 URL"
+      },
+      "googlechat.signer": {
+        "label": "Google Chat 签名账号邮箱"
+      },
+      "googlechat.allowedUsers": {
+        "label": "允许的发件人 ID"
+      },
+      "googlechat.port": {
+        "label": "本地回调端口"
+      }
+    }
+  },
+  "messages": {}
+}

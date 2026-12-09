@@ -134,6 +134,7 @@ async function openGame(context, { standalone = false } = {}) {
   page.on("framedetached", frame => trackFrame("detached", frame));
   await page.addInitScript(isStandalone => {
     if (window !== window.top) return;
+    localStorage.setItem("pinory.interface-language", "zh-CN");
     localStorage.setItem("pinory.activeProjectId", "game-test");
     if (isStandalone) Object.defineProperty(navigator, "standalone", { configurable: true, get: () => true });
     const events = [];

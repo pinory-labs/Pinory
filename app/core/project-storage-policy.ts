@@ -1,4 +1,12 @@
 import { resolve } from 'node:path';
+import { constants as osConstants } from 'node:os';
+
+export function projectStorageFailure(error: unknown): 'quota' | 'disk' | undefined {
+  if (!error || typeof error !== 'object') return;
+  const { code, errno } = error as NodeJS.ErrnoException;
+  if (code === 'EDQUOT' || (osConstants.errno.EDQUOT && errno === -osConstants.errno.EDQUOT)) return 'quota';
+  if (code === 'ENOSPC') return 'disk';
+}
 export type ProjectStoragePolicy = Readonly<{ maxUploadBytes?: number; maxProjectBytes?: number }>;
 export interface ProjectStorageQuotaAdapter {
   /** Idempotently enforce the whole project, including native writers.

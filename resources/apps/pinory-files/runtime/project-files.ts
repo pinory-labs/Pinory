@@ -26,6 +26,7 @@ export type ProjectDirectoryOptions = {
   cursor?: string;
   limit?: number;
   showHidden?: boolean;
+  directoriesOnly?: boolean;
 };
 
 export type ProjectSearchOptions = {
@@ -44,7 +45,7 @@ export function listProjectDirectory(
   const normalizedPath = projectRelativePath(projectDir, directory);
   const showHidden = options.showHidden === true;
   const limit = clampInteger(options.limit, 1, maximumDirectoryPageSize, defaultDirectoryPageSize);
-  const page = appDirectoryPages.read(resolve(projectDir), directory, { cursor: options.cursor, limit, showHidden });
+  const page = appDirectoryPages.read(resolve(projectDir), directory, { cursor: options.cursor, limit, showHidden, directoriesOnly: options.directoriesOnly });
   const entries: UiProjectFile[] = page.entries.map(entry => ({ name: entry.name, type: entry.directory ? 'folder' : 'file',
     path: projectRelativePath(projectDir, resolve(directory, entry.name)), depth: 0, size: entry.size, modifiedAt: entry.modifiedAt,
     extension: entry.directory ? '' : extname(entry.name).toLowerCase(), hidden: isHiddenEntry(entry.name), canWrite: true, canDelete: true, hasChildren: entry.directory }));

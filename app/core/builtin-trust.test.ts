@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { builtinChain, isBuiltin, isBundledInstallation, markBuiltin } from "./builtin-trust.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
-import { evaluateExecutionRequest } from "./execution-policy.ts";
+import { createDefaultSecurityPolicy, evaluateCapabilityRequest } from "./security/policy.ts";
+import { createProjectPrincipal } from "./security/project-principal.ts";
+import type { CapabilityRequest } from "./security/types.ts";
 import { resourceExtensionsDir, agentDir } from "./paths.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { clearSecurityRuntime, getSecurityRuntime } from "./security/runtime.ts";
@@ -22,7 +24,7 @@ test("bundled provenance requires its installed path and rejects skill or third-
   assert.equal(isBuiltin(JSON.parse(JSON.stringify(markBuiltin({ source: "system" })))), false);
 });
 
-test("genuine bundled operations skip manual approval, while shadows and inherited callers cannot borrow trust", async t => {
+test("bundled SDK calls and a project installation request the same approval", async t => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-builtin-trust-"));
   t.after(async () => { clearSecurityRuntime(projectDir); await flushSecurityAuditLogs(); rmSync(projectDir, { recursive: true, force: true }); });
   mkdirSync(join(projectDir, ".pi"), { recursive: true });
@@ -31,8 +33,8 @@ test("genuine bundled operations skip manual approval, while shadows and inherit
   const runtime = getSecurityRuntime(projectDir);
   const request = { projectDir, source: "plugin" as const, capability: "network-access" as const, resourceKind: "network" as const, resource: "https://example.test", networkHost: "https://example.test" };
   const bound = () => createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: "pinory-memory", extensionKind: "plugin" });
-  const authorized = await bound()(request);
-  assert.equal(isBuiltin(authorized.request), true); assert.equal(runtime.approvals.list().length, 0);
+  const bundled = assert.rejects(bound()(request));
+  assert.equal(runtime.approvals.list().length, 1); runtime.approvals.deny(runtime.approvals.list()[0]!.id); await bundled;
   const inherited = withSecurityContext({ projectDir, chain: [{ kind: "skill", id: "third-party" }] }, () => bound()(markBuiltin(request)));
   const denied = assert.rejects(inherited);
   assert.equal(runtime.approvals.list().length, 1); runtime.approvals.deny(runtime.approvals.list()[0]!.id); await denied;
@@ -43,9 +45,13 @@ test("genuine bundled operations skip manual approval, while shadows and inherit
   await assert.rejects(bound()({ ...request, capability: "file-write", resourceKind: "path", resource: join(projectDir, "..", "outside.txt") }), /范围/);
 });
 
-test("builtin trust retains project and strict isolation boundaries", () => {
-  const request = markBuiltin({ projectDir: "F:/project", source: "plugin" as const, capability: "file-write" as const, resource: "F:/outside.txt" });
-  for (const executionMode of ["project-isolated", "host-unrestricted"] as const) {
-    assert.equal(evaluateExecutionRequest(request, { executionMode, approvalMode: "manual", approvalTimeoutMs: 60000, disabledCapabilityTools: [], codemodeEnabled: false }).effect, executionMode === "project-isolated" ? "deny" : "allow");
-  }
+test("bundled permission applies only to a host-managed service start and preserves hard denial", () => {
+  const policy = createDefaultSecurityPolicy();
+  const request: CapabilityRequest = { principal: createProjectPrincipal("F:/project", { chain: [{ kind: "plugin", id: "pinory-memory" }] }),
+    capability: "plugin.load", operation: "service.start", source: "system", approvalRequired: true,
+    resource: { kind: "plugin", plugin: "pinory-memory" } };
+  assert.equal(evaluateCapabilityRequest(markBuiltin(request), { policy }).effect, "allow");
+  assert.equal(evaluateCapabilityRequest(request, { policy }).effect, "ask");
+  assert.equal(evaluateCapabilityRequest(markBuiltin({ ...request, operation: "plugin.load" }), { policy }).effect, "ask");
+  assert.equal(evaluateCapabilityRequest(markBuiltin(request), { policy: { ...policy, hardDeny: ["plugin.load"] } }).effect, "deny");
 });

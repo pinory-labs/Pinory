@@ -24,7 +24,7 @@ const check = label => { checks.push(label); console.log("PASS", label); };
 const json = path => JSON.parse(readFileSync(path, "utf8"));
 try {
   mkdirSync(release); mkdirSync(join(home, ".pi"), { recursive: true }); mkdirSync(join(project, ".pi"), { recursive: true });
-  for (const item of ["resources", "docs", "package.json", "README.md"]) cpSync(join(source, item), join(release, item), {
+  for (const item of ["resources", "docs/public", "package.json", "README.md"]) cpSync(join(source, item), join(release, item), {
     recursive: true, filter: path => !["vendor", "node_modules", ".pi"].includes(basename(path))
   });
   symlinkSync(join(source, "node_modules"), join(release, "node_modules"), process.platform === "win32" ? "junction" : "dir");

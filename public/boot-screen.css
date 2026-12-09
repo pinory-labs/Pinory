@@ -1,0 +1,25 @@
+.boot-screen {
+  box-sizing: border-box;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+  background: #f7f8fa;
+  color: #27303b;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  text-align: center;
+}
+
+.boot-screen img {
+  display: block;
+  width: 44px;
+  height: 44px;
+}
+
+.boot-screen p {
+  margin: 0;
+  color: #697382;
+}

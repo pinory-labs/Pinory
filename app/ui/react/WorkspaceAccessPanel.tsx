@@ -1,3 +1,4 @@
+import { useUiText, currentInterfaceText } from "../app/interface-messages";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { WorkspaceSource } from "../../shared/workspace-access";
 import { PermissionSettingsPanel } from "./PermissionSettingsPanel";
@@ -15,11 +16,12 @@ export type WorkspaceAccessPanelProps = {
 async function readJson(url: string, init?: RequestInit) {
   const response = await fetch(url, init);
   const data = await response.json();
-  if (!response.ok || data.error) throw new Error(data.error ?? "操作失败");
+  if (!response.ok || data.error) throw new Error(data.error ?? currentInterfaceText()("uiOperationFailed"));
   return data;
 }
 
 export function WorkspaceAccessPanel(props: WorkspaceAccessPanelProps) {
+  const text = useUiText();
   const [sources, setSources] = useState<Source[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -83,7 +85,7 @@ export function WorkspaceAccessPanel(props: WorkspaceAccessPanelProps) {
   }, [load, props.projectId]);
 
   const retry = (work: PendingWork) => {
-    if (work.plan.retry !== "safe" && !work.plan.registration && !window.confirm("这项任务可能已经完成部分操作。请先核对记录，确认重新运行不会重复提交、发送或付款。仍要继续吗？")) return;
+    if (work.plan.retry !== "safe" && !work.plan.registration && !window.confirm(text("confirmRepeatWork"))) return;
     void change({ action: "backgroundRetry", executionId: work.id, confirm: true });
   };
 
@@ -93,9 +95,9 @@ export function WorkspaceAccessPanel(props: WorkspaceAccessPanelProps) {
       <PermissionSettingsPanel sources={sources} busy={busy} sourceOnly={props.sourceOnly}
         onChange={(source, setting, allowed) => void change({ action: "permissionSetting", source, setting, allowed })} />
       {!props.sourceOnly && attention.length > 0 && <>
-        <h3>后台需要处理</h3>
-        <p>先在下方准备所需权限。安全步骤可接续；其他工作重新运行前请核对是否已经产生改动。</p>
-        {attention.map(work => <div key={work.id} className="access-share"><div><strong>{work.plan.extensionId} · {work.plan.serviceId}</strong><small>{work.error.replace("PERMISSION_REQUIRED:", "")}</small></div><button type="button" disabled={busy} onClick={() => retry(work)}>继续</button></div>)}
+        <h3>{text("backgroundNeedsAttention")}</h3>
+        <p>{text("backgroundAttentionHint")}</p>
+        {attention.map(work => <div key={work.id} className="access-share"><div><strong>{work.plan.extensionId} · {work.plan.serviceId}</strong><small>{work.error.replace("PERMISSION_REQUIRED:", "")}</small></div><button type="button" disabled={busy} onClick={() => retry(work)}>{text("continueAction")}</button></div>)}
       </>}
     </>
   </section>;

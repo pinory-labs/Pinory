@@ -10,7 +10,7 @@ process.env.PINORY_HOME = join(isolatedHome, "home");
 process.env.PINORY_RUNTIME_HOME = join(isolatedHome, "runtime-home");
 process.env.PINORY_CACHE_DIR = join(isolatedHome, "cache");
 
-const { listPlatformActivity, markPlatformActivityRead, setPlatformReminders, updatePlatformActivity } = await import("./platform-activity.ts");
+const { listPlatformActivity, markPlatformActivityRead, setPlatformReminders, updatePlatformActivity, cancelPlatformActivity, PlatformActivityError } = await import("./platform-activity.ts");
 after(() => rmSync(isolatedHome, { recursive: true, force: true }));
 
 function owner() {
@@ -42,4 +42,14 @@ test("muted owners and explicit unread preferences override the default reminder
   const other = owner();
   const explicit = updatePlatformActivity(other.project.path, other.owner, { id: "quiet", title: "Quiet", status: "completed", unread: false });
   assert.equal(explicit.unread, false);
+});
+
+test("activity request errors retain client status while storage errors remain distinct", async () => {
+  const { project, owner: extension } = owner();
+  assert.throws(() => updatePlatformActivity(project.path, extension, { id: "", title: "", status: "running" }),
+    error => error instanceof PlatformActivityError && error.statusCode === 400);
+  assert.throws(() => markPlatformActivityRead(project.path, "missing"),
+    error => error instanceof PlatformActivityError && error.statusCode === 404);
+  await assert.rejects(cancelPlatformActivity(project.path, "missing"),
+    error => error instanceof PlatformActivityError && error.statusCode === 409);
 });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -7,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ownerClient } from "../../tests/fixtures/owner-client.ts";
+import type { SecurityGrant } from "../core/security/types.ts";
 
 test("HTTP permissions share credential grants, enforce scope and modes, and support grouped revocation", { timeout: 120_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-approval-http-"));
@@ -14,6 +16,8 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
   writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: {
     "pi-secrets-local": { enabled: true }
   } } }));
+  const automationKeyFile = join(root, "automation-key");
+  writeFileSync(automationKeyFile, randomBytes(32), { mode: 0o600 });
   const socket = createServer();
   socket.listen(0, "127.0.0.1");
   await once(socket, "listening");
@@ -24,15 +28,47 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     const { secretBroker } = await import(${JSON.stringify(new URL("../core/secret-broker.ts", import.meta.url).href)});
     const { listProjects, addProject } = await import(${JSON.stringify(new URL("../core/project-store.ts", import.meta.url).href)});
     const { userInputs } = await import(${JSON.stringify(new URL("../core/user-input.ts", import.meta.url).href)});
+    const { withRequestIdentity } = await import(${JSON.stringify(new URL("../core/request-identity.ts", import.meta.url).href)});
+    const { controlPlane } = await import(${JSON.stringify(new URL("../core/control-plane/index.ts", import.meta.url).href)});
     const { mkdirSync } = await import("node:fs");
     const project = listProjects()[0];
     mkdirSync(project.path + "/other", { recursive: true });
     const other = addProject(project.path + "/other", "Other project");
     const token = secretBroker().registerRuntime({ projectId: project.id, projectPath: project.path,
-      pluginId: "pinory-browser", runtimeId: "test-runtime",
+      pluginId: "pinory-browser", runtimeId: "test-runtime", agentId: "fixture-agent",
       chain: [{ kind: "project", id: project.path }, { kind: "app", id: "pinory-browser" }],
       permissions: [{ provider: "local", actions: ["browser_type", "api_auth"] }] });
     process.on("message", message => {
+      if (message.kind === "credential-prepare") {
+        const owner = controlPlane().identity.ownerIdentity();
+        const work = withRequestIdentity(owner, () => {
+          const result = secretBroker().prepareCredentialAction({ projectId: project.id, projectPath: project.path, agentId: "fixture-agent" },
+            { name: "service-state", url: "https://fixture.test/api/state", publicResult: { field: "state", values: ["ready"] } },
+            message.secretRef, AbortSignal.timeout(15_000));
+          const id = secretBroker().listPending(project.id).find(item => item.credentialAction)?.id;
+          const visibleWithoutOwner = withRequestIdentity(undefined, () => secretBroker().listPending(project.id).some(item => item.id === id));
+          process.send({ kind: "credential-started", id, visibleWithoutOwner });
+          return result;
+        });
+        void work.then(value => process.send({ kind: "credential-approved", value }),
+          () => process.send({ kind: "credential-denied" }));
+        return;
+      }
+      if (message.kind === "credential-run") {
+        const source = { projectId: project.id, projectPath: project.path, agentId: message.agentId };
+        if (message.list) {
+          process.send({ kind: "credential-actions", actions: secretBroker().credentialActionNames(source, "local") });
+          return;
+        }
+        void secretBroker().runCredentialAction(source,
+          "service-state", () => {}, AbortSignal.timeout(5000), async (definition, value, assertAllowed) => {
+            assertAllowed();
+            if (value !== "test-private-value" || definition.url !== "https://fixture.test/api/state") throw new Error("invalid fixture credential");
+            return { status: "completed", result: "ready" };
+          }).then(result => process.send({ kind: "credential-result", result }),
+            () => process.send({ kind: "credential-denied" }));
+        return;
+      }
       if (message.kind !== "input") return;
       const result = userInputs.request({ projectId: project.id, projectDir: project.path, extensionId: "input-fixture", extensionKind: "plugin", sessionId: "input-session" }, {
         title: "验证本地输入", fields: [{ id: "secret", label: "本次密码", type: "password" }], timeoutMs: message.timeoutMs
@@ -45,7 +81,8 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
       }, () => process.send({ kind: "input-ended", accepted: false }));
     });
     process.send({ projectId: project.id, projectPath: project.path, otherProjectId: other.id, token });
-  `], { env: { ...process.env, PINORY_HOME: root, PINORY_PORT: String(port), PINORY_HOST: "127.0.0.1", PINORY_SECRET_BROKER_URL: `http://127.0.0.1:${port}` }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+  `], { env: { ...process.env, PINORY_HOME: root, PINORY_PORT: String(port), PINORY_HOST: "127.0.0.1", PINORY_SECRET_BROKER_URL: `http://127.0.0.1:${port}`,
+    PINORY_SECRET_AUTOMATION_KEY_FILE: automationKeyFile }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
   let log = "";
   child.stdout!.on("data", (chunk) => { log += String(chunk); });
   child.stderr!.on("data", (chunk) => { log += String(chunk); });
@@ -111,7 +148,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     assert.match(detail.headers.get("cache-control") ?? "", /no-store/);
     const detailValue = await detail.json();
     assert.equal(detail.status, 200, JSON.stringify(detailValue));
-    assert.deepEqual(detailValue.providerStatus, { requiresUnlock: true, label: "项目凭据保险库" });
+    assert.deepEqual(detailValue.providerStatus, { requiresUnlock: true, label: "项目凭据保险库", supportsAutomation: true });
     assert.deepEqual(detailValue.request.approvalFields, ["username", "secret"]);
     for (const password of [undefined, "incorrect password"]) {
       assert.equal((await api(`${path}/confirm`, { projectId: ready.projectId, password })).status, 400);
@@ -139,7 +176,7 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     if (process.env.PINORY_BROWSER_TESTS === "1") {
       const { chromium } = await import("playwright");
       browser = await chromium.launch({ headless: true, executablePath: process.env.PINORY_BROWSER_TEST_EXECUTABLE });
-      page = await browser.newPage();
+      page = await browser.newPage({ locale: "zh-CN" });
       const login = await authenticatedFetch(base + "/api/auth/login", { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ username: "test-owner", password: "temporary test password" }) });
       const cookie = login.headers.get("set-cookie")!.split(";")[0]!.split("=");
@@ -300,6 +337,50 @@ test("HTTP permissions share credential grants, enforce scope and modes, and sup
     assert.equal((await api(`/api/secrets/pending/${rejected.request.id}/deny`,{projectId:ready.projectId,remember:true})).status,200);
     assert.equal((await api('/api/_secret-broker/request',{projectId:ready.projectId,pluginId:'pinory-browser',runtimeId:'test-runtime',secretRef,action:'api_auth',nonce:`denied_mode_nonce_${++nonce}_123456789`},true)).status,403);
     await setSourceChoice('default');
+    const automatic = await create("secret", "browser_type", null);
+    const automaticPath = `/api/secrets/pending/${automatic.request.id}/confirm`;
+    assert.equal((await api(automaticPath, { projectId: ready.projectId, scope: "once", automatic: true })).status, 400);
+    assert.equal((await api(automaticPath, { projectId: ready.projectId, scope: "project", automatic: true })).status, 200);
+    assert.equal((await automatic.consume()).status, 200);
+    await manage("lock");
+    const automaticAfterLock = await create("secret", "browser_type", null);
+    const autoLease = await automaticAfterLock.consume();
+    assert.equal(autoLease.status, 200);
+    assert.equal((await autoLease.json()).value, "test-private-value");
+    assert.equal((await (await manage("status")).json()).unlocked, false);
+
+    const runOperation = async (agentId = "fixture-agent", list = false) => {
+      const result = once(child, "message");
+      child.send({ kind: "credential-run", agentId, list });
+      return (await result)[0];
+    };
+    assert.deepEqual(await runOperation(), { kind: "credential-denied" }, "ordinary browser approval never grants a protected query");
+    const started = once(child, "message");
+    child.send({ kind: "credential-prepare", secretRef });
+    const [operation] = await started;
+    assert.equal(operation.kind, "credential-started");
+    assert.ok(operation.id);
+    assert.equal(operation.visibleWithoutOwner, false);
+    const operationPath = `/api/secrets/pending/${operation.id}`;
+    const details = await (await api(`${operationPath}?projectId=${ready.projectId}`)).json();
+    assert.equal(details.request.credentialAction.url, "https://fixture.test/api/state");
+    assert.equal(details.providerStatus.requiresUnlock, true);
+    assert.equal(details.providerStatus.supportsAutomation, true);
+    assert.equal((await api(`${operationPath}/confirm`, { projectId: ready.projectId, scope: "project" })).status, 400);
+    const operationApproved = once(child, "message");
+    assert.equal((await api(`${operationPath}/confirm`, { projectId: ready.projectId, scope: "project", automatic: true, password: "test master password" })).status, 200);
+    assert.deepEqual((await operationApproved)[0], { kind: "credential-approved", value: { name: "service-state" } });
+    await manage("lock");
+    assert.deepEqual(await runOperation("fixture-agent", true), { kind: "credential-actions", actions: ["service-state"] });
+    assert.deepEqual(await runOperation("another-agent", true), { kind: "credential-actions", actions: [] });
+    assert.deepEqual(await runOperation(), { kind: "credential-result", result: { status: "completed", result: "ready" } });
+    assert.deepEqual(await runOperation("another-agent"), { kind: "credential-denied" });
+    const { grants: operationGrants } = await (await api(`/api/security/grants?projectId=${ready.projectId}`)).json() as { grants: SecurityGrant[] };
+    const operationGrant = operationGrants.find(grant => grant.credentialAction?.definition.name === "service-state");
+    assert.ok(operationGrant);
+    assert.equal((await api("/api/security/grants/revoke", { projectId: ready.projectId, ids: [operationGrant.id] })).status, 200);
+    assert.deepEqual(await runOperation(), { kind: "credential-denied" });
+    assert.deepEqual(await runOperation("fixture-agent", true), { kind: "credential-actions", actions: [] });
     if (page) {
       const form = page.getByRole("dialog", { name: "验证本地输入" });
       for (const width of [320, 390, 1280]) {

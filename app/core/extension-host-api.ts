@@ -14,6 +14,7 @@ import { agentDir,globalModelsFile } from "./paths.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { readProjectRuntimeSettings } from './project-settings.ts';
 import { currentSecurityContext } from "./security/context.ts";
+import { markScopedServiceRead } from "./security/scoped-service-read.ts";
 import { ExecutionRunner } from "./security/runner.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 
@@ -98,6 +99,37 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
     available();await authorizeExtensionExecution({projectDir:cwd,source:extensionKind,capability:"agent-invoke",operation:"sessions.history",resource:query.agentId});
   };
   const api: PinoryHostApi = {
+    services: {
+      authorization: async input => {
+        const resource = available();
+        await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: 'credential-use', operation: 'services.authorization', resourceKind: 'generic', resource: input.sourceId });
+        return (await import('./platform/authorization.ts')).authorizeProduct(cwd, resource.path, { ...input, signal: currentSecurityContext()?.signal ?? input.signal });
+      },
+      packages: async input => {
+        available();
+        if (input.action === 'publish' || input.action === 'install') await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: 'credential-use', operation: 'services.packages.' + input.action, resourceKind: 'generic', resource: input.sourceId });
+        await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: input.action === 'install' ? 'file-write' : 'file-read', operation: 'services.packages.' + input.action, resourceKind: 'generic', resource: 'extension-packages' });
+        return (await import('./platform/packages.ts')).manageServicePackage(cwd, { ...input, signal: currentSecurityContext()?.signal ?? ('signal' in input ? input.signal : undefined) } as typeof input);
+      },
+      list: async query => {
+        available();
+        await authorizeExtensionExecution(markScopedServiceRead({ projectDir: cwd, source: extensionKind, capability: 'network-access', operation: 'services.list', resourceKind: 'generic', resource: options.extensionId }));
+        return (await import('./platform/index.ts')).serviceAccounts().sources(query);
+      },
+      request: async input => {
+        available();
+        // Scoped reads do not spend quota or change the remote service. Account
+        // scopes still decide whether its own publisher records are accessible.
+        const read = !input.method || input.method === 'GET';
+        if (!read) {
+          await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: 'credential-use', operation: 'services.' + input.scope, resourceKind: 'generic', resource: input.sourceId });
+        }
+        const request = { projectDir: cwd, source: extensionKind, capability: 'network-access' as const, operation: 'services.request',
+          resourceKind: 'generic' as const, resource: options.extensionId };
+        await authorizeExtensionExecution(read && input.scope !== "market:download" ? markScopedServiceRead(request) : request);
+          return (await import('./platform/index.ts')).serviceAccounts().request({ ...input, signal: currentSecurityContext()?.signal ?? input.signal }, cwd);
+      },
+    },
     runtime: { context: async () => {
       available(); const {currentProjectAgent} = await import("./agent-context.ts");
       const context=currentSecurityContext(),agent=currentProjectAgent(cwd);

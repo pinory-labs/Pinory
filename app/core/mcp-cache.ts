@@ -2,12 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createMcpConnection, connectMcpConnection, type HostMcpConnection } from "./mcp-client.ts";
-import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { agentDir, cacheDir, runtimeDir } from "./paths.ts";
 import { writeJsonAtomic } from "./json-file.ts";
 import { registerMcpRuntime, waitForMcpProcessExit } from "./mcp-runtime-registry.ts";
 import { collectSensitiveValues, redactMcpText } from "./mcp-security.ts";
-import type { McpRuntimePlan, McpServerPlan } from "./mcp-plan.ts";
+import type { McpServerPlan } from "./mcp-plan.ts";
+import { listMcpToolMetadata } from "./mcp-tool-definition.ts";
 import { pathKey } from "./path-utils.ts";
 import { createMcpAuthorizer } from "./mcp-authorization.ts";
 import { createMcpWorkerEnvironment } from "./mcp-worker-env.ts";
@@ -49,30 +49,66 @@ const mcpToolCacheDir = join(cacheDir, "mcp-tools");
 const toolRefreshes = new Map<string, Promise<McpToolCacheRefreshResult>>();
 
 export function readCachedMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefined {
-  const cacheFile = mcpToolCacheFileForPlan(plan);
-  if (existsSync(cacheFile)) {
+  return readCachedMcpToolLists([plan]).get(plan);
+}
+
+/** Prefer exact project caches; inspect the fallback directory at most once per catalog. */
+export function readCachedMcpToolLists(plans: readonly McpServerPlan[]) {
+  const result = new Map<McpServerPlan, UiMcpToolConfig[]>();
+  const missing = new Map<string, McpServerPlan[]>();
+  for (const plan of plans) {
+    const schemaFingerprint = mcpServerSchemaFingerprint(plan);
+    const configFingerprint = projectMcpFingerprint(plan.projectPath, schemaFingerprint);
     try {
-      const parsed = JSON.parse(readFileSync(cacheFile, "utf8")) as unknown;
-      const tools = readValidatedCachedTools(parsed);
-      if (tools && isObject(parsed) && parsed.configFingerprint === mcpServerPlanFingerprint(plan)) return tools;
-    } catch {
-      // Fall through to a compatible schema produced for another project.
-    }
+      const parsed: unknown = JSON.parse(readFileSync(mcpToolCacheFile(configFingerprint), "utf8"));
+      if (isObject(parsed) && parsed.configFingerprint === configFingerprint) {
+        const tools = readValidatedCachedTools(parsed);
+        if (tools) { result.set(plan, tools); continue; }
+      }
+    } catch { /* Fall through to the compatible cache. */ }
+    const pending = missing.get(schemaFingerprint);
+    if (pending) pending.push(plan);
+    else missing.set(schemaFingerprint, [plan]);
   }
-  return readCompatibleMcpTools(plan);
+  if (!missing.size) return result;
+  let entries: string[];
+  try { entries = readdirSync(mcpToolCacheDir); } catch { return result; }
+  const latest = new Map<McpServerPlan, string>();
+  for (const name of entries) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const cached: unknown = JSON.parse(readFileSync(join(mcpToolCacheDir, name), "utf8"));
+      if (!isObject(cached) || typeof cached.schemaFingerprint !== "string") continue;
+      const candidates = missing.get(cached.schemaFingerprint);
+      if (!candidates?.length || typeof cached.pluginPath !== "string") continue;
+      const pluginPath = pathKey(cached.pluginPath);
+      const generatedAt = typeof cached.generatedAt === "string" ? cached.generatedAt : "";
+      const matching = candidates.filter(plan => cached.pluginId === plan.pluginId && cached.serverName === plan.serverName &&
+        cached.extensionKind === plan.extensionKind && pluginPath === pathKey(plan.pluginPath) &&
+        cached.pluginVersion === plan.pluginVersion && cached.manifestFingerprint === plan.manifestFingerprint &&
+        (!latest.has(plan) || generatedAt > latest.get(plan)!));
+      if (!matching.length) continue;
+      const tools = readValidatedCachedTools(cached);
+      if (!tools) continue;
+      for (const plan of matching) { result.set(plan, tools); latest.set(plan, generatedAt); }
+    } catch { /* Ignore unreadable or invalid cache entries. */ }
+  }
+  return result;
 }
 
 export async function refreshMcpToolCaches(plans: McpServerPlan[], options?: { force?: boolean }): Promise<McpToolCacheRefreshResult[]> {
   const results: McpToolCacheRefreshResult[] = [];
+  const cached = options?.force ? undefined : readCachedMcpToolLists(plans.filter(plan => plan.config.tools === undefined));
   for (const plan of plans) {
-    if (!options?.force && shouldSkipMcpToolRefresh(plan)) {
+    const tools = plan.config.tools ?? cached?.get(plan);
+    if (!options?.force && tools !== undefined) {
       results.push({
         extensionKind: plan.extensionKind ?? "plugin",
         pluginId: plan.pluginId,
         serverName: plan.serverName,
         success: true,
         skipped: true,
-        toolCount: plan.config.tools?.length ?? readCachedMcpTools(plan)?.length ?? 0,
+        toolCount: tools.length,
         cacheFile: mcpToolCacheFileForPlan(plan)
       });
       continue;
@@ -80,38 +116,6 @@ export async function refreshMcpToolCaches(plans: McpServerPlan[], options?: { f
     results.push(await refreshMcpToolCache(plan));
   }
   return results;
-}
-
-export async function prepareMcpToolMetadata(plans: McpServerPlan[]): Promise<Pick<McpRuntimePlan, "servers" | "diagnostics">> {
-  const resolved = plans.map(plan => ({ plan, tools: plan.config.tools ?? readCachedMcpTools(plan) }));
-  const pending = resolved.filter(entry => entry.tools === undefined).map(entry => entry.plan);
-  // These plans already had their cache miss checked above. Force the refresh
-  // to avoid rescanning the full compatibility cache directory per plan.
-  const results = await refreshMcpToolCaches(pending, { force: true });
-  const key = (value: { extensionKind?: "app" | "plugin"; pluginId: string; serverName: string }) =>
-    JSON.stringify([value.extensionKind ?? "plugin", value.pluginId, value.serverName]);
-  const failures = new Map(results.filter(result => !result.success).map(result => [key(result), result]));
-  const refreshed = new Set(results.filter(result => result.success).map(key));
-  const servers: McpRuntimePlan["servers"] = [];
-  const diagnostics: McpRuntimePlan["diagnostics"] = [];
-  for (const entry of resolved) {
-    const { plan } = entry;
-    const failure = failures.get(key(plan));
-    const tools = entry.tools ?? (refreshed.has(key(plan)) ? readCachedMcpTools(plan) : undefined);
-    if (failure || tools === undefined) {
-      diagnostics.push({
-        extensionKind: plan.extensionKind ?? "plugin", pluginId: plan.pluginId, serverName: plan.serverName,
-        error: failure?.error ?? "MCP tools/list did not provide tool metadata"
-      });
-    } else {
-      servers.push({ ...plan, config: { ...plan.config, tools } });
-    }
-  }
-  return { servers, diagnostics };
-}
-
-function shouldSkipMcpToolRefresh(plan: McpServerPlan): boolean {
-  return plan.config.tools !== undefined || readCachedMcpTools(plan) !== undefined;
 }
 
 function refreshMcpToolCache(plan: McpServerPlan): Promise<McpToolCacheRefreshResult> {
@@ -187,8 +191,7 @@ async function performMcpToolCacheRefresh(plan: McpServerPlan): Promise<McpToolC
     const timeout = plan.config.connectionTimeoutMs ?? defaultConnectionTimeoutMs;
     await connectMcpConnection(connection, timeout, `MCP server connection timed out: ${plan.serverName}`);
     runtime.update({ status: "running", pid: connection.pid });
-    const listed = await connection.listTools({ timeout });
-    const tools = listed.map(toUiMcpToolConfig);
+    const tools = await listMcpToolMetadata(connection, { timeout });
     writeMcpToolCache(plan, tools);
     result = {
       extensionKind: plan.extensionKind ?? "plugin",
@@ -240,7 +243,7 @@ function mcpRefreshFailure(
   };
 }
 
-function writeMcpToolCache(plan: McpServerPlan, tools: UiMcpToolConfig[]): void {
+export function writeMcpToolCache(plan: McpServerPlan, tools: UiMcpToolConfig[]): void {
   const cache: CachedMcpTools = {
     extensionKind: plan.extensionKind,
     generatedAt: new Date().toISOString(),
@@ -263,25 +266,20 @@ function writeMcpToolCache(plan: McpServerPlan, tools: UiMcpToolConfig[]): void 
   removeSupersededMcpToolCaches(plan, cacheFile);
 }
 
-function toUiMcpToolConfig(tool: Tool): UiMcpToolConfig {
-  return {
-    name: tool.name,
-    title: typeof tool.title === "string" ? tool.title : undefined,
-    description: typeof tool.description === "string" ? tool.description : undefined,
-    inputSchema: toJsonValue(tool.inputSchema) ?? { type: "object", properties: {} },
-    _meta: tool._meta, outputSchema: tool.outputSchema, annotations: tool.annotations
-  };
+function mcpToolCacheFileForPlan(plan: McpServerPlan): string {
+  return mcpToolCacheFile(mcpServerPlanFingerprint(plan));
 }
 
-function mcpToolCacheFileForPlan(plan: McpServerPlan): string {
-  return join(mcpToolCacheDir, `${mcpServerPlanFingerprint(plan).slice(0, 16)}.json`);
+function mcpToolCacheFile(configFingerprint: string) {
+  return join(mcpToolCacheDir, `${configFingerprint.slice(0, 16)}.json`);
+}
+
+function projectMcpFingerprint(projectPath: string, schemaFingerprint: string) {
+  return hashJson({ projectPath: pathKey(projectPath), schemaFingerprint });
 }
 
 export function mcpServerPlanFingerprint(plan: McpServerPlan): string {
-  return hashJson({
-    projectPath: pathKey(plan.projectPath),
-    schemaFingerprint: mcpServerSchemaFingerprint(plan)
-  });
+  return projectMcpFingerprint(plan.projectPath, mcpServerSchemaFingerprint(plan));
 }
 
 export function mcpServerSchemaFingerprint(plan: McpServerPlan): string {
@@ -314,31 +312,6 @@ export function mcpServerSchemaFingerprint(plan: McpServerPlan): string {
     tools: plan.config.tools
   });
   return createHash("sha256").update(hashInput).digest("hex");
-}
-
-function readCompatibleMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undefined {
-  if (!existsSync(mcpToolCacheDir)) return undefined;
-  const schemaFingerprint = mcpServerSchemaFingerprint(plan);
-  let latest: { generatedAt: string; tools: UiMcpToolConfig[] } | undefined;
-  for (const name of readdirSync(mcpToolCacheDir)) {
-    if (!name.endsWith(".json")) continue;
-    try {
-      const parsed = JSON.parse(readFileSync(join(mcpToolCacheDir, name), "utf8")) as unknown;
-      if (!isObject(parsed)) continue;
-      if (parsed.pluginId !== plan.pluginId || parsed.serverName !== plan.serverName) continue;
-      if (parsed.extensionKind !== plan.extensionKind) continue;
-      if (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(plan.pluginPath)) continue;
-      if (parsed.pluginVersion !== plan.pluginVersion || parsed.manifestFingerprint !== plan.manifestFingerprint) continue;
-      if (parsed.schemaFingerprint !== schemaFingerprint) continue;
-      const tools = readValidatedCachedTools(parsed);
-      if (!tools) continue;
-      const generatedAt = typeof parsed.generatedAt === "string" ? parsed.generatedAt : "";
-      if (!latest || generatedAt > latest.generatedAt) latest = { generatedAt, tools };
-    } catch {
-      continue;
-    }
-  }
-  return latest?.tools;
 }
 
 function readValidatedCachedTools(value: unknown): UiMcpToolConfig[] | undefined {

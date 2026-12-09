@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>记忆管理</title>
+  <title data-text="title">记忆管理</title>
   <script>
     document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light';
   </script>
@@ -114,56 +114,194 @@
 <body>
 <main>
   <div class="toolbar">
-  <nav role="tablist" aria-label="记忆管理">
-    <button id="tab-facts" type="button" role="tab" aria-controls="pane-facts" aria-selected="true" data-tab="facts">已记住</button>
-    <button id="tab-pending" type="button" role="tab" aria-controls="pane-pending" aria-selected="false" tabindex="-1" data-tab="pending">待确认<span id="pendingCount" class="badge" hidden></span></button>
-    <button id="tab-history" type="button" role="tab" aria-controls="pane-history" aria-selected="false" tabindex="-1" data-tab="history">历史与记录</button>
+  <nav role="tablist" aria-label="记忆管理" data-text-aria-label="title">
+    <button id="tab-facts" type="button" role="tab" aria-controls="pane-facts" aria-selected="true" data-tab="facts" data-text="facts">已记住</button>
+    <button id="tab-pending" type="button" role="tab" aria-controls="pane-pending" aria-selected="false" tabindex="-1" data-tab="pending"><span data-text="pending">待确认</span><span id="pendingCount" class="badge" hidden></span></button>
+    <button id="tab-history" type="button" role="tab" aria-controls="pane-history" aria-selected="false" tabindex="-1" data-tab="history" data-text="history">历史与记录</button>
   </nav>
-    <div class="actions"><button id="refresh" class="icon" type="button" aria-label="刷新" title="刷新，保留未保存的编辑"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></svg></button><button id="review" type="button" title="提交当前项目的后台整理；需先开启上方的后台运行并保存">整理一次</button></div>
+    <div class="actions"><button id="refresh" class="icon" type="button" aria-label="刷新" data-text-aria-label="refresh" title="刷新，保留未保存的编辑" data-text-title="refreshHint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></svg></button><button id="review" type="button" title="提交当前项目的后台整理；需先开启上方的后台运行并保存" data-text-title="reviewHint" data-text="review">整理一次</button></div>
   </div>
-  <label class="row note">查看 Agent<select id="memoryAgent" aria-label="所属 Agent"></select></label>
+  <label class="row note"><span data-text="viewAgent">查看 Agent</span><select id="memoryAgent" aria-label="所属 Agent" data-text-aria-label="owningAgent"></select></label>
   <p id="status" class="notice" role="status" hidden></p>
   <section id="pane-facts" class="stack" role="tabpanel" aria-labelledby="tab-facts">
-    <label class="row note">内容范围<select id="memoryScope" aria-label="记忆内容范围"><option value="agent">Agent 专属</option><option value="project">项目公共</option><option value="global">本机公共</option></select></label>
+    <label class="row note"><span data-text="scope">内容范围</span><select id="memoryScope" aria-label="记忆内容范围" data-text-aria-label="memoryScope"><option value="agent" data-text="agentOnly">Agent 专属</option><option value="project" data-text="projectWide">项目公共</option><option value="global" data-text="hostWide">本机公共</option></select></label>
     <p id="scopeExplanation" class="note"></p>
     <div id="facts" class="stack"></div>
   </section>
   <section id="pane-pending" class="stack" role="tabpanel" aria-labelledby="tab-pending" hidden>
     <p id="pendingScope" class="note"></p>
-    <p class="note">请核对对话依据，选择「同意修改」后才会应用。</p>
+    <p class="note" data-text="confirmHint">请核对对话依据，选择「同意修改」后才会应用。</p>
     <div id="pending" class="stack"></div>
   </section>
   <section id="pane-history" class="stack" role="tabpanel" aria-labelledby="tab-history" hidden>
-    <p class="note">会话与整理记录属于上方选中的 Agent；待确认页集中审阅项目内全部建议。</p>
+    <p class="note" data-text="historyHint">会话与整理记录属于上方选中的 Agent；待确认页集中审阅项目内全部建议。</p>
     <div class="card">
-      <h2>当前 Agent 的会话</h2><p class="hint">输入关键词找回当前 Agent 的会话内容，不会调用模型。</p>
-      <form id="searchForm"><input id="query" type="search" placeholder="输入关键词，例如：部署方式" maxlength="500" aria-label="搜索过去的对话" required><button id="search" type="submit">搜索</button></form>
-      <div id="results" class="stack"><p class="note">搜索结果会显示在这里。</p></div>
+      <h2 data-text="agentSessions">当前 Agent 的会话</h2><p class="hint" data-text="searchHint">输入关键词找回当前 Agent 的会话内容，不会调用模型。</p>
+      <form id="searchForm"><input id="query" type="search" placeholder="输入关键词，例如：部署方式" data-text-placeholder="queryPlaceholder" maxlength="500" aria-label="搜索过去的对话" data-text-aria-label="queryLabel" required><button id="search" type="submit" data-text="search">搜索</button></form>
+      <div id="results" class="stack"><p class="note" data-text="resultsHint">搜索结果会显示在这里。</p></div>
     </div>
-    <div class="card"><h2>当前 Agent 的整理记录</h2><p class="hint">查看进度、失败原因，或停止正在进行的整理。</p><p id="serviceStatus" class="notice error" role="alert" hidden></p><div id="jobs" style="margin-top:12px"></div></div>
+    <div class="card"><h2 data-text="agentReviews">当前 Agent 的整理记录</h2><p class="hint" data-text="reviewHistoryHint">查看进度、失败原因，或停止正在进行的整理。</p><p id="serviceStatus" class="notice error" role="alert" hidden></p><div id="jobs" style="margin-top:12px"></div></div>
   </section>
 </main>
 <script type="module">
+const messages = {
+  title: ["记忆管理", "Memory"],
+  facts: ["已记住", "Saved memories"],
+  pending: ["待确认", "Needs review"],
+  history: ["历史与记录", "History and activity"],
+  refresh: ["刷新", "Refresh"],
+  refreshHint: ["刷新，保留未保存的编辑", "Refresh without discarding edits"],
+  reviewHint: ["提交当前项目的后台整理；需先开启上方的后台运行并保存", "Queue a review for this project. Enable background work and save first."],
+  review: ["整理一次", "Review now"],
+  viewAgent: ["查看 Agent", "View Agent"],
+  owningAgent: ["所属 Agent", "Agent"],
+  scope: ["内容范围", "Scope"],
+  memoryScope: ["记忆内容范围", "Memory scope"],
+  agentOnly: ["Agent 专属", "Agent only"],
+  projectWide: ["项目公共", "Shared in project"],
+  hostWide: ["本机公共", "Shared on this host"],
+  confirmHint: ["请核对对话依据，选择「同意修改」后才会应用。", "Check the conversation evidence before approving a change."],
+  historyHint: ["会话与整理记录属于上方选中的 Agent；待确认页集中审阅项目内全部建议。", "History and reviews are for the selected Agent. Needs review shows suggestions for the whole project."],
+  agentSessions: ["当前 Agent 的会话", "Conversations for this Agent"],
+  searchHint: ["输入关键词找回当前 Agent 的会话内容，不会调用模型。", "Search this Agent’s conversations by keyword. No model is used."],
+  queryPlaceholder: ["输入关键词，例如：部署方式", "Enter a keyword, such as deployment"],
+  queryLabel: ["搜索过去的对话", "Search past conversations"],
+  search: ["搜索", "Search"],
+  resultsHint: ["搜索结果会显示在这里。", "Search results appear here."],
+  agentReviews: ["当前 Agent 的整理记录", "Memory review activity for this Agent"],
+  reviewHistoryHint: ["查看进度、失败原因，或停止正在进行的整理。", "Check progress and errors, or stop a review in progress."],
+  agentMemory: ["当前 Agent 记忆", "Memory for this Agent"],
+  hostMemory: ["本机公共记忆", "Shared host memory"],
+  projectMemory: ["当前项目记忆", "Shared project memory"],
+  pendingScope: ["当前项目提出的全部记忆与技能建议；每条建议标明写入位置。", "Memory and skill suggestions for this project. Each shows where the change would be saved."],
+  failed: ["操作失败，请稍后再试", "The operation failed. Try again later."],
+  agentExplanation: ["仅供上方选中的 Agent 使用。切换 Agent 可查看各自的记忆。", "Only this Agent uses these memories. Select another Agent to see its memories."],
+  hostExplanation: ["这台 Pinory 的各项目共用；与文件共享、云端同步无关。", "All projects on this host use these memories. They aren’t shared as files or synced to the cloud."],
+  projectExplanation: ["当前项目的所有 Agent 共用；切换 Agent 不改变这份内容。", "All Agents in this project use these memories."],
+  limitHint: ["每份最多 1100 字符，满了请合并重复或过时内容", "Each scope allows up to 1,100 characters. If it fills up, consolidate repeated or outdated entries."],
+  hostPlaceholder: ["例如：共用工具的位置、各项目通用的环境信息…", "For example, paths to shared tools or environment details…"],
+  projectPlaceholder: ["例如：项目的部署方式、已确认的技术约定…", "For example, deployment steps or agreed technical conventions…"],
+  save: ["保存记忆", "Save memory"],
+  saved: ["记忆已保存", "Memory saved"],
+  undo: ["撤销编辑", "Discard edits"],
+  restored: ["已恢复为已保存的内容", "Restored the saved text"],
+  saving: ["保存中…", "Saving…"],
+  limitExceededHint: [" 文件已超限，请精简；助手只读取容量范围内的完整条目。", " The file is too long. The assistant reads only complete entries within the limit."],
+  noPending: ["暂时没有需要确认的修改。", "No changes need review."],
+  writeSkill: ["生成或修改技能", "Create or update a skill"],
+  addMemory: ["新增记忆", "Add a memory"],
+  editMemory: ["修改记忆", "Edit a memory"],
+  deleteMemory: ["删除记忆", "Delete a memory"],
+  mergeMemory: ["合并整理记忆", "Consolidate memories"],
+  projectSkill: ["项目技能", "Project skill"],
+  unspecified: ["未指定", "Unspecified"],
+  skillName: ["技能名称", "Skill name"],
+  priorContent: ["原内容", "Original content"],
+  add: ["新增", "Add"],
+  replace: ["替换", "Replace"],
+  remove: ["删除", "Delete"],
+  suggested: ["建议内容", "Suggested content"],
+  evidence: ["对话依据", "Conversation evidence"],
+  source: ["查看来源", "View source"],
+  approve: ["同意修改", "Approve change"],
+  ignore: ["不采用", "Dismiss"],
+  approved: ["已应用修改", "Change applied"],
+  ignored: ["已忽略这条建议", "Suggestion dismissed"],
+  auto: ["聊天后自动整理", "Automatic review after chat"],
+  manual: ["手动整理", "Manual review"],
+  idle: ["空闲时整理", "Idle review"],
+  queued: ["等待整理", "Queued"],
+  running: ["正在整理", "Reviewing"],
+  succeeded: ["已完成", "Completed"],
+  reviewFailed: ["未完成", "Failed"],
+  stopped: ["已停止", "Stopped"],
+  interrupted: ["已中断", "Interrupted"],
+  noJobs: ["还没有整理记录。可以点击上方「整理一次」。", "No reviews yet. Select Review now to start one."],
+  reviewJob: ["记忆整理", "Memory review"],
+  unknownStatus: ["状态未知", "Unknown status"],
+  input: ["输入", "Input"],
+  output: ["输出", "Output"],
+  cached: ["复用已读内容", "Cached input"],
+  usageDetail: ["查看用量明细", "View usage details"],
+  stop: ["停止整理", "Stop review"],
+  stoppedNotice: ["已停止整理", "Review stopped"],
+  refreshNotice: ["已刷新，未保存的编辑已保留", "Refreshed. Unsaved edits were kept."],
+  queuedNotice: ["已加入整理队列，可在「历史与记录」查看进度", "Review queued. Check History and activity for progress."],
+  queryRequired: ["请先输入要查找的关键词", "Enter a keyword to search"],
+  noResults: ["没有找到相关对话，试试其他关键词。", "No matches. Try other keywords."],
+  user: ["你说", "You said"],
+  assistant: ["助手回复", "Assistant reply"],
+  tool: ["操作结果", "Tool result"],
+  conversation: ["对话内容", "Conversation"],
+  partial: ["这里只显示相关片段。", "Only the relevant excerpt is shown."],
+  tooLong: [" · 已超限", " · Over limit"],
+  count: ["{length} / {limit} 字{over}", "{length} / {limit} characters{over}"],
+  agentSource: ["来源 Agent：{name}", "Source Agent: {name}"],
+  usage: ["用量：{summary}（模型计费单位）", "Usage: {summary} (model billing units)"],
+  backgroundError: ["最近一次后台检查异常{date}：{error}", "Last background check failed{date}: {error}"],
+  at: ["（{date}）", " ({date})"],
+  sourceLine: ["第 {line} 行 · 对话 {session}", "Line {line} · Conversation {session}"],
+};
+let locale = "zh-CN";
+function text(key, args = {}) {
+  return (messages[key]?.[locale === "en" ? 1 : 0] ?? "").replace(/\{(\w+)\}/g, (_, name) => String(args[name] ?? ""));
+}
+function applyLocale() {
+  document.documentElement.lang = locale;
+  for (const element of document.querySelectorAll("[data-text]")) element.textContent = text(element.dataset.text);
+  for (const name of ["aria-label", "title", "placeholder", "alt"]) {
+    for (const element of document.querySelectorAll(`[data-text-${name}]`)) {
+      element.setAttribute(name, text(element.getAttribute(`data-text-${name}`)));
+    }
+  }
+}
+addEventListener("message", event => {
+  if (event.source !== parent || event.origin !== location.origin || event.data?.type !== "pinory:panel-locale") return;
+  const next = event.data.locale === "en" ? "en" : "zh-CN";
+  if (next === locale) return;
+  locale = next;
+  applyLocale();
+  updateLocalizedView();
+});
+function updateLocalizedView() {
+  $('pendingScope').textContent = text("pendingScope");
+  if (data) {
+    renderFacts(data);
+    renderPending(data);
+    renderJobs(data.learning.jobs);
+    renderServiceStatus(data.service);
+    syncActions();
+  }
+  if (searchResults) renderSearch(searchResults);
+}
+
 const $ = id => document.getElementById(id);
+function renderServiceStatus(service) {
+  const error = service?.error;
+  $('serviceStatus').textContent = error ? text("backgroundError", {
+    date: service.at ? text("at", { date: new Date(service.at).toLocaleString(locale) }) : "", error,
+  }) : "";
+  $('serviceStatus').hidden = !error;
+}
 const params = new URLSearchParams(location.search), projectId = params.get('projectId');
 let selectedScope = 'agent', selectedAgent = '';
-$('memoryAgent').onchange = () => { rememberDraft(); selectedAgent=$('memoryAgent').value; restoreDrafts(); $('results').replaceChildren(); void refresh(true); };
-const scopeNames = { agent:'当前 Agent 记忆', global: '本机公共记忆', project: '当前项目记忆' };
+$('memoryAgent').onchange = () => { rememberDraft(); selectedAgent=$('memoryAgent').value; restoreDrafts(); searchResults = undefined; $('results').replaceChildren(); void refresh(true); };
+const scopeKeys = { agent: "agentMemory", global: "hostMemory", project: "projectMemory" };
 const drafts = new Map();
 const draftKey = scope => `pinory-memory:${projectId}:${scope === 'agent' ? selectedAgent : 'shared'}:${scope}`;
 function restoreDrafts() {
   drafts.clear();
-for (const scope of Object.keys(scopeNames)) {
-  try { const draft = JSON.parse(sessionStorage.getItem(draftKey(scope)) || 'null'); if (draft) drafts.set(scope, draft); } catch { /* Draft persistence is optional. */ }
+  for (const scope of Object.keys(scopeKeys)) {
+    try { const draft = JSON.parse(sessionStorage.getItem(draftKey(scope)) || 'null'); if (draft) drafts.set(scope, draft); } catch { /* Draft persistence is optional. */ }
 }
 }
 function rememberDraft() {
-  for (const scope of Object.keys(scopeNames)) {
+  for (const scope of Object.keys(scopeKeys)) {
     try { const draft = drafts.get(scope); if (draft) sessionStorage.setItem(draftKey(scope), JSON.stringify(draft)); else sessionStorage.removeItem(draftKey(scope)); } catch { /* Restricted storage must not block editing. */ }
   }
 }
 let data, busy = false, savingMemory = false, refreshSequence = 0, refreshFailed = false, syncEditor = () => {};
-$('pendingScope').textContent = '当前项目提出的全部记忆与技能建议；每条建议标明写入位置。';
+$('pendingScope').textContent = text("pendingScope");
 $('memoryScope').onchange = () => { selectedScope = $('memoryScope').value; if (data) renderFacts(data); };
 
 async function api(action, body = {}) {
@@ -173,7 +311,7 @@ async function api(action, body = {}) {
     signal: AbortSignal.timeout(15000)
   });
   const result = await response.json();
-  if (!response.ok) throw Error(result.error || '操作失败，请稍后再试');
+  if (!response.ok) throw Error(result.error || text("failed"));
   return result;
 }
 let noticeTimer;
@@ -192,7 +330,7 @@ async function perform(work, message = '') {
   if (busy) return;
   busy = true; syncActions();
   try { await work(); notice(message); }
-  catch (error) { notice(error.message || '操作失败，请稍后再试', true); }
+  catch (error) { notice(error.message || text("failed"), true); }
   finally { busy = false; syncActions(); }
 }
 function node(tag, text = '', className = '') {
@@ -234,9 +372,9 @@ function renderFacts(next) {
   if(selectedAgent!==next.agentId){selectedAgent=next.agentId;restoreDrafts();}
   renderAgents(next);
   const explanations = {
-    agent: '仅供上方选中的 Agent 使用。切换 Agent 可查看各自的记忆。',
-    global: '这台 Pinory 的各项目共用；与文件共享、云端同步无关。',
-    project: '当前项目的所有 Agent 共用；切换 Agent 不改变这份内容。'
+    agent: text("agentExplanation"),
+    global: text("hostExplanation"),
+    project: text("projectExplanation")
   };
   $('scopeExplanation').textContent = explanations[selectedScope];
   $('facts').replaceChildren();
@@ -244,28 +382,28 @@ function renderFacts(next) {
     if (scope !== selectedScope) continue;
     const draft = drafts.get(scope), revision = draft?.revision ?? value.revision;
     const card = node('div', '', 'fact'); card.dataset.scope = scope;
-    const title = node('h2', scopeNames[scope]); title.title = explanations[scope];
+    const title = node('h2', text(scopeKeys[scope])); title.title = explanations[scope];
     const count = node('span', '', 'count'); count.title = '每份最多 1100 字符，满了请合并重复或过时内容';
     count.setAttribute('aria-live', 'polite');
     const edit = node('textarea'); edit.value = draft?.content ?? value.content;
-    edit.setAttribute('aria-label', scopeNames[scope]);
-    edit.placeholder = scope === 'global' ? '例如：共用工具的位置、各项目通用的环境信息…' : '例如：项目的部署方式、已确认的技术约定…';
+    edit.setAttribute('aria-label', text(scopeKeys[scope]));
+    edit.placeholder = scope === 'global' ? text("hostPlaceholder") : text("projectPlaceholder");
     const footer = node('div', '', 'fact-footer'), actions = node('div', '', 'actions');
-    const save = button('保存记忆', async () => {
+    const save = button(text("save"), async () => {
       savingMemory = true; syncActions();
       try {
         await api('save', { scope, content: edit.value, revision }); drafts.delete(scope); rememberDraft();
         await refresh(true);
       } finally { savingMemory = false; syncActions(); }
-    }, '记忆已保存', true);
-    const undo = button('撤销编辑', async () => { drafts.delete(scope); rememberDraft(); renderFacts(data); }, '已恢复为已保存的内容');
+    }, text("saved"), true);
+    const undo = button(text("undo"), async () => { drafts.delete(scope); rememberDraft(); renderFacts(data); }, text("restored"));
     undo.className = 'quiet';
     function syncDraft() {
       const length = [...edit.value.trim()].length, overLimit = length > value.limit, dirty = edit.value !== value.content;
-      count.textContent = `${length} / ${value.limit} 字${overLimit ? ' · 已超限' : ''}`;
+      count.textContent = text("count", { length, limit: value.limit, over: overLimit ? text("tooLong") : "" });
       count.style.color = overLimit ? 'var(--error)' : '';
       edit.setAttribute('aria-invalid', String(overLimit)); edit.disabled = busy;
-      save.textContent = savingMemory ? '保存中…' : '保存记忆';
+      save.textContent = savingMemory ? text("saving") : text("save");
       save.disabled = busy || !dirty || overLimit;
       undo.hidden = !dirty; undo.disabled = busy;
     }
@@ -273,7 +411,7 @@ function renderFacts(next) {
       if (edit.value === value.content) drafts.delete(scope); else drafts.set(scope, { content: edit.value, revision });
       rememberDraft(); syncDraft();
     };
-    if (value.overLimit) title.title += ' 文件已超限，请精简；助手只读取容量范围内的完整条目。';
+    if (value.overLimit) title.title += text("limitExceededHint");
     actions.append(undo, save); footer.append(count, actions); card.append(title, edit, footer); $('facts').append(card);
     syncEditor = syncDraft;
     syncDraft();
@@ -283,46 +421,46 @@ function renderPending(next) {
   const items = next.learning.pending.filter(item => item.status === 'pending');
   $('pendingCount').textContent = items.length; $('pendingCount').hidden = !items.length;
   $('pending').replaceChildren();
-  if (!items.length) $('pending').append(node('p', '暂时没有需要确认的修改。', 'empty'));
+  if (!items.length) $('pending').append(node('p', text("noPending"), 'empty'));
   for (const item of items) {
     const card = node('div', '', 'card');
-    const action = item.kind === 'skill' ? '生成或修改技能' : ({ add: '新增记忆', replace: '修改记忆', remove: '删除记忆', batch: '合并整理记忆' })[item.action] || '修改记忆';
-    card.append(node('h2', `${action} · ${scopeNames[item.scope] || item.target || '项目技能'}`), node('p', item.reason, 'hint'));
-    card.append(node('p', `来源 Agent：${next.agents.find(agent=>agent.id===item.agentId)?.name || '未指定'}`, 'meta'));
-    if (item.target) { card.append(node('p', item.kind === 'skill' ? '技能名称' : '原内容', 'hint'), node('p', item.target, 'content excerpt')); }
+    const action = item.kind === 'skill' ? text("writeSkill") : ({ add: text("addMemory"), replace: text("editMemory"), remove: text("deleteMemory"), batch: text("mergeMemory") })[item.action] || text("editMemory");
+    card.append(node('h2', `${action} · ${scopeKeys[item.scope] && text(scopeKeys[item.scope]) || item.target || text("projectSkill")}`), node('p', item.reason, 'hint'));
+    card.append(node('p', text("agentSource", { name: next.agents.find(agent=>agent.id===item.agentId)?.name || text("unspecified") }), 'meta'));
+    if (item.target) { card.append(node('p', item.kind === 'skill' ? text("skillName") : text("priorContent"), 'hint'), node('p', item.target, 'content excerpt')); }
     if (item.action === 'batch') {
       for (const operation of item.operations || []) {
-        card.append(node('p', ({ add: '新增', replace: '替换', remove: '删除' })[operation.action], 'hint'));
+        card.append(node('p', ({ add: text("add"), replace: text("replace"), remove: text("remove") })[operation.action], 'hint'));
         if (operation.target) card.append(node('p', operation.target, 'content excerpt'));
         if (operation.action !== 'remove') card.append(node('p', operation.content || '', 'content excerpt'));
       }
-    } else if (item.action !== 'remove') card.append(node('p', '建议内容', 'hint'), node('p', item.content, 'content excerpt'));
-    card.append(node('p', '对话依据', 'hint'), node('p', item.evidence, 'content'));
-    details(card, '查看来源', item.source);
+    } else if (item.action !== 'remove') card.append(node('p', text("suggested"), 'hint'), node('p', item.content, 'content excerpt'));
+    card.append(node('p', text("evidence"), 'hint'), node('p', item.evidence, 'content'));
+    details(card, text("source"), item.source);
     const actions = node('div', '', 'actions'); actions.style.marginTop = '12px';
-    for (const approve of [true, false]) actions.append(button(approve ? '同意修改' : '不采用', async () => {
+    for (const approve of [true, false]) actions.append(button(approve ? text("approve") : text("ignore"), async () => {
       await api('decide', { id: item.id, approve }); await refresh();
-    }, approve ? '已应用修改' : '已忽略这条建议', approve));
+    }, approve ? text("approved") : text("ignored"), approve));
     card.append(actions); $('pending').append(card);
   }
 }
 function renderJobs(jobs) {
-  const reasons = { auto: '聊天后自动整理', manual: '手动整理', dream: '空闲时整理' };
-  const statuses = { queued: '等待整理', running: '正在整理', succeeded: '已完成', failed: '未完成', cancelled: '已停止', interrupted: '已中断' };
+  const reasons = { auto: text("auto"), manual: text("manual"), dream: text("idle") };
+  const statuses = { queued: text("queued"), running: text("running"), succeeded: text("succeeded"), failed: text("reviewFailed"), cancelled: text("stopped"), interrupted: text("interrupted") };
   $('jobs').replaceChildren();
-  if (!jobs.length) $('jobs').append(node('p', '还没有整理记录。可以点击上方「整理一次」。', 'empty'));
+  if (!jobs.length) $('jobs').append(node('p', text("noJobs"), 'empty'));
   for (const job of jobs.slice(-8).reverse()) {
     const record = node('div', '', 'record'), head = node('div', '', 'card-head');
-    head.append(node('strong', reasons[job.reason] || '记忆整理'), node('span', statuses[job.status] || '状态未知', 'meta'));
+    head.append(node('strong', reasons[job.reason] || text("reviewJob")), node('span', statuses[job.status] || text("unknownStatus"), 'meta'));
     record.append(head, node('p', new Date(job.created).toLocaleString(), 'meta'));
     if (job.error) record.append(node('p', job.error, 'content'));
     if (job.usage) {
-      const usage = job.usage, fields = [['输入', usage.input], ['输出', usage.output], ['复用已读内容', usage.cacheRead]];
-      const summary = fields.filter(([, value]) => Number.isFinite(value)).map(([label, value]) => `${label} ${value.toLocaleString()}`).join(' · ');
-      if (summary) record.append(node('p', `用量：${summary}（模型计费单位）`, 'hint'));
-      details(record, '查看用量明细', JSON.stringify(usage, null, 2));
+      const usage = job.usage, fields = [[text("input"), usage.input], [text("output"), usage.output], [text("cached"), usage.cacheRead]];
+      const summary = fields.filter(([, value]) => Number.isFinite(value)).map(([label, value]) => `${label} ${value.toLocaleString(locale)}`).join(' · ');
+      if (summary) record.append(node('p', text("usage", { summary }), 'hint'));
+      details(record, text("usageDetail"), JSON.stringify(usage, null, 2));
     }
-    if (['queued', 'running'].includes(job.status)) record.append(button('停止整理', async () => { await api('cancel', { id: job.id }); await refresh(); }, '已停止整理'));
+    if (['queued', 'running'].includes(job.status)) record.append(button(text("stop"), async () => { await api('cancel', { id: job.id }); await refresh(); }, text("stoppedNotice")));
     $('jobs').append(record);
   }
 }
@@ -336,30 +474,33 @@ async function refresh(force = false) {
   else if (JSON.stringify(next.agents) !== JSON.stringify(data?.agents)) renderAgents(next);
   if (force || JSON.stringify(next.learning.pending) !== JSON.stringify(data?.learning.pending)) renderPending(next);
   if (force || JSON.stringify(next.learning.jobs) !== JSON.stringify(data?.learning.jobs)) renderJobs(next.learning.jobs);
-  const error = next.service?.error;
-  $('serviceStatus').textContent = error ? `最近一次后台检查异常${next.service.at ? '（' + new Date(next.service.at).toLocaleString() + '）' : ''}：${error}` : '';
-  $('serviceStatus').hidden = !error;
+  renderServiceStatus(next.service);
   data = next; syncActions();
   if (refreshFailed) { refreshFailed = false; notice(); }
 }
-$('refresh').onclick = () => perform(() => refresh(), '已刷新，未保存的编辑已保留');
+let searchResults;
+function renderSearch(results) {
+  $('results').replaceChildren();
+  if (!results.length) $('results').append(node('p', text("noResults"), 'empty'));
+  for (const item of results) {
+    const result = node('div', '', 'record');
+    result.append(node('strong', ({ user: text("user"), assistant: text("assistant"), toolResult: text("tool") })[item.role] || text("conversation")), node('p', item.content, 'content'));
+    if (item.truncated) result.append(node('p', text("partial"), 'hint'));
+    details(result, text("source"), `${item.source}\n${text("sourceLine", item)}`);
+    $('results').append(result);
+  }
+}
+$('refresh').onclick = () => perform(() => refresh(), text("refreshNotice"));
 $('review').onclick = () => perform(async () => {
   const key = [...crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2, '0')).join('');
   await api('review', { key }); await refresh();
-}, '已加入整理队列，可在「历史与记录」查看进度');
+}, text("queuedNotice"));
 $('searchForm').onsubmit = event => {
   event.preventDefault();
   return perform(async () => {
-    const query = $('query').value.trim(); if (!query) throw Error('请先输入要查找的关键词');
-    const results = await api('search', { query }); $('results').replaceChildren();
-    if (!results.length) $('results').append(node('p', '没有找到相关对话，试试其他关键词。', 'empty'));
-    for (const item of results) {
-      const result = node('div', '', 'record');
-      result.append(node('strong', ({ user: '你说', assistant: '助手回复', toolResult: '操作结果' })[item.role] || '对话内容'), node('p', item.content, 'content'));
-      if (item.truncated) result.append(node('p', '这里只显示相关片段。', 'hint'));
-      details(result, '查看来源', `${item.source}\n第 ${item.line} 行 · 对话 ${item.session}`);
-      $('results').append(result);
-    }
+    const query = $('query').value.trim(); if (!query) throw Error(text("queryRequired"));
+    searchResults = await api('search', { query });
+    renderSearch(searchResults);
   });
 };
 await perform(() => refresh());

@@ -13,8 +13,8 @@ import { BrowserWorkerRequests } from "./worker-requests.ts";
 import { browserSessionNamespace, publicBrowserResult } from "./session-routing.ts";
 import { authorizeExecutionAsync } from "../../core/execution-policy.ts";
 import { authorizeRuntimePreparation } from "../../core/runtime-installation.ts";
-import { extensionDependencyStorage } from "../../core/security/sandbox/filesystem-capabilities.ts";
-import { extensionDataStorageSource } from "../../core/security/sandbox/extension-data-storage.ts";
+import { extensionDependencyMount, ensureExtensionDependencyDirectory } from "../../core/security/sandbox/extension-data-storage.ts";
+import { planExtensionCodeMounts } from "../../core/security/worker-client.ts";
 import { createExtensionAuthorizer } from "../../core/extension-authorization.ts";
 import { currentSecurityContext, withSecurityContext } from "../../core/security/context.ts";
 import { getSecurityRuntime } from "../../core/security/runtime.ts";
@@ -24,6 +24,7 @@ import { readProjectRuntimeSettings } from "../../core/project-settings.ts";
 import { discoverExtensionResources } from "../../core/extension-discovery.ts";
 import { createMcpWorkerEnvironment } from "../../core/mcp-worker-env.ts";
 import { listProjects } from "../../core/project-store.ts";
+import { currentProjectAgent } from "../../core/agent-context.ts";
 import { secretBroker, SecretBrokerError } from "../../core/secret-broker.ts";
 import { registerMcpRuntime } from "../../core/mcp-runtime-registry.ts";
 import { browserTools, browserRoot } from "./plan.ts";
@@ -32,13 +33,13 @@ import { extensionDataPath, extensionDataEnvironment, requireExtensionDataDirect
 import { planExtensionDataAccess } from "../../core/extension-data-context.ts";
 import { APP_MODULE_IDLE_MS } from "../../core/extension-module-host.ts";
 import { checkAppValue } from "../../core/apps/validation.ts";
-import { prepareExtensionPackageForLinuxWorker } from "../../core/extension-environment.ts";
+import { prepareExtensionPackageForWorker } from "../../core/extension-environment.ts";
 import { runProjectTask } from "../../core/project-execution-gate.ts";
 import type { HostMcpConnection, McpCallOptions } from "../../core/mcp-client.ts";
 import type { PrincipalRef } from "../../core/security/types.ts";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
-export type BrowserCaller = { sessionId?: string; taskId?: string; extensionId?: string; extensionKind?: "app" | "plugin"; chain?: PrincipalRef[] };
+export type BrowserCaller = { panelOwner?: string; sessionId?: string; taskId?: string; extensionId?: string; extensionKind?: "app" | "plugin"; chain?: PrincipalRef[] };
 type AuthorizedWorkflowSource = { skill: string; skillScope: "global" | "project"; workflowFile: string; workflowHash: string | null; raw: string };
 // Bundled extension and server entrypoints must share ownership as well as source builds.
 const shared = globalThis as typeof globalThis & { __pinoryBrowserWorkers?: Map<string, BrowserWorker>; __pinoryBrowserCalls?: Map<string, Set<AbortController>>; __pinoryBrowserRevocations?: Set<(projectDir: string) => void>; __pinoryBrowserReceipts?: Map<AbortController, AuthorizedExecution>; __pinoryBrowserBrokers?: WeakSet<object> };
@@ -158,14 +159,18 @@ export class BrowserWorker {
     // resolve its own entrypoint.
     let browserPackageRoot = browserRoot;
     let browserDependencyModulesRoot: string | undefined;
+    let packageFingerprint: string | undefined;
+    let dependencyUses: Awaited<ReturnType<typeof prepareExtensionPackageForWorker>>["dependencyUses"];
     if (mapped && sandboxLayout(backend).runtimePlatform === "linux") {
       const packageAuthorization = { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot,
         effectiveConstraints: { ...authorization.result.snapshot.effectiveConstraints, runner: backend,
           extensionStorage: { id: "pinory-browser", kind: "app" as const, packagePath: browserRoot, data: allocated } } } } };
-      const preparedPackage = await prepareExtensionPackageForLinuxWorker({ projectDir: this.projectDir, extensionId: "pinory-browser",
+      const preparedPackage = await prepareExtensionPackageForWorker({ projectDir: this.projectDir, extensionId: "pinory-browser",
         extensionKind: "app", agentDir, packageRoot: browserRoot, authorization: packageAuthorization });
       browserPackageRoot = preparedPackage.packageRoot;
       browserDependencyModulesRoot = preparedPackage.dependencyModulesRoot;
+      packageFingerprint = preparedPackage.packageFingerprint;
+      dependencyUses = preparedPackage.dependencyUses;
     }
     const packageTarget = mapped ? packageMountTarget(browserRoot) : browserRoot;
     const workerEntry = mapped ? posix.join(packageTarget, "mcp", "worker.mjs") : join(packageTarget, "mcp", "worker.mjs");
@@ -209,15 +214,16 @@ export class BrowserWorker {
     ] : [{ directory: "browsers", access: "read" }]) : undefined;
     // The App owns its private program layout; Core only assigns/mounts the
     // existing extension dependency storage. Ordinary Workers receive it RO.
-    const dependencyMount = mapped && extensionDependencyStorage(allocated.project!) === "private-linux-volume"
-      ? { source: extensionDataStorageSource("pinory-browser", "app"), target: workerJoin(browserDataRoot, "dependencies") }
-      : existsSync(join(allocated.project!, "dependencies"))
-        ? { source: join(allocated.project!, "dependencies"), target: workerJoin(browserDataRoot, "dependencies") } : undefined;
+    const assigned = extensionDependencyMount(this.projectDir, "pinory-browser", "app", backend, mapped);
+    const dependencyMount = assigned.volume || ensureExtensionDependencyDirectory(this.projectDir, assigned.path)
+      ? assigned.mount : undefined;
+    if (dependencyMount) env.PINORY_EXTENSION_DEPENDENCY_DIR = dependencyMount.target;
     this.managed = await new ExecutionRunner(getSecurityRuntime(this.projectDir).broker).start({
       executable: sandboxLayout(backend).nodeExecutable,
       arguments: [workerEntry],
       cwd: this.projectDir, env,
       persistentService: true,
+      dependencyUses,
       // This is the receipt for the concrete browser operation, not a second MCP approval.
       authorization: { ...authorization, result: { ...authorization.result, snapshot: { ...authorization.result.snapshot,
         effectiveConstraints: { ...constraints, runner: backend, allowedEnvironment: Object.keys(env),
@@ -225,8 +231,7 @@ export class BrowserWorker {
           // Keep this verified storage contract in host form so its generic
           // extension mount planner can map project/global data correctly.
           extensionStorage: { id: "pinory-browser", kind: "app", packagePath: browserRoot, data: allocated } } } } },
-      readOnlyMounts: sandboxed ? [{ source: browserPackageRoot, target: packageTarget },
-        ...(browserDependencyModulesRoot ? [{ source: browserDependencyModulesRoot, target: `${packageTarget}/node_modules` }] : []),
+      readOnlyMounts: sandboxed ? [...planExtensionCodeMounts(browserPackageRoot, backend, browserRoot, browserDependencyModulesRoot, packageFingerprint),
         { source: resourcesDir, target: mapped ? "/pinory/resources" : resourcesDir }, ...access.readOnlyMounts, ...assets!.readOnlyMounts,
         ...(dependencyMount ? [dependencyMount] : []),
         ...(existsSync(join(agentDir, "skills")) ? [{ source: join(agentDir, "skills"), target: mapped ? "/pinory/global-skills" : join(agentDir, "skills") }] : [])] : undefined,
@@ -348,7 +353,7 @@ function callerChain(projectDir: string, caller: BrowserCaller): PrincipalRef[] 
   const fingerprint = createHash("sha256").update(readFileSync(file)).update(String(statSync(file).mtimeMs)).digest("hex");
   return [{ kind: "project", id: projectDir }, { kind, id: caller.extensionId, label: manifest.name, version: manifest.version, fingerprint }];
 }
-export async function authorizeBrowser(projectDir: string, operation: string, args: Record<string, unknown>, caller: BrowserCaller = {}, signal?: AbortSignal, authorizedWorkflowSource?: AuthorizedWorkflowSource) {
+export async function authorizeBrowser(projectDir: string, operation: string, args: Record<string, unknown>, caller: BrowserCaller = {}, signal?: AbortSignal, authorizedWorkflowSource?: AuthorizedWorkflowSource, detached = false) {
   const chain = callerChain(projectDir, caller);
   const broker = getSecurityRuntime(projectDir).broker;
   if (!subscribedBrokers.has(broker)) {
@@ -371,8 +376,8 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
     }
     chain.push({ kind: "skill", id: source.skill, label: source.skill, fingerprint: source.workflowHash });
   }
-  const w = worker(projectDir);
-  const identity = w.managed ? await w.currentRequest("pinory/identity", { session: args.session }, {}, false) : {};
+  const w = detached ? undefined : worker(projectDir);
+  const identity = w?.managed ? await w.currentRequest("pinory/identity", { session: args.session }, {}, false) : {};
   const scopedArgs = identity.session && typeof args.session === "string" ? { ...args, accountId: identity.accountId, accountScope: identity.accountScope } : args;
   let origin = identity.origin ?? "";
   if (typeof args.url === "string") {
@@ -383,12 +388,21 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
   return await withSecurityContext({ ...currentSecurityContext(), projectDir, chain }, () => authorize({ projectDir, capability: "browser-control", source: caller.extensionId ? caller.extensionKind ?? "plugin" : "pi",
     operation, resourceKind: "browser", resource: `${scopedArgs.accountScope ?? "project"}/${scopedArgs.accountId ?? args.session ?? "default"}${origin ? `@${origin}` : ""}`,
     sessionId: caller.sessionId, taskId: caller.taskId, chain, signal,
+    ...(detached ? { background: true, waitTimeoutMs: 0 } : {}),
     constraints: { cwd: projectDir, roots: currentSecurityContext()?.constraints?.roots ?? (readProjectRuntimeSettings(projectDir).executionMode === "project-isolated" ? [projectDir] : [projectDir, agentDir, runtimeDir]), network: "allow", allowedEnvironment: envKeys,
       timeoutMs: 3660000, maxOutputBytes: 16 * 1024 * 1024 }
   }));
 }
 
 export async function resolveBrowserWorkflowSource(projectDir: string, operation: string, args: Record<string, unknown>): Promise<AuthorizedWorkflowSource | undefined> {
+  const file = await resolveBrowserWorkflowFile(projectDir, operation, args);
+  if (!file) return;
+  const { resolvedPath: _hostPath, ...source } = file;
+  return source;
+}
+
+/** The host path is available only to Core when matching the selected Skill's mount. */
+export async function resolveBrowserWorkflowFile(projectDir: string, operation: string, args: Record<string, unknown>): Promise<(AuthorizedWorkflowSource & { resolvedPath: string }) | undefined> {
   if (!["workflow_skill_inspect", "workflow_replay", "workflow_resume"].includes(operation)) return;
   let workflowArgs = args;
   if (operation === "workflow_resume") {
@@ -413,7 +427,8 @@ export async function resolveBrowserWorkflowSource(projectDir: string, operation
     skillScope: resolved.skillScope,
     workflowFile: resolved.workflowFile,
     workflowHash: resolved.workflowHash,
-    raw: resolved.raw
+    raw: resolved.raw,
+    resolvedPath: resolved.resolvedPath,
   };
 }
 
@@ -475,7 +490,7 @@ async function callBrowser(projectDir: string, name: string, args: Record<string
     let authorization = await authorizeBrowser(projectDir, name, args, caller, signal, workflowSource);
     assertAccountMutation(projectDir, name, args, authorization.result.snapshot.effectiveConstraints);
     assertBrowserInstallation(projectDir, name, authorization.result.snapshot.effectiveConstraints);
-    const authorizedWorkflowSource = workflowSource ?? await resolveBrowserWorkflowSource(projectDir, name, args);
+    const sourceForWorker = workflowSource ?? await resolveBrowserWorkflowSource(projectDir, name, args);
     if (name === "fingerprint_install" || name === "browser_install") {
       if (args.confirm !== true) throw new Error("安装浏览器需要 confirm=true");
       const directories = ["browsers", "downloads/pinory-browser"];
@@ -499,7 +514,7 @@ async function callBrowser(projectDir: string, name: string, args: Record<string
       // it does not have to repeat a credential declaration in its manifest.
       const permissions = [{ provider: "*", actions: ["*"] }];
       const token = secretBroker().registerRuntime({ projectId, projectPath: projectDir, pluginId: caller.extensionId ?? "pinory-browser", runtimeId: secretRuntime, permissions,
-        chain: authorization.request.principal.chain, sessionId: caller.sessionId });
+        agentId: currentProjectAgent(projectDir)?.agentId, chain: authorization.request.principal.chain, sessionId: caller.sessionId });
       secretRegistered = true;
       if (caller.taskId) secretBroker().registerTask(secretRuntime, caller.taskId);
       secretEnv = { PINORY_SECRET_BROKER_URL: brokerUrl, PINORY_SECRET_BROKER_RUNTIME_ID: secretRuntime, PINORY_SECRET_BROKER_TOKEN: token,
@@ -507,7 +522,7 @@ async function callBrowser(projectDir: string, name: string, args: Record<string
     }
     const callTimeout = options.maxTotalTimeout ?? options.timeout ?? (/^workflow_(replay|resume)$/.test(name) ? 3660000 : /probe|seed_search|_install$/.test(name) ? 600000 : 120000);
     const result = await withSecurityContext({ ...currentSecurityContext(), projectDir, sessionId: caller.sessionId ?? currentSecurityContext()?.sessionId }, () =>
-      w.request("pinory/tool.call", { name, arguments: args, ...(authorizedWorkflowSource ? { workflowSource: authorizedWorkflowSource } : {}), _meta: { pinorySecretTaskId: caller.taskId, pinorySecretEnv: secretEnv } },
+      w.request("pinory/tool.call", { name, arguments: args, ...(sourceForWorker ? { workflowSource: sourceForWorker } : {}), _meta: { pinorySecretTaskId: caller.taskId, pinorySecretEnv: secretEnv } },
         { ...options, signal, maxTotalTimeout: Math.min(callTimeout, authorization.result.snapshot.effectiveConstraints.timeoutMs ?? callTimeout) }));
     if (name === "browser_environment" && result.structuredContent && !result.isError) {
       result.structuredContent.accountCapabilities = browserAccountCapabilities(projectDir, authorization.result.snapshot.effectiveConstraints);

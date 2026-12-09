@@ -5,13 +5,16 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join, resolve } from "node:path";
 import { build } from "vite";
 import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
+import { serveAppHostAsset } from "./app-host-assets.mjs";
 import { chromium } from "playwright";
 import { verificationReport, verificationTemp, verificationBrowserExecutable } from "./context.mjs";
+import { provisionProjects } from "./control-plane.mjs";
 
 const workspace = resolve(import.meta.dirname, "../..");
 const root = mkdtempSync(join(verificationTemp(), "pinory-existing-apps-")), project = join(root, "project");
 process.env.PINORY_HOME = join(root, "home"); process.env.PINORY_CACHE_DIR = join(root, "cache");
 mkdirSync(project, { recursive: true }); mkdirSync(process.env.PINORY_HOME);
+await provisionProjects(process.env.PINORY_HOME, [{ id: "test", path: project, name: "Business verification", summary: "", executionMode: "project-isolated" }]);
 const cashierArg = process.argv.indexOf("--cashier"), cashier = cashierArg < 0 ? undefined : resolve(process.argv[cashierArg + 1]);
 if (cashier) {
   const installed = join(project, ".pi/apps/zaoan-cashier"); mkdirSync(installed, { recursive: true });
@@ -62,8 +65,7 @@ const server = createServer(async (request, response) => {
     }
     if (await handleAppApi({ request, response, url, findProject: id => id === "test" ? { id, path: project } : undefined, readBody: readJsonBody })) return;
     if (url.pathname === "/") { response.writeHead(200, { "content-type": "text/html" }).end('<link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
-    if (["/host.js", "/host.css"].includes(url.pathname)) { response.writeHead(200, { "content-type": url.pathname.endsWith(".css") ? "text/css" : "text/javascript" }).end(readFileSync(join(root, "host", url.pathname.slice(1)))); return; }
-    response.writeHead(404).end();
+    serveAppHostAsset(response, join(root, "host"), url.pathname);
   } catch (error) { errors.push(String(error)); if (!response.headersSent) response.writeHead(500); response.end(String(error)); }
 });
 server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
@@ -120,16 +122,15 @@ try {
 
   if (cashier) {
     cashierDataGate = new Promise(done => { releaseCashierData = done; });
+    const start = performance.now();
     const view = await open("zaoan-cashier:cashier", "早安收银");
-    await page.getByText("正在载入应用数据…", { exact: true }).waitFor();
-    const mask = await page.locator(".app-host-status").boundingBox(), host = await page.locator(".app-host:visible").boundingBox();
-    assert.ok(mask && host && Math.abs(mask.width - host.width) < 2 && Math.abs(mask.height - host.height) < 2);
+    await view.frame.getByPlaceholder("商品编号、名称或条码").fill("00123");
+    const readyMs = Math.round(performance.now() - start);
     const output = process.argv.indexOf("--output");
     if (output >= 0) await page.screenshot({ path: resolve(process.argv[output + 1]).replace(/\.json$/, "-cashier-loading.png") });
     releaseCashierData();
     await page.getByText("正在载入应用数据…", { exact: true }).waitFor({ state: "detached" });
-    check("Installed cashier masks initial options and sales until both are ready over the iframe notification channel");
-    await view.frame.getByPlaceholder("商品编号、名称或条码").fill("00123");
+    check(`Installed cashier accepts input while the first database responses are held (${readyMs} ms)`);
     await view.frame.getByRole("button", { name: "查询", exact: true }).click();
     await view.frame.getByText("测试商品", { exact: true }).waitFor();
     await view.frame.getByRole("button", { name: "加入", exact: true }).click();

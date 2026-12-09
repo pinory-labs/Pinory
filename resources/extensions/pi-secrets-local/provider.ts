@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scrypt } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, scrypt } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { extensionDataSearchScopes, type ExtensionDataDirectories, type ExtensionDataScope } from "../../extension-runtime/extension-data.ts";
@@ -70,6 +70,19 @@ export function createLocalSecretProvider(options: ProviderOptions) {
   const vaultFor = (scope: ExtensionDataScope) => {
     const directory = directoryFor(scope);
     return directory ? { scope, dataDir: directory, vaultPath: join(directory, vaultFileName) } : undefined;
+  };
+  const revisions = new Map<string, { stat: string; digest: string }>();
+  const revisionFor = (scope: ExtensionDataScope) => {
+    const layer = vaultFor(scope);
+    if (!layer) throw new LocalVaultError("DATA_UNAVAILABLE");
+    const stat = statSync(layer.vaultPath, { bigint: true });
+    if (!stat.isFile() || stat.size <= 0n || stat.size > BigInt(maxVaultBytes)) throw new LocalVaultError("INVALID_VAULT");
+    const identity = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+    const previous = revisions.get(scope);
+    if (previous?.stat === identity) return previous.digest;
+    const digest = createHash("sha256").update(layer.vaultPath).update("\0").update(readFileSync(layer.vaultPath)).digest("hex");
+    revisions.set(scope, { stat: identity, digest });
+    return digest;
   };
   const selectorFor = (payload: Record<string, JsonValue>) => {
     if (payload.scope === undefined) return undefined;
@@ -163,6 +176,24 @@ export function createLocalSecretProvider(options: ProviderOptions) {
               ? "Locked"
               : "Not configured"
       };
+    },
+
+    automation: {
+      supports(ref: SecretRef) { return ref.provider === "local" && ref.id.startsWith("local://vault/") && vaultIdPattern.test(ref.id.slice("local://vault/".length)); },
+      async export(ref: SecretRef, field: SecretField) {
+        const target = parseLocalRef(ref);
+        if (target.kind !== "vault") throw new LocalVaultError("INVALID_REFERENCE");
+        const { entry, scope } = locateEntry(target.id);
+        const value = field === "username" ? entry.username : entry.secret;
+        if (!value) throw new LocalVaultError("FIELD_NOT_FOUND");
+        return { value, revision: `${scope}:${revisionFor(scope)}` };
+      },
+      async isCurrent(revision: string) {
+        const match = /^(project|global|system):([a-f0-9]{64})$/.exec(revision);
+        if (!match) return false;
+        try { return revisionFor(match[1] as ExtensionDataScope) === match[2]; }
+        catch { return false; }
+      },
     },
 
     async resolve(secretRef: SecretRef, options: ResolveOptions = {}) {

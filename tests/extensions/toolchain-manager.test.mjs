@@ -45,6 +45,70 @@ test("precompiled applications never select a runtime or fetch a compiler", asyn
   assert.equal(prepared.executable, file); assert.equal(existsSync(join(root, "must-remain-absent")), false);
 });
 
+test("managed .NET distinguishes Core Runtime, ASP.NET Core Runtime and SDK and validates the official SHA-512", async () => {
+  const os = { win32: "win", linux: "linux", darwin: "osx" }[process.platform];
+  if (!os || !["x64", "arm64"].includes(process.arch)) return;
+  const rid = os + "-" + process.arch, extension = os === "win" ? "zip" : "tar.gz";
+  const binary = process.platform === "win32" ? "dotnet.exe" : "dotnet";
+  const payload = "dotnet archive", hash = createHash("sha512").update(payload).digest("hex");
+  const layout = { runtime: join(root, "dotnet-profiles") };
+  const file = name => ({ name: `${name}-${rid}.${extension}`, rid, hash,
+    url: `https://builds.dotnet.microsoft.com/dotnet/fixture/${name}.${extension}` });
+  const sdk = { version: "10.0.200", files: [file("dotnet-sdk")] };
+  const listings = { releases: [
+    { runtime: { version: "10.0.2", files: [file("dotnet-runtime")] },
+      "aspnetcore-runtime": { version: "10.0.2", files: [file("aspnetcore-runtime")] }, sdk, sdks: [sdk] },
+    { runtime: { version: "10.0.3-preview.1", files: [file("dotnet-runtime")] } }
+  ] };
+  const downloads = [];
+  const download = async url => {
+    downloads.push(url);
+    if (url.endsWith("releases-index.json")) return Response.json({ "releases-index": [
+      { "channel-version": "11.0", "release-type": "sts", "support-phase": "active" },
+      { "channel-version": "10.0", "release-type": "lts", "support-phase": "active" },
+      { "channel-version": "9.0", "release-type": "sts", "support-phase": "eol" }
+    ] });
+    if (url.endsWith("10.0/releases.json")) return Response.json(listings);
+    if (url.includes("/fixture/")) return new Response(payload);
+    assert.fail(`Unexpected download: ${url}`);
+  };
+  const run = async (exe, args) => {
+    if (exe === "tar" && args[0] === "-tf") return { code: 0, stdout: binary + "\n", stderr: "" };
+    if (exe === "tar") { writeFileSync(join(args.at(-1), binary), "fixture"); return { code: 0, stdout: "", stderr: "" }; }
+    assert.ok(exe.startsWith(layout.runtime));
+    const stdout = exe.includes("dotnet-sdk") ? "10.0.200 [sdk]\n"
+      : (exe.includes("dotnet-aspnetcore") ? "Microsoft.AspNetCore.App 10.0.2 [shared]\n" : "") + "Microsoft.NETCore.App 10.0.2 [shared]\n";
+    assert.deepEqual(args, [exe.includes("dotnet-sdk") ? "--list-sdks" : "--list-runtimes"]);
+    return { code: 0, stdout, stderr: "" };
+  };
+  const base = { layout, env: { PATH: "not-a-runtime-source" }, run, download };
+  await assert.rejects(prepareExtensionEnvironment({ ...base, packageRoot: root, command: binary }),
+    { code: "RUNTIME_INSTALLATION_REQUIRED", directory: "dotnet" });
+  assert.deepEqual(downloads, []);
+
+  for (const [language, version] of [["dotnet", "10.0.2"], ["dotnet-aspnetcore", "10.0.2"], ["dotnet-sdk", "10.0.200"]]) {
+    const resolved = await resolveLanguageRuntime({ ...base, language, allowInstall: true });
+    assert.equal(resolved.version, version);
+    assert.equal(resolved.executable, join(layout.runtime, language, version, platform, binary));
+    assert.equal(resolved.tools.dotnet, resolved.executable);
+    assert.equal(resolved.env.DOTNET_ROOT, join(layout.runtime, language, version, platform));
+    assert.equal(resolved.env.DOTNET_GENERATE_ASPNET_CERTIFICATE, "false");
+    assert.equal(resolved.env.DOTNET_ADD_GLOBAL_TOOLS_TO_PATH, "false");
+    assert.equal((await resolveLanguageRuntime({ ...base, language, download: () => assert.fail("warm download") })).source, "portable");
+  }
+  assert.equal(downloads.filter(url => url.includes("/fixture/")).length, 3);
+  await assert.rejects(resolveLanguageRuntime({ ...base, language: "dotnet", version: "9.0", allowInstall: true }), /No compatible .NET/);
+  const badLayout = { runtime: join(root, "dotnet-checksum") };
+  await assert.rejects(resolveLanguageRuntime({ ...base, layout: badLayout, language: "dotnet", allowInstall: true, download: url =>
+    url.includes("/fixture/") ? Promise.resolve(new Response("tampered")) : download(url) }), /checksum mismatch/);
+  assert.deepEqual(readdirSync(join(badLayout.runtime, "dotnet")), []);
+  const core = join(layout.runtime, "dotnet", "10.0.2", platform, binary);
+  await assert.rejects(resolveLanguageRuntime({ ...base, language: "dotnet-aspnetcore", executable: core }), /unavailable or incompatible/);
+  await assert.rejects(resolveLanguageRuntime({ ...base, language: "dotnet", allowInstall: true,
+    run: async () => ({ code: 1, stdout: "", stderr: "hostfxr failed" }), download: () => assert.fail("corrupt runtime downloaded again") }),
+  { code: "RUNTIME_PROBE_FAILED", message: /hostfxr failed/ });
+});
+
 test("Rust target check compiles and links; finding cargo alone is not sufficient", async () => {
   const cargo = join(root, "rust/bin/cargo" + (process.platform === "win32" ? ".exe" : ""));
   let linked = false;

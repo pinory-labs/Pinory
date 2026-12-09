@@ -28,10 +28,8 @@ const runtime = argument < 0 ? join(temporary, "release") : resolve(process.argv
 const home = join(temporary, "home"), projectDir = join(home, "project");
 // A Node-only release must not borrow a system interpreter or download one
 // while opening its first App. Register the bootstrap distribution explicitly.
-const nodeRuntimeDirectory = join(temporary, "runtime", "node", process.versions.node, `${process.platform}-${process.arch}`);
-mkdirSync(dirname(nodeRuntimeDirectory), { recursive: true });
-symlinkSync(process.platform === "win32" ? dirname(process.execPath) : dirname(dirname(process.execPath)),
-  nodeRuntimeDirectory, process.platform === "win32" ? "junction" : "dir");
+const { seedNodeRuntime } = await import("../../scripts/seed-node-runtime.mjs");
+seedNodeRuntime(join(temporary, "runtime"));
 let child, probe, output = "";
 const samples = [], knownChildren = new Set();
 let observedAppProcessesAfterIdle;
@@ -52,13 +50,16 @@ try {
   if (argument < 0) {
     const source = resolve(import.meta.dirname, "../..");
     mkdirSync(runtime);
-    for (const item of ["build", "dist", "resources", "docs", "package.json", "README.md"]) {
+    for (const item of ["build", "dist", "resources", "docs/public", "package.json", "README.md"]) {
       cpSync(join(source, item), join(runtime, item), { recursive: true,
         filter: path => !["vendor", "node_modules", ".pi"].includes(basename(path)) });
     }
     symlinkSync(join(source, "node_modules"), join(runtime, "node_modules"), process.platform === "win32" ? "junction" : "dir");
   }
   assert.equal(existsSync(join(runtime, "app")), false, "Verification requires a release without app/ source");
+  assert.ok(existsSync(join(runtime, "docs", "public", "README.md")), "A release must ship its public documentation");
+  for (const name of ["commercial", "planning"])
+    assert.equal(existsSync(join(runtime, "docs", name)), false, `A release must not ship docs/${name}`);
   assert.ok(existsSync(join(runtime, "build/server/server.js")), "Build Pinory first");
   mkdirSync(join(home, ".pi"), { recursive: true });
   mkdirSync(join(projectDir, ".pi"), { recursive: true });
@@ -101,16 +102,48 @@ try {
   const projects = await (await fetch(origin + "/api/projects")).json();
   const project = projects.projects.find(item => item.path === projectDir);
   assert.ok(project, JSON.stringify(projects));
-  const post = async (path, body, token) => {
+  const post = async (path, body, token, signal = AbortSignal.timeout(15000)) => {
     const response = await fetch(origin + path, { method: "POST", headers: { "Content-Type": "application/json", ...(token ? { "x-pinory-app-connection": token } : {}) },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+      body: JSON.stringify(body), signal });
     const data = await response.json(); assert.equal(response.status, 200, JSON.stringify(data)); return data;
+  };
+  // A fresh dependency store can prompt even in trusted mode. Act as the owner
+  // of this temporary project and approve only the shipped App's preparation.
+  const listTools = async (appId, token) => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)]);
+    let outcome;
+    const request = post("/api/apps/mcp", { method: "tools/list", params: {} }, token, signal)
+      .then(value => { outcome = { value }; }, error => { outcome = { error }; });
+    try {
+      const handled = new Set();
+      while (!outcome) {
+        const response = await fetch(`${origin}/api/security/approvals?projectId=${encodeURIComponent(project.id)}`, { signal });
+        assert.equal(response.status, 200);
+        const { approvals } = await response.json();
+        for (const { id, request } of approvals) {
+          if (handled.has(id)) continue;
+          assert.ok(request.principal.chain.some(item => item.kind === "app" && item.id === appId),
+            "Only the App under verification may request approval");
+          assert.ok(["extension.dependencies.prepare", "extension.dependencies.install"].includes(request.operation),
+            `Unexpected release App approval: ${request.operation}`);
+          await post(`/api/security/approvals/${encodeURIComponent(id)}`, { projectId: project.id, action: "approve", scope: "once" }, undefined, signal);
+          handled.add(id);
+        }
+        if (!outcome) await delay(200);
+      }
+      if (outcome.error) throw outcome.error;
+      return outcome.value;
+    } finally {
+      controller.abort();
+      await request;
+    }
   };
   for (const [id, view, tool] of [["pinory-files", "files", "files.list"], ["pinory-tasks", "tasks", "tasks.read"]]) {
     let connection = await post("/api/apps/open", { projectId: project.id, key: `${id}:${view}` });
     const mcp = (method, params) => post("/api/apps/mcp", { method, params }, connection.token);
     try {
-      const tools = await mcp("tools/list", {}); assert.ok(tools.tools.some(item => item.name === tool));
+      const tools = await listTools(id, connection.token); assert.ok(tools.tools.some(item => item.name === tool));
       const resource = await mcp("resources/read", { uri: `ui://${id}/main.html` }); assert.match(resource.contents[0].text, /<html/i);
       const result = await mcp("tools/call", { name: tool, arguments: {} }); assert.notEqual(result.isError, true, JSON.stringify(result));
       if (id === "pinory-files") {

@@ -6,7 +6,7 @@ export class BrowserDisplayConnection {
     url(ticket: string): string;
     load(): Promise<new (target: HTMLElement, url: string, options: { shared: boolean }) => Client>;
     ready(client: Client): void;
-    error(message: string): void;
+    error(message: string, code?: "displayConnectTimeout" | "displayDisconnected" | "displayReconnecting"): void;
   });
   client?: Client;
   reset(): void;

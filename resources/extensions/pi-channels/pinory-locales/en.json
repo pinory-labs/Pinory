@@ -1,0 +1,311 @@
+{
+  "language": "en",
+  "sourceVersion": "1",
+  "display": {
+    "description": "Connect messaging platforms to your project assistant.",
+    "settings": {
+      "telegram": {
+        "label": "Telegram"
+      },
+      "telegram.autoStart": {
+        "label": "Listen for messages"
+      },
+      "telegram.token": {
+        "label": "Bot token"
+      },
+      "telegram.allowedUsers": {
+        "label": "Allowed Telegram user IDs",
+        "help": "Separate IDs with commas. An empty list accepts nobody."
+      },
+      "discord": {
+        "label": "Discord"
+      },
+      "discord.autoStart": {
+        "label": "Listen for messages"
+      },
+      "discord.token": {
+        "label": "Bot token"
+      },
+      "discord.allowedUsers": {
+        "label": "Allowed Discord user IDs",
+        "help": "Separate IDs with commas. An empty list accepts nobody."
+      },
+      "slack": {
+        "label": "Slack"
+      },
+      "slack.autoStart": {
+        "label": "Listen for messages"
+      },
+      "slack.token": {
+        "label": "Bot token (xoxb)"
+      },
+      "slack.appToken": {
+        "label": "App-level token (xapp)"
+      },
+      "slack.allowedUsers": {
+        "label": "Allowed member IDs",
+        "help": "Separate IDs with commas. An empty list accepts nobody."
+      },
+      "wechat": {
+        "label": "WeChat"
+      },
+      "feishu": {
+        "label": "Feishu"
+      },
+      "wechat.autoStart": {
+        "label": "Start WeChat automatically",
+        "help": "Listen when the project opens or after connecting by QR code. To stop a running listener, turn this off and save."
+      },
+      "wechat.replyPrefix": {
+        "label": "WeChat reply prefix",
+        "help": "Add before replies sent to WeChat. Leave blank for no prefix."
+      },
+      "wechat.pollTimeoutMs": {
+        "label": "WeChat polling timeout (ms)"
+      },
+      "wechat.workerTimeoutMs": {
+        "label": "WeChat reply timeout (ms)"
+      },
+      "wechat.sessionPrefix": {
+        "label": "WeChat conversation prefix"
+      },
+      "wechat.model.primary": {
+        "label": "WeChat primary model",
+        "help": "Use provider/model, or leave blank for the default model."
+      },
+      "wechat.model.fallbacks": {
+        "label": "WeChat fallback models",
+        "help": "Separate by commas or line breaks. Tried in order if the primary model fails.",
+        "placeholder": "newapi/gpt-5.5, newapi/gpt-5.4-mini"
+      },
+      "feishu.autoStart": {
+        "label": "Start Feishu automatically",
+        "help": "Listen when the project opens or after connecting by QR code. To stop a running listener, turn this off and save."
+      },
+      "feishu.transport": {
+        "label": "Feishu connection method",
+        "help": "The QR connection uses WebSocket by default. Webhook is an advanced option."
+      },
+      "feishu.baseUrl": {
+        "label": "Feishu API address"
+      },
+      "feishu.accountsUrl": {
+        "label": "Feishu QR sign-in address"
+      },
+      "feishu.appId": {
+        "label": "Feishu App ID"
+      },
+      "feishu.appSecret": {
+        "label": "Feishu App Secret"
+      },
+      "feishu.verificationToken": {
+        "label": "Feishu verification token"
+      },
+      "feishu.callbackHost": {
+        "label": "Feishu listener address"
+      },
+      "feishu.callbackPort": {
+        "label": "Feishu listener port"
+      },
+      "feishu.callbackPath": {
+        "label": "Feishu callback path"
+      },
+      "feishu.groupPolicy": {
+        "label": "Feishu group messages",
+        "help": "Ignore group messages, send a reminder to people without access, or reply and record the message in the project conversation.",
+        "enumLabels": {
+          "ignore": "Ignore",
+          "notice": "Send a reminder",
+          "reply": "Reply"
+        }
+      },
+      "feishu.replyPrefix": {
+        "label": "Feishu reply prefix",
+        "help": "Add before replies sent to Feishu. Leave blank for no prefix."
+      },
+      "feishu.workerTimeoutMs": {
+        "label": "Feishu reply timeout (ms)"
+      },
+      "feishu.sessionPrefix": {
+        "label": "Feishu conversation prefix"
+      },
+      "feishu.model.primary": {
+        "label": "Feishu primary model",
+        "help": "Use provider/model, or leave blank for the default model."
+      },
+      "feishu.model.fallbacks": {
+        "label": "Feishu fallback models",
+        "help": "Separate by commas or line breaks. Tried in order if the primary model fails.",
+        "placeholder": "newapi/gpt-5.5, newapi/gpt-5.4-mini"
+      },
+      "wechat.groupPolicy": {
+        "label": "WeChat group messages",
+        "help": "Ignore group messages, send a reminder to people without access, or reply and record the message in the project conversation.",
+        "enumLabels": {
+          "ignore": "Ignore",
+          "notice": "Send a reminder",
+          "reply": "Reply"
+        }
+      },
+      "wechat.groupSessionMode": {
+        "label": "WeChat group conversations",
+        "help": "Share one conversation across the group, or use a separate conversation per sender.",
+        "enumLabels": {
+          "group": "Per group",
+          "group-user": "Per sender in each group"
+        }
+      },
+      "wechat.allowedGroups": {
+        "label": "Allowed WeChat group IDs",
+        "help": "Separate by commas or line breaks. Leave blank to apply the group policy to all groups.",
+        "placeholder": "All groups if blank"
+      },
+      "feishu.groupSessionMode": {
+        "label": "Feishu group conversations",
+        "help": "Share one conversation across the group, or use a separate conversation per sender.",
+        "enumLabels": {
+          "group": "Per group",
+          "group-user": "Per sender in each group"
+        }
+      },
+      "feishu.allowedGroups": {
+        "label": "Allowed Feishu group IDs",
+        "help": "Separate by commas or line breaks. Leave blank to apply the group policy to all groups.",
+        "placeholder": "All groups if blank"
+      },
+      "whatsapp": {
+        "label": "WhatsApp"
+      },
+      "whatsapp.autoStart": {
+        "label": "Listen for messages"
+      },
+      "whatsapp.account": {
+        "label": "Phone number ID"
+      },
+      "whatsapp.token": {
+        "label": "Access token"
+      },
+      "whatsapp.appToken": {
+        "label": "Signing secret"
+      },
+      "whatsapp.verifyToken": {
+        "label": "Webhook verify token"
+      },
+      "whatsapp.allowedUsers": {
+        "label": "Allowed sender IDs"
+      },
+      "whatsapp.port": {
+        "label": "Local callback port"
+      },
+      "messenger": {
+        "label": "Messenger"
+      },
+      "messenger.autoStart": {
+        "label": "Listen for messages"
+      },
+      "messenger.account": {
+        "label": "Receiving account ID"
+      },
+      "messenger.token": {
+        "label": "Access token"
+      },
+      "messenger.appToken": {
+        "label": "Signing secret"
+      },
+      "messenger.verifyToken": {
+        "label": "Webhook verify token"
+      },
+      "messenger.allowedUsers": {
+        "label": "Allowed sender IDs"
+      },
+      "messenger.port": {
+        "label": "Local callback port"
+      },
+      "instagram": {
+        "label": "Instagram"
+      },
+      "instagram.autoStart": {
+        "label": "Listen for messages"
+      },
+      "instagram.account": {
+        "label": "Receiving account ID"
+      },
+      "instagram.token": {
+        "label": "Access token"
+      },
+      "instagram.appToken": {
+        "label": "Signing secret"
+      },
+      "instagram.verifyToken": {
+        "label": "Webhook verify token"
+      },
+      "instagram.allowedUsers": {
+        "label": "Allowed sender IDs"
+      },
+      "instagram.port": {
+        "label": "Local callback port"
+      },
+      "line": {
+        "label": "LINE"
+      },
+      "line.autoStart": {
+        "label": "Listen for messages"
+      },
+      "line.token": {
+        "label": "Access token"
+      },
+      "line.appToken": {
+        "label": "Signing secret"
+      },
+      "line.allowedUsers": {
+        "label": "Allowed sender IDs"
+      },
+      "line.port": {
+        "label": "Local callback port"
+      },
+      "teams": {
+        "label": "Microsoft Teams"
+      },
+      "teams.autoStart": {
+        "label": "Listen for messages"
+      },
+      "teams.account": {
+        "label": "Application ID"
+      },
+      "teams.tenant": {
+        "label": "Tenant ID"
+      },
+      "teams.token": {
+        "label": "Client secret"
+      },
+      "teams.allowedUsers": {
+        "label": "Allowed sender IDs"
+      },
+      "teams.port": {
+        "label": "Local callback port"
+      },
+      "googlechat": {
+        "label": "Google Chat"
+      },
+      "googlechat.autoStart": {
+        "label": "Listen for messages"
+      },
+      "googlechat.token": {
+        "label": "Service account JSON key"
+      },
+      "googlechat.audience": {
+        "label": "Public HTTPS endpoint URL"
+      },
+      "googlechat.signer": {
+        "label": "Google Chat signer email"
+      },
+      "googlechat.allowedUsers": {
+        "label": "Allowed sender IDs"
+      },
+      "googlechat.port": {
+        "label": "Local callback port"
+      }
+    }
+  },
+  "messages": {}
+}

@@ -80,3 +80,30 @@
 @media (prefers-reduced-motion: reduce) {
   .security-grants summary::before { transition: none; }
 }
+.host-approval-dialog {
+  box-sizing: border-box; width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 32px);
+  overflow: auto; overscroll-behavior: contain; margin: auto; padding: 16px;
+  color: var(--ui-text); background: var(--ui-surface, Canvas); border: 1px solid var(--ui-border, GrayText);
+  border-radius: 12px; box-shadow: 0 12px 52px #0003;
+}
+.host-approval-dialog::backdrop { background: rgb(14 18 23 / 35%); }
+.host-approval-dialog .security-approval-panel { margin: 0; }
+.host-approval-dialog .approval-detail { max-height: none; overflow: visible; }
+.host-credential-dialog { padding: 0; }
+.host-credential-dialog .secret-approval-dialog { width: 100%; border: 0; box-shadow: none; }
+.host-approval-reminder {
+  position: fixed; inset: max(8px, env(safe-area-inset-top)) 0 auto; margin: 0 auto; width: max-content;
+  padding: 0; color: var(--ui-text, CanvasText); background: var(--ui-surface, Canvas);
+  border: 1px solid var(--ui-border, GrayText); border-radius: 8px; box-shadow: 0 2px 12px #0002; z-index: 300;
+}
+.host-approval-reminder button { display: flex; align-items: center; gap: 8px; padding: 0 12px; min-height: 40px; color: inherit; background: transparent; }
+.host-approval-reminder svg:first-child { color: var(--ui-accent-text); }
+.host-approval-dialog .security-approval-panel { --approval-muted: var(--ui-text-muted); --approval-border: var(--ui-border); --approval-surface: var(--ui-surface); color: var(--ui-text); }
+.host-approval-dialog .security-approval-card { border: 0; padding: 0; }
+.host-approval-dialog .security-approval-actions { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .host-approval-dialog { inset: auto 0 0; margin: 0 auto; width: 100%; max-width: 100%;
+    max-height: calc(100dvh - max(12px, env(safe-area-inset-top))); border-radius: 14px 14px 0 0;
+    padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .host-approval-dialog .security-approval-actions button, .host-approval-dialog .secret-approval-actions button { min-height: 44px; }
+}

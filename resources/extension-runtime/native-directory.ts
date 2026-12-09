@@ -2,7 +2,7 @@ import { lstatSync, opendirSync, type Dir, type Dirent } from 'node:fs';
 import { basename, join } from 'node:path';
 
 export type NativeDirectoryEntry = { name: string; directory: boolean; size: number; modifiedAt: string };
-export type NativeDirectoryOptions = { limit: number; showHidden?: boolean; visibleHiddenNames?: readonly string[]; excludeNames?: readonly string[] };
+export type NativeDirectoryOptions = { limit: number; showHidden?: boolean; directoriesOnly?: boolean; visibleHiddenNames?: readonly string[]; excludeNames?: readonly string[] };
 
 /** Plain OS metadata. No authorization, project resolution or App presentation. */
 export function nativeEntryMetadata(path: string): NativeDirectoryEntry {
@@ -32,10 +32,12 @@ export class NativeDirectoryHandle {
         scanned++;
         if (item.isSymbolicLink() || excluded.has(item.name.toLowerCase())
           || !options.showHidden && item.name.startsWith('.') && !visible.has(item.name)
+          || options.directoriesOnly && !item.isDirectory()
           || !item.isFile() && !item.isDirectory()) continue;
         try {
           // lstat prevents following an entry replaced by a symlink since readdir.
-          entries.push(nativeEntryMetadata(join(this.path, item.name)));
+          const entry = nativeEntryMetadata(join(this.path, item.name));
+          if (!options.directoriesOnly || entry.directory) entries.push(entry);
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;
           if (code === 'ENOENT' || code === 'NATIVE_ENTRY_KIND_UNSUPPORTED') continue;

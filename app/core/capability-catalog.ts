@@ -4,11 +4,13 @@ import { basename, dirname, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { collectMcpServerPlans, type McpServerPlan } from "./mcp-plan.ts";
 import { discoverExtensionResources } from "./extension-discovery.ts";
+import { extensionSettingsDocuments } from "./extension-settings.ts";
 import type { ExtensionInstallationScope } from "../shared/extension-scope.ts";
 import { pathKey } from "./path-utils.ts";
 import type { UiCapability, UiCapabilityKind, UiPluginCapabilitySet, UiExtensionManifest, UiSkillItem } from "./types.ts";
 
 export type CapabilityCatalogEntry = UiCapability & {
+  skillPath?: string;
   pluginPath?: string;
   pluginScope?: ExtensionInstallationScope;
   toolNames: string[];
@@ -24,12 +26,13 @@ export async function collectCapabilityCatalog(options: {
   skills?: UiSkillItem[];
   skillRoots?: string[];
 }): Promise<CapabilityCatalogEntry[]> {
-  const resources = discoverExtensionResources({ cwd: options.cwd, agentDir: options.agentDir, includeDisabled: true });
+  const documents = extensionSettingsDocuments(options.cwd, options.agentDir);
+  const resources = discoverExtensionResources({ cwd: options.cwd, agentDir: options.agentDir, includeDisabled: true, documents });
   const plans = await collectMcpServerPlans({
     cwd: options.cwd,
     agentDir: options.agentDir,
     settingsManager: options.settingsManager,
-    includeDisabled: true
+    resources, documents,
   });
   const plansByPluginPath = groupPlansByPluginPath(plans);
   const staticSkills = collectStaticSkills(options.skills ?? [], [...options.skillRoots ?? []]);
@@ -106,6 +109,7 @@ export async function collectCapabilityCatalog(options: {
         label: skill.name,
         description: skill.description,
         skillName: skill.name,
+        skillPath: skill.filePath,
         extensionKind: resource.kind,
       pluginId: manifest.id,
         pluginEnabled: resource.enabled,
@@ -130,6 +134,7 @@ export async function collectCapabilityCatalog(options: {
       label: skill.name,
       description: skill.description,
       skillName: skill.name,
+      skillPath: skill.filePath,
       manualOnly: skill.disableModelInvocation,
       toolSets: [],
       toolNames: [],

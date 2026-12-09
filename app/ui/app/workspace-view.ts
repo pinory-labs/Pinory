@@ -1,8 +1,8 @@
 import type { IComputedValue } from "mobx";
 
 /** Shared by the chat surface and its fallback approval presentation. */
-export function workspaceChatVisible(view: { activeSettingsPage: unknown; activeAppTab: unknown; isExclusiveApp: boolean; exclusiveAgentPanel: boolean; rightPanelTab: string; isChatDrawerOpen: boolean }): boolean {
-  return !view.activeSettingsPage && (!view.activeAppTab ? !view.isExclusiveApp
+export function workspaceChatVisible(view: { activeSettingsPage: unknown; hasWorkspaceContent: boolean; isExclusiveApp: boolean; exclusiveAgentPanel: boolean; rightPanelTab: string; isChatDrawerOpen: boolean }): boolean {
+  return !view.activeSettingsPage && (!view.hasWorkspaceContent ? !view.isExclusiveApp
     : (!view.isExclusiveApp || view.exclusiveAgentPanel) && view.rightPanelTab === "chat" && view.isChatDrawerOpen);
 }
 

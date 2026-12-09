@@ -2,6 +2,7 @@ import type { ExtensionDataScope, ExtensionInstallationScope } from "./extension
 import type { ExtensionConfigDeclaration, ExtensionConfigState } from "./extension-config.ts";
 import type { UiExtensionManifest } from "../core/types.ts";
 import type { AppRuntimeDeclaration } from "../../resources/extension-runtime/app-runtime-contract.ts";
+import type { AppIconName } from "./app-icons.ts";
 export type { AppRuntimeCapability, AppRuntimeCapabilityState, AppRuntimeDeclaration, AppRuntimeReasonCode, AppRuntimeSnapshot } from "../../resources/extension-runtime/app-runtime-contract.ts";
 export type AppPresentation = {
   layout?: "safe" | "immersive";
@@ -10,6 +11,7 @@ export type AppPresentation = {
   browserFullscreen?: "never" | "optional";
 };
 export type AppDeclaration = {
+  displayLocales?: import("./extension-display.ts").DisplayLocales;
   /** Omit for existing MCP Apps. Page mode needs no MCP server. */
   connection?: "mcp" | "page";
   /** Opt in only when entry is the complete static UI, without resource metadata. */
@@ -17,17 +19,19 @@ export type AppDeclaration = {
   /** Relative to the HTML entry directory. */
   iconAsset?: string;
   hostCapabilities?: { required?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[]; optional?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[] };
-  id: string; label: string; icon?: "app" | "folder" | "document" | "code" | "image" | "chart";
+  id: string; label: string; icon?: AppIconName;
   entry: string; server: string; resourceUri: string; instanceScope: "project" | "global"; acceptsFiles?: boolean;
   /** Reference viewers navigate to an existing server path instead of importing a copy. */
   fileOpenMode?: "copy" | "reference";
   fileTypes?: string[];
+  preview?: import("../../resources/extension-runtime/document-preview.ts").DocumentPreviewDeclaration<AppIconName>;
   dataScopes?: ExtensionDataScope[]; presentation?: AppPresentation; runtime?: AppRuntimeDeclaration;
 };
 export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & {
   name: string; format: "app"; apps: AppDeclaration[];
 };
 export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
+  packageDisplayLocales?: import("./extension-display.ts").DisplayLocales;
   key: string; packageId: string; packageName: string; packageVersion?: string; description?: string;
   displayPath: string;
   skills: string[]; config: ExtensionConfigState; uiPanels: UiExtensionManifest["uiPanels"];
@@ -42,11 +46,12 @@ export type AppConnection = { token: string; instanceId: string; revision?: stri
   startup?: { capabilities: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapabilities; html?: string } };
 export type AppNotification = { method: string; params?: Record<string, unknown> };
 export type AppHostEvent = { type: "invalidated" } | { type: "notification"; notification: AppNotification }
+  | { type: "dependency-preparation"; phase?: "approval" | "offline" | "online" }
   | { type: "ui-call"; requestId: string; name: string; arguments: Record<string, unknown> }
   | { type: "agent-work"; work: Record<string, unknown> };
 export type AppFileHandoffOpen = { targetKey: string; handoffId: string };
 export type AppShareTarget = Pick<AppDefinition, "key" | "label" | "icon">;
-export type AppDocumentOpen = { path: string; name: string; mimeType: string; size: number; type: "file" | "folder"; associationType: string; defaultKey?: string; targets: AppShareTarget[]; fragment?: string; line?: number; chooseApp?: boolean };
+export type AppDocumentOpen = { path: string; name: string; mimeType: string; size: number; type: "file" | "folder"; associationType: string; defaultKey?: string; targets: AppShareTarget[]; fragment?: string; line?: number; chooseApp?: boolean; intent?: "open" | "preview"; siteEntry?: string; sourceConnection?: string; placement?: import("../../resources/extension-runtime/document-preview.ts").PreviewPlacement };
 export type AppSharePrompt = {
   title?: string;
   downloadUrl?: string;

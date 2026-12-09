@@ -1,4 +1,7 @@
+import { language, text } from "./language.ts";
 import { observable } from "mobx";
+import { defaultBotTaskMaximum } from "../../../extension-runtime/bot-task-contract.ts";
+import type { createTaskTargets } from "./task-targets";
 import type {
   TasksConfig,
   TaskDraft,
@@ -9,6 +12,7 @@ import type {
   LoopControlAction,
   LoopEvent,
   TaskConditions,
+  BotTaskTarget,
 } from "./types";
 type PlanTaskId = "heartbeat";
 type UserTaskPanelId = "custom" | "open" | "completed" | "recurring";
@@ -28,16 +32,17 @@ type PlanForm = {
 type PlanSavePayload = PlanForm;
 
 const taskSchedulePresetOptions = [
-  { id: "every-morning", label: "每天早上", cron: "0 8 * * *" },
-  { id: "every-evening", label: "每天晚上", cron: "0 18 * * *" },
-  { id: "hourly", label: "每小时", cron: "0 * * * *" },
-  { id: "weekdays", label: "工作日", cron: "0 9 * * 1-5" },
-  { id: "weekly", label: "每周一", cron: "0 9 * * 1" },
-  { id: "monthly", label: "每月1号", cron: "0 9 1 * *" },
+  { id: "every-morning", label: "dailyMorning", cron: "0 8 * * *" },
+  { id: "every-evening", label: "dailyEvening", cron: "0 18 * * *" },
+  { id: "hourly", label: "hourly", cron: "0 * * * *" },
+  { id: "weekdays", label: "weekdays", cron: "0 9 * * 1-5" },
+  { id: "weekly", label: "mondays", cron: "0 9 * * 1" },
+  { id: "monthly", label: "monthlyFirst", cron: "0 9 1 * *" },
 ] as const;
 export function createTaskManager(options: {
   panelVisible: () => boolean;
   callApi: <T>(body: Record<string, unknown>) => Promise<T>;
+  account: Pick<ReturnType<typeof createTaskTargets>, "rows" | "save" | "remove">;
 }) {
   const ui = observable(
     {
@@ -56,6 +61,7 @@ export function createTaskManager(options: {
       isLoadingPlan: false,
       isSavingPlan: false,
       planError: "",
+      projectLoadError: "",
       planSaveStatus: "",
       savedForm: "",
     },
@@ -63,7 +69,7 @@ export function createTaskManager(options: {
   );
   const derived = observable({
     get visiblePlanError() {
-      return ui.planError || ui.tasksConfig?.backgroundWarning || "";
+      return [ui.planError, ui.projectLoadError, ui.tasksConfig?.backgroundWarning, options.account.rows.warning].filter(Boolean).join(" ");
     },
     get taskChannelOptions() {
       return ui.tasksConfig?.channels ?? [];
@@ -82,7 +88,7 @@ export function createTaskManager(options: {
       );
     },
     get customPlanTasks() {
-      return ui.tasksConfig?.tasks.filter((task) => !task.builtIn) ?? [];
+      return [...(ui.tasksConfig?.tasks.filter(task => !task.builtIn) ?? []), ...options.account.rows.tasks];
     },
     get unfinishedUserTasks() {
       return derived.customPlanTasks.filter((task) => !task.completed);
@@ -102,7 +108,8 @@ export function createTaskManager(options: {
       return derived.openTaskItems.filter((task) => isRecurringTask(task));
     },
     get planRuns() {
-      return ui.tasksConfig?.runs ?? [];
+      return [...(ui.tasksConfig?.runs ?? []), ...options.account.rows.runs]
+        .sort((a, b) => (b.finishedAt || b.createdAt).localeCompare(a.finishedAt || a.createdAt));
     },
     get activeLoopRunByTaskId() {
       const result = new Map<string, TaskRun>();
@@ -133,10 +140,10 @@ export function createTaskManager(options: {
       );
     },
     get selectedUserTaskPanelTitle() {
-      if (ui.selectedPlanTaskId === "open") return "未完成任务";
-      if (ui.selectedPlanTaskId === "completed") return "已完成事项";
-      if (ui.selectedPlanTaskId === "recurring") return "周期任务";
-      return "待办事项";
+      if (ui.selectedPlanTaskId === "open") return text("openTasks");
+      if (ui.selectedPlanTaskId === "completed") return text("completedItems");
+      if (ui.selectedPlanTaskId === "recurring") return text("recurringTasks");
+      return text("todos");
     },
     get selectedUserTaskPanelCount() {
       return derived.visibleUserTasks.length;
@@ -167,7 +174,7 @@ export function createTaskManager(options: {
   let generation = 0;
   let loadSequence = 0;
   let mutationSequence = 0;
-  function beginOperation(kind: "load" | "mutation" = "mutation") {
+  function beginOperation(kind: "load" | "mutation" | "account-mutation" = "mutation") {
     const epoch = generation;
     const request = kind === "load" ? ++loadSequence : ++mutationSequence;
     if (kind === "mutation") {
@@ -249,24 +256,35 @@ export function createTaskManager(options: {
     ui.planForm[taskId][field] = value;
   }
   function taskStatusLabel(task: TaskItem | null) {
-    if (!task) return "未加载";
-    if (task.completed) return "已完成";
+    if (!task) return text("notLoaded");
+    if (task.completed) return text("completed");
     if (
       task.kind === "reminder" &&
       task.onceAt &&
       Date.parse(task.onceAt) <= Date.now()
     )
-      return "到期";
-    if (task.kind === "todo") return "待办";
-    if (!task.enabled) return "已停用";
+      return text("due");
+    if (task.kind === "todo") return text("todo");
+    if (!task.enabled) return text("disabled");
+    if (task.botTarget) {
+      if (task.lastStatus === "waiting") return text("waitingForHost");
+      if (task.lastStatus === "queued") return text("queued");
+      if (task.lastStatus === "running") return text("running");
+      if (task.nextRunAt) return text("nextAt", { v1: String(formatPlanTime(task.nextRunAt)) });
+      if (task.lastStatus === "success") return text("delivered");
+      if (task.lastStatus === "error") return text("failed");
+      if (task.lastStatus === "expired") return text("expired");
+      if (task.lastStatus === "cancelled") return text("cancelled");
+    }
     if (task.lastStatus) return task.lastStatus;
-    if (task.nextRunAt) return `下次 ${formatPlanTime(task.nextRunAt)}`;
-    return "等待调度";
+    if (task.nextRunAt) return text("nextAt", { v1: String(formatPlanTime(task.nextRunAt)) });
+    return text("waitingForSchedule");
   }
   function taskScheduleLabel(task: TaskItem | null) {
     if (!task) return "";
-    if (task.kind === "todo") return "待办";
-    if (task.onceAt) return `一次性：${formatPlanTime(task.onceAt)}`;
+    if (task.kind === "todo") return text("todo");
+    if (task.onceAt) return text("onceAt", { v1: String(formatPlanTime(task.onceAt)) });
+    if (task.botTarget) return text("dailyAt", { v1: String(task.botTarget.time), v2: String(task.botTarget.zone) });
     if (task.scheduleKind === "preset")
       return taskPresetLabel(task.schedulePreset);
     if (task.scheduleKind === "cron")
@@ -276,47 +294,48 @@ export function createTaskManager(options: {
       : "-";
     const firstDelay = task.firstDelayMs
       ? formatDurationLabel(task.firstDelayMs)
-      : "立即";
-    return `每 ${interval}，首次 ${firstDelay}`;
+      : text("immediately");
+    return text("intervalAndFirst", { v1: String(interval), v2: String(firstDelay) });
   }
   function taskTimelineLabel(task: TaskItem) {
     if (!task.completed) return taskScheduleLabel(task);
     const started = task.createdAt
-      ? `开始 ${formatPlanTime(task.createdAt)}`
+      ? text("startedAt", { v1: String(formatPlanTime(task.createdAt)) })
       : "";
     const completed = task.completedAt
-      ? `完成 ${formatPlanTime(task.completedAt)}`
-      : "已完成";
+      ? text("finishedAt", { v1: String(formatPlanTime(task.completedAt)) })
+      : text("completed");
     return [started, completed].filter(Boolean).join(" · ");
   }
   function taskDraftModeLabel(draft: TaskDraft | null) {
     if (!draft) return "";
-    if (draft.mode === "agent") return "自动任务";
-    if (draft.mode === "reminder") return "到点提醒";
-    return "普通待办";
+    if (draft.mode === "agent") return text("automatedTask");
+    if (draft.mode === "reminder") return text("scheduledReminder");
+    return text("plainTodo");
   }
   function taskDraftScheduleLabel(draft: TaskDraft | null) {
-    if (!draft || draft.scheduleKind === "none") return "无时间";
+    if (!draft || draft.scheduleKind === "none") return text("noTime");
     if (draft.scheduleKind === "once")
-      return draft.onceAt ? formatPlanTime(draft.onceAt) : "一次性时间未识别";
+      return draft.onceAt ? formatPlanTime(draft.onceAt) : text("invalidOnceTime");
+    if (draft.botTarget) return text("dailyAt", { v1: String(draft.botTarget.time), v2: String(draft.botTarget.zone) });
     if (draft.scheduleKind === "preset")
       return taskPresetLabel(draft.schedulePreset);
     if (draft.scheduleKind === "cron") return `cron：${draft.cronExpr || "-"}`;
     const interval = draft.everyMs ? formatDurationLabel(draft.everyMs) : "-";
     const firstDelay = draft.firstDelayMs
       ? formatDurationLabel(draft.firstDelayMs)
-      : "立即";
-    return `每 ${interval}，首次 ${firstDelay}`;
+      : text("immediately");
+    return text("intervalAndFirst", { v1: String(interval), v2: String(firstDelay) });
   }
   function taskDraftSourceLabel(draft: TaskDraft | null) {
     if (!draft) return "";
-    const source = draft.source === "ai" ? "AI 草案" : "规则兜底";
+    const source = draft.source === "ai" ? text("aiDraft") : text("ruleFallback");
     const confidence =
       draft.confidence === "high"
-        ? "高置信"
+        ? text("highConfidence")
         : draft.confidence === "medium"
-          ? "中置信"
-          : "低置信";
+          ? text("mediumConfidence")
+          : text("lowConfidence");
     return `${source} · ${confidence}`;
   }
   function taskDraftEveryMinutes() {
@@ -420,34 +439,19 @@ export function createTaskManager(options: {
     const date = new Date(value);
     return Number.isFinite(date.getTime()) ? date.toISOString() : "";
   }
-  function taskBadgeLabels(task: TaskItem) {
-    const labels: string[] = [];
-    if (task.kind === "agent") labels.push("自动任务");
-    if (task.executionMode === "loop") labels.push("长任务");
-    if (task.kind === "reminder")
-      labels.push(
-        taskChannelTargetLabel(task.channelTarget, task.channelTargetLabel),
-      );
-    if (isRecurringTask(task)) labels.push("周期");
-    if (!task.enabled && task.kind !== "todo" && !task.completed)
-      labels.push("未启用");
-    if (
-      hasActiveTaskRun(task) ||
-      task.lastStatus === "running" ||
-      task.lastStatus === "queued"
-    )
-      labels.push("运行中");
-    if (task.lastStatus === "error" || task.lastError) labels.push("执行失败");
-    return Array.from(new Set(labels));
-  }
-  function taskBadgeClass(label: string) {
-    if (label === "执行失败") return "error";
-    if (label === "运行中" || label === "执行中") return "running";
-    if (label === "已完成") return "done";
-    if (label === "周期") return "cycle";
-    if (label === "自动任务") return "agent";
-    if (label === "长任务") return "agent";
-    return "";
+  function taskBadges(task: TaskItem) {
+    const badges: { key: string; label: string; tone?: string }[] = [];
+    const add = (key: Parameters<typeof text>[0], tone?: string) => badges.push({ key, label: text(key), tone });
+    if (task.botTarget) add(task.botTarget.direction === "send" ? "sendToBot" : "botDelivery");
+    else if (task.kind === "agent") add("automatedTask", "agent");
+    if (task.executionMode === "loop") add("longTask", "agent");
+    if (task.kind === "reminder") badges.push({ key: "channel", label: taskChannelTargetLabel(task.channelTarget, task.channelTargetLabel) });
+    if (isRecurringTask(task)) add("recurring", "cycle");
+    if (!task.enabled && task.kind !== "todo" && !task.completed) add("notEnabled");
+    if (hasActiveTaskRun(task) || task.lastStatus === "running" || (!task.botTarget && task.lastStatus === "queued"))
+      add("inProgress", "running");
+    if (task.lastStatus === "error" || task.lastError) add("runFailed", "error");
+    return badges;
   }
   function sortUserTasksByRunState(tasks: TaskItem[]) {
     return [...tasks].sort((a, b) => {
@@ -473,36 +477,37 @@ export function createTaskManager(options: {
     );
   }
   function taskPresetLabel(value: TaskDraft["schedulePreset"]) {
-    return (
-      taskSchedulePresetOptions.find((item) => item.id === value)?.label ??
-      "预设"
-    );
+    return text(taskSchedulePresetOptions.find(item => item.id === value)?.label ?? "preset");
   }
   function planRunsForTask(taskId: string) {
     return derived.planRuns.filter((run) => run.taskId === taskId);
   }
   function runStatusLabel(run: TaskRun) {
-    if (run.status === "success") return "成功";
-    if (run.status === "error") return "失败";
-    if (run.status === "skipped") return "跳过";
-    if (run.status === "dry-run") return "演练";
+    if (run.status === "waiting") return text("waitingForReceipt");
+    if (run.status === "running") return text("inProgress");
+    if (run.status === "expired") return text("timedOut");
+    if (run.status === "cancelled") return text("cancelled");
+    if (run.status === "success") return text("succeeded");
+    if (run.status === "error") return text("failed");
+    if (run.status === "skipped") return text("skipped");
+    if (run.status === "dry-run") return text("dryRun");
     if (isActiveLoopRun(run)) {
-      if (run.loopControl === "pause") return "暂停中";
-      if (run.loopControl === "cancel") return "取消中";
-      return "运行中";
+      if (run.loopControl === "pause") return text("pausing");
+      if (run.loopControl === "cancel") return text("cancelling");
+      return text("inProgress");
     }
-    return "执行中";
+    return text("queued");
   }
   function runTriggerLabel(run: TaskRun) {
-    return run.trigger === "manual" ? "手动" : "自动";
+    return run.trigger === "manual" ? text("manual") : text("automatic");
   }
   function runDeliveryLabel(run: TaskRun) {
-    if (run.delivery === "headless") return "后台";
-    if (run.delivery === "new-session") return "新会话";
-    if (run.delivery === "channel") return "通道";
+    if (run.delivery === "headless") return text("background");
+    if (run.delivery === "new-session") return text("newConversation");
+    if (run.delivery === "channel") return text("channel");
     if (run.delivery === "current-session")
-      return run.displayed === false ? "当前会话-隐藏" : "当前会话";
-    return "不投递";
+      return run.displayed === false ? text("quietConversation") : text("currentConversation");
+    return text("noDelivery");
   }
   function runStatusClass(run: TaskRun) {
     return {
@@ -517,6 +522,13 @@ export function createTaskManager(options: {
     return run.finishedAt
       ? formatPlanTime(run.finishedAt)
       : formatPlanTime(run.startedAt || run.createdAt);
+  }
+  function runTimelineLabel(run: TaskRun) {
+    const times = run.scheduleTimes;
+    if (!times) return "";
+    return [[times.dueAt, text("scheduled")], [times.admittedAt, text("admitted")], [run.startedAt, text("start")],
+      [run.finishedAt, text("end")], [times.deliveredAt, text("delivery")]]
+      .flatMap(([time, label]) => time ? [`${label} ${formatPlanTime(time)}`] : []).join(" · ");
   }
   function runDurationLabel(run: TaskRun) {
     return typeof run.durationMs === "number"
@@ -543,33 +555,33 @@ export function createTaskManager(options: {
     const outcome = loopOutcomeLabel(run.loopOutcome);
     const control =
       run.loopControl === "pause"
-        ? " · 已请求暂停"
+        ? text("pauseRequested")
         : run.loopControl === "cancel"
-          ? " · 已请求取消"
+          ? text("cancelRequested")
           : "";
     return (
-      [`长任务`, stepCount > 0 ? `${stepCount} 轮` : "等待开始", outcome]
+      [text("longTask"), stepCount > 0 ? text("roundCount", { v1: String(stepCount) }) : text("waitingToStart"), outcome]
         .filter(Boolean)
         .join(" · ") + control
     );
   }
   function loopOutcomeLabel(outcome: string) {
-    if (outcome === "done") return "已完成";
-    if (outcome === "waiting") return "等待确认";
-    if (outcome === "paused") return "已暂停";
-    if (outcome === "cancelled") return "已取消";
-    if (outcome === "budget-exhausted") return "达到预算";
-    if (outcome === "error") return "执行失败";
+    if (outcome === "done") return text("completed");
+    if (outcome === "waiting") return text("waitingForApproval");
+    if (outcome === "paused") return text("paused");
+    if (outcome === "cancelled") return text("cancelled");
+    if (outcome === "budget-exhausted") return text("budgetReached");
+    if (outcome === "error") return text("runFailed");
     return "";
   }
   function loopEventStatusLabel(event: LoopEvent) {
-    if (event.status === "running") return "执行中";
-    if (event.status === "success") return "完成";
-    if (event.status === "error") return "失败";
-    if (event.status === "waiting") return "等待";
-    if (event.status === "paused") return "暂停";
-    if (event.status === "cancelled") return "取消";
-    return "预算";
+    if (event.status === "running") return text("running");
+    if (event.status === "success") return text("finish");
+    if (event.status === "error") return text("failed");
+    if (event.status === "waiting") return text("wait");
+    if (event.status === "paused") return text("pause");
+    if (event.status === "cancelled") return text("cancel");
+    return text("budget");
   }
   function loopEventPreview(event: LoopEvent) {
     const text = event.message.trim().replace(/\s+/g, " ");
@@ -606,10 +618,8 @@ export function createTaskManager(options: {
       ui.loopRunMutationId
     )
       return;
-    if (!loadOptions.silent) {
-      ui.isLoadingPlan = true;
-      ui.planError = "";
-    }
+    ui.isLoadingPlan = true;
+    if (!loadOptions.silent) ui.planError = "";
     const operation = beginOperation("load");
     try {
       const data = await options.callApi<TasksConfig>({
@@ -617,6 +627,7 @@ export function createTaskManager(options: {
       });
       if (!operation.current()) return;
       ui.tasksConfig = data;
+      ui.projectLoadError = "";
       if (
         !loadOptions.silent ||
         !ui.savedForm ||
@@ -625,7 +636,6 @@ export function createTaskManager(options: {
         ui.planForm = createPlanForm(data);
         ui.savedForm = JSON.stringify(ui.planForm);
       }
-      ui.planError = "";
       if (
         ui.selectedPlanTaskId === "heartbeat" &&
         !data.tasks.some((task) => task.id === ui.selectedPlanTaskId)
@@ -635,7 +645,7 @@ export function createTaskManager(options: {
     } catch (error) {
       if (!operation.current()) return;
       if (!loadOptions.silent) ui.tasksConfig = null;
-      ui.planError = error instanceof Error ? error.message : String(error);
+      ui.projectLoadError = text("projectTasksNotLoaded") + (error instanceof Error ? error.message : String(error));
     } finally {
       if (operation.current()) {
         ui.isLoadingPlan = false;
@@ -691,11 +701,11 @@ export function createTaskManager(options: {
       ui.planForm = createPlanForm(data);
       ui.savedForm = JSON.stringify(ui.planForm);
       if (!operation.current()) return;
-      ui.planSaveStatus = "已保存";
+      ui.planSaveStatus = text("saved");
     } catch (error) {
       if (!operation.current()) return;
       ui.planError = error instanceof Error ? error.message : String(error);
-      ui.planSaveStatus = "保存失败";
+      ui.planSaveStatus = text("saveFailed");
     } finally {
       if (operation.current()) {
         ui.isSavingPlan = false;
@@ -729,6 +739,7 @@ export function createTaskManager(options: {
       prompt: task.prompt || task.title || task.id,
       confidence: "high",
       notes: [],
+      botTarget: task.botTarget && { ...task.botTarget },
     };
   }
   function normalizeTaskDraftForForm(
@@ -792,7 +803,7 @@ export function createTaskManager(options: {
       executionMode,
       loopMaxSteps: normalizeLoopBudget(draft.loopMaxSteps, 5, 1, 20),
       loopMaxMinutes: normalizeLoopBudget(draft.loopMaxMinutes, 15, 1, 180),
-      prompt: mode === "agent" ? title : "",
+      prompt: draft.botTarget ? draft.prompt : mode === "agent" ? title : "",
     };
   }
   function normalizeTaskDelivery(
@@ -828,7 +839,7 @@ export function createTaskManager(options: {
     const channelLabel =
       derived.taskChannelOptions.find((option) => option.id === value)?.label ||
       value;
-    return channelLabel ? `${channelLabel}提醒${suffix}` : "未指定提醒";
+    return channelLabel ? text("reminderChannelLabel", { v1: String(channelLabel), v2: String(suffix) }) : text("noReminderSelected");
   }
   function normalizeTaskDeliveryForExecution(
     value: unknown,
@@ -857,7 +868,7 @@ export function createTaskManager(options: {
   }
   async function createUserTask() {
     const text = ui.newTaskText.trim();
-    if (!canMutate()) return;
+    if (!canMutate() || !ui.tasksConfig) return;
     if (!text) return;
     ui.taskMutationId = "create";
     ui.planError = "";
@@ -877,6 +888,31 @@ export function createTaskManager(options: {
       if (operation.current()) {
         ui.taskMutationId = "";
       }
+    }
+  }
+  function newTask() {
+    if (!canMutate() || !ui.tasksConfig && !options.account.rows.targets.length) return;
+    ui.selectedPlanTaskId = "custom";
+    ui.taskDraftTargetId = "";
+    ui.taskDraft = normalizeTaskDraftForForm({
+      source: "rules", originalText: "", title: "", mode: "agent", scheduleKind: "once", onceAt: "",
+      everyMs: null, firstDelayMs: null, schedulePreset: "", cronExpr: "", cronTz: "",
+      delivery: "headless", channelTarget: "", executionMode: "single", loopMaxSteps: 5, loopMaxMinutes: 15,
+      prompt: "", confidence: "high", notes: [],
+    }, ui.newTaskText);
+    normalizeTaskDraftSchedule();
+    if (!ui.tasksConfig) changeTaskTarget(options.account.rows.targets[0]?.direction);
+  }
+  function changeTaskTarget(direction?: BotTaskTarget["direction"]) {
+    const draft = ui.taskDraft;
+    if (!draft || ui.taskDraftTargetId) return;
+    draft.botTarget = direction ? { direction, product: "", destination: "", time: "12:00",
+      zone: Intl.DateTimeFormat().resolvedOptions().timeZone, maximum: defaultBotTaskMaximum, enabled: true } : undefined;
+    if (direction) {
+      draft.mode = "agent";
+      draft.executionMode = "single";
+      draft.scheduleKind = "once";
+      normalizeTaskDraftSchedule();
     }
   }
   async function createTaskDraftFromTask(task: TaskItem) {
@@ -919,25 +955,26 @@ export function createTaskManager(options: {
     if (!canMutate()) return;
     if (!ui.taskDraft) return;
     if (
-      ui.taskDraft.mode === "reminder" &&
+      !ui.taskDraft.botTarget && ui.taskDraft.mode === "reminder" &&
       derived.taskChannelOptions.length === 0
     ) {
-      ui.planError = "没有可用提醒通道。请先启用通道插件并完成通道配置。";
+      ui.planError = text("missingReminderChannel");
       return;
     }
     ui.taskMutationId = "confirm";
     ui.planError = "";
-    const operation = beginOperation();
+    const operation = beginOperation(ui.taskDraft.botTarget ? "account-mutation" : "mutation");
     try {
       const hasTarget = Boolean(ui.taskDraftTargetId);
       const draft = prepareTaskDraftForSave(ui.taskDraft);
-      const data = await options.callApi<TasksConfig>({
-        action: hasTarget ? "update-task" : "create-task",
-        taskId: ui.taskDraftTargetId,
-        draft,
-      });
+      if (!draft.botTarget && !ui.tasksConfig) throw new Error(text("projectTasksPending"));
+      const data = draft.botTarget
+        ? await options.account.save(ui.taskDraftTargetId || crypto.randomUUID(), draft)
+        : await options.callApi<TasksConfig>({
+          action: hasTarget ? "update-task" : "create-task", taskId: ui.taskDraftTargetId, draft,
+        });
       if (!operation.current()) return;
-      ui.tasksConfig = data;
+      if (data) ui.tasksConfig = data;
       ui.newTaskText = "";
       ui.taskDraft = null;
       ui.taskDraftTargetId = "";
@@ -994,14 +1031,12 @@ export function createTaskManager(options: {
     if (task.builtIn) return;
     ui.taskMutationId = task.id;
     ui.planError = "";
-    const operation = beginOperation();
+    const operation = beginOperation(task.botTarget ? "account-mutation" : "mutation");
     try {
-      const data = await options.callApi<TasksConfig>({
-        action: "delete-task",
-        taskId: task.id,
-      });
+      const data = task.botTarget ? await options.account.remove(task.id)
+        : await options.callApi<TasksConfig>({ action: "delete-task", taskId: task.id });
       if (!operation.current()) return;
-      ui.tasksConfig = data;
+      if (data) ui.tasksConfig = data;
       if (ui.deletingTaskId === task.id) ui.deletingTaskId = "";
     } catch (error) {
       if (!operation.current()) return;
@@ -1039,9 +1074,9 @@ export function createTaskManager(options: {
     get tasksConfig() {
       return ui.tasksConfig;
     },
-    set tasksConfig(value: typeof ui.tasksConfig) {
-      ui.tasksConfig = value;
-    },
+    get canCreateTask() { return Boolean(ui.tasksConfig || options.account.rows.targets.length); },
+    get hasAccountTasks() { return Boolean(options.account.rows.targets.length || options.account.rows.tasks.length || options.account.rows.runs.length); },
+    hasTask(id: string) { return ui.tasksConfig?.tasks.some(task => task.id === id) || options.account.rows.tasks.some(task => task.id === id); },
     get selectedPlanTaskId() {
       return ui.selectedPlanTaskId;
     },
@@ -1185,8 +1220,7 @@ export function createTaskManager(options: {
     setTaskDraftCronExpr: setTaskDraftCronExpr,
     setTaskDraftCronTz: setTaskDraftCronTz,
     normalizeTaskDraftSchedule: normalizeTaskDraftSchedule,
-    taskBadgeLabels: taskBadgeLabels,
-    taskBadgeClass: taskBadgeClass,
+    taskBadges,
     hasActiveTaskRun: hasActiveTaskRun,
     isExecutableTask: isExecutableTask,
     planRunsForTask: planRunsForTask,
@@ -1195,6 +1229,7 @@ export function createTaskManager(options: {
     runDeliveryLabel: runDeliveryLabel,
     runStatusClass: runStatusClass,
     runTimeLabel: runTimeLabel,
+    runTimelineLabel,
     runDurationLabel: runDurationLabel,
     runMessagePreview: runMessagePreview,
     loopRunSummary: loopRunSummary,
@@ -1210,6 +1245,8 @@ export function createTaskManager(options: {
     saveTasksConfig: saveTasksConfig,
     createUserTask: createUserTask,
     createTaskDraftFromTask: createTaskDraftFromTask,
+    newTask,
+    changeTaskTarget,
     confirmTaskDraft: confirmTaskDraft,
     cancelTaskDraft: cancelTaskDraft,
     setUserTaskCompleted: setUserTaskCompleted,
@@ -1229,16 +1266,16 @@ export function createTaskManager(options: {
 }
 function formatDurationLabel(ms: number): string {
   const minutes = Math.round(ms / 60000);
-  if (minutes < 60) return `${minutes} 分钟`;
+  if (minutes < 60) return text("durationMinutes", { v1: String(minutes) });
   const hours = Math.round(minutes / 60);
-  if (hours < 48) return `${hours} 小时`;
-  return `${Math.round(hours / 24)} 天`;
+  if (hours < 48) return text("durationHours", { v1: String(hours) });
+  return text("durationDays", { v1: String(Math.round(hours / 24)) });
 }
 
 function formatPlanTime(value: string): string {
   const ms = Date.parse(value);
   if (!Number.isFinite(ms)) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
+  return new Intl.DateTimeFormat(language.current(), {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -1262,7 +1299,7 @@ function checkedConditions(conditions: TaskConditions): TaskConditions {
         /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value),
       )
     ) {
-      throw new Error("执行时段必须填写有效的开始和结束时间");
+      throw new Error(text("invalidTimeWindow"));
     }
   }
   if (
@@ -1271,7 +1308,7 @@ function checkedConditions(conditions: TaskConditions): TaskConditions {
       conditions.retryAfterMs < 5000 ||
       conditions.retryAfterMs > 30 * 24 * 60 * 60000)
   ) {
-    throw new Error("条件不满足时的重试间隔应在 5 秒到 30 天之间");
+    throw new Error(text("invalidRetryInterval"));
   }
   return copyConditions(conditions);
 }

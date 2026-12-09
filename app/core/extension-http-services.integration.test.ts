@@ -15,6 +15,7 @@ const background = await import("./extension-background.ts");
 const { writeProjectRuntimeSettings } = await import("./project-settings.ts");
 const { reconcileProjectPluginServices, stopAllProjectPluginServices } = await import("./extension-service-supervisor.ts");
 const { callExtensionHttpApi } = await import("../server/extension-server-api.ts");
+const { createRequestLifetime, extensionHttpTimeoutMs, extensionPreparationTimeoutMs } = await import("../server/request-lifecycle.ts");
 const { upgradeExtensionBusiness } = await import("../server/extension-websocket-bridge.ts");
 const { openAppConnection, closeAppConnection, invalidateAppConnections } = await import("./apps/service.ts");
 const projects: { id: string; path: string }[] = [];
@@ -30,6 +31,91 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeout = 15_000
   const until = Date.now() + timeout;
   while (!await check()) { assert.ok(Date.now() < until, "lifecycle did not settle"); await delay(25); }
 }
+
+test("process HTTP waits for readiness before dispatch; cancellation and business timeout use the same lifetime", { timeout: 40_000 }, async () => {
+  const serve = async (name: string) => {
+    const id = `deadline-${name}`, projectDir = join(root, id), packagePath = join(projectDir, ".pi/apps", id);
+    const data = join(projectDir, ".pi/data", `app.${id}`), started = join(data, "started");
+    const allowReady = join(data, "ready"), writes = join(data, "writes");
+    mkdirSync(packagePath, { recursive: true });
+    writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted", executionMode: "host-unrestricted" });
+    writeFileSync(join(packagePath, "index.html"), "<p>Process fixture</p>");
+    writeFileSync(join(packagePath, "app.json"), JSON.stringify({ id,
+      apps: [{ id: "main", label: id, entry: "index.html", connection: "page", instanceScope: "project" }],
+      serverApis: { business: { transport: "http", process: { command: process.execPath, entry: "./backend.mjs" } } } }));
+    writeFileSync(join(packagePath, "backend.mjs"), `
+      import {createServer} from 'node:http';
+      import {appendFileSync,existsSync,mkdirSync,writeFileSync} from 'node:fs';
+      import {join} from 'node:path';
+      import {setTimeout as delay} from 'node:timers/promises';
+      const data=JSON.parse(process.env.PINORY_DATA_DIRS).default;
+      mkdirSync(data,{recursive:true}); writeFileSync(join(data,'started'),'yes');
+      while(!existsSync(join(data,'ready'))) await delay(10);
+      const server=createServer(async (req,res)=>{
+        let body=''; for await (const chunk of req) body+=chunk;
+        appendFileSync(join(data,'writes'),body+'\\n');
+        if(req.url==='/write') res.end('saved');
+      }); server.listen(0,'127.0.0.1',()=>console.log('PINORY_READY '+JSON.stringify({port:server.address().port})));
+    `);
+    const phases: number[] = [];
+    let finishRequest!: () => void;
+    const requestDone = new Promise<void>(done => { finishRequest = done; });
+    const server = createServer((request, response) => {
+      const lifetime = createRequestLifetime(request, response);
+      const url = new URL(request.url!, "http://localhost");
+      void callExtensionHttpApi({ projectDir, extensionId: id, extensionKind: "app", apiId: "business", request, response,
+        url, businessPath: url.pathname, signal: lifetime.signal, resetTimeout: duration => {
+          phases.push(duration);
+          // Shorten only the stalled handler's business budget; use real disconnect and timer signals.
+          lifetime.resetTimeout(url.pathname === "/hold" && duration === extensionHttpTimeoutMs ? 500 : duration);
+        } }).catch(error => {
+          if (!response.destroyed && !response.headersSent) response.writeHead(lifetime.timedOut ? 504 : 500).end(String(error));
+        }).finally(() => { lifetime.dispose(); finishRequest(); });
+    });
+    server.listen(0, "127.0.0.1"); await once(server, "listening");
+    async function close() {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await modules.disposeExtensionModules(packagePath);
+    }
+    return { origin: `http://127.0.0.1:${(server.address() as { port: number }).port}`, started, allowReady, writes, phases, requestDone, close };
+  };
+
+  const ready = await serve("ready");
+  try {
+    const first = fetch(ready.origin + "/write", { method: "POST", body: "first" });
+    void first.catch(() => {});
+    await Promise.race([waitFor(() => existsSync(ready.started)), first.then(async response => {
+      throw new Error(`First request ended before readiness: HTTP ${response.status} ${response.ok ? "" : await response.text()}`);
+    })]);
+    assert.deepEqual(ready.phases, [extensionPreparationTimeoutMs]);
+    assert.equal(existsSync(ready.writes), false);
+    writeFileSync(ready.allowReady, "");
+    assert.equal(await (await first).text(), "saved");
+    assert.deepEqual(ready.phases, [extensionPreparationTimeoutMs, extensionHttpTimeoutMs]);
+
+    const stalled = await fetch(ready.origin + "/hold", { method: "POST", body: "stalled" });
+    assert.equal(stalled.status, 504);
+    await stalled.text();
+    assert.equal(readFileSync(ready.writes, "utf8"), "first\nstalled\n", "timing out never replays a dispatched write");
+  } finally { await ready.close(); }
+
+  const cancelled = await serve("cancelled");
+  try {
+    const controller = new AbortController();
+    const request = fetch(cancelled.origin + "/write", { method: "POST", body: "must not run", signal: controller.signal });
+    void request.catch(() => {});
+    await waitFor(() => existsSync(cancelled.started));
+    controller.abort();
+    await assert.rejects(request, { name: "AbortError" });
+    await cancelled.requestDone;
+    writeFileSync(cancelled.allowReady, "");
+    const next = await fetch(cancelled.origin + "/write", { method: "POST", body: "next" });
+    assert.equal(await next.text(), "saved");
+    assert.equal(readFileSync(cancelled.writes, "utf8"), "next\n");
+    assert.deepEqual(cancelled.phases, [extensionPreparationTimeoutMs, extensionPreparationTimeoutMs, extensionHttpTimeoutMs]);
+  } finally { await cancelled.close(); }
+});
 
 for (const processBackend of [false, true]) test(`HTTP ${processBackend ? "process" : "module"}: scheduled work, WebSocket and continuous receiver obey lifecycle boundaries`, { timeout: 45_000 }, async () => {
   const id = processBackend ? "process-work" : "module-work", projectDir = join(root, id), packagePath = join(processBackend ? process.env.PINORY_HOME! : projectDir, ".pi/apps", id);

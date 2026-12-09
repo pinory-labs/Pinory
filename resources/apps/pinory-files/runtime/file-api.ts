@@ -114,7 +114,8 @@ async function routeFileApi(options: FileApiOptions): Promise<boolean> {
       const page=listProjectDirectory(project.path, directoryPath, {
         cursor: url.searchParams.get('cursor') ?? undefined,
         limit: readIntegerQuery(url, "limit"),
-        showHidden: url.searchParams.get("showHidden") === "1"
+        showHidden: url.searchParams.get("showHidden") === "1",
+        directoriesOnly: url.searchParams.get("foldersOnly") === "1"
       });
       const grants=await capabilities([{path:page.path},...page.entries]);
       const [referencedPage, ...referencedEntries] = await references([page, ...page.entries]);

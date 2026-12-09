@@ -28,7 +28,9 @@ export async function readAuthStatus(options: { timeoutMs?: number; onRetry?: ()
       if (!response.ok) throw new AuthStatusHttpError(response.status);
       const status = await response.json() as AuthStatus | null;
       if (!status || status.required !== true || typeof status.authenticated !== "boolean"
-        || typeof status.initialized !== "boolean" || typeof status.setupCodeRequired !== "boolean") {
+        || typeof status.initialized !== "boolean" || typeof status.setupCodeRequired !== "boolean"
+        || status.authenticated && (typeof status.user?.userId !== "string" || !status.user.userId
+          || typeof status.session?.id !== "string" || !status.session.id)) {
         throw new Error("服务器返回了无效的认证状态，请重试。");
       }
       return status;

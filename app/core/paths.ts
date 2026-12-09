@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import { pathKey } from "./path-utils.ts";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveRuntimeInstallation, resolveRuntimeLayout, resolveVersionedRuntimeDirectory } from "../../resources/extension-runtime/runtime-environment.mjs";
@@ -14,7 +12,7 @@ export const appDir = join(projectRoot, "app");
 export const buildDir = join(projectRoot, "build");
 const runningCompiledServer = !relative(buildDir, currentFile).startsWith("..") && relative(buildDir, currentFile) !== currentFile;
 export const windowsJobDir = join(runningCompiledServer ? buildDir : join(appDir, "core"), "security", "windows-job");
-export const docsDir = join(projectRoot, "docs");
+export const docsDir = join(projectRoot, "docs", "public");
 export const docsReadmeFile = join(docsDir, "README.md");
 export const resourcesDir = join(projectRoot, "resources");
 export const systemModelsFile = join(resourcesDir, "models.json");
@@ -45,11 +43,6 @@ export function projectSessionTrashDir(projectDir: string, id?: string): string 
 export function projectPiDir(projectDir: string): string { return join(resolve(projectDir), ".pi"); }
 export function projectPinoryDir(projectDir: string): string { return join(projectPiDir(projectDir), "pinory"); }
 export function projectSecurityDir(projectDir: string): string { return join(projectPinoryDir(projectDir), "security"); }
-export function projectMcpPlanDir(projectDir: string): string { return join(projectPinoryDir(projectDir), "mcp-plans", currentProjectAgent(projectDir)?.agentId ?? "project"); }
-export function mcpPlanFileForCwd(projectDir: string): string {
-  const hash = createHash("sha1").update(pathKey(projectDir)).digest("hex").slice(0, 16);
-  return join(projectMcpPlanDir(projectDir), `${hash}.json`);
-}
 export function projectMediaTaskFile(projectDir: string): string { return join(projectPinoryDir(projectDir), "media-tasks.json"); }
 export function projectPlatformActivityFile(projectDir: string): string { return join(projectPinoryDir(projectDir), "platform-activity.json"); }
 export function projectPlatformRemindersFile(projectDir: string): string { return join(projectPinoryDir(projectDir), "platform-reminders.json"); }

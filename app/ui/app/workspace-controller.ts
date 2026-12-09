@@ -1,6 +1,5 @@
 import { cloneConfig, sameJsonObject, setNestedConfigValue } from "./extension-config-values.ts";
 import { computed,configure,observable,observableRef,runInAction } from 'mobx';
-import { resolveFileLink } from "../../../resources/extension-runtime/file-links";
 import type { ActivityItem,AppLaunch,AppOpenTarget } from "../../../resources/extension-runtime/platform-contract";
 import { redactMcpValue } from "../../core/mcp-security";
 import { agentAllowsCapability } from "../../shared/agents.ts";
@@ -12,13 +11,15 @@ import type { ContextPruningStats } from "../../shared/context-pruning";
 import { executionModes,type ExecutionMode } from "../../shared/execution-mode.ts";
 import type { ExtensionUninstallRequest } from "../../shared/extension-uninstall";
 import { ownerPasswordMinLength } from "../../shared/identity.ts";
-import { estimateBase64DecodedBytes,mediaInputDefaultMaxDecodeBytes } from "../../shared/media-policy";
+import { displayModelError,displayModelProvider } from "../../shared/model-display.ts";
 import { providerProfiles } from "../../shared/provider-profiles";
 import { parseTurnPlanResult,turnPlanToolName } from "../../shared/turn-plan";
-import { defaultUiTheme,type UiTheme as ThemeDefinition,type UiThemeSource } from "../../shared/ui-theme";
 import { AgentAppNavigation } from "./agent-app-navigation.ts";
 import { pendingToolActivity,transitionAgentPhase,type AgentPhase } from "./agent-phase";
-import { AgentWorkspaceController } from "./agent-workspace-controller.ts";
+import { currentInterfaceText, type InterfaceNotice } from "./interface-messages";
+import { currentInterfaceLanguage } from "./interface-language";
+import { presentApps, presentResource } from "./extension-display";
+import { AgentWorkspaceController, type AgentSettingsTarget } from "./agent-workspace-controller.ts";
 import { currentLaunchId,requestAppBack,setLaunchDialog } from "./app-platform";
 import { AppWorkspaceController } from './app-workspace-controller';
 import { AssistantLiveBlocks } from "./assistant-live-blocks";
@@ -26,6 +27,7 @@ import { assistantOutputStatus } from "./assistant-output-status";
 import { uploadPreparedAttachment } from "./attachment-upload";
 import { readAuthStatus,type AuthStatus } from "./auth-status";
 import { createClientId } from "./client-id";
+import { mutateAgentSession } from "./agent-session-mutation";
 import { writeClipboardText } from "./clipboard";
 import { cloneComposerDraft,hasComposerDraft,mergeRejectedComposerDraft,type ComposerDraftSnapshot } from "./composer-draft";
 import { shouldExpandComposer } from "./composer-layout";
@@ -33,14 +35,15 @@ import { thinkingLevels } from "./constants";
 import { ConversationEventsController } from "./conversation-events-controller.ts";
 import { createConversationScroll } from './conversation-scroll';
 import { assistantSnapshotIdentity,buildAssistantRenderProjection,buildConversationTurnProjection,formatTurnDuration,isSettledMessagePageReady,persistedUserEntryId,projectLiveAssistant,reconcileConversationTurnKeys,unpersistedUserClientMessageIds,type AssistantRenderProjection,type ConversationTurnMeta } from "./conversation-turn";
-import type { ConversationBlockView,ConversationItemView,ConversationMessageView } from "./conversation-view";
+import { userMessageBlockViews, type ConversationBlockView, type ConversationItemView, type ConversationMessageView } from "./conversation-view";
 import { conversationPartPageSize,fullConversationPartBudget,fullyRenderedRecentTurnCount,idsOutsideRecentTurns,selectRecentConversationTurns } from "./conversation-window";
 import { mergeConfigPanelPatch,type ExtensionConfigField as PluginSchemaField } from "./extension-config";
 import { refreshExtensionDrafts,type ExtensionDraft } from "./extension-drafts";
 import { ExtensionSettingsController } from "./extension-settings-controller.ts";
 import { readLocalStorage } from "./local-storage";
 import { isImageMediaPath,isVideoMediaPath } from "./markdown-media";
-import { mediaProjectRelativePath,resolveMediaUrl } from "./media-url";
+import { attachmentFileReference,attachmentImageUrl,chatImageUrl,mediaProjectRelativePath,resolveMediaUrl } from "./media-url";
+import { chatFileLink } from "./chat-file-link";
 import type { ClientTurnIds } from "./message-flow";
 import { activeMediaTasks,appendRuntimeMessageToList,applyMessagePageToList,createClientTurnIds as createMessageFlowClientTurnIds,filterResolvedPendingMessages,hasMatchingPendingMessage as hasMatchingPendingMessageInQueue,hasMatchingRealMessageFrom as hasMatchingRealMessageFromList,mediaTaskCustomType,mergeDisplayAndPendingMessages,mergeToolResultMediaBlocks,messageKey } from "./message-flow";
 import { createMobileAppNavigation } from "./mobile-app-navigation";
@@ -48,6 +51,7 @@ import { capabilityManagerTabs } from "./model-capabilities";
 import { attachPromptModelSelection,reconcileRuntimeModelSelection,snapshotPromptModelSelection,type PromptModelSelection } from "./model-selection";
 import { createModelSettingsController } from './model-settings-controller';
 import { observeLayout } from "./observe-layout";
+import { WorkspaceActivity } from "./workspace-activity";
 import { notifyPermissionChange } from "./permission-changes";
 import { ProjectRequests } from "./project-requests";
 import { stripPromptMetadataBlocks } from "./prompt-metadata";
@@ -62,25 +66,24 @@ import { contextPruningTitle,writeSessionContextPruningPreference as persistSess
 import { createSettingsPageNavigation } from "./settings-page-navigation";
 import { assistantSpeechText as extractAssistantSpeechText } from "./speech-text";
 import { StreamingTextProjection } from "./streaming-text-projection";
-import { applyDocumentTheme,persistThemePreference,readThemePreference } from "./theme-preference";
 import { estimateTokenBreakdown } from "./token-breakdown";
 import { assistantConversationPartCount,assistantFinalReplyBlocks,buildAssistantTurnProcessLayout,collaborationActivity,displayToolActivityName,groupAssistantDisplayBlocks,shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems,toolActivityPreview,toolActivityStatus,type AssistantDisplayItem,type AssistantProcessViewEntry,type AssistantTurnProcessLayout,type ToolActivityItem,type ToolActivityState } from "./tool-activity";
-import type { AgentHealth,AgentState,AppDefinition,Attachment,BootstrapData,CapabilityItem,ChatMessage,ChatMessageBlock,ChatMessageContent,ChatMessageUsage,ConfigSummary,DialogKey,ForkMessage,GitReviewSummary,McpServerConfig,MessagePage,Model,PreparedCapability,Project,ProjectFile,PromptFile,ResourceImportKind,ResourceImportPreview,ResourceImportScope,ResourceItem,Session,SessionStats,SessionTreeNode,SettingsPageKey,SkillItem,ThinkingLevelId,ThinkingLevelMap,ToolEntry,TopPanelKey } from "./types";
-import { hasDraggedFiles,prepareAttachmentFileForUpload,readAttachmentUploadError,readFileAsBase64 } from './workspace-attachments';
+import { externalBotActivity, toolResultState } from "./tool-activity";
+import type { AgentHealth,AgentState,AppDefinition,Attachment,BootstrapData,CapabilityItem,ChatMessage,ChatMessageBlock,ChatMessageContent,ChatMessageUsage,ConfigSummary,DialogKey,ForkMessage,TurnReviewSummary,McpServerConfig,MessagePage,Model,PreparedCapability,Project,ProjectFile,PromptFile,ResourceImportKind,ResourceImportPreview,ResourceImportScope,ResourceItem,Session,SessionStats,SessionTreeNode,SettingsPageKey,SkillItem,ThinkingLevelId,ThinkingLevelMap,ToolEntry,TopPanelKey } from "./types";
+import { hasDraggedFiles,openAttachmentPicker,readAttachmentUploadError } from './workspace-attachments';
 import { downloadBlob,readDownloadFileName } from './workspace-downloads';
 import { createCapabilityModelPatternOptions,createModelPatternOptions,pluginConfigGroups,pluginFieldRoot,pluginModelOptionsForField,pluginSchemaFields } from './workspace-extension-fields';
 import { WorkspaceLifecycle } from './workspace-lifecycle';
-import { basenameForDisplay,blocksToMessageText,capabilityDisplayPrefix,clampImageViewerZoom,codeBlockId,codeBlockLanguage,contentToMessageBlocks,createDisplayBlocks,displayPromptFileBlocks,escapeXmlAttribute,extractRecentMediaReferencesFromText,formatAttachmentForPrompt,formatEventTime,isAssistantAbortMessage,isRecord,isTextMessageBlock,isThinkingLevelId,mediaReferencePathForBlock,messageDisplayBlocks,messageImageMimeType,messageImageSrc,messageVideoSrc,normalizeEventMessage,normalizeLiveAssistantBlocks,normalizeModelInput,normalizeToolEntries,readInlineAttachmentTextSnippet,stripMediaUrlSuffix,unescapeXmlAttribute } from './workspace-message-format';
+import { basenameForDisplay,blocksToMessageText,capabilityDisplayPrefix,clampImageViewerZoom,codeBlockId,codeBlockLanguage,contentToMessageBlocks,createDisplayBlocks,displayPromptFileBlocks,extractRecentMediaReferencesFromText,formatAttachmentsForPrompt,formatEventTime,isAssistantAbortMessage,isRecord,isTextMessageBlock,isThinkingLevelId,mediaReferencePathForBlock,messageDisplayBlocks,messageImageMimeType,messageImageSrc,messageVideoSrc,normalizeEventMessage,normalizeLiveAssistantBlocks,normalizeModelInput,normalizeToolEntries,promptImageReferencePaths,readInlineAttachmentTextSnippet,stripMediaUrlSuffix } from './workspace-message-format';
 import { activeProjectStorageKey,clampNumber,formatBytes,readStoredNumber,storeActiveProjectId } from './workspace-preferences';
 import { buildActivePath,flattenBranchRows } from './workspace-session-tree';
-import { type ExecutableCapabilityKind,type ImageMessageBlock,type ImageViewerState,type PluginTransactionSummary,type PreparedPromptImage,type PreparedPromptImageReference,type PreparedPromptMessage,type ProjectDeleteMode,type PromptImageReferenceMatch,type RecentMediaReference,type RuntimeEventPayload,type SendThinkingLevelId,type SendThinkingLevelOption,type StreamAction,type StreamingState,type ToolCallMessageBlock,type TurnPlanView,type VoiceControlsHandle } from './workspace-types';
+import { type ExecutableCapabilityKind,type ImageMessageBlock,type ImageViewerState,type PluginTransactionSummary,type PreparedPromptMessage,type ProjectDeleteMode,type RecentMediaReference,type RuntimeEventPayload,type SendThinkingLevelId,type SendThinkingLevelOption,type StreamAction,type StreamingState,type ToolCallMessageBlock,type TurnPlanView,type VoiceControlsHandle } from './workspace-types';
 import { composeView,computedFields,readFields,stateFields } from './workspace-view';
 
 configure({ enforceActions: 'never' });
 
 const maxComposerCapabilities = 8;
 
-const preparedPromptImageMaxBytes = 10 * 1024 * 1024;
 
 
 
@@ -110,18 +113,13 @@ function eventStreamUrl(sessionId: string, projectId?: string, afterSeq = 0, str
   return apiUrl(`/api/agent/${encodeURIComponent(sessionId)}/events${params}${agentId ? `&agentId=${encodeURIComponent(agentId)}` : ""}${uiClientId ? `&uiClientId=${encodeURIComponent(uiClientId)}` : ""}`, projectId);
 }
 
-const thinkingLevelDescriptions: Record<string, string> = {
-  off: "关闭",
-  minimal: "极低",
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "极高",
-  max: "最高"
-};
-
-export function createWorkspaceController(props: {initialAuthStatus:AuthStatus}) {
+export function createWorkspaceController(props: {
+  initialAuthStatus: AuthStatus;
+  settingsShareWorkspace?: (narrow: boolean) => boolean;
+}) {
 const lifecycle = new WorkspaceLifecycle();
+const activity = new WorkspaceActivity();
+lifecycle.cleanup(() => activity.dispose());
 const uiClientId = createClientId();
 const sessionViewKey = (sessionId: string, projectId = workspace.activeProjectId, agentId = agentWorkspace.activeId) => `${projectId}:${agentId}:${sessionId}`;
 const fetch: typeof globalThis.fetch = (input, init) => {
@@ -179,7 +177,7 @@ fileOpenError: ("") as string,
 failedDocument: (undefined) as import("../../shared/apps").AppDocumentOpen | undefined,
 isImmersiveAppMenuOpen: (false) as boolean,
 projectFiles: ([]) as ProjectFile[],
-gitReviewSummary: (null) as GitReviewSummary | null,
+gitReviewSummary: (null) as TurnReviewSummary | null,
 isGitReviewLoading: (false) as boolean,
 gitReviewError: ("") as string,
 forkMessages: ([]) as ForkMessage[],
@@ -192,6 +190,7 @@ promptFiles: ([]) as PromptFile[],
 configSummary: (null) as ConfigSummary | null,
 tools: ([]) as ToolEntry[],
 activeModelId: ("") as string,
+projectDefaultModelId: ("") as string,
 sendModelId: ("") as string,
 activeThinkingLevel: ("off") as ThinkingLevelId,
 sendThinkingLevel: ("auto") as SendThinkingLevelId,
@@ -227,20 +226,12 @@ isStandaloneMode: (readStandaloneMode()),
 isSidebarVisible: (true) as boolean,
 isSidebarDrawerOpen: (false) as boolean,
 isRightPanelVisible: (false) as boolean,
-rightPanelTab: ("review") as RightPanelTab,
+rightPanelTab: ("") as RightPanelTab,
+reviewTabDismissed: false,
 sidebarWidth: (readStoredNumber("pinory.sidebarWidth", 260)),
 rightPanelWidth: (readStoredNumber("pinory.rightPanelWidth", 320)),
 activeColumnResize: (null) as "sidebar" | "right" | null,
-isDarkMode: (readThemePreference() === "dark"),
-uiTheme: (defaultUiTheme as ThemeDefinition),
-uiThemeGlobalId: ("default") as string,
-uiThemeProjectId: (null) as string | null,
-uiThemeGlobalCatalog: ([]) as Array<ThemeDefinition & { source: UiThemeSource }>,
-uiThemeProjectCatalog: ([]) as Array<ThemeDefinition & { source: UiThemeSource }>,
-uiThemeLoading: (false) as boolean,
-uiThemeSaving: (false) as boolean,
-uiThemeError: ("") as string,
-uiThemeRevision: (0),
+isDarkMode: false,
 settingsSaveError: ("") as string,
 activeTopPanel: (null) as TopPanelKey | null,
 isModelDropdownOpen: (false) as boolean,
@@ -345,7 +336,7 @@ lastDraftCompositionEndAt: (0),
 agentHealth: (null) as AgentHealth | null
 }, {streamState: observableRef,eventSource: observableRef,messageList: observableRef,messageContent: observableRef});
 const modelController = createModelSettingsController({lifecycle,workspace,canEditGlobalModels:()=>canEditGlobalModels.get(),canLeaveSettingsPage,loadModels,loadRuntimeState,loadConfigSummary,wait});
-const {modelSettings, isChatModelConfigDirty, isCapabilityModelConfigDirty, cancelModelProviderNavigation, isThinkingLevelAvailable, loadModelsConfig, resetModelSettingsDrafts, openCapabilityModelManager, activeCapabilityKind, isExecutableCapabilityKind, setCapabilityToolEnabled, saveCapabilityModels, setCapabilityDefaultModel, visibleProviderTreeItems, modelConfigReadOnly, selectedModelProviderSource, standaloneCapabilityNodes, defaultChatModelOptions, filteredFetchedProviderModels, selectedModelConnection, selectedModelCapabilityState, selectedModelAvailability, activeChatProviderKey, activeCapabilityGroup, activeCapabilityLabel, activeCapabilityDescription, selectedCapabilityModel, providerSupportsChat, capabilityProviderOptions, capabilityQuickItems, modelSaveFeedback, selectedProviderAuth, modelAuthProviderId, modelAuthEvents, selectedModelDraft, selectedModelInputCounting, selectedModelUsesOpenAICompat, selectedModelUsesOpenAICompletions, selectedModelThinkingSummary, selectedFetchedModelCount, selectedProviderDisplayName, addManualModel, changeModelConfigScope, providerCapabilityNodes, matchesModelFilter, selectProviderCapability, handleAddProviderCapability, openModelDefaults, selectFilteredFetchedModels, applyFetchedModelSelection, catalogStatusLabel, capabilityConnection, capabilityStateLabel, resetChatConnection, resetCapabilityConnection, capabilityTimeoutSeconds, isCapabilityToolEnabled, handleCapabilityToolEnabledChange, applyProviderProfile, capabilityProtocolRecommendation, capabilityProtocolTitle, changeCapabilityProtocol, capabilityProvider, capabilityVisibleProtocolOptions, capabilityFetchedModels, showCapabilityModelPicker, hideCapabilityModelPickerSoon, openChatModelManager, selectChatProviderTreeItem, startNewProviderDraft, selectCapabilityModel, confirmModelProviderNavigation, startModelOAuthLogin, submitModelAuthPrompt, logoutModelOAuth, fetchProviderModels, saveModelProvider, deleteModelProvider, setFetchedModelSelected, handleThinkingLevelModeChange, handleThinkingLevelValueInput, selectModelDraft, removeManualModel, testSelectedModel, addCapabilityModel, removeCapabilityModel, handleCapabilityProviderChange, resetCapabilityModelDetails, fetchCapabilityModels, capabilityFetchKey, capabilityModelKey, capabilityModelTitle, thinkingLevelMode, thinkingLevelValue}=modelController;
+const {modelSettings, isChatModelConfigDirty, isCapabilityModelConfigDirty, cancelModelProviderNavigation, isThinkingLevelAvailable, loadModelsConfig, resetModelSettingsDrafts, openCapabilityModelManager, activeCapabilityKind, isExecutableCapabilityKind, setCapabilityToolEnabled, saveCapabilityModels, setCapabilityDefaultModel, visibleProviderTreeItems, modelConfigReadOnly, selectedModelProviderSource, standaloneCapabilityNodes, defaultChatModelOptions, filteredFetchedProviderModels, selectedModelConnection, selectedModelCapabilityState, selectedModelAvailability, activeChatProviderKey, activeCapabilityGroup, activeCapabilityLabel, activeCapabilityDescription, selectedCapabilityModel, providerSupportsChat, capabilityProviderOptions, capabilityQuickItems, modelSaveFeedback, selectedProviderAuth, modelAuthProviderId, modelAuthEvents, selectedModelDraft, selectedModelInputCounting, selectedModelUsesOpenAICompat, selectedModelUsesOpenAICompletions, selectedModelThinkingSummary, selectedFetchedModelCount, selectedProviderDisplayName, addManualModel, changeModelConfigScope, providerCapabilityNodes, matchesModelFilter, selectProviderCapability, handleAddProviderCapability, openModelDefaults, selectFilteredFetchedModels, applyFetchedModelSelection, catalogModelType, editModelType, saveTypedModels, catalogStatusLabel, capabilityConnection, capabilityStateLabel, resetChatConnection, resetCapabilityConnection, capabilityTimeoutSeconds, isCapabilityToolEnabled, handleCapabilityToolEnabledChange, applyProviderProfile, capabilityProtocolRecommendation, capabilityProtocolTitle, changeCapabilityProtocol, capabilityProvider, capabilityVisibleProtocolOptions, capabilityFetchedModels, showCapabilityModelPicker, hideCapabilityModelPickerSoon, openChatModelManager, selectChatProviderTreeItem, startNewProviderDraft, selectCapabilityModel, confirmModelProviderNavigation, startModelOAuthLogin, submitModelAuthPrompt, logoutModelOAuth, fetchProviderModels, saveModelProvider, deleteModelProvider, setFetchedModelSelected, handleThinkingLevelModeChange, handleThinkingLevelValueInput, selectModelDraft, removeManualModel, testSelectedModel, addCapabilityModel, removeCapabilityModel, handleCapabilityProviderChange, resetCapabilityModelDetails, fetchCapabilityModels, capabilityFetchKey, capabilityModelKey, capabilityModelTitle, thinkingLevelMode, thinkingLevelValue}=modelController;
 const identity = observable({
 authStatus: (props.initialAuthStatus) as AuthStatus | null,
 isAuthChecking: (!props.initialAuthStatus),
@@ -360,6 +351,11 @@ lifecycle.react(()=>workspace.activeProjectId, projectRequests.setProject, false
 lifecycle.cleanup(projectRequests.dispose);
 const isExclusiveApp = launchOptions.exclusive;
 const exclusiveAgentPanel = launchOptions.agentPanel;
+const previews=createDocumentPreviews(fetch);
+lifecycle.cleanup(previews.reset);
+lifecycle.react(()=>JSON.stringify([workspace.activeProjectId,identity.authStatus?.session?.id,identity.authStatus?.authenticated]),()=>{
+  previews.reset(); resetSessionReviewTab();
+},false);
 const appWorkspace = new AppWorkspaceController({
       projectId: workspace.activeProjectId,
       onCatalogLoaded: previous => {
@@ -378,11 +374,13 @@ const appWorkspace = new AppWorkspaceController({
         }
       },
       onActivate: () => {
+        previews.workspace="";
         // An open App owns the main workspace. Keep its chat companion in the
         // right column on desktop, while mobile continues to use the App's
         // own immersive navigation.
         workspace.isChatDrawerOpen = !workspace.isMobileLayout && (!isExclusiveApp || exclusiveAgentPanel);
         workspace.rightPanelTab = "chat";
+        previews.auxiliary = "";
         workspace.isRightPanelVisible = false;
         if (workspace.isMobileLayout) closeSidebarDrawer();
         else {
@@ -392,8 +390,14 @@ const appWorkspace = new AppWorkspaceController({
         }
       },
       onEmpty: () => {
-        workspace.isChatDrawerOpen = false;
-        workspace.isRightPanelVisible = false;
+        if(!previews.workspace){
+          const remaining=previews.tabs.filter(tab=>tab.placement==="workspace").at(-1);
+          if(remaining)previews.focus(remaining.id);
+        }
+        if(!previews.workspace){
+          workspace.isChatDrawerOpen = false;
+          if(!previews.auxiliary)workspace.isRightPanelVisible = false;
+        }
         if (workspace.isMobileLayout) {
           workspace.isSidebarDrawerOpen = false;
           if (!conversation.messages.length && conversation.activeSessionId && !conversation.isBlankSession) {
@@ -402,21 +406,40 @@ const appWorkspace = new AppWorkspaceController({
         } else workspace.isSidebarVisible = true;
       },
     }, fetch, (input, init) => globalThis.fetch(input, init));
-const appWorkspaceState = observable({snapshot: appWorkspace.getSnapshot()}, {snapshot:observableRef});
-lifecycle.cleanup(appWorkspace.subscribe(() => runInAction(() => { appWorkspaceState.snapshot = appWorkspace.getSnapshot(); })));
+const rawAppSnapshot = observable.box(appWorkspace.getSnapshot(),{deep:false});
+lifecycle.cleanup(appWorkspace.subscribe(() => runInAction(() => { rawAppSnapshot.set(appWorkspace.getSnapshot()); })));
+const presentedApps = computed(() => presentApps(rawAppSnapshot.get(), currentInterfaceLanguage()));
+const appWorkspaceState = { get snapshot() { return presentedApps.get(); } };
 lifecycle.cleanup(appWorkspace.dispose);
 const { loadApps, setMobileDisplayMode, openApp: openWorkspaceApp, navigateApp: navigateWorkspaceApp, deliverFile: deliverWorkspaceFile, changeAppView, showAppDetails, closeApp } = appWorkspace;
-lifecycle.react(() => workspace.activeProjectId, appWorkspace.setProject, false);
+lifecycle.react(() => workspace.activeProjectId, projectId => {
+  appWorkspace.setProject(projectId);
+  void appWorkspace.loadApps(projectId);
+}, false);
 const fileAssociationsDirty = computed(() => JSON.stringify(workspace.fileAssociations) !== JSON.stringify(workspace.savedFileAssociations));
+lifecycle.react(() => workspace.activeProjectId, () => {
+      workspace.fileAssociations = {};
+      workspace.savedFileAssociations = {};
+      workspace.fileAssociationCandidates = {};
+      workspace.fileAssociationsLoaded = false;
+      workspace.fileAssociationsError = "";
+      applicationSettingsInitialized = false;
+      if (workspace.activeSettingsPage === "applications" && workspace.activeProjectId) {
+        applicationSettingsInitialized = true;
+        void loadFileAssociationSettings();
+      }
+    }, false);
 async function loadFileAssociationSettings() {
+      const request = projectRequests.begin("loadFileAssociationSettings");
       workspace.fileAssociationsLoaded = false;
       workspace.fileAssociationsError = "";
       try {
-        const response = await fetch("/api/file-associations?" + new URLSearchParams({ projectId: workspace.activeProjectId }), { signal: AbortSignal.timeout(20_000) });
+        const response = await fetch("/api/file-associations?" + new URLSearchParams({ projectId: request.projectId }), { signal: AbortSignal.timeout(20_000) });
         const data = await response.json();
+        if (!request.current()) return;
         if (!response.ok) throw new Error(data.error ?? "无法读取默认打开方式");
         workspace.fileAssociations = { ...data.associations }; workspace.savedFileAssociations = { ...data.associations }; workspace.fileAssociationCandidates = data.candidates ?? {}; workspace.fileAssociationsLoaded = true;
-      } catch (error) { workspace.fileAssociationsError = String(error); }
+      } catch (error) { if (request.current()) workspace.fileAssociationsError = String(error); }
     }
 function removeFileAssociation(type: string) { delete workspace.fileAssociations[type]; }
 function associationApps(type: string) {
@@ -454,22 +477,37 @@ async function openChatFile(href: string) {
       const project = activeProject.get();
       if (!project) return;
       workspace.fileOpenError = ""; workspace.failedDocument = undefined;
-      const link = resolveFileLink(href, project.path);
-      if (link.kind !== "file") { if (link.kind === "invalid") workspace.fileOpenError = link.message; return; }
-      const projectId = project.id;
+      const link = chatFileLink(href, project.path, project.executionMode);
+      if (link.kind !== "file") {
+        if (link.kind === "outside-project") workspace.fileOpenError = currentInterfaceText()("chatFileOutsideProject");
+        else if (link.kind === "invalid") workspace.fileOpenError = link.message;
+        return;
+      }
+      return openChatFileReference(project.id,link);
+    }
+async function openChatFileReference(projectId:string, link:{path:string;scope:"project"|"native";fragment?:string;line?:number;siteEntry?:string}) {
+      workspace.fileOpenError = ""; workspace.failedDocument = undefined;
       try {
-        const response = await fetch("/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId, path: link.path }), { signal: AbortSignal.timeout(20_000) });
+        const response = await fetch("/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId, path: link.path, scope: link.scope }), { signal: AbortSignal.timeout(20_000) });
+        if (response.status === 404) throw new Error(currentInterfaceText()("chatFileMissing"));
         const file = await response.json();
-        if (!response.ok) throw new Error(file.error ?? "无法打开文件");
-        if (projectId === workspace.activeProjectId) await openDocument({ ...file, fragment: link.fragment, line: link.line });
+        if (!response.ok) throw new Error(file.error ?? currentInterfaceText()("chatFileMissing"));
+        if (projectId !== workspace.activeProjectId) return;
+        if (file.type === "file" && isImageMediaPath(file.path) && file.mimeType.startsWith("image/")
+          && !file.targets.some((target: { key: string }) => target.key === file.defaultKey)) {
+          const src = attachmentImageUrl(projectId, file.path, link.scope);
+          openImageViewer({ src, downloadUrl: src, name: file.name, path: file.path, size: file.size, mimeType: file.mimeType });
+        } else await openDocument({ ...file, fragment: link.fragment, line: link.line, siteEntry:link.siteEntry, intent:"preview" });
       } catch (error) { if (projectId === workspace.activeProjectId) workspace.fileOpenError = error instanceof Error ? error.message : String(error); }
     }
-async function openDocument(file: import("../../shared/apps").AppDocumentOpen, signal = AbortSignal.timeout(120_000)) {
+async function openDocument(file: import("../../shared/apps").AppDocumentOpen, signal = AbortSignal.timeout(120_000), ownPreviewKey?:string) {
       const projectId = workspace.activeProjectId;
       if (!projectId) throw new Error("请先选择项目");
       if (!appWorkspaceState.snapshot.apps.length) await loadApps(projectId);
       signal.throwIfAborted();
-      let key = !file.chooseApp && file.targets.some(target => target.key === file.defaultKey) ? file.defaultKey : undefined;
+      const preferred=ownPreviewKey ?? file.defaultKey;
+      let key = !file.chooseApp && file.targets.some(target => target.key === preferred) ? preferred : undefined;
+      if(ownPreviewKey && !key)throw new Error(currentInterfaceText()("previewUnsupported"));
       let remember = false;
       if (!key) {
         const requestId = createClientId();
@@ -487,14 +525,24 @@ async function openDocument(file: import("../../shared/apps").AppDocumentOpen, s
       const target = appWorkspaceState.snapshot.apps.find(app => app.key === key && app.enabled && app.available);
       if (!target) throw new Error("目标应用已不可用，请重新选择打开方式");
       if (isExclusiveApp && target.key !== appWorkspaceState.snapshot.activeAppTab?.definition.key) throw new Error("请在普通工作区中使用其它应用打开文件。");
-      try { await deliverFile(target, "document:" + createClientId(), signal, { path: file.path, type: file.type, fragment: file.fragment, line: file.line }); }
+      try {
+        if (!isExclusiveApp && file.intent==="preview" && !/^pinory-(?:data|share):\/\//i.test(file.path) && appPreviewsFile(target,file)) {
+          if(inlineSettingsOpen() && !await closeSettingsPage())return {cancelled:true};
+          signal.throwIfAborted();if(projectId!==workspace.activeProjectId)throw new Error("Project changed");
+          previews.open(projectId,key,file,file.placement??target.preview!.placement,target.preview!.icon);
+        } else await deliverFile(target, "document:" + createClientId(), signal, { path: file.path, type: file.type, fragment: file.fragment, line: file.line });
+      }
       catch (error) { if (projectId === workspace.activeProjectId) { workspace.failedDocument = file; workspace.fileOpenError = error instanceof Error ? error.message : String(error); } throw error; }
       if (remember && projectId === workspace.activeProjectId) {
         try {
-          const response = await fetch("/api/file-associations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ patch: { [file.associationType]: key } }) });
+          const response = await fetch("/api/file-associations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, patch: { [file.associationType]: key } }) });
           const data = await response.json();
           if (!response.ok) throw new Error(data.error ?? "保存失败");
-        } catch (error) { workspace.fileOpenError = "文件已打开，但默认打开方式保存失败：" + String(error); }
+          if (projectId === workspace.activeProjectId) {
+            applicationSettingsInitialized = false;
+            if (workspace.activeSettingsPage === "applications" && !fileAssociationsDirty.get()) void loadFileAssociationSettings();
+          }
+        } catch (error) { if (projectId === workspace.activeProjectId) workspace.fileOpenError = "文件已打开，但默认打开方式保存失败：" + String(error); }
       }
       return { cancelled: false, targetKey: key };
     }
@@ -506,6 +554,7 @@ const activeAppDisplayMode = computed(() => {
       const tab = appWorkspaceState.snapshot.activeAppTab;
       if (!workspace.isMobilePlatform || !tab) return "inline" as const;
       if (isExclusiveApp) return "fullscreen" as const;
+      if (previews.workspace || (previews.auxiliary && workspace.isRightPanelVisible)) return "inline" as const;
       return tab.mobileDisplayMode ?? (tab.definition.presentation?.mobile === "mobile-immersive" ? "fullscreen" as const : "inline" as const);
     });
 const isMobileAppImmersive = computed(() => workspace.isMobilePlatform && activeAppDisplayMode.get() === "fullscreen"
@@ -656,8 +705,9 @@ let secretConfirmationTimer: number | null = null;
 let secretConfirmationPollBusy = false;
 let secretApprovalRevision = 0;
 let secretApprovalNoticeTimer: number | null = null;
-const secretApprovalPluginLabel = computed(() => extensionSettings.resources.find((resource) => resource.pluginId === workspace.secretApprovalRequest?.pluginId)?.manifest?.name ?? workspace.secretApprovalRequest?.pluginId ?? "插件");
-const canEditGlobalSettings = computed(() => workspace.configSummary?.executionMode === "host-unrestricted");
+const secretApprovalPluginLabel = computed(() => extensionResources.get().find((resource) => resource.pluginId === workspace.secretApprovalRequest?.pluginId)?.manifest?.name ?? workspace.secretApprovalRequest?.pluginId ?? "插件");
+const canManageHost = computed(() => identity.authStatus?.user?.provider === "local-owner");
+const canEditGlobalSettings = computed(() => canManageHost.get() && workspace.configSummary?.executionMode === "host-unrestricted");
 const canEditGlobalModels = computed(() => canEditGlobalSettings.get());
 const canManageProjects = computed(() => agentWorkspace.shellPolicy.projectNavigation === "local-picker" && workspace.configSummary?.executionMode === "host-unrestricted");
 
@@ -673,10 +723,10 @@ lifecycle.react(()=>workspace.activeProjectId, () => {
       workspace.executionPolicyDirty = false;
       executionPolicyRevision++;
     }, false);
-const hasWorkspacePage = computed(() => Boolean(appWorkspaceState.snapshot.activeAppTab || workspace.activeSettingsPage));
-const settingsReturnLabel = computed(() => appWorkspaceState.snapshot.activeAppTab ? `返回${appWorkspaceState.snapshot.activeAppTab.definition.label}` : "返回聊天");
+const hasWorkspaceContent = computed(() => Boolean(appWorkspaceState.snapshot.activeAppTab || previews.workspace));
+const hasWorkspacePage = computed(() => hasWorkspaceContent.get() || Boolean(workspace.activeSettingsPage));
+const settingsReturnLabel = computed(() => appWorkspaceState.snapshot.activeAppTab?.definition.label);
 const settingsPageBusy = computed(() => isPreferencesPage(workspace.activeSettingsPage) ? workspace.isSavingExecutionPolicy || agentWorkspace.saving || agentWorkspace.loading
-      : workspace.activeSettingsPage === "appearance" ? workspace.uiThemeLoading || workspace.uiThemeSaving
       : workspace.activeSettingsPage === "modelManager" ? modelSettings.isSavingModelProvider || modelSettings.isSavingCapabilityModels || modelSettings.isDeletingModelProvider
       : workspace.activeSettingsPage === "skillManager" && (extensionSettings.isSavingExtensions || extensionSettings.appAvailabilityBusy || extensionSettings.isApplyingResourceImport));
 const settingsPageDirty = computed(() => workspace.activeSettingsPage === "agent" ? promptSettingsDirty.get()
@@ -737,7 +787,7 @@ let composerModelSelectionRevision = 0;
 let contextLoadRevision = 0;
 
 let compactionOperation: { sessionId: string; viewRevision: number; cancelled: boolean } | null = null;
-let gitReviewRequestSeq = 0;
+let turnReviewRequest: { key: string; promise: Promise<void>; controller: AbortController } | undefined;
 
 
 
@@ -829,7 +879,7 @@ const latestAssistantSpeech = computed(() => {
     });
 const activeSpeechKey = computed(() => workspace.voiceController?.activeSpeechKey ?? "");
 const selectedSkill = computed(() => extensionSettings.skills.find((skill) => skill.filePath === extensionSettings.selectedSkillPath) ?? extensionSettings.skills[0] ?? null);
-const extensionResources = computed(() => extensionSettings.resources.filter((resource) => resource.type === "extension"));
+const extensionResources = computed(() => extensionSettings.resources.filter((resource) => resource.type === "extension").map(r=>presentResource(r,currentInterfaceLanguage())));
 const hasExtensionDraftChanges = computed(() =>
       extensionSettings.extensionPanelNeedsReload || extensionResources.get().some((resource) => extensionDraftChanged(resource))
     );
@@ -839,8 +889,8 @@ const selectedExtensionConfig = computed(() => {
       const draft = selectedExtensionDraft.get();
       return draft?.config ?? {};
     });
-const selectedExtensionFields = computed(() => selectedExtension.get() ? pluginSchemaFields(selectedExtension.get(), selectedExtensionConfig.get()) : []);
-const extensionConfigGroups = computed(() => selectedExtension.get() ? pluginConfigGroups(selectedExtension.get(), selectedExtensionFields.get()) : []);
+const selectedExtensionFields = computed(() => selectedExtension.get() ? pluginSchemaFields(selectedExtension.get(), selectedExtensionConfig.get(), currentInterfaceLanguage()) : []);
+const extensionConfigGroups = computed(() => selectedExtension.get() ? pluginConfigGroups(selectedExtension.get(), selectedExtensionFields.get(), currentInterfaceLanguage()) : []);
 const activeExtensionConfigGroupId = computed(() => {
       if (extensionConfigGroups.get().length < 2) return "";
       return extensionConfigGroups.get().some((group) => group.id === extensionSettings.extensionConfigGroupId)
@@ -869,8 +919,9 @@ const branchEmptyText = computed(() => {
       if (branchRows.get().length === 0) return "当前会话没有分支";
       return "";
     });
+const projectSessionsDirectory = computed(() => workspace.sessions.filter((session) => session.projectId === workspace.activeProjectId));
 const visibleSessions = computed(() => {
-      const projectSessions = workspace.sessions.filter((session) => session.projectId === workspace.activeProjectId);
+      const projectSessions = projectSessionsDirectory.get();
       const result: Session[] = [];
       const collapsedDepths: number[] = [];
 
@@ -887,12 +938,19 @@ const visibleSessions = computed(() => {
 
       return result;
     });
-const activeModel = computed(() => modelSettings.models.find((model) => model.id === workspace.activeModelId) ?? modelSettings.models[0] ?? fallbackModel);
-const sendModel = computed(() => modelSettings.models.find((model) => model.id === workspace.sendModelId) ?? modelSettings.models[0] ?? fallbackModel);
+const projectDefaultModel = computed(() => modelSettings.models.find(model => model.id === workspace.projectDefaultModelId));
+const agentDefaultModel = computed(() => {
+      const preference = agentWorkspace.active?.model;
+      return preference?.mode === "select"
+        ? modelSettings.models.find(model => model.provider === preference.provider && model.modelId === preference.modelId)
+        : projectDefaultModel.get();
+    });
+const sendModel = computed(() => modelSettings.models.find(model => model.id === workspace.sendModelId) ?? agentDefaultModel.get() ?? fallbackModel);
+const activeModel = computed(() => modelSettings.models.find(model => model.id === workspace.activeModelId) ?? sendModel.get());
 const routedModelLabel = computed(() => {
       const routed = conversation.agentState?.routedModel?.model;
       return routed?.id && conversation.agentState?.model?.id === sendModel.get().modelId
-        ? `${routed.provider ?? ''} / ${routed.name || routed.id}` : '';
+        ? `${displayModelProvider(routed.provider ?? '')} / ${routed.name || routed.id}` : '';
     });
 const pluginModelOptions = computed(() => createModelPatternOptions(modelSettings.models));
 const pluginCapabilityModelOptions = computed(() => createCapabilityModelPatternOptions(modelSettings.capabilityModelDrafts));
@@ -918,7 +976,7 @@ const activeBackgroundMediaTaskIds = computed(() => new Set(
       activeBackgroundMediaTasks.get().map((task) => task.taskId)
     ));
 const activeBackgroundMediaTaskLabel = computed(() => (
-      activeBackgroundMediaTask.get()?.kind === "video" ? "视频后台生成中" : "图片后台生成中"
+      activeBackgroundMediaTask.get()?.kind === "video" ? "videoGeneratingInBackground" as const : "imageGeneratingInBackground" as const
     ));
 const toolResultsByCallId = computed(() => {
       const results = new Map<string, ChatMessage>();
@@ -1123,15 +1181,14 @@ const streamElapsedSeconds = computed(() => {
       if (!conversation.isStreaming || conversation.streamStartedAt === null) return 0;
       return Math.max(0, Math.floor((Date.now() - conversation.streamStartedAt) / 1000));
     });
-const liveStreamStatusLabel = computed(() => {
+const liveStreamStatusLabel = computed((): InterfaceNotice => {
       conversation.streamStatsUpdatedAt;
-      if (conversation.agentPhase?.kind === "running_tools" || conversation.agentPhase?.kind === "retrying") return phaseLabel(conversation.agentPhase).replace(/\.\.\.$/, "");
+      if (conversation.agentPhase?.kind === "running_tools" || conversation.agentPhase?.kind === "retrying") return phaseNotice(conversation.agentPhase);
       const message = visibleStreamingMessage.get();
       const blocks = message ? assistantOrderedBlocks(message) : [];
       const lastBlock = blocks.at(-1);
       const outputStatus = assistantOutputStatus(lastBlock?.type, blocks.some((block) => block.type === "text" && block.text.trim().length > 0));
-      if (outputStatus) return outputStatus;
-      return phaseLabel(conversation.agentPhase).replace(/\.\.\.$/, "");
+      return outputStatus ? { key: outputStatus } : phaseNotice(conversation.agentPhase);
     });
 const turnPlanCompletedCount = computed(() => conversation.turnPlan?.items.filter((item) => (
       item.status === "completed" || item.status === "cancelled"
@@ -1143,23 +1200,25 @@ const turnPlanProgressLabel = computed(() => {
 const turnPlanCurrentLabel = computed(() => {
       const plan = conversation.turnPlan;
       if (!plan) return "";
-      if (plan.finished) return plan.items.every((item) => item.status === "completed") ? "已完成" : "本轮已结束";
       return plan.items.find((item) => item.status === "in_progress")?.title
         ?? plan.items.find((item) => item.status === "pending")?.title
-        ?? "正在收尾";
+        ?? "";
     });
 const availableThinkingLevels = computed(() => {
       if (!sendModel.get().reasoning) return thinkingLevels.filter((level) => level.id === "off");
       return thinkingLevels.filter((level) => isThinkingLevelAvailable(sendModel.get().thinkingLevelMap, level.id));
     });
-const availableSendThinkingLevels = computed<SendThinkingLevelOption[]>(() => [
-      { id: "auto" as const, label: "自动", description: "沿用默认设置" },
-      ...availableThinkingLevels.get().map((level) => ({
+const availableSendThinkingLevels = computed<SendThinkingLevelOption[]>(() => {
+      const text = currentInterfaceText();
+      const levels = availableThinkingLevels.get();
+      const singleEnabledLevel = levels.filter(item => item.id !== "off").length === 1;
+      return [{ id: "auto" as const, label: text("automatic"), description: text("thinkingInherit") },
+      ...levels.map((level) => ({
         id: level.id,
-        label: availableThinkingLevels.get().filter(item => item.id !== "off").length === 1 && level.id !== "off" ? "开启" : level.label,
-        description: availableThinkingLevels.get().filter(item => item.id !== "off").length === 1 && level.id !== "off" ? "启用模型思考" : thinkingLevelDescriptions[level.id] ?? level.label
-      }))
-    ]);
+        label: text(singleEnabledLevel && level.id !== "off" ? "thinkingOn" : level.labelKey),
+        description: singleEnabledLevel && level.id !== "off" ? text("thinkingEnable") : ""
+      }))];
+    });
 
 
 
@@ -1229,26 +1288,17 @@ const selectedCapabilityButtonLabel = computed(() => {
       return `${conversation.selectedCapabilities.length} 个能力`;
     });
 const rightExtensionPanels = computed(() => {
-      return collectRightExtensionPanels(extensionSettings.resources, appWorkspaceState.snapshot.apps);
+      return collectRightExtensionPanels(extensionResources.get(), appWorkspaceState.snapshot.apps);
     });
 const activeRightExtensionPanel = computed<RightExtensionPanel | null>(() => {
       const tab = activeRightPanelTab(workspace.rightPanelTab, rightExtensionPanels.get());
       if (tab === "chat" || tab === "review") return null;
       return rightExtensionPanels.get().find((panel) => panel.key === tab) ?? null;
     });
-const gitReviewChangeCount = computed(() => {
-      const turnCount = workspace.gitReviewSummary?.turn?.files.length ?? 0;
-      if (turnCount > 0) return turnCount;
-      return workspace.gitReviewSummary?.repository ? workspace.gitReviewSummary.files.length : 0;
-    });
-const gitReviewAdditions = computed(() => {
-      const turn = workspace.gitReviewSummary?.turn;
-      return turn && turn.files.length > 0 ? turn.additions : workspace.gitReviewSummary?.additions ?? 0;
-    });
-const gitReviewDeletions = computed(() => {
-      const turn = workspace.gitReviewSummary?.turn;
-      return turn && turn.files.length > 0 ? turn.deletions : workspace.gitReviewSummary?.deletions ?? 0;
-    });
+const gitReviewChangeCount = computed(() => !conversation.isBlankSession && workspace.gitReviewSummary?.sessionId === conversation.activeSessionId
+  ? workspace.gitReviewSummary?.files.length ?? 0 : 0);
+const gitReviewAdditions = computed(() => workspace.gitReviewSummary?.additions ?? 0);
+const gitReviewDeletions = computed(() => workspace.gitReviewSummary?.deletions ?? 0);
 const extensionPanelSourceUrl = computed(() => {
       const panel = activeRightExtensionPanel.get();
       if (!panel || !workspace.activeProjectId || !conversation.activeSessionId || conversation.isBlankSession) return "";
@@ -1279,7 +1329,7 @@ const imageViewerMeta = computed(() => {
     });
 const isSidebarOpen = computed(() => !isExclusiveApp && (workspace.isMobileLayout ? workspace.isSidebarDrawerOpen : workspace.isSidebarVisible));
 const isSidebarBackdropVisible = computed(() => !isExclusiveApp && workspace.isMobileLayout && workspace.isSidebarDrawerOpen);
-const isRightPanelBackdropVisible = computed(() => !workspace.activeSettingsPage && (workspace.isMobileLayout || (appWorkspaceState.snapshot.activeAppTab && isAppDrawerMode.get())) && workspace.isRightPanelVisible);
+const isRightPanelBackdropVisible = computed(() => !workspace.activeSettingsPage && (workspace.isMobileLayout || (hasWorkspaceContent.get() && isAppDrawerMode.get())) && workspace.isRightPanelVisible);
 const isComposerPopoverOpen = computed(() =>
         workspace.isModelDropdownOpen ||
         workspace.isThinkingDropdownOpen ||
@@ -1293,7 +1343,7 @@ const workspaceStyle = computed(() => {
         };
       }
       if (workspace.activeSettingsPage) return { gridTemplateColumns: workspace.isSidebarVisible ? `${workspace.sidebarWidth}px 6px minmax(0, 1fr)` : "minmax(0, 1fr)" };
-      if (appWorkspaceState.snapshot.activeAppTab) {
+      if (hasWorkspaceContent.get()) {
         if (isAppDrawerMode.get() || (!workspace.isChatDrawerOpen && !workspace.isRightPanelVisible)) return { gridTemplateColumns: workspace.isSidebarVisible ? `${workspace.sidebarWidth}px 6px minmax(0, 1fr)` : "minmax(0, 1fr)" };
         if (workspace.isSidebarVisible) {
           return {
@@ -1324,13 +1374,11 @@ const workspaceStyle = computed(() => {
       };
     });
 const thinkingLabel = computed(
-      () => workspace.sendThinkingLevel === "auto"
-        ? "自动"
-        : availableSendThinkingLevels.get().find((level) => level.id === workspace.sendThinkingLevel)?.label ?? "中"
+      () => availableSendThinkingLevels.get().find((level) => level.id === workspace.sendThinkingLevel)?.label
+        ?? currentInterfaceText()("thinkingMedium")
     );
-const sidebarToggleTitle = computed(() => (isSidebarOpen.get() ? "隐藏侧边栏" : "显示侧边栏"));
-const rightPanelToggleTitle = computed(() => ((workspace.isRightPanelVisible || (appWorkspaceState.snapshot.activeAppTab && workspace.isChatDrawerOpen)) ? "隐藏右侧栏" : "显示右侧栏"));
-const themeToggleTitle = computed(() => (workspace.isDarkMode ? "切换日间模式" : "切换夜间模式"));
+const sidebarToggleLabelKey = computed(() => isSidebarOpen.get() ? "hideSidebar" : "showSidebar");
+const rightPanelToggleLabelKey = computed(() => (workspace.isRightPanelVisible || (hasWorkspaceContent.get() && workspace.isChatDrawerOpen)) ? "hideRightPanel" : "showRightPanel");
 const isAppDrawerMode = computed(() => workspace.isMobileLayout || (workspace.isMobilePlatform && isMobileAppImmersive.get())
       || workspace.workspaceWidth - (workspace.isSidebarVisible ? workspace.sidebarWidth + 6 : 0) - workspace.rightPanelWidth - 6 < 400);
 const selectedApp = computed(() => appWorkspaceState.snapshot.apps.find(item => item.key === extensionSettings.selectedAppKey) ?? appWorkspaceState.snapshot.apps[0] ?? null);
@@ -1339,7 +1387,7 @@ const selectedAppConfig = computed(() => {
       if (!app) return {};
       return appDraft(app).config;
     });
-const selectedAppFields = computed(() => selectedApp.get() ? pluginSchemaFields({ manifest: selectedApp.get() }, selectedAppConfig.get()) : []);
+const selectedAppFields = computed(() => selectedApp.get() ? pluginSchemaFields({ manifest: selectedApp.get() }, selectedAppConfig.get(), currentInterfaceLanguage()) : []);
 const visibleAppFields = computed(() => selectedAppFields.get().filter(field => extensionSettings.appAdvancedOpen || !field.advanced));
 const hiddenAppFieldCount = computed(() => selectedAppFields.get().filter(field => field.advanced).length);
 const hasAppDraftChanges = computed(() => extensionSettings.appPanelNeedsReload || appWorkspaceState.snapshot.apps.some(app => appDraftChanged(app)));
@@ -1354,7 +1402,7 @@ function appDraft(app: AppDefinition): ExtensionDraft {
 function resetAppDrafts() {
       extensionSettings.appDrafts = {};
       for (const app of appWorkspaceState.snapshot.apps) extensionSettings.appDrafts[app.packageId] = appDraft(app);
-      extensionSettings.appPanelNeedsReload = false; extensionSettings.appSaveStatus = "";
+      extensionSettings.appPanelNeedsReload = false; extensionSettings.appSaveStatus = undefined;
     }
 function appDraftChanged(app: AppDefinition) {
       const draft = extensionSettings.appDrafts[app.packageId];
@@ -1367,19 +1415,19 @@ function appBackgroundEnabled(app: AppDefinition) { return appDraft(app).backgro
 function toggleAppBackground(app: AppDefinition) {
       const draft = appDraft(app);
       extensionSettings.appDrafts = { ...extensionSettings.appDrafts, [app.packageId]: { ...draft, backgroundEnabled: !draft.backgroundEnabled } };
-      extensionSettings.appSaveStatus = "待保存";
+      extensionSettings.appSaveStatus = { key: "pendingSave" };
     }
 function toggleAppEnabled(app: AppDefinition) {
       const draft = appDraft(app);
       extensionSettings.appDrafts = { ...extensionSettings.appDrafts, [app.packageId]: { ...draft, enabled: !draft.enabled } };
-      extensionSettings.appSaveStatus = "待保存并重载";
+      extensionSettings.appSaveStatus = { key: "pendingSaveAndReload" };
     }
 function updateAppConfigFieldValue(field: PluginSchemaField, value: unknown) {
       const app = selectedApp.get();
       if (!app) return;
       const draft = appDraft(app);
       extensionSettings.appDrafts = { ...extensionSettings.appDrafts, [app.packageId]: { ...draft, config: setNestedConfigValue(draft.config, field.path, value) } };
-      extensionSettings.appSaveStatus = "待保存并重载";
+      extensionSettings.appSaveStatus = { key: "pendingSaveAndReload" };
     }
 function uninstallApp(app: AppDefinition) {
       const projectId = workspace.activeProjectId;
@@ -1411,8 +1459,8 @@ async function saveAppChanges() {
         if (projectId !== workspace.activeProjectId) return;
         resetAppDrafts();
         await loadSkills();
-        extensionSettings.appSaveStatus = "已保存并重载";
-      } catch (error) { if (projectId === workspace.activeProjectId) extensionSettings.appSaveStatus = `保存失败：${error instanceof Error ? error.message : String(error)}`; }
+        extensionSettings.appSaveStatus = { key: "savedAndReloaded", tone: "success" };
+      } catch (error) { if (projectId === workspace.activeProjectId) extensionSettings.appSaveStatus = { key: "saveFailedDetails", tone: "error", args: { detail: error instanceof Error ? error.message : String(error) } }; }
       finally { extensionSettings.appAvailabilityBusy = false; }
     }
 function selectExtensionTab(tab: "apps" | "plugins" | "skills") {
@@ -1420,6 +1468,7 @@ function selectExtensionTab(tab: "apps" | "plugins" | "skills") {
       extensionSettings.extensionDetailTab = "settings";
       extensionSettings.skillAddMode = false;
       extensionSettings.skillPluginMode = tab === "plugins";
+      if (tab === "skills" && workspace.activeProjectId && !extensionSettings.skills.length) void loadSkills();
     }
 function selectApp(app: AppDefinition) {
       extensionSettings.selectedAppKey = app.key;
@@ -1430,16 +1479,20 @@ function selectApp(app: AppDefinition) {
 function closeChatDrawer() {
       workspace.isChatDrawerOpen = false;
     }
-const topbarStats = computed(() => [
-      { label: "消息", value: formatStat(reportedSessionStats.get().totalMessages) },
-      { label: "输入", value: formatStat(reportedSessionStats.get().tokens.input) },
-      { label: "输出", value: formatStat(reportedSessionStats.get().tokens.output) },
+const topbarStats = computed(() => {
+      const text = currentInterfaceText();
+      const stats = reportedSessionStats.get();
+      return [
+      { label: text("statMessages"), value: formatStat(stats.totalMessages) },
+      { label: text("tokenInput"), value: formatStat(stats.tokens.input) },
+      { label: text("tokenOutput"), value: formatStat(stats.tokens.output) },
       {
-        label: "缓存命中率",
-        value: formatCacheRate({ ...reportedSessionStats.get().tokens, cacheStatus: reportedSessionStats.get().cacheStatus, cacheCoverage: reportedSessionStats.get().cacheCoverage })
+        label: text("statCacheHitRate"),
+        value: formatCacheRate({ ...stats.tokens, cacheStatus: stats.cacheStatus, cacheCoverage: stats.cacheCoverage })
       },
-      { label: "上下文", value: formatContextPercent(currentSessionContextPercent.get()) }
-    ]);
+      { label: text("statContext"), value: formatContextPercent(currentSessionContextPercent.get()) }
+      ];
+    });
 const tokenBreakdown = computed(() => estimateTokenBreakdown({
       systemPrompt: conversation.systemPrompt,
       messages: conversation.messages,
@@ -1447,29 +1500,32 @@ const tokenBreakdown = computed(() => estimateTokenBreakdown({
     }));
 const tokenBreakdownRows = computed(() => {
       const breakdown = tokenBreakdown.get();
+      const text = currentInterfaceText();
+      const missing = reportedSessionStats.get().cacheCoverage?.missing;
       return [
-        { label: "系统提示词", value: formatStat(breakdown.systemPrompt) },
+        { label: text("systemPrompt"), value: formatStat(breakdown.systemPrompt) },
         { label: "Skill", value: formatStat(breakdown.skills) },
-        { label: "工具 Schema", value: formatStat(breakdown.toolSchemas) },
-        { label: "最近历史", value: formatStat(breakdown.recentHistory) },
-        { label: "工具结果", value: formatStat(breakdown.toolResults) },
-        { label: "思考内容", value: formatStat(breakdown.thinking) },
-        { label: "附件", value: formatStat(breakdown.attachments) },
-        { label: "合计", value: formatStat(breakdown.total) },
-        ...(reportedSessionStats.get().cacheCoverage?.missing ? [{ label: "缓存统计缺失", value: `${reportedSessionStats.get().cacheCoverage!.missing} 次（命中率仅统计已报告用量）` }] : [])
+        { label: text("statToolSchemas"), value: formatStat(breakdown.toolSchemas) },
+        { label: text("statRecentHistory"), value: formatStat(breakdown.recentHistory) },
+        { label: text("statToolResults"), value: formatStat(breakdown.toolResults) },
+        { label: text("statThinking"), value: formatStat(breakdown.thinking) },
+        { label: text("statAttachments"), value: formatStat(breakdown.attachments) },
+        { label: text("statTotal"), value: formatStat(breakdown.total) },
+        ...(missing ? [{ label: text("statCacheMissing"), value: text("statCacheMissingHint", { count: missing }) }] : [])
       ];
     });
 const modelSetupHint = computed(() => {
       if (modelSettings.models.length > 0) return "";
       const providers = modelSettings.modelsConfig?.providers ?? [];
-      if (providers.length === 0) return "还没有配置模型供应商。先添加 provider、API 地址、API Key 和模型 ID。";
+      const text = currentInterfaceText();
+      if (providers.length === 0) return text("noProvidersConfiguredHint");
       const unresolvedEnvKeys = providers
         .map((provider) => provider.apiKey.trim())
         .filter((apiKey) => apiKey.startsWith("$"));
       if (unresolvedEnvKeys.length > 0) {
-        return `models.json 已配置供应商，但环境变量 ${Array.from(new Set(unresolvedEnvKeys)).join("、")} 当前没有解析到真实值。可以设置环境变量，或直接在这里保存真实 API Key。`;
+        return text("modelEnvKeysUnresolved", { names: Array.from(new Set(unresolvedEnvKeys)).join(", ") });
       }
-      return "models.json 已配置供应商，但 PiAgent 仍判断没有可用授权。检查 API Key、authHeader 和 provider 名称后保存并重载。";
+      return text("modelProviderAuthMissing");
     });
 
 
@@ -1681,15 +1737,16 @@ async function loadBootstrap() {
           intendedLaunch = value;
           workspace.intendedAppLaunch = value;
         }
-        const requestedProjectId = intendedLaunch?.projectId ?? readLocalStorage(activeProjectStorageKey);
+        const linkedProject = new URLSearchParams(window.location.search).get("projectId") || undefined;
+        const requestedProjectId = intendedLaunch?.projectId ?? linkedProject ?? readLocalStorage(activeProjectStorageKey);
         const rememberedAgent = intendedLaunch?.agentId ?? (requestedProjectId ? readLocalStorage(`pinory.agent.${requestedProjectId}`) : null);
         const bootstrapUrl = requestedProjectId
           ? `/api/bootstrap?projectId=${encodeURIComponent(requestedProjectId)}${rememberedAgent ? `&agentId=${encodeURIComponent(rememberedAgent)}` : ""}`
           : "/api/bootstrap";
         let response = await fetch(bootstrapUrl, { signal: AbortSignal.timeout(30_000) });
         if (response.status === 404 && requestedProjectId && !intendedLaunch) {
-          response = await fetch(`/api/bootstrap?projectId=${encodeURIComponent(requestedProjectId)}`, { signal: AbortSignal.timeout(30_000) });
-          if (response.status === 404) response = await fetch("/api/bootstrap", { signal: AbortSignal.timeout(30_000) });
+          if (rememberedAgent) response = await fetch(`/api/bootstrap?projectId=${encodeURIComponent(requestedProjectId)}`, { signal: AbortSignal.timeout(30_000) });
+          if (response.status === 404 && !linkedProject) response = await fetch("/api/bootstrap", { signal: AbortSignal.timeout(30_000) });
         }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as BootstrapData;
@@ -1709,8 +1766,8 @@ async function loadBootstrap() {
         const catalog = loadApps(initialProjectId);
         // Menus and Apps do not depend on the selected conversation. Start
         // their requests before reading history or preparing an Agent runtime.
-        const menus = Promise.allSettled([loadResources(), loadSkills(), loadConfigSummary(), loadPromptFiles()]);
-        const composer = Promise.allSettled([loadModels(), loadModelsConfig()]);
+        const menus = Promise.allSettled([loadResources(), loadConfigSummary(), loadPromptFiles()]);
+        const composer = Promise.allSettled([loadModels(), loadModelsConfig(false)]);
         if (intendedLaunch) {
           if (!bootstrapMatchesProject) {
             const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(initialProjectId)}`);
@@ -1732,7 +1789,6 @@ async function loadBootstrap() {
         void menus;
         void composer;
         void loadRuntimeState().then(() => loadTools()).catch(() => {});
-        if (bootstrapMatchesProject) void refreshGitReview(initialProjectId);
       } catch (error) {
         workspace.notice = `初始化失败：${error instanceof Error ? error.message : String(error)}`;
         if (currentLaunchId()) workspace.appLaunchError = workspace.notice;
@@ -1755,7 +1811,6 @@ async function loadInitialProjectDetails(projectId: string, bootstrapMatchesProj
 async function loadProjectDetails(projectId: string, backgroundMessages = false) {
       if (!projectId) return;
       const requestViewRevision = runtimeViewRevision;
-      void refreshGitReview(projectId);
       const filesPromise = loadProjectFiles(projectId);
       const targetSession = await loadProjectSessions(projectId, false);
       if (runtimeViewRevision !== requestViewRevision || workspace.activeProjectId !== projectId) return;
@@ -1768,46 +1823,40 @@ async function loadProjectDetails(projectId: string, backgroundMessages = false)
       }
       await filesPromise;
     }
-async function refreshGitReview(projectId = workspace.activeProjectId, sessionId = conversation.activeSessionId) {
-      const request = ++gitReviewRequestSeq;
-      if (!projectId) {
-        workspace.gitReviewSummary = null;
-        workspace.gitReviewError = "";
-        return;
-      }
-      workspace.isGitReviewLoading = true;
-      workspace.gitReviewError = "";
+function refreshGitReview() {
+  const projectId = workspace.activeProjectId, agentId = agentWorkspace.activeId;
+  const sessionId = conversation.isBlankSession ? "" : conversation.activeSessionId;
+  const key = sessionViewKey(sessionId, projectId, agentId);
+  if (turnReviewRequest?.key === key) return turnReviewRequest.promise;
+  turnReviewRequest?.controller.abort();
+  if (workspace.gitReviewSummary?.sessionId !== sessionId || !sessionId) workspace.gitReviewSummary = null;
+  workspace.gitReviewError = "";
+  workspace.isGitReviewLoading = Boolean(projectId && agentId && sessionId);
+  if (!workspace.isGitReviewLoading) { turnReviewRequest = undefined; return; }
+  const controller = new AbortController();
+  const current = () => !controller.signal.aborted && key === sessionViewKey(conversation.activeSessionId);
+  const params = new URLSearchParams({ projectId, agentId, sessionId });
+  const promise = (async () => {
       try {
-        const params = new URLSearchParams({ projectId });
-        if (sessionId) params.set("sessionId", sessionId);
-        const response = await fetch(`/api/review?${params.toString()}`);
-        const data = await response.json() as GitReviewSummary & { error?: string };
+        const response = await fetch(`/api/review?${params}`, { signal: controller.signal });
+        const data = await response.json() as TurnReviewSummary;
         if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-        if (request === gitReviewRequestSeq && projectId === workspace.activeProjectId && sessionId === conversation.activeSessionId) {
-          workspace.gitReviewSummary = data;
-        }
+        if (current()) workspace.gitReviewSummary = data;
       } catch (error) {
-        if (request === gitReviewRequestSeq && projectId === workspace.activeProjectId && sessionId === conversation.activeSessionId) {
+        if (current()) {
           workspace.gitReviewSummary = null;
           workspace.gitReviewError = error instanceof Error ? error.message : String(error);
         }
       } finally {
-        if (request === gitReviewRequestSeq) workspace.isGitReviewLoading = false;
-      }
-    }
-function updateGitReviewSummary(summary: GitReviewSummary) {
-      workspace.gitReviewSummary = {
-        ...summary,
-        turn: summary.turn ?? workspace.gitReviewSummary?.turn ?? {
-          sessionId: conversation.activeSessionId,
-          files: [],
-          additions: 0,
-          deletions: 0,
-          truncated: false
+        if (turnReviewRequest?.controller === controller) {
+          turnReviewRequest = undefined;
+          workspace.isGitReviewLoading = false;
         }
-      };
-      workspace.gitReviewError = "";
-    }
+      }
+  })();
+  turnReviewRequest = { key, promise, controller };
+  return promise;
+}
 async function loadProjectFiles(projectId: string, announce = false) {
       if (!projectId) return;
       workspace.isRefreshingFiles = true;
@@ -1858,7 +1907,7 @@ function clearRefreshFeedback() {
         workspace.refreshFeedbackTimer = null;
       }
     }
-async function loadProjectSessions(projectId: string, loadMessagesAfter = true): Promise<Session | undefined> {
+async function loadProjectSessions(projectId: string, loadMessagesAfter = true, activateSession = true): Promise<Session | undefined> {
       if (!projectId) return undefined;
       const requestViewRevision = runtimeViewRevision;
       const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(projectId)}`);
@@ -1867,6 +1916,7 @@ async function loadProjectSessions(projectId: string, loadMessagesAfter = true):
       if (runtimeViewRevision !== requestViewRevision || workspace.activeProjectId !== projectId) return undefined;
       const mergedSessions = mergeSessionLists(workspace.sessions, data.sessions, projectId);
       workspace.sessions = mergedSessions;
+      if (!activateSession) return mergedSessions[0];
       if (conversation.isBlankSession) {
         conversation.messages = [];
         resetMessageWindow();
@@ -2137,9 +2187,9 @@ function clearResolvedPendingMessages() {
       if (conversation.pendingMessages.length === 0) return;
       conversation.pendingMessages = filterResolvedPendingMessages(conversation.pendingMessages, conversation.messages);
     }
-function createPendingMessage(text: string, imageAttachments: Attachment[] = [], anchorKey?: string, clientIds?: ClientTurnIds): ChatMessage {
+function createPendingMessage(text: string, anchorKey?: string, clientIds?: ClientTurnIds): ChatMessage {
       const displayText = displayPromptFileBlocks(text);
-      const displayBlocks = createDisplayBlocks(displayText, imageAttachments);
+      const displayBlocks = createDisplayBlocks(text);
       const timestamp = new Date().toISOString();
       return {
         id: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -2165,9 +2215,9 @@ function markPendingMessageSent(id: string, time: string) {
         message.id === id ? { ...message, time } : message
       ));
     }
-function createLocalUserMessage(text: string, imageAttachments: Attachment[] = [], clientIds?: ClientTurnIds): ChatMessage {
+function createLocalUserMessage(text: string, clientIds?: ClientTurnIds): ChatMessage {
       const displayText = displayPromptFileBlocks(text);
-      const displayBlocks = createDisplayBlocks(displayText, imageAttachments);
+      const displayBlocks = createDisplayBlocks(text);
       const timestamp = new Date().toISOString();
       return {
         id: `local-user-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -2190,8 +2240,18 @@ function enterBlankSessionIfEmptyProject() {
       if (!workspace.activeProjectId || workspace.sessions.length > 0 || conversation.activeSessionId) return;
       enterBlankSession();
     }
+function resetComposerModelSelection() {
+      ++composerModelSelectionRevision;
+      pendingSessionComposerContext = null;
+      workspace.activeModelId = "";
+      workspace.sendModelId = "";
+      const preference = agentWorkspace.active?.model;
+      workspace.sendThinkingLevel = preference?.mode === "select"
+        ? (preference.thinking as SendThinkingLevelId | undefined) ?? "auto" : "auto";
+    }
 function enterBlankSession() {
       resetRuntimeView();
+      resetComposerModelSelection();
       conversation.isBlankSession = true;
       conversation.blankSessionId = createClientSessionId();
       conversation.activeSessionId = conversation.blankSessionId;
@@ -2486,20 +2546,20 @@ function toggleTurnPlanExpanded() {
       conversation.isTurnPlanExpanded = !conversation.isTurnPlanExpanded;
     }
 function turnPlanItemStateLabel(status: string) {
-      if (status === "completed") return "已完成";
-      if (status === "cancelled") return "已取消";
-      if (status === "in_progress") return "进行中";
-      return "待处理";
+      if (status === "completed") return "activityCompleted" as const;
+      if (status === "cancelled") return "cancelled" as const;
+      if (status === "in_progress") return "activityRunning" as const;
+      return "turnPlanPending" as const;
     }
-function phaseLabel(phase: AgentPhase) {
+function phaseNotice(phase: AgentPhase): InterfaceNotice {
       if (phase?.kind === "retrying") {
         conversation.streamStatsUpdatedAt;
         const seconds = Math.max(0, Math.ceil((phase.waitUntil - Date.now()) / 1000));
-        return `服务暂时不可用，${seconds > 0 ? `${seconds} 秒后` : "正在"}重试（${phase.attempt}/${phase.maxAttempts}）`;
+        return { key: seconds ? "modelRetryIn" : "modelRetryNow", args: { count: seconds, attempt: phase.attempt, maximum: phase.maxAttempts } };
       }
       if (phase?.kind === "running_tools") {
         conversation.streamStatsUpdatedAt;
-        const active = phase.tools[phase.tools.length - 1];
+        const active = phase.tools.at(-1);
         if (active) {
           const elapsed = Math.max(0, Math.floor((Date.now() - active.startedAt) / 1000));
           const progress = typeof active.progress === "number"
@@ -2508,31 +2568,27 @@ function phaseLabel(phase: AgentPhase) {
           const message = active.message && active.message !== "Running" && active.message !== "Cancelling"
             ? ` · ${active.message}`
             : "";
-          const status = active.status === "cancelling" ? "正在取消" : "正在运行";
-          return `${status} ${displayToolName(active.name)} · ${elapsed}s${progress}${message}`;
+          return { key: active.status === "cancelling" ? "cancellingTool" : "runningTool",
+            args: { tool: displayToolName(active.name), elapsed, details: progress + message } };
         }
-        const names = phase.tools.map((tool) => displayToolName(tool.name));
-        if (names.length === 0) return "正在运行工具...";
-        if (names.length === 1) return `正在运行 ${names[0]}...`;
-        if (names.length <= 3) return `正在运行 ${names.join("、")}...`;
-        return `正在运行 ${names.slice(0, 2).join("、")} 等 ${names.length} 个工具...`;
+        return { key: "runningTools" };
       }
       if (phase?.kind === "waiting_model") {
-        if (phase.stage === "payload_ready") return "请求已发送，等待模型响应...";
-        if (phase.stage === "response_headers") return "模型服务已接收请求，等待内容...";
-        if (phase.stage === "provider_first_event") return "模型正在准备回复...";
-        if (phase.stage === "first_thinking_delta") return "模型正在组织回复...";
-        if (phase.stage === "first_toolcall_delta") return "模型正在生成工具调用...";
-        return "等待模型回答...";
+        if (phase.stage === "payload_ready") return { key: "waitingForModelResponse" };
+        if (phase.stage === "response_headers") return { key: "waitingForModelContent" };
+        if (phase.stage === "provider_first_event") return { key: "modelPreparingReply" };
+        if (phase.stage === "first_thinking_delta") return { key: "modelOrganizingReply" };
+        if (phase.stage === "first_toolcall_delta") return { key: "modelGeneratingCall" };
+        return { key: "waitingForModelReply" };
       }
-      return "思考中...";
+      return { key: "thinkingInProgress" };
     }
 function formatMcpProgress(progress: number, total?: number) {
       if (typeof total === "number" && total > 0) return `${progress}/${total}`;
       return String(progress);
     }
 function displayToolName(name: string) {
-      return displayToolActivityName(name);
+      return displayToolActivityName(name, currentInterfaceText());
     }
 function toolResultForCall(toolCallId: string) {
       if (!toolCallId) return null;
@@ -2545,21 +2601,21 @@ function isToolCallBlockExpanded(message: ChatMessage, block: ToolCallMessageBlo
       return conversation.expandedToolMessageId === toolCallPanelId(message, block);
     }
 function toolCallTitle(block: ToolCallMessageBlock) {
-      return displayToolActivityName(block.toolName);
+      return displayToolName(block.toolName);
     }
 function toolCallPreview(block: ToolCallMessageBlock) {
       const result = toolResultForCall(block.toolCallId);
-      if (isActiveMediaTaskResult(result)) return "完成后自动继续";
+      if (isActiveMediaTaskResult(result)) return currentInterfaceText()("toolResumeAfterMedia");
       return toolActivityPreview(redactMcpValue(block.input));
     }
 function toolCallStatus(block: ToolCallMessageBlock) {
       const result = toolResultForCall(block.toolCallId);
-      if (isActiveMediaTaskResult(result)) return "后台生成中";
+      if (isActiveMediaTaskResult(result)) return currentInterfaceText()("toolMediaGenerating");
       if (!result) {
         conversation.streamStatsUpdatedAt;
-        return pendingToolActivity(conversation.agentPhase, block.toolCallId, conversation.isStreaming).status;
+        return pendingToolActivity(conversation.agentPhase, block.toolCallId, conversation.isStreaming, Date.now(), currentInterfaceText()).status;
       }
-      return toolActivityStatus(toolResultText(result), isToolMessageError(result));
+      return toolActivityStatus(toolResultText(result), isToolMessageError(result), currentInterfaceText());
     }
 function assistantDisplayItems(message: ChatMessage, settled = false): AssistantDisplayItem[] {
       const projection = assistantBlockProjection(message, settled);
@@ -2641,7 +2697,8 @@ function completedAssistantProcessLabel(message: ChatMessage): string {
         ? streamElapsedSeconds.get() * 1000
         : conversationTurnMeta(message)?.durationMs ?? conversation.completedTurnDurations[turnKey];
       const duration = formatTurnDuration(durationMs);
-      return duration ? `已处理 ${duration}` : "已处理";
+      const text = currentInterfaceText();
+      return duration ? text("turnProcessedDuration", { duration }) : text("turnProcessed");
     }
 function isAssistantProcessActive(message: ChatMessage, item: AssistantDisplayItem) {
       if (item.kind !== "processGroup" || !isStreamingConversationMessage(message)) return false;
@@ -2664,11 +2721,7 @@ function toolCallActivityState(block: ToolCallMessageBlock): ToolActivityState {
       const result = toolResultForCall(block.toolCallId);
       if (isActiveMediaTaskResult(result)) return "running";
       if (!result) return pendingToolActivity(conversation.agentPhase, block.toolCallId, conversation.isStreaming).state;
-      if (!isToolMessageError(result)) return "completed";
-      const text = toolResultText(result);
-      if (/MCP client timed out/i.test(text)) return "timedOut";
-      if (/MCP tool cancelled/i.test(text)) return "cancelled";
-      return "failed";
+      return toolResultState(toolResultText(result), isToolMessageError(result));
     }
 function toolActivityItems(message: ChatMessage, blocks: ToolCallMessageBlock[]): ToolActivityItem[] {
       return blocks.map((block) => {
@@ -2685,7 +2738,8 @@ function toolActivityItems(message: ChatMessage, blocks: ToolCallMessageBlock[])
           hasResult: result !== null,
           resultEmpty: result ? isToolResultEmpty(result) : false,
           expanded: isToolCallBlockExpanded(message, block),
-          collaboration: collaborationActivity(block, result ? toolResultText(result) : "")
+          collaboration: collaborationActivity(block, result ? toolResultText(result) : ""),
+          externalBot: externalBotActivity(block, result ? toolResultText(result) : "", workspace.activeProjectId),
         };
       });
     }
@@ -2694,10 +2748,15 @@ function isActiveMediaTaskResult(message: ChatMessage | null): boolean {
       return Boolean(taskId && activeBackgroundMediaTaskIds.get().has(taskId));
     }
 function conversationBlockView(message: ChatMessage, block: ChatMessageBlock, index: number): ConversationBlockView {
+      const project = activeProject.get();
+      const mediaUrl = block.type === "image" ? chatImageUrl(messageImageSrc(block, workspace.activeProjectId, project.path, project.executionMode))
+        : block.type === "video" ? messageVideoSrc(block, workspace.activeProjectId, project.path, project.executionMode) : "";
+      const href = !mediaUrl && block.type === "image" && block.source?.type === "url" && block.source.url;
+      const imagePath = block.type === "image" && block.source?.type === "url" && block.source.url;
       return {
-        block, index,
-        mediaUrl: block.type === "image" ? messageImageSrc(block, workspace.activeProjectId, activeProject.get().path)
-          : block.type === "video" ? messageVideoSrc(block, workspace.activeProjectId, activeProject.get().path) : "",
+        block, index, mediaUrl,
+        ...(imagePath && !/^(?:data:|blob:|\/api\/)/i.test(imagePath) ? { imageAlt: basenameForDisplay(stripMediaUrlSuffix(imagePath)) } : {}),
+        ...(href && chatFileLink(href, project.path, project.executionMode).kind === "file" ? { imageFileHref: href } : {}),
         referenceable: (block.type === "image" || block.type === "video") && canReferenceMediaBlock(block),
         language: block.type === "code" ? codeBlockLanguage(block) : "",
         copied: block.type === "code" && conversation.copiedCodeBlockId === codeBlockId(message, index)
@@ -2739,14 +2798,16 @@ const conversationMessageViews = computed<ConversationMessageView[]>(() => rende
       return {
         message: { ...message },
         className: ["message", ...Object.entries(flags).filter(([, enabled]) => enabled).map(([name]) => name)].join(" "),
-        blocks: message.role === "user" ? messageDisplayBlocks(message).map((block, index) => conversationBlockView(message, block, index)) : [],
+        blocks: message.role === "user"
+          ? userMessageBlockViews(messageDisplayBlocks(message).map((block, index) => conversationBlockView(message, block, index)))
+          : [],
         items: assistantItems,
         compact: isCompactMarker(message), compactText: isCompactMarker(message) ? compactMarkerText(message) : "",
         header: message.role === "tool" ? isToolMessageError(message) ? "工具失败" : "工具结果"
           : message.role === "system" ? systemMetaLabel(message) : shouldShowAssistantHeader(message) ? assistantTurnMetaLabel(message) : null,
         toolItems: message.role === "tool" ? toolMessageActivityItems(message) : [],
         completedProcess: completed ? { expanded: isCompletedAssistantProcessExpanded(message), label: completedAssistantProcessLabel(message) } : null,
-        error: isAssistantMessageError(message) ? { title: assistantErrorTitle(message), detail: message.errorMessage || "PiAgent 返回了错误，但没有提供错误详情。" } : null,
+        error: isAssistantMessageError(message) ? { title: assistantErrorTitle(message), detail: displayModelError(message.errorMessage || "PiAgent 返回了错误，但没有提供错误详情。") } : null,
         footer: message.role === "system" || shouldShowAssistantFooter(message) ? {
           label: message.role === "system" ? systemMetaLabel(message) : assistantTurnUsageLabel(message),
           speech: message.role === "assistant" && speechOutputAvailable.get() && Boolean(assistantSpeechText(message)),
@@ -2760,20 +2821,14 @@ const conversationMessageViews = computed<ConversationMessageView[]>(() => rende
     }));
 function toolMessageActivityItems(message: ChatMessage): ToolActivityItem[] {
       const status = toolMessageStatus(message);
-      const state: ToolActivityState = !isToolMessageError(message)
-        ? "completed"
-        : status === "超时"
-          ? "timedOut"
-          : status === "已取消"
-            ? "cancelled"
-            : "failed";
+      const state = toolResultState(message.text, isToolMessageError(message));
       const item: ToolActivityItem = {
         id: message.id,
-        title: message.toolName ? displayToolActivityName(message.toolName) : "工具执行",
+        title: message.toolName ? displayToolName(message.toolName) : currentInterfaceText()("toolExecution"),
         preview: toolMessagePreview(message),
         status,
         state,
-        input: "该工具结果没有对应的调用参数。",
+        input: currentInterfaceText()("toolWithoutArguments"),
         result: toolMessageOutput(message),
         hasResult: true,
         resultEmpty: isToolResultEmpty(message),
@@ -2827,8 +2882,9 @@ function limitToolPanelText(value: string) {
       return `${value.slice(0, maxToolPanelTextLength)}\n\n... 界面展示已截断，原始结果仍保存在会话记录中（共 ${value.length.toLocaleString()} 字符）。`;
     }
 async function loadModels() {
-      const projectId = workspace.activeProjectId, agentId = agentWorkspace.activeId;
-      const response = await fetch(`/api/models?projectId=${encodeURIComponent(workspace.activeProjectId)}`);
+      const projectId = workspace.activeProjectId;
+      const request = projectRequests.begin("loadModels");
+      const response = await fetch(`/api/models?projectId=${encodeURIComponent(projectId)}`);
       if (!response.ok) return;
       const data = (await response.json()) as {
         modelList?: Array<{
@@ -2852,37 +2908,27 @@ async function loadModels() {
         return {
           id: key,
           provider: model.provider,
-          providerLabel: model.providerDisplayName || model.provider,
+          providerLabel: displayModelProvider(model.provider, model.providerDisplayName),
           modelId: model.id,
           label: compactModelLabel(model.provider, model.name, model.id),
           api: "",
-          note: model.provider,
+          note: displayModelProvider(model.provider, model.providerDisplayName),
           reasoning,
           thinkingLevelMap,
           input: normalizeModelInput(model.input)
         };
       });
-      if (workspace.activeProjectId !== projectId || agentWorkspace.activeId !== agentId) return;
+      if (workspace.activeProjectId !== projectId || !request.current()) return;
       modelSettings.models = nextModels;
-      const defaultModelId = data.defaultModel
+      workspace.projectDefaultModelId = data.defaultModel
         ? `${data.defaultModel.provider}:${data.defaultModel.modelId}`
         : "";
-      if (!nextModels.some((model) => model.id === workspace.activeModelId)) {
-        workspace.activeModelId = nextModels.some((model) => model.id === defaultModelId)
-          ? defaultModelId
-          : nextModels[0]?.id ?? "";
-      }
-      if (!nextModels.some((model) => model.id === workspace.sendModelId)) {
-        workspace.sendModelId = workspace.activeModelId || defaultModelId || nextModels[0]?.id || "";
-      }
-      const preference = agentWorkspace.active?.model;
-      if (preference?.mode === "select" && (conversation.isBlankSession || !conversation.activeSessionId)) {
-        workspace.sendModelId = `${preference.provider}:${preference.modelId}`;
-        workspace.sendThinkingLevel = (preference.thinking as SendThinkingLevelId | undefined) ?? "auto";
-      }
       clampActiveThinkingLevel();
       clampSendThinkingLevel();
       restorePendingSessionComposerContext();
+    }
+async function refreshServiceModels() {
+      await Promise.allSettled([loadModels(), loadModelsConfig()]);
     }
 async function loadResources() {
       const request = projectRequests.begin("loadResources");
@@ -2890,12 +2936,12 @@ async function loadResources() {
       const projectId = workspace.activeProjectId;
       const response = await fetch(`/api/resources?projectId=${encodeURIComponent(projectId)}`);
       if (!response.ok) return;
-      const data = (await response.json()) as { resources?: ResourceItem[] };
+      const data = (await response.json()) as { resources?: ResourceItem[]; projectServiceStatus?: typeof extensionSettings.projectServiceStatus };
       if (!request.current()) return;
-      void loadApps(projectId);
       invalidateCapabilityCatalogCache();
       const previous = Object.fromEntries(extensionResources.get().map(resource => [resource.path, initialExtensionDraft(resource)]));
       extensionSettings.resources = data.resources ?? [];
+      extensionSettings.projectServiceStatus = data.projectServiceStatus;
       extensionSettings.extensionDrafts = refreshExtensionDrafts(previous,
         Object.fromEntries(extensionResources.get().map(resource => [resource.path, initialExtensionDraft(resource)])), extensionSettings.extensionDrafts);
       if (extensionResources.get().length === 0) {
@@ -3241,7 +3287,6 @@ function handlePiAgentEvent(event: Event, sessionId = conversation.activeSession
           appendLatestAgentEndMessage(data.messages, conversationEvents.messageId(sessionViewKey(sessionId), data.eventSeq));
           break;
         }
-          break;
         case "agent_settled": {
           const lifecycleKey = conversationEvents.lifecycle(sessionViewKey(sessionId)) ?? `${sessionId}:terminal`;
           if (!conversationEvents.finalize(sessionViewKey(sessionId), lifecycleKey)) break;
@@ -3256,7 +3301,7 @@ function handlePiAgentEvent(event: Event, sessionId = conversation.activeSession
           endStreamingDisplay();
           settleGenerationStop();
           void refreshRuntimeAfterAgentEnd(minimumMessageCount, fallbackMessages, sessionId, runtimeViewRevision);
-          if (workspace.isRightPanelVisible && workspace.rightPanelTab === "review") void refreshGitReview();
+          void refreshGitReview();
           break;
         }
         case "message_start":
@@ -3498,7 +3543,7 @@ async function selectRuntimeSession(sessionId: string, sessionFile?: string) {
       conversation.isBlankSession = false;
       conversation.blankSessionId = "";
       conversation.activeSessionId = sessionId;
-      pendingSessionComposerContext = null;
+      resetComposerModelSelection();
       conversation.pendingEditTargetId = null;
       conversation.messages = [];
       resetMessageWindow();
@@ -3533,6 +3578,10 @@ async function selectProject(projectId: string) {
       cancelBackgroundMessageLoad();
       resetRuntimeView();
       workspace.activeProjectId = projectId;
+      workspace.configSummary = null;
+      workspace.projectDefaultModelId = "";
+      modelSettings.models = [];
+      resetComposerModelSelection();
       conversation.selectedCapabilities = [];
       workspace.capabilities = [];
       modelSettings.capabilityCatalogProjectId = "";
@@ -3542,7 +3591,6 @@ async function selectProject(projectId: string) {
       storeActiveProjectId(projectId);
       workspace.gitReviewSummary = null;
       workspace.gitReviewError = "";
-      void refreshGitReview(projectId);
       conversation.isBlankSession = false;
       conversation.blankSessionId = "";
       conversation.activeSessionId = "";
@@ -3570,6 +3618,7 @@ async function selectProject(projectId: string) {
         if (!isCurrentProjectView(projectId, viewRevision)) return;
         await agentWorkspace.load(projectId);
         if (!isCurrentProjectView(projectId, viewRevision)) return;
+        resetComposerModelSelection();
         const filesPromise = loadProjectFiles(projectId);
         const targetSession = await loadProjectSessions(projectId, false);
         if (!isCurrentProjectView(projectId, viewRevision)) return;
@@ -3578,7 +3627,8 @@ async function selectProject(projectId: string) {
         }
         await Promise.all([
           refreshHealth(),
-          loadModelsConfig(),
+          loadModels(),
+          loadModelsConfig(false),
           loadResources(),
           loadSkills(),
           loadTools(),
@@ -3595,7 +3645,7 @@ async function selectProject(projectId: string) {
         workspace.notice = `切换项目失败：${error instanceof Error ? error.message : String(error)}`;
       }
     }
-async function selectProjectAgent(id: string): Promise<void> {
+async function selectProjectAgent(id: string, session?: string | null): Promise<void> {
       if (workspace.activeSettingsPage && !await closeSettingsPage()) return;
       const projectId = workspace.activeProjectId;
       const oldKey = `${projectId}:${agentWorkspace.activeId}`;
@@ -3603,30 +3653,30 @@ async function selectProjectAgent(id: string): Promise<void> {
       while (agentViewState.size > 100) agentViewState.delete(agentViewState.keys().next().value!);
       resetRuntimeView();
       agentWorkspace.remember(id);
+      resetComposerModelSelection();
       conversation.activeSessionId = ""; conversation.isBlankSession = false; conversation.blankSessionId = "";
       workspace.sessions = []; conversation.messages = []; conversation.pendingMessages = []; resetMessageWindow();
       conversation.draft = ""; conversation.attachments = []; conversation.selectedCapabilities = [];
       workspace.isProjectMenuOpen = false; closeSidebarDrawer();
       const state = agentViewState.get(`${projectId}:${id}`), revision = runtimeViewRevision;
       try {
-        const target = await loadProjectSessions(projectId, false);
+        const target = await loadProjectSessions(projectId, false, session === undefined);
         if (!isCurrentProjectView(projectId, revision) || agentWorkspace.activeId !== id) return;
-        const previous = state && workspace.sessions.find(session => session.id === state.sessionId);
-        if (previous) await selectSession(previous.id);
-        else if (target) await selectSession(target.id);
+        const previous = state && workspace.sessions.find(item => item.id === state.sessionId);
+        const preferred = session === undefined ? previous ?? target : workspace.sessions.find(item => item.id === session);
+        if (preferred) await selectSession(preferred.id);
         else enterBlankSession();
         if (agentWorkspace.activeId !== id || workspace.activeProjectId !== projectId) return;
-        if (state) applyComposerDraft(state.draft);
-        if (previous && state) {
+        if (preferred && conversation.activeSessionId !== preferred.id) return;
+        const restore = state && (session === undefined || preferred?.id === state.sessionId) ? state : undefined;
+        if (restore) applyComposerDraft(restore.draft);
+        if (preferred && restore && preferred === previous) {
           const restoredRevision = runtimeViewRevision;
           scrollAfterRender(() => {
-            if (runtimeViewRevision === restoredRevision && agentWorkspace.activeId === id && workspace.activeProjectId === projectId) conversationScroll.restorePosition(state.scroll);
+            if (runtimeViewRevision === restoredRevision && agentWorkspace.activeId === id && workspace.activeProjectId === projectId) conversationScroll.restorePosition(restore.scroll);
           });
         }
-        const model = agentWorkspace.active?.model;
-        if (state) { workspace.sendModelId = state.modelId; workspace.sendThinkingLevel = state.thinking; }
-        else if (model?.mode === "select") { workspace.sendModelId = `${model.provider}:${model.modelId}`; workspace.sendThinkingLevel = (model.thinking as SendThinkingLevelId | undefined) ?? "auto"; }
-        else { workspace.sendModelId = ""; workspace.sendThinkingLevel = "auto"; }
+        if (restore && (preferred === previous || !target)) { workspace.sendModelId = restore.modelId; workspace.sendThinkingLevel = restore.thinking; }
       } catch (error) { if (agentWorkspace.activeId === id) workspace.notice = `切换 Agent 失败：${error instanceof Error ? error.message : String(error)}`; }
     }
 function toggleProjectMenu() {
@@ -3967,11 +4017,12 @@ function wait(ms: number) {
       });
     }
 async function selectSession(sessionId: string) {
-      if (workspace.activeSettingsPage && !await closeSettingsPage()) return;
+      if (inlineSettingsOpen() && !await closeSettingsPage()) return;
       if (isExclusiveApp && workspace.intendedAppLaunch && sessionId !== workspace.intendedAppLaunch.sessionId) { workspace.notice = "独占模式使用此入口绑定的会话。"; return; }
       closeMobileDrawers();
       cancelBackgroundMessageLoad();
       resetRuntimeView();
+      resetComposerModelSelection();
       conversation.systemPrompt = null;
       conversation.isBlankSession = false;
       conversation.blankSessionId = "";
@@ -4001,11 +4052,6 @@ function startRenameSession(session: Session) {
       workspace.renamingSessionId = session.id;
       workspace.deletingSessionId = null;
       workspace.sessionNameDraft = session.title;
-      void lifecycle.afterRender(() => {
-        const input = document.querySelector<HTMLInputElement>(".session-rename-input");
-        input?.focus();
-        input?.select();
-      });
     }
 function cancelRenameSession() {
       workspace.renamingSessionId = null;
@@ -4023,22 +4069,8 @@ async function applyRenameSession() {
       workspace.sessionNameDraft = "";
       const session = workspace.sessions.find((item) => item.id === sessionId);
       try {
-        if (sessionId !== conversation.activeSessionId) {
-          conversation.activeSessionId = sessionId;
-          await loadMessages(session);
-          await loadRuntimeState();
-          await loadSessionTree();
-        }
-
-        const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}`, session?.projectId ?? projectIdForSession(sessionId)), {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name })
-        });
-        if (!response.ok) {
-          const data = (await response.json().catch(() => ({}))) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
+        if (!session) throw new Error("会话不存在");
+        await mutateAgentSession(session, { name });
 
         workspace.sessions = workspace.sessions.map((item) => (item.id === sessionId ? { ...item, title: name } : item));
         workspace.notice = "已改名会话。";
@@ -4089,15 +4121,7 @@ async function confirmDeleteSession(sessionId: string) {
       workspace.notice = "正在删除会话…";
 
       try {
-        const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}`, session.projectId), {
-          method: "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionPath: session.path })
-        });
-        if (!response.ok) {
-          const data = (await response.json().catch(() => ({}))) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
+        await mutateAgentSession(session, { delete: true });
         workspace.notice = "会话已删除。";
       } catch (error) {
         if (workspace.activeProjectId === projectId) {
@@ -4134,7 +4158,7 @@ function openStandaloneSidebar() {
       toggleSidebar();
     }
 function openStandaloneChat() {
-      if (!appWorkspaceState.snapshot.activeAppTab) return;
+      if (!hasWorkspaceContent.get()) return;
       if (workspace.isChatDrawerOpen) closeRightPanel();
       else selectRightPanelTab("chat");
     }
@@ -4158,9 +4182,10 @@ function handleMobileLayoutChange(event: MediaQueryListEvent) {
       }
     }
 function toggleRightPanel() {
-      if (appWorkspaceState.snapshot.activeAppTab) {
+      if (hasWorkspaceContent.get()) {
         if (workspace.isRightPanelVisible || workspace.isChatDrawerOpen) closeRightPanel();
-        else selectRightPanelTab(workspace.rightPanelTab);
+        else if(previews.auxiliary)selectRightPanelTab("");
+        else selectRightPanelTab(workspace.rightPanelTab || "chat");
         return;
       }
       if (workspace.isMobileLayout && !workspace.isRightPanelVisible) {
@@ -4168,113 +4193,38 @@ function toggleRightPanel() {
         closeChatDrawer();
       }
       workspace.isRightPanelVisible = !workspace.isRightPanelVisible;
-      if (workspace.isRightPanelVisible && workspace.rightPanelTab === "chat") workspace.rightPanelTab = "review";
+      if (workspace.isRightPanelVisible && workspace.rightPanelTab === "chat") workspace.rightPanelTab = "";
       if (workspace.isRightPanelVisible && workspace.rightPanelTab === "review") void refreshGitReview();
       workspace.notice = workspace.isRightPanelVisible ? "已显示右侧栏。" : "已隐藏右侧栏。";
     }
-function selectRightPanelTab(tab: string) {
+function applyRightPanelTab(tab: string) {
       workspace.rightPanelTab = activeRightPanelTab(tab, rightExtensionPanels.get());
-      if (workspace.rightPanelTab === "review") void refreshGitReview();
-      if (workspace.isMobileLayout || (appWorkspaceState.snapshot.activeAppTab && isAppDrawerMode.get())) closeSidebarDrawer();
-      workspace.isChatDrawerOpen = workspace.rightPanelTab === "chat" && Boolean(appWorkspaceState.snapshot.activeAppTab);
+      if (workspace.rightPanelTab) previews.auxiliary="";
+      if (workspace.rightPanelTab === "review") {
+        workspace.reviewTabDismissed=false;
+        void refreshGitReview();
+      }
+    }
+function dismissReviewTab() {
+      workspace.reviewTabDismissed=true;
+      if(workspace.rightPanelTab==="review") workspace.rightPanelTab="";
+    }
+function resetSessionReviewTab() {
+      workspace.reviewTabDismissed=false;
+      if(workspace.rightPanelTab==="review") workspace.rightPanelTab="";
+    }
+function selectInspectorTool(tab: string) {
+      applyRightPanelTab(tab === "chat" ? "" : tab);
+    }
+function selectRightPanelTab(tab: string) {
+      applyRightPanelTab(tab);
+      if (workspace.isMobileLayout || (hasWorkspaceContent.get() && isAppDrawerMode.get())) closeSidebarDrawer();
+      workspace.isChatDrawerOpen = workspace.rightPanelTab === "chat" && hasWorkspaceContent.get();
       workspace.isRightPanelVisible = workspace.rightPanelTab !== "chat";
     }
-type UiThemeCatalogEntry = ThemeDefinition & { source: UiThemeSource };
-type UiThemeApiResult = {
-  selection: {
-    globalThemeId: string;
-    projectThemeId: string | null;
-    effectiveThemeId: string;
-    theme: UiThemeCatalogEntry;
-  };
-  catalog?: { global: UiThemeCatalogEntry[]; project: UiThemeCatalogEntry[]; issues: string[] };
-  error?: string;
-};
-let loadedUiThemeProjectId = "";
-let loadedUiThemeCatalogProjectId = "";
-let uiThemeLoadSequence = 0;
-
-function applyActiveUiTheme() {
-      applyDocumentTheme(workspace.isDarkMode ? "dark" : "light", workspace.uiTheme);
-      workspace.uiThemeRevision++;
-    }
-async function loadUiThemeSettings(projectId: string, includeCatalog = false, forceCatalog = false) {
-      if (!projectId || workspace.activeProjectId !== projectId) return;
-      if (!includeCatalog && loadedUiThemeProjectId === projectId) return;
-      if (includeCatalog && loadedUiThemeCatalogProjectId === projectId && !forceCatalog) return;
-      const sequence = ++uiThemeLoadSequence;
-      workspace.uiThemeError = "";
-      if (includeCatalog) workspace.uiThemeLoading = true;
-      try {
-        const params = new URLSearchParams({ projectId });
-        if (includeCatalog) params.set("catalog", "1");
-        const response = await fetch(`/api/ui-theme?${params}`);
-        const data = await response.json() as UiThemeApiResult;
-        if (!response.ok || data.error || !data.selection) throw new Error(data.error ?? `HTTP ${response.status}`);
-        if (sequence !== uiThemeLoadSequence || projectId !== workspace.activeProjectId) return;
-        workspace.uiTheme = data.selection.theme;
-        workspace.uiThemeGlobalId = data.selection.globalThemeId;
-        workspace.uiThemeProjectId = data.selection.projectThemeId;
-        if (data.catalog) {
-          workspace.uiThemeGlobalCatalog = data.catalog.global;
-          workspace.uiThemeProjectCatalog = data.catalog.project;
-          loadedUiThemeCatalogProjectId = projectId;
-          if (data.catalog.issues.length) workspace.uiThemeError = data.catalog.issues.join("；");
-        }
-        loadedUiThemeProjectId = projectId;
-        applyActiveUiTheme();
-      } catch (error) {
-        if (sequence === uiThemeLoadSequence && projectId === workspace.activeProjectId && includeCatalog) {
-          workspace.uiThemeError = `主题读取失败：${error instanceof Error ? error.message : String(error)}`;
-        }
-      } finally {
-        if (sequence === uiThemeLoadSequence) workspace.uiThemeLoading = false;
-      }
-    }
-async function selectUiTheme(scope: "global" | "project", themeId: string | null) {
-      const projectId = workspace.activeProjectId;
-      if (scope === "global" && !canEditGlobalSettings.get()) {
-        workspace.uiThemeError = "隔离项目只能修改当前项目主题。";
-        return;
-      }
-      if (!projectId || workspace.uiThemeSaving) return;
-      workspace.uiThemeSaving = true;
-      workspace.uiThemeError = "";
-      try {
-        const response = await fetch("/api/ui-theme", {
-          method: "PATCH", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projectId, scope, themeId }),
-        });
-        const data = await response.json() as UiThemeApiResult;
-        if (!response.ok || data.error || !data.selection) throw new Error(data.error ?? `HTTP ${response.status}`);
-        if (projectId !== workspace.activeProjectId) return;
-        workspace.uiTheme = data.selection.theme;
-        workspace.uiThemeGlobalId = data.selection.globalThemeId;
-        workspace.uiThemeProjectId = data.selection.projectThemeId;
-        applyActiveUiTheme();
-        workspace.notice = "主题已保存。";
-      } catch (error) {
-        if (projectId === workspace.activeProjectId) workspace.uiThemeError = `主题保存失败：${error instanceof Error ? error.message : String(error)}`;
-      } finally {
-        workspace.uiThemeSaving = false;
-      }
-    }
-function setThemeMode(mode: "light" | "dark") {
+function setPresentationMode(mode: "light" | "dark") {
       workspace.isDarkMode = mode === "dark";
-      persistThemePreference(mode);
-      applyActiveUiTheme();
-      workspace.notice = mode === "dark" ? "已切换夜间模式。" : "已切换日间模式。";
     }
-function toggleTheme() { setThemeMode(workspace.isDarkMode ? "light" : "dark"); }
-
-lifecycle.react(() => workspace.activeProjectId, projectId => {
-      if (!projectId) return;
-      loadedUiThemeProjectId = "";
-      loadedUiThemeCatalogProjectId = "";
-      workspace.uiThemeGlobalCatalog = [];
-      workspace.uiThemeProjectCatalog = [];
-      void loadUiThemeSettings(projectId);
-    }, false);
 function toggleTopPanel(panel: TopPanelKey) {
       workspace.activeTopPanel = workspace.activeTopPanel === panel ? null : panel;
       if (workspace.activeTopPanel === "branches") {
@@ -4287,7 +4237,12 @@ function toggleTopPanel(panel: TopPanelKey) {
     }
 function closeTopPanelIfOutside(target: EventTarget | null) {
       if (!workspace.activeTopPanel || !(target instanceof Node)) return;
-      if (workspace.topPanelTriggerGroup?.contains(target) || workspace.topPanelPopover?.contains(target)) return;
+      const trigger = workspace.topPanelTriggerGroup;
+      const themedTrigger = (target instanceof Element ? target : target.parentElement)
+        ?.closest('.topbar-session-tools, [data-view-command="branches"], [data-view-command="system"]');
+      if (workspace.topPanelPopover?.contains(target) || (trigger?.dataset.workspaceView === "chat"
+        ? Boolean(themedTrigger && trigger.contains(themedTrigger))
+        : trigger?.contains(target))) return;
       workspace.activeTopPanel = null;
     }
 function handleTopPanelPointerDown(event: PointerEvent) {
@@ -4367,10 +4322,17 @@ async function closeSettingsPage() {
       closeSidebarDrawer();
       return true;
     }
-async function openSettingsPage(page: SettingsPageKey) {
+async function openSettingsPage(page: SettingsPageKey, agentTarget?: AgentSettingsTarget) {
       if (isExclusiveApp) return false;
       closeSidebarDrawer();
-      if (workspace.activeSettingsPage === page) return true;
+      if (workspace.activeSettingsPage === page) {
+        if (page === "agent" && agentTarget) {
+          if (agentWorkspace.draft?.id !== agentTarget.id && !await canLeaveSettingsPage()) return false;
+          agentWorkspace.settingsTab = agentTarget.tab;
+          if (agentWorkspace.draft?.id !== agentTarget.id) void agentWorkspace.edit(agentTarget.id);
+        }
+        return true;
+      }
       if (settingsPageBusy.get() || workspace.pendingSettingsLeave || extensionSettings.uninstallRequest || modelSettings.pendingModelNavigation) return false;
       // These pages keep independent drafts while the user moves between them.
       if (!(isPreferencesPage(workspace.activeSettingsPage) && isPreferencesPage(page))) {
@@ -4393,16 +4355,15 @@ async function openSettingsPage(page: SettingsPageKey) {
         });
       } else if (page === "agent") {
         if (!agentSettingsInitialized) { agentSettingsInitialized = true; void reloadPromptSettings(); }
-        if (!agentWorkspace.draft) void agentWorkspace.edit(agentWorkspace.activeId);
+        if (agentTarget) agentWorkspace.settingsTab = agentTarget.tab;
+        const id = agentTarget?.id ?? agentWorkspace.draft?.id ?? agentWorkspace.activeId;
+        if (id && agentWorkspace.draft?.id !== id) void agentWorkspace.edit(id);
       } else if (page === "applications" && !applicationSettingsInitialized) {
         applicationSettingsInitialized = true;
         void loadApps(); void loadFileAssociationSettings();
-      } else if (page === "permissions" && !permissionSettingsInitialized) {
+      } else if (page === "permissions" && (!permissionSettingsInitialized || !canManageHost.get())) {
         permissionSettingsInitialized = true;
-        workspace.executionPolicyDirty = false; executionPolicyRevision++;
         void loadConfigSummary(); void loadApps();
-      } else if (page === "appearance") {
-        void loadUiThemeSettings(workspace.activeProjectId, true);
       }
       return true;
     }
@@ -4416,21 +4377,25 @@ function openDialog(dialog: Exclude<DialogKey, null> | SettingsPageKey) {
       if (dialog === "fork") void loadForkMessages();
     }
 function closeDialog() { workspace.activeDialog = null; }
+function inlineSettingsOpen() {
+      return Boolean(workspace.activeSettingsPage) && !props.settingsShareWorkspace?.(workspace.isMobileLayout);
+    }
 async function openApp(...args: Parameters<typeof openWorkspaceApp>) {
-      if (workspace.activeSettingsPage && !await closeSettingsPage()) return false;
+      if (inlineSettingsOpen() && !await closeSettingsPage()) return false;
       return openWorkspaceApp(...args);
     }
 async function navigateApp(...args: Parameters<typeof navigateWorkspaceApp>) {
-      if (workspace.activeSettingsPage && !await closeSettingsPage()) return false;
+      if (inlineSettingsOpen() && !await closeSettingsPage()) return false;
       args[2]?.throwIfAborted();
       return navigateWorkspaceApp(...args);
     }
 async function deliverFile(...args: Parameters<typeof deliverWorkspaceFile>) {
-      if (workspace.activeSettingsPage && !await closeSettingsPage()) throw new Error("已取消离开设置");
+      if (inlineSettingsOpen() && !await closeSettingsPage()) throw new Error("已取消离开设置");
       return deliverWorkspaceFile(...args);
     }
 function closeStandalonePage() {
       if (workspace.activeSettingsPage) void closeSettingsPage();
+      else if(previews.workspace)previews.close(previews.workspace);
       else void closeApp(appWorkspaceState.snapshot.activeAppKey);
     }
 async function handleAppAgentWork(work: Record<string, unknown>) {
@@ -4462,21 +4427,9 @@ async function handleAppAgentWork(work: Record<string, unknown>) {
       }
     }
 async function createNewSession() {
-      if (workspace.activeSettingsPage && !await closeSettingsPage()) return;
+      if (inlineSettingsOpen() && !await closeSettingsPage()) return;
       closeMobileDrawers();
-      cancelBackgroundMessageLoad();
-      resetRuntimeView();
-      conversation.systemPrompt = null;
-      conversation.isBlankSession = true;
-      conversation.blankSessionId = createClientSessionId();
-      conversation.activeSessionId = conversation.blankSessionId;
-      conversation.messages = [];
-      resetMessageWindow();
-      conversation.pendingMessages = [];
-      conversation.sessionTree = [];
-      conversation.activeLeafId = null;
-      conversation.pendingEditTargetId = null;
-      conversation.systemPrompt = null;
+      enterBlankSession();
       closeDialog();
       workspace.notice = "已准备空白会话，发送第一条消息后创建。";
       void focusDraftInput();
@@ -4648,6 +4601,10 @@ async function applyModelInline() {
       const sid = conversation.activeSessionId;
       if (!sid) {
         workspace.notice = "当前没有活动会话。";
+        return;
+      }
+      if (conversation.isBlankSession) {
+        workspace.notice = `模型已切换为 ${model.label}。`;
         return;
       }
       try {
@@ -4948,13 +4905,13 @@ function toolMessageOutput(message: ChatMessage) {
       return limitToolPanelText(message.text || "无输出");
     }
 function toolMessageStatus(message: ChatMessage) {
-      return toolActivityStatus(message.text, isToolMessageError(message));
+      return toolActivityStatus(message.text, isToolMessageError(message), currentInterfaceText());
     }
 function isAssistantMessageError(message: ChatMessage) {
       return message.role === "assistant" && !isAssistantAbortMessage(message) && (message.stopReason === "error" || !!message.errorMessage);
     }
 function assistantMetaLabel(message: ChatMessage) {
-      if (message.provider && message.model) return `${message.provider} / ${message.model}`;
+      if (message.provider && message.model) return `${displayModelProvider(message.provider)} / ${message.model}`;
       if (message.model) return message.model;
       return activeModel.get().label;
     }
@@ -4974,12 +4931,14 @@ function compactMarkerText(message: ChatMessage) {
     }
 function formatUsage(usage: ChatMessageUsage) {
       const total = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+      const text = currentInterfaceText();
       const parts = [`${formatStat(total)} tokens`];
-      if (usage.input > 0) parts.push(`输入 ${formatStat(usage.input)}`);
-      if (usage.output > 0) parts.push(`输出 ${formatStat(usage.output)}`);
-      if (usage.cacheRead > 0) parts.push(`缓存读 ${formatStat(usage.cacheRead)}`);
-      if (usage.cacheWrite > 0) parts.push(`缓存写 ${formatStat(usage.cacheWrite)}`);
-      if (cacheStatus(usage) !== "reported") parts.push(usage.cacheCoverage?.missing ? `缓存统计缺失 ${usage.cacheCoverage.missing} 次` : "未提供缓存统计");
+      if (usage.input > 0) parts.push(text("usageInput", { value: formatStat(usage.input) }));
+      if (usage.output > 0) parts.push(text("usageOutput", { value: formatStat(usage.output) }));
+      if (usage.cacheRead > 0) parts.push(text("usageCacheRead", { value: formatStat(usage.cacheRead) }));
+      if (usage.cacheWrite > 0) parts.push(text("usageCacheWrite", { value: formatStat(usage.cacheWrite) }));
+      if (cacheStatus(usage) !== "reported") parts.push(usage.cacheCoverage?.missing
+        ? text("statCacheMissingCount", { count: usage.cacheCoverage.missing }) : text("statCacheUnreported"));
       return parts.join(" · ");
     }
 function assistantErrorTitle(message: ChatMessage) {
@@ -5105,11 +5064,7 @@ async function setCapabilityQuickDefaultModel(kind: ExecutableCapabilityKind, mo
       await saveCapabilityModels();
     }
 function openFilePicker(accept?: string) {
-      if (workspace.fileInput) {
-        workspace.fileInput.accept = accept ?? "";
-        workspace.fileInput.value = "";
-      }
-      workspace.fileInput?.click();
+      openAttachmentPicker(workspace.fileInput, accept);
     }
 async function handleAttachmentChange(event: Event) {
       const input = event.target;
@@ -5136,30 +5091,25 @@ function enqueueAttachmentFiles(files: File[]): Promise<void> {
     }
 async function processAttachmentFiles(files: File[], projectId: string) {
       workspace.notice = `正在上传 ${files.length} 个附件...`;
-      let optimizedCount = 0;
       let uploadedCount = 0;
       const failures: string[] = [];
       for (const file of files) {
         try {
-          const prepared = await prepareAttachmentFileForUpload(file);
-          if (prepared.content.size > mediaInputDefaultMaxDecodeBytes) {
-            throw new Error(`文件为 ${formatBytes(prepared.content.size)}，单文件上限为 ${formatBytes(mediaInputDefaultMaxDecodeBytes)}`);
-          }
-          const response = await uploadPreparedAttachment("/api/attachments?operation=upload", prepared, projectId);
+          const response = await uploadPreparedAttachment("/api/attachments?operation=upload", {
+            name: file.name, mimeType: file.type || "application/octet-stream", content: file
+          }, projectId);
           if (!response.ok) throw new Error(await readAttachmentUploadError(response));
-          const data = (await response.json()) as { name?: string; path?: string; mimeType?: string };
-          if (!data.name || !data.path || !data.mimeType) throw new Error("上传接口返回的数据不完整");
-          if (prepared.optimized) optimizedCount += 1;
+          const data = (await response.json()) as { name?: string; relativePath?: string; mimeType?: string };
+          if (!data.name || !data.relativePath || !data.mimeType) throw new Error("上传接口返回的数据不完整");
           uploadedCount += 1;
           if (workspace.activeProjectId !== projectId) continue;
-          const attachmentPath = projectRelativePathForCurrentProject(data.path);
           const inlineText = await readInlineAttachmentTextSnippet(file, data.name, data.mimeType).catch(() => null);
           conversation.attachments = [
             ...conversation.attachments,
             {
-              id: `${Date.now()}-${data.path}`,
+              id: `${Date.now()}-${data.relativePath}`,
               name: data.name,
-              path: attachmentPath,
+              path: data.relativePath,
               mimeType: data.mimeType,
               ...(inlineText ? { textContent: inlineText.text, textTruncated: inlineText.truncated } : {})
             }
@@ -5178,9 +5128,7 @@ async function processAttachmentFiles(files: File[], projectId: string) {
           : `附件上传失败：${detail}${remaining}`;
         return;
       }
-      workspace.notice = optimizedCount > 0
-        ? `已添加 ${uploadedCount} 个附件，已压缩 ${optimizedCount} 张图片。`
-        : `已添加 ${uploadedCount} 个附件。`;
+      workspace.notice = `已添加 ${uploadedCount} 个附件。`;
     }
 function handleAttachmentPaste(event: ClipboardEvent) {
       const items = Array.from(event.clipboardData?.items ?? []);
@@ -5222,7 +5170,7 @@ function removeAttachment(id: string) {
     }
 function attachmentImageSrc(attachment: Attachment): string {
       if (!attachment.mimeType.startsWith("image/")) return "";
-      return resolveMediaUrl(attachment.path, workspace.activeProjectId, activeProject.get().path);
+      return chatImageUrl(resolveMediaUrl(attachment.path, workspace.activeProjectId, activeProject.get().path));
     }
 function readDraftValue() {
       const inputValue = workspace.draftInput?.value;
@@ -5271,9 +5219,7 @@ function buildPromptMessage() {
       const message = readDraftValue().trim();
       if (!message && conversation.attachments.length === 0) return "";
       if (conversation.attachments.length === 0) return message;
-      const attachmentLines = conversation.attachments
-        .map(formatAttachmentForPrompt);
-      return `${message}${message ? "\n\n" : ""}${attachmentLines.join("\n")}`;
+      return `${message}${message ? "\n\n" : ""}${formatAttachmentsForPrompt(conversation.attachments)}`;
     }
 async function prepareCapabilitiesForSend(snapshot: ComposerDraftSnapshot): Promise<PreparedCapability[]> {
       if (snapshot.capabilities.length === 0) return [];
@@ -5333,84 +5279,16 @@ function attachPreparedCapabilities(command: Record<string, unknown>, capabiliti
       };
     }
 async function preparePromptMessageForSend(message: string, promptModel: PromptModelSelection): Promise<PreparedPromptMessage> {
-      const matches = collectPromptImageReferenceMatches(message);
-      const includeChatImages = promptModel.input.includes("image");
-      if (matches.length === 0) {
+      const references = promptImageReferencePaths(message);
+      if (references.length === 0) {
         const recentMedia = collectRecentMediaReferences();
         return {
           message: appendRecentMediaReferences(message, recentMedia),
-          images: [],
-          optimizedCount: 0,
-          skippedCount: 0,
+          readProjectImages: false,
           recentMediaCount: recentMedia.length
         };
       }
-
-      const replacements: Array<{ start: number; end: number; value: string }> = [];
-      const cache = new Map<string, PreparedPromptImageReference | null>();
-      const images: PreparedPromptImage[] = [];
-      const imageKeys = new Set<string>();
-      const optimizedPaths = new Set<string>();
-      let skippedCount = 0;
-
-      const prepareReferencePath = async (rawPath: string, includeImagePayload: boolean): Promise<PreparedPromptImageReference | null> => {
-        const path = projectRelativePathForCurrentProject(rawPath);
-        if (!path || !isReadableProjectImageReference(path)) return null;
-
-        let prepared = cache.get(path);
-        if (prepared === undefined) {
-          try {
-            const optimized = shouldOptimizeReferencedProjectImage(path)
-              ? await optimizeReferencedProjectImage(path, basenameForDisplay(path), true)
-              : null;
-            const replacement = optimized?.relativePath ?? path;
-            prepared = {
-              path,
-              replacement,
-              image: includeImagePayload ? await preparePromptImagePayload(replacement) : null,
-              optimized: Boolean(optimized?.relativePath && optimized.relativePath !== path),
-              skipped: false
-            };
-          } catch {
-            skippedCount += 1;
-            prepared = { path, replacement: path, image: null, optimized: false, skipped: true };
-          }
-          cache.set(path, prepared);
-        }
-        if (!prepared) return null;
-        if (prepared.image) {
-          const imageKey = `${prepared.image.mimeType}:${prepared.image.data}`;
-          if (!imageKeys.has(imageKey)) {
-            imageKeys.add(imageKey);
-            images.push(prepared.image);
-          }
-        }
-        if (prepared.optimized) optimizedPaths.add(prepared.replacement);
-
-        return prepared;
-      };
-
-      for (const match of matches) {
-        const prepared = await prepareReferencePath(match.path, includeChatImages);
-        if (!prepared || prepared.replacement === prepared.path) continue;
-        replacements.push({
-          start: match.start,
-          end: match.end,
-          value: match.escapeXml ? escapeXmlAttribute(prepared.replacement) : prepared.replacement
-        });
-      }
-
-      let nextMessage = message;
-      for (const replacement of replacements.sort((a, b) => b.start - a.start)) {
-        nextMessage = `${nextMessage.slice(0, replacement.start)}${replacement.value}${nextMessage.slice(replacement.end)}`;
-      }
-      return {
-        message: nextMessage,
-        images,
-        optimizedCount: optimizedPaths.size,
-        skippedCount,
-        recentMediaCount: 0
-      };
+      return { message, readProjectImages: promptModel.input.includes("image") && references.some(isReadableProjectImageReference), recentMediaCount: 0 };
     }
 function collectRecentMediaReferences(maxItems = recentMediaReferenceMaxItems, maxTurns = recentMediaReferenceMaxTurns): RecentMediaReference[] {
       const refs: RecentMediaReference[] = [];
@@ -5462,53 +5340,14 @@ function appendRecentMediaReferences(message: string, refs: RecentMediaReference
       ].join("\n");
       return `${message}${message.trim() ? "\n\n" : ""}${manifest}`;
     }
-function collectPromptImageReferenceMatches(message: string): PromptImageReferenceMatch[] {
-      const refs: PromptImageReferenceMatch[] = [];
-      for (const match of message.matchAll(/(^|\n)([^\S\n]*)@([^\r\n]+)/g)) {
-        const pathPart = match[3] ?? "";
-        const path = pathPart.trim();
-        if (!path) continue;
-        const pathStartOffset = pathPart.indexOf(path);
-        const start = match.index + (match[1]?.length ?? 0) + (match[2]?.length ?? 0) + 1 + Math.max(0, pathStartOffset);
-        refs.push({ path, start, end: start + path.length, escapeXml: false });
-      }
-      for (const match of message.matchAll(/<file\s+name="([^"]+)"/g)) {
-        const rawPath = match[1] ?? "";
-        const path = unescapeXmlAttribute(rawPath).trim();
-        if (!path) continue;
-        const rawStart = match.index + match[0].indexOf(rawPath);
-        refs.push({ path, start: rawStart, end: rawStart + rawPath.length, escapeXml: true });
-      }
-      return refs;
-    }
-async function preparePromptImagePayload(sourcePath: string): Promise<PreparedPromptImage> {
-          const response = await fetch(`/api/attachments?operation=download&projectId=${encodeURIComponent(workspace.activeProjectId)}&path=${encodeURIComponent(sourcePath)}`);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const blob = await response.blob();
-      const file = new File([blob], basenameForDisplay(sourcePath), { type: blob.type || "application/octet-stream" });
-      const result: PreparedPromptImage = {
-        type: "image",
-        data: await readFileAsBase64(file),
-        mimeType: file.type || "application/octet-stream"
-      };
-      if (estimateBase64DecodedBytes(result.data) > preparedPromptImageMaxBytes) {
-        throw new Error(`image payload exceeds ${Math.round(preparedPromptImageMaxBytes / 1024 / 1024)}MB`);
-      }
-      return result;
-    }
 function formatPreparedPromptNotice(preparedMessage: PreparedPromptMessage, base: string): string {
-      const parts: string[] = [];
-      if (preparedMessage.optimizedCount > 0) parts.push(`已压缩 ${preparedMessage.optimizedCount} 张引用图`);
-      if (preparedMessage.skippedCount > 0) parts.push(`跳过 ${preparedMessage.skippedCount} 张无法读取的引用图`);
-      if (preparedMessage.recentMediaCount > 0) parts.push(`已附带最近 ${preparedMessage.recentMediaCount} 个媒体路径`);
-      return parts.length > 0 ? `${parts.join("，")}，${base}` : base;
+      return preparedMessage.recentMediaCount > 0 ? `已附带最近 ${preparedMessage.recentMediaCount} 个媒体路径，${base}` : base;
     }
 function attachPreparedImages<T extends Record<string, unknown>>(
       command: T,
       preparedMessage: PreparedPromptMessage
-    ): T & { images?: PreparedPromptImage[] } {
-      if (preparedMessage.images.length === 0) return command;
-      return { ...command, images: preparedMessage.images };
+    ): T & { readProjectImages?: true } {
+      return preparedMessage.readProjectImages ? { ...command, readProjectImages: true } : command;
     }
 function composeFromApp(text: string) {
       conversation.draft = `${conversation.draft.trimEnd()}${conversation.draft.trimEnd() ? "\n" : ""}${text}`;
@@ -5531,34 +5370,10 @@ function appendProjectReference(path: string, message: string) {
         workspace.draftInput?.focus();
       });
     }
-function shouldOptimizeReferencedProjectImage(path: string): boolean {
-      const normalized = path.replace(/\\/g, "/");
-      if (/^(?:https?:|data:|blob:)/i.test(normalized)) return false;
-      return isImageMediaPath(normalized) && !normalized.startsWith(".pi/tmp/");
-    }
 function isReadableProjectImageReference(path: string): boolean {
       const normalized = path.replace(/\\/g, "/");
       if (/^(?:https?:|data:|blob:)/i.test(normalized)) return false;
       return isImageMediaPath(normalized);
-    }
-function projectRelativePathForCurrentProject(path: string): string {
-      return mediaProjectRelativePath(path, activeProject.get().path) || path;
-    }
-async function optimizeReferencedProjectImage(path: string, name: string, force = false): Promise<{ name: string; relativePath: string } | null> {
-      const response = await fetch(`/api/attachments?operation=download&projectId=${encodeURIComponent(workspace.activeProjectId)}&path=${encodeURIComponent(path)}`);
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const blob = await response.blob();
-      const sourceFile = new File([blob], name, { type: blob.type || "application/octet-stream" });
-      const prepared = await prepareAttachmentFileForUpload(sourceFile, force);
-      if (!prepared.optimized) return null;
-      const uploadResponse = await uploadPreparedAttachment("/api/attachments?operation=upload-temp", prepared, workspace.activeProjectId);
-      const data = (await uploadResponse.json().catch(() => ({}))) as { name?: string; relativePath?: string; error?: string };
-      if (!uploadResponse.ok || data.error || !data.name || !data.relativePath) {
-        throw new Error(data.error ?? `HTTP ${uploadResponse.status}`);
-      }
-      return { name: data.name, relativePath: data.relativePath };
     }
 function openImageViewer(next: Omit<ImageViewerState, "naturalWidth" | "naturalHeight" | "zoom" | "fitMode">) {
       workspace.imageViewer = {
@@ -5570,13 +5385,15 @@ function openImageViewer(next: Omit<ImageViewerState, "naturalWidth" | "naturalH
       };
     }
 function openMessageImage(block: ImageMessageBlock, projectId?: string, projectPath?: string) {
-      const src = messageImageSrc(block, projectId, projectPath);
+      const src = messageImageSrc(block, projectId, projectPath, activeProject.get().executionMode);
       if (!src) return;
-      const path = mediaReferencePathForBlock(block, projectPath);
+      const file = projectId && attachmentFileReference(src, projectId, activeProject.get().executionMode);
+      if (projectId && file) { void openChatFileReference(projectId,file); return; }
+      const path = mediaReferencePathForBlock(block, projectPath) || (block.source?.type === "url" ? block.source.url ?? "" : "");
       openImageViewer({
         src,
         downloadUrl: src,
-        name: basenameForDisplay(stripMediaUrlSuffix(path)) || "图片附件",
+        name: basenameForDisplay(stripMediaUrlSuffix(path)) || currentInterfaceText()("imageAttachment"),
         path,
         mimeType: messageImageMimeType(block, path),
         size: null
@@ -5681,7 +5498,7 @@ async function saveExecutionPolicySettings() {
           for (const type of new Set([...Object.keys(workspace.savedFileAssociations), ...Object.keys(workspace.fileAssociations)])) {
             if (workspace.savedFileAssociations[type] !== workspace.fileAssociations[type]) patch[type] = workspace.fileAssociations[type] ?? null;
           }
-          const saved = await fetch("/api/file-associations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ patch }) });
+          const saved = await fetch("/api/file-associations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, patch }) });
           const result = await saved.json();
           if (!saved.ok) throw new Error(result.error ?? "默认打开方式保存失败");
           if (projectId !== workspace.activeProjectId) return;
@@ -5695,7 +5512,7 @@ async function saveExecutionPolicySettings() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             projectId,
-            executionMode: workspace.executionMode,
+            ...(canManageHost.get() ? { executionMode: workspace.executionMode } : {}),
             approvalMode: workspace.approvalMode,
             approvalTimeoutMs: workspace.approvalTimeoutMs
           })
@@ -5935,7 +5752,7 @@ function toggleExtensionBackground(resource: ResourceItem) {
     }
 function toggleExtensionResource(resource: ResourceItem) {
       extensionSettings.extensionError = "";
-      extensionSettings.extensionSaveStatus = "";
+      extensionSettings.extensionSaveStatus = undefined;
       const draft = extensionDraft(resource);
       extensionSettings.extensionDrafts = {
         ...extensionSettings.extensionDrafts,
@@ -6000,14 +5817,14 @@ function handleExtensionConfigPanelMessage(event: MessageEvent) {
             extensionSettings.extensionDrafts = { ...extensionSettings.extensionDrafts, [resource.path]: { ...draft, config: mergeConfigPanelPatch(draft.config, data.patch) } };
             extensionSettings.extensionPanelNeedsReload = true;
             extensionPanelReloadPaths.add(resource.path);
-            extensionSettings.extensionSaveStatus = "待保存并重载";
+            extensionSettings.extensionSaveStatus = { key: "pendingSaveAndReload" };
           } else if (data.kind === "app") {
             const app = selectedApp.get();
             if (!app?.configPanel || data.packageId !== app.packageId) return;
             const draft = appDraft(app);
             extensionSettings.appDrafts = { ...extensionSettings.appDrafts, [app.packageId]: { ...draft, config: mergeConfigPanelPatch(draft.config, data.patch) } };
             extensionSettings.appPanelNeedsReload = true;
-            extensionSettings.appSaveStatus = "待保存并重载";
+            extensionSettings.appSaveStatus = { key: "pendingSaveAndReload" };
           }
         } catch (error) {
           extensionSettings.extensionError = error instanceof Error ? error.message : String(error);
@@ -6016,7 +5833,7 @@ function handleExtensionConfigPanelMessage(event: MessageEvent) {
       }
       if (data.type === "pinory:app-config-dirty") {
         const app = selectedApp.get();
-        if (app && data.packageId === app.packageId) { extensionSettings.appPanelNeedsReload = true; extensionSettings.appSaveStatus = "待保存并重载"; }
+        if (app && data.packageId === app.packageId) { extensionSettings.appPanelNeedsReload = true; extensionSettings.appSaveStatus = { key: "pendingSaveAndReload" }; }
         return;
       }
       if (data.type === "pinory:extension-config-dirty") {
@@ -6024,7 +5841,7 @@ function handleExtensionConfigPanelMessage(event: MessageEvent) {
         if (!resource || data.path !== resource.path) return;
         extensionSettings.extensionPanelNeedsReload = true;
         extensionPanelReloadPaths.add(resource.path);
-        extensionSettings.extensionSaveStatus = "待保存并重载";
+        extensionSettings.extensionSaveStatus = { key: "pendingSaveAndReload" };
         return;
       }
       if (data.type !== "pinory:extension-config-group") return;
@@ -6222,7 +6039,7 @@ async function sendSteer() {
       const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
-      const pendingMessage = createPendingMessage(rawMessage, submittedDraft.attachments, pendingAnchorKeyForCurrentTurn(), clientIds);
+      const pendingMessage = createPendingMessage(rawMessage, pendingAnchorKeyForCurrentTurn(), clientIds);
       pendingMessage.time = "引导中";
       conversation.pendingMessages = [...conversation.pendingMessages, pendingMessage];
       clearSubmittedComposerDraft(submittedDraft);
@@ -6261,7 +6078,7 @@ async function sendFollowUp() {
       const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
-      const pendingMessage = createPendingMessage(rawMessage, submittedDraft.attachments, pendingAnchorKeyForCurrentTurn(), clientIds);
+      const pendingMessage = createPendingMessage(rawMessage, pendingAnchorKeyForCurrentTurn(), clientIds);
       pendingMessage.time = "跟进排队";
       conversation.pendingMessages = [...conversation.pendingMessages, pendingMessage];
       clearSubmittedComposerDraft(submittedDraft);
@@ -6390,7 +6207,7 @@ async function submitPrompt() {
       optimistic(request, prepared) {
         const display = request.draft.capabilities.length
           ? request.draft.capabilities.map(item => `${capabilityDisplayPrefix(item.kind)} · ${item.label}`).join(" + ") + (rawMessage ? "\n\n" + rawMessage : "") : rawMessage;
-        const local = createLocalUserMessage(display, request.draft.attachments, clientIds);
+        const local = createLocalUserMessage(display, clientIds);
         appendRuntimeMessage(local); clearSubmittedComposerDraft(request.draft); startStreamingDisplay();
         conversation.agentPhase = { kind: "waiting_model" };
         workspace.notice = formatPreparedPromptNotice(prepared, `正在发送，模型：${model.label || "未配置"}`);
@@ -6465,7 +6282,10 @@ lifecycle.react(()=>conversation.activeSessionId, (nextSessionId, previousSessio
           // Every prompt also carries this choice, allowing the runtime to resync when it is recreated.
         });
       }
-      if (nextSessionId !== previousSessionId && workspace.activeProjectId) void refreshGitReview();
+      if (nextSessionId !== previousSessionId) {
+        resetSessionReviewTab();
+        if (workspace.activeProjectId) void refreshGitReview();
+      }
       conversation.initialMessageScrollDone = false;
       conversation.expandedToolMessageId = null;
       conversation.expandedUserMessageId = null;
@@ -6537,14 +6357,14 @@ lifecycle.react(()=>[workspace.activeProjectId,authAuthenticated.get()] as const
       clearSecretApproval();
       dismissSecretApprovalNotice();
     }, false);
-async function submitSecretApproval(approved: boolean, password = "", scope = "once") {
+async function submitSecretApproval(approved: boolean, password = "", scope = "once", automatic = false) {
       const pending = workspace.secretApprovalRequest;
       if (!pending || pending.projectId !== workspace.activeProjectId || workspace.secretApprovalBusy) return;
       workspace.secretApprovalBusy = true;
       secretApprovalRevision += 1;
       workspace.secretApprovalError = "";
       try {
-        const body = JSON.stringify({ projectId: pending.projectId, ...(pending.kind === "use" ? { scope, fields: pending.approvalFields } : {}), ...(approved && password ? { password } : {}) });
+        const body = JSON.stringify({ projectId: pending.projectId, ...(pending.kind === "use" ? { scope, fields: pending.approvalFields, ...(automatic ? { automatic: true } : {}) } : {}), ...(approved && password ? { password } : {}) });
         password = "";
         const response = await fetch(apiUrl(`/api/secrets/pending/${encodeURIComponent(pending.id)}/${approved ? "confirm" : "deny"}`), {
           method: "POST", headers: { "Content-Type": "application/json" }, body
@@ -6565,7 +6385,7 @@ async function submitSecretApproval(approved: boolean, password = "", scope = "o
         scheduleSecretConfirmationPolling(300);
       }
     }
-function approveSecret(password: string, scope: string) { return submitSecretApproval(true, password, scope); }
+function approveSecret(password: string, scope: string, automatic: boolean) { return submitSecretApproval(true, password, scope, automatic); }
 async function pollSecretConfirmations() {
       secretConfirmationTimer = null;
       if (isSecretApprovalExpired(workspace.secretApprovalRequest)) clearSecretApproval(true);
@@ -6623,7 +6443,7 @@ lifecycle.react(() => ({projectId:workspace.activeProjectId,enabled:!identity.is
 lifecycle.start(() => securityQueue.connect());
 const securityPendingCount = computed(() => securityState.snapshot.approvals.length);
 const securityApprovalNotice = computed(() => securityState.snapshot.notice);
-const securityPlugins = computed(() => Object.fromEntries(extensionSettings.resources.flatMap(resource => {
+const securityPlugins = computed(() => Object.fromEntries(extensionResources.get().flatMap(resource => {
       const id = resource.pluginId || resource.manifest?.id;
       return id ? [[id, resource.manifest?.name || id]] : [];
     })));
@@ -6689,16 +6509,16 @@ lifecycle.cleanup(() => {
       stopColumnResize();
     });
 const view = composeView(
-{ agentWorkspace },
-computedFields({ canEditGlobalSettings }),
+{ agentWorkspace, previews, dismissReviewTab, get reviewTabOpen(){return !workspace.reviewTabDismissed && gitReviewChangeCount.get()>0;}, get hasWorkspaceContent(){return hasWorkspaceContent.get();} },
+computedFields({ canEditGlobalSettings, canManageHost, projectDefaultModel, projectSessionsDirectory }),
 stateFields(conversation, ["turnPlan", "isTurnPlanExpanded", "attachments", "collapsedSessionIds", "compactError", "compactStatus", "compactStatusKind", "selectedCapabilities", "activeSessionId", "draft", "isBlankSession", "isCompacting", "copiedMessageId", "isLoadingMessages", "isStreaming", "isSubmittingPrompt", "isStoppingGeneration", "messages", "isLoadingEarlierMessages", "messageList", "messageContent", "carryBranchSummary", "navigatingBranch", "systemPrompt", "copiedCodeBlockId"]),
-stateFields(extensionSettings, ["appAdvancedOpen", "appSaveStatus", "extensionTab", "extensionDetailTab", "appAvailabilityBusy", "isLoadingSkills", "skills", "selectedSkillPath", "skillPluginMode", "skillError", "skillTogglePath", "skillAddMode", "skillAddSource", "skillInstallScope", "skillSearchQuery", "skillSearchResults", "skillSearchError", "resourceImportKind", "resourceImportScope", "resourceImportPath", "resourceImportPreview", "resourceImportOverwrite", "resourceImportError", "isPreviewingResourceImport", "isApplyingResourceImport", "isSearchingSkills", "installingSkillPackage", "isSavingExtensions", "extensionError", "extensionSaveStatus", "selectedExtensionPath", "extensionAdvancedOpen", "uninstallRequest"]),
+stateFields(extensionSettings, ["appAdvancedOpen", "appSaveStatus", "extensionTab", "extensionDetailTab", "appAvailabilityBusy", "isLoadingSkills", "skills", "selectedSkillPath", "skillPluginMode", "skillError", "skillTogglePath", "skillAddMode", "skillAddSource", "skillInstallScope", "skillSearchQuery", "skillSearchResults", "skillSearchError", "resourceImportKind", "resourceImportScope", "resourceImportPath", "resourceImportPreview", "resourceImportOverwrite", "resourceImportError", "isPreviewingResourceImport", "isApplyingResourceImport", "isSearchingSkills", "installingSkillPackage", "isSavingExtensions", "extensionError", "extensionSaveStatus", "selectedExtensionPath", "extensionAdvancedOpen", "uninstallRequest", "projectServiceStatus"]),
 readFields(() => appWorkspaceState.snapshot, ["appDirty", "appConfirmAction", "appBusy", "openingAppKey", "apps", "appTabs", "activeAppTab", "appListView", "availableApps", "pinnedApps", "pinnedAppKeys", "appError", "appCatalogError", "appPreferencesError"]),
 stateFields(workspace, ["appLaunchLoading", "appLaunchError", "clearAppSessionConfirm", "clearingAppSession", "isImmersiveAppMenuOpen", "secretApprovalRequest", "secretApprovalStatus", "secretApprovalBusy", "secretApprovalError", "secretApprovalNotice", "activeDialog", "activeSettingsPage", "pendingSettingsLeave", "apiKeyInput", "topPanelTriggerGroup", "topPanelPopover", "tokenDetails", "activeProjectId", "isChatDrawerOpen", "fileAssociations", "fileAssociationsLoaded", "fileAssociationsError", "promptSettingsState", "fileOpenError", "failedDocument", "activeTopPanel", "isAttachmentDragActive", "pendingAttachmentUploadCount", "customProjectError", "customProjectMode", "customProjectPath", "customProjectInput", "projectPicker", "deletingSessionId", "voiceController", "draftInput", "composerForm", "composerStatusStack", "isComposerExpanded", "fileInput", "editingProjectId", "fileTreeRefreshKey", "isCustomProjectOpen", "isDarkMode", "isCreatingDefaultProject", "isProjectMenuOpen", "isModelDropdownOpen", "isCapabilityQuickOpen", "isCapabilityPickerOpen", "isCapabilitiesLoading", "isRefreshingAll", "refreshAllDone", "gitReviewSummary", "gitReviewError", "isGitReviewLoading", "isRightPanelVisible", "rightPanelTab", "isMobileLayout", "isMobilePlatform", "composerPopoverAnchor", "isSidebarVisible", "isThinkingDropdownOpen", "imageViewer", "imageViewerViewport", "imageViewerImage", "deletingProjectId", "projectNameDraft", "projects", "renamingSessionId", "sendModelId", "sendThinkingLevel", "selectedFetchedModelIds", "sessionNameDraft", "executionMode", "approvalMode", "approvalTimeoutMs", "compressOldToolResults", "isSavingExecutionPolicy", "executionPolicyDirty", "tools", "forkMessages", "settingsNav", "newProjectName"]),
-stateFields(workspace, ["uiTheme", "uiThemeGlobalId", "uiThemeProjectId", "uiThemeGlobalCatalog", "uiThemeProjectCatalog", "uiThemeLoading", "uiThemeSaving", "uiThemeError", "uiThemeRevision", "settingsSaveError"]),
+stateFields(workspace, ["settingsSaveError"]),
 stateFields(identity, ["authStatus", "isAuthChecking", "isLoggingIn", "authSetupCode", "authUsername", "authPassword", "authError"]),
-stateFields(modelSettings, ["capabilitySearch", "fetchedProviderModelIds", "hasFetchedProviderModels", "isFetchingProviderModels", "isSavingModelProvider", "isDeletingModelProvider", "isSavingCapabilityModels", "models", "activeModelManagerTab", "showModelDefaults", "modelManagerFilter", "modelManagerSearch", "modelConfigScope", "defaultChatModelDraft", "providerModelSearch", "providerCatalogStatus", "capabilityModelSearch", "capabilityCatalogStatus", "modelTestKind", "capabilityModelDrafts", "selectedCapabilityModelIndex", "providerProfileDraft", "capabilityFetchingKey", "activeCapabilityPickerKey", "modelDrafts", "modelSaveStatus", "pendingModelNavigation", "modelAuthOperation", "modelAuthPromptValue", "modelAuthBusy", "modelAuthError", "modelTestResult", "providerApiKey", "providerApiType", "providerAuthHeader", "providerBaseUrl", "providerDeveloperRoleMode", "providerDisplayNameDraft", "providerNameDraft", "selectedModelIndex", "selectedProviderName", "showApiKey", "testingModelKey"]),
-computedFields({visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, selectedApp, isAppDrawerMode, isMobileAppImmersive, isImmersiveAppOverlayOpen, secretApprovalPluginLabel, securityApprovalNotice, hasWorkspacePage, settingsReturnLabel, settingsPageBusy, authRequired, authAuthenticated, authSetup, authModeLabel, turnPlanProgressLabel, turnPlanCurrentLabel, activeProject, activeAppSharePrompt, fileAssociationsDirty, promptSettingsDirty, isUploadingAttachments, availableSendThinkingLevels, visibleCapabilities, selectedCapabilityIds, selectedCapabilityButtonLabel, speechInputAvailable, speechOutputAvailable, canAutoVoiceSend, latestAssistantSpeech, activeSpeechKey, composerStatusClearance, hasEarlierConversationMessages, isBlankSessionStart, isChatModelConfigDirty, isCapabilityModelConfigDirty, gitReviewChangeCount, gitReviewAdditions, gitReviewDeletions, rightExtensionPanels, activeRightExtensionPanel, extensionPanelSourceUrl, isRightPanelBackdropVisible, isSidebarBackdropVisible, isStandaloneNavigationVisible, isComposerPopoverOpen, routedModelLabel, isSidebarOpen, messageWindowSummary, visibleProviderTreeItems, canEditGlobalModels, canManageProjects, modelConfigReadOnly, selectedModelProviderSource, standaloneCapabilityNodes, defaultChatModelOptions, filteredFetchedProviderModels, selectedModelConnection, selectedModelCapabilityState, selectedModelAvailability, activeChatProviderKey, activeCapabilityGroup, activeCapabilityKind, activeCapabilityLabel, activeCapabilityDescription, selectedCapabilityModel, providerSupportsChat, capabilityProviderOptions, capabilityQuickItems, modelSetupHint, modelSaveFeedback, selectedProviderAuth, modelAuthProviderId, modelAuthEvents, extensionResources, branchRows, branchEmptyText, imageViewerStyle, imageViewerZoomLabel, imageViewerMeta, rightPanelToggleTitle, sendModel, selectedModelDraft, selectedModelInputCounting, selectedModelUsesOpenAICompat, selectedModelUsesOpenAICompletions, selectedModelThinkingSummary, selectedFetchedModelCount, selectedProviderDisplayName, sidebarToggleTitle, selectedSkill, thinkingLabel, contextPruningTooltip, topbarStats, tokenBreakdownRows, conversationMessageViews, visibleStreamingMessage, visibleMessages, visibleSessions, workspaceStyle, securityPendingCount, securityPlugins, hasExtensionDraftChanges, selectedExtension, visibleExtensionFields, hiddenExtensionFieldCount, selectedExtensionHasConfig, selectedSkillUninstallResource, streamElapsedSeconds, liveStreamStatusLabel, streamingTokenStats, activeBackgroundMediaTask, activeBackgroundMediaTaskLabel, themeToggleTitle}),
+stateFields(modelSettings, ["editingModelTypes", "catalogBatchType", "capabilitySearch", "fetchedProviderModelIds", "hasFetchedProviderModels", "isFetchingProviderModels", "isSavingModelProvider", "isDeletingModelProvider", "isSavingCapabilityModels", "models", "activeModelManagerTab", "showModelDefaults", "modelManagerFilter", "modelManagerSearch", "modelConfigScope", "defaultChatModelDraft", "providerModelSearch", "providerCatalogStatus", "capabilityModelSearch", "capabilityCatalogStatus", "modelTestKind", "capabilityModelDrafts", "selectedCapabilityModelIndex", "providerProfileDraft", "capabilityFetchingKey", "activeCapabilityPickerKey", "modelDrafts", "modelSaveStatus", "pendingModelNavigation", "modelAuthOperation", "modelAuthPromptValue", "modelAuthBusy", "modelAuthError", "modelTestResult", "providerApiKey", "providerApiType", "providerAuthHeader", "providerBaseUrl", "providerDeveloperRoleMode", "providerDisplayNameDraft", "providerNameDraft", "selectedModelIndex", "selectedProviderName", "showApiKey", "testingModelKey"]),
+computedFields({visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, selectedApp, isAppDrawerMode, isMobileAppImmersive, isImmersiveAppOverlayOpen, secretApprovalPluginLabel, securityApprovalNotice, hasWorkspacePage, settingsReturnLabel, settingsPageBusy, authRequired, authAuthenticated, authSetup, authModeLabel, turnPlanProgressLabel, turnPlanCurrentLabel, activeProject, activeAppSharePrompt, fileAssociationsDirty, promptSettingsDirty, isUploadingAttachments, availableSendThinkingLevels, visibleCapabilities, selectedCapabilityIds, selectedCapabilityButtonLabel, speechInputAvailable, speechOutputAvailable, canAutoVoiceSend, latestAssistantSpeech, activeSpeechKey, composerStatusClearance, hasEarlierConversationMessages, isBlankSessionStart, isChatModelConfigDirty, isCapabilityModelConfigDirty, gitReviewChangeCount, gitReviewAdditions, gitReviewDeletions, rightExtensionPanels, activeRightExtensionPanel, extensionPanelSourceUrl, isRightPanelBackdropVisible, isSidebarBackdropVisible, isStandaloneNavigationVisible, isComposerPopoverOpen, routedModelLabel, isSidebarOpen, messageWindowSummary, visibleProviderTreeItems, canEditGlobalModels, canManageProjects, modelConfigReadOnly, selectedModelProviderSource, standaloneCapabilityNodes, defaultChatModelOptions, filteredFetchedProviderModels, selectedModelConnection, selectedModelCapabilityState, selectedModelAvailability, activeChatProviderKey, activeCapabilityGroup, activeCapabilityKind, activeCapabilityLabel, activeCapabilityDescription, selectedCapabilityModel, providerSupportsChat, capabilityProviderOptions, capabilityQuickItems, modelSetupHint, modelSaveFeedback, selectedProviderAuth, modelAuthProviderId, modelAuthEvents, extensionResources, branchRows, branchEmptyText, imageViewerStyle, imageViewerZoomLabel, imageViewerMeta, rightPanelToggleLabelKey, sendModel, selectedModelDraft, selectedModelInputCounting, selectedModelUsesOpenAICompat, selectedModelUsesOpenAICompletions, selectedModelThinkingSummary, selectedFetchedModelCount, selectedProviderDisplayName, sidebarToggleLabelKey, selectedSkill, thinkingLabel, contextPruningTooltip, topbarStats, tokenBreakdownRows, conversationMessageViews, visibleStreamingMessage, visibleMessages, visibleSessions, workspaceStyle, securityPendingCount, securityPlugins, hasExtensionDraftChanges, selectedExtension, visibleExtensionFields, hiddenExtensionFieldCount, selectedExtensionHasConfig, selectedSkillUninstallResource, streamElapsedSeconds, liveStreamStatusLabel, streamingTokenStats, activeBackgroundMediaTask, activeBackgroundMediaTaskLabel}),
 {uninstallApp,
 appDraft,
 appSettingEnabled,
@@ -6732,14 +6552,13 @@ dismissSecretApprovalNotice,
 submitSecretApproval,
 approveSecret,
 openSettingsPage,
-selectUiTheme,
-setThemeMode,
+setPresentationMode,
 closeSettingsPage,
 closeStandalonePage,
 settleSettingsLeave,
 ownerPasswordMinLength,
 get activeAppKey(){return appWorkspaceState.snapshot.activeAppKey;},
-set activeAppKey(value: typeof appWorkspaceState.snapshot.activeAppKey) {appWorkspace.setActiveAppKey(value);},
+set activeAppKey(value: typeof appWorkspaceState.snapshot.activeAppKey) {previews.workspace="";appWorkspace.setActiveAppKey(value);},
 toggleAppListView:appWorkspace.toggleAppListView,
 reorderApps:appWorkspace.reorderApps,
 get isAppsExpanded(){return appWorkspaceState.snapshot.isAppsExpanded;},
@@ -6768,6 +6587,7 @@ replaceAppConnection:appWorkspace.replaceAppConnection,
 openPlatformApp,
 openPlatformAgent,
 openPlatformActivity,
+activity,
 platformMenuAction,
 handleAppAgentWork,
 closeChatDrawer,
@@ -6784,7 +6604,6 @@ confirmDeleteSession,
 closeSidebarDrawer,
 closeRightPanel,
 refreshGitReview,
-updateGitReviewSummary,
 assistantSpeechText,
 toggleMessageSpeech,
 handleVoiceTranscript,
@@ -6803,7 +6622,7 @@ selectProviderCapability,
 handleAddProviderCapability,
 openModelDefaults,
 selectFilteredFetchedModels,
-applyFetchedModelSelection,
+applyFetchedModelSelection, catalogModelType, editModelType, saveTypedModels,
 catalogStatusLabel,
 capabilityConnection,
 capabilityStateLabel,
@@ -6927,6 +6746,7 @@ extensionConfigPanelHeight,
 updateExtensionConfigFieldValue,
 pluginModelOptionsForField:pluginModelOptionsForSelectedField,
 refreshAll,
+refreshServiceModels,
 scrollMessagesToBottom,
 selectProject,
 selectSession,
@@ -6960,10 +6780,10 @@ capabilityModelTitle,
 toggleProjectMenu,
 toggleRightPanel,
 selectRightPanelTab,
+selectInspectorTool,
 toggleSidebar,
 openStandaloneSidebar,
 openStandaloneChat,
-toggleTheme,
 toggleTopPanel,
 openMessageImage,
 closeImageViewer,
@@ -7024,3 +6844,5 @@ return {view, lifecycle};
 }
 
 export type WorkspaceView = ReturnType<typeof createWorkspaceController>['view'];
+import { createDocumentPreviews } from "./document-previews";
+import { appPreviewsFile } from "../../shared/file-associations";

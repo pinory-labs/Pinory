@@ -1,3 +1,4 @@
+import { useUiText } from "../app/interface-messages";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type { PendingUserInput } from "../../shared/user-input";
 import { DialogFrame } from "./DialogFrame";
@@ -12,6 +13,7 @@ export type UserInputRequestDialogProps = {
 };
 
 export function UserInputRequestDialog({ request, busy, error, onSubmit, onCancel }: UserInputRequestDialogProps) {
+  const text = useUiText();
   const firstInput = useRef<HTMLInputElement>(null);
   const [values, setValues] = useState<Record<string, string>>({});
 
@@ -29,12 +31,12 @@ export function UserInputRequestDialog({ request, busy, error, onSubmit, onCance
 
   return <DialogFrame title={request.title} subtitle={request.extensionId} panelClass="user-input-dialog" onClose={onCancel}
     footer={<>
-      <button type="button" disabled={busy} onClick={onCancel}>取消</button>
-      <button type="submit" form="extension-user-input" className="primary" disabled={busy}>{busy ? "提交中…" : "继续"}</button>
+      <button type="button" disabled={busy} onClick={onCancel}>{text("cancel")}</button>
+      <button type="submit" form="extension-user-input" className="primary" disabled={busy}>{busy ? text("submitting") : text("continueAction")}</button>
     </>}>
     <form id="extension-user-input" autoComplete="off" onSubmit={submit}>
       {request.message && <p>{request.message}</p>}
-      <p className="input-hint">当前操作正在等待你填写。输入内容仅交给发起请求的扩展，不会作为聊天消息发送。</p>
+      <p className="input-hint">{text("extensionInputOnlyHint")}</p>
       {request.fields.map((field, index) => <label key={field.id}>
         {field.label}
         <input

@@ -128,7 +128,7 @@ async function exportInstalled(caller: Caller, args: AgentResourceOperation) {
   if (!args.installedPath || !args.destination) throw new Error("请提供已安装资源路径和新的项目工作目录");
   const installedPath = serverFilePath(caller.projectDir, args.installedPath);
   const installation = installations(caller.projectDir, args.kind).find(item => canonicalPath(item.path) === canonicalPath(installedPath));
-  if (!installation) throw new Error("只能取出宿主已登记安装位置中的 App、插件或 Skill");
+  if (!installation) throw new Error("只能取出宿主已登记安装位置中的 App、插件、Skill 或主题");
   const rootStat = lstatSync(installation.path);
   if (rootStat.isDirectory() && installation.kind !== "skill") {
     const manifest = join(installation.path, `${installation.kind}.json`);

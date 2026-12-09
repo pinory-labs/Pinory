@@ -1,3 +1,4 @@
+import { useUiText } from "../app/interface-messages";
 import type { AssistantProcessViewEntry } from "../app/tool-activity";
 import { ThinkingDisclosure } from "./ThinkingDisclosure";
 import { ToolActivityGroup } from "./ToolActivityGroup";
@@ -13,6 +14,7 @@ type AssistantProcessGroupProps = {
 };
 
 export function AssistantProcessGroup({ active, entries, expanded, onExpand, onToggle }: AssistantProcessGroupProps) {
+  const text = useUiText();
   const collaboration = useContext(CollaborationActivityContext);
   const latestEntry = entries.at(-1);
 
@@ -26,7 +28,7 @@ export function AssistantProcessGroup({ active, entries, expanded, onExpand, onT
   const open = expanded ?? autoOpen;
   const latestTool = latestEntry?.kind === "toolGroup" ? latestEntry.items.at(-1) : null;
   const state = hasLiveItem ? "running" : latestTool?.state === "cancelled" ? "cancelled" : "completed";
-  const title = state === "cancelled" ? "处理已取消" : hasLiveItem ? "处理中" : hasToolEntry ? "思考与执行" : "思考过程";
+  const title = state === "cancelled" ? text("processingCancelled") : hasLiveItem ? text("processingLabel") : hasToolEntry ? text("reasoningAndActions") : text("reasoningProcess");
   const preview = hasLiveItem ? latestTool?.preview || latestTool?.status || "" : "";
 
   return <div className={`assistant-process${state === "running" ? " active" : ""}${open ? " expanded" : ""}`} data-state={state}>

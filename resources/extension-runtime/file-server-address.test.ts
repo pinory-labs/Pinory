@@ -10,6 +10,10 @@ test('server addresses share one protocol-neutral metadata contract', () => {
   assert.equal(fileServerAddress('https://files.example.test/').protocol, 'webdav');
   assert.equal(fileServerAddress('http://127.0.0.1:8080/reports').url, 'http://127.0.0.1:8080/reports/');
   assert.equal(fileServerAddress('smb://[::1]/share/').host, '::1');
+  assert.deepEqual(fileServerAddress('sftp://NAS.example.test:22'), {
+    url: 'sftp://nas.example.test/', protocol: 'sftp', label: 'SFTP', host: 'nas.example.test', port: 22, root: '',
+  });
+  assert.equal(fileServerAddress('sftp://[::1]:2222/').port, 2222);
 });
 
 test('server metadata rejects secrets, ambiguous paths and unsupported protocols without probing', () => {

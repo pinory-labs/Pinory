@@ -32,3 +32,25 @@ test("directory reads deduplicate, retain bounded history and cannot restore sta
   assert.equal(calls, before + 1, "Old directories are evicted even while their TTL remains valid");
   invalidateDirectoryCache();
 });
+
+test("directory pages with cursors are not reused by a second reader", async t => {
+  invalidateDirectoryCache();
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ entries: [], nextCursor: String(++calls) }));
+  const options = { projectId: "test", path: ".", limit: 120 };
+  const pages = await Promise.all([fetchProjectDirectory(options), fetchProjectDirectory(options)]);
+  assert.notEqual(pages[0].nextCursor, pages[1].nextCursor);
+  assert.equal((await fetchProjectDirectory(options)).nextCursor, "3");
+  invalidateDirectoryCache();
+});
+
+test("shared directories are always rechecked, even when their last response fit on one page", async t => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => ++calls === 1
+    ? Response.json({ entries: [{ name: "visible-before-revocation" }] })
+    : Response.json({ error: "Access revoked" }, { status: 403 }));
+  const options = { projectId: "test", path: "pinory-share://00000000-0000-4000-8000-000000000001/" };
+  assert.equal((await fetchProjectDirectory(options)).entries.length, 1);
+  await assert.rejects(fetchProjectDirectory(options), /Access revoked/);
+  assert.equal(calls, 2);
+});

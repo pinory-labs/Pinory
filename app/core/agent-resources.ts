@@ -7,6 +7,7 @@ import { canonicalPath, nativeCanonicalPath, pathInside } from "./security/resou
 import { pathsEqual } from "./path-utils.ts";
 import { promptFileNames } from "../shared/prompt-settings.ts";
 import { fileMountTarget } from "./security/sandbox/mount-identity.ts";
+import { publishedResultPattern, resultAreas, resultDirectory } from "./project-temp-layout.ts";
 
 export type AgentResource = { path: string; directory: boolean; executable: boolean; pattern?: RegExp };
 
@@ -25,14 +26,10 @@ export function agentResources(skillFiles: readonly string[], options: { agentDi
       if (existsSync(path)) resources.push({ path: nativeCanonicalPath(path), directory: false, executable: false });
     }
   if (options.projectDir) {
-    for (const [directory, pattern] of [
-      ["tmp/mcp-results", /^mcp-result-[a-f0-9-]{36}\.json$/],
-      ["tmp/tool-results", /^tool-result-[a-f0-9]{64}\.txt$/],
-      ["media-cache", /^[a-f0-9]{24}\.(?:png|jpg|webp|gif|bmp)$/]
-    ] as const) {
-      const path = resolve(options.projectDir, ".pi", directory);
-      const expected = resolve(canonicalPath(options.projectDir), ".pi", directory);
-      if (existsSync(path) && pathsEqual(canonicalPath(path), expected)) resources.push({ path: nativeCanonicalPath(path), directory: true, executable: false, pattern });
+    for (const area of resultAreas) {
+      const path = resolve(options.projectDir, resultDirectory(area));
+      const expected = resolve(canonicalPath(options.projectDir), resultDirectory(area));
+      if (existsSync(path) && pathsEqual(canonicalPath(path), expected)) resources.push({ path: nativeCanonicalPath(path), directory: true, executable: false, pattern: publishedResultPattern(area) });
     }
   }
   return resources;

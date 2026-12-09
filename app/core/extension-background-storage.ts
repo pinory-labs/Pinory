@@ -36,7 +36,9 @@ class StorageThread {
         for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
         this.pending.clear(); void worker.terminate();
       };
-      worker.once("error", fail); worker.once("exit", () => fail(new Error("Background storage worker exited unexpectedly")));
+      worker.once("error", fail); worker.once("exit", code => fail(new Error(
+        `Background storage worker exited unexpectedly (code ${code}; ${this.retiring ? "retiring" : "active"}; ${this.pending.size} pending)`,
+      )));
     }
     return this.send(this.worker!, { file, method, args, recoverHost });
   }

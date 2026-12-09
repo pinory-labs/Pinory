@@ -1,7 +1,0 @@
-{
-  "checks": [
-    "Standalone frontend/backend consumer typechecks without Core source",
-    "Independent SDK consumer uses bound real HTTP transport and commits 2 MiB streamed file"
-  ],
-  "scope": "Public SDK packaging/type/runtime with injected Host registry and real HTTP gateway; not external protocol or independent production dependencies"
-}

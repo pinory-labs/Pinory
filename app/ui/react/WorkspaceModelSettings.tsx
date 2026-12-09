@@ -1,49 +1,67 @@
+import { useUiText, type InterfaceMessage } from "../app/interface-messages";
 import {observer} from 'mobx-react-lite';
 import type {WorkspaceView} from '../app/workspace-controller';
 import {Fragment} from 'react';
 import {clsx as cx} from 'clsx';
 import {workspaceRef} from './workspace-bindings';
 import {CapabilityParameterSettings} from './settings-components';
+import type {ModelManagerTab} from '../app/workspace-types';
+
+const capabilityWords = {
+  imageGeneration: ["modelKindImage", "modelKindImageHint"],
+  videoGeneration: ["modelKindVideo", "modelKindVideoHint"],
+  textToSpeech: ["modelKindSpeech", "modelKindSpeechHint"],
+  speechToText: ["modelKindTranscription", "modelKindTranscriptionHint"],
+  embedding: ["modelKindEmbedding", "modelKindEmbeddingHint"],
+} as const satisfies Record<string, readonly [InterfaceMessage, InterfaceMessage]>;
 
 export const WorkspaceModelSettings=observer(function WorkspaceModelSettings({v}:{v:WorkspaceView}) {
+  const text = useUiText();
 const {selectedModelDraft,selectedCapabilityModel,activeCapabilityKind,selectedCapabilityModelIndex}=v;
+const accountModel = v.selectedModelProviderSource === 'account';
+const showingChatModel = !v.showModelDefaults && v.activeModelManagerTab === 'chat' && !!selectedModelDraft;
+const typeSelector = (kind?: ModelManagerTab, catalogId?: string) => <select aria-label={catalogId ? text('catalogModelType', { id: catalogId }) : text('modelType')}
+  value={kind ?? ''} disabled={v.modelConfigReadOnly} onChange={event => v.editModelType(event.currentTarget.value as ModelManagerTab, catalogId)}>
+  {!kind && <option value="" disabled>{text('chooseModelType')}</option>}
+  <option value="chat" disabled={!v.providerSupportsChat || (!catalogId && !!selectedCapabilityModel && (!selectedCapabilityModel.provider || !!selectedCapabilityModel.apiKey))}>{text('chatLabel')}</option>
+  {v.capabilityManagerTabs.map(tab => <option key={tab.id} value={tab.id}>{text(capabilityWords[tab.id][0])}</option>)}
+</select>;
 return (<div inert={v.isDeletingModelProvider || v.isSavingModelProvider || v.isSavingCapabilityModels}
-className={cx("manager-layout model-manager")}><aside className={cx("manager-list model-manager-sidebar")}><div className={cx("manager-section-titlebar model-section-titlebar")}><strong >{"供应商与模型"}
+className={cx("manager-layout model-manager")}><aside className={cx("manager-list model-manager-sidebar")}><div className={cx("manager-section-titlebar model-section-titlebar")}><strong >{text("modelProviders")}
 </strong>
 <button type="button"
-title="新增供应商"
+title={text("addProvider")}
 disabled={v.modelConfigReadOnly}
 onClick={() => { v.startNewProviderDraft(); }}
-className={cx("manager-section-action")}>{"新增"}
+className={cx("manager-section-action")}>{text("addNew")}
 </button>
 </div>
-<select value={v.modelConfigScope}
-aria-label="模型配置范围"
-onChange={event => { v.changeModelConfigScope((event as unknown as Event)); }}
-className={cx("model-manager-filter")}><option value="project">{"当前项目"}
-</option>
-<option value="global">{v.canEditGlobalModels ? '全局' : '全局（只读）'}
-</option>
-</select>
-{(v.modelConfigReadOnly) ? (<p className={cx("settings-note")}>{"当前访问范围仅可查看全局配置；修改需要“不限制”范围。"}
-</p>) : (null)}
 <input type="search"
-placeholder="搜索供应商或模型"
-aria-label="搜索供应商或模型"
+placeholder={text("searchProvidersAndModels")}
+aria-label={text("searchProvidersAndModels")}
 value={typeof v.modelManagerSearch==='boolean'?String(v.modelManagerSearch):v.modelManagerSearch ?? ''}
 onChange={event => {const currentValue=v.modelManagerSearch;v.modelManagerSearch=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}
 className={cx("model-manager-search")} />
-<select aria-label="按用途筛选模型"
+<div className="model-manager-filters">
+<select value={v.modelConfigScope}
+aria-label={text("modelConfigScope")}
+onChange={event => { void v.changeModelConfigScope(event.nativeEvent); }}
+className="model-manager-filter">
+<option value="project">{text("currentProject")}</option>
+<option value="global">{v.canEditGlobalModels ? text("globalScope") : text("readOnlyGlobalScope")}</option>
+</select>
+<select aria-label={text("filterByModelPurpose")}
 value={typeof v.modelManagerFilter==='boolean'?String(v.modelManagerFilter):v.modelManagerFilter ?? ''}
 onChange={event => {const currentValue=v.modelManagerFilter;v.modelManagerFilter=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}
-className={cx("model-manager-filter")}><option value="all">{"全部用途"}
+className={cx("model-manager-filter")}><option value="all">{text("allModelPurposes")}
 </option>
-<option value="chat">{"聊天"}
+<option value="chat">{text("chatLabel")}
 </option>
 {(v.capabilityManagerTabs).map((tab) => (<option key={tab.id}
-value={String(tab.id)}>{tab.label}
+value={String(tab.id)}>{text(capabilityWords[tab.id][0])}
 </option>))}
 </select>
+</div>
 <div className={cx("manager-section-panel model-provider-tree")}>{(v.visibleProviderTreeItems).map((providerItem) => (<Fragment key={providerItem.key}><button type="button"
 onClick={() => { v.selectChatProviderTreeItem(providerItem); }}
 className={cx("manager-list-item provider-node tree-parent-node",{ active: !v.showModelDefaults && v.activeModelManagerTab === 'chat' && selectedModelDraft === null && providerItem.key === v.activeChatProviderKey })}><strong >{providerItem.label}
@@ -54,15 +72,15 @@ className={cx("manager-list-item provider-node tree-parent-node",{ active: !v.sh
 {(providerItem.key === v.activeChatProviderKey) ? (<div className={cx("provider-model-list tree-child-list")}>{(providerItem.models).map((model,index) => (<Fragment key={'chat:' + index}>{(v.matchesModelFilter('chat', model.id, model.name, providerItem.label)) ? (<button type="button"
 onClick={() => { v.openChatModelManager();
 v.selectModelDraft(index); }}
-className={cx("manager-list-item child model-node tree-child-node",{ active: !v.showModelDefaults && v.activeModelManagerTab === 'chat' && index === v.selectedModelIndex })}><span className={cx("model-kind-badge")}>{"聊天"}
+className={cx("manager-list-item child model-node tree-child-node",{ active: !v.showModelDefaults && v.activeModelManagerTab === 'chat' && index === v.selectedModelIndex })}><span className={cx("model-kind-badge")}>{text("chatLabel")}
 </span>
-<strong >{model.name || model.id || '新模型'}
+<strong >{model.name || model.id || text("newModel")}
 </strong>
 </button>) : (null)}
 </Fragment>))}
 {(v.providerCapabilityNodes(providerItem.key)).map((node) => (<Fragment key={node.kind + ':' + node.index}>{(v.matchesModelFilter(node.kind, node.model.id, node.model.name, providerItem.label)) ? (<button type="button"
 onClick={() => { v.selectProviderCapability(node.kind, node.index); }}
-className={cx("manager-list-item child model-node capability-model-node tree-child-node",{ active: !v.showModelDefaults && activeCapabilityKind === node.kind && selectedCapabilityModelIndex === node.index })}><span className={cx("model-kind-badge")}>{node.label}
+className={cx("manager-list-item child model-node capability-model-node tree-child-node",{ active: !v.showModelDefaults && activeCapabilityKind === node.kind && selectedCapabilityModelIndex === node.index })}><span className={cx("model-kind-badge")}>{text(capabilityWords[node.kind][0])}
 </span>
 <strong >{v.capabilityModelTitle(node.model)}
 </strong>
@@ -70,12 +88,12 @@ className={cx("manager-list-item child model-node capability-model-node tree-chi
 </Fragment>))}
 </div>) : (null)}
 </Fragment>))}
-{(v.standaloneCapabilityNodes.length) ? (<><strong className={cx("model-tree-group-label")}>{"独立连接"}
+{(v.standaloneCapabilityNodes.length) ? (<><strong className={cx("model-tree-group-label")}>{text("standaloneConnection")}
 </strong>
 {(v.standaloneCapabilityNodes).map((node) => (<button key={node.kind + ':' + node.index}
 type="button"
 onClick={() => { v.selectCapabilityModel(node.kind, node.index); }}
-className={cx("manager-list-item child capability-model-node",{ active: !v.showModelDefaults && activeCapabilityKind === node.kind && selectedCapabilityModelIndex === node.index })}><span className={cx("model-kind-badge")}>{node.label}
+className={cx("manager-list-item child capability-model-node",{ active: !v.showModelDefaults && activeCapabilityKind === node.kind && selectedCapabilityModelIndex === node.index })}><span className={cx("model-kind-badge")}>{text(capabilityWords[node.kind][0])}
 </span>
 <strong >{v.capabilityModelTitle(node.model)}
 </strong>
@@ -84,35 +102,37 @@ className={cx("manager-list-item child capability-model-node",{ active: !v.showM
 </div>
 <button type="button"
 onClick={() => { v.openModelDefaults(); }}
-className={cx("manager-list-item model-defaults-node",{ active: v.showModelDefaults })}><strong >{"默认用途与工具"}
+className={cx("manager-list-item model-defaults-node",{ active: v.showModelDefaults })}><strong >{text("modelDefaultsAndTools")}
 </strong>
 </button>
 </aside>
-<section inert={v.modelConfigReadOnly}
-className={cx("manager-detail")}>{(v.showModelDefaults) ? (<section className={cx("model-defaults-panel")}><div className={cx("manager-title")}><strong >{"默认用途与工具"}
+<section inert={v.modelConfigReadOnly && !showingChatModel}
+className={cx("manager-detail")}>{(v.showModelDefaults) ? (<section className={cx("model-defaults-panel")}><div className={cx("manager-title")}><strong >{text("modelDefaultsAndTools")}
 </strong>
 </div>
-<p className={cx("settings-note")}>{"默认模型用于新会话和未指定模型的功能调用。工具开关仅影响当前助手。"}
+<p className={cx("settings-note")}>{text("modelDefaultsHint")}
 </p>
-<label className={cx("field-line")}>{"默认聊天模型 "}
-<select aria-label="默认聊天模型"
+<label className={cx("field-line")}>{text("defaultChatModel")}
+<select aria-label={text("defaultChatModel")}
 value={typeof v.defaultChatModelDraft==='boolean'?String(v.defaultChatModelDraft):v.defaultChatModelDraft ?? ''}
-onChange={event => {const currentValue=v.defaultChatModelDraft;v.defaultChatModelDraft=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="">{"自动选择"}
+onChange={event => {v.defaultChatModelDraft=event.currentTarget.value;}}><option value="">{text("inheritDefaultOrFirst")}
 </option>
+{v.defaultChatModelDraft && !v.defaultChatModelOptions.some(option => option.key === v.defaultChatModelDraft) &&
+  <option value={v.defaultChatModelDraft}>{text("savedDefaultUnavailable")}</option>}
 {(v.defaultChatModelOptions).map((option) => (<option key={option.key}
 value={String(option.key)}>{option.label}
 </option>))}
 </select>
 </label>
 {(v.capabilityManagerTabs).map((tab) => (<div key={tab.id}
-className={cx("model-default-row")}><label className={cx("field-line")}>{tab.label}
-{"默认模型 "}
+className={cx("model-default-row")}><label className={cx("field-line")}>{text(capabilityWords[tab.id][0])}
+{text("defaultModel")}
 <select disabled={!v.capabilityModelDrafts[tab.id].models.length}
 value={typeof v.capabilityModelDrafts[tab.id].defaultModel==='boolean'?String(v.capabilityModelDrafts[tab.id].defaultModel):v.capabilityModelDrafts[tab.id].defaultModel ?? ''}
-onChange={event => {const currentValue=v.capabilityModelDrafts[tab.id].defaultModel;v.capabilityModelDrafts[tab.id].defaultModel=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="">{"未配置"}
+onChange={event => {const currentValue=v.capabilityModelDrafts[tab.id].defaultModel;v.capabilityModelDrafts[tab.id].defaultModel=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="">{text("notConfigured")}
 </option>
 {(v.capabilityModelDrafts[tab.id].models.filter(item => item.id.trim())).map((model) => (<option key={v.capabilityModelKey(model)}
-value={String(v.capabilityModelKey(model))}>{v.capabilityProvider(model)?.displayName || model.provider || '独立连接'}
+value={String(v.capabilityModelKey(model))}>{v.capabilityProvider(model)?.displayName || model.provider || text("standaloneConnection")}
 {" / "}
 {v.capabilityModelTitle(model)}
 </option>))}
@@ -122,60 +142,63 @@ value={String(v.capabilityModelKey(model))}>{v.capabilityProvider(model)?.displa
 checked={v.isCapabilityToolEnabled(tab.id)}
 disabled={v.modelConfigScope === 'global'}
 onChange={event => { v.handleCapabilityToolEnabledChange(tab.id, (event as unknown as Event)); }} />
-{"启用工具 "}
+{text("enableTool")}
 </label>) : (null)}
 <button type="button"
 onClick={() => { v.openCapabilityModelManager(tab.id); }}
-className={cx("manager-secondary")}>{"配置模型"}
+className={cx("manager-secondary")}>{text("configureModel")}
 </button>
 </div>))}
-</section>) : ((v.activeModelManagerTab === 'chat' && selectedModelDraft === null) ? (<><div className={cx("manager-title")}><span className={cx("manager-heading")}><strong >{"供应商"}
+</section>) : ((v.activeModelManagerTab === 'chat' && selectedModelDraft === null) ? (accountModel ? <section className="model-section">
+<div className="manager-title"><strong>{v.selectedProviderDisplayName}</strong></div>
+<p className="settings-note">{text("accountProviderHint")}</p>
+</section> : <><div className={cx("manager-title")}><span className={cx("manager-heading")}><strong >{text("provider")}
 </strong>
 </span>
 <span className={cx("manager-title-actions")}>{(v.selectedProviderName) ? (<button type="button"
 disabled={v.isDeletingModelProvider || v.isSavingModelProvider || v.isFetchingProviderModels || !!v.testingModelKey || v.selectedModelProviderSource !== v.modelConfigScope}
 onClick={() => { void v.deleteModelProvider(); }}
-className={cx("manager-danger")}>{v.isDeletingModelProvider ? '删除中' : '删除供应商'}
+className={cx("manager-danger")}>{v.isDeletingModelProvider ? text("deletingProvider") : text("deleteProvider")}
 </button>) : (null)}
 <button type="button"
 disabled={v.isFetchingProviderModels || !v.providerSupportsChat}
 onClick={() => { v.fetchProviderModels(); }}
-className={cx("manager-secondary")}>{v.isFetchingProviderModels ? '拉取中' : '拉取模型'}
+className={cx("manager-secondary")}>{v.isFetchingProviderModels ? text("fetchingModels") : text("fetchModels")}
 </button>
 <button type="button"
 disabled={!v.providerSupportsChat}
 onClick={() => { v.addManualModel(); }}
-className={cx("manager-secondary")}>{"添加聊天模型"}
+className={cx("manager-secondary")}>{text("addChatModel")}
 </button>
-<select aria-label="添加功能模型"
+<select aria-label={text("addCapabilityModel")}
 onChange={event => { v.handleAddProviderCapability((event as unknown as Event)); }}
-className={cx("manager-add-capability")}><option value="">{"添加功能模型…"}
+className={cx("manager-add-capability")}><option value="">{text("addCapabilityModelMore")}
 </option>
 {(v.capabilityManagerTabs).map((tab) => (<option key={tab.id}
-value={String(tab.id)}>{tab.label}
+value={String(tab.id)}>{text(capabilityWords[tab.id][0])}
 </option>))}
 </select>
 </span>
 </div>
 {(v.modelSetupHint) ? (<section className={cx("manager-empty detail")}>{v.modelSetupHint}
 </section>) : (null)}
-{(!v.providerSupportsChat) ? (<p className={cx("settings-note")}>{"此供应商用于功能模型。保存连接后，到相应功能中选择模型。"}
+{(!v.providerSupportsChat) ? (<p className={cx("settings-note")}>{text("capabilityProviderHint")}
 </p>) : (null)}
-<section className={cx("model-auth-card")}><div className={cx("provider-grid")}><label className={cx("field-line wide-field")}>{" 供应商类型 "}
-<select aria-label="供应商类型"
+<section className={cx("model-auth-card")}><div className={cx("provider-grid")}><label className={cx("field-line wide-field")}>{text("providerType")}
+<select aria-label={text("providerType")}
 value={typeof v.providerProfileDraft==='boolean'?String(v.providerProfileDraft):v.providerProfileDraft ?? ''}
 onChange={event => {const currentValue=v.providerProfileDraft;v.providerProfileDraft=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;(() => { v.applyProviderProfile(); })();}}>{(v.providerProfiles).map((profile) => (<option key={profile.id}
 value={String(profile.id)}>{profile.label}
 </option>))}
 </select>
 </label>
-<label className={cx("field-line")}>{" 显示名称（可选） "}
+<label className={cx("field-line")}>{text("optionalDisplayName")}
 <input type="text"
-placeholder="例如：工作账号 / 本地中转"
+placeholder={text("providerNameExample")}
 value={typeof v.providerDisplayNameDraft==='boolean'?String(v.providerDisplayNameDraft):v.providerDisplayNameDraft ?? ''}
 onChange={event => {const currentValue=v.providerDisplayNameDraft;v.providerDisplayNameDraft=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 </label>
-<label className={cx("field-line wide-field")}>{" 默认 API 地址 "}
+<label className={cx("field-line wide-field")}>{text("defaultApiUrl")}
 <input type="text"
 placeholder="http://127.0.0.1:8090/v1"
 value={typeof v.providerBaseUrl==='boolean'?String(v.providerBaseUrl):v.providerBaseUrl ?? ''}
@@ -184,11 +207,11 @@ onChange={event => {const currentValue=v.providerBaseUrl;v.providerBaseUrl=(type
 <label className={cx("field-line secret-field")}>{" API Key "}
 <span className={cx("secret-input")}><input ref={workspaceRef(v,"apiKeyInput")}
 type={v.showApiKey ? 'text' : 'password'}
-placeholder="sk-... 或 $NEWAPI_API_KEY"
+placeholder={text("apiKeyExample")}
 value={typeof v.providerApiKey==='boolean'?String(v.providerApiKey):v.providerApiKey ?? ''}
 onChange={event => {const currentValue=v.providerApiKey;v.providerApiKey=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 <button type="button"
-title={v.showApiKey ? '隐藏 API Key' : '显示 API Key'}
+title={v.showApiKey ? text("hideApiKey") : text("showApiKey")}
 onClick={() => { v.showApiKey = !v.showApiKey; }}>{(v.showApiKey) ? (<svg viewBox="0 0 24 24"
 aria-hidden="true"><path d="M3 3l18 18" />
 <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
@@ -204,15 +227,15 @@ r="3" />
 </span>
 </label>
 </div>
-<div className={cx("provider-grid")}><label className={cx("field-line")}>{" 供应商标识（Provider ID） "}
+<div className={cx("provider-grid")}><label className={cx("field-line")}>{text("providerIdentifier")}
 <input type="text"
 required={true}
-placeholder="自动填入，可修改"
+placeholder={text("editableAutomaticValue")}
 value={typeof v.providerNameDraft==='boolean'?String(v.providerNameDraft):v.providerNameDraft ?? ''}
 onChange={event => {const currentValue=v.providerNameDraft;v.providerNameDraft=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 </label>
-{(v.providerSupportsChat) ? (<label className={cx("field-line")}>{" 默认聊天接口 "}
-<select aria-label="默认聊天接口"
+{(v.providerSupportsChat) ? (<label className={cx("field-line")}>{text("defaultChatApi")}
+<select aria-label={text("defaultChatApi")}
 value={typeof v.providerApiType==='boolean'?String(v.providerApiType):v.providerApiType ?? ''}
 onChange={event => {const currentValue=v.providerApiType;v.providerApiType=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}>{(v.apiOptions).map((api) => (<option key={api.id}
 value={String(api.id)}>{api.label}
@@ -220,25 +243,25 @@ value={String(api.id)}>{api.label}
 </select>
 </label>) : (null)}
 </div>
-<p className={cx("settings-note")}>{"标识自动生成，用于稳定引用。地址和密钥共用于该供应商的聊天与功能模型。"}
+<p className={cx("settings-note")}>{text("providerIdentifierHint")}
 </p>
-<div className={cx("provider-grid")}><label className={cx("field-line")}>{"认证覆盖 "}
-<select aria-label="认证覆盖"
+<div className={cx("provider-grid")}><label className={cx("field-line")}>{text("credentialOverride")}
+<select aria-label={text("credentialOverride")}
 value={typeof v.providerAuthHeader==='boolean'?String(v.providerAuthHeader):v.providerAuthHeader ?? ''}
-onChange={event => {const currentValue=v.providerAuthHeader;v.providerAuthHeader=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value={String(false)}>{"自动（按协议与供应商）"}
+onChange={event => {const currentValue=v.providerAuthHeader;v.providerAuthHeader=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value={String(false)}>{text("autoProviderProtocol")}
 </option>
-<option value={String(true)}>{"额外发送 Bearer 认证头"}
+<option value={String(true)}>{text("addBearerHeader")}
 </option>
 </select>
 </label>
-{(v.providerSupportsChat) ? (<label className={cx("field-line")}>{"默认消息角色 "}
-<select aria-label="默认消息角色"
+{(v.providerSupportsChat) ? (<label className={cx("field-line")}>{text("defaultMessageRole")}
+<select aria-label={text("defaultMessageRole")}
 value={typeof v.providerDeveloperRoleMode==='boolean'?String(v.providerDeveloperRoleMode):v.providerDeveloperRoleMode ?? ''}
-onChange={event => {const currentValue=v.providerDeveloperRoleMode;v.providerDeveloperRoleMode=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="inherit">{"自动（按协议与模型）"}
+onChange={event => {const currentValue=v.providerDeveloperRoleMode;v.providerDeveloperRoleMode=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="inherit">{text("autoModelProtocol")}
 </option>
-<option value="supported">{"使用 developer"}
+<option value="supported">{text("useDeveloperRole")}
 </option>
-<option value="unsupported">{"使用 system"}
+<option value="unsupported">{text("useSystemRole")}
 </option>
 </select>
 </label>) : (null)}
@@ -246,45 +269,45 @@ onChange={event => {const currentValue=v.providerDeveloperRoleMode;v.providerDev
 </section>
 {(v.selectedProviderAuth?.oauthSupported) ? (<section className={cx("model-oauth-card")}><div className={cx("model-oauth-head")}><div ><strong >{"Pi OAuth"}
 </strong>
-<span >{v.selectedProviderAuth?.oauthName || '由 Pi 管理的供应商登录'}
+<span >{v.selectedProviderAuth?.oauthName || text("piManagedProviderLogin")}
 </span>
 </div>
-<span className={cx("model-oauth-status",{ connected: v.selectedProviderAuth.oauthConfigured })}>{v.selectedProviderAuth.oauthConfigured ? '已登录' : '未登录'}
+<span className={cx("model-oauth-status",{ connected: v.selectedProviderAuth.oauthConfigured })}>{v.selectedProviderAuth.oauthConfigured ? text("providerSignedIn") : text("providerSignedOut")}
 </span>
 </div>
-<p className={cx("settings-note")}>{" OAuth 凭据由 Pi 保存并自动刷新，Pinory 只负责发起登录和显示状态，不会读取或展示 Token。 "}
+<p className={cx("settings-note")}>{text("piOAuthHint")}
 </p>
 <div className={cx("model-oauth-actions")}>{(!v.selectedProviderAuth.oauthConfigured) ? (<button type="button"
 disabled={v.modelAuthBusy || v.isSavingModelProvider || !v.modelAuthProviderId}
 onClick={() => { void v.startModelOAuthLogin(); }}
-className={cx("manager-primary")}>{v.modelAuthBusy ? '登录处理中…' : (v.selectedProviderAuth.oauthLoginLabel || '使用 Pi OAuth 登录')}
+className={cx("manager-primary")}>{v.modelAuthBusy ? text("providerSignInPending") : (v.selectedProviderAuth.oauthLoginLabel || text("signInWithPiOAuth"))}
 </button>) : (<button type="button"
 disabled={v.modelAuthBusy}
 onClick={() => { void v.logoutModelOAuth(); }}
-className={cx("manager-secondary")}>{v.modelAuthBusy ? '处理中…' : '退出 OAuth'}
+className={cx("manager-secondary")}>{v.modelAuthBusy ? text("workingApproval") : text("signOutOfOAuth")}
 </button>)}
-{(v.selectedProviderAuth?.oauthSubscription) ? (<span className={cx("model-oauth-subscription")}>{"订阅登录"}
+{(v.selectedProviderAuth?.oauthSubscription) ? (<span className={cx("model-oauth-subscription")}>{text("subscriptionSignIn")}
 </span>) : (null)}
 </div>
-{(v.modelAuthOperation) ? (<div className={cx("model-oauth-progress")}><div className={cx("model-oauth-progress-head")}><strong >{v.modelAuthOperation.status === 'waiting_for_prompt' ? '等待授权输入' : v.modelAuthOperation.status === 'succeeded' ? '登录完成' : v.modelAuthOperation.status === 'failed' ? '登录失败' : '正在登录'}
+{(v.modelAuthOperation) ? (<div className={cx("model-oauth-progress")}><div className={cx("model-oauth-progress-head")}><strong >{v.modelAuthOperation.status === 'waiting_for_prompt' ? text("awaitingOAuthInput") : v.modelAuthOperation.status === 'succeeded' ? text("providerSignInSucceeded") : v.modelAuthOperation.status === 'failed' ? text("providerSignInFailed") : text("providerSigningIn")}
 </strong>
 <span >{v.modelAuthOperation.providerId}
 </span>
 </div>
 {(v.modelAuthEvents.length) ? (<div className={cx("model-oauth-events")}>{(v.modelAuthEvents).map((event,index) => (<div key={index}
-className={cx("model-oauth-event")}>{(event.type === 'auth_url') ? (<><span >{event.instructions || '请打开授权页面完成登录。'}
+className={cx("model-oauth-event")}>{(event.type === 'auth_url') ? (<><span >{event.instructions || text("openOAuthPageHint")}
 </span>
 <a href={event.url}
 target="_blank"
-rel="noreferrer">{"打开授权页面"}
+rel="noreferrer">{text("openOAuthPage")}
 </a>
-</>) : ((event.type === 'device_code') ? (<><span >{"设备码："}
+</>) : ((event.type === 'device_code') ? (<><span >{text("deviceCode")}
 <code >{event.userCode}
 </code>
 </span>
 <a href={event.verificationUri}
 target="_blank"
-rel="noreferrer">{"打开验证页面"}
+rel="noreferrer">{text("openVerificationPage")}
 </a>
 </>) : (<span >{event.message}
 </span>))}
@@ -301,7 +324,7 @@ onChange={event => {const currentValue=v.modelAuthPromptValue;v.modelAuthPromptV
 </label>) : (<label className={cx("field-line")}>{v.modelAuthOperation.prompt.message}
 <select value={typeof v.modelAuthPromptValue==='boolean'?String(v.modelAuthPromptValue):v.modelAuthPromptValue ?? ''}
 onChange={event => {const currentValue=v.modelAuthPromptValue;v.modelAuthPromptValue=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value=""
-disabled={true}>{"请选择"}
+disabled={true}>{text("chooseOption")}
 </option>
 {(v.modelAuthOperation.prompt.options).map((option) => (<option key={option.id}
 value={String(option.id)}>{option.label}
@@ -311,7 +334,7 @@ value={String(option.id)}>{option.label}
 </label>)}
 <button type="submit"
 disabled={!v.modelAuthPromptValue.trim()}
-className={cx("manager-primary")}>{"提交"}
+className={cx("manager-primary")}>{text("submit")}
 </button>
 </form>) : (null)}
 {(v.modelAuthError) ? (<p className={cx("model-oauth-error")}>{v.modelAuthError}
@@ -319,68 +342,66 @@ className={cx("manager-primary")}>{"提交"}
 </div>) : ((v.modelAuthError) ? (<p className={cx("model-oauth-error")}>{v.modelAuthError}
 </p>) : (null))}
 </section>) : (null)}
-{(v.hasFetchedProviderModels) ? (<section className={cx("fetched-models-panel")}><div className={cx("fetched-models-head")}><strong >{"模型目录"}
+{(v.hasFetchedProviderModels) ? (<section className={cx("fetched-models-panel")}><div className={cx("fetched-models-head")}><strong >{text("modelCatalog")}
 </strong>
-<span >{v.selectedFetchedModelCount}
-{" / "}
-{v.fetchedProviderModelIds.length}
-{" 个模型将保存"}
+<span >{text("modelSelectionCount", { selected: v.selectedFetchedModelCount, total: v.fetchedProviderModelIds.length })}
 </span>
 </div>
 <p className={cx("settings-note")}>{v.catalogStatusLabel(v.providerCatalogStatus ?? undefined)}
 </p>
 {(v.providerCatalogStatus?.warning) ? (<p className={cx("model-catalog-warning")}>{v.providerCatalogStatus.warning}
 </p>) : (null)}
-<p className={cx("settings-note")}>{"目录不代表当前账号可调用；添加后可单独测试模型。"}
+<p className={cx("settings-note")}>{text("modelCatalogHint")}
 </p>
 <div className={cx("model-catalog-toolbar")}><input type="search"
-placeholder="搜索目录模型"
-aria-label="搜索目录模型"
+placeholder={text("searchModelCatalog")}
+aria-label={text("searchModelCatalog")}
 value={typeof v.providerModelSearch==='boolean'?String(v.providerModelSearch):v.providerModelSearch ?? ''}
 onChange={event => {const currentValue=v.providerModelSearch;v.providerModelSearch=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 <button type="button"
-onClick={() => { v.selectFilteredFetchedModels(true); }}>{"选择筛选结果"}
+onClick={() => { v.selectFilteredFetchedModels(true); }}>{text("selectModelMatches")}
 </button>
 <button type="button"
-onClick={() => { v.selectFilteredFetchedModels(false); }}>{"取消筛选结果"}
-</button>
+onClick={() => { v.selectFilteredFetchedModels(false); }}>{text("clearModelMatches")}
+</button><select aria-label={text('batchModelType')} value={v.catalogBatchType} onChange={event => { v.catalogBatchType = event.currentTarget.value as ModelManagerTab; }}>
+<option value="chat">{text('chatLabel')}</option>{v.capabilityManagerTabs.map(tab => <option key={tab.id} value={tab.id}>{text(capabilityWords[tab.id][0])}</option>)}</select>
 <button type="button"
-onClick={() => { v.applyFetchedModelSelection(); }}>{"添加所选模型"}
+onClick={() => { v.applyFetchedModelSelection(); }}>{text("addSelectedModels")}
 </button>
 </div>
-{(v.fetchedProviderModelIds.length > 0) ? (<div className={cx("fetched-model-list")}>{(v.filteredFetchedProviderModels).map((modelId) => (<label key={modelId}
-className={cx("fetched-model-row")}><input checked={v.selectedFetchedModelIds[modelId] ?? false}
-disabled={v.modelDrafts.some(model => model.id === modelId)}
+{(v.fetchedProviderModelIds.length > 0) ? (<div className={cx("fetched-model-list")}>{(v.filteredFetchedProviderModels).map((modelId) => (<div key={modelId}
+className="fetched-model-row"><label><input checked={!!v.catalogModelType(modelId) || !!v.selectedFetchedModelIds[modelId]}
+disabled={!!v.catalogModelType(modelId)}
 type="checkbox"
 onChange={event => { v.setFetchedModelSelected(modelId, (event as unknown as Event)); }} />
 <span >{modelId}
 </span>
-</label>))}
-</div>) : (<div className={cx("manager-empty detail")}>{"供应商没有返回模型。"}
+</label>{typeSelector(v.catalogModelType(modelId), modelId)}</div>))}
+</div>) : (<div className={cx("manager-empty detail")}>{text("providerReturnedNoModels")}
 </div>)}
 </section>) : (null)}
-</>) : ((v.activeModelManagerTab === 'chat' && selectedModelDraft) ? (<section className={cx("model-section")}><div className={cx("model-section-head")}><span ><strong >{"模型"}
+</>) : ((v.activeModelManagerTab === 'chat' && selectedModelDraft) ? (<section className={cx("model-section")}><div className={cx("model-section-head")}><span ><strong >{text("models")}
 </strong>
 </span>
-<span className={cx("model-section-actions")}><select aria-label="模型测试内容"
+<span className={cx("model-section-actions")}><select aria-label={text("modelTestContent")}
 disabled={Boolean(v.testingModelKey)}
 value={typeof v.modelTestKind==='boolean'?String(v.modelTestKind):v.modelTestKind ?? ''}
-onChange={event => {const currentValue=v.modelTestKind;v.modelTestKind=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="generation">{"文字生成"}
+onChange={event => {const currentValue=v.modelTestKind;v.modelTestKind=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="generation">{text("textGeneration")}
 </option>
-<option value="tools">{"工具调用"}
+<option value="tools">{text("toolCalling")}
 </option>
 </select>
 <button type="button"
 disabled={Boolean(v.testingModelKey)}
-onClick={() => { void v.testSelectedModel(); }}>{v.testingModelKey ? '测试中' : '测试模型'}
+onClick={() => { void v.testSelectedModel(); }}>{v.testingModelKey ? text("testingModel") : text("testModel")}
 </button>
-<button type="button"
+{!accountModel && <button type="button" disabled={v.modelConfigReadOnly}
 onClick={() => { v.removeManualModel(v.selectedModelIndex ?? 0); }}
-className={cx("model-danger")}>{"移除"}
-</button>
+className={cx("model-danger")}>{text("remove")}
+</button>}
 </span>
 </div>
-{(v.modelTestResult) ? (<div className={cx("model-test-result",{ ok: v.modelTestResult.ok, error: !v.modelTestResult.ok })}><strong >{v.modelTestResult.ok ? '测试通过' : '测试失败'}
+{(v.modelTestResult) ? (<div className={cx("model-test-result",{ ok: v.modelTestResult.ok, error: !v.modelTestResult.ok })}><strong >{v.modelTestResult.ok ? text("modelTestPassed") : text("modelTestFailed")}
 </strong>
 <span >{v.modelTestResult.message}
 </span>
@@ -388,146 +409,140 @@ className={cx("model-danger")}>{"移除"}
 {"ms"}
 </em>) : (null)}
 </div>) : (null)}
-<p className={cx("settings-note")}>{"测试发送少量请求，按供应商计费；工具测试仅检查返回参数，不执行工具。"}
+<p className={cx("settings-note")}>{text("modelTestHint")}
 </p>
-<p className={cx("model-availability",{ ok: v.selectedModelAvailability?.ok, error: v.selectedModelAvailability && !v.selectedModelAvailability.ok })}>{v.selectedModelAvailability ? (v.selectedModelAvailability.ok ? '已通过' : '测试失败') + ' · ' + new Date(v.selectedModelAvailability.checkedAt).toLocaleString() : '当前配置未测试'}
+<p className={cx("model-availability",{ ok: v.selectedModelAvailability?.ok, error: v.selectedModelAvailability && !v.selectedModelAvailability.ok })}>{v.selectedModelAvailability ? (v.selectedModelAvailability.ok ? text("modelPassed") : text("modelTestFailed")) + ' · ' + new Date(v.selectedModelAvailability.checkedAt).toLocaleString() : text("configurationNotTested")}
 </p>
-<p className={cx("model-effective-connection")}>{" 使用 "}
+<p className={cx("model-effective-connection")}>{text("useAction")}
 {v.selectedProviderDisplayName}
 {" · "}
 {v.apiOptions.find(item => item.id === v.selectedModelConnection.api)?.label || v.selectedModelConnection.api}
 {" · "}
-{v.selectedModelConnection.addressInherited ? '地址继承供应商' : '单独地址'}
-{(selectedModelDraft.api || selectedModelDraft.baseUrl) ? (<button type="button"
-onClick={() => { v.resetChatConnection(selectedModelDraft); }}>{"恢复继承"}
+{accountModel ? text("accountManagedConnection") : v.selectedModelConnection.addressInherited ? text("inheritProviderUrl") : text("customModelUrl")}
+{!accountModel && !v.modelConfigReadOnly && (selectedModelDraft.api || selectedModelDraft.baseUrl) ? (<button type="button"
+onClick={() => { v.resetChatConnection(selectedModelDraft); }}>{text("resetToInherited")}
 </button>) : (null)}
 </p>
-<article className={cx("model-card")}><h3 className={cx("model-form-heading")}>{"模型与连接"}
+<article className={cx("model-card")}><fieldset className="model-settings-fields" disabled={v.modelConfigReadOnly}>
+<h3 className={cx("model-form-heading")}>{accountModel ? text("pinoryModelUseSettings") : text("modelAndConnection")}
 </h3>
-<div className={cx("model-card-grid")}><label className={cx("field-line")}>{" 模型 ID "}
+<div className={cx("model-card-grid")}>{!accountModel && <label className="field-line">{text('modelType')}{typeSelector('chat')}</label>}{!accountModel && <label className={cx("field-line")}>{text("modelId")}
 <input type="text"
 placeholder="gpt-5.5"
 value={typeof selectedModelDraft.id==='boolean'?String(selectedModelDraft.id):selectedModelDraft.id ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.id;selectedModelDraft.id=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
-</label>
-<label className={cx("field-line")}>{" 显示名称 "}
+</label>}
+<label className={cx("field-line")}>{text("displayName")}
 <input type="text"
-placeholder="可空，默认用模型 ID"
+placeholder={text("displayNameDefaultsToId")}
 value={typeof selectedModelDraft.name==='boolean'?String(selectedModelDraft.name):selectedModelDraft.name ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.name;selectedModelDraft.name=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 </label>
 </div>
-<div className={cx("model-card-grid")}><label className={cx("field-line")}>{" 聊天接口 "}
-<select aria-label="聊天接口"
+{!accountModel && <div className={cx("model-card-grid")}><label className={cx("field-line")}>{text("chatApi")}
+<select aria-label={text("chatApi")}
 value={typeof selectedModelDraft.api==='boolean'?String(selectedModelDraft.api):selectedModelDraft.api ?? ''}
-onChange={event => {const currentValue=selectedModelDraft.api;selectedModelDraft.api=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="">{"继承供应商（"}
-{v.apiOptions.find(api => api.id === v.providerApiType)?.label || v.providerApiType}
-{"）"}
+onChange={event => {const currentValue=selectedModelDraft.api;selectedModelDraft.api=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="">{text("inheritProviderApi", { name: v.apiOptions.find(api => api.id === v.providerApiType)?.label || v.providerApiType })}
 </option>
 {(v.apiOptions).map((api) => (<option key={api.id}
 value={String(api.id)}>{api.label}
 </option>))}
 </select>
 </label>
-<label className={cx("field-line")}>{" API 地址（可选） "}
+<label className={cx("field-line")}>{text("optionalApiUrl")}
 <input type="text"
-placeholder="留空继承供应商地址"
+placeholder={text("leaveBlankToInheritProviderUrl")}
 value={typeof selectedModelDraft.baseUrl==='boolean'?String(selectedModelDraft.baseUrl):selectedModelDraft.baseUrl ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.baseUrl;selectedModelDraft.baseUrl=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 </label>
-</div>
-<h3 className={cx("model-form-heading")}>{"能力与限制"}
+</div>}
+<h3 className={cx("model-form-heading")}>{text("modelCapabilitiesAndLimits")}
 </h3>
-<div className={cx("model-card-grid")}><label className={cx("field-line")}>{"思考能力 "}
-<select aria-label="思考能力"
+<div className={cx("model-card-grid")}><label className={cx("field-line")}>{text("reasoningCapability")}
+<select aria-label={text("reasoningCapability")}
 value={typeof selectedModelDraft.reasoningMode==='boolean'?String(selectedModelDraft.reasoningMode):selectedModelDraft.reasoningMode ?? ''}
-onChange={event => {const currentValue=selectedModelDraft.reasoningMode;selectedModelDraft.reasoningMode=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="auto">{"自动 · "}
-{v.capabilityStateLabel(selectedModelDraft.catalog?.reasoning ?? null)}
+onChange={event => {const currentValue=selectedModelDraft.reasoningMode;selectedModelDraft.reasoningMode=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="auto">{text("automaticValue", { value: text(selectedModelDraft.catalog?.reasoning == null ? "modelDataUnknown" : selectedModelDraft.catalog.reasoning ? "supported" : "unsupported") })}
 </option>
-<option value="supported">{"支持"}
+<option value="supported">{text("supported")}
 </option>
-<option value="unsupported">{"不支持"}
+<option value="unsupported">{text("unsupported")}
 </option>
 </select>
 </label>
-<label className={cx("field-line")}>{"图像输入 "}
-<select aria-label="图像输入"
+<label className={cx("field-line")}>{text("imageInput")}
+<select aria-label={text("imageInput")}
 value={typeof selectedModelDraft.visionMode==='boolean'?String(selectedModelDraft.visionMode):selectedModelDraft.visionMode ?? ''}
-onChange={event => {const currentValue=selectedModelDraft.visionMode;selectedModelDraft.visionMode=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="auto">{"自动 · "}
-{v.capabilityStateLabel(selectedModelDraft.catalog?.vision ?? null)}
+onChange={event => {const currentValue=selectedModelDraft.visionMode;selectedModelDraft.visionMode=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="auto">{text("automaticValue", { value: text(selectedModelDraft.catalog?.vision == null ? "modelDataUnknown" : selectedModelDraft.catalog.vision ? "supported" : "unsupported") })}
 </option>
-<option value="supported">{"支持"}
+<option value="supported">{text("supported")}
 </option>
-<option value="unsupported">{"不支持"}
+<option value="unsupported">{text("unsupported")}
 </option>
 </select>
 </label>
-<label className={cx("field-line")}>{"单次输入预算（token） "}
+<label className={cx("field-line")}>{text("inputBudgetTokens")}
 <input type="number"
 min="1"
 step="1"
-placeholder="留空使用默认策略"
+placeholder={text("blankUsesDefaultPolicy")}
 value={typeof selectedModelDraft.inputTokenLimit==='boolean'?String(selectedModelDraft.inputTokenLimit):selectedModelDraft.inputTokenLimit ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.inputTokenLimit;selectedModelDraft.inputTokenLimit=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value === '' ? '' : Number(event.currentTarget.value))) as typeof currentValue;}} />
 </label>
-<label className={cx("field-line")}>{"单次回复输出上限（token） "}
+<label className={cx("field-line")}>{text("outputLimitTokens")}
 <input type="number"
 min="1"
 step="1"
-placeholder={selectedModelDraft.catalog?.maxTokens ? '自动 · ' + selectedModelDraft.catalog.maxTokens : '自动 · 资料未知'}
+placeholder={selectedModelDraft.catalog?.maxTokens ? text("automaticValue", { value: selectedModelDraft.catalog.maxTokens }) : text("unknownAutomaticModelMetadata")}
 value={typeof selectedModelDraft.maxTokens==='boolean'?String(selectedModelDraft.maxTokens):selectedModelDraft.maxTokens ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.maxTokens;selectedModelDraft.maxTokens=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value === '' ? '' : Number(event.currentTarget.value))) as typeof currentValue;}} />
 </label>
 </div>
-{(selectedModelDraft.reasoning) ? (<p className={cx("settings-note")}>{"思考等级："}
-{v.selectedModelThinkingSummary}
-{"。在聊天输入框中选择；请求参数自动适配接口。"}
+{(selectedModelDraft.reasoning) ? (<p className={cx("settings-note")}>{text("thinkingLevelsAvailable", { levels: v.selectedModelThinkingSummary })}
 </p>) : (null)}
-<p className={cx("settings-note")}>{"输入预算包含系统提示、工具、历史、图片和缓存输入，也适用于总结请求。准确计数超过预算时会先缩减并重新检查。模型总容量还要留出回复空间。留空时使用默认总结策略，不额外计数。"}
+<p className={cx("settings-note")}>{text("inputBudgetHint")}
 </p>
-<p className={cx("settings-note")}>{"优先使用供应商 SDK 计数；接口不支持时自动使用默认估算并预留余量，无法精确保证价格档位。"}
+<p className={cx("settings-note")}>{text("inputCountingHint")}
 </p>
-{(selectedModelDraft.inputTokenLimit && v.selectedModelInputCounting) ? (<p className={cx("settings-note")}>{"当前计数："}
-{v.selectedModelInputCounting.note}
+{(selectedModelDraft.inputTokenLimit && v.selectedModelInputCounting) ? (<p className={cx("settings-note")}>{text("inputCountingMethod", { method: v.selectedModelInputCounting.note ?? "" })}
 </p>) : (null)}
-{(v.selectedModelCapabilityState.reasoning === null || v.selectedModelCapabilityState.vision === null) ? (<p className={cx("settings-note")}>{"缺少能力资料时使用保守默认；可获取模型目录或手动指定。"}
+{(v.selectedModelCapabilityState.reasoning === null || v.selectedModelCapabilityState.vision === null) ? (<p className={cx("settings-note")}>{text("modelMetadataHint")}
 </p>) : (null)}
-<details className={cx("capability-advanced-panel")}><summary >{"高级设置"}
+{!accountModel && <><details className={cx("capability-advanced-panel")}><summary >{text("advancedSettings")}
 </summary>
-<p className={cx("settings-note")}>{"通常使用自动设置。特殊代理需要时可覆盖；已有手动配置会继续保留。"}
+<p className={cx("settings-note")}>{text("advancedModelHint")}
 </p>
-<div className={cx("model-card-options model-compat-grid")}><label className={cx("field-line")}>{"模型总容量（token） "}
+<div className={cx("model-card-options model-compat-grid")}><label className={cx("field-line")}>{text("contextWindowTokens")}
 <input type="number"
 min="1"
 step="1"
-placeholder={selectedModelDraft.catalog?.contextWindow ? '自动 · ' + selectedModelDraft.catalog.contextWindow : '自动 · 资料未知'}
+placeholder={selectedModelDraft.catalog?.contextWindow ? text("automaticValue", { value: selectedModelDraft.catalog.contextWindow }) : text("unknownAutomaticModelMetadata")}
 value={typeof selectedModelDraft.contextWindow==='boolean'?String(selectedModelDraft.contextWindow):selectedModelDraft.contextWindow ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.contextWindow;selectedModelDraft.contextWindow=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value === '' ? '' : Number(event.currentTarget.value))) as typeof currentValue;}} />
 </label>
-<label title="请求上游严格按工具 Schema 生成参数。默认关闭，不影响本地参数校验。"><input type="checkbox"
+<label title={text("strictToolParametersHint")}><input type="checkbox"
 checked={Boolean(selectedModelDraft.strictTools)}
-onChange={event => {const currentValue=selectedModelDraft.strictTools;selectedModelDraft.strictTools=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.checked)) as typeof currentValue;}} />
-{" 严格工具参数（可选） "}
+onChange={event => { selectedModelDraft.strictTools = event.currentTarget.checked; }} />
+{text("strictToolParameters")}
 </label>
-<p className={cx("settings-note")}>{"连接级认证和默认消息角色在供应商页设置。"}
+<p className={cx("settings-note")}>{text("providerAuthAndRoleHint")}
 </p>
-{(v.selectedModelUsesOpenAICompat) ? (<>{(v.selectedModelUsesOpenAICompletions && selectedModelDraft.reasoning) ? (<label >{" 思考参数格式 "}
+{(v.selectedModelUsesOpenAICompat) ? (<>{(v.selectedModelUsesOpenAICompletions && selectedModelDraft.reasoning) ? (<label >{text("reasoningFormat")}
 <select value={typeof selectedModelDraft.thinkingCompat==='boolean'?String(selectedModelDraft.thinkingCompat):selectedModelDraft.thinkingCompat ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.thinkingCompat;selectedModelDraft.thinkingCompat=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}>{(v.thinkingCompatOptions).map((item) => (<option key={item.id || 'default'}
 value={String(item.id)}>{item.label}
 </option>))}
 </select>
 </label>) : (null)}
-<label >{" 会话标识格式 "}
+<label >{text("sessionIdFormat")}
 <select value={typeof selectedModelDraft.sessionAffinityFormat==='boolean'?String(selectedModelDraft.sessionAffinityFormat):selectedModelDraft.sessionAffinityFormat ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.sessionAffinityFormat;selectedModelDraft.sessionAffinityFormat=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}>{(v.sessionAffinityOptions).map((item) => (<option key={item.id || 'default'}
 value={String(item.id)}>{item.label}
 </option>))}
 </select>
 </label>
-{(v.selectedModelUsesOpenAICompletions) ? (<label >{" 输出长度字段 "}
+{(v.selectedModelUsesOpenAICompletions) ? (<label >{text("outputLengthField")}
 <select value={typeof selectedModelDraft.maxTokensField==='boolean'?String(selectedModelDraft.maxTokensField):selectedModelDraft.maxTokensField ?? ''}
-onChange={event => {const currentValue=selectedModelDraft.maxTokensField;selectedModelDraft.maxTokensField=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="">{"自动（按接口）"}
+onChange={event => {const currentValue=selectedModelDraft.maxTokensField;selectedModelDraft.maxTokensField=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="">{text("automaticByApi")}
 </option>
 <option value="max_completion_tokens">{"max_completion_tokens"}
 </option>
@@ -535,118 +550,117 @@ onChange={event => {const currentValue=selectedModelDraft.maxTokensField;selecte
 </option>
 </select>
 </label>) : (null)}
-<label >{" 模型消息角色 "}
+<label >{text("modelMessageRole")}
 <select value={typeof selectedModelDraft.developerRoleMode==='boolean'?String(selectedModelDraft.developerRoleMode):selectedModelDraft.developerRoleMode ?? ''}
-onChange={event => {const currentValue=selectedModelDraft.developerRoleMode;selectedModelDraft.developerRoleMode=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="inherit">{"自动 / 继承供应商覆盖"}
+onChange={event => {const currentValue=selectedModelDraft.developerRoleMode;selectedModelDraft.developerRoleMode=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}><option value="inherit">{text("automaticOrProviderRole")}
 </option>
-<option value="supported">{"使用 developer"}
+<option value="supported">{text("useDeveloperRole")}
 </option>
-<option value="unsupported">{"使用 system"}
+<option value="unsupported">{text("useSystemRole")}
 </option>
 </select>
 </label>
 </>) : (null)}
 </div>
-{(selectedModelDraft.reasoning) ? (<details className={cx("thinking-map-panel")}><summary >{"高级选项：思考等级"}
+{(selectedModelDraft.reasoning) ? (<details className={cx("thinking-map-panel")}><summary >{text("advancedThinkingLevels")}
 </summary>
-<p className={cx("settings-note")}>{"通常不用修改，Pinory 会按模型资料自动匹配。"}
+<p className={cx("settings-note")}>{text("thinkingLevelsHint")}
 </p>
 <div className={cx("thinking-map-grid")}>{(v.thinkingLevels).map((level) => (<div key={level.id}
-className={cx("thinking-map-row")}><span >{level.label}
+className={cx("thinking-map-row")}><span >{text(level.labelKey)}
 </span>
 <select value={v.thinkingLevelMode(selectedModelDraft, level.id)}
-onChange={event => { v.handleThinkingLevelModeChange(selectedModelDraft, level.id, (event as unknown as Event)); }}><option value="inherit">{"自动"}
+onChange={event => { v.handleThinkingLevelModeChange(selectedModelDraft, level.id, (event as unknown as Event)); }}><option value="inherit">{text("automatic")}
 </option>
-<option value="disabled">{"禁用"}
+<option value="disabled">{text("disableOption")}
 </option>
-<option value="mapped">{"映射为"}
+<option value="mapped">{text("mapThinkingLevel")}
 </option>
 </select>
 <input disabled={v.thinkingLevelMode(selectedModelDraft, level.id) !== 'mapped'}
 value={v.thinkingLevelValue(selectedModelDraft, level.id)}
 type="text"
-placeholder="例如 high / max"
+placeholder={text("thinkingLevelExample")}
 onInput={event => { v.handleThinkingLevelValueInput(selectedModelDraft, level.id, (event as unknown as Event)); }} />
 </div>))}
 </div>
 </details>) : (null)}
 </details>
-<details className={cx("model-price-section")}><summary >{"价格（可选）"}
+<details className={cx("model-price-section")}><summary >{text("optionalPricing")}
 </summary>
-<div className={cx("model-price-title")}><strong >{"文字模型 Token 价格"}
+<div className={cx("model-price-title")}><strong >{text("textTokenPricing")}
 </strong>
-<span >{"美元 / 100 万 Token · 留空使用模型目录价格"}
+<span >{text("textTokenPricingHint")}
 </span>
 </div>
-<div className={cx("model-price-grid")}><label className={cx("field-line")}>{" 输入 "}
+<div className={cx("model-price-grid")}><label className={cx("field-line")}>{text("tokenInput")}
 <input type="number"
 min="0"
 step="0.0001"
-placeholder="未设置"
+placeholder={text("unset")}
 value={typeof selectedModelDraft.cost.input==='boolean'?String(selectedModelDraft.cost.input):selectedModelDraft.cost.input ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.cost.input;selectedModelDraft.cost.input=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value === '' ? '' : Number(event.currentTarget.value))) as typeof currentValue;}} />
 </label>
-<label className={cx("field-line")}>{" 输出 "}
+<label className={cx("field-line")}>{text("tokenOutput")}
 <input type="number"
 min="0"
 step="0.0001"
-placeholder="未设置"
+placeholder={text("unset")}
 value={typeof selectedModelDraft.cost.output==='boolean'?String(selectedModelDraft.cost.output):selectedModelDraft.cost.output ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.cost.output;selectedModelDraft.cost.output=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value === '' ? '' : Number(event.currentTarget.value))) as typeof currentValue;}} />
 </label>
-<label className={cx("field-line")}>{" 缓存读取 "}
+<label className={cx("field-line")}>{text("tokenCacheRead")}
 <input type="number"
 min="0"
 step="0.0001"
-placeholder="未设置"
+placeholder={text("unset")}
 value={typeof selectedModelDraft.cost.cacheRead==='boolean'?String(selectedModelDraft.cost.cacheRead):selectedModelDraft.cost.cacheRead ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.cost.cacheRead;selectedModelDraft.cost.cacheRead=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value === '' ? '' : Number(event.currentTarget.value))) as typeof currentValue;}} />
 </label>
-<label className={cx("field-line")}>{" 缓存写入 "}
+<label className={cx("field-line")}>{text("tokenCacheWrite")}
 <input type="number"
 min="0"
 step="0.0001"
-placeholder="未设置"
+placeholder={text("unset")}
 value={typeof selectedModelDraft.cost.cacheWrite==='boolean'?String(selectedModelDraft.cost.cacheWrite):selectedModelDraft.cost.cacheWrite ?? ''}
 onChange={event => {const currentValue=selectedModelDraft.cost.cacheWrite;selectedModelDraft.cost.cacheWrite=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value === '' ? '' : Number(event.currentTarget.value))) as typeof currentValue;}} />
 </label>
 </div>
 </details>
-</article>
-</section>) : ((activeCapabilityKind && v.activeCapabilityGroup) ? (<section className={cx("capability-model-manager")}><div className={cx("manager-title")}><span className={cx("manager-heading")}><strong >{v.activeCapabilityLabel}
+</>}
+</fieldset></article>
+</section>) : ((activeCapabilityKind && v.activeCapabilityGroup) ? (<section className={cx("capability-model-manager")}><div className={cx("manager-title")}><span className={cx("manager-heading")}><strong >{text(capabilityWords[activeCapabilityKind][0])}
 </strong>
-<em >{v.activeCapabilityDescription}
+<em >{text(capabilityWords[activeCapabilityKind][1])}
 </em>
 </span>
 <span className={cx("manager-title-actions")}>{(v.isExecutableCapabilityKind(activeCapabilityKind)) ? (<label className={cx("capability-tool-toggle")}><input checked={v.isCapabilityToolEnabled(activeCapabilityKind)}
 type="checkbox"
 onChange={event => { v.handleCapabilityToolEnabledChange(activeCapabilityKind, (event as unknown as Event)); }} />
-<span >{"启用内置工具"}
+<span >{text("enableBuiltInTool")}
 </span>
 </label>) : (null)}
 <button type="button"
 onClick={() => { v.addCapabilityModel(activeCapabilityKind); }}
-className={cx("manager-secondary")}>{"添加模型"}
+className={cx("manager-secondary")}>{text("addModel")}
 </button>
 </span>
 </div>
-{(v.activeCapabilityGroup.models.length === 0) ? (<section className={cx("manager-empty detail")}>{" 当前没有配置 "}
-{v.activeCapabilityLabel}
-{" 模型。添加后，相关插件和工具才能在自己的配置里选择它。 "}
+{(v.activeCapabilityGroup.models.length === 0) ? (<section className={cx("manager-empty detail")}>{text("noModelsForCapability", { kind: text(capabilityWords[activeCapabilityKind][0]) })}
 </section>) : ((selectedCapabilityModel && selectedCapabilityModelIndex !== null) ? (<section className={cx("capability-model-list")}><article className={cx("capability-model-card")}><div className={cx("model-card-head")}><span ><strong >{v.capabilityModelTitle(selectedCapabilityModel)}
 </strong>
 <em >{selectedCapabilityModel.provider || 'custom'}
 {" / "}
-{selectedCapabilityModel.id || '未填写模型 ID'}
+{selectedCapabilityModel.id || text("modelIdMissing")}
 </em>
 </span>
 <button type="button"
-onClick={() => { v.removeCapabilityModel(activeCapabilityKind, selectedCapabilityModelIndex); }}>{"移除"}
+onClick={() => { v.removeCapabilityModel(activeCapabilityKind, selectedCapabilityModelIndex); }}>{text("remove")}
 </button>
 </div>
-<div className={cx("model-card-grid capability-model-grid")}><label className={cx("field-line")}>{" 供应商 "}
+<div className={cx("model-card-grid capability-model-grid")}>{!selectedCapabilityModel.provider.startsWith('account_') && <label className="field-line">{text('modelType')}{typeSelector(activeCapabilityKind)}</label>}<label className={cx("field-line")}>{text("provider")}
 <select value={selectedCapabilityModel.provider}
-onChange={event => { v.handleCapabilityProviderChange(activeCapabilityKind, selectedCapabilityModel, (event as unknown as Event)); }}><option value="">{"自定义"}
+onChange={event => { v.handleCapabilityProviderChange(activeCapabilityKind, selectedCapabilityModel, (event as unknown as Event)); }}><option value="">{text("custom")}
 </option>
 {(v.capabilityProviderOptions).map((provider) => (<option key={provider.name}
 value={String(provider.name)}>{provider.displayName || provider.name}
@@ -655,23 +669,23 @@ value={String(provider.name)}>{provider.displayName || provider.name}
 </label>
 <div onFocus={() => { v.showCapabilityModelPicker(activeCapabilityKind, selectedCapabilityModelIndex); }}
 onBlur={event => { v.hideCapabilityModelPickerSoon(activeCapabilityKind, selectedCapabilityModelIndex, (event as unknown as FocusEvent)); }}
-className={cx("field-line capability-model-id-field")}>{" 模型 ID "}
+className={cx("field-line capability-model-id-field")}>{text("modelId")}
 <span className={cx("capability-model-id-row")}><input type="text"
-placeholder="例如 text-embedding-3-large / gpt-image-1"
+placeholder={text("capabilityModelExample")}
 value={typeof selectedCapabilityModel.id==='boolean'?String(selectedCapabilityModel.id):selectedCapabilityModel.id ?? ''}
 onChange={event => {const currentValue=selectedCapabilityModel.id;selectedCapabilityModel.id=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;(() => { v.resetCapabilityModelDetails(selectedCapabilityModel); })();}} />
 <button type="button"
 disabled={v.capabilityFetchingKey === v.capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)}
-onClick={() => { void v.fetchCapabilityModels(activeCapabilityKind, selectedCapabilityModel, selectedCapabilityModelIndex); }}>{v.capabilityFetchingKey === v.capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex) ? '拉取中' : '拉取'}
+onClick={() => { void v.fetchCapabilityModels(activeCapabilityKind, selectedCapabilityModel, selectedCapabilityModelIndex); }}>{v.capabilityFetchingKey === v.capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex) ? text("fetchingModels") : text("fetch")}
 </button>
 </span>
 {(v.activeCapabilityPickerKey === v.capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)) ? (<div role="radiogroup"
 className={cx("capability-model-picker")}><input type="search"
-placeholder="搜索目录模型"
-aria-label="搜索功能模型目录"
+placeholder={text("searchModelCatalog")}
+aria-label={text("searchFeatureCatalog")}
 value={typeof v.capabilityModelSearch==='boolean'?String(v.capabilityModelSearch):v.capabilityModelSearch ?? ''}
 onChange={event => {const currentValue=v.capabilityModelSearch;v.capabilityModelSearch=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
-{(v.capabilityFetchedModels(activeCapabilityKind, selectedCapabilityModelIndex).length === 0) ? (<span className={cx("settings-note")}>{"没有匹配的模型，可直接输入模型 ID。"}
+{(v.capabilityFetchedModels(activeCapabilityKind, selectedCapabilityModelIndex).length === 0) ? (<span className={cx("settings-note")}>{text("noMatchingCatalogModel")}
 </span>) : (null)}
 {(v.capabilityFetchedModels(activeCapabilityKind, selectedCapabilityModelIndex)).map((modelId) => (<label key={modelId}
 className={cx("capability-model-choice",{ active: selectedCapabilityModel.id === modelId })}><input type="radio"
@@ -683,92 +697,91 @@ v.activeCapabilityPickerKey = ''; })();}} />
 </label>))}
 </div>) : (null)}
 </div>
-<label className={cx("field-line")}>{" 显示名称 "}
+<label className={cx("field-line")}>{text("displayName")}
 <input type="text"
-placeholder="可空，默认用模型 ID"
+placeholder={text("displayNameDefaultsToId")}
 value={typeof selectedCapabilityModel.name==='boolean'?String(selectedCapabilityModel.name):selectedCapabilityModel.name ?? ''}
 onChange={event => {const currentValue=selectedCapabilityModel.name;selectedCapabilityModel.name=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 </label>
-{(activeCapabilityKind === 'embedding') ? (<label className={cx("field-line")}>{" 向量维度 "}
+{(activeCapabilityKind === 'embedding') ? (<label className={cx("field-line")}>{text("embeddingDimensions")}
 <input type="number"
 min="1"
 step="1"
-placeholder="可空"
+placeholder={text("optional")}
 value={typeof selectedCapabilityModel.dimensions==='boolean'?String(selectedCapabilityModel.dimensions):selectedCapabilityModel.dimensions ?? ''}
 onChange={event => {const currentValue=selectedCapabilityModel.dimensions;selectedCapabilityModel.dimensions=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value === '' ? '' : Number(event.currentTarget.value))) as typeof currentValue;}} />
 </label>) : (null)}
 </div>
-<p className={cx("model-effective-connection")}>{" 使用 "}
-{v.capabilityProvider(selectedCapabilityModel)?.displayName || selectedCapabilityModel.provider || '独立连接'}
+<p className={cx("model-effective-connection")}>{text("useAction")}
+{v.capabilityProvider(selectedCapabilityModel)?.displayName || selectedCapabilityModel.provider || text("standaloneConnection")}
 {" · "}
 {v.capabilityProtocolTitle(v.capabilityConnection(selectedCapabilityModel, activeCapabilityKind).api, activeCapabilityKind)}
 {" · "}
-{v.capabilityConnection(selectedCapabilityModel, activeCapabilityKind).addressInherited ? '地址继承供应商' : '单独地址'}
+{v.capabilityConnection(selectedCapabilityModel, activeCapabilityKind).addressInherited ? text("inheritProviderUrl") : text("customModelUrl")}
 {(selectedCapabilityModel.provider && (selectedCapabilityModel.protocolMode !== 'auto' || selectedCapabilityModel.baseUrl || selectedCapabilityModel.apiKey)) ? (<button type="button"
-onClick={() => { v.resetCapabilityConnection(selectedCapabilityModel, activeCapabilityKind); }}>{"恢复继承"}
+onClick={() => { v.resetCapabilityConnection(selectedCapabilityModel, activeCapabilityKind); }}>{text("resetToInherited")}
 </button>) : (null)}
 </p>
-<p className={cx("settings-note")}>{"当前模型尚未进行实际生成测试。"}
+<p className={cx("settings-note")}>{text("modelGenerationNotTested")}
 </p>
 {(v.capabilityCatalogStatus[v.capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)]) ? (<p className={cx("settings-note")}>{v.catalogStatusLabel(v.capabilityCatalogStatus[v.capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)])}
 </p>) : (null)}
 {(v.capabilityCatalogStatus[v.capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)]?.warning) ? (<p className={cx("model-catalog-warning")}>{v.capabilityCatalogStatus[v.capabilityFetchKey(activeCapabilityKind, selectedCapabilityModelIndex)].warning}
 </p>) : (null)}
-{(selectedCapabilityModel.api === 'openai-responses-images') ? (<p className={cx("settings-note")}>{"此处模型 ID 填支持 image_generation 工具的聊天模型；图片模型与格式在默认参数中设置。"}
+{(selectedCapabilityModel.api === 'openai-responses-images') ? (<p className={cx("settings-note")}>{text("imageToolModelHint")}
 </p>) : (null)}
-<section className={cx("model-connection-panel")}><h3 className={cx("model-form-heading")}>{"连接与协议"}
+<section className={cx("model-connection-panel")}><h3 className={cx("model-form-heading")}>{text("connectionAndProtocol")}
 </h3>
-<div className={cx("model-card-grid capability-model-grid")}><label className={cx("field-line")}>{" 协议 "}
+<div className={cx("model-card-grid capability-model-grid")}><label className={cx("field-line")}>{text("protocol")}
 <select value={selectedCapabilityModel.protocolMode === 'auto' ? '' : selectedCapabilityModel.api}
-aria-label="协议"
-onChange={event => { v.changeCapabilityProtocol(activeCapabilityKind, selectedCapabilityModel, (event as unknown as Event)); }}><option value="">{"自动 · "}
-{v.capabilityProtocolTitle(v.capabilityProtocolRecommendation(activeCapabilityKind, selectedCapabilityModel), activeCapabilityKind)}
+aria-label={text("protocol")}
+onChange={event => { v.changeCapabilityProtocol(activeCapabilityKind, selectedCapabilityModel, (event as unknown as Event)); }}><option value="">{text("automaticValue", { value: v.capabilityProtocolTitle(v.capabilityProtocolRecommendation(activeCapabilityKind, selectedCapabilityModel), activeCapabilityKind) })}
 </option>
-<optgroup label="当前供应商推荐"><option value={String(v.capabilityProtocolRecommendation(activeCapabilityKind, selectedCapabilityModel))}>{v.capabilityProtocolTitle(v.capabilityProtocolRecommendation(activeCapabilityKind, selectedCapabilityModel), activeCapabilityKind)}
-{"（固定使用）"}
+<optgroup label={text("providerRecommended")}><option value={String(v.capabilityProtocolRecommendation(activeCapabilityKind, selectedCapabilityModel))}>{v.capabilityProtocolTitle(v.capabilityProtocolRecommendation(activeCapabilityKind, selectedCapabilityModel), activeCapabilityKind)}
+{text("fixedSelection")}
 </option>
 </optgroup>
-<optgroup label="其它已支持协议">{(v.capabilityVisibleProtocolOptions(activeCapabilityKind, selectedCapabilityModel)).map((api) => (<option key={api.id}
+<optgroup label={text("otherSupportedProtocols")}>{(v.capabilityVisibleProtocolOptions(activeCapabilityKind, selectedCapabilityModel)).map((api) => (<option key={api.id}
 value={String(api.id)}>{api.label}
 </option>))}
 </optgroup>
 </select>
 </label>
-<label className={cx("field-line wide-field")}>{" API 地址 "}
+<label className={cx("field-line wide-field")}>{text("apiUrl")}
 <input type="text"
-placeholder="留空继承供应商地址"
+placeholder={text("leaveBlankToInheritProviderUrl")}
 value={typeof selectedCapabilityModel.baseUrl==='boolean'?String(selectedCapabilityModel.baseUrl):selectedCapabilityModel.baseUrl ?? ''}
 onChange={event => {const currentValue=selectedCapabilityModel.baseUrl;selectedCapabilityModel.baseUrl=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 </label>
 <label className={cx("field-line")}>{" API Key "}
 <input type="password"
-placeholder="留空继承供应商密钥；可用 $ENV"
+placeholder={text("inheritProviderKeyHint")}
 value={typeof selectedCapabilityModel.apiKey==='boolean'?String(selectedCapabilityModel.apiKey):selectedCapabilityModel.apiKey ?? ''}
 onChange={event => {const currentValue=selectedCapabilityModel.apiKey;selectedCapabilityModel.apiKey=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 </label>
-<label className={cx("field-line")}>{" 超时（秒） "}
+<label className={cx("field-line")}>{text("timeoutSeconds")}
 <input type="number"
 min="1"
 step="1"
-placeholder="留空使用系统超时"
+placeholder={text("inheritSystemTimeoutHint")}
 value={typeof v.capabilityTimeoutSeconds==='boolean'?String(v.capabilityTimeoutSeconds):v.capabilityTimeoutSeconds ?? ''}
 onChange={event => {const currentValue=v.capabilityTimeoutSeconds;v.capabilityTimeoutSeconds=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value === '' ? '' : Number(event.currentTarget.value))) as typeof currentValue;}} />
 </label>
 </div>
-<p className={cx("settings-note")}>{"地址和密钥留空继承供应商。默认生成参数仅作用于当前模型。"}
+<p className={cx("settings-note")}>{text("capabilityConnectionHint")}
 </p>
 </section>
 <div className={cx("model-card-options")}><label ><input checked={v.activeCapabilityGroup.defaultModel === v.capabilityModelKey(selectedCapabilityModel)}
 name="capability-default-model"
 type="radio"
 onChange={() => { v.setCapabilityDefaultModel(activeCapabilityKind, v.capabilityModelKey(selectedCapabilityModel)); }} />
-{" 默认 "}
+{text("defaultValue")}
 </label>
 </div>
 <CapabilityParameterSettings model={selectedCapabilityModel}
 kind={activeCapabilityKind}
 onDefaultsChange={event => { selectedCapabilityModel.defaults = event; }} />
-{(activeCapabilityKind === 'embedding') ? (<p className={cx("settings-note")}>{"留空使用模型默认维度。已有知识库索引使用的维度应保持一致。"}
+{(activeCapabilityKind === 'embedding') ? (<p className={cx("settings-note")}>{text("embeddingDimensionsHint")}
 </p>) : (null)}
 </article>
 </section>) : (null))}

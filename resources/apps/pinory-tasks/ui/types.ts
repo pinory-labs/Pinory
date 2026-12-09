@@ -2,7 +2,7 @@ import type { TaskConditions } from "../runtime/lib/task-domain";
 export type { TaskConditions };
 
 export type TaskKind = "heartbeat" | "agent" | "reminder" | "todo";
-export type TaskRunStatus = "queued" | "success" | "skipped" | "error" | "dry-run";
+export type TaskRunStatus = "waiting" | "queued" | "running" | "success" | "skipped" | "error" | "dry-run" | "expired" | "cancelled";
 export type TaskScheduleKind = "none" | "once" | "interval" | "preset" | "cron";
 export type TaskDelivery = "headless" | "current-session" | "new-session" | "channel" | "none";
 export type TaskExecutionMode = "single" | "loop";
@@ -53,6 +53,7 @@ export type TaskItem = {
   lastError: string;
   failureCount: number;
   triggerCount: number;
+  botTarget?: BotTaskTarget;
 };
 
 export type TaskRun = {
@@ -66,6 +67,7 @@ export type TaskRun = {
   createdAt: string;
   startedAt: string;
   finishedAt: string;
+  scheduleTimes?: { dueAt: string; admittedAt?: string; deliveredAt?: string };
   durationMs: number | null;
   projectCwd: string;
   projectKey: string;
@@ -115,4 +117,9 @@ export type TaskDraft = {
   prompt: string;
   confidence: "low" | "medium" | "high";
   notes: string[];
+  botTarget?: BotTaskTarget;
 };
+
+export type BotTaskTarget = { direction: "send" | "push"; product: string; destination: string;
+  time: string; zone: string; maximum: number; enabled: boolean; label?: string };
+export type BotTargetOption = { direction: BotTaskTarget["direction"]; product: string; name: string; free: boolean };

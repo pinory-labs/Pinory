@@ -20,11 +20,14 @@ import { prepareExtensionDataDirectories } from "../../resources/extension-runti
 test("own storage remains usable under manual, background, project and parent restrictions for either extension kind", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-own-storage-"));
   const projectDir = join(root, "project"); mkdirSync(projectDir);
+  mkdirSync(join(root, "userdata"));
   try {
     for (const extensionKind of ["app", "plugin"] as const) {
       const base = { projectDir, source: extensionKind, extensionKind, extensionId: "fixture",
         extensionDataScopes: ["project", "global", "system"] as ExecutionRequest["extensionDataScopes"],
         extensionInstallationScope: "system" as const, extensionAgentDir: join(root, "userdata", ".pi") };
+      prepareExtensionDataDirectories({ id: base.extensionId, kind: extensionKind, projectDir,
+        agentDir: base.extensionAgentDir, dataScopes: base.extensionDataScopes, installationScope: base.extensionInstallationScope });
       for (const approvalMode of ["manual", "smart", "off", "trusted"] as const) {
         writeProjectRuntimeSettings(projectDir, { approvalMode, executionMode: "project-isolated" });
         const context = resolveExecutionContext({ ...base, capability: "file-read" as const });
@@ -70,8 +73,10 @@ test("project configuration needs a grant before ordinary approval and outer bou
       extensionKind: "app" as const, extensionId: "fixture-files" };
     const runtime = getSecurityRuntime(root);
     const settings = readProjectRuntimeSettings(root);
+    mkdirSync(join(root, ".pi", "apps", "other"), { recursive: true });
+    mkdirSync(join(root, ".pi", "extensions", "other"), { recursive: true });
     const projectPaths = [join(root, ".pi", "settings.json"), join(root, ".pi", "apps", "other", "main.mjs"),
-      join(root, ".pi", "extensions", "other", "index.ts"), join(root, ".pi", "sessions", "chat.jsonl")];
+      join(root, ".pi", "extensions", "other", "index.ts"), join(root, ".pi", "agents", "default", "sessions", "chat.jsonl")];
     for (const resource of projectPaths) {
       assert.equal(evaluateExecutionRequest(resolveExecutionContext({ ...request, resource }, settings), settings).effect, "deny");
     }

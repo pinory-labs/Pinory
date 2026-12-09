@@ -9,6 +9,7 @@ import { paths, browserPathsFor, withBrowserContext } from "./paths.mjs";
 import { isProcessAlive } from "./file-lock.mjs";
 import { acquireManualControl, manualControlStatus, readManualControlLease, releaseManualControl, renewManualControl } from "./manual-control.mjs";
 import { validateBrowserUrl } from "./browser-manager.mjs";
+import { readLaunchSettings } from "./launch-settings.mjs";
 
 const panelId = "browser";
 const maxScreenshotBytes = 8 * 1024 * 1024;
@@ -34,11 +35,13 @@ async function handleScopedPanelRequest({ projectDir, sessionId, action, payload
   const owner = panelOwner(projectDir, sessionId);
   const state = getPanelState(projectDir, sessionId);
   const execute = async () => {
+    if (payload.expectedSession && state.runtimeSession !== payload.expectedSession) throw new Error("Browser selection has changed.");
+    if (action === "release_control" && payload.ifHeld && !manualControlStatus(state.runtimeSession, owner).heldByCurrentPanel) return panelResponse(state, owner, {});
     switch (String(action ?? "bootstrap")) {
       case "bootstrap": return await bootstrapPanel(state, owner);
       case "metadata": { const runtime = findRuntime(state.runtimeSession); return { session: state.runtimeSession, runtime: runtime ? publicRuntime(runtime) : null }; }
       case "refresh": return await refreshPanel(state, owner);
-      case "take_control": return await takeControl(state, owner);
+      case "take_control": return await takeControl(state, owner, payload.waitForIdle === true);
       case "release_control": return releaseControl(state, owner);
       case "renew_control": return renewControl(state, owner);
       case "select_session": return await selectSession(state, owner, payload);
@@ -114,10 +117,10 @@ async function refreshPanel(state, owner, extra = {}) {
     if (error?.code !== "CDP_HTTP_REQUEST_FAILED") throw error;
     return disconnectedPanel(state, owner, runtime, runtimes);
   }
-  const tabs = targets.map((target) => publicTarget(target, target.id === state.targetId));
   const selected = targets.find((target) => target.id === state.targetId) ?? targets.find((target) => target.id === runtime.target?.id) ?? targets.at(-1);
   if (!selected) return panelResponse(state, owner, { runtimes, tabs: [], view: null, message: "当前会话没有可显示的标签页" });
   state.targetId = selected.id;
+  const tabs = panelTabs(state, targets, selected.id);
   if (runtime.pageStatus === "crashed" && runtime.target?.id === selected.id) return crashedPanel(state, owner, runtime, selected, { runtimes, tabs });
   if (displayMetadata(runtime.session).backend === "rfb") {
     const page = await getPanelPage(state, runtime, selected.id);
@@ -141,10 +144,18 @@ function disconnectedPanel(state, owner, runtime, runtimes) {
   });
 }
 
-async function takeControl(state, owner) {
+async function takeControl(state, owner, waitForIdle) {
   if (!state.runtimeSession) throw new Error("没有选择浏览器会话");
-  acquireManualControl(state.runtimeSession, owner);
   try {
+    acquireManualControl(state.runtimeSession, owner);
+  } catch (error) {
+    if (!waitForIdle || !error.retryAfterMs) throw error;
+    await pause(error.retryAfterMs);
+    acquireManualControl(state.runtimeSession, owner);
+  }
+  try {
+    const runtime = findRuntime(state.runtimeSession);
+    if (state.targetId && runtime) await focusControlledDisplay(state, owner, runtime);
     return await refreshPanel(state, owner);
   } catch (error) {
     releaseManualControl(state.runtimeSession, owner, { force: true });
@@ -190,7 +201,18 @@ async function switchTab(state, owner, payload) {
   if (!selected) throw new Error("page target is no longer available");
   validateTargetUrl(selected.url, runtime);
   state.targetId = selected.id;
+  await focusControlledDisplay(state, owner, runtime);
   return await refreshPanel(state, owner);
+}
+
+async function focusControlledDisplay(state, owner, runtime) {
+  const live = browserManager?.sessions.get(runtime.session);
+  const privateHeadless = live?.browser?.members.size === 1 && live.mode !== "attached"
+    && readLaunchSettings(live.browser.signature)?.headed === false;
+  if (!privateHeadless && displayMetadata(runtime.session).backend !== "rfb") return;
+  if (!manualControlStatus(runtime.session, owner).heldByCurrentPanel || !live?.ownedTargets.has(state.targetId)) return;
+  const page = await getPanelPage(state, runtime, state.targetId);
+  if (!page.connection.isCrashed?.()) await page.connection.send("Page.bringToFront");
 }
 
 async function newTab(state, owner, payload) {
@@ -202,7 +224,7 @@ async function newTab(state, owner, payload) {
   if (!live) throw new Error("browser session is no longer available");
   const opened = await browserManager.openPanelTab(runtime.session, url);
   state.targetId = opened.targetId ?? live.target?.id ?? null;
-  await pause(250);
+  if (state.targetId) await focusControlledDisplay(state, owner, runtime);
   return await refreshPanel(state, owner);
 }
 
@@ -211,12 +233,26 @@ async function closeTab(state, owner, payload) {
   const runtime = requireRuntime(state);
   const targetId = String(payload?.targetId ?? state.targetId ?? "");
   if (!targetId) throw new Error("targetId is required");
-  if (!(await sessionTargets(runtime)).some(target => target.id === targetId)) throw new Error("page does not belong to this browser session");
+  const targets = await sessionTargets(runtime);
+  if (!targets.some(target => target.id === targetId)) throw new Error("page does not belong to this browser session");
+  if (targets.length === 1) throw new Error("Cannot close the only tab of an active session.");
+  const order = panelTabs(state, targets, state.targetId).map(tab => tab.id);
+  const index = order.indexOf(targetId);
+  const next = order[index + 1] ?? order[index - 1];
   if (state.page?.targetId === targetId) closePanelPage(state);
   const response = await fetch(`${runtime.cdpUrl}/json/close/${encodeURIComponent(targetId)}`, { method: "GET", signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw new Error(`failed to close tab: HTTP ${response.status}`);
-  if (state.targetId === targetId) state.targetId = null;
-  await pause(120);
+  const deadline = Date.now() + 3000;
+  let remaining = await sessionTargets(runtime);
+  while (remaining.some(target => target.id === targetId)) {
+    if (Date.now() >= deadline) throw new Error("Timed out waiting for the tab to close.");
+    await pause(40);
+    remaining = await sessionTargets(runtime);
+  }
+  if (state.targetId === targetId) {
+    state.targetId = remaining.find(target => target.id === next)?.id ?? remaining[0]?.id ?? null;
+    if (state.targetId) await focusControlledDisplay(state, owner, runtime);
+  }
   return await refreshPanel(state, owner);
 }
 
@@ -272,7 +308,6 @@ async function pointerAction(state, owner, payload) {
     await page.connection.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: first.x, y: first.y, button, buttons: 0, clickCount });
   }
   state.mouse = last;
-  await pause(180);
   return await refreshPanel(state, owner);
 }
 
@@ -287,7 +322,6 @@ async function wheelAction(state, owner, payload) {
   const deltaY = boundedNumber(payload?.deltaY, -3000, 3000);
   await page.connection.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: point.x, y: point.y, deltaX, deltaY });
   state.mouse = point;
-  await pause(150);
   return await refreshPanel(state, owner);
 }
 
@@ -357,7 +391,7 @@ async function capturePanel(state, owner, runtime, target, extra = {}) {
     return panelResponse(state, owner, {
       ...extra,
       runtime: { ...publicRuntime(runtime), pageStatus: "connected" },
-      tabs: extra.tabs ?? (await sessionTargets(runtime)).map((item) => publicTarget(item, item.id === target.id)),
+      tabs: extra.tabs ?? panelTabs(state, await sessionTargets(runtime), target.id),
       view: { epoch: state.epoch, mediaPath, image: `data:image/jpeg;base64,${data.toString("base64")}`, targetId: target.id, url: target.url, title: target.title || "", metrics, challenge: await detectPageChallenge(page.connection) }
     });
   } catch (error) {
@@ -446,6 +480,13 @@ function publicRuntime(runtime) {
     recovered: runtime.recovered === true,
     usesProxyGateway: runtime.usesProxyGateway === true
   };
+}
+
+function panelTabs(state, targets, selectedId) {
+  // Chromium may reorder targets on focus. Retain the order the user sees.
+  const byId = new Map(targets.map(target => [target.id, target]));
+  state.tabOrder = [...new Set([...(state.tabOrder ?? []), ...byId.keys()])].filter(id => byId.has(id));
+  return state.tabOrder.map(id => publicTarget(byId.get(id), id === selectedId));
 }
 
 function publicTarget(target, active) {

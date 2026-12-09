@@ -1,30 +1,24 @@
-import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./extension-config";
+import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, localizedConfigHint, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./extension-config";
 import type { ExtensionConfigDeclaration } from "../../shared/extension-config";
 import type { Model, ModelCapabilityGroups, ModelCapabilityKind, ResourceItem } from "./types";
 import { type PluginConfigGroup, type ModelPatternOption } from './workspace-types';
 import { isRecord } from './workspace-message-format';
 
-export function pluginSchemaFields(resource: { manifest?: ExtensionConfigDeclaration }, config: Record<string, unknown>): PluginSchemaField[] {
+export function pluginSchemaFields(resource: { manifest?: ExtensionConfigDeclaration }, config: Record<string, unknown>, locale: string): PluginSchemaField[] {
   const schema = resource.manifest?.configSchema;
   if (!isRecord(schema) || !isRecord(schema.properties)) return [];
-  return flattenPluginSchemaFields(schema.properties, resource.manifest?.uiHints ?? {}, config, "");
+  return flattenPluginSchemaFields(schema.properties, resource.manifest?.uiHints ?? {}, config, "", locale);
 }
 
-export function pluginConfigGroups(resource: ResourceItem, fields: PluginSchemaField[]): PluginConfigGroup[] {
+export function pluginConfigGroups(resource: ResourceItem, fields: PluginSchemaField[], locale: string): PluginConfigGroup[] {
   if (fields.some((field) => !field.path.includes("."))) return [];
   const roots = fields.map((field) => pluginFieldRoot(field.path)).filter(Boolean);
   const uniqueRoots = [...new Set(roots)];
   if (uniqueRoots.length < 2) return [];
   return uniqueRoots.map((id) => ({
     id,
-    label: pluginConfigGroupLabel(resource, id)
+    label: localizedConfigHint(resource.manifest?.uiHints?.[id], locale).label ?? id
   }));
-}
-
-export function pluginConfigGroupLabel(resource: ResourceItem, groupId: string): string {
-  const hint = resource.manifest?.uiHints?.[groupId];
-  if (hint?.label) return hint.label;
-  return groupId;
 }
 
 export function pluginFieldRoot(path: string): string {

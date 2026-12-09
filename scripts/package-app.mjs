@@ -6,6 +6,7 @@ import { build as bundle } from "esbuild";
 import { build as buildUi, resolveConfig } from "vite";
 import { ensureRuntimeLayout, resolveRuntimeLayout } from "../resources/extension-runtime/runtime-environment.mjs";
 import { extensionPackageLockIssues } from "./check-bundled-extension-locks.mjs";
+import { prepareDisplayCatalog } from "../app/core/extension-display-catalog.ts";
 
 const builtins = new Set(builtinModules.flatMap(name => [name, `node:${name}`]));
 
@@ -60,6 +61,7 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
     }
   }
   mkdirSync(output, { recursive: true });
+  if (existsSync(join(source, "pinory-locales"))) cpSync(join(source, "pinory-locales"), join(output, "pinory-locales"), { recursive: true });
 
   const entries = new Map();
   const rewriteRuntime = entry => {
@@ -89,7 +91,7 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
   }
   // Copy each declared HTML asset directory, preserving local scripts, styles and media.
   const assetRoots = new Map();
-  for (const item of [...(manifest.apps ?? []), ...(manifest.uiPanels ?? []), ...(manifest.configPanel ? [manifest.configPanel] : [])]) {
+  for (const item of [...(manifest.apps ?? []).flatMap(app => app.preview ? [app, app.preview] : [app]), ...(manifest.uiPanels ?? []), ...(manifest.configPanel ? [manifest.configPanel] : [])]) {
     const path = localPath(item.entry);
     const directory = dirname(path);
     assetRoots.set(directory, relative(source, dirname(resolve(source, item.entry))));
@@ -120,6 +122,7 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
     for (const entry of required) if (!entry.includes("{platform}") && !entry.includes("{arch}") && !entry.includes("{exe}") && !existsSync(resolve(output, entry))) throw new Error("App backend resource is missing from output; include it in files: " + entry);
   }
   writeFileSync(join(output, "app.json"), JSON.stringify(manifest, null, 2) + "\n");
+  prepareDisplayCatalog(output, manifest);
   if (entries.size || Object.keys(packageJson).length) writeFileSync(join(output, "package.json"), JSON.stringify({ ...packageJson,
     ...(entries.size ? { type: "module" } : {}) }, null, 2) + "\n");
   if (existsSync(join(source, "package-lock.json"))) copyFileSync(join(source, "package-lock.json"), join(output, "package-lock.json"));

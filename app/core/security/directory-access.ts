@@ -4,23 +4,24 @@ import { agentDir, resourcesDir } from "../paths.ts";
 import { existsSync, lstatSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { mapExtensionDataDirectories, type ExtensionDataDirectories } from "../../../resources/extension-runtime/extension-data.ts";
-import { pathInside } from "./resources.ts";
+import { pathInside, type CanonicalPathReader } from "./resources.ts";
 import type { ExecutionConstraints } from "./types.ts";
 import type { RunnerBackend } from "./runner.ts";
 import { isProjectConfigPath } from "./project-config.ts";
 import { isHostPrivatePath } from "./host-private-files.ts";
 
 /** Private storage is an automatic entitlement, not an expansion of business roots. */
-export function extensionStorageAccess(constraints: ExecutionConstraints | undefined, path: string, base?: string): "read" | "write" | undefined {
+export function extensionStorageAccess(constraints: ExecutionConstraints | undefined, path: string, base?: string, readPath?: CanonicalPathReader,
+  withoutLinks = storageRootWithoutLinks): "read" | "write" | undefined {
   const data = constraints?.extensionStorage?.data;
   if (!data) return;
-  if ([data.system, data.globalDefaults, data.systemDefaults].some(root => root && storageRootWithoutLinks(root) && pathInside(root, path, base))) return "read";
-  if ([data.project, data.global].some(root => root && storageRootWithoutLinks(root) && pathInside(root, path, base))) return "write";
+  if ([data.system, data.globalDefaults, data.systemDefaults].some(root => root && pathInside(root, path, base, readPath) && withoutLinks(root))) return "read";
+  if ([data.project, data.global].some(root => root && pathInside(root, path, base, readPath) && withoutLinks(root))) return "write";
 }
 
 // An allocated root must not acquire automatic privileges by being replaced
 // with a symlink/junction. The project/installation owner itself may be a link.
-function storageRootWithoutLinks(path: string): boolean {
+export function storageRootWithoutLinks(path: string): boolean {
   let current = resolve(path);
   while (true) {
     try { if (lstatSync(current).isSymbolicLink()) return false; }
@@ -30,21 +31,23 @@ function storageRootWithoutLinks(path: string): boolean {
   }
 }
 
-export function canAccessExecutionDirectory(constraints: ExecutionConstraints, path: string, base?: string): boolean {
-  if (isHostPrivatePath(path, base)) return false;
-  if (extensionStorageAccess(constraints, path, base)) return true;
+export function canAccessExecutionDirectory(constraints: ExecutionConstraints, path: string, base?: string, readPath?: CanonicalPathReader,
+  withoutLinks = storageRootWithoutLinks): boolean {
+  if (isHostPrivatePath(path, base, readPath)) return false;
+  if (extensionStorageAccess(constraints, path, base, readPath, withoutLinks)) return true;
   // An installed extension must be able to load its own verified code even
   // when it has no general permission to browse or edit project .pi files.
-  if (isExtensionPackageDirectory(constraints, path, base)) return true;
-  if (constraints.projectConfig === false && isProjectConfigPath(base, path)) return false;
+  if (isExtensionPackageDirectory(constraints, path, base, readPath, withoutLinks)) return true;
+  if (constraints.projectConfig === false && isProjectConfigPath(base, path, readPath)) return false;
   return constraints.roots === undefined
-    || constraints.roots.some(root => pathInside(root, path, base));
+    || constraints.roots.some(root => pathInside(root, path, base, readPath));
 }
 
 /** Code location is separate from the directories an extension may read/write. */
-export function isExtensionPackageDirectory(constraints: ExecutionConstraints, path: string, base?: string): boolean {
+export function isExtensionPackageDirectory(constraints: ExecutionConstraints, path: string, base?: string, readPath?: CanonicalPathReader,
+  withoutLinks = storageRootWithoutLinks): boolean {
   const root = constraints.extensionStorage?.packagePath;
-  return Boolean(root && storageRootWithoutLinks(root) && pathInside(root, path, base));
+  return Boolean(root && pathInside(root, path, base, readPath) && withoutLinks(root));
 }
 
 export function canUseExecutionCwd(constraints: ExecutionConstraints, path: string, base?: string): boolean {

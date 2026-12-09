@@ -4,18 +4,19 @@
  * namespace; this filter removes the same escape primitives from the actual
  * App/Plugin/Skill process before it starts.
  */
-const ARCHITECTURES: Record<string, { audit: number; clone: number; clone3: number; denied: number[] }> = {
+const ARCHITECTURES: Record<string, { audit: number; clone: number; clone3: number; ioctl: number; denied: number[] }> = {
   x64: {
-    audit: 0xc000003e, clone: 56, clone3: 435,
+    audit: 0xc000003e, clone: 56, clone3: 435, ioctl: 16,
     denied: [101, 155, 165, 166, 175, 176, 246, 248, 249, 250, 272, 298, 303, 304, 308, 310, 311, 313, 321, 323, 425, 428, 429, 430, 431, 432, 433, 442]
   },
   arm64: {
-    audit: 0xc00000b7, clone: 220, clone3: 435,
+    audit: 0xc00000b7, clone: 220, clone3: 435, ioctl: 29,
     denied: [97, 117, 40, 39, 41, 104, 105, 106, 217, 218, 219, 241, 264, 265, 268, 270, 271, 273, 280, 282, 425, 428, 429, 430, 431, 432, 433, 442]
   }
 };
 
 const BPF_LD_W_ABS = 0x20;
+const BPF_ALU_AND_K = 0x54;
 const BPF_JMP_JEQ_K = 0x15;
 const BPF_JMP_JSET_K = 0x45;
 const BPF_RET_K = 0x06;
@@ -37,6 +38,33 @@ export function createSupervisorSeccompProgram(architecture: string): Buffer {
     { code: BPF_RET_K, value: SECCOMP_RET_KILL_PROCESS },
     { code: BPF_LD_W_ABS, value: 0 }
   ];
+  if (architecture === "x64") {
+    // The x32 ABI shares AUDIT_ARCH_X86_64 but uses different syscall numbers.
+    program.push(
+      { code: BPF_JMP_JSET_K, jumpFalse: 1, value: 0x40000000 },
+      { code: BPF_RET_K, value: SECCOMP_RET_KILL_PROCESS },
+    );
+  }
+  // Filesystem management belongs to the host. In particular, workload
+  // processes must not create a nested Btrfs subvolume with separate accounting.
+  // Preserve the standard file clone operations used by copy tools; other
+  // ioctl families (terminal, sockets, graphics) are unaffected.
+  program.push(
+    { code: BPF_JMP_JEQ_K, jumpFalse: 11, value: target.ioctl },
+    { code: BPF_LD_W_ABS, value: 24 }, // ioctl's request argument
+    { code: BPF_ALU_AND_K, value: 0x0000ffff },
+    // Project ID and inheritance are host-managed on XFS/ext4. Cover both
+    // attribute interfaces, including the newer file_setattr syscall below.
+    { code: BPF_JMP_JEQ_K, jumpTrue: 1, value: 0x5820 },
+    { code: BPF_JMP_JEQ_K, jumpFalse: 1, value: 0x6602 },
+    { code: BPF_RET_K, value: SECCOMP_RET_ERRNO | EPERM },
+    { code: BPF_JMP_JEQ_K, jumpTrue: 4, value: 0x9409 }, // FICLONE
+    { code: BPF_JMP_JEQ_K, jumpTrue: 3, value: 0x940d }, // FICLONERANGE
+    { code: BPF_ALU_AND_K, value: 0x0000ff00 },
+    { code: BPF_JMP_JEQ_K, jumpFalse: 1, value: 0x9400 },
+    { code: BPF_RET_K, value: SECCOMP_RET_ERRNO | EPERM },
+    { code: BPF_LD_W_ABS, value: 0 }, // restore syscall number
+  );
   // Ordinary child processes are allowed, but a workload must not create a
   // second namespace of its own. Return ENOSYS for clone3 so libc/runtime
   // implementations use their clone fallback, where namespace flags can be
@@ -51,7 +79,7 @@ export function createSupervisorSeccompProgram(architecture: string): Buffer {
   );
   // Namespace-changing syscalls remain denied below (unshare/setns), and the
   // outer project container plus bwrap namespace remain the hard boundary.
-  for (const syscall of target.denied) {
+  for (const syscall of [...target.denied, 469]) {
     program.push(
       { code: BPF_JMP_JEQ_K, jumpTrue: 0, jumpFalse: 1, value: syscall },
       { code: BPF_RET_K, value: SECCOMP_RET_ERRNO | EPERM }

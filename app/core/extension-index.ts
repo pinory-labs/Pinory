@@ -6,7 +6,7 @@ import { extensionInstallations, type ExtensionInstallation } from "./extension-
 import type { ExtensionResource } from "./extension-discovery.ts";
 import { readAppResource, type AppResource } from "./apps/resource.ts";
 import { readPluginResource, pluginResourceState } from "./plugin-discovery.ts";
-import { extensionEntry, readSettingsRecord } from "./extension-settings.ts";
+import { extensionEntry, extensionSettingsDocuments } from "./extension-settings.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 
 type IndexedResource = (AppResource & { kind: "app"; enabled: boolean }) | (ExtensionResource & { kind: "plugin" });
@@ -21,6 +21,7 @@ function signature(file: string): string {
 
 function installationFiles(item: ExtensionInstallation, kind: ExtensionKind): string[] {
   const files = new Set<string>();
+  files.add(join(item.path, 'pinory-package.json'));
   const manifest = join(item.path, kind === "app" ? "app.json" : "plugin.json");
   for (const file of [item.path, manifest, join(item.path, "index.ts"), join(item.path, "index.js")]) files.add(file);
   // Asset existence and symlink checks are part of manifest validity. Watch declared
@@ -49,6 +50,24 @@ function installationFiles(item: ExtensionInstallation, kind: ExtensionKind): st
 export function indexedExtensionResources<K extends ExtensionKind>(cwd: string, agentDir: string, kind: K): Map<string, Extract<IndexedResource, { kind: K }>>;
 export function indexedExtensionResources(cwd: string, agentDir: string, kind: ExtensionKind): Map<string, IndexedResource> {
   return resolveIndex(cwd, agentDir, kind).resources;
+}
+
+/** Reuse parsed package metadata while preserving discovery's filtering and
+ * invalid-plugin behavior. Filesystem signatures are still checked per call. */
+export function discoverIndexedExtensionResources(options: {
+  cwd: string;
+  agentDir: string;
+  kind?: ExtensionKind;
+  includeDisabled?: boolean;
+  tolerateInvalid?: boolean;
+}): ExtensionResource[] {
+  const kinds: ExtensionKind[] = options.kind ? [options.kind] : ["plugin", "app"];
+  const resources = kinds.flatMap(kind => [...indexedExtensionResources(options.cwd, options.agentDir, kind).values()]);
+  if (!options.tolerateInvalid) {
+    const invalidPlugin = resources.find(resource => resource.kind === "plugin" && resource.error);
+    if (invalidPlugin?.error) throw new Error(invalidPlugin.error);
+  }
+  return resources.filter(resource => options.includeDisabled || resource.enabled);
 }
 
 function resolveIndex(cwd: string, agentDir: string, kind: ExtensionKind, targetId?: string): Index {
@@ -86,20 +105,15 @@ function resolveIndex(cwd: string, agentDir: string, kind: ExtensionKind, target
   });
   const settingsRevision = revisionFor([join(agentDir, "settings.json"), join(cwd, ".pi", "settings.json")]);
   if (old && !changed && old.settingsRevision === settingsRevision) return old;
-  const documents = new Map<string, Record<string, unknown>>();
-  const document = (file: string) => {
-    let value = documents.get(file);
-    if (!value) { value = readSettingsRecord(file); documents.set(file, value); }
-    return value;
-  };
+  const documents = extensionSettingsDocuments(cwd, agentDir);
   const resources = new Map<string, IndexedResource>();
   for (const { resource } of packages) {
     if (!resource) continue;
     const id = resource.manifest.id;
-    if (resource.kind === "plugin") resources.set(id, { ...pluginResourceState(resource, document, { cwd, agentDir, tolerateInvalid: true }), kind: "plugin" });
+    if (resource.kind === "plugin") resources.set(id, { ...pluginResourceState(resource, documents, { tolerateInvalid: true }), kind: "plugin" });
     else {
-      const global = extensionEntry(document(join(agentDir, "settings.json")), "apps", id);
-      const project = extensionEntry(document(join(cwd, ".pi", "settings.json")), "apps", id);
+      const global = extensionEntry(documents.global, "apps", id);
+      const project = extensionEntry(documents.project, "apps", id);
       const enabled = !resource.error && (typeof project.enabled === "boolean" ? project.enabled : global.enabled !== false);
       resources.set(id, { ...resource, enabled });
     }

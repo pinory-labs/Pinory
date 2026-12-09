@@ -1,3 +1,4 @@
+import { language, text } from "./language";
 import { observable } from "mobx";
 import { observer } from "mobx-react-lite";
 import { createRoot } from "react-dom/client";
@@ -26,6 +27,7 @@ const state = observable({
   config: {} as Record<string, unknown>,
 });
 const apply = (context: AppHostContext, theme: string) => {
+  language.setHostLocale(context.locale);
   state.config = context.config;
   state.projectId = context.project.id;
   state.projectPath = context.project.path;
@@ -41,13 +43,13 @@ const client = createAppClient({
   changed: apply,
   onFile: async (file) => {
     await afterAppLayout();
-    if (!view) throw new Error("文件应用尚未就绪");
+    if (!view) throw new Error(text("filesNotReady"));
     await view.receiveFile(file);
   },
   onOpenDocument: async (document, signal) => {
     await afterAppLayout();
     signal.throwIfAborted();
-    if (!view) throw new Error("文件应用尚未就绪");
+    if (!view) throw new Error(text("filesNotReady"));
     await view.navigate(document);
   },
   resourcesChanged: () => {
@@ -131,8 +133,8 @@ const Root = observer(() => (
               state.image = "";
             }}
           >
-            <button aria-label="关闭图片">×</button>
-            <img src={state.image} alt="图片预览" />
+            <button aria-label={text("closeImage")}>×</button>
+            <img src={state.image} alt={text("imagePreview")} />
           </div>
         )}
       </>

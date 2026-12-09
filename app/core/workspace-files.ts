@@ -1,12 +1,13 @@
 import { controlPlane } from './control-plane/index.ts';
 import { connectionLocations } from './file-connections.ts';
 import { streamProjectFile } from './project-file-upload.ts';
+import { projectPiWriteIssue } from "./project-pi-layout.ts";
 import type { FileUploadRequest, FileUploadResult } from '../../resources/extension-runtime/workspace-contract.ts';
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileVersion, replaceFileAtomic } from "../../resources/extension-runtime/server-files.ts";
 import { acquireExtensionLock, releaseExtensionLock } from "./extension-resource-locks.ts";
-import { enforceExecutionAsync, evaluateExecutionRequest, resolveExecutionContext, ExecutionPolicyError, type ExecutionRequest } from "./execution-policy.ts";
+import { enforceExecutionAsync, evaluateExecutionRequest, inspectExecutionFiles, resolveExecutionContext, ExecutionPolicyError, type ExecutionRequest } from "./execution-policy.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";
 import { workspaceAccess, type WorkspaceFileIdentity, type WorkspaceFileReferenceContext } from "./workspace-access.ts";
 import { currentSecurityContext } from "./security/context.ts";
@@ -57,15 +58,13 @@ export async function workspaceFiles(projectDir: string, input: WorkspaceFileReq
     const paths=input.paths??[input.path??""];
     if(!Array.isArray(paths)||paths.length>500||paths.some(p=>typeof p!=="string"))throw new Error("文件列表无效");
     const settings=readProjectRuntimeSettings(projectDir);
-    return {entries:paths.map(value=>{
+    const requests = paths.map(value => {
       try {
-        const path=resolveWorkspacePath(value,references);
-        const request={...identity,projectDir,source:identity.source??"pi",resourceKind:"path" as const,resource:path,operation:"workspace.inspect"};
-        const allowed=(capability:"file-read"|"file-write",operation=request.operation)=>evaluateExecutionRequest(resolveExecutionContext({...request,capability,operation},settings),settings).effect!=="deny";
-        const canRead=allowed("file-read"),canWrite=canRead&&allowed("file-write");
-        return {path:value,canRead,canWrite,canDelete:canWrite&&path!==resolve(projectDir)&&dirname(path)!==path&&allowed("file-write","workspace.delete")};
-      }catch{return {path:value,canRead:false,canWrite:false,canDelete:false};}
-    })};
+        return { ...identity, projectDir, source: identity.source ?? "pi", capability: "file-read" as const,
+          resourceKind: "path" as const, resource: resolveWorkspacePath(value, references), operation: "workspace.inspect" };
+      } catch { return undefined; }
+    });
+    return { entries: inspectExecutionFiles(requests, settings).map((entry, index) => ({ path: paths[index]!, ...entry })) };
   }
   if (input.action === "locations") {
     // The same authorizer filters the project and shared roots for a project-scoped source.
@@ -214,18 +213,20 @@ async function mutateWorkspaceFiles(projectDir:string,input:WorkspaceFileRequest
   const destination=input.action==="move"?resolveWorkspacePath(input.destination??"",references,true):undefined;
   const moves=input.action==="move"?paths.map(path=>({source:path,target:resolve(destination!,input.name??basename(path))})):[];
   if(input.name&&paths.length!==1)throw new Error("重命名一次只能处理一个文件");
-  const requests=[...paths,...moves.map(m=>m.target)].map(resource=>({...identity,projectDir,source:identity.source??"pi",capability:"file-write" as const,resourceKind:"path" as const,resource,operation:"workspace."+input.action,signal:currentSecurityContext()?.signal}));
+  const requests=[...paths,...moves.map(m=>m.target)].map((resource,index)=>({...identity,projectDir,source:identity.source??"pi",capability:"file-write" as const,resourceKind:"path" as const,resource,operation:input.action==="move" && index<paths.length?"workspace.move.source":"workspace."+input.action,signal:currentSecurityContext()?.signal}));
   for(const request of requests)await authorize(request);
   const lease=await acquireExtensionLock("pinory.workspace.files","commit",currentSecurityContext()?.signal);
   try {
     currentSecurityContext()?.signal?.throwIfAborted();
     const settings=readProjectRuntimeSettings(projectDir);
-    const check=(path:string)=>{references.resolve(references.reference(path),true);const request={...requests[0]!,resource:path};const decision=evaluateExecutionRequest(resolveExecutionContext(request,settings),settings);if(decision.effect==="deny")throw new ExecutionPolicyError(decision,request);};
-    for(const request of requests)check(request.resource!);
+    const check=(path:string,operation=requests[0]!.operation)=>{references.resolve(references.reference(path),true);const request={...requests[0]!,operation,resource:path};const decision=evaluateExecutionRequest(resolveExecutionContext(request,settings),settings);if(decision.effect==="deny")throw new ExecutionPolicyError(decision,request);};
+    for(const request of requests)check(request.resource!, request.operation);
     // Check every descendant against the project/share boundary, including links.
     let count=0;
-    const tree=(path:string)=>{check(path);if(!statSync(path).isDirectory())return;for(const item of readdirSync(path,{withFileTypes:true})){if(++count>50_000)throw new Error("目录过大，请分批操作");if(item.isSymbolicLink())throw new Error("目录包含链接，请先单独处理");tree(join(path,item.name));}};
-    if(input.action!=="mkdir")for(const path of paths)tree(path);
+    const tree=(path:string,target?:string)=>{check(path);const dir=statSync(path).isDirectory();
+      if(target){const issue=projectPiWriteIssue(projectDir,target,dir?"directory":"file");if(issue)throw new Error(issue);}
+      if(!dir)return;for(const item of readdirSync(path,{withFileTypes:true})){if(++count>50_000)throw new Error("目录过大，请分批操作");if(item.isSymbolicLink())throw new Error("目录包含链接，请先单独处理");tree(join(path,item.name),target&&join(target,item.name));}};
+    if(input.action!=="mkdir")for(const path of paths)tree(path,moves.find(m=>m.source===path)?.target);
     if(input.action==="mkdir"){for(const path of paths){mkdirSync(path);notifyWorkspaceFiles(projectDir,path);}return{paths:paths.map(p=>workspaceReference(references,p))};}
     if(input.action==="delete"){const roots=paths.filter(p=>!paths.some(other=>other!==p&&pathInside(other,p)));for(const path of roots){rmSync(path,{recursive:true});notifyWorkspaceFiles(projectDir,path);}return{paths:roots.map(p=>workspaceReference(references,p))};}
     if(new Set(moves.map(m=>m.target)).size!==moves.length)throw new Error("目标文件名重复");

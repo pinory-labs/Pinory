@@ -71,7 +71,6 @@ test("Skill catalog keeps enabled plugin Skills without initializing MCP or exec
   const cwd = join(home, "project"), agentDir = join(home, "agent");
   const plugin = join(cwd, ".pi", "extensions", "catalog-fixture");
   const skillDir = join(plugin, "skills", "catalog-fixture");
-  const previousPlanDir = process.env.PINORY_MCP_PLAN_DIR;
   const previousKinds = process.env.PINORY_MODEL_CAPABILITY_KINDS;
   try {
     mkdirSync(skillDir, { recursive: true }); mkdirSync(agentDir);
@@ -84,7 +83,6 @@ test("Skill catalog keeps enabled plugin Skills without initializing MCP or exec
     const resourceOptions = await createPinoryResourceOptions({ cwd, agentDir, settingsManager, catalogOnly: true });
     assert.equal(resourceOptions.additionalExtensionPaths, undefined);
     assert.equal(resourceOptions.extensionFactories, undefined);
-    assert.equal(process.env.PINORY_MCP_PLAN_DIR, previousPlanDir);
     assert.equal(process.env.PINORY_MODEL_CAPABILITY_KINDS, previousKinds);
     const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, ...resourceOptions });
     await loader.reload();

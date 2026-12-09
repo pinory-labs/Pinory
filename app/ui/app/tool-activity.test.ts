@@ -72,9 +72,9 @@ test("bounds three or more collapsed tool rows", () => {
 
 test("keeps successful tools visually quiet while preserving exceptional states", () => {
   assert.equal(toolActivityStatus("ok", false), "");
-  assert.equal(toolActivityStatus("MCP client timed out after 30s", true), "超时");
-  assert.equal(toolActivityStatus("MCP tool cancelled", true), "已取消");
-  assert.equal(toolActivityStatus("command failed", true), "失败");
+  assert.equal(toolActivityStatus("MCP client timed out after 30s", true), "Timed out");
+  assert.equal(toolActivityStatus("MCP tool cancelled", true), "Cancelled");
+  assert.equal(toolActivityStatus("command failed", true), "Failed");
 });
 
 test("groups adjacent thinking chunks inside the process without moving them across tools", () => {
@@ -116,9 +116,9 @@ test("keeps interactive and generated media tools outside bounded runs", () => {
   ]);
 });
 
-test("uses concise Chinese labels for common tools and preserves plugin names", () => {
-  assert.equal(displayToolActivityName("read"), "读取文件");
-  assert.equal(displayToolActivityName("bash"), "执行命令");
+test("uses default-language labels for common tools and preserves plugin names", () => {
+  assert.equal(displayToolActivityName("read"), "Read files");
+  assert.equal(displayToolActivityName("bash"), "Run command");
   assert.equal(displayToolActivityName("mcp__browser__inspect"), "mcp__browser__inspect");
 });
 

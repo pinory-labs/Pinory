@@ -1,0 +1,67 @@
+{
+  "language": "en",
+  "sourceVersion": "1",
+  "display": {
+    "description": "Index and search documents in the project Knowledge folder and its subfolders.",
+    "settings": {
+      "sourceDir": {
+        "label": "Knowledge source folder",
+        "help": "Leave blank to use Knowledge in the current project. Relative paths start at the project folder."
+      },
+      "autoIndex": {
+        "label": "Index automatically when the project opens"
+      },
+      "autoSearch": {
+        "label": "Search automatically when sending a message"
+      },
+      "includeExtensions": {
+        "label": "File types to index",
+        "help": "Separate with commas or line breaks. Only text files are supported."
+      },
+      "maxFileBytes": {
+        "label": "Maximum bytes per file"
+      },
+      "chunkChars": {
+        "label": "Characters per chunk"
+      },
+      "chunkOverlap": {
+        "label": "Chunk overlap"
+      },
+      "embedding": {
+        "label": "Embedding"
+      },
+      "embedding.mode": {
+        "label": "Vector mode",
+        "help": "Local hashing is the default. Select an embedding model to use its OpenAI-compatible /embeddings endpoint.",
+        "enumLabels": {
+          "local": "Local hashing",
+          "model": "Embedding model"
+        }
+      },
+      "embedding.model.primary": {
+        "label": "Embedding model",
+        "help": "Select a configured provider/model. This only affects indexing and search."
+      },
+      "embedding.batchSize": {
+        "label": "Embedding batch size",
+        "help": "Maximum number of chunks in each /embeddings request."
+      },
+      "topK": {
+        "label": "Default result limit"
+      },
+      "keywordWeight": {
+        "label": "Keyword weight"
+      },
+      "vectorWeight": {
+        "label": "Vector weight"
+      },
+      "maxInjectedChars": {
+        "label": "Maximum characters added to context"
+      },
+      "searchTimeoutMs": {
+        "label": "Automatic search timeout (ms)"
+      }
+    }
+  },
+  "messages": {}
+}

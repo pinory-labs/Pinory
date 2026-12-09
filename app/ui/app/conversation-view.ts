@@ -7,10 +7,40 @@ export type ConversationBlockView = {
   block: ChatMessageBlock;
   index: number;
   mediaUrl: string;
+  imageFileHref?: string;
+  imageAlt?: string;
   referenceable: boolean;
   language: string;
   copied: boolean;
 };
+
+// Match the original path emitted by the message projection. A generic image
+// or a model snapshot is not evidence that a particular attachment is shown.
+function imagePreviewPath({ block, mediaUrl }: ConversationBlockView): string | undefined {
+  if (mediaUrl && block.type === "image" && block.source?.type === "url") return block.source.url;
+}
+
+export function userMessageBlockViews(views: ConversationBlockView[]): ConversationBlockView[] {
+  const previewPaths = new Set<string>();
+  for (const view of views) {
+    const path = imagePreviewPath(view);
+    if (path) previewPaths.add(path);
+  }
+  if (!previewPaths.size) return views;
+
+  const labels = new Map<string, string>();
+  const visible = views.filter(({ block }) => {
+    if (block.type !== "attachment" || !block.path || !previewPaths.has(block.path)) return true;
+    labels.set(block.path, block.name);
+    return false;
+  });
+  if (!labels.size) return views;
+  return visible.map(view => {
+    const path = imagePreviewPath(view);
+    const imageAlt = path ? labels.get(path) : undefined;
+    return imageAlt ? { ...view, imageAlt } : view;
+  });
+}
 
 export type ConversationItemView = {
   key: string;

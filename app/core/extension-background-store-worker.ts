@@ -10,7 +10,11 @@ parentPort!.on("message", ({ id, file, method, args, recoverHost }: { id: number
   try {
     if (method === "$retire") {
       for (const { store } of stores.values()) store.close(true);
-      stores.clear(); parentPort!.postMessage({ id }); parentPort!.close(); return;
+      stores.clear();
+      // Keep the port alive through the acknowledgement. The host detaches
+      // this worker and then terminates it before accepting more commands.
+      parentPort!.postMessage({ id });
+      return;
     }
     if (!methods.has(method)) throw new Error("Unknown background storage method");
     const now = Date.now();

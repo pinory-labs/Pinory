@@ -21,6 +21,7 @@ import { inspectFingerprintInstallation, browserInstallationError } from "./brow
 import { fingerprintCanvasIssue, runtimeFailureContext } from "./runtime-diagnostics.mjs";
 import { BrowserActivity } from "./browser-activity.mjs";
 import { browserLaunchSettings, launchSettingsConflict, readLaunchSettings } from "./launch-settings.mjs";
+import { resolveSystemChromium } from "../../../extension-runtime/runtime-environment.mjs";
 
 const strictPrivatePermissionMask = 0o077;
 const strictPrivateDirectoryMode = 0o700;
@@ -306,7 +307,7 @@ export class BrowserManager {
     return true;
   }
 
-  async launchOwned({ session, sessionName, sessionOwner, accountId, accountScope, mode, url = "about:blank", headed, interactionMode, viewport, signal, transientAccount, resolvedAccount, disposable = false }) {
+  async launchOwned({ session, sessionName, sessionOwner, accountId, accountScope, mode, url = "about:blank", headed, interactionMode, viewport, signal, transientAccount, resolvedAccount, disposable = false, isolatedProxy }) {
     assertSessionName(session);
     throwIfAborted(signal);
     if (this.sessions.has(session)) throw sessionExists(sessionName ?? session);
@@ -352,13 +353,14 @@ export class BrowserManager {
     let desktop;
     try {
       pruneStaleRuntimes();
-      const proxy = await resolveAccountProxy(account);
+      const proxy = isolatedProxy ? { proxyServer: isolatedProxy } : await resolveAccountProxy(account);
       proxyGateway = proxy.gateway;
       mkdirSync(profileDir, { recursive: true });
       if (process.platform === "linux") await recoverProfileSingletons(profileDir, { previousOwner });
       const port = await allocatePort();
       const cdpUrl = `http://127.0.0.1:${port}`;
       const args = buildLaunchArgs({ account, selectedMode, profileDir, port, headed: resolvedHeaded, proxyServer: proxy.proxyServer, viewport: selectedViewport });
+      if (isolatedProxy) args.unshift("--proxy-bypass-list=<-loopback>");
       if (needsDesktop) desktop = await startDisplay(session, selectedViewport);
       const browserTempDir = resolveBrowserTempDir();
       child = spawnWithinRunner(executable, args, {
@@ -1575,15 +1577,7 @@ export function discoverChrome() {
 }
 
 export function discoverSystemChrome() {
-  const candidates = process.platform === "win32"
-    ? [
-        process.env.PROGRAMW6432 && join(process.env.PROGRAMW6432, "Google", "Chrome", "Application", "chrome.exe"),
-        process.env.PROGRAMFILES && join(process.env.PROGRAMFILES, "Google", "Chrome", "Application", "chrome.exe"),
-        process.env["PROGRAMFILES(X86)"] && join(process.env["PROGRAMFILES(X86)"], "Google", "Chrome", "Application", "chrome.exe"),
-        process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe")
-      ]
-    : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
-  return candidates.filter(Boolean).find(existsSync) ?? null;
+  return resolveSystemChromium() ?? null;
 }
 
 export function discoverFingerprint() {

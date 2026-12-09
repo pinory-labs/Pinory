@@ -17,6 +17,7 @@ import { hasActiveExtensionWork } from "../extension-ai.ts";
 import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../security/context.ts";
 import { onExtensionDataChanged } from "../extension-data-events.ts";
 import { onFileSourcesChanged } from '../file-source-events.ts';
+import { watchDependencyPreparation } from "../extension-preparation-events.ts";
 import { runProjectTask, waitForProjectPreparation } from "../project-execution-gate.ts";
 import { platformCapabilities } from "../platform-capabilities.ts";
 import { currentRequestIdentity } from "../request-identity.ts";
@@ -29,6 +30,7 @@ type Connection = {
   listeners: Set<(event: AppHostEvent) => void>; uiTools: Record<string, unknown>[]; context: Record<string, unknown>;
   calls: Map<string, { resolve: (result: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>;
   activeRequests: number;
+  preview?: boolean;
   detachedAt?: number;
   revision: string;
   ownerSessionId?: string;
@@ -45,12 +47,13 @@ const assetCapabilities = new Map<string, AppAssetCapability>();
 const assetRevisionCache = new Map<string, { revision: string; checkedAt: number }>();
 type AppMcpRuntimeDiagnostic = { stage: string; status: "starting" | "ready" | "failed"; startedAt: number; updatedAt: number; errorName?: string; errorCode?: string; exitCode?: number; signal?: string; backend?: string; workerFailure?: ReturnType<typeof extensionModuleStatus>["lastFailure"] };
 type AppMcpOperationDiagnostic = { method: string; status: "pending" | "succeeded" | "failed" | "cancelled"; startedAt: number; durationMs?: number; errorName?: string };
-type AppRuntime = { projectDir: string; installedPath: string; closing?: Promise<void>; owners: Set<string>; controller: AbortController; start: Promise<HostMcpConnection>; stops: (() => void)[]; listen?: () => Promise<void>; checkedAt: number; probe?: Promise<void>;
+type AppRuntime = { projectDir: string; installedPath: string; closing?: Promise<void>; owners: Set<string>; controller: AbortController; start: Promise<HostMcpConnection>; stops: (() => void)[]; listen?: () => Promise<void>; subscription?: Promise<void>; checkedAt: number; probe?: Promise<void>;
   ready: boolean; activeRequests: number; lastUsedAt: number; diagnostic: AppMcpRuntimeDiagnostic; lastTransportError?: Error; backend?: string; releaseModules?: (idleDelayMs?: number) => void };
 const runtimes = new Map<string, AppRuntime>();
 const closingRuntimes = new Map<string, AppRuntime>();
 const maxIdleAppRuntimes = 8;
 function appMcpRuntimeKey(view: Connection): string | undefined {
+  if (view.preview) return;
   const { definition, resource } = view.view;
   if (definition.connection === "page") return;
   const configured = resource.manifest.mcp?.servers[definition.server];
@@ -97,7 +100,7 @@ const binding = (definition: AppDefinition) => {
     globalBackgroundEnabled: _gb, projectBackgroundEnabled: _pb, projectBackgroundConfigured: _pbc, ...value } = definition;
   return JSON.stringify(value);
 };
-export function openAppConnection(projectDir: string, projectId: string, key: string, resumeToken?: string, options: { includeStartup?: boolean } = {}): AppConnection {
+function createViewLease(projectDir: string, projectId: string, key: string, resumeToken?: string, preview=false) {
   if (connections.size >= 256) throw new Error("Too many App views");
   const view = resolveApp(projectDir, key), { definition, resource } = view;
   const token = randomBytes(32).toString("base64url");
@@ -111,14 +114,11 @@ export function openAppConnection(projectDir: string, projectId: string, key: st
   const previous = [...connections.values()].find(view => view.id === id);
   if (previous?.activeRequests || previous?.listeners.size) throw new AppConnectionBusy("应用连接仍在使用，请稍后重试");
   if (previous) closeAppConnection(previous.token, { keepWarm: true });
-  const payload = Buffer.from(JSON.stringify([id, identity])).toString("base64url");
-  const receipt = `${payload}.${signResume(payload).toString("base64url")}`;
-  const asset = getOrCreateAssetCapability({ projectDir, projectId, key, packageId: definition.packageId, entry: definition.entry,
-    installedPath: resource.path, definitionHash, revision });
-  connections.set(token, { view, id, token, instanceId: id, projectDir, projectId, key, packageId: definition.packageId,
+  const lease:Connection={ view, id, token, instanceId: id, projectDir, projectId, key, packageId: definition.packageId,
     installedPath: resource.path, definitionHash, controller: new AbortController(), expiresAt: Date.now() + idleGraceMs,
-    listeners: new Set(), uiTools: [], context: {}, calls: new Map(), activeRequests: 0, revision, ownerSessionId });
-  const runtimeKey = appMcpRuntimeKey(connections.get(token)!);
+    listeners: new Set(), uiTools: [], context: {}, calls: new Map(), activeRequests: 0, revision, ownerSessionId, preview };
+  connections.set(token,lease);
+  const runtimeKey = appMcpRuntimeKey(lease);
   if (runtimeKey) retainAppRuntime(runtimeKey, runtimes.get(runtimeKey), token);
   if (!expiryTimer) { expiryTimer = setInterval(() => {
     for (const item of connections.values()) {
@@ -129,6 +129,21 @@ export function openAppConnection(projectDir: string, projectId: string, key: st
       .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
     for (const [id, runtime] of idle.slice(0, Math.max(0, idle.length - maxIdleAppRuntimes))) releaseAppRuntime(id, runtime);
   }, 30_000); expiryTimer.unref(); }
+  return {lease,identity};
+}
+
+/** Read-only previews share revocation and orphan cleanup, not MCP, main UI
+ * assets, Agent UI discovery or main-view recovery credentials. */
+export function openPreviewLease(projectDir:string,projectId:string,key:string) {
+  return createViewLease(projectDir,projectId,key,undefined,true).lease;
+}
+export function openAppConnection(projectDir: string, projectId: string, key: string, resumeToken?: string, options: { includeStartup?: boolean } = {}): AppConnection {
+  const {lease,identity}=createViewLease(projectDir,projectId,key,resumeToken);
+  const {view,id,token,revision,definitionHash}=lease,{definition,resource}=view;
+  const payload = Buffer.from(JSON.stringify([id, identity])).toString("base64url");
+  const receipt = `${payload}.${signResume(payload).toString("base64url")}`;
+  const asset = getOrCreateAssetCapability({ projectDir, projectId, key, packageId: definition.packageId, entry: definition.entry,
+    installedPath: resource.path, definitionHash, revision });
   const result: AppConnection = { token, instanceId: id, revision, resumeToken: receipt, definition,
     sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}`, assetUrl: `/api/apps/assets/${asset.token}/` };
   if (options.includeStartup) {
@@ -175,7 +190,9 @@ export function getAppAssetCapability(token: string): AppAssetCapability {
   assetCapabilities.delete(token);
   throw new AppUnavailable("App assets changed or unavailable");
 }
-export function getAppConnection(token: string): Connection {
+/** Notification, resource and lifecycle operations share this lease. Only a
+ * main App connection may be used for business APIs or Agent operations. */
+export function getViewLease(token: string): Connection {
   const connection = connections.get(token);
   if (!connection || expired(connection)) { closeAppConnection(token); throw new AppUnavailable("应用连接已失效，请重新打开"); }
   try {
@@ -185,6 +202,11 @@ export function getAppConnection(token: string): Connection {
   } catch { closeAppConnection(token); throw new AppUnavailable("应用已更新或停用，请重新打开"); }
   connection.expiresAt = Date.now() + idleGraceMs;
   return connection;
+}
+export function getAppConnection(token: string): Connection {
+  const view = getViewLease(token);
+  if (view.preview) throw new AppUnavailable("This preview has no main App connection");
+  return view;
 }
 export function getAppConnectionById(id: string): Connection {
   const connection = [...connections.values()].find(item => item.id === id);
@@ -208,7 +230,10 @@ function releaseAppRuntime(id: string, runtime: AppRuntime): Promise<void> {
   if (runtimes.get(id) !== runtime) return Promise.resolve();
   runtimes.delete(id); closingRuntimes.set(id, runtime);
   runtime.closing = withLifecycleDeadline(runtime.start.then(async client => {
-    try { await client.close(); } finally { await runtime.listen?.(); }
+    try { await client.close(); } finally {
+      await runtime.subscription;
+      await runtime.listen?.();
+    }
   }), 10_000, "App runtime close").catch(() => {}).finally(() => {
     releaseAppModuleLease(runtime);
     if (closingRuntimes.get(id) === runtime) closingRuntimes.delete(id);
@@ -259,6 +284,14 @@ export function invalidateAppConnections(packageId?: string, projectDir?: string
     assetRevisionCache.delete(pathKey(capability.installedPath));
   }
 }
+export function revokeSessionAppConnections(sessionId?: string, projects?: ReadonlySet<string>) {
+  for (const connection of connections.values()) {
+    if (connection.ownerSessionId && (!sessionId || connection.ownerSessionId === sessionId) && (!projects || projects.has(connection.projectId))) {
+      closeAppConnection(connection.token);
+    }
+  }
+}
+
 /** Restart business transports without revoking unchanged pages on other devices. */
 export async function reloadAppConnections(packagePath: string): Promise<void> {
   const path = pathKey(packagePath), revision = extensionRevision(packagePath);
@@ -267,7 +300,7 @@ export async function reloadAppConnections(packagePath: string): Promise<void> {
   for (const [id, runtime] of runtimes) if (pathKey(runtime.installedPath) === path) closing.push(releaseAppRuntime(id, runtime));
   for (const view of connections.values()) if (pathKey(view.installedPath) === path) {
     try {
-      getAppConnection(view.token);
+      getViewLease(view.token);
       if (view.revision !== revision) closeAppConnection(view.token);
     } catch { closeAppConnection(view.token); }
   }
@@ -284,8 +317,8 @@ export async function suspendProjectAppRuntimes(projectDir: string): Promise<voi
   })).map(([id, runtime]) => releaseAppRuntime(id, runtime)));
 }
 
-export function assertAppPackageReloadable(packagePath: string): void {
-  for (const view of connections.values()) if (pathKey(view.installedPath) === pathKey(packagePath)) {
+export function assertAppPackageReloadable(packagePath: string, projectDir?: string): void {
+  for (const view of connections.values()) if (pathKey(view.installedPath) === pathKey(packagePath) && (!projectDir || pathKey(view.projectDir) === pathKey(projectDir))) {
     if ((view.context.structuredContent as Record<string, unknown> | undefined)?.dirty) throw new Error("应用有未保存的修改，请先保存或放弃修改");
     if (view.activeRequests || view.calls.size) throw new Error("应用正在执行操作，请等待完成后重载");
   }
@@ -297,16 +330,21 @@ export function beginAppOperation(token: string, stage: "mcp" | "http" = "mcp") 
   return (status: "succeeded" | "failed" | "cancelled") => { if (!finished) { finished = true; view.activeRequests--; view.expiresAt = Date.now() + idleGraceMs; done(status); } };
 }
 
-/** Run one App operation as a project task, excluding idle App and MCP connections. */
+/** Retain the issuing view. Only operations executing in the project acquire
+ * a project task lease; host services keep their own authorization boundary. */
 export async function runAppOperation<T>(token: string, stage: "mcp" | "http", signal: AbortSignal | undefined,
-  execute: (done: (status: "succeeded" | "failed" | "cancelled") => void) => Promise<T>): Promise<T> {
+  execute: (done: (status: "succeeded" | "failed" | "cancelled") => void) => Promise<T>,
+  scope: "project" | "host" = "project"): Promise<T> {
   const view = getAppConnection(token);
   // The request owns its view while it waits behind a project transition too.
   // Otherwise an idle timer can close a freshly opened App before its first
   // isolated Worker has even been allowed to start.
   const done = beginAppOperation(token, stage);
   const operationSignal = signal ? AbortSignal.any([signal, view.controller.signal]) : view.controller.signal;
-  try { return await runProjectTask(view.projectDir, () => execute(done), operationSignal); }
+  try {
+    operationSignal.throwIfAborted();
+    return scope === "host" ? await execute(done) : await runProjectTask(view.projectDir, () => execute(done), operationSignal);
+  }
   catch (error) { done(signal?.aborted || view.controller.signal.aborted ? "cancelled" : "failed"); throw error; }
 }
 export function appDiagnostics(projectDir: string, instanceId: string) {
@@ -370,9 +408,18 @@ export async function reloadAppInstance(projectDir: string, instanceId: string, 
   } catch (error) { view.context = previousContext; done("failed"); throw error; }
 }
 export function subscribeApp(token: string, listener: (event: AppHostEvent) => void) {
-  const connection = getAppConnection(token); connection.listeners.add(listener); connection.detachedAt = undefined;
+  const connection = getViewLease(token); connection.listeners.add(listener); connection.detachedAt = undefined;
+  let announced = false;
+  const stop = connection.preview ? undefined : watchDependencyPreparation(connection.projectDir, connection.packageId, phase => {
+    if (phase || announced) listener({ type: "dependency-preparation", phase });
+    announced = Boolean(phase);
+  });
   return () => {
+    stop?.();
     if (connection.listeners.delete(listener) && !connection.listeners.size) {
+      // Unlike a main App a read-only preview has no draft or resume receipt.
+      // Losing its last live owner revokes even the already-issued asset URLs.
+      if (connection.preview) { closeAppConnection(token); return; }
       connection.detachedAt = Date.now(); connection.expiresAt = connection.detachedAt + idleGraceMs;
     }
   };
@@ -440,16 +487,14 @@ export async function appMcp(token: string, signal?: AbortSignal, check = true):
         slot.controller.signal.throwIfAborted();
         await client.connect();
         stops.push(client.onNotification!(notification => { for (const owner of owners) { const view = connections.get(owner); if (view) notifyApp(view, { type: "notification", notification }); } }));
-        publishAppMcpRuntimeDiagnostic(slot, "listing-resources", "starting");
-        const resources = await client.listResources!();
-        const uris = resources.resources.filter(item => !item.uri.startsWith("ui://")).map(item => item.uri);
-        if (uris.length) {
-          publishAppMcpRuntimeDiagnostic(slot, "subscribing-resources", "starting");
-          slot.listen = await client.listen!(uris);
-        }
         slot.controller.signal.throwIfAborted();
         slot.checkedAt = slot.lastUsedAt = Date.now(); slot.ready = true;
         publishAppMcpRuntimeDiagnostic(slot, "ready", "ready");
+        slot.subscription = subscribeAppResources(slot, client).catch(error => {
+          if (!slot.controller.signal.aborted) {
+            console.warn(`[Pinory] App resource subscriptions failed: ${connection.packageId}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        });
         return trackAppMcpActivity(slot, client);
         } finally { slot.controller.signal.removeEventListener("abort", cancelStart); }
       } catch (error) {
@@ -478,6 +523,15 @@ export async function appMcp(token: string, signal?: AbortSignal, check = true):
   }
   runtime.lastUsedAt = Date.now();
   return client;
+}
+async function subscribeAppResources(slot: AppRuntime, client: HostMcpConnection): Promise<void> {
+  if (!client.listResources || !client.listen || slot.controller.signal.aborted) return;
+  const resources = await client.listResources({ signal: slot.controller.signal });
+  const uris = resources.resources.filter(item => !item.uri.startsWith("ui://")).map(item => item.uri);
+  if (!uris.length || slot.controller.signal.aborted) return;
+  const stop = await client.listen(uris);
+  if (slot.controller.signal.aborted) await stop();
+  else slot.listen = stop;
 }
 function hasOtherActiveAppRequests(runtime: AppRuntime, token: string): boolean {
   for (const owner of runtime.owners) {
@@ -513,7 +567,7 @@ function waitForAppRuntime<T>(promise: Promise<T>, signal?: AbortSignal): Promis
   });
 }
 export function listAppViews(projectDir: string) {
-  return [...connections.values()].filter(view => view.projectDir === projectDir).flatMap(view => {
+  return [...connections.values()].filter(view => view.projectDir === projectDir && !view.preview).flatMap(view => {
     try { getAppConnection(view.token); return [{ instanceId: view.id, packageId: view.packageId, key: view.key, tools: view.uiTools, context: view.context }]; }
     catch { return []; }
   });

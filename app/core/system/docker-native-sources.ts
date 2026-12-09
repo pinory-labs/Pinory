@@ -72,14 +72,15 @@ export class DockerNativeSources implements NativeExecutionSources {
         clearTimeout(this.session.idle);
         this.nativeViewUsed = true;
         await this.session.rpc.call('connect', { owner: this.id, source: { id: source.id, revision: source.revision,
-          access: source.access, url: publication.url, ...(publication.credential?{credentialRef: source.id + ':' + source.revision + ':' + source.access + ':' + (source.protocol?.credentialGeneration??0)}:{}) },
+          access: source.access, url: publication.url, ...(source.protocol?.hostKey?{hostKey:source.protocol.hostKey}:{}),
+          ...(publication.credential?{credentialRef: source.id + ':' + source.revision + ':' + source.access + ':' + (source.protocol?.credentialGeneration??0)}:{}) },
           credential: publication.credential }, { signal, timeoutMs: 12_000 });
         signal?.throwIfAborted();
         if (this.closed) throw new Error('Execution owner has stopped');
         try{source.protocol?.assertCurrent?.();}catch(error){
           this.beginClose();setImmediate(()=>{void this.stop().catch(()=>{});});throw error;
         }
-        this.bindings.set(source.id, { source: { ...source, ...(source.protocol?{protocol:{url:source.protocol.url,credentialProvider:source.protocol.credentialProvider,credentialGeneration:source.protocol.credentialGeneration}}:{}) }, release: publication.release });
+        this.bindings.set(source.id, { source: bindingMetadata(source), release: publication.release });
         let owners = sourceOwners.get(source.id);
         if (!owners) sourceOwners.set(source.id, owners = new Set());
         owners.add(this);
@@ -156,7 +157,11 @@ export async function revokeNativeFileCredentialProvider(provider:string){
   if(errors.length)throw new AggregateError(errors,'Credential holders could not be stopped');
 }
 function nativeRoot(source: NativeSourceBinding) { return '/pinory/shared/' + source.id + (source.fileName ? '/' + source.fileName : ''); }
-function bindingKey(source:NativeSourceBinding){return JSON.stringify({...source,...(source.protocol?{protocol:{url:source.protocol.url,credentialProvider:source.protocol.credentialProvider,credentialGeneration:source.protocol.credentialGeneration}}:{})});}
+function bindingMetadata(source:NativeSourceBinding){
+  const protocol=source.protocol;
+  return protocol?{...source,protocol:{url:protocol.url,hostKey:protocol.hostKey,credentialProvider:protocol.credentialProvider,credentialGeneration:protocol.credentialGeneration}}:source;
+}
+function bindingKey(source:NativeSourceBinding){return JSON.stringify(bindingMetadata(source));}
 
 type Session = { key: string; options: Options; rpc: WorkerRpc; child: ChildProcess; owners: Map<string, DockerNativeSources>;
   failed: boolean; exited: Promise<void>; pid?: number; idle?: ReturnType<typeof setTimeout>; closing?: Promise<void> };

@@ -759,3 +759,9 @@ button { cursor: pointer; }
 .pinory-design .has-app-chat .pinory-app-chat-tabs,
 .pinory-design .has-app-chat .pinory-app-chat-topbar { margin-inline: -10px; }
 .pinory-design .has-app-chat .pinory-thread { padding: 10px; }
+.pinory-design .pinory-sidebar img.brand-mark {
+  display: block;
+  background: transparent !important;
+  box-shadow: none;
+  object-fit: contain;
+}

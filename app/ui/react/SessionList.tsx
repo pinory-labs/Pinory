@@ -1,22 +1,40 @@
+import { useRef } from "react";
+import { Pin, PinOff } from "lucide-react";
 import type { Session } from "../app/types";
+import { useUiText } from "../app/interface-messages";
 
-export type SessionListProps = {
-  sessions: readonly Session[];
-  activeSessionId: string;
-  collapsedSessionIds: Readonly<Record<string, boolean>>;
+export type SessionListEditing = {
   deletingSessionId: string | null;
-  renamingSessionId: string | null;
-  sessionNameDraft: string;
-  hasSessionChildren: (session: Session) => boolean;
-  onSelect: (id: string) => void;
-  onToggleCollapsed: (id: string) => void;
-  onStartRename: (session: Session) => void;
+  renamingSessionId?: string | null;
+  sessionNameDraft?: string;
+  onStartRename?: (session: Session) => void;
   onStartDelete: (id: string) => void;
   onConfirmDelete: (id: string) => void;
   onCancelDelete: () => void;
-  onSessionNameDraftChange: (value: string) => void;
-  onApplyRename: () => void;
-  onCancelRename: () => void;
+  onSessionNameDraftChange?: (value: string) => void;
+  onApplyRename?: () => void;
+  onCancelRename?: () => void;
+  deleting?: boolean;
+  botConversation?: boolean;
+  botSchedules?: boolean;
+};
+
+export type SessionListProps = {
+  sessions: readonly Session[];
+  pinnedSessions?: readonly Session[];
+  onTogglePin?: (id: string, pinned: boolean) => void;
+  pinError?: string;
+  activeSessionId?: string;
+  collapsedSessionIds?: Readonly<Record<string, boolean>>;
+  hasSessionChildren?: (session: Session) => boolean;
+  onSelect: (id: string) => void;
+  onToggleCollapsed?: (id: string) => void;
+  editing?: SessionListEditing;
+  loading?: boolean;
+  error?: string;
+  notice?: string;
+  loadMore?: () => void;
+  moreLoading?: boolean;
 };
 
 function RenameIcon() {
@@ -27,61 +45,100 @@ function DeleteIcon() {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 15H6L5 6" /><path d="M10 11v6" /><path d="M14 11v6" /></svg>;
 }
 
-/** React rendering for the existing project-scoped conversation list. */
-export function SessionList(props: SessionListProps) {
-  return <section className="sidebar-section sessions-section">
-    <div className="sessions-list">
-      {props.sessions.map(session => <div
-        key={session.id}
-        className={`session-item${session.id === props.activeSessionId ? " active" : ""}${session.depth > 0 ? " branch" : ""}${props.deletingSessionId === session.id ? " deleting" : ""}`}
-        style={{ paddingLeft: 10 + session.depth * 12 }}
-        onClick={() => props.onSelect(session.id)}
-      >
-        {props.deletingSessionId === session.id ? <>
-          <span className="session-delete-text" title="同时停止并删除本会话的分工及专属工作记录；项目文件保留">删除“{session.title}”及其分工？</span>
+/** The host owns confirmation and input semantics. Themes choose where to place the form. */
+export function SessionEditor({ session, editing }: { session: Session; editing: SessionListEditing }) {
+  const text = useUiText();
+  const focused = useRef(false);
+  const focusRename = (input: HTMLInputElement | null) => {
+    if (!input || focused.current) return;
+    focused.current = true;
+    input.focus();
+    input.select();
+  };
+  return editing.deletingSessionId === session.id ? <>
+          <span className="session-delete-text" title={text(editing.botSchedules ? "deleteScheduledSessionNote" : editing.botConversation ? "deleteBotSessionNote" : "deleteSessionNote")}>
+            {text(editing.botConversation ? "deleteSession" : "deleteAgentSession", { name: session.title })}
+            {editing.botSchedules && <small className="bot-session-delete-note">{text("cancelScheduledSessionWork")}</small>}</span>
           <span className="session-inline-actions" onClick={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}>
-            <button type="button" onClick={event => { event.stopPropagation(); props.onConfirmDelete(session.id); }}>删除</button>
-            <button type="button" onClick={event => { event.stopPropagation(); props.onCancelDelete(); }}>取消</button>
+            <button type="button" disabled={editing.deleting} onClick={event => { event.stopPropagation(); editing.onConfirmDelete(session.id); }}>{text("delete")}</button>
+            <button type="button" disabled={editing.deleting} onClick={event => { event.stopPropagation(); editing.onCancelDelete(); }}>{text("cancel")}</button>
           </span>
-        </> : props.renamingSessionId === session.id ? <input
+        </> : editing.renamingSessionId === session.id ? <input
           className="session-rename-input"
           type="text"
-          autoFocus
-          value={props.sessionNameDraft}
+          ref={focusRename}
+          aria-label={text("sessionName")}
+          value={editing.sessionNameDraft}
           onClick={event => event.stopPropagation()}
           onMouseDown={event => event.stopPropagation()}
-          onChange={event => props.onSessionNameDraftChange(event.currentTarget.value)}
-          onBlur={props.onApplyRename}
+          onChange={event => editing.onSessionNameDraftChange?.(event.currentTarget.value)}
+          onBlur={editing.onApplyRename}
           onKeyDown={event => {
             if (event.key === "Enter") {
               event.preventDefault();
-              props.onApplyRename();
+              editing.onApplyRename?.();
             } else if (event.key === "Escape") {
               event.preventDefault();
-              props.onCancelRename();
+              editing.onCancelRename?.();
             }
           }}
-        /> : <>
-          <span className="session-main">
+        /> : null;
+}
+
+/** React rendering for the existing project-scoped conversation list. */
+export function SessionList(props: SessionListProps) {
+  const text = useUiText();
+  const { editing } = props;
+  const pinnedIds = new Set(props.pinnedSessions?.map(session => session.id));
+  return <section className="sidebar-section sessions-section" aria-label={text("sessionList")}>
+    {!!props.pinnedSessions?.length && <div className="workspace-pinned-sessions" aria-label={text("pinnedSessions")} role="group">
+      <span>{text("pinned")}</span>
+      {props.pinnedSessions.map(session => <button key={session.id} type="button"
+        aria-current={session.id === props.activeSessionId ? "page" : undefined}
+        title={session.title} onClick={() => props.onSelect(session.id)}>{session.title || text("untitledSession")}</button>)}
+    </div>}
+    <div className="sessions-list">
+      {props.sessions.map(session => <div
+        key={session.id}
+        className={`session-item${session.id === props.activeSessionId ? " active" : ""}${session.depth > 0 ? " branch" : ""}${editing?.deletingSessionId === session.id ? " deleting" : ""}`}
+        style={{ paddingLeft: 10 + session.depth * 12 }}
+      >
+        {editing && (editing.deletingSessionId === session.id || editing.renamingSessionId === session.id)
+          ? <SessionEditor session={session} editing={editing} /> : <>
+          <button className="session-main" type="button" aria-current={session.id === props.activeSessionId ? "true" : undefined}
+            onClick={() => props.onSelect(session.id)}>
             <span className="session-title-line">
               {session.depth > 0 && <span className="tree-mark">↳</span>}
               <strong>{session.title}</strong>
             </span>
-            <span>{session.time} · {session.branch}</span>
-          </span>
-          {props.hasSessionChildren(session) && <button
-            className={`session-tree-toggle${props.collapsedSessionIds[session.id] ? " collapsed" : ""}`}
+            <span>{session.time}{session.branch ? ` · ${session.branch}` : ""}</span>
+          </button>
+          {props.hasSessionChildren?.(session) && <button
+            className={`session-tree-toggle${props.collapsedSessionIds?.[session.id] ? " collapsed" : ""}`}
             type="button"
-            title={props.collapsedSessionIds[session.id] ? "展开子会话" : "收起子会话"}
-            aria-label={props.collapsedSessionIds[session.id] ? "展开子会话" : "收起子会话"}
-            onClick={event => { event.stopPropagation(); props.onToggleCollapsed(session.id); }}
+            title={text(props.collapsedSessionIds?.[session.id] ? "expandSubsessions" : "collapseSubsessions")}
+            aria-label={text(props.collapsedSessionIds?.[session.id] ? "expandSubsessions" : "collapseSubsessions")}
+            onClick={event => { event.stopPropagation(); props.onToggleCollapsed?.(session.id); }}
           ><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" /></svg></button>}
-          <span className="session-hover-actions">
-            <button className="session-icon-action" type="button" title="改名" aria-label="改名" onClick={event => { event.stopPropagation(); props.onStartRename(session); }}><RenameIcon /></button>
-            <button className="session-icon-action danger" type="button" title="删除" aria-label="删除" onClick={event => { event.stopPropagation(); props.onStartDelete(session.id); }}><DeleteIcon /></button>
-          </span>
+          {(editing || props.onTogglePin) && <span className="session-hover-actions">
+            {props.onTogglePin && <button className="session-icon-action" type="button"
+              title={text(pinnedIds.has(session.id) ? "unpinSession" : "pinSession")}
+              aria-label={text(pinnedIds.has(session.id) ? "unpinSession" : "pinSession")}
+              onClick={() => props.onTogglePin?.(session.id, !pinnedIds.has(session.id))}>
+              {pinnedIds.has(session.id) ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+            </button>}
+            {editing?.onStartRename && <button className="session-icon-action" type="button" title={text("rename")} aria-label={text("rename")} onClick={event => { event.stopPropagation(); editing.onStartRename?.(session); }}><RenameIcon /></button>}
+            {editing && <button className="session-icon-action danger" type="button" title={text("delete")} aria-label={text("delete")} onClick={event => { event.stopPropagation(); editing.onStartDelete(session.id); }}><DeleteIcon /></button>}
+          </span>}
         </>}
       </div>)}
+      {props.loading && <p className="settings-note" role="status">{text("readingSessions")}</p>}
+      {props.pinError && <p className="project-custom-error" role="status">{props.pinError}</p>}
+      {props.error && <p className="project-custom-error" role="status">{props.error}</p>}
+      {props.notice && <p className="settings-note" role="status">{props.notice}</p>}
+      {props.loadMore && <div className="message-history-gate"><button type="button" disabled={props.moreLoading} onClick={props.loadMore}>
+        {text(props.moreLoading ? "reading" : "moreSessions")}
+      </button></div>}
     </div>
   </section>;
 }

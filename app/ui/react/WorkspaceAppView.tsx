@@ -7,7 +7,7 @@ export type WorkspaceAppViewInput = {
   tab: AppWorkspaceTab; exclusive?: boolean; agentPanel?: boolean; sessionId?: string; agentId?: string; sessionPending?: boolean;
   projectId: string; projectPath: string; refreshKey: number; dark: boolean; themeRevision?: number; active: boolean;
   mobile: boolean; mobileImmersive: boolean; overlayOpen: boolean; menuOpen: boolean; dirty: boolean;
-  openDocument?: (file: AppDocumentOpen, signal: AbortSignal) => Promise<unknown>;
+  openDocument?: (file: AppDocumentOpen, signal: AbortSignal, ownPreviewKey?:string) => Promise<unknown>;
   openTarget?: (target: AppOpenTarget) => Promise<void>;
   openAgent?: (sessionId?: string, agentId?: string) => Promise<void>;
   openFileHandoff?: (value: AppFileHandoffOpen, signal: AbortSignal) => Promise<void>;
@@ -30,7 +30,7 @@ export function WorkspaceAppView(props: WorkspaceAppViewProps) {
   return <div className="workspace-app-view" style={props.style}>
     <div className="workspace-app-react-surface" style={{ width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}>
       {connection && <ReactAppHost key={props.tab.id + ":" + (props.tab.viewRevision ?? 0)}
-        connection={connection} projectId={props.projectId} projectPath={props.projectPath}
+        displayName={props.tab.definition.label} connection={connection} projectId={props.projectId} projectPath={props.projectPath}
         sessionId={props.sessionId} agentId={props.agentId} sessionPending={props.sessionPending}
         navigation={props.tab.navigation} dark={props.dark} themeRevision={props.themeRevision} active={props.active}
         refreshKey={props.refreshKey} unavailable={props.tab.unavailable}

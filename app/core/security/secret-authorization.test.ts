@@ -11,6 +11,51 @@ import { writeProjectRuntimeSettings } from "../project-settings.ts";
 import { setSourcePermission } from "./permission-settings.ts";
 import { readSourcePermissions } from "./source-permissions.ts";
 
+test("automatic use applies only to the approved Agent, extension, credential field, action and origin", async () => {
+  const project = mkdtempSync(join(tmpdir(), "pinory-secret-automatic-"));
+  const values = new Map<string, string>();
+  let unlockChecks = 0;
+  try {
+    writeProjectRuntimeSettings(project, { approvalMode: "manual" });
+    const broker = new SecretBroker(async () => { throw new Error("vault locked"); }, undefined, undefined, projectSecretAuthorization,
+      { async ensure() { unlockChecks++; return false; }, cancel() {} }, {
+        async save(_project, id) { values.set(id, "one approved field"); },
+        async load(_project, id) { return values.get(id); },
+        async remove(id) { values.delete(id); },
+      });
+    const register = (runtimeId: string, agentId: string, pluginId = "demo") =>
+      ({ runtimeId, pluginId, token: broker.registerRuntime({ projectId: "p", projectPath: project, agentId, runtimeId, pluginId,
+        chain: [{ kind: "app", id: pluginId }], permissions: [{ provider: "local", actions: ["*"] }] }) });
+    const original = register("owner", "agent-one");
+    let sequence = 0;
+    const request = ({ token, runtimeId, pluginId }: ReturnType<typeof register>, patch?: Record<string, unknown>) => {
+      const nonce = `secret_automation_nonce_${++sequence}`;
+      const pending = broker.createPending(token, { projectId: "p", runtimeId, pluginId, action: "browser_type",
+        origin: "https://example.test", secretRef: { source: "provider", provider: "local", id: "credential" }, nonce, ...patch });
+      return { pending, consume: () => broker.consume(token, { requestId: pending.id, runtimeId, nonce }) };
+    };
+    const first = request(original);
+    await broker.confirmAutomatic("p", first.pending.id);
+    assert.equal((await first.consume()).value, "one approved field");
+    broker.revokeRuntime(original.runtimeId);
+    const anotherRun = register("owner-new", "agent-one");
+    assert.equal((await request(anotherRun).consume()).value, "one approved field");
+    for (const other of [
+      request(register("different-agent", "agent-two")),
+      request(register("different-app", "agent-one", "other-app")),
+      request(anotherRun, { field: "username" }),
+      request(anotherRun, { origin: "https://different.test" }),
+      request(anotherRun, { action: "api_auth" }),
+      request(anotherRun, { secretRef: { source: "provider", provider: "local", id: "another-credential" } }),
+    ]) await assert.rejects(other.consume(), /not confirmed/);
+    assert.equal(unlockChecks, 0);
+    const grant = getSecurityRuntime(project).broker.listGrants().find(item => item.automaticSecretAgentId === "agent-one");
+    assert.ok(grant);
+    getSecurityRuntime(project).broker.revokeGrant(grant.id);
+    await assert.rejects(request(anotherRun).consume(), /not confirmed/);
+  } finally { clearSecurityRuntime(project); await flushSecurityAuditLogs(); rmSync(project, { recursive: true, force: true }); }
+});
+
 test("credentials use the project grant ledger, real App identity and mode changes", async () => {
   const project = mkdtempSync(join(tmpdir(), "pinory-secret-policy-"));
   try {

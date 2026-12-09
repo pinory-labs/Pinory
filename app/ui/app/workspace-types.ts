@@ -33,6 +33,7 @@ export type CapabilityQuickModelOption = {
 
 export type ImageViewerState = {
   src: string;
+  failed?: boolean;
   downloadUrl: string;
   name: string;
   path: string;
@@ -129,17 +130,9 @@ export type ModelPatternOption = {
   kind?: ModelManagerTab;
 };
 
-export type PreparedPromptImage = {
-  type: "image";
-  data: string;
-  mimeType: string;
-};
-
 export type PreparedPromptMessage = {
   message: string;
-  images: PreparedPromptImage[];
-  optimizedCount: number;
-  skippedCount: number;
+  readProjectImages: boolean;
   recentMediaCount: number;
 };
 
@@ -147,21 +140,6 @@ export type RecentMediaReference = {
   kind: "image" | "video";
   path: string;
   name: string;
-};
-
-export type PromptImageReferenceMatch = {
-  path: string;
-  start: number;
-  end: number;
-  escapeXml: boolean;
-};
-
-export type PreparedPromptImageReference = {
-  path: string;
-  replacement: string;
-  image: PreparedPromptImage | null;
-  optimized: boolean;
-  skipped: boolean;
 };
 
 export type ChatProviderTreeItem = {

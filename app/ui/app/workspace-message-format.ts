@@ -1,16 +1,18 @@
-import { resolveMediaUrl, mediaProjectRelativePath } from "./media-url";
-import { cacheStatus } from "../../shared/cache-usage";
-import { thinkingLevels } from "./constants";
-import { normalizeRuntimeMessageRole, shouldParseMessageTextMedia } from "./message-flow";
-import { isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkdownMediaUrl, splitMarkdownMediaBlocks } from "./markdown-media";
-import { stripPromptMetadataBlocks } from "./prompt-metadata";
-import { splitExplicitThinkingBlocks } from "./thinking-blocks";
-import { isAbortMessage } from "../../shared/abort-message";
-import { parseMediaTaskSummary } from "../../shared/media-task-summary";
-import { compactSkillInvocationContent } from "../../shared/skill-invocation";
-import { inlineAttachmentMaxChars } from "../../shared/media-policy";
+import { resolveMediaUrl, mediaProjectRelativePath } from "./media-url.ts";
+import type { ExecutionMode } from "../../shared/execution-mode.ts";
+import { cacheStatus } from "../../shared/cache-usage.ts";
+import { thinkingLevels } from "./constants.ts";
+import { normalizeRuntimeMessageRole, shouldParseMessageTextMedia } from "./message-flow.ts";
+import { isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkdownMediaUrl, splitMarkdownMediaBlocks } from "./markdown-media.ts";
+import { stripPromptMetadataBlocks } from "./prompt-metadata.ts";
+import { splitExplicitThinkingBlocks } from "./thinking-blocks.ts";
+import { isAbortMessage } from "../../shared/abort-message.ts";
+import { parseMediaTaskSummary } from "../../shared/media-task-summary.ts";
+import { compactSkillInvocationContent } from "../../shared/skill-invocation.ts";
+import { InlineAttachmentBudget, inlineAttachmentMaxChars, isInlineTextAttachment } from "../../shared/media-policy.ts";
+import { inlineFileReferences, promptFilePattern, promptFileReferencePaths, unescapeXmlAttribute } from "../../shared/prompt-file-references.ts";
 import type { Attachment, CapabilityItem, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ThinkingLevelId, ToolEntry } from "./types";
-import { type NormalizeEventMessageOptions, type RecentMediaReference, type TextMessageBlock, type ImageMessageBlock, type VideoMessageBlock } from './workspace-types';
+import type { NormalizeEventMessageOptions, RecentMediaReference, TextMessageBlock, ImageMessageBlock, VideoMessageBlock } from "./workspace-types.ts";
 
 export function capabilityDisplayPrefix(kind: CapabilityItem["kind"]): string {
   if (kind === "skill") return "Skill";
@@ -29,7 +31,7 @@ export function normalizeEventMessage(value: unknown, fallbackId: string, option
   const toolName = readOptionalString(value.toolName);
   const displayBlocks = options.cacheDisplayBlocks === false
     ? []
-    : displayMessageBlocks(blocks, shouldParseMessageTextMedia({ role, toolName }), role === "assistant");
+    : projectMessageBlocks(blocks, { role, toolName });
   const usage = readMessageUsage(value.usage);
   const rawStopReason = readOptionalString(value.stopReason);
   const rawErrorMessage = readOptionalString(value.errorMessage);
@@ -80,25 +82,50 @@ export function messageDisplayBlocks(message: ChatMessage): ChatMessageBlock[] {
   if (message.displayBlocks && message.displayBlocks.length > 0) {
     return message.role === "assistant" ? splitExplicitThinkingBlocks(message.displayBlocks) : message.displayBlocks;
   }
-  const parseTextMedia = shouldParseMessageTextMedia(message);
-  if (message.blocks && message.blocks.length > 0) return displayMessageBlocks(message.blocks, parseTextMedia, message.role === "assistant");
+  if (message.blocks && message.blocks.length > 0) return projectMessageBlocks(message.blocks, message);
   const contentBlocks = contentToMessageBlocks(message.content);
-  if (contentBlocks.length > 0) return displayMessageBlocks(contentBlocks, parseTextMedia, message.role === "assistant");
-  return message.text ? [{ type: "text", text: message.text }] : [];
+  if (contentBlocks.length > 0) return projectMessageBlocks(contentBlocks, message);
+  return message.text ? projectMessageBlocks([{ type: "text", text: message.text }], message) : [];
 }
 
-export function displayMessageBlocks(blocks: readonly ChatMessageBlock[], parseTextMedia = true, parseThinking = false): ChatMessageBlock[] {
+function projectMessageBlocks(blocks: readonly ChatMessageBlock[], message: Pick<ChatMessage, "role" | "toolName">): ChatMessageBlock[] {
+  const parseTextMedia = shouldParseMessageTextMedia(message);
+  const projectText = (block: ChatMessageBlock) => block.type === "text"
+    ? displayTextAsBlocks(block.text, parseTextMedia, message.role === "assistant")
+    : [block];
+  const projected = blocks.flatMap(projectText);
+  if (message.role !== "user") return dedupeDisplayMedia(projected);
+
+  // A user file reference and a Markdown image use the same project-file boundary.
+  const privatePath = (relative: string) => relative.split("/").some(part => part.toLowerCase() === ".pi");
+  const visible = projected.filter(block => {
+    if ((block.type !== "image" && block.type !== "video") || block.source?.type !== "url") return true;
+    return !privatePath(mediaProjectRelativePath(block.source.url ?? ""));
+  });
+  const previews: ChatMessageBlock[] = [];
+  for (const block of visible) {
+    const paths = block.type === "attachment" ? [block.path ?? ""]
+      : block.type === "text" ? inlineFileReferences(block.text) : [];
+    for (const path of paths) {
+      if (!isImageMediaPath(path)) continue;
+      const relative = mediaProjectRelativePath(path);
+      if (!relative || privatePath(relative)) continue;
+      previews.push({ type: "image", source: { type: "url", url: path } });
+    }
+  }
+  return dedupeDisplayMedia([...visible, ...previews]);
+}
+
+function dedupeDisplayMedia(blocks: ChatMessageBlock[]): ChatMessageBlock[] {
   const seenMediaKeys = new Set<string>();
-  return blocks
-    .flatMap((block) => block.type === "text" ? displayTextAsBlocks(block.text, parseTextMedia, parseThinking) : [block])
-    .filter((block) => {
-      if (block.type === "text") return block.text.length > 0;
-      const mediaKey = mediaBlockDedupeKey(block);
-      if (!mediaKey) return true;
-      if (seenMediaKeys.has(mediaKey)) return false;
-      seenMediaKeys.add(mediaKey);
-      return true;
-    });
+  return blocks.filter((block) => {
+    if (block.type === "text") return block.text.length > 0;
+    const mediaKey = mediaBlockDedupeKey(block);
+    if (!mediaKey) return true;
+    if (seenMediaKeys.has(mediaKey)) return false;
+    seenMediaKeys.add(mediaKey);
+    return true;
+  });
 }
 
 export function contentToMessageBlocks(content: unknown): ChatMessageBlock[] {
@@ -268,12 +295,8 @@ export function blocksToMessageText(blocks: readonly ChatMessageBlock[]): string
   return displayPromptFileBlocks(text);
 }
 
-export function createDisplayBlocks(text: string, imageAttachments: Attachment[]): ChatMessageBlock[] | undefined {
-  const blocks: ChatMessageBlock[] = text ? displayTextAsBlocks(text) : [];
-  for (const attachment of imageAttachments) {
-    if (!attachment.mimeType.startsWith("image/")) continue;
-    blocks.push({ type: "image", source: { type: "url", url: attachment.path }, mimeType: attachment.mimeType });
-  }
+export function createDisplayBlocks(text: string): ChatMessageBlock[] | undefined {
+  const blocks = projectMessageBlocks([{ type: "text", text }], { role: "user" });
   return blocks.length > 0 ? blocks : undefined;
 }
 
@@ -302,9 +325,9 @@ export const imageMimeTypesByExtension: Record<string, string> = {
   webp: "image/webp"
 };
 
-export function messageImageSrc(block: ImageMessageBlock, projectId?: string, projectPath?: string): string {
+export function messageImageSrc(block: ImageMessageBlock, projectId?: string, projectPath?: string, mode?: ExecutionMode): string {
   if (block.source?.type === "url") {
-    return resolveMediaUrl(block.source.url ?? "", projectId, projectPath);
+    return resolveMediaUrl(block.source.url ?? "", projectId, projectPath, mode);
   }
   if (block.source?.type === "base64") {
     const mimeType = block.source.media_type ?? "image/png";
@@ -314,9 +337,9 @@ export function messageImageSrc(block: ImageMessageBlock, projectId?: string, pr
   return block.data ? `data:${mimeType};base64,${block.data}` : "";
 }
 
-export function messageVideoSrc(block: VideoMessageBlock, projectId?: string, projectPath?: string): string {
+export function messageVideoSrc(block: VideoMessageBlock, projectId?: string, projectPath?: string, mode?: ExecutionMode): string {
   if (block.source?.type === "url") {
-    return resolveMediaUrl(block.source.url ?? "", projectId, projectPath);
+    return resolveMediaUrl(block.source.url ?? "", projectId, projectPath, mode);
   }
   if (block.source?.type === "base64") {
     const mimeType = block.source.media_type ?? "video/mp4";
@@ -470,62 +493,15 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export const inlineTextAttachmentExtensions = new Set([
-  ".bat",
-  ".c",
-  ".cmd",
-  ".cpp",
-  ".cs",
-  ".css",
-  ".csv",
-  ".go",
-  ".h",
-  ".hpp",
-  ".html",
-  ".ini",
-  ".java",
-  ".js",
-  ".json",
-  ".jsx",
-  ".log",
-  ".md",
-  ".php",
-  ".ps1",
-  ".py",
-  ".rb",
-  ".rs",
-  ".sh",
-  ".sql",
-  ".toml",
-  ".ts",
-  ".tsx",
-  ".txt",
-  ".xml",
-  ".yaml",
-  ".yml"
-]);
-
-export const inlineTextAttachmentMimeTypes = new Set([
-  "application/json",
-  "application/javascript",
-  "application/typescript",
-  "application/xml",
-  "application/x-yaml",
-  "application/yaml",
-  "text/csv",
-  "text/html",
-  "text/javascript",
-  "text/markdown",
-  "text/plain",
-  "text/xml",
-  "text/yaml"
-]);
+export function promptImageReferencePaths(text: string): string[] {
+  return promptFileReferencePaths(text).filter(isImageMediaPath);
+}
 
 export function displayPromptFileBlocks(text: string): string {
   const visibleText = stripPromptMetadataBlocks(text);
   if (!visibleText.includes("<file")) return visibleText;
   return visibleText
-    .replace(/<file\s+name="([^"]*)"[^>]*>[\s\S]*?<\/file>/g, (_match, encodedName: string) => {
+    .replace(promptFilePattern, (_match, encodedName: string) => {
       const fileName = basenameForDisplay(unescapeXmlAttribute(encodedName));
       return `附件：${fileName || "文件"}`;
     })
@@ -538,14 +514,12 @@ export function displayTextAsBlocks(text: string, parseTextMedia = true, parseTh
   if (!visibleText) return [];
   if (!visibleText.includes("<file")) return splitMarkdownCodeBlocks(visibleText, parseTextMedia, parseThinking);
   const blocks: ChatMessageBlock[] = [];
-  const pattern = /<file\s+name="([^"]*)"[^>]*>[\s\S]*?<\/file>/g;
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(visibleText)) !== null) {
+  for (const match of visibleText.matchAll(promptFilePattern)) {
     blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex, match.index), parseTextMedia, parseThinking));
     const path = unescapeXmlAttribute(match[1] ?? "");
     blocks.push({ type: "attachment", name: basenameForDisplay(path) || "文件", path });
-    lastIndex = pattern.lastIndex;
+    lastIndex = match.index + match[0].length;
   }
   blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex), parseTextMedia, parseThinking));
   return blocks.length > 0 ? blocks : [{ type: "text", text: visibleText }];
@@ -632,44 +606,30 @@ export function basenameForDisplay(filePath: string): string {
   return name.replace(/^\d{10,}-(.+)$/u, "$1");
 }
 
-export function unescapeXmlAttribute(value: string): string {
-  return value
-    .replace(/&quot;/g, "\"")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
-}
 
 export function normalizeModelInput(value: string[] | undefined): string[] {
   const normalized = (value ?? ["text"]).filter((item) => item === "text" || item === "image");
   return normalized.length > 0 ? Array.from(new Set(normalized)) : ["text"];
 }
 
-export function formatAttachmentForPrompt(attachment: Attachment): string {
+function formatAttachmentForPrompt(attachment: Attachment, budget: InlineAttachmentBudget): string {
   if (attachment.mimeType.toLowerCase().startsWith("image/")) {
     return `<file name="${escapeXmlAttribute(attachment.path)}">[参考图路径。图生图/图生视频时放入 inputImagePaths。]</file>`;
   }
-  if (attachment.textContent !== undefined) {
-    const normalized = attachment.textContent.replace(/\r\n/g, "\n");
-    const truncated = attachment.textTruncated === true || normalized.length > inlineAttachmentMaxChars;
-    const content = truncated
-      ? `${normalized.slice(0, inlineAttachmentMaxChars)}\n\n[Attachment truncated.]`
-      : normalized;
-    return `<file name="${escapeXmlAttribute(attachment.path)}">\n${content}\n</file>`;
-  }
-  return `<file name="${escapeXmlAttribute(attachment.path)}">[附件已上传到此路径，内容未内联。需要查看时请读取这个文件。]</file>`;
+  const path = escapeXmlAttribute(attachment.path);
+  const text = attachment.textContent !== undefined && !attachment.textTruncated
+    ? budget.take(attachment.textContent, path.length + 23) : undefined;
+  return `<file name="${path}">${text === undefined
+    ? "[附件已上传到此路径，内容未内联。需要查看时请读取这个文件。]" : `\n${text}\n`}</file>`;
 }
 
-export function isInlineTextAttachmentInfo(name: string, mimeTypeValue: string): boolean {
-  const mimeType = mimeTypeValue.toLowerCase();
-  if (mimeType.startsWith("text/") || inlineTextAttachmentMimeTypes.has(mimeType)) return true;
-  const normalizedName = name.toLowerCase();
-  const dotIndex = normalizedName.lastIndexOf(".");
-  return dotIndex !== -1 && inlineTextAttachmentExtensions.has(normalizedName.slice(dotIndex));
+export function formatAttachmentsForPrompt(attachments: readonly Attachment[]): string {
+  const budget = new InlineAttachmentBudget();
+  return attachments.map(attachment => formatAttachmentForPrompt(attachment, budget)).join("\n");
 }
 
 export async function readInlineAttachmentTextSnippet(file: File, name: string, mimeType: string): Promise<{ text: string; truncated: boolean } | null> {
-  if (!isInlineTextAttachmentInfo(name, mimeType)) return null;
+  if (!isInlineTextAttachment(name, mimeType)) return null;
   const maxBytes = inlineAttachmentMaxChars * 4;
   const text = await file.slice(0, maxBytes).text();
   const normalized = text.replace(/\r\n/g, "\n");

@@ -14,6 +14,7 @@ import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { APP_WORKER_IDLE_MS } from "../shared/extension-runtime.ts";
 import { resolveExecutionContext } from "./execution-policy.ts";
 import { authorizeManagedExtensionWorker } from "./extension-managed-authorization.ts";
+import { nativeWorkerDependencyEnvironment } from "./extension-environment.ts";
 import { findExtensionResource } from "./extension-index.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
@@ -248,7 +249,8 @@ function requiresManagedModule(operation: ModuleOperation): boolean {
   const runner = operation.context.constraints?.runner ?? getSecurityRuntime(operation.projectDir).broker.getPolicy().runner?.defaultBackend;
   return settings.executionMode === "project-isolated"
     || runner === "isolated-strict"
-    || Boolean(runner && !["local", "restricted-local"].includes(runner));
+    || Boolean(runner && !["local", "restricted-local"].includes(runner))
+    || Boolean(nativeWorkerDependencyEnvironment(operation.packagePath));
 }
 
 function runtime(operation: ModuleOperation, passive = false): Slot {
@@ -427,23 +429,25 @@ export async function createExtensionModuleService(options: {
 }
 
 /** Pass the standard request through; the package implements its own MCP/HTTP protocol. */
-export async function fetchExtensionModule(operation: ModuleOperation, request: Request): Promise<Response> {
+export async function fetchExtensionModule(operation: ModuleOperation, request: Request, onPrepared?: () => void): Promise<Response> {
+  const signal = operation.context.signal ? AbortSignal.any([request.signal, operation.context.signal]) : request.signal;
+  signal.throwIfAborted();
   // MCP 2026 subscriptions are persistent POST streams; ordinary POST calls
   // still block reload until their handlers have finished.
   const streaming = operation.mode === "mcp" && (request.method === "GET" || request.method === "POST" &&
     (await request.clone().json().catch(() => undefined))?.method === "subscriptions/listen");
   const passive = streaming || operation.mode === "mcp" && request.method === "DELETE";
-  const prepared = await prepare(operation, request.url, streaming, passive);
+  const prepared = await prepare({ ...operation, context: { ...operation.context, signal } }, request.url, streaming, passive);
   prepared.slot.responses.add(prepared.id);
   // Preparation already began this operation's lifetime. Transferring it to
   // a response must not erase a lease deadline released while preparing.
   clearIdle(prepared.slot, false);
-  const signal = operation.context.signal ? AbortSignal.any([request.signal, operation.context.signal]) : request.signal;
   const abort = () => { void cancelOperation(prepared.slot, prepared.id); };
   signal.addEventListener("abort", abort, { once: true });
   const finished = () => { signal.removeEventListener("abort", abort); responseFinished(prepared.slot, prepared.id); };
-  if (signal.aborted) abort();
   try {
+    signal.throwIfAborted();
+    onPrepared?.();
     if (request.body) prepared.slot.uploads.set(prepared.id, { reader: request.body.getReader(), pending: Buffer.alloc(0) });
     const response = await prepared.worker.rpc.call<{ status: number; statusText?: string; headers: Array<[string, string]>; empty: boolean }>("extension.request", {
       id: prepared.id,
@@ -473,7 +477,8 @@ export async function fetchExtensionModule(operation: ModuleOperation, request: 
   }
 }
 
-export async function forwardExtensionHttp(operation: ModuleOperation, request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+export async function forwardExtensionHttp(operation: ModuleOperation, request: IncomingMessage, response: ServerResponse, url: URL,
+  onPrepared?: () => void): Promise<void> {
   const headers = new Headers();
   for (const [name, value] of Object.entries(request.headers)) if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
   const body = request.method === "GET" || request.method === "HEAD" ? undefined : Readable.toWeb(request) as ReadableStream<Uint8Array>;
@@ -483,7 +488,7 @@ export async function forwardExtensionHttp(operation: ModuleOperation, request: 
     const signal = operation.context.signal ? AbortSignal.any([controller.signal, operation.context.signal]) : controller.signal;
     const webRequest = new Request(url.href, { method: request.method, headers, body,
       ...(body ? { duplex: "half" } : {}), signal } as RequestInit);
-    const result = await fetchExtensionModule(operation, webRequest);
+    const result = await fetchExtensionModule(operation, webRequest, onPrepared);
     response.writeHead(result.status, result.statusText, Object.fromEntries(result.headers));
     if (!result.body) response.end();
     else await pipeline(Readable.fromWeb(result.body as import("node:stream/web").ReadableStream), response);

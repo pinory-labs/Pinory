@@ -3,13 +3,14 @@ import { notifyPermissionChange } from "./permission-changes.ts";
 import type { Approval, Grant, Scope } from "./security-approvals.ts";
 
 export type SecurityApprovalOptions = { projectId: string; enabled: boolean; grantView: boolean; active: boolean };
+export type SecurityApprovalError = { type: "refresh" } | { type: "decision"; message: string };
 export type SecurityApprovalSnapshot = {
-  approvals: Approval[]; grants: Grant[]; loading: boolean; busyId: string; error: string; notice: string;
+  approvals: Approval[]; grants: Grant[]; loading: boolean; busyId: string; error: SecurityApprovalError | null; notice: boolean;
 };
 
 /** One project-scoped queue for chat and settings; rendering never owns a polling loop. */
 export class SecurityApprovalsController {
-  private snapshot: SecurityApprovalSnapshot = { approvals: [], grants: [], loading: false, busyId: "", error: "", notice: "" };
+  private snapshot: SecurityApprovalSnapshot = { approvals: [], grants: [], loading: false, busyId: "", error: null, notice: false };
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -52,7 +53,7 @@ export class SecurityApprovalsController {
       this.resolvedIds.clear();
       this.notifiedExpiryIds.clear();
       this.dismissNotice();
-      this.publish({ approvals: [], grants: [], error: "" });
+      this.publish({ approvals: [], grants: [], error: null });
       void this.refresh(options.grantView);
     } else if (previous.grantView !== options.grantView || previous.active !== options.active) {
       void this.refresh(options.grantView);
@@ -77,16 +78,16 @@ export class SecurityApprovalsController {
   }
   private visibilityChanged = () => {
     if (document.visibilityState === "visible") void this.refresh(this.options.grantView);
-    else { clearTimeout(this.timer); this.read?.abort(); }
+    else { clearTimeout(this.timer); this.read?.abort(); this.read = undefined; this.queuedGrants = false; }
   };
   dismissNotice = () => {
     clearTimeout(this.noticeTimer);
     this.noticeTimer = undefined;
-    this.publish({ notice: "" });
+    this.publish({ notice: false });
   };
   private showExpiryNotice() {
     clearTimeout(this.noticeTimer);
-    this.publish({ notice: "审批已过期，操作未执行。请重新发起。" });
+    this.publish({ notice: true });
     this.noticeTimer = setTimeout(this.dismissNotice, 8000);
   }
   refresh = async (includeGrants = false) => {
@@ -102,7 +103,7 @@ export class SecurityApprovalsController {
         fetch(`/api/security/approvals${query}`, { signal: request.signal }),
         includeGrants ? fetch(`/api/security/grants${query}`, { signal: request.signal }) : null,
       ]);
-      if (!pending.ok || allowed && !allowed.ok) throw new Error("暂时无法刷新待确认操作");
+      if (!pending.ok || allowed && !allowed.ok) throw new Error("Approval refresh failed");
       const pendingData = await pending.json() as { approvals?: Approval[] };
       const grantData = allowed ? await allowed.json() as { grants?: Grant[] } : null;
       if (version !== this.revision || request.signal.aborted || !this.connected) return;
@@ -118,11 +119,11 @@ export class SecurityApprovalsController {
       this.publish({
         approvals: next.filter(item => !this.resolvedIds.has(item.id) && (!item.expiresAt || Date.parse(item.expiresAt) > now)),
         ...(grantData ? { grants: (grantData.grants ?? []).filter(item => !item.revokedAt && (!item.expiresAt || Date.parse(item.expiresAt) > now)) } : {}),
-        error: "",
+        error: null,
       });
-    } catch (cause) {
+    } catch {
       if (version === this.revision && !request.signal.aborted && this.connected)
-        this.publish({ error: cause instanceof Error ? cause.message : String(cause) });
+        this.publish({ error: { type: "refresh" } });
     } finally {
       if (this.read === request) {
         this.read = undefined;
@@ -137,7 +138,7 @@ export class SecurityApprovalsController {
     const projectId = this.options.projectId, request = new AbortController();
     let version = this.revision;
     this.mutation = request;
-    this.publish({ busyId: id, error: "" });
+    this.publish({ busyId: id, error: null });
     try {
       const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...body, projectId }), signal: request.signal });
@@ -153,16 +154,16 @@ export class SecurityApprovalsController {
       await this.refresh(this.options.grantView);
     } catch (cause) {
       if (version === this.revision && !request.signal.aborted && this.connected)
-        this.publish({ error: cause instanceof Error ? cause.message : String(cause) });
+        this.publish({ error: { type: "decision", message: cause instanceof Error ? cause.message : String(cause) } });
     } finally {
       if (this.mutation === request) { this.mutation = undefined; this.publish({ busyId: "" }); }
     }
   }
-  decide = async (item: Approval, action: "approve" | "deny", scope?: Scope["value"]) => {
+  decide = async (item: Approval, action: "approve" | "deny" | "ignore", scope?: Scope["value"]) => {
     if (!this.snapshot.approvals.some(candidate => candidate.id === item.id)) return;
     if (item.expiresAt && Date.parse(item.expiresAt) <= Date.now()) { await this.refresh(); return; }
     await this.mutate(`/api/security/approvals/${encodeURIComponent(item.id)}`,
-      { action, scope, remember: item.request.capability !== "secret.use" && Boolean(extensionPermission(item.request)) }, item.id);
+      { action: action === "ignore" ? "deny" : action, scope, remember: action !== "ignore" && !item.onceOnly && item.request.capability !== "secret.use" && Boolean(extensionPermission(item.request)) }, item.id);
   };
   revoke = async (ids: string[]) => {
     if (ids.length) await this.mutate("/api/security/grants/revoke", { ids }, ids[0]);

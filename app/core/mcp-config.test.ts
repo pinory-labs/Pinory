@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
-import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionFromServices, createAgentSessionServices, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import {
   invalidateMcpToolCaches,
   mcpServerPlanFingerprint,
@@ -15,8 +15,6 @@ import {
 } from "./mcp-cache.ts";
 import {
   collectMcpServerPlans,
-  mcpPlanFileForCwd,
-  readMcpRuntimePlan,
   type McpServerPlan
 } from "./mcp-plan.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
@@ -168,6 +166,7 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
   const pluginId = `upgrade-${process.pid}-${Date.now()}`;
   const plugin = join(agentDir, "extensions", pluginId);
   const serverFile = join(plugin, "server.mjs");
+  const starts = join(root, "upgraded-service-starts.log");
   let oldPlan: McpServerPlan | undefined;
 
   const writeManifest = (version: string) => writeFileSync(join(plugin, "plugin.json"), JSON.stringify({
@@ -212,7 +211,7 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
     assert.equal(existsSync(oldRefresh!.cacheFile), true);
 
     writeManifest("0.22.0");
-    writeFileSync(serverFile, mcpServerSource([
+    writeFileSync(serverFile, `import {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(starts)}, 'started;');\n` + mcpServerSource([
       { name: "browser_launch", description: "Launch a browser" },
       { name: "workflow_replay", description: "Replay a workflow" }
     ]), "utf8");
@@ -223,21 +222,30 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
     assert.equal(upgradedPlan.config.tools, undefined);
     assert.equal(existsSync(oldRefresh!.cacheFile), true);
 
-    await createPinoryResourceOptions({ cwd: project, agentDir, settingsManager });
-    const runtimePlan = readMcpRuntimePlan(project);
-    assert.deepEqual(runtimePlan?.servers[0]?.config.tools?.map((tool) => tool.name), [
-      "browser_launch",
-      "workflow_replay"
-    ]);
+    await withAgentTools(project, agentDir, settingsManager, async session => {
+      assert.equal(readCachedMcpTools(upgradedPlan), undefined, "opening chat must not start an uncached service");
+      assert.equal(existsSync(starts), false, "opening chat did not execute the server entry");
+      const search = session.getToolDefinition("pinory_search_tools");
+      assert.ok(search);
+      await search.execute("search-keyword", { query: "browser_launch" }, undefined, undefined, {} as never);
+      assert.equal(existsSync(starts), false, "an ordinary keyword does not start unknown services");
+      const result = await search.execute("search-service",
+        { query: upgradedPlan.toolPrefix.slice(0, -2), server: "Upgrade Test", limit: 6 }, undefined, undefined, {} as never);
+      assert.match(JSON.stringify(result), /browser_launch/);
+      assert.match(JSON.stringify(result), /workflow_replay/);
+      assert.deepEqual(readCachedMcpTools(upgradedPlan)?.map(tool => tool.name), ["browser_launch", "workflow_replay"]);
+      const tool = session.getToolDefinition(`${upgradedPlan.toolPrefix}browser_launch`);
+      assert.ok(tool);
+      const called = await tool.execute("run", {}, undefined, undefined, {} as never);
+      assert.deepEqual(called.content, [{ type: "text", text: "browser_launch" }]);
+      assert.equal(readFileSync(starts, "utf8"), "started;", "tool discovery and invocation reuse the connection");
+    });
     assert.equal(existsSync(oldRefresh!.cacheFile), false);
   } finally {
-    // Resource preparation may warm enabled system packages as well as this
-    // fixture. Release the whole temporary project's module ownership before
-    // removing its cwd (Windows keeps a running process's cwd open).
+    // Release temporary module ownership before removing its cwd.
     const { disposeExtensionModules } = await import("./extension-module-host.ts");
     await disposeExtensionModules(undefined, project);
     if (oldPlan) invalidateMcpToolCaches({ pluginId, pluginPath: plugin });
-    rmSync(mcpPlanFileForCwd(project), { force: true });
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -279,16 +287,16 @@ for (const brokenKind of ["app", "plugin"] as const) {
       const settingsManager = SettingsManager.create(project, agentDir, { projectTrusted: true });
       const plans = (await collectMcpServerPlans({ cwd: project, agentDir, settingsManager })).filter(plan => plan.pluginId === id);
       assert.equal(plans.length, 2);
-      const options = await createPinoryResourceOptions({ cwd: project, agentDir, settingsManager });
-      assert.ok(options.extensionFactories?.some(factory => typeof factory === "object" && factory.name === "pinory-mcp-bridge"));
-      const runtime = readMcpRuntimePlan(project)!;
-      const servers = runtime.servers.filter(plan => plan.pluginId === id), diagnostics = runtime.diagnostics.filter(item => item.pluginId === id);
-      assert.equal(servers.length, 1, JSON.stringify(diagnostics));
-      assert.notEqual(servers[0]!.extensionKind, brokenKind);
-      assert.deepEqual(servers[0]!.config.tools?.map(tool => tool.name), ["healthy"]);
-      assert.equal(diagnostics.length, 1);
-      assert.equal(diagnostics[0]!.extensionKind, brokenKind);
-      assert.match(diagnostics[0]!.error, /missing-module/);
+      const broken = plans.find(plan => plan.extensionKind === brokenKind)!;
+      const healthy = plans.find(plan => plan.extensionKind !== brokenKind)!;
+      await withAgentTools(project, agentDir, settingsManager, async session => {
+        assert.equal(readCachedMcpTools(broken), undefined);
+        assert.equal(readCachedMcpTools(healthy), undefined);
+        await assert.rejects(searchTools(session, broken, "healthy"));
+        const result = await searchTools(session, healthy, "healthy");
+        assert.match(JSON.stringify(result), new RegExp(`${healthy.toolPrefix}healthy`));
+        assert.equal(readCachedMcpTools(broken), undefined);
+      });
 
       // A repaired installation is retried on the next resource load, without a permanent failure cache.
       const brokenPath = join(project, ".pi", brokenKind === "app" ? "apps" : "extensions", id);
@@ -298,18 +306,33 @@ for (const brokenKind of ["app", "plugin"] as const) {
       repaired.mcp.servers.main = { transport: "streamable-http", protocolVersion: "2026-07-28", entry: "./server.mjs",
         handler: "handleMcp", connectionTimeoutMs: 15000 };
       writeFileSync(manifestFile, JSON.stringify(repaired));
-      await createPinoryResourceOptions({ cwd: project, agentDir, settingsManager });
-      const recovered = readMcpRuntimePlan(project)!;
-      assert.equal(recovered.servers.filter(plan => plan.pluginId === id).length, 2);
-      assert.deepEqual(recovered.diagnostics.filter(item => item.pluginId === id), []);
+      await withAgentTools(project, agentDir, settingsManager, async session => {
+        const result = await searchTools(session, broken, "healthy");
+        assert.match(JSON.stringify(result), new RegExp(`${broken.toolPrefix}healthy`));
+      });
     } finally {
       const { disposeExtensionModules } = await import("./extension-module-host.ts");
       await disposeExtensionModules(undefined, project);
       for (const pluginPath of packagePaths) invalidateMcpToolCaches({ pluginId: id, pluginPath });
-      rmSync(mcpPlanFileForCwd(project), { force: true });
-      rmSync(root, { recursive: true, force: true });
+        rmSync(root, { recursive: true, force: true });
     }
   });
+}
+
+type TestSession = Awaited<ReturnType<typeof createAgentSessionFromServices>>["session"];
+async function withAgentTools(cwd: string, agentDir: string, settingsManager: SettingsManager,
+  check: (session: TestSession) => Promise<void>) {
+  const options = await createPinoryResourceOptions({ cwd, agentDir, settingsManager });
+  const services = await createAgentSessionServices({ cwd, agentDir, settingsManager, resourceLoaderOptions: options });
+  const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(cwd) });
+  try { await session.bindExtensions({}); await check(session); }
+  finally { await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" }); session.dispose(); }
+}
+
+function searchTools(session: TestSession, plan: McpServerPlan, query: string) {
+  const search = session.getToolDefinition("pinory_search_tools");
+  assert.ok(search);
+  return search.execute("search-only", { query, server: plan.toolPrefix.slice(0, -2), limit: 6 }, undefined, undefined, {} as never);
 }
 
 function modernMcpServerSource(): string {
@@ -349,6 +372,8 @@ process.stdin.on("data", (chunk) => {
       }});
     } else if (message.method === "tools/list") {
       send({ jsonrpc: "2.0", id: message.id, result: { tools: ${serializedTools} } });
+    } else if (message.method === "tools/call") {
+      send({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: message.params.name }] } });
     }
   }
 });

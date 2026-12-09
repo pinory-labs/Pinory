@@ -15,6 +15,7 @@ PINORY_IMAGE_MIRROR_STAGE="$PINORY_RUNTIME_DIR/.pinory-image.next"
 PINORY_IMAGE_MIRROR_PREVIOUS="$PINORY_RUNTIME_DIR/.pinory-image.previous"
 PINORY_IMAGE_ASSETS_ID="$(cat /app/.pinory-image-assets-id)"
 mkdir -p "$PINORY_RUNTIME_DIR"
+node /app/scripts/seed-node-runtime.mjs "$PINORY_RUNTIME_DIR"
 if [ ! -e "$PINORY_IMAGE_MIRROR" ] && [ -d "$PINORY_IMAGE_MIRROR_PREVIOUS" ]; then
   mv "$PINORY_IMAGE_MIRROR_PREVIOUS" "$PINORY_IMAGE_MIRROR"
 fi

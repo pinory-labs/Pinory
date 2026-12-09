@@ -7,6 +7,19 @@ import { join } from "node:path";
 import test from "node:test";
 import { sessionListMetadata, flushSessionMetadata, forgetSessionMetadata, forgetProjectSessionMetadata } from "./session-metadata.ts";
 
+test("a complete small transcript needs no disk index and an edit replaces its cached title", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pinory-complete-")), file = join(dir, "short.jsonl");
+  let samples = 0;
+  const read = (name: string) => sessionListMetadata(file, () => { samples++; return { name }; }, () => assert.fail("unnecessary repair"), undefined, true);
+  try {
+    writeFileSync(file, "first"); assert.equal(read("first").name, "first");
+    assert.equal(read("unused").name, "first"); assert.equal(samples, 1);
+    appendFileSync(file, "second"); assert.equal(read("second").name, "second");
+    await flushSessionMetadata();
+    assert.equal(existsSync(join(dirname(dir), "session-index", createHash("sha256").update(file).digest("hex") + ".json")), false);
+  } finally { forgetProjectSessionMetadata(dir); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("forgetting queued or running metadata work cannot resurrect deleted indexes or callbacks", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pinory-forget-metadata-"));
   const files = Array.from({ length: 5 }, (_, index) => join(dir, "sessions", index + ".jsonl"));
@@ -49,6 +62,22 @@ test("list returns a bounded sample immediately, then caches the exact latest ti
     await flushSessionMetadata();
     assert.equal(sessionListMetadata(file, sample, () => refreshed++).name, undefined);
   } finally { await flushSessionMetadata(); await forgetSessionMetadata(file); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("reuses a same-revision metadata refresh already queued by another request", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pinory-metadata-queued-")), file = join(dir, "session.jsonl");
+  let samples = 0;
+  try {
+    writeFileSync(file, JSON.stringify({ type: "session", id: "queued" }) + "\n");
+    const sample = () => { samples++; return { firstMessage: "queued" }; };
+    sessionListMetadata(file, sample, () => {});
+    sessionListMetadata(file, sample, () => {});
+    assert.equal(samples, 1);
+  } finally {
+    await flushSessionMetadata();
+    await forgetSessionMetadata(file);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a changing source and an invalid marker at byte zero cannot poison or stall repair", async () => {

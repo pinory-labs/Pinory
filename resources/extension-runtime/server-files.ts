@@ -3,18 +3,26 @@ import { basename, dirname, join, parse, relative, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { projectRelativePath } from "./project-paths.mjs";
 
+export class ServerFilePathError extends Error {}
+
 /** Resolve server paths. Scope is decided by the host authorizer, never by this parser. */
 export function serverFilePath(root: string, value: unknown, allowMissing = false): string {
-  if (typeof value !== "string" || value.length > 4096 || /[\0-\x1f]/.test(value)) throw new Error("文件路径无效");
-  if (process.platform !== "win32" && (/^[a-z]:/i.test(value) || value.startsWith("\\\\"))) throw new Error("这不是当前服务器的文件路径");
+  if (typeof value !== "string" || value.length > 4096 || /[\0-\x1f]/.test(value)) throw new ServerFilePathError("文件路径无效");
+  if (process.platform !== "win32" && (/^[a-z]:/i.test(value) || value.startsWith("\\\\"))) throw new ServerFilePathError("这不是当前服务器的文件路径");
   const target = resolve(root, value || ".");
-  if (process.platform === "win32" && (target.slice(parse(target).root.length).includes(":") || /^\\\\[?.]\\/.test(target))) throw new Error("请使用普通文件路径，不能使用设备或数据流路径");
+  if (process.platform === "win32" && (target.slice(parse(target).root.length).includes(":") || /^\\\\[?.]\\/.test(target))) throw new ServerFilePathError("请使用普通文件路径，不能使用设备或数据流路径");
   let current = parse(target).root;
   const parts = relative(current, target).split(/[\\/]/).filter(Boolean);
   for (let i = 0; i < parts.length; i++) {
     current = join(current, parts[i]!);
-    try { if (lstatSync(current).isSymbolicLink()) throw new Error("请使用文件的实际路径，不能通过链接读写"); }
-    catch (error) { if (allowMissing && i === parts.length - 1 && (error as NodeJS.ErrnoException).code === "ENOENT") return target; throw error; }
+    try { if (lstatSync(current).isSymbolicLink()) throw new ServerFilePathError("请使用文件的实际路径，不能通过链接读写"); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (allowMissing && i === parts.length - 1 && code === "ENOENT") return target;
+      if (error instanceof ServerFilePathError) throw error;
+      if (code === "ENOENT" || code === "ENOTDIR") throw new ServerFilePathError("文件路径不存在");
+      throw error;
+    }
   }
   return realpathSync(target);
 }

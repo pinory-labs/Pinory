@@ -282,7 +282,7 @@ export class CollaborationManager {
   private archiveWorkSession = async (sessionId: string, taskId: string, projectId: string, agentId: string) => {
     const project = this.project(projectId);
     const { archiveCooperationSession } = await import("./session-deletion.ts");
-    await inProjectAgent(project.path, agentId, () => archiveCooperationSession(sessionId, taskId, project.path));
+    await archiveCooperationSession(project, agentId, sessionId, taskId);
   };
   /** Retire only when capacity is reached; no timer or project-wide scan. */
   private async makeRoom(projectId: string) {

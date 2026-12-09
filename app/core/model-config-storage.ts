@@ -12,13 +12,35 @@ export function mergeModelsConfig(globalConfig: ModelsConfigFile, projectConfig:
   const providers = { ...globalConfig.providers };
   for (const [name, override] of Object.entries(projectConfig.providers)) {
     const base = providers[name];
+    if (base && ((base.apiKey && !override.apiKey) || (base.headers && !override.headers)
+      || base.models?.some(model => model.headers && !override.models?.find(item => item.id === model.id)?.headers)
+      || Object.values(base.modelOverrides ?? {}).some(value => isRecord(value) && value.headers))) {
+      const endpoint = (value: unknown) => typeof value === 'string' ? value.replace(/\/+$/, '') : '';
+      if (override.baseUrl && endpoint(override.baseUrl) !== endpoint(base.baseUrl)
+        || override.api && base.api && override.api !== base.api) {
+        throw new Error('更换模型连接地址或协议时，必须提供此连接自己的凭据，不能沿用继承的密钥');
+      }
+      for (const model of [...(override.models ?? []), ...Object.entries(override.modelOverrides ?? {}).map(([id, value]) => ({ ...(isRecord(value) ? value : {}), id }))]) {
+        const target = (model as { baseUrl?: unknown }).baseUrl;
+        const original = base.models?.find(item => item.id === model.id)?.baseUrl ?? base.baseUrl;
+        if (target && endpoint(target) !== endpoint(original)) throw new Error('模型地址已改变，不能向新地址发送继承的凭据');
+      }
+    }
     providers[name] = base ? {
       ...base,
-      ...override,
+      ...Object.fromEntries(Object.entries(override).filter(([, value]) => value !== undefined)),
       models: override.models ?? base.models,
       compat: mergeConfigValues(base.compat, override.compat) as JsonValue | undefined,
       modelOverrides: mergeConfigValues(base.modelOverrides, override.modelOverrides) as Record<string, JsonValue> | undefined
     } : override;
+  }
+  for (const group of Object.values(projectConfig.pinory?.capabilityModels ?? {})) for (const model of group.models ?? []) {
+    if (!model.provider || !model.baseUrl) continue;
+    const base = globalConfig.providers[model.provider], own = projectConfig.providers[model.provider];
+    if (base && ((base.apiKey && !own?.apiKey && !model.apiKey) || (base.headers && !own?.headers))
+      && model.baseUrl.replace(/\/+$/, '') !== (providers[model.provider]?.baseUrl ?? '').replace(/\/+$/, '')) {
+      throw new Error('媒体模型地址已改变，不能向新地址发送继承的凭据');
+    }
   }
   return {
     ...globalConfig,

@@ -5,11 +5,12 @@ import { permissionCategory, permissionSourceKey, permissionSourcesFromChain } f
 import { redactSecurityResource, redactSecurityText } from "./audit.ts";
 import { extensionStorageAccess } from "./directory-access.ts";
 import { isBuiltin } from "../builtin-trust.ts";
+import { isScopedServiceRead } from "./scoped-service-read.ts";
 import { agentResourceReadPath } from "../agent-resources.ts";
 import { installedPackageReadPath } from "../extension-code.ts";
 import { resourcesDir } from "../paths.ts";
 import { isManagedRuntimeInstallation } from "./managed-resources.ts";
-import { isProjectConfigPath, projectConfigAllowed } from "./project-config.ts";
+import { isProjectConfigPath, projectConfigAllowed, projectConfigWriteIssue } from "./project-config.ts";
 import { executionFileBinding } from "./execution-file-resource.ts";
 import { isHostPrivatePath } from "./host-private-files.ts";
 import type {
@@ -99,7 +100,10 @@ export function evaluateCapabilityRequest(
   for (const rule of rules) matchedRuleIds.push(rule.id);
   for (const grant of applicableGrants) matchedRuleIds.push(grant.id);
 
-  if (request.constraints?.readOnly && request.capability !== "fs.read") {
+  const layoutIssue = request.capability === "fs.write" && pathResource && projectConfigWriteIssue(request.principal.projectPath,pathResource.path,request.operation);
+  if (layoutIssue) {
+    reason = layoutIssue;
+  } else if (request.constraints?.readOnly && request.capability !== "fs.read") {
     reason = "本次任务仅允许读取资料";
   } else if (request.resource?.kind === "execution-path" && (!executionFileBinding(request) || !["fs.read", "fs.write"].includes(request.capability))) {
     reason = "执行环境文件引用无效或超出调用方权限";
@@ -109,6 +113,8 @@ export function evaluateCapabilityRequest(
     reason = "宿主认证和授权数据只能通过受控接口使用";
   } else if (deniedSource && !storageAccess) {
     reason = "调用来源已被禁止使用这项能力，后续工具不能扩大权限";
+  } else if (policy.approvalMode !== "trusted" && (rules.some(rule => rule.effect === "deny") || applicableGrants.some(grant => grant.effect === "deny"))) {
+    reason = resolveDecision(policy, rules, applicableGrants, request).reason;
   } else if (request.capability === "secret.use") {
     // An enabled credential category permits requesting a binding, not every account.
     // Neither trusted mode nor a bundled helper can manufacture the user's binding.
@@ -143,9 +149,15 @@ export function evaluateCapabilityRequest(
     const dangerous=request.resource?.kind==="command"?findDangerousCommandReason([request.resource.executable,...(request.resource.arguments??[])].join(" ")):undefined;
     const decision=dangerous?{effect:"deny" as const,reason:dangerous}:resolveDecision(policy,rules,applicableGrants,request,preference);
     effect=decision.effect;reason=decision.reason;
-  } else if (isBuiltin(request)) {
+  } else if (isBuiltin(request) && request.operation === "service.start" && request.source === "system"
+    && (request.capability === "app.load" && request.resource?.kind === "app"
+      || request.capability === "plugin.load" && request.resource?.kind === "plugin")) {
     effect = "allow";
-    reason = "宿主验证的内置功能";
+    reason = "宿主启动已启用且已验证来源的随附服务";
+  } else if (isScopedServiceRead(request) && request.capability === "net.connect" && request.resource?.kind === "generic"
+    && !request.approvalRequired && !rules.some(rule => rule.effect === "ask")) {
+    effect = "allow";
+    reason = "通过宿主接口读取账号或商城";
   } else if (policy.approvalMode === "trusted") {
     effect = "allow";
     reason = "完全信任模式";
@@ -252,6 +264,7 @@ export function matchesGrant(grant: SecurityGrant, request: CapabilityRequest, n
   if (grant.scope === "session" && (!grant.sessionId || grant.sessionId !== request.principal.sessionId)) return false;
   if (grant.scope === "task" && (!grant.taskId || grant.taskId !== request.principal.taskId)) return false;
   if (grant.scope === "project" && (!grant.projectId || grant.projectId !== request.principal.projectId)) return false;
+  if (grant.automaticSecretAgentId && grant.automaticSecretAgentId !== request.principal.agentId) return false;
   if (grant.projectId && grant.projectId !== request.principal.projectId) return false;
   if (grant.sessionId && grant.sessionId !== request.principal.sessionId) return false;
   if (grant.taskId && grant.taskId !== request.principal.taskId) return false;
