@@ -29,8 +29,11 @@ export type AppDeclaration = {
 };
 export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & {
   name: string; format: "app"; apps: AppDeclaration[];
+  browserProvider?: { version: 1; view: string; entry?: string };
 };
 export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
+  mcpServerNames?: string[];
+  toolDisplayLocales?: Record<string, import("./extension-display.ts").DisplayLocales>;
   packageDisplayLocales?: import("./extension-display.ts").DisplayLocales;
   key: string; packageId: string; packageName: string; packageVersion?: string; description?: string;
   displayPath: string;

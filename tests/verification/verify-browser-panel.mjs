@@ -13,10 +13,10 @@ const fixture = await build({
     import Browser from "./resources/apps/pinory-browser/ui/Browser.tsx";
     import { installBrowserClient } from "./resources/apps/pinory-browser/ui/client.ts";
     import "./resources/apps/pinory-browser/ui/styles.css";
-    installBrowserClient({ httpUrl: () => new URL("/api/apps/view/fixture/_api/browser", location.href).href } as any);
+    installBrowserClient({ httpUrl: () => new URL("/api/apps/view/fixture/_api/browser", location.href).href, withLoading: operation => operation() } as any);
     createRoot(document.getElementById("app")!).render(<Browser projectId="fixture" />);
   ` },
-  bundle: true, format: "esm", platform: "browser", target: "es2022", write: false,
+  bundle: true, format: "esm", platform: "browser", jsx: "automatic", target: "es2022", write: false,
   outfile: join(output, "browser-panel.js"), logLevel: "silent",
 });
 const javascript = fixture.outputFiles.find(file => file.path.endsWith(".js"))?.text;
@@ -67,7 +67,7 @@ try {
   await page.getByRole("button", { name: "保存", exact: true }).click(); assert.equal(saves, 1); assert.equal(selectedMode, "chrome");
   for (const [name, width, height, dark] of [["desktop-light", 650, 850, false], ["narrow-dark", 320, 720, true]]) {
     await page.setViewportSize({ width, height });
-    await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? "dark" : "light"; document.documentElement.style.setProperty("--bg", dark ? "#151a23" : "#fff"); document.documentElement.style.setProperty("--panel-bg", dark ? "#151a23" : "#fff"); document.documentElement.style.setProperty("--text-primary", dark ? "#dde4ef" : "#172033"); document.documentElement.style.setProperty("--input-bg", dark ? "#202937" : "#f8fafc"); }, dark);
+    await page.evaluate(dark => { document.documentElement.dataset.theme = dark ? "dark" : "light"; const style = document.documentElement.style; style.setProperty("--color-background-primary", dark ? "#171e29" : "#fff"); style.setProperty("--color-text-primary", dark ? "#dde4ef" : "#172033"); style.setProperty("--color-background-secondary", dark ? "#202937" : "#f8fafc"); }, dark);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     if (dark) assert.equal(await page.locator(".browser-screen-panel").evaluate(el => getComputedStyle(el).backgroundColor), "rgb(23, 30, 41)");
     await page.screenshot({ path: join(output, `${name}.png`) });

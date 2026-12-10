@@ -3,6 +3,8 @@ import { createMcpResultSchema, isMcpInputSchemaDeclarable, normalizeMcpInputSch
 import { Unsafe } from "typebox";
 import type { HostMcpConnection, McpCallOptions } from "./mcp-client.ts";
 import type { UiMcpToolConfig } from "./types.ts";
+import { qualifiedMcpToolName } from "../shared/mcp-tool-name.ts";
+export { mcpToolPrefix, qualifiedMcpToolName } from "../shared/mcp-tool-name.ts";
 
 export type McpToolSource = {
   toolPrefix: string;
@@ -11,13 +13,6 @@ export type McpToolSource = {
   serverName: string;
   config: { toolLoading?: "eager" | "deferred" };
 };
-export function mcpToolPrefix(kind: string, extensionId: string, serverName: string) {
-  const segment = (value: string) => value.trim().replace(/[^a-z0-9_]+/gi, "_").replace(/^_+|_+$/g, "") || "server";
-  return `mcp__${kind}__${segment(extensionId)}__${segment(serverName)}__`;
-}
-export function qualifiedMcpToolName(plan: McpToolSource, name: string) {
-  return plan.toolPrefix + (name.trim().replace(/[^a-z0-9_]+/gi, "_").replace(/^_+|_+$/g, "") || "tool");
-}
 
 /** The wire definition for a governed call, including header annotations from a warm catalog. */
 export function mcpWireDefinition(tool: UiMcpToolConfig): import("@modelcontextprotocol/client").Tool {

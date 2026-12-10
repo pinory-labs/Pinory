@@ -532,8 +532,8 @@ export async function forwardExtensionWebSocket(operation: ModuleOperation, requ
   }
 }
 
-export async function callExtensionModuleJson(operation: ModuleOperation, body: Record<string, unknown>) {
-  const response = await fetchExtensionModule(operation, new Request("http://pinory.invalid/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: operation.context.signal }));
+export async function callExtensionModuleJson(operation: ModuleOperation, body: Record<string, unknown>, beforeDispatch?: () => void) {
+  const response = await fetchExtensionModule(operation, new Request("http://pinory.invalid/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: operation.context.signal }), beforeDispatch);
   const value = await response.json(); if (!response.ok) throw new Error(value.error ?? "Extension request failed"); return value.result;
 }
 

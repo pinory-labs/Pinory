@@ -7,6 +7,8 @@ import { basename, join, posix, resolve } from "node:path";
 import { assertNoChallenge, focusPage, taskAwarePause, waitForPageSettled } from "./behavior.mjs";
 import { acquireDirectoryLock, adoptDirectoryLock, isProcessAlive, namespaceWasRemoved, executionNamespace } from "./file-lock.mjs";
 import { CdpConnection, closePageTarget, connectPage, evaluate, listPageTargets, waitForCdp } from "./cdp.mjs";
+import { BrowserCdpEndpoint } from "./browser-cdp-endpoint.mjs";
+import { inspectObscura, obscuraLaunch } from "./obscura.mjs";
 import { paths } from "./paths.mjs";
 import { discoverManagedChromium, inspectManagedChromium } from "./managed-chromium.mjs";
 import { fingerprintBuild, supportsFingerprintPlatform } from "./fingerprint-build.mjs";
@@ -45,7 +47,7 @@ export class BrowserManager {
       const browserPid = Number(summary.pid);
       const oldOwnerPid = Number(summary.ownerPid);
       if ((summary.ownerNamespace ?? summary.ownerHostname) !== executionNamespace()) continue;
-      if (summary.mode === "attached" || summary.usesProxyGateway || summary.browserPidVerified !== true) continue;
+      if (summary.mode === "attached" || summary.mode === "obscura" || summary.usesProxyGateway || summary.browserPidVerified !== true) continue;
       if (!isProcessAlive(browserPid) || isProcessAlive(oldOwnerPid)) continue;
       const profileRoot = summary.accountScope === "global" ? paths.globalProfilesDir : paths.profilesDir;
       if (!summary.profileDir || !isInside(profileRoot, summary.profileDir)) continue;
@@ -123,6 +125,7 @@ export class BrowserManager {
         : { available: false },
       systemChrome: systemChromePath ? { available: true, path: systemChromePath } : { available: false },
       managedChromium,
+      obscura: inspectObscura(paths.runtimeRoots),
       fingerprintChromium: fingerprintPath
         ? { ...fingerprintDiscovery, availableVersion: fingerprintSupport?.version }
         : { ...fingerprintDiscovery, expectedPath: join(paths.fingerprintDir, executableName()), version: null, availableVersion: fingerprintSupport?.version },
@@ -238,7 +241,7 @@ export class BrowserManager {
       mode: owner.mode, displayBackend: owner.displayBackend,
       browserVersion: owner.browserVersion, knownIssue: owner.knownIssue,
       interactionMode: interactionMode ?? account?.interactionMode ?? "humanized",
-      viewport: owner.viewport, cdpUrl: owner.cdpUrl, executable: owner.executable,
+      viewport: owner.viewport, cdpUrl: owner.cdpUrl, endpoint: owner.endpoint, executable: owner.executable,
       profileDir: owner.profileDir, pid: owner.pid, browserPid: owner.browserPid,
       usesProxyGateway: owner.usesProxyGateway, browser,
       refs: new Map(), events: [], eventSequence: 0, mouse: { x: 10, y: 10 },
@@ -249,7 +252,7 @@ export class BrowserManager {
     suspendSharedDisplay(owner.session);
     this.sessions.set(session, runtime);
     try {
-      const opening = createPageTarget(runtime.cdpUrl, "about:blank");
+      const opening = this.createTarget(runtime, "about:blank");
       browser.pendingPages ??= new Set(); browser.pendingPages.add(opening);
       let targetId;
       try { targetId = await opening; } finally { browser.pendingPages.delete(opening); }
@@ -276,16 +279,19 @@ export class BrowserManager {
   }
 
   claimTarget(runtime, targetId) {
-    for (const other of this.sessions.values()) {
-      if (other !== runtime && other.cdpUrl === runtime.cdpUrl && other.ownedTargets?.has(targetId)) throw new Error("page belongs to another browser session");
-    }
+    if (!this.targetAvailable(runtime, targetId)) throw new Error("page belongs to another browser session");
     runtime.ownedTargets ??= new Set();
     runtime.ownedTargets.add(targetId);
   }
 
+  targetAvailable(runtime, targetId) {
+    return ![...this.sessions.values()].some(other => other !== runtime && other.ownedTargets?.has(targetId) &&
+      (other.cdpUrl === runtime.cdpUrl || localCdpPort(other.cdpUrl) === localCdpPort(runtime.cdpUrl)));
+  }
+
   async pageTargets(runtime) {
     try {
-      const targets = await listPageTargets(runtime.cdpUrl);
+      const targets = await (runtime.endpoint?.pages() ?? listPageTargets(runtime.cdpUrl));
       if (runtime.browser) runtime.browser.connectionFailed = false;
       return targets.filter(target => runtime.ownedTargets?.has(target.id));
     } catch (error) {
@@ -312,7 +318,7 @@ export class BrowserManager {
     throwIfAborted(signal);
     if (this.sessions.has(session)) throw sessionExists(sessionName ?? session);
     const account = transientAccount ?? resolvedAccount ?? (accountId ? requireAccount(accountId, accountScope) : null);
-    const selectedMode = mode === "chrome" ? "chrome" : mode === "fingerprint" ? "fingerprint" : account?.mode ?? "chrome";
+    const selectedMode = mode ?? account?.mode ?? "chrome";
     if (selectedMode === "fingerprint" && !fingerprintBuild()) {
       throw new Error(`fingerprint-chromium is unavailable for ${process.platform} ${process.arch}; use mode=chrome or install a supported Windows x64/Linux x64 build`);
     }
@@ -322,9 +328,10 @@ export class BrowserManager {
     const selectedViewport = normalizeViewport(viewport ?? account?.viewport);
     validateBrowserUrl(url, account);
     const configuredBrowserPath = account?.browserPath;
-    let executable = configuredBrowserPath || (selectedMode === "fingerprint" ? discoverFingerprint() : discoverChrome());
+    const executable = configuredBrowserPath || (selectedMode === "obscura" ? inspectObscura(paths.runtimeRoots).path : selectedMode === "fingerprint" ? discoverFingerprint() : discoverChrome());
     if (!executable || !existsSync(executable)) {
       if (configuredBrowserPath) throw new Error(`configured browserPath does not exist: ${configuredBrowserPath}`);
+      if (selectedMode === "obscura") throw Object.assign(new Error("Obscura is not installed in this runtime; specify its executable in browser settings."), { code: "BROWSER_PROGRAM_UNAVAILABLE" });
       if (selectedMode === "fingerprint") throw browserInstallationError(inspectFingerprintInstallation(paths.runtimeRoots));
       throw Object.assign(new Error("当前执行环境未发现 Chrome/Chromium。先检查 browser_environment 的运行平台、runtime 路径与挂载，或指定已安装程序的 browserPath；确认确实缺少后，由有本机模式和 runtime 写入权限的用户运行 browser_install。"), { code: "BROWSER_PROGRAM_UNAVAILABLE" });
     }
@@ -359,14 +366,15 @@ export class BrowserManager {
       if (process.platform === "linux") await recoverProfileSingletons(profileDir, { previousOwner });
       const port = await allocatePort();
       const cdpUrl = `http://127.0.0.1:${port}`;
-      const args = buildLaunchArgs({ account, selectedMode, profileDir, port, headed: resolvedHeaded, proxyServer: proxy.proxyServer, viewport: selectedViewport });
-      if (isolatedProxy) args.unshift("--proxy-bypass-list=<-loopback>");
       if (needsDesktop) desktop = await startDisplay(session, selectedViewport);
-      const browserTempDir = resolveBrowserTempDir();
+      const browserEnv = { ...buildBrowserEnv(account, resolveBrowserTempDir()), ...(desktop?.env ?? {}) };
+      const launch = { account, selectedMode, executable, profileDir, port, headed: resolvedHeaded, proxyServer: proxy.proxyServer, viewport: selectedViewport, env: browserEnv, signal };
+      const { args, env } = selectedMode === "obscura" ? await obscuraLaunch(launch) : { args: buildLaunchArgs(launch), env: browserEnv };
+      if (isolatedProxy && selectedMode !== "obscura") args.unshift("--proxy-bypass-list=<-loopback>");
       child = spawnWithinRunner(executable, args, {
         detached: process.platform !== "win32",
         stdio: ["ignore", "ignore", "pipe"],
-        env: { ...buildBrowserEnv(account, browserTempDir), ...(desktop?.env ?? {}) },
+        env,
         windowsHide: resolvedHeaded === false
       });
       let startupStderr = "";
@@ -408,17 +416,23 @@ export class BrowserManager {
       child.once("exit", (code, signal) => void this.handleChildExit(runtime, code, signal));
       this.sessions.set(session, runtime);
       const version = await withAbort(waitForCdpOrExit(cdpUrl, child, 25000, () => startupStderr), signal);
-      runtime.browserVersion = /\b\d+\.\d+\.\d+\.\d+\b/.exec(version.Browser ?? "")?.[0];
+      if (selectedMode === "obscura") {
+        const socket = new URL(version.webSocketDebuggerUrl);
+        const wsUrl = normalizeCdpUrl(socket.href);
+        if (!wsUrl.startsWith("ws:") || localCdpPort(wsUrl) !== String(port)) throw new Error("Invalid managed browser CDP endpoint");
+        runtime.endpoint = new BrowserCdpEndpoint(wsUrl);
+      }
+      runtime.browserVersion = /\b\d+\.\d+\.\d+(?:\.\d+)?\b/.exec(version.Browser ?? "")?.[0];
       runtime.knownIssue = fingerprintCanvasIssue({ mode: selectedMode, version: runtime.browserVersion, disableSpoofing: account?.disableSpoofing });
-      const browserPid = await browserProcessId(cdpUrl).catch(() => null);
+      const browserPid = runtime.endpoint ? child.pid : await browserProcessId(cdpUrl).catch(() => null);
       if (Number.isInteger(browserPid)) {
         runtime.browserPid = browserPid;
         runtime.pid = browserPid;
         profileLock.update({ browserPid });
       }
-      const startupTargets = await withAbort(listPageTargets(cdpUrl), signal);
+      const startupTargets = await withAbort(runtime.endpoint?.pages() ?? listPageTargets(cdpUrl), signal);
       const startupBlank = startupTargets.find((target) => target.url === "about:blank");
-      const targetId = startupBlank?.id ?? await withAbort(createPageTarget(cdpUrl, "about:blank"), signal);
+      const targetId = startupBlank?.id ?? await withAbort(this.createTarget(runtime, "about:blank"), signal);
       this.claimTarget(runtime, targetId);
       await withAbort(this.ensurePage(session, targetId), signal);
       if (url !== "about:blank") await withAbort(runtime.connection.send("Page.navigate", { url }), signal);
@@ -439,8 +453,10 @@ export class BrowserManager {
       if (runtime) {
         runtime.stopping = true;
         runtime.connection?.close();
-        await closeBrowser(runtime.cdpUrl);
-        await waitForBrowserClosed(runtime.cdpUrl, 3000);
+        if (selectedMode !== "obscura") {
+          await closeBrowser(runtime.cdpUrl);
+          await waitForBrowserClosed(runtime.cdpUrl, 3000);
+        }
         if (child && child.exitCode === null) await terminateWithinRunner(child);
         await this.cleanupRuntime(runtime);
       } else {
@@ -457,7 +473,11 @@ export class BrowserManager {
     assertSessionName(session);
     if (this.sessions.has(session)) throw sessionExists(sessionName ?? session);
     const normalized = normalizeCdpUrl(cdpUrl);
-    await waitForCdp(normalized, 10000);
+    const endpoint = normalized.startsWith("ws:") ? (
+      [...this.sessions.values()].find(other => other.cdpUrl === normalized && !other.stopping && !other.cleaned)?.endpoint ??
+      new BrowserCdpEndpoint(normalized)
+    ) : undefined;
+    if (!endpoint) await waitForCdp(normalized, 10000);
     const runtime = {
       session, sessionName, sessionOwner,
       accountId,
@@ -465,6 +485,7 @@ export class BrowserManager {
       mode: "attached",
       interactionMode: interactionMode === "direct" ? "direct" : "humanized",
       cdpUrl: normalized,
+      endpoint,
       refs: new Map(),
       events: [],
       eventSequence: 0,
@@ -477,9 +498,10 @@ export class BrowserManager {
     };
     this.sessions.set(session, runtime);
     try {
-      const targets = await listPageTargets(normalized);
-      const available = targets.find(target => ![...this.sessions.values()].some(other => other !== runtime && other.cdpUrl === normalized && other.ownedTargets?.has(target.id)));
-      const targetId = available?.id ?? await createPageTarget(normalized, "about:blank");
+      if (endpoint) runtime.endpointUnsubscribe = endpoint.wire.onClose(() => { void this.cleanupRuntime(runtime); });
+      const targets = await (endpoint?.pages() ?? listPageTargets(normalized));
+      const available = targets.find(target => this.targetAvailable(runtime, target.id));
+      const targetId = available?.id ?? await this.createTarget(runtime, "about:blank");
       this.claimTarget(runtime, targetId);
       await this.ensurePage(session, targetId);
       persistRuntime(runtime);
@@ -504,6 +526,18 @@ export class BrowserManager {
   }
 
   sessionSummary(session) { return runtimeSummary(this.get(session)); }
+
+  createTarget(runtime, url) {
+    return runtime.endpoint?.create(url) ?? createPageTarget(runtime.cdpUrl, url);
+  }
+
+  connectTarget(runtime, targetId, hooks) {
+    return runtime.endpoint?.page(targetId, hooks) ?? connectPage(runtime.cdpUrl, targetId, hooks);
+  }
+
+  closeTarget(runtime, targetId, hooks) {
+    return runtime.endpoint?.closePage(targetId, hooks) ?? closePageTarget(runtime.cdpUrl, targetId, hooks);
+  }
 
   activityTracker() {
     return this.activity ??= new BrowserActivity(async browser => {
@@ -550,7 +584,7 @@ export class BrowserManager {
     const previousUnsubscribe = runtime.connectionUnsubscribe;
     const previousPageState = { pageCrashed: runtime.pageCrashed, needsPageInitialization: runtime.needsPageInitialization,
       frameSessions: runtime.frameSessions, activeFrameTargetId: runtime.activeFrameTargetId, activeFrameLocator: runtime.activeFrameLocator };
-    const page = await connectPage(runtime.cdpUrl, targetId, {
+    const page = await this.connectTarget(runtime, targetId, {
       beforeSend: ({ method }) => {
         const epoch = assertAgentControl(runtime.session);
         if (isAgentMutationMethod(method)) noteAgentBrowserInput(runtime.session);
@@ -563,7 +597,7 @@ export class BrowserManager {
     });
     runtime.connection = page.connection;
     if (runtime.browser) runtime.browser.connectionFailed = false;
-    runtime.connectionUnsubscribe = page.connection.onClose(() => void this.handleConnectionClose(runtime, page.connection));
+    runtime.connectionUnsubscribe = runtime.endpoint ? undefined : page.connection.onClose(() => void this.handleConnectionClose(runtime, page.connection));
     runtime.target = page.target;
     runtime.refs = new Map();
     runtime.activeFrameTargetId = null;
@@ -740,7 +774,10 @@ export class BrowserManager {
     }
     const { frameTree } = await connection.send("Page.getFrameTree");
     runtime.mainFrameId = frameTree?.frame?.id;
-    if (runtime.mode !== "attached") {
+    if (runtime.browser && runtime.endpoint) {
+      await connection.send("Emulation.setDeviceMetricsOverride", { ...runtime.viewport, deviceScaleFactor: 1, mobile: false });
+    }
+    if (runtime.mode !== "attached" && !runtime.endpoint) {
       await connection.send("Emulation.setFocusEmulationEnabled", { enabled: true });
       runtime.downloadDir ??= join(paths.downloadsDir, runtime.browser?.owner.session ?? runtime.session);
       mkdirSync(runtime.downloadDir, { recursive: true });
@@ -918,7 +955,7 @@ export class BrowserManager {
     if (!closingTargetId) throw new Error("active page target is unavailable");
     const before = await this.pageTargets(runtime);
     if (before.length < 2) throw new Error("refusing to close the only page target");
-    await closePageTarget(runtime.cdpUrl, closingTargetId, {
+    await this.closeTarget(runtime, closingTargetId, {
       beforeSend: runtime.connection.beforeSend,
       afterSend: runtime.connection.afterSend
     });
@@ -984,7 +1021,7 @@ export class BrowserManager {
   async openPanelTab(session, url) {
     const runtime = this.get(session);
     validateBrowserUrl(url, runtime.policyAccount ?? (runtime.accountId ? findAccount(runtime.accountId, runtime.accountScope) : null));
-    const targetId = await createPageTarget(runtime.cdpUrl, url);
+    const targetId = await this.createTarget(runtime, url);
     this.claimTarget(runtime, targetId);
     persistRuntime(runtime);
     return { targetId };
@@ -1001,12 +1038,12 @@ export class BrowserManager {
     runtime.refs = new Map();
     if (newTab) {
       assertAgentControl(session);
-      const targetId = await createPageTarget(runtime.cdpUrl, url);
+      const targetId = await this.createTarget(runtime, url);
       this.claimTarget(runtime, targetId);
       try { await this.ensurePage(session, targetId); }
       catch (error) {
         runtime.ownedTargets.delete(targetId);
-        await closePageTarget(runtime.cdpUrl, targetId).catch(() => {});
+        await this.closeTarget(runtime, targetId).catch(() => {});
         throw error;
       }
     } else {
@@ -1049,14 +1086,19 @@ export class BrowserManager {
       if (runtime.releaseOnly) {
         // A logical session owns its pages, never another session's browser.
         try {
-          for (const target of await this.pageTargets(runtime)) await closePageTarget(runtime.cdpUrl, target.id);
+          for (const target of await this.pageTargets(runtime)) await this.closeTarget(runtime, target.id);
         } catch (error) { if (!browser.stopping) throw error; }
       }
       runtime.connection?.close();
       if (runtime.mode !== "attached" && !runtime.releaseOnly) {
         const owner = browser?.owner ?? runtime;
-        await closeBrowser(runtime.cdpUrl);
-        await waitForBrowserClosed(runtime.cdpUrl, 5000);
+        if (runtime.endpoint) {
+          runtime.endpoint.close();
+          await terminateWithinRunner(owner.child);
+        } else {
+          await closeBrowser(runtime.cdpUrl);
+          await waitForBrowserClosed(runtime.cdpUrl, 5000);
+        }
         if (owner.child && owner.child.exitCode === null) {
           await waitForChildExit(owner.child, 3000);
           if (owner.child.exitCode === null) {
@@ -1127,7 +1169,7 @@ export class BrowserManager {
         // only recovered/launcher-less or disconnected processes, and pending
         // cleanup; a healthy owned browser needs no duplicate HTTP request.
         const owner = monitor.owner ?? active;
-        if (owner.child?.exitCode === null && active.connection?.socket && !monitor.connectionFailed) return;
+        if (owner.child?.exitCode === null && (active.connection?.socket || active.endpoint?.wire.socket) && !monitor.connectionFailed) return;
         try {
           const response = await fetch(`${active.cdpUrl}/json/version`, { signal: AbortSignal.timeout(500) });
           monitor.healthFailures = response.ok ? 0 : monitor.healthFailures + 1;
@@ -1263,6 +1305,8 @@ export class BrowserManager {
     runtime.connection = null;
     for (const unsubscribe of runtime.eventUnsubscribers ?? []) unsubscribe();
     runtime.eventUnsubscribers = [];
+    runtime.endpointUnsubscribe?.();
+    if (runtime.endpoint && ![...this.sessions.values()].some(other => other.endpoint === runtime.endpoint)) runtime.endpoint.close();
     try { removePersistedRuntime(runtime.session); } catch { /* Best effort during process teardown. */ }
     if (!this.sessions.size) this.onIdle?.({ expired: this.idleClosures > 0 });
   }
@@ -1308,7 +1352,7 @@ function containsRuntimeTargetHandle(value) {
 }
 
 function canPreserveRuntime(runtime) {
-  return runtime.mode !== "attached" &&
+  return runtime.mode !== "attached" && !runtime.endpoint &&
     runtime.disposable !== true &&
     runtime.usesProxyGateway !== true &&
     Number.isInteger(Number(runtime.browserPid)) &&
@@ -1702,10 +1746,19 @@ export function validateBrowserUrl(value, account) {
 
 function normalizeCdpUrl(value) {
   const url = new URL(String(value));
-  if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname)) {
-    throw new Error("only local HTTP CDP endpoints are allowed");
+  if (["127.0.0.1", "localhost"].includes(url.hostname) && !url.username && !url.password) {
+    if (url.protocol === "http:") return url.origin;
+    if (url.protocol === "ws:" && /^\/devtools\/browser(?:\/[^/]+)?$/.test(url.pathname) && !url.search && !url.hash) {
+      url.hostname = "127.0.0.1";
+      return url.href;
+    }
   }
-  return url.origin;
+  throw new Error("only local HTTP CDP endpoints or browser WebSocket endpoints are allowed");
+}
+
+function localCdpPort(value) {
+  const url = new URL(value);
+  return url.port || "80";
 }
 
 async function browserProcessId(cdpUrl) {

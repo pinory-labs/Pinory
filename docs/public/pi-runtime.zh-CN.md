@@ -35,7 +35,7 @@ Pinory 锁定 `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai`、`p
 | Codemode | 项目显式开启；复用 Pi 执行器、通过 `ctx.executeTool` 调用工具；原生裸模型访问关闭 |
 | Virtual models / classifier | `pinory.modelRouting` 可注册规则型 Virtual Model；默认关闭且零额外请求。Classifier 只有配置 `enabled: true` 才在虚拟模型路由中调用，每轮会增加一次分类请求，默认不启用 |
 | 缓存预热 | 宿主固定 `off`；保留普通 Provider 缓存利用 |
-| 独立 pi-mcp | 延迟连接仍由宿主管理；新版协议通过官方 SDK2 的隔离适配，详情见 `mcp.md` |
+| 独立 pi-mcp | Pi 负责所有 stdio 协议；固定新版的 HTTP 连接保留官方 MCP SDK。详见 [MCP 接入](mcp.zh-CN.md)。 |
 
 扩展通过 `before_agent_start.systemPromptOptions.sections` 提供稳定的系统提示段落。事件按 `messageType` 区分：`user` 有 `prompt`；`custom` 有 `message`，不得读取不存在的 `prompt`。扩展触发轮次在工具执行后也必须保留这些段落。
 

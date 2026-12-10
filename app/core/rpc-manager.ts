@@ -1,5 +1,6 @@
 import { withLifecycleDeadline } from "./extension-lifecycle-timeout.ts";
 import { forgetOutbound } from "./outbound-snapshot.ts";
+import { recordedSystemPrompt } from "./recorded-system-prompt.ts";
 import { sessionCacheCoverage, coverageStatus } from "../shared/cache-usage.ts";
 ﻿import { basename, dirname, extname, join } from "node:path";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -518,7 +519,7 @@ export class AgentSessionWrapper {
         return {
           tree: cloneToJsonValue(projectSessionTreeForTransport(this.inner.sessionManager.getTree())),
           leafId: this.inner.sessionManager.getLeafId(),
-          systemPrompt: this.inner.systemPrompt ?? ""
+          systemPrompt: recordedSystemPrompt(this.inner.messages)
         };
       case "get_branch_messages":
         return getBranchMessages(this.inner);
@@ -898,7 +899,7 @@ function getSessionState(session: AgentSession, contextPruning: HistoricalToolRe
     sessionFile: session.sessionFile ?? "",
     sessionId: session.sessionId,
     sessionName: session.sessionName ?? "",
-    systemPrompt: session.systemPrompt ?? "",
+    systemPrompt: recordedSystemPrompt(session.messages),
     autoCompactionEnabled: session.autoCompactionEnabled,
     compaction: {
       enabled: compaction.enabled,
@@ -987,6 +988,7 @@ function getTools(session: AgentSession): JsonValue {
   const activeNames = new Set(session.getActiveToolNames());
   const tools = session.getAllTools().map((tool) => ({
     name: tool.name,
+    ...(tool.name.startsWith("mcp__") && { label: session.getToolDefinition(tool.name)?.label ?? "" }),
     description: tool.description ?? "",
     active: activeNames.has(tool.name),
     schemaTokens: estimateToolSchemaTokens(tool)

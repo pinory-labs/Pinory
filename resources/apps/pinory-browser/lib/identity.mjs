@@ -85,7 +85,7 @@ export async function probeIdentity(manager, session) {
     interactionMode: runtime.interactionMode ?? "humanized",
     host,
     browser,
-    renderingPolicy: { gpu: runtime.mode !== "fingerprint" || account?.gpuMode === "real" || account?.disableSpoofing?.includes("gpu") ? "real" : "seed",
+    renderingPolicy: runtime.mode === "obscura" ? { gpu: "engine", canvas: "engine" } : { gpu: runtime.mode !== "fingerprint" || account?.gpuMode === "real" || account?.disableSpoofing?.includes("gpu") ? "real" : "seed",
       canvas: runtime.mode !== "fingerprint" || account?.disableSpoofing === undefined || account.disableSpoofing.includes("canvas") ? "real" : "seed" },
     consistency: { score, warnings }
   };

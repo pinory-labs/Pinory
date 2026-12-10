@@ -1,1 +1,1 @@
-{"package":{"en":{"description":"Open the project browser, manage accounts and run browser tools and workflows."},"zh-CN":{"name":"浏览器","description":"查看和接管项目浏览器，管理账号并运行浏览器工具与工作流。"}},"apps":{},"settings":{}}
+{"package":{"en":{"description":"Open the project browser, manage accounts and run browser tools and workflows."},"zh-CN":{"name":"浏览器","description":"查看和接管项目浏览器，管理账号并运行浏览器工具与工作流。"}},"apps":{},"settings":{},"tools":{"browser/workflow_replay":{"en":{"name":"Replay workflow"},"zh-CN":{"name":"工作流回放"}}}}

@@ -148,7 +148,13 @@ export const tools = [
     inputSchema: objectSchema({
       accountId: { type: "string" },
       accountScope: accountWriteScopeProperty,
-      mode: { type: "string", enum: ["chrome", "fingerprint"] },
+      mode: { type: "string", enum: ["chrome", "fingerprint", "obscura"] },
+      obscuraProfile: { enum: [0, 1, 2, 3, 4, 5, 6, 7, "rotate", null], description: "Pin a built-in Obscura 0.2.9 profile, rotate per browser context, or use the fixed engine default (null)." },
+      obscuraStealth: { type: "boolean", description: "Use Obscura's native stealth mode (default true)." },
+      obscuraPlatform: { type: ["string", "null"], enum: ["host", "windows", "macos", "linux", null] },
+      obscuraUserAgent: { type: ["string", "null"], minLength: 1, maxLength: 512 },
+      obscuraGeolocation: { type: ["object", "null"], additionalProperties: false, required: ["latitude", "longitude"],
+        properties: { latitude: { type: "number", minimum: -90, maximum: 90 }, longitude: { type: "number", minimum: -180, maximum: 180 } } },
       profileName: { type: "string" },
       fingerprintSeed: { type: "integer", minimum: 0, maximum: 4294967295, description: "Omit on creation to generate and persist a random seed. Omit on update to preserve the existing identity. Seed search is optional and is not needed to create an account." },
       fingerprintPlatform: { type: ["string", "null"], enum: ["windows", "linux", "macos", null], description: "Fingerprint identity OS, independent of the execution OS. Null resets to the execution OS; omission preserves an existing value." },
@@ -198,7 +204,7 @@ export const tools = [
       session: sessionProperty,
       accountId: { type: "string" },
       accountScope: accountScopeProperty,
-      mode: { type: "string", enum: ["chrome", "fingerprint"] },
+      mode: { type: "string", enum: ["chrome", "fingerprint", "obscura"] },
       url: { type: "string" },
       headed: { type: "boolean", description: "省略时优先沿用同 Profile 已运行浏览器的模式；首次启动时 Windows 默认有头，Linux/Docker 按显示环境选择。显式 true/false 为启动要求，与已运行模式冲突时返回具体差异，不关闭其他任务。Linux/Docker 显式 true 启动虚拟桌面，可在浏览器 App 查看和接管。" },
       interactionMode: { type: "string", enum: ["humanized", "direct"], description: "省略时已有会话保留原模式，新会话沿用账号设置或默认 humanized。显式指定只作用于该逻辑会话；同名已运行会话不允许静默变更。与有头/无头模式相互独立。" },
@@ -230,7 +236,7 @@ export const tools = [
   },
   {
     name: "browser_connect",
-    description: "Attach to an already running local Chrome CDP endpoint.",
+    description: "Attach to a running local CDP browser. Pass its HTTP discovery URL or the browser-level webSocketDebuggerUrl from /json/version.",
     inputSchema: objectSchema({ session: sessionProperty, cdpUrl: { type: "string" }, accountId: { type: "string" }, accountScope: accountScopeProperty, interactionMode: { type: "string", enum: ["humanized", "direct"], default: "humanized" }, confirm: confirmProperty }, ["session", "cdpUrl", "confirm"])
   },
   {
@@ -263,7 +269,7 @@ export const tools = [
     description: "Open a URL in one call. Reuse this caller-owned session, or start it with confirm=true using the configured default account; no environment/account-list preflight. Explicit account/mode never silently switches an existing session. Omit accountScope for project-first lookup. Does not create accounts, install programs or retry failed navigation. Use direct URLs for initial entry or explicit targets; prefer visible in-page navigation within site workflows. Account domain allowlists and manual control remain enforced.",
     inputSchema: objectSchema({ session: sessionProperty, url: { type: "string" }, newTab: { type: "boolean", default: false },
       accountId: { type: "string", description: "Optional configured identity for a new session; existing sessions must match." },
-      accountScope: accountScopeProperty, mode: { type: "string", enum: ["chrome", "fingerprint"] },
+      accountScope: accountScopeProperty, mode: { type: "string", enum: ["chrome", "fingerprint", "obscura"] },
       headed: { type: "boolean", description: "New session display policy. true enables the Linux/Docker virtual desktop. A running session keeps its current display policy." },
       confirm: confirmProperty }, ["session", "url"])
   },

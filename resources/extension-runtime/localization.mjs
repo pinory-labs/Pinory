@@ -44,6 +44,13 @@ function displayFields(value, allowApps = false) {
         if (!/^[a-zA-Z0-9][\w.-]{0,95}$/.test(id)) throw new Error('Invalid locale App ID');
         result.apps[id] = displayFields(info);
       }
+    } else if (key === 'tools' && allowApps) {
+      if (!text || typeof text !== 'object' || Array.isArray(text) || Object.keys(text).length > 512) throw new Error('Invalid locale display.tools');
+      result.tools = Object.create(null);
+      for (const [id, name] of Object.entries(text)) {
+        if (!/^[\w.-]{1,128}\/[\w.-]{1,128}$/.test(id) || !plain(name) || !name.trim() || name.length > 120) throw new Error('Invalid tool title: ' + id);
+        result.tools[id] = name.trim();
+      }
     } else if (key === 'settings' && allowApps) {
       if (!text || typeof text !== 'object' || Array.isArray(text)) throw new Error('Invalid locale display.settings');
       const fields = result.settings = Object.create(null);

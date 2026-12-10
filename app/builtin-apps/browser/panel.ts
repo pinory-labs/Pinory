@@ -5,6 +5,8 @@ import { DisplayTickets, type DisplayViewer } from "./display-tickets.ts";
 import { getAppConnectionById } from "../../core/apps/service.ts";
 import { pathKey } from "../../core/path-utils.ts";
 import { runProjectTask } from "../../core/project-execution-gate.ts";
+import { builtinBrowserView, selectedBrowserProvider } from "./provider.ts";
+import { isBundledInstallation } from "../../core/builtin-trust.ts";
 
 type Caller = BrowserCaller & { extensionId: string; extensionKind: "app" | "plugin"; connectionId?: string };
 type Viewer = DisplayViewer & { connectionId: string };
@@ -17,9 +19,12 @@ type Stream = { viewer: Viewer; queue: Buffer[]; bytes: number; waiting?: (value
 const streams = new Map<string, Stream>();
 
 function connection(projectDir: string, caller: Caller) {
-  if (caller.extensionKind !== "app" || caller.extensionId !== "pinory-browser" || !caller.connectionId) throw new Error("浏览器画面需要有效的浏览器 App 连接");
+  if (caller.extensionKind !== "app" || !caller.connectionId) throw new Error("浏览器画面需要有效的浏览器 App 连接");
   const value = getAppConnectionById(caller.connectionId);
   if (value.packageId !== caller.extensionId || pathKey(value.projectDir) !== pathKey(projectDir)) throw new Error("浏览器 App 所属项目不匹配");
+  const selected = selectedBrowserProvider(projectDir);
+  if (selected ? selected.entry || value.key !== selected.view || pathKey(value.installedPath) !== pathKey(selected.packagePath)
+    : value.key !== builtinBrowserView || !isBundledInstallation("app", value.packageId, value.installedPath)) throw new Error("此面板不是项目所选的浏览器画面提供方");
   return value;
 }
 function closeStream(id: string) {
@@ -52,6 +57,9 @@ function ownedViewer(projectDir: string, caller: Caller, id: string): Viewer {
   return validate(viewer);
 }
 export async function browserPanel(projectDir: string, caller: Caller, action: string, viewerId?: string, payload: Record<string, unknown> = {}, signal?: AbortSignal): Promise<any> {
+  return runProjectTask(projectDir, () => operatePanel(projectDir, caller, action, viewerId, payload, signal), signal);
+}
+async function operatePanel(projectDir: string, caller: Caller, action: string, viewerId: string | undefined, payload: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
   const owner = connection(projectDir, caller);
   const manualCaller = { ...caller, panelOwner: owner.ownerSessionId ? `login:${owner.ownerSessionId}` : `view:${owner.id}` };
   const manualName = "manual";
@@ -80,7 +88,8 @@ export async function browserPanel(projectDir: string, caller: Caller, action: s
       await browserPanel(projectDir, caller, "release_control", viewer.id, { expectedSession: manualSession, ifHeld: true }, signal);
     }
     const result = await browserCall(projectDir, opening ? "browser_open" : "browser_stop",
-      { session: manualName, confirm: true, ...(opening ? { url: payload.url } : {}) }, manualCaller, { signal });
+      { session: manualName, confirm: true, ...(opening ? { url: payload.url,
+        ...(payload.accountId !== undefined ? { accountId: payload.accountId, accountScope: payload.accountScope } : {}) } : {}) }, manualCaller, { signal });
     if (result.isError) {
       const details = result.content?.find(part => part.type === "text");
       throw new Error(String(result.structuredContent?.message ?? details?.text ?? "Browser operation failed"));

@@ -52,6 +52,7 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
   const handlers = new Map<string, (event: unknown, context: unknown) => unknown>();
   const tools = new Map<string, { constrainedSampling?: unknown; execute: (...args: any[]) => Promise<unknown> }>();
   let active = ["read"];
+  let session: AgentSessionWrapper | undefined;
   const pi = {
     on(name: string, handler: (event: unknown, context: unknown) => unknown) {
       handlers.set(name, handler);
@@ -114,10 +115,11 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
       messages: [],
       extensionRunner: { hasHandlers() { return false; } },
       getAllTools() { return [...tools.entries()].map(([name, tool]) => ({ name, ...tool })); },
+      getToolDefinition(name: string) { return tools.get(name); },
       getActiveToolNames() { return [...active]; },
       dispose() {}
     } as unknown as AgentSessionLike;
-    const session = new AgentSessionWrapper(inner);
+    session = new AgentSessionWrapper(inner);
     const listed = await session.send({ type: "get_tools" }) as { tools: Array<{ name: string; active: boolean }> };
     assert.equal(listed.tools.find((tool) => tool.name === "pinory_search_tools")?.active, true);
     assert.equal(listed.tools.some((tool) => tool.name === "pinory_describe_tools"), false);
@@ -170,9 +172,9 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
     assert.deepEqual(active, beforeSearch);
     const hiddenLookup = await loader.execute("call-5", { query: "hidden_lookup" }, undefined, undefined, {}) as { details: { matches: string[] } };
     assert.deepEqual(hiddenLookup.details.matches, []);
-    await session.destroy();
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    try { await session?.destroy(); }
+    finally { rmSync(cwd, { recursive: true, force: true }); }
   }
 });
 

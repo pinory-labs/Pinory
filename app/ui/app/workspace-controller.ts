@@ -19,6 +19,7 @@ import { pendingToolActivity,transitionAgentPhase,type AgentPhase } from "./agen
 import { currentInterfaceText, type InterfaceNotice } from "./interface-messages";
 import { currentInterfaceLanguage } from "./interface-language";
 import { presentApps, presentResource } from "./extension-display";
+import { mcpDisplayNames } from "./mcp-display";
 import { AgentWorkspaceController, type AgentSettingsTarget } from "./agent-workspace-controller.ts";
 import { currentLaunchId,requestAppBack,setLaunchDialog } from "./app-platform";
 import { AppWorkspaceController } from './app-workspace-controller';
@@ -880,6 +881,12 @@ const latestAssistantSpeech = computed(() => {
 const activeSpeechKey = computed(() => workspace.voiceController?.activeSpeechKey ?? "");
 const selectedSkill = computed(() => extensionSettings.skills.find((skill) => skill.filePath === extensionSettings.selectedSkillPath) ?? extensionSettings.skills[0] ?? null);
 const extensionResources = computed(() => extensionSettings.resources.filter((resource) => resource.type === "extension").map(r=>presentResource(r,currentInterfaceLanguage())));
+const mcpActivityNames = computed(() => mcpDisplayNames([
+  ...appWorkspaceState.snapshot.apps.map(app => ({ kind: "app" as const, id: app.packageId, name: app.packageName,
+    servers: app.mcpServerNames ?? [], tools: app.toolDisplayLocales })),
+  ...extensionResources.get().flatMap(({ manifest, name }) => manifest?.mcp ? [{ kind: "plugin" as const, id: manifest.id,
+    name, servers: Object.keys(manifest.mcp.servers), tools: manifest.toolDisplayLocales }] : []),
+], currentInterfaceLanguage(), workspace.tools));
 const hasExtensionDraftChanges = computed(() =>
       extensionSettings.extensionPanelNeedsReload || extensionResources.get().some((resource) => extensionDraftChanged(resource))
     );
@@ -1958,7 +1965,7 @@ async function loadMessages(session?: Session, options: {
       const data = (await response.json()) as {
         leafId?: string | null;
         tree?: SessionTreeNode[];
-        context?: SessionComposerContext;
+        context?: SessionComposerContext & { systemPrompt?: string | null };
         messagePage?: MessagePage;
       };
       if (options.guard && !options.guard()) return null;
@@ -1968,6 +1975,7 @@ async function loadMessages(session?: Session, options: {
         || workspace.activeProjectId !== requestProjectId
       ) return null;
       if (data.leafId !== undefined) conversation.activeLeafId = data.leafId;
+      conversation.systemPrompt = data.context?.systemPrompt ?? null;
       if (data.tree) conversation.sessionTree = data.tree;
       if (composerModelSelectionRevision === requestModelSelectionRevision) {
         pendingSessionComposerContext = { sessionId, context: data.context ?? {}, selectionRevision: requestModelSelectionRevision };
@@ -2040,13 +2048,14 @@ async function loadContext(sessionId: string, leafId: string | null, options: { 
       const requestModelSelectionRevision = composerModelSelectionRevision;
       const response = await fetch(buildContextUrl(sessionId, leafId, undefined, messagePageLimit()));
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = (await response.json()) as { context?: SessionComposerContext; messagePage?: MessagePage };
+      const data = (await response.json()) as { context?: SessionComposerContext & { systemPrompt?: string | null }; messagePage?: MessagePage };
       if (
         runtimeViewRevision !== requestViewRevision
         || conversation.activeSessionId !== sessionId
         || contextLoadRevision !== requestRevision
       ) return;
       conversation.activeLeafId = leafId;
+      conversation.systemPrompt = data.context?.systemPrompt ?? null;
       if (options.syncModelSelection !== false && composerModelSelectionRevision === requestModelSelectionRevision) {
         pendingSessionComposerContext = { sessionId, context: data.context ?? {}, selectionRevision: requestModelSelectionRevision };
         syncModelSelectionFromSessionContext(data.context);
@@ -2588,7 +2597,7 @@ function formatMcpProgress(progress: number, total?: number) {
       return String(progress);
     }
 function displayToolName(name: string) {
-      return displayToolActivityName(name, currentInterfaceText());
+      return (name.startsWith("mcp__") ? mcpActivityNames.get()(name) : undefined) ?? displayToolActivityName(name, currentInterfaceText());
     }
 function toolResultForCall(toolCallId: string) {
       if (!toolCallId) return null;
@@ -3032,7 +3041,6 @@ async function loadPromptFiles() {
 
 
 async function loadRuntimeState(options: {
-      updateSystemPrompt?: boolean;
       preserveTransientState?: boolean;
       sessionId?: string;
       viewRevision?: number;
@@ -3045,7 +3053,6 @@ async function loadRuntimeState(options: {
         if (runtimeViewRevision === requestViewRevision && !options.preserveTransientState) {
           conversation.agentState = null;
           conversation.sessionStats = null;
-          if (options.updateSystemPrompt) conversation.systemPrompt = null;
           endStreamingDisplay();
           conversation.isCompacting = false;
         }
@@ -3064,7 +3071,6 @@ async function loadRuntimeState(options: {
         if (!options.preserveTransientState || options.deferStreamingState) {
           conversation.agentState = null;
           conversation.sessionStats = null;
-          if (options.updateSystemPrompt) conversation.systemPrompt = null;
           if (!options.deferStreamingState) { endStreamingDisplay(); conversation.isCompacting = false; }
         }
         return null;
@@ -3073,9 +3079,6 @@ async function loadRuntimeState(options: {
       conversation.agentState = data;
       workspace.contextPruningStats = workspace.compressOldToolResults ? readContextPruningStats(data.contextPruning) : null;
       conversation.sessionStats = data.sessionStats ?? null;
-      if (options.updateSystemPrompt) {
-        conversation.systemPrompt = typeof data.systemPrompt === "string" ? data.systemPrompt : null;
-      }
       const preserveSendModel = conversation.isStreaming || data.isStreaming;
       if (!options.deferStreamingState) {
         conversation.isStreaming = data.isStreaming;
@@ -3193,7 +3196,7 @@ async function reconcileChatEvents(sessionId = conversation.activeSessionId, vie
         if (!isCurrentRuntimeView(sessionId, viewRevision) || conversation.isSubmittingPrompt) return;
         const unchanged = conversationEvents.checkpoint(sessionViewKey(sessionId));
         const current = () => isCurrentRuntimeView(sessionId, viewRevision) && !conversation.isSubmittingPrompt && unchanged();
-        const state = await loadRuntimeState({ sessionId, viewRevision, updateSystemPrompt: true, preserveTransientState: true, deferStreamingState: true, guard: current });
+        const state = await loadRuntimeState({ sessionId, viewRevision, preserveTransientState: true, deferStreamingState: true, guard: current });
         if (!current() || state?.isStreaming || state?.isCompacting) return;
         const page = await loadMessages(workspace.sessions.find(session => session.id === sessionId), {
           deferApply: true, viewRevision, guard: current, signal: AbortSignal.timeout(15_000)
@@ -3443,7 +3446,6 @@ async function refreshRuntimeAfterAgentEnd(
         conversation.isStreaming ||
         conversation.streamState.streamingMessage !== null;
       await loadRuntimeState({
-        updateSystemPrompt: true,
         preserveTransientState,
         sessionId,
         viewRevision,
@@ -3480,7 +3482,6 @@ async function refreshActiveRuntime(options: {
         options.mergeMessages === true &&
         (conversation.messages.length > 0 || conversation.pendingMessages.length > 0 || conversation.isStreaming || conversation.streamState.streamingMessage !== null);
       const state = await loadRuntimeState({
-        updateSystemPrompt: true,
         preserveTransientState,
         sessionId: requestSessionId,
         viewRevision: requestViewRevision
@@ -4231,7 +4232,6 @@ function toggleTopPanel(panel: TopPanelKey) {
         void loadSessionTree();
         workspace.notice = "已打开分支面板。";
       } else if (workspace.activeTopPanel === "system") {
-        void loadSessionTree();
         workspace.notice = "已打开提示词面板。";
       }
     }

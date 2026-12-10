@@ -147,7 +147,7 @@ async function settleAfterPointerAction(runtime, before) {
     targetId = created.targetId;
   }
   if (runtime.cdpUrl) {
-    const targets = await boundedCall(() => listPageTargets(runtime.cdpUrl), 700, []);
+    const targets = await boundedCall(() => runtime.endpoint?.pages() ?? listPageTargets(runtime.cdpUrl), 700, []);
     const current = targets.find((target) => target.id === before.targetId);
     if (!current && before.targetId) {
       navigation = navigation === "new_target" ? navigation : "target_destroyed";

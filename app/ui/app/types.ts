@@ -128,6 +128,7 @@ export type McpWorker = {
 };
 
 export type PluginManifest = {
+  toolDisplayLocales?: Record<string, import("../../shared/extension-display.ts").DisplayLocales>;
   displayLocales?: import("../../shared/extension-display.ts").DisplayLocales;
   id: string;
   dataScopes?: ExtensionDataScope[];
@@ -307,6 +308,7 @@ export type ResourceImportPreview = {
 
 export type ToolEntry = {
   name: string;
+  label?: string;
   description: string;
   active: boolean;
   schemaTokens?: number;
@@ -493,7 +495,7 @@ export type AgentState = {
   sessionFile?: string;
   sessionId: string;
   sessionName?: string;
-  systemPrompt?: string;
+  systemPrompt?: string | null;
   autoCompactionEnabled: boolean;
   compaction?: {
     enabled: boolean;

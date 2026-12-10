@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { extensionDataPath } from "../../../resources/extension-runtime/extension-data.ts";
+import { verificationBrowserExecutable } from "../../../tests/verification/context.mjs";
 
 test("App Worker replays a local workflow and resumes manual handoff without duplicate steps", { skip: process.env.PINORY_BROWSER_E2E !== "1", timeout: 180000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-browser-e2e-")), saved: any[] = [];
@@ -33,7 +34,7 @@ test("App Worker replays a local workflow and resumes manual handoff without dup
   };
   try {
     writeProjectRuntimeSettings(root, { approvalMode: "off", executionMode: "host-unrestricted" });
-    await call("account_save", { accountId: "default", mode: "chrome", allowedDomains: ["127.0.0.1"], interactionMode: "direct", confirm: true });
+    await call("account_save", { accountId: "default", mode: "chrome", browserPath: verificationBrowserExecutable(), allowedDomains: ["127.0.0.1"], interactionMode: "direct", confirm: true });
     const launched = await call("browser_launch", { session: "local-fixture", accountId: "default", headed: false, url: `${base}/fixture`, confirm: true });
     assert.equal(launched.mode, "chrome");
     const reused = await call("browser_launch", { session: "local-fixture", accountId: "default", headed: false, url: `${base}/fixture`, confirm: true });
@@ -71,6 +72,8 @@ test("App Worker replays a local workflow and resumes manual handoff without dup
       { id: "before", type: "click", selector: "input" }, { id: "pause", type: "wait", milliseconds: 10000 }, { id: "after", type: "assertExists", selector: "input" }
     ] } });
     const original = call("workflow_replay", { session: "handoff", name: "handoff", confirmSensitive: true });
+    // Teardown cancels this call if an intermediate assertion fails.
+    void original.catch(() => {});
     const runDir = join(dataRoot, "workflow-runs"), deadline = Date.now() + 10000;
     while (!readdirSync(runDir).filter(file => file.endsWith(".json")).some(file => {
       const record = JSON.parse(readFileSync(join(runDir, file), "utf8"));
@@ -80,7 +83,7 @@ test("App Worker replays a local workflow and resumes manual handoff without dup
       await new Promise(r => setTimeout(r, 50));
     }
     await browserPanelCall(root, "pause-viewer", "bootstrap");
-    await browserPanelCall(root, "pause-viewer", "take_control");
+    await browserPanelCall(root, "pause-viewer", "take_control", { waitForIdle: true });
     const waiting = await original; assert.equal(waiting.status, "waiting_for_user");
     assert.ok(waiting.completedSteps >= 1);
     await browserPanelCall(root, "pause-viewer", "release_control");

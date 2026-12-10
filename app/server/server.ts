@@ -17,6 +17,7 @@ import { open, readFile as readStaticFile, rm } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { readEffectiveModelConfiguration } from "../core/model-config.ts";
 import { installBuiltinBrowserService } from "../builtin-apps/browser/host-port.ts";
+import { browserProviderSettings, changeBrowserProvider, BrowserProviderConflict } from "../builtin-apps/browser/provider.ts";
 import { invalidateBrowserViewers } from "../builtin-apps/browser/panel.ts";
 import { revokeBrowserPlugin,stopBrowserServices } from "../builtin-apps/browser/service.ts";
 import { currentProjectAgent } from "../core/agent-context.ts";
@@ -90,7 +91,7 @@ import { beginProjectTransition } from "../core/project-execution-gate.ts";
 import { isApprovalMode,isApprovalTimeoutMs,readProjectRuntimeSettings,writeProjectRuntimeSettings } from "../core/project-settings.ts";
 import { addProject,deleteProject,findProject,findProjectOrDefault,listProjectFiles,listProjects,renameProject } from "../core/project-store.ts";
 import { PromptSettingsError,readPromptSettings,savePromptSettings } from "../core/prompt-settings.ts";
-import { withRequestIdentity } from "../core/request-identity.ts";
+import { currentRequestIdentity, withRequestIdentity } from "../core/request-identity.ts";
 import { workspacePresentationApi } from "../shared/workspace-routes.ts";
 import { isRecoveryEntry, recoveryDocument } from "./workspace-recovery-navigation.ts";
 import { workspaceThemeDataApi } from "../shared/workspace-theme-data.ts";
@@ -157,6 +158,7 @@ import { createRequestLifetime } from "./request-lifecycle.ts";
 import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
 import { createMessagePage,prepareSessionPathMessageProjection,projectSessionPathMessagePage,type SessionPathMessageProjection } from "./session-message-projection.ts";
 import { SessionReadCache } from "./session-read-cache.ts";
+import { recordedSystemPrompt } from "../core/recorded-system-prompt.ts";
 import { handleSpeechApi } from "./speech-api.ts";
 import { SseWriter } from "./sse-writer.ts";
 import { publishWorkspacePolicy, subscribeWorkspacePolicy } from "./workspace-policy-events.ts";
@@ -186,7 +188,7 @@ type SessionReadCacheValue =
       tree: JsonValue;
       header: { id: string; cwd: string; timestamp: string } | null;
       sessionName: string;
-      contextSettings: { thinkingLevel: string; model: JsonValue | null };
+      contextSettings: { thinkingLevel: string; model: JsonValue | null; systemPrompt: string | null };
       pathProjection: SessionPathMessageProjection;
     };
 
@@ -802,6 +804,21 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
   }
 
   if (await handleAttachmentApi({ request, response, url, findProject })) return;
+  if (pathname === "/api/browser-provider") {
+    if (currentRequestIdentity()?.provider !== "local-owner") throw new HttpError(403, "仅宿主管理员可以管理浏览器 App");
+    const projectId = readRequiredQueryString(url, "projectId");
+    const project = findProject(projectId);
+    if (!project) throw new HttpError(404, "项目不存在");
+    if (request.method === "PUT") {
+      const { choice } = await readJsonBody(request);
+      if (choice !== null && (!choice || typeof choice !== "object" || !("id" in choice) || typeof choice.id !== "string"
+        || !("binding" in choice) || typeof choice.binding !== "string")) throw new HttpError(400, "请选择有效的浏览器 App");
+      try { await changeBrowserProvider(project.path, choice === null ? null : { id: choice.id as string, binding: choice.binding as string }); }
+      catch (error) { if (error instanceof BrowserProviderConflict) throw new HttpError(409, error.message); throw error; }
+    } else if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
+    sendJson(response, 200, browserProviderSettings(project.path));
+    return;
+  }
   if (pathname === "/api/file-associations") {
     const requireProject = (id: unknown) => {
       if (typeof id !== "string" || !id) throw new HttpError(400, "请选择项目");
@@ -2344,6 +2361,7 @@ function projectSessionContextData(projection: Extract<SessionReadCacheValue, { 
     context: {
       messages: messagePage.messages,
       entryIds: pageEntryIds,
+      systemPrompt: projection.contextSettings.systemPrompt,
       thinkingLevel: projection.contextSettings.thinkingLevel,
       model: projection.contextSettings.model ? cloneJsonValue(projection.contextSettings.model) : null
     },
@@ -2399,6 +2417,7 @@ async function createSessionProjection(
     header: header ? { id: header.id, cwd: header.cwd ?? "", timestamp: header.timestamp } : null,
     sessionName: activeManager.getSessionName() ?? "",
     contextSettings: {
+      systemPrompt: recordedSystemPrompt(context.messages),
       thinkingLevel: context.thinkingLevel,
       model: context.model ? cloneJsonValue(context.model) : null
     },
@@ -2721,7 +2740,7 @@ function withExtensionEnableState(resource: UiResourceItem, projectDir: string, 
   const discovered = discoveredPlugins.get(pathKey(resource.path));
   const baseManifest = discovered?.manifest ?? readPluginManifest(resource.path);
   const display = baseManifest.format === "plugin" ? installedDisplayCatalog(extensionRootPath(resource.path)) : undefined;
-  const manifest = { ...baseManifest, displayLocales:display?.package, description: display?.package.en?.description,
+  const manifest = { ...baseManifest, displayLocales:display?.package, toolDisplayLocales:display?.tools, description: display?.package.en?.description,
     uiHints:directoryConfigHints(baseManifest.uiHints,display) };
   const pluginId = manifest.id || extensionPluginName(resource.path);
   const state = readPluginEnableState(projectDir, agentDir, pluginId, documents);

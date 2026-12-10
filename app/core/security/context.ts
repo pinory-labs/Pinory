@@ -16,6 +16,8 @@ export type SecurityExecutionContext = {
   extensionCallId?: string;
   /** Host-issued live App view; extensions cannot choose another view's authority. */
   appConnectionId?: string;
+  /** Host-only guard against dispatching a provider back into its own tool route. */
+  browserProviderId?: string;
   /** Host-owned, request-local ceiling, including nested tool calls. */
   agentToolNames?: readonly string[];
   collaborationTaskId?: string;

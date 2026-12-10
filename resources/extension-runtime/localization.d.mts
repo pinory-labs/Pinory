@@ -2,7 +2,7 @@ export type LocaleMessage = string | ({ other: string } & Partial<Record<'zero'|
 export type DisplayFields = { name?:string; description?:string };
 export type SettingText = {label?:string; help?:string; placeholder?:string; enumLabels?:Record<string,string>; itemEnumLabels?:Record<string,string>};
 export type LocaleCatalog = Readonly<{language:string; sourceVersion:string; messages:Readonly<Record<string,LocaleMessage>>;
-  display?:DisplayFields & {apps?:Record<string,DisplayFields>; settings?:Record<string,SettingText>}}>;
+  display?:DisplayFields & {apps?:Record<string,DisplayFields>; settings?:Record<string,SettingText>; tools?:Record<string,string>}}>;
 export function canonicalLocale(input: unknown): string | undefined;
 export function localeCandidates(input: unknown): string[];
 export function selectExtensionLocale(input: {preference?:string; hostLocale?:string; browserLocale?:string; defaultLocale:string}): string | undefined;

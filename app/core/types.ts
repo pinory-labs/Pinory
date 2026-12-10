@@ -130,6 +130,7 @@ export type UiMcpWorker = {
 };
 
 export type UiExtensionManifest = {
+  toolDisplayLocales?: Record<string, import("../shared/extension-display.ts").DisplayLocales>;
   displayLocales?: import("../shared/extension-display.ts").DisplayLocales;
   executionRequirements?: import('../../resources/extension-runtime/package-contract.ts').ExecutionRequirements;
   id: string;

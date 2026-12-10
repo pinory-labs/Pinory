@@ -1,17 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { build } from "esbuild";
 import { chromium } from "playwright";
 import { WebSocketServer } from "ws";
+import { checkAppValue } from "../../app/core/apps/validation.ts";
 import { verificationBrowserExecutable, verificationTemp } from "../verification/context.mjs";
 
 test("browser settings use the correct account scope, detect only on demand, and noVNC handles fast sockets", { timeout: 60000 }, async () => {
   const root = mkdtempSync(join(verificationTemp(), "browser-ui-"));
   const workspace = resolve(import.meta.dirname, "../..").replaceAll("\\", "/");
   const requests = [], errors = [], sockets = new Set();
+  const accountSchema = JSON.parse(readFileSync(join(workspace, "resources/apps/pinory-browser/tools.json"), "utf8")).find(tool => tool.name === "account_save").inputSchema;
   const globalAccount = { id: "default", accountScope: "global", mode: "fingerprint", fingerprintSeed: 127041, profileName: "keep-profile", proxyRef: "KEEP_PROXY", timezone: "Asia/Shanghai", locale: "zh-CN" };
   let globalWritable = false, browser, chromiumReady = false, rejectOpen = false;
   const agent = { session: "agent-id", sessionName: "manual" }, manual = { session: "manual-id", sessionName: "manual" };
@@ -50,6 +52,10 @@ test("browser settings use the correct account scope, detect only on demand, and
     if (request.url === "/browser") {
       let text = ""; for await (const data of request) text += data;
       const body = JSON.parse(text); requests.push(body);
+      if (body.name === "account_save") {
+        try { checkAppValue(body.arguments, accountSchema); }
+        catch { response.writeHead(400, { "content-type": "application/json" }); response.end('{"error":"Invalid account settings"}'); return; }
+      }
       if (body.action === "open_manual") {
         if (rejectOpen) { response.writeHead(400, { "content-type": "application/json" }); response.end('{"error":"fixture unavailable"}'); return; }
         panelState = { session: manual.session, runtimes: [agent, manual], tabs: [{ id: "A", title: "Current", active: true }, { id: "B", title: "Background" }], view: { url: body.payload.url }, lease: { heldByCurrentPanel: true, epoch: 1 } };
@@ -173,6 +179,65 @@ test("browser settings use the correct account scope, detect only on demand, and
     assert.equal(await page.getByRole("button", { name: "检查并更新", exact: true }).isEnabled(), true);
     assert.equal(requests.filter(r => /^(browser|fingerprint)_install$/.test(r.name)).length, 0);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.getByRole("button", { name: "新建", exact: true }).click();
+    await page.getByLabel("账号名称").fill("obscura-trial");
+    await page.getByLabel("使用哪个浏览器").selectOption("obscura");
+    const seed = page.getByPlaceholder("留空自动生成；已有账号保持原值");
+    await seed.fill("4294967296");
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.locator(".browser-screen-settings").getByRole("alert").getByText("Invalid account settings").waitFor();
+    assert.equal(await page.getByRole("button", { name: "重新连接" }).count(), 0);
+    assert.equal(await seed.inputValue(), "4294967296");
+    const settings = page.locator(".browser-screen-settings");
+    const size = page.getByRole("heading", { name: "窗口尺寸" }).locator("..");
+    const pairs = () => size.locator("input").evaluateAll(inputs => inputs.map(input => {
+      const { x, y, width, height } = input.getBoundingClientRect(); return { x, y, width, height };
+    }));
+    await page.getByLabel("User-Agent", { exact: true }).fill("U".repeat(512));
+    const path = page.getByLabel("浏览器路径", { exact: false });
+    await path.fill("C:/" + "long-directory/".repeat(20) + "obscura.exe");
+    for (const [viewport, panelWidth, columns] of [[1024, 720, 2], [1024, 320, 1], [390, 390, 1]]) {
+      await page.setViewportSize({ width: viewport, height: 900 });
+      await page.locator("#app").evaluate((el, width) => { el.style.width = `${width}px`; }, panelWidth);
+      const [first, second] = await pairs();
+      if (columns === 2) { assert.equal(first.y, second.y); assert.ok(first.x + first.width <= second.x); }
+      else { assert.equal(first.x, second.x); assert.ok(first.y + first.height <= second.y); }
+      assert.ok(await settings.evaluate(el => el.scrollWidth <= el.clientWidth));
+      const output = process.env.PINORY_TEST_WORKSPACE_SCREENSHOTS;
+      if (output) {
+        mkdirSync(output, { recursive: true });
+        await settings.evaluate(el => { el.scrollTop = 0; });
+        await settings.screenshot({ path: join(output, `browser-settings-${panelWidth}.png`) });
+      }
+    }
+    await path.fill("");
+    await page.getByLabel("Obscura 浏览器配置").selectOption("0");
+    await page.getByLabel("隐私模式的网络传输平台").selectOption("host");
+    await page.getByLabel("User-Agent", { exact: true }).fill("PanelFixture/2");
+    await page.getByLabel("纬度", { exact: true }).fill("-12.5");
+    await page.getByLabel("经度", { exact: true }).fill("0");
+    await page.getByLabel("启用 Obscura 原生隐私模式").uncheck();
+    await page.getByPlaceholder("留空自动生成；已有账号保持原值").fill("123");
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "userAgentData", { configurable: true, value: { platform: "macOS" } });
+      Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Mozilla/5.0 Chrome/145.0.0.0 Safari/537.36" });
+    });
+    await page.getByRole("button", { name: "探测当前浏览器环境", exact: true }).click();
+    const savesBeforeApply = requests.filter(r => r.name === "account_save").length;
+    await page.getByRole("button", { name: "应用到当前账号草稿" }).click();
+    await page.getByText("时区、窗口大小和 macOS · Chrome 145 已应用到草稿，尚未保存。").waitFor();
+    assert.equal(await page.getByLabel("Obscura 浏览器配置").inputValue(), "6");
+    assert.equal(requests.filter(r => r.name === "account_save").length, savesBeforeApply);
+    assert.equal(await page.getByLabel("Canvas", { exact: true }).count(), 0);
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector(".browser-screen-settings"));
+    const obscura = requests.filter(r => r.name === "account_save").at(-1).arguments;
+    assert.equal(obscura.mode, "obscura"); assert.equal(obscura.fingerprintSeed, 123); assert.equal(obscura.obscuraProfile, 6);
+    assert.equal(obscura.obscuraPlatform, "host"); assert.equal(obscura.obscuraUserAgent, "PanelFixture/2");
+    assert.equal(obscura.obscuraStealth, false); assert.deepEqual(obscura.obscuraGeolocation, { latitude: -12.5, longitude: 0 });
+    await page.reload(); await address.fill("example.test"); await address.press("Enter"); await exit.waitFor();
+    assert.deepEqual(requests.filter(r => r.action === "open_manual").at(-1).payload,
+      { url: "https://example.test/", accountId: "obscura-trial", accountScope: "project" });
     panelState = { session: "disconnected", runtime: { pageStatus: "disconnected" }, runtimes: [], tabs: [], view: null,
       lease: { epoch: 9, active: false, heldByCurrentPanel: false },
       display: null, message: "浏览器连接已断开，当前画面不可用。不会自动重启浏览器或重放任务。" };

@@ -138,8 +138,12 @@ export function normalizeAccount(input) {
   if (!input || typeof input !== "object") throw new Error("account must be an object");
   const id = String(input.accountId ?? input.id ?? "").trim();
   assertAccountId(id);
-  const mode = input.mode === "chrome" ? "chrome" : "fingerprint";
-  const seed = mode === "fingerprint" ? normalizeSeed(input.fingerprintSeed === undefined ? randomInt(0x100000000) : input.fingerprintSeed) : undefined;
+  const mode = input.mode ?? "fingerprint";
+  if (!["chrome", "fingerprint", "obscura"].includes(mode)) throw new Error("Unknown browser mode");
+  const seed = mode !== "chrome" ? normalizeSeed(input.fingerprintSeed === undefined ? randomInt(0x100000000) : input.fingerprintSeed) : undefined;
+  const obscuraProfile = mode === "obscura" ? input.obscuraProfile ?? undefined : undefined;
+  if (obscuraProfile !== undefined && obscuraProfile !== "rotate" && (!Number.isInteger(obscuraProfile) || obscuraProfile < 0 || obscuraProfile > 7)) throw new Error("Obscura profile must be 0 to 7, rotate, or null");
+  const obscura = mode === "obscura" ? normalizeObscuraSettings(input) : {};
   const proxyServerValue = optionalString(input.proxyServer);
   const proxyServer = proxyServerValue ? normalizeCredentialFreeProxy(proxyServerValue) : undefined;
   const proxyRef = optionalString(input.proxyRef);
@@ -160,6 +164,8 @@ export function normalizeAccount(input) {
     mode,
     profileName,
     fingerprintSeed: seed,
+    obscuraProfile,
+    ...obscura,
     fingerprintPlatform,
     hardwareConcurrency,
     fingerprintReference: normalizeFingerprintReference(input.fingerprintReference),
@@ -167,7 +173,7 @@ export function normalizeAccount(input) {
     proxyServer,
     proxyRef,
     timezone: optionalString(input.timezone),
-    locale: optionalString(input.locale) ?? "en-US",
+    locale: mode === "obscura" ? undefined : optionalString(input.locale) ?? "en-US",
     gpuMode,
     disableSpoofing: normalizeSpoofingSurfaces(input.disableSpoofing ?? (mode === "fingerprint" ? ["canvas"] : [])),
     interactionMode,
@@ -176,6 +182,21 @@ export function normalizeAccount(input) {
     createdAt: typeof input.createdAt === "string" ? input.createdAt : new Date().toISOString(),
     updatedAt: new Date().toISOString()
   });
+}
+
+function normalizeObscuraSettings(input) {
+  const { obscuraStealth = true, obscuraPlatform, obscuraUserAgent, obscuraGeolocation } = input;
+  if (typeof obscuraStealth !== "boolean") throw new Error("obscuraStealth must be a boolean");
+  if (obscuraPlatform != null && !["host", "windows", "macos", "linux"].includes(obscuraPlatform)) throw new Error("Invalid Obscura platform");
+  if (obscuraUserAgent != null && (typeof obscuraUserAgent !== "string" || !/^[\x20-\x7e]{1,512}$/.test(obscuraUserAgent)))
+    throw new Error("Obscura User-Agent must be a single printable ASCII header, at most 512 characters");
+  if (obscuraGeolocation != null) {
+    const { latitude, longitude } = obscuraGeolocation;
+    if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 || !Number.isFinite(longitude) || Math.abs(longitude) > 180)
+      throw new Error("Obscura location requires latitude (-90 to 90) and longitude (-180 to 180)");
+  }
+  return { obscuraStealth, obscuraPlatform: obscuraPlatform ?? undefined, obscuraUserAgent: obscuraUserAgent?.trim() || undefined,
+    obscuraGeolocation: obscuraGeolocation == null ? undefined : { latitude: obscuraGeolocation.latitude, longitude: obscuraGeolocation.longitude } };
 }
 
 export function normalizeViewport(value) {

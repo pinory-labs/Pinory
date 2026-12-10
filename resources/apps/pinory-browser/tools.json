@@ -219,8 +219,72 @@
           "type": "string",
           "enum": [
             "chrome",
-            "fingerprint"
+            "fingerprint",
+            "obscura"
           ]
+        },
+        "obscuraProfile": {
+          "enum": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            "rotate",
+            null
+          ],
+          "description": "Pin a built-in Obscura 0.2.9 profile, rotate per browser context, or use the fixed engine default (null)."
+        },
+        "obscuraStealth": {
+          "type": "boolean",
+          "description": "Use Obscura's native stealth mode (default true)."
+        },
+        "obscuraPlatform": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "host",
+            "windows",
+            "macos",
+            "linux",
+            null
+          ]
+        },
+        "obscuraUserAgent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "obscuraGeolocation": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "latitude",
+            "longitude"
+          ],
+          "properties": {
+            "latitude": {
+              "type": "number",
+              "minimum": -90,
+              "maximum": 90
+            },
+            "longitude": {
+              "type": "number",
+              "minimum": -180,
+              "maximum": 180
+            }
+          }
         },
         "profileName": {
           "type": "string"
@@ -518,7 +582,8 @@
           "type": "string",
           "enum": [
             "chrome",
-            "fingerprint"
+            "fingerprint",
+            "obscura"
           ]
         },
         "url": {
@@ -690,7 +755,7 @@
   },
   {
     "name": "browser_connect",
-    "description": "Attach to an already running local Chrome CDP endpoint.",
+    "description": "Attach to a running local CDP browser. Pass its HTTP discovery URL or the browser-level webSocketDebuggerUrl from /json/version.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -865,7 +930,8 @@
           "type": "string",
           "enum": [
             "chrome",
-            "fingerprint"
+            "fingerprint",
+            "obscura"
           ]
         },
         "headed": {

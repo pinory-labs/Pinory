@@ -5,7 +5,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
 import {
-  docsReadmeFile,
   globalAppendSystemPromptFile,
   globalSystemPromptFile,
   projectRoot,
@@ -23,7 +22,6 @@ import { findProjectNameByPath } from "./project-store.ts";
 import { agentToolPolicy } from "./agent-tool-policy.ts";
 import { agentPromptPaths } from "./agent-prompt-paths.ts";
 import { workspaceShellPolicy } from "./workspace-policy.ts";
-import { ExecutionPathContext } from "./security/execution-path-context.ts";
 import { promptFileNames } from "../shared/prompt-settings.ts";
 import { pathKey } from "./path-utils.ts";
 import { readProjectAgent } from "./project-agents.ts";
@@ -131,7 +129,6 @@ export async function createPinoryResourceOptions(options: {
     additionalPromptTemplatePaths: collectBuiltInResourcePaths(resourcePromptsDir, resourceSettings.prompts),
     additionalThemePaths: collectBuiltInResourcePaths(resourceThemesDir, resourceSettings.themes),
     ...agentSessionPrompt(resolveAgentPromptLayers(options.cwd, options.agentDir), {
-      documentation: buildDocsReadmePrompt(options.cwd),
       identity: buildAssistantIdentity(options.cwd),
       boundary: buildExecutionBoundaryPrompt(options.cwd),
     })
@@ -188,12 +185,6 @@ export function resolveAgentPromptLayers(cwd: string, agentDir: string): AgentPr
   const appendSystemPrompt = resolveConfiguredAppendSections(cwd, agentDir);
   const agentRules = buildAgentsPromptSections(cwd, agentDir);
   return { ...(systemPrompt ? { systemPrompt } : {}), appendSystemPrompt, agentRules };
-}
-
-function buildDocsReadmePrompt(cwd: string): string | undefined {
-  if (!existsSync(docsReadmeFile)) return undefined;
-  const location = new ExecutionPathContext(cwd).displayPath(docsReadmeFile);
-  return `For questions about how Pinory works, start with ${location} and follow its links to the relevant documentation.`;
 }
 
 function buildAgentsPromptSections(cwd: string, agentDir: string): string[] {

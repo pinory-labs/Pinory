@@ -92,6 +92,7 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
     }
     assert.equal(guidance.length, 4, "provide the MCP section every turn so Pi can diff it");
     assert.equal(new Set(guidance).size, 1);
+    assert.doesNotMatch(guidance[0]!, /\p{Script=Han}/u);
 
     const quick = requireTool(tools, "mcp__demo__worker__quick");
     assert.equal(quick.promptSnippet, undefined);

@@ -139,7 +139,11 @@ const migrations = [String.raw`
     memory_bytes INTEGER CHECK(memory_bytes>=67108864),
     CHECK(cpu_cores IS NOT NULL OR memory_bytes IS NOT NULL)
   ) STRICT;`, String.raw`
-  CREATE TABLE project_retirements(project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, volume TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0) STRICT;`, storageObservationSchema];
+  CREATE TABLE project_retirements(project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, volume TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0) STRICT;`, storageObservationSchema, String.raw`
+  CREATE TABLE project_browser_providers (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    package_id TEXT NOT NULL, binding TEXT NOT NULL, package_path TEXT NOT NULL
+  ) STRICT;`];
 
 /** Host metadata only. Never mount this database into a project runner. */
 export class ControlDatabase {

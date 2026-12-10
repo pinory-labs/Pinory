@@ -15,7 +15,7 @@ import { respond } from "./test-fixtures/mcp-server.mjs";
 
 for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"] as const) {
   const modern = protocolVersion === "2026-07-28";
-  const label = modern ? "SDK2 pinned" : `Pi ${protocolVersion ?? "default"}`;
+  const label = protocolVersion ?? "default";
   test(`MCP ${label} starts one worker, paginates, preserves metadata and cancels`, async () => {
     const home = mkdtempSync(join(tmpdir(), "pinory-mcp-"));
     writeProjectRuntimeSettings(home, { executionMode: "host-unrestricted", approvalMode: "off" });
@@ -24,13 +24,17 @@ for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-1
       args: [fileURLToPath(new URL("./test-fixtures/mcp-server.mjs", import.meta.url)), modern ? "modern" : "legacy", log],
       protocolVersion }, undefined, { projectDir: home });
     try {
-      assert.equal(client.backend, modern ? "sdk2" : "pi");
+      assert.equal(client.backend, "pi");
       assert.equal(client.pid, undefined);
       await client.connect();
       assert.equal(readFileSync(log, "utf8"), "start\n");
       assert.deepEqual((await client.listTools()).map(tool => tool.name), ["first", "second"]);
-      const result = await client.callTool({ name: "first", arguments: {}, _meta: { fixture: "kept" } });
-      assert.equal((result.structuredContent as Record<string, unknown>).metadata, "kept");
+      const progress: string[] = [];
+      const results = await Promise.all(["A", "B"].map(fixture => client.callTool({
+        name: "first", arguments: { requestState: "tool argument" }, _meta: { fixture },
+      }, { onprogress: () => progress.push(fixture) })));
+      assert.deepEqual(results.map(result => result.structuredContent?.metadata), ["A", "B"]);
+      assert.deepEqual(progress.sort(), ["A", "B"]);
       await assert.rejects(client.callTool({ name: "hang" }, { timeout: 40 }), isMcpTimeout);
       const abort = new AbortController();
       const pending = client.callTool({ name: "hang" }, { signal: abort.signal });
@@ -40,6 +44,14 @@ for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-1
       if (modern) {
         await assert.rejects(client.callTool({ name: "mismatch" }));
         assert.equal(readFileSync(log, "utf8").split("\n").filter(line => line === "mismatch").length, 1);
+        const uri = "fixture://item";
+        assert.equal((await client.listResources!()).resources[0]?.uri, uri);
+        assert.deepEqual((await client.readResource!({ uri })).contents, [{ uri, text: "fixture" }]);
+        let notify!: (uri: unknown) => void;
+        const updated = new Promise<unknown>(resolve => { notify = resolve; });
+        const unsubscribe = client.onNotification!(n => { if (n.method === "notifications/resources/updated") notify(n.params?.uri); });
+        const stop = await client.listen!([uri]);
+        try { assert.equal(await updated, uri); } finally { unsubscribe(); await stop(); }
       }
       assert.equal(readFileSync(log, "utf8").split("\n").filter(line => line === "start").length, 1);
       assert.equal(readFileSync(log, "utf8").split("\n").filter(line => line === "input").length, modern ? 1 : 0);
@@ -68,6 +80,7 @@ for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-1
     const client = await createMcpConnection({ transport: "streamable-http", url: `http://127.0.0.1:${port}/mcp`,
       protocolVersion }, undefined, { projectDir: home });
     try {
+      assert.equal(client.backend, modern ? "sdk2" : "pi");
       await client.connect();
       assert.deepEqual(offeredVersions, modern ? [] : [protocolVersion ?? "2025-11-25"]);
       assert.equal((await client.listTools()).length, 2);
@@ -77,6 +90,29 @@ for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-1
     } finally { await client.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
   });
 }
+
+test("pinned Pi stdio cancels an in-flight call and reaps its worker on owner close", { timeout: 20_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "pinory-mcp-close-"));
+  writeProjectRuntimeSettings(home, { executionMode: "host-unrestricted", approvalMode: "off" });
+  const log = join(home, "worker.log");
+  const client = await createMcpConnection({ transport: "stdio", protocolVersion: "2026-07-28", command: process.execPath,
+    args: [fileURLToPath(new URL("./test-fixtures/mcp-server.mjs", import.meta.url)), "modern", log] }, undefined, { projectDir: home });
+  try {
+    await client.connect();
+    const pid = client.pid;
+    assert.ok(pid);
+    let entered!: () => void;
+    const progress = new Promise<void>(resolve => { entered = resolve; }), controller = new AbortController();
+    const finished = assert.rejects(client.callTool({ name: "hang" }, { signal: controller.signal, onprogress: entered }));
+    await progress;
+    controller.abort();
+    await finished;
+    await client.callTool({ name: "first" });
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["start", "hang", "cancelled", "first"]);
+    await Promise.all([client.close(), client.close()]);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  } finally { await client.close(); await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
+});
 
 test("App stdio rejects a legacy-only service despite its modern manifest declaration", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-old-app-"));

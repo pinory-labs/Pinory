@@ -92,7 +92,7 @@ export function buildExecutionBoundaryPrompt(projectDir: string): string | undef
   return [
     "File access is limited to the current project and its authorized shares.",
     "Use paths relative to the project root (.), such as reports/result.csv or .pi/AGENTS.md. Omit the ./ prefix.",
-    "You can also read Pinory documentation, rule files, and instructions and program resources for enabled Skills. These resources grant no additional access to project data.",
+    "For enabled Skills and Pinory documentation, use the supplied execution paths. Resolve a Skill's relative references against its SKILL.md directory. These read grants do not extend access to project data.",
     "Pi file tools, Bash, Apps, plugins, and Skills use the same project files and start at the project root by default. Each new command starts with a fresh working directory. Access shared files through the file API using the stable references supplied by the host.",
     "Paths outside the project and its authorized shares are rejected. Do not use Windows drive letters or other host paths."
   ].join("\n");

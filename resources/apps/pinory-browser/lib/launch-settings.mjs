@@ -5,6 +5,7 @@ import { normalizeViewport } from "./storage.mjs";
 export function browserLaunchSettings(account, options, running, defaultHeaded) {
   const mode = options.mode ?? account?.mode ?? "chrome";
   const fingerprint = mode === "fingerprint";
+  if (mode === "obscura" && options.headed === true) throw new Error("Obscura runs headless; use the Browser panel to view it");
   const surfaces = new Set(fingerprint ? account?.disableSpoofing ?? ["canvas"] : []);
   if (fingerprint && account?.gpuMode === "real") surfaces.add("gpu");
   return {
@@ -12,14 +13,17 @@ export function browserLaunchSettings(account, options, running, defaultHeaded) 
     accountScope: account?.accountScope ?? null,
     profileName: account?.profileName ?? null,
     mode,
-    headed: options.headed ?? running?.headed ?? defaultHeaded(),
+    headed: mode === "obscura" ? false : options.headed ?? running?.headed ?? defaultHeaded(),
     viewport: normalizeViewport(options.viewport ?? running?.viewport ?? account?.viewport),
     browserPath: account?.browserPath ?? null,
     proxyServer: account?.proxyServer ?? null,
     proxyRef: account?.proxyRef ?? null,
     locale: account?.locale ?? null,
     timezone: account?.timezone ?? null,
-    fingerprintSeed: fingerprint ? account?.fingerprintSeed ?? null : null,
+    fingerprintSeed: fingerprint || mode === "obscura" ? account?.fingerprintSeed ?? null : null,
+    ...(mode === "obscura" ? { obscuraProfile: account?.obscuraProfile ?? null, obscuraStealth: account?.obscuraStealth ?? true,
+      obscuraPlatform: account?.obscuraPlatform ?? null, obscuraUserAgent: account?.obscuraUserAgent ?? null,
+      obscuraGeolocation: account?.obscuraGeolocation ?? null } : {}),
     fingerprintPlatform: fingerprint ? account?.fingerprintPlatform ?? (process.platform === "linux" ? "linux" : "windows") : null,
     hardwareConcurrency: fingerprint ? account?.hardwareConcurrency ?? null : null,
     disableSpoofing: [...surfaces].sort(),

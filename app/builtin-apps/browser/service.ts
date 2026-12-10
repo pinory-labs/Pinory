@@ -28,6 +28,8 @@ import { currentProjectAgent } from "../../core/agent-context.ts";
 import { secretBroker, SecretBrokerError } from "../../core/secret-broker.ts";
 import { registerMcpRuntime } from "../../core/mcp-runtime-registry.ts";
 import { browserTools, browserRoot } from "./plan.ts";
+import { selectedBrowserProvider } from "./provider.ts";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { packageMountTarget } from "../../core/security/sandbox/mount-identity.ts";
 import { extensionDataPath, extensionDataEnvironment, requireExtensionDataDirectory, prepareExtensionDataDirectories } from "../../../resources/extension-runtime/extension-data.ts";
 import { planExtensionDataAccess } from "../../core/extension-data-context.ts";
@@ -46,9 +48,13 @@ const shared = globalThis as typeof globalThis & { __pinoryBrowserWorkers?: Map<
 const workers = shared.__pinoryBrowserWorkers ??= new Map();
 const pluginCalls = shared.__pinoryBrowserCalls ??= new Map();
 const revocationListeners = shared.__pinoryBrowserRevocations ??= new Set();
-const receipts = shared.__pinoryBrowserReceipts ??= new Map();
+const receipts = shared.__pinoryBrowserReceipts ??= new Map<AbortController, AuthorizedExecution>();
 const subscribedBrokers = shared.__pinoryBrowserBrokers ??= new WeakSet();
 export function onBrowserRevoked(callback: (projectDir: string) => void): () => void { revocationListeners.add(callback); return () => revocationListeners.delete(callback); }
+export function hasPendingBrowserCalls(projectDir: string): boolean {
+  const prefix = pathKey(projectDir) + "\0";
+  return [...pluginCalls.keys()].some(key => key.startsWith(prefix));
+}
 
 /** One project has one owner. MCP facades release a reference; only this service stops the Worker. */
 export class BrowserWorker {
@@ -353,8 +359,18 @@ function callerChain(projectDir: string, caller: BrowserCaller): PrincipalRef[] 
   const fingerprint = createHash("sha256").update(readFileSync(file)).update(String(statSync(file).mtimeMs)).digest("hex");
   return [{ kind: "project", id: projectDir }, { kind, id: caller.extensionId, label: manifest.name, version: manifest.version, fingerprint }];
 }
-export async function authorizeBrowser(projectDir: string, operation: string, args: Record<string, unknown>, caller: BrowserCaller = {}, signal?: AbortSignal, authorizedWorkflowSource?: AuthorizedWorkflowSource, detached = false) {
+type Provider = NonNullable<ReturnType<typeof selectedBrowserProvider>>;
+export async function authorizeBrowser(projectDir: string, operation: string, args: Record<string, unknown>, caller: BrowserCaller = {}, signal?: AbortSignal, authorizedWorkflowSource?: AuthorizedWorkflowSource, detached = false, provider?: Provider) {
   const chain = callerChain(projectDir, caller);
+  if (provider && caller.extensionId) {
+    const inherited = currentSecurityContext()?.chain;
+    if (inherited?.length) {
+      const origin = chain.at(-1)!;
+      chain.splice(0, chain.length, ...inherited);
+      if (chain.at(-1)?.id === origin.id && chain.at(-1)?.kind === origin.kind) chain.pop();
+      chain.push(origin);
+    }
+  }
   const broker = getSecurityRuntime(projectDir).broker;
   if (!subscribedBrokers.has(broker)) {
     subscribedBrokers.add(broker);
@@ -363,7 +379,7 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
       if (["browser.control", "browser.*", "*"].includes(grant.capability)) for (const notify of revocationListeners) notify(projectDir);
     });
   }
-  if (operation === "workflow_resume" && typeof args.runId === "string") {
+  if (!provider && operation === "workflow_resume" && typeof args.runId === "string") {
     if (!/^[a-f0-9]{32}$/.test(args.runId)) throw new Error("无效的 Workflow 运行编号");
     const run = JSON.parse(readFileSync(join(extensionDataPath(projectDir, "pinory-browser", "app"), "workflow-runs", `${args.runId}.json`), "utf8"));
     args = { ...args, ...run.source, session: args.session ?? run.session };
@@ -376,7 +392,7 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
     }
     chain.push({ kind: "skill", id: source.skill, label: source.skill, fingerprint: source.workflowHash });
   }
-  const w = detached ? undefined : worker(projectDir);
+  const w = detached || provider ? undefined : worker(projectDir);
   const identity = w?.managed ? await w.currentRequest("pinory/identity", { session: args.session }, {}, false) : {};
   const scopedArgs = identity.session && typeof args.session === "string" ? { ...args, accountId: identity.accountId, accountScope: identity.accountScope } : args;
   let origin = identity.origin ?? "";
@@ -384,9 +400,10 @@ export async function authorizeBrowser(projectDir: string, operation: string, ar
     try { origin = new URL(args.url).origin; } catch { throw new Error("浏览器地址必须是完整有效的 URL"); }
   }
   const envKeys = Object.keys(createMcpWorkerEnvironment());
-  const authorize = caller.extensionId ? createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: caller.extensionId, extensionKind: caller.extensionKind ?? "plugin" }) : authorizeExecutionAsync;
+  const authorize = provider ? createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: provider.id, extensionKind: "app", expectedPath: provider.packagePath })
+    : caller.extensionId ? createExtensionAuthorizer({ cwd: projectDir, agentDir, extensionId: caller.extensionId, extensionKind: caller.extensionKind ?? "plugin" }) : authorizeExecutionAsync;
   return await withSecurityContext({ ...currentSecurityContext(), projectDir, chain }, () => authorize({ projectDir, capability: "browser-control", source: caller.extensionId ? caller.extensionKind ?? "plugin" : "pi",
-    operation, resourceKind: "browser", resource: `${scopedArgs.accountScope ?? "project"}/${scopedArgs.accountId ?? args.session ?? "default"}${origin ? `@${origin}` : ""}`,
+    operation, resourceKind: "browser", resource: `${provider ? `provider:${provider.id}/` : ""}${scopedArgs.accountScope ?? "project"}/${scopedArgs.accountId ?? args.session ?? "default"}${origin ? `@${origin}` : ""}`,
     sessionId: caller.sessionId, taskId: caller.taskId, chain, signal,
     ...(detached ? { background: true, waitTimeoutMs: 0 } : {}),
     constraints: { cwd: projectDir, roots: currentSecurityContext()?.constraints?.roots ?? (readProjectRuntimeSettings(projectDir).executionMode === "project-isolated" ? [projectDir] : [projectDir, agentDir, runtimeDir]), network: "allow", allowedEnvironment: envKeys,
@@ -474,6 +491,12 @@ async function callBrowser(projectDir: string, name: string, args: Record<string
   const namespace = browserSessionNamespace(caller);
   const publicSession = args.session;
   args = namespace.arguments(args);
+  const selection = selectedBrowserProvider(projectDir);
+  const provider = selection?.entry ? selection : undefined;
+  if (currentSecurityContext()?.browserProviderId) throw new Error("A browser provider cannot delegate back to itself");
+  if (provider && ["browser_install", "fingerprint_install", "workflow_resume"].includes(name)) {
+    throw new Error("This operation is not supported by the external browser provider contract v1");
+  }
   if (name === "workflow_resume" && typeof args.runId === "string" && /^[a-f0-9]{32}$/.test(args.runId)) {
     const run = JSON.parse(readFileSync(join(extensionDataPath(projectDir, "pinory-browser", "app"), "workflow-runs", `${args.runId}.json`), "utf8"));
     if (!namespace.owns(run.session)) throw new Error("该浏览器任务属于另一个 Agent 会话");
@@ -487,10 +510,29 @@ async function callBrowser(projectDir: string, name: string, args: Record<string
   let workerLease: { release(): void } | undefined;
   try {
     const workflowSource = name === "workflow_skill_inspect" ? undefined : await resolveBrowserWorkflowSource(projectDir, name, args);
-    let authorization = await authorizeBrowser(projectDir, name, args, caller, signal, workflowSource);
+    let authorization = await authorizeBrowser(projectDir, name, args, caller, signal, workflowSource, false, provider);
     assertAccountMutation(projectDir, name, args, authorization.result.snapshot.effectiveConstraints);
     assertBrowserInstallation(projectDir, name, authorization.result.snapshot.effectiveConstraints);
     const sourceForWorker = workflowSource ?? await resolveBrowserWorkflowSource(projectDir, name, args);
+    if (provider?.entry) {
+      receipts.set(controller, authorization);
+      signal.throwIfAborted();
+      if (selectedBrowserProvider(projectDir)?.binding !== provider.binding) throw new Error("Browser provider changed before dispatch");
+      const limits = authorization.result.snapshot.effectiveConstraints;
+      const deadline = Math.min(options.maxTotalTimeout ?? options.timeout ?? (name === "workflow_replay" ? 3660000 : 120000), limits.timeoutMs ?? 3660000);
+      const context = { ...currentSecurityContext(), projectDir, chain: authorization.request.principal.chain, constraints: limits,
+        browserProviderId: provider.id, appConnectionId: undefined, extensionCallId: undefined,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(deadline)]) };
+      const { callExtensionModuleJson } = await import("../../core/extension-module-host.ts");
+      const operation = { projectDir, extensionId: provider.id, extensionKind: "app" as const, packagePath: provider.packagePath,
+        entry: provider.entry, handler: "callBrowser", mode: "json" as const, context, boundary: { dataScopes: ["project" as const] } };
+      const result = await withSecurityContext(context, () => callExtensionModuleJson(operation,
+        { version: 1, name, arguments: args, ...(sourceForWorker && { workflowSource: sourceForWorker }) }, () => {
+          if (selectedBrowserProvider(projectDir)?.binding !== provider.binding) throw new Error("Browser provider changed before dispatch");
+          if (caller.extensionId) callerChain(projectDir, caller);
+        }));
+      return publicBrowserResult(CallToolResultSchema.parse(result), typeof publicSession === "string" ? new Map([[String(args.session), publicSession]]) : new Map());
+    }
     if (name === "fingerprint_install" || name === "browser_install") {
       if (args.confirm !== true) throw new Error("安装浏览器需要 confirm=true");
       const directories = ["browsers", "downloads/pinory-browser"];
@@ -562,6 +604,8 @@ export const browserStreams = {
 };
 export async function revokeBrowserPlugin(projectDir: string, pluginId: string, kind: "app" | "plugin" = "plugin"): Promise<void> {
   for (const controller of pluginCalls.get(`${pathKey(projectDir)}\0${kind}\0${pluginId}`) ?? []) controller.abort();
+  for (const [controller, receipt] of receipts) if (pathKey(receipt.request.principal.projectPath ?? "") === pathKey(projectDir)
+    && receipt.request.principal.chain.some(p => p.kind === kind && p.id === pluginId)) controller.abort();
   const runtime = getSecurityRuntime(projectDir);
   runtime.approvals.cancelWhere(r => r.principal.chain.some(p => p.kind === kind && p.id === pluginId));
   for (const grant of runtime.broker.listGrants()) if (grant.owner?.kind === kind && grant.owner.id === pluginId) runtime.broker.revokeGrant(grant.id, "扩展已停用或卸载");

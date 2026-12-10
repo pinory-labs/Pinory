@@ -7,8 +7,8 @@ import { writeJsonAtomic } from "./json-file.ts";
 
 export const displayIndexFile = ".pinory-display.json";
 const maxIndexBytes = 256 * 1024;
-type DisplayIndex = { package: DisplayLocales; apps: Record<string, DisplayLocales>; settings: Record<string, Record<string, SettingText>> };
-type Manifest = { name?: unknown; description?: unknown; displayLocales?: unknown; uiHints?:Record<string,ExtensionConfigHint>; apps?: { id: string; label?: unknown; displayLocales?: unknown }[] };
+type DisplayIndex = { package: DisplayLocales; apps: Record<string, DisplayLocales>; settings: Record<string, Record<string, SettingText>>; tools?: Record<string, DisplayLocales> };
+type Manifest = { name?: unknown; description?: unknown; displayLocales?: unknown; mcp?: { servers?: Record<string, unknown> }; uiHints?:Record<string,ExtensionConfigHint>; apps?: { id: string; label?: unknown; displayLocales?: unknown }[] };
 const dictionary = <T>(): Record<string, T> => Object.create(null);
 
 /** Authoring, install and publication only. No UI request opens pinory-locales/. */
@@ -48,6 +48,10 @@ export function compileDisplayCatalog(root: string, manifest: Manifest): Display
           if (!Object.hasOwn(manifest.uiHints ?? {}, path)) throw new Error(`Unknown setting: ${path}`);
           (index.settings[path] ??= dictionary())[tag] = labels;
         }
+        for (const [id, name] of Object.entries(display.tools ?? {})) {
+          if (!Object.hasOwn(manifest.mcp?.servers ?? {}, id.split("/")[0]!)) throw new Error(`Unknown MCP server for tool: ${id}`);
+          ((index.tools ??= dictionary())[id] ??= dictionary())[tag] = { name };
+        }
       } catch (cause) { throw new Error(`pinory-locales/${entry.name}: ${(cause as Error).message}`, { cause }); }
     }
   } finally { handle.closeSync(); }
@@ -59,7 +63,7 @@ export function prepareDisplayCatalog(root: string, manifest: Manifest, output =
   const index = compileDisplayCatalog(root, manifest);
   const file = join(output, displayIndexFile), existing = lstatSync(file, { throwIfNoEntry: false });
   if (existing && !existing.isFile()) throw new Error("Invalid locale index file");
-  if (![index.package,index.apps,index.settings].some(group => Object.keys(group).length)) {
+  if (!Object.values(index).some(group => Object.keys(group).length)) {
     if (existing) unlinkSync(file);
   } else if (!existing || existing.size > maxIndexBytes || readFileSync(file, "utf8") !== JSON.stringify(index) + "\n") {
     writeJsonAtomic(file, index, { compact: true });

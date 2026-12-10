@@ -149,7 +149,7 @@ function sanitizeBrowserRuntime(value) {
   return {
     platform: ["win32", "linux", "darwin"].includes(value.platform) ? value.platform : "unknown",
     ...(typeof value.version === "string" && /^\d+\.\d+\.\d+\.\d+$/.test(value.version) ? { version: value.version } : {}),
-    ...(["fingerprint", "chrome", "attached"].includes(value.mode) ? { mode: value.mode } : {}),
+    ...(["fingerprint", "chrome", "obscura", "attached"].includes(value.mode) ? { mode: value.mode } : {}),
     ...(typeof value.processAlive === "boolean" ? { processAlive: value.processAlive } : {}),
     ...(issue?.id === "fingerprint-150-canvas-readback" ? { knownIssue: {
       id: issue.id, message: "当前指纹内核存在 Canvas 像素读取崩溃的上游缺陷；此提示不代替本次崩溃的原生诊断。",
@@ -161,6 +161,7 @@ function sanitizeBrowserRuntime(value) {
 function sanitizeLaunchDifferences(value) {
   const fields = new Set(["accountId", "accountScope", "profileName", "mode", "headed", "viewport", "browserPath", "proxyServer", "proxyRef", "locale", "timezone", "fingerprintSeed", "fingerprintPlatform", "hardwareConcurrency", "disableSpoofing", "allowedDomains", "interactionMode"]);
   const visible = new Set(["mode", "locale", "timezone", "fingerprintPlatform", "interactionMode"]);
+  for (const field of ["obscuraProfile", "obscuraStealth", "obscuraPlatform", "obscuraUserAgent", "obscuraGeolocation"]) fields.add(field);
   const cleanValue = (field, item) => {
     if (field === "headed") return typeof item === "boolean" ? item : null;
     if (field === "hardwareConcurrency") return Number.isInteger(item) && item > 0 && item <= 256 ? item : null;
@@ -258,6 +259,7 @@ function failureSuggestion(report) {
   if (report.code === "BROWSER_ACCOUNT_NOT_CONFIGURED") return "当前查找范围内未找到指定账号，浏览器尚未启动。这是账号登记查找失败，不是浏览器进程故障。显式 accountScope 只查指定层，不代表执行模式；先核对任务原定参数，不自动切换范围、创建账号或重放业务。";
   if (report.code === "BROWSER_PAGE_CRASHED") return "当前页面的渲染进程已崩溃；账号数据仍保留。确认业务执行情况后，可明确导航或新开标签页尝试恢复。若新页面也无法响应，应先停止受影响的浏览器任务，再处理共享浏览器环境。不会自动刷新、重新登录、重放业务动作或重启其他会话共用的浏览器。";
   if (report.code === "BROWSER_PAGE_EVALUATION_FAILED") return "浏览器已响应，但页面脚本执行时报错；这不是定位器未命中。先查看当前页面和事件，确认站点页面自身的状态后，再决定是否继续。";
+  if (report.networkCode === "DNS_ADDRESS_BLOCKED") return "浏览器已响应，但 DNS 返回的地址被浏览器安全策略拒绝。请在浏览器所在环境检查该公网域名的解析；不需要重连 CDP 或重跑业务。";
   if (["CDP_CONNECTION_FAILED", "CDP_CONNECTION_CLOSED", "CDP_SEND_FAILED", "CDP_PROTOCOL_ERROR"].includes(report.code)) return "Pinory 与浏览器页面之间的 CDP 连接失败；这是浏览器运行故障，不是定位器未命中。查看页面和浏览器会话状态；若先前工作流含有写入步骤，确认页面结果后再决定是否重放。";
   if (["CDP_HTTP_REQUEST_FAILED", "CDP_HTTP_STATUS", "CDP_HTTP_INVALID_JSON"].includes(report.code)) return "Pinory 无法读取浏览器的 CDP 页面列表；这是浏览器连接问题，不是定位器未命中。检查浏览器会话和事件。若先前工作流含有写入步骤，确认页面结果后再决定是否重放。";
   if (report.code === "LOCATOR_NOT_UNIQUE") return "工作流定位器没有得到唯一可见目标。检查页面是否完成加载、是否有重复元素，或更新该步骤的定位器。";

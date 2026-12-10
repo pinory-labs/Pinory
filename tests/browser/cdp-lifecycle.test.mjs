@@ -50,6 +50,29 @@ test('concurrent CDP connects share one opening socket', async t => {
   assert.equal(ControlledSocket.instances.length, 1);
 });
 
+test('navigation distinguishes a DNS policy refusal without echoing sensitive remote error text', async t => {
+  const c = setup(t);
+  const socket = await open(c);
+  for (const [method, detail, blocked] of [
+    ['Page.navigate', "SSRF blocked: 'example.test' resolves to forbidden address 198.18.0.1", true],
+    ['Page.navigate', 'ordinary rejection', false],
+    ['Runtime.evaluate', "SSRF blocked: 'example.test' resolves to forbidden address 198.18.0.1", false],
+  ]) {
+    const checked = assert.rejects(c.send(method, {}, 500), error => {
+      assert.equal(error.code, 'CDP_PROTOCOL_ERROR');
+      assert.equal(error.networkCode, blocked ? 'DNS_ADDRESS_BLOCKED' : undefined);
+      assert.equal(error.message.includes('DNS'), blocked);
+      assert.doesNotMatch(error.message, /example\.test|sample-secret/);
+      return true;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    socket.emit('message', { data: JSON.stringify({ id: socket.sent.at(-1).id,
+      error: { code: -32000, message: `Request blocked: https://example.test/?token=sample-secret: ${detail}` } }) });
+    await checked;
+  }
+  assert.equal(socket.sent.length, 3);
+});
+
 test('page target discovery retries transient CDP HTTP connection failures', async t => {
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async () => {

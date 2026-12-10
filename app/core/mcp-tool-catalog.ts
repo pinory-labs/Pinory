@@ -52,9 +52,9 @@ export class McpToolCatalog {
       const sections = event.systemPromptOptions?.sections;
       if (!sections || !(this.tools.size || this.pending.size || diagnostic)) return;
       const discovery = this.registered.has(deferredToolSearchName)
-        ? "未提供的能力先用 pinory_search_tools 按本地工具名或能力搜索，再使用返回的准确全名调用。"
-        : "请使用本轮工具列表中的准确名称。";
-      sections.pinory_mcp = `扩展工具以本轮工具列表为准。历史会话和 Skill 中的名称不能代替当前注册名；${discovery}Tool not found 表示该名称不可调用，不表示浏览器或 MCP 服务断开；不要反复调用同一失效名称。${diagnostic}`;
+        ? `If a tool is missing, use ${deferredToolSearchName} to search by local tool name or capability, then call the exact full name returned.`
+        : "Call tools by the exact names listed for this turn.";
+      sections.pinory_mcp = `Use the extension tool list for this turn. Names in earlier messages or Skills do not override registered names. ${discovery} "Tool not found" means the name is not callable, not that the browser or MCP service is disconnected. Do not retry the same unavailable name.${diagnostic}`;
     });
     pi.on("context", event => {
       for (let index = event.messages.length - 1; index >= 0; index -= 1) {

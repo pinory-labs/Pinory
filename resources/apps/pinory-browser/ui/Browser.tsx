@@ -1,5 +1,6 @@
 import { text } from "./language";
 import { X } from "lucide-react";
+import type { ReactNode } from "react";
 import {
 observable,
 observableRef,
@@ -12,13 +13,19 @@ useAppController
 } from "../../../extension-runtime/react-controller";
 import "./Browser.css";
 import { BrowserDisplayConnection } from "./display-connection.mjs";
-import { detectClientEnvironment } from "./client-environment.mjs";
+import { detectClientEnvironment, matchObscuraProfile, obscuraProfiles } from "./client-environment.mjs";
 import { browserRequest,browserTool,screenWsUrl,withBrowserLoading } from "./client.ts";
 
 type Props = {
   projectId: string;
   active?: boolean;
 } & {};
+function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
+  return <section className="browser-settings-group">
+    <h3>{title}</h3>
+    <div className="browser-settings-fields">{children}</div>
+  </section>;
+}
 export default function Browser(input: Props) {
   const controller = useAppController(createBrowserController, {
     ...{},
@@ -28,6 +35,10 @@ export default function Browser(input: Props) {
   return controller && <Observer>{controller.render}</Observer>;
 }
 function createBrowserController(props: Props) {
+  const selectionKey = () => `pinory-browser:manual-account:${props.projectId}`;
+  function selectedAccountKey() {
+    try { return sessionStorage.getItem(selectionKey()) ?? ""; } catch { return ""; }
+  }
   const mounts: Array<() => unknown> = [],
     disposers: Array<() => void> = [];
   const ui = observable(
@@ -45,9 +56,11 @@ function createBrowserController(props: Props) {
       composing: false,
       lifecycle: "" as "" | "open_manual" | "exit_manual",
       settings: false,
+      settingsError: "",
       accounts: [] as any[],
       accountId: "default",
-      accountKey: "project:default",
+      accountKey: selectedAccountKey() || "project:default",
+      manualAccountKey: selectedAccountKey(),
       accountScope: "project",
       newAccount: false,
       timezone: "",
@@ -55,6 +68,13 @@ function createBrowserController(props: Props) {
       viewportWidth: 1920,
       viewportHeight: 1080,
       fingerprintPlatform: "",
+      obscuraProfile: "",
+      obscuraStealth: true,
+      obscuraPlatform: "",
+      obscuraUserAgent: "",
+      obscuraLatitude: "",
+      obscuraLongitude: "",
+      appliedDraft: "",
       hardwareConcurrency: "",
       gpuMode: "seed",
       canvasMode: "real",
@@ -64,6 +84,7 @@ function createBrowserController(props: Props) {
       mode: "fingerprint",
       seed: "",
       browserPath: "",
+      proxyServer: "",
       environment: null as any,
       installing: false,
       installStatus: null as { reused: boolean; version?: string } | null,
@@ -192,7 +213,9 @@ function createBrowserController(props: Props) {
       return;
     }
     ui.addressEditing = false;
-    void run(derived.enteringAddress ? "open_manual" : "navigate", { url: url.href });
+    const [accountScope, accountId] = ui.manualAccountKey.split(":");
+    void run(derived.enteringAddress ? "open_manual" : "navigate", { url: url.href,
+      ...(derived.enteringAddress && accountId ? { accountScope, accountId } : {}) });
   }
   async function connect() {
     if (!props.projectId || disposed || ui.connecting) return;
@@ -360,6 +383,7 @@ function createBrowserController(props: Props) {
     }
     clearTimeout(timer);
     ui.settingsLoading = true;
+    ui.settingsError = "";
     ui.error = "";
     try {
       await loadAccounts();
@@ -370,7 +394,7 @@ function createBrowserController(props: Props) {
       }
       chooseAccount();
     } catch (e) {
-      ui.error = String(e);
+      ui.settingsError = e instanceof Error ? e.message : String(e);
     } finally {
       ui.settingsLoading = false;
     }
@@ -390,6 +414,7 @@ function createBrowserController(props: Props) {
     return ui.accountScope !== "global" || ui.environment?.accountCapabilities?.globalWritable === true;
   }
   function chooseAccount() {
+    ui.settingsError = "";
     const account = currentAccount();
     ui.accountId = account?.id ?? "default";
     ui.accountScope = account?.accountScope ?? "project";
@@ -399,16 +424,24 @@ function createBrowserController(props: Props) {
         ? ""
         : String(account.fingerprintSeed);
     ui.browserPath = account?.browserPath ?? "";
+    ui.proxyServer = account?.proxyServer ?? "";
     ui.timezone = account?.timezone ?? "";
     ui.locale = account?.locale ?? "zh-CN";
     ui.viewportWidth = account?.viewport?.width ?? 1920;
     ui.viewportHeight = account?.viewport?.height ?? 1080;
     ui.fingerprintPlatform = account?.fingerprintPlatform ?? "";
+    ui.obscuraProfile = String(account?.obscuraProfile ?? "");
+    ui.obscuraStealth = account?.obscuraStealth ?? true;
+    ui.obscuraPlatform = account?.obscuraPlatform ?? "";
+    ui.obscuraUserAgent = account?.obscuraUserAgent ?? "";
+    ui.obscuraLatitude = String(account?.obscuraGeolocation?.latitude ?? "");
+    ui.obscuraLongitude = String(account?.obscuraGeolocation?.longitude ?? "");
     ui.hardwareConcurrency = account?.hardwareConcurrency === undefined ? "" : String(account.hardwareConcurrency);
     ui.gpuMode = account?.gpuMode === "real" || account?.disableSpoofing?.includes("gpu") ? "real" : "seed";
     ui.canvasMode = account?.disableSpoofing === undefined || account.disableSpoofing.includes("canvas") ? "real" : "seed";
     ui.fingerprintReference = account?.fingerprintReference ?? null;
     ui.detected = null;
+    ui.appliedDraft = "";
     ui.installStatus = null;
   }
   function createAccount() {
@@ -419,9 +452,15 @@ function createBrowserController(props: Props) {
   function applyDetected() {
     if (!accountWritable() || !ui.detected) return;
     ui.timezone = ui.detected.timezone;
-    ui.locale = ui.detected.locale;
     ui.viewportWidth = ui.detected.viewport.width;
     ui.viewportHeight = ui.detected.viewport.height;
+    if (ui.mode === "obscura") {
+      const profile = matchObscuraProfile(ui.detected);
+      if (profile) ui.obscuraProfile = String(profile.id);
+      ui.appliedDraft = profile ? text("obscuraDraftApplied", { profile: profile.label }) : text("obscuraDraftPartial");
+      return;
+    }
+    ui.locale = ui.detected.locale;
     if (ui.detected.fingerprintPlatform) ui.fingerprintPlatform = ui.detected.fingerprintPlatform;
     if (Number.isInteger(ui.detected.cores) && ui.detected.cores >= 1 && ui.detected.cores <= 256) ui.hardwareConcurrency = String(ui.detected.cores);
     ui.fingerprintReference = { platform: ui.detected.platform, capturedAt: new Date().toISOString(),
@@ -430,9 +469,11 @@ function createBrowserController(props: Props) {
   async function save() {
     if (!accountWritable() || ui.busy) return;
     ui.busy = true;
+    ui.settingsError = "";
     try {
       if (ui.newAccount && ui.accounts.some(a => a.id === ui.accountId && a.accountScope === ui.accountScope)) throw new Error(text("duplicateAccount"));
       const current = currentAccount() ?? {};
+      if (ui.mode === "obscura" && Boolean(ui.obscuraLatitude) !== Boolean(ui.obscuraLongitude)) throw new Error(text("obscuraCoordinatePair"));
       const allowed = [
         "profileName",
         "timezone",
@@ -453,25 +494,31 @@ function createBrowserController(props: Props) {
         accountId: ui.accountId,
         accountScope: ui.accountScope,
         mode: ui.mode,
-        ...(ui.mode === "fingerprint" && ui.seed.trim() !== ""
+        ...(ui.mode !== "chrome" && ui.seed.trim() !== ""
           ? { fingerprintSeed: Number(ui.seed) }
           : {}),
+        ...(ui.mode === "obscura" ? { obscuraProfile: ui.obscuraProfile === "" ? null : ui.obscuraProfile === "rotate" ? "rotate" : Number(ui.obscuraProfile),
+          obscuraStealth: ui.obscuraStealth, obscuraPlatform: ui.obscuraPlatform || null, obscuraUserAgent: ui.obscuraUserAgent.trim() || null,
+          obscuraGeolocation: ui.obscuraLatitude === "" ? null : { latitude: Number(ui.obscuraLatitude), longitude: Number(ui.obscuraLongitude) },
+          ...(!current.proxyRef ? { proxyServer: ui.proxyServer.trim() } : {}) } : {}),
         browserPath: ui.browserPath,
         timezone: ui.timezone,
         locale: ui.locale,
         viewport: { width: ui.viewportWidth, height: ui.viewportHeight },
-        fingerprintPlatform: ui.fingerprintPlatform || null,
+        ...(ui.mode !== "obscura" ? { fingerprintPlatform: ui.fingerprintPlatform || null,
         hardwareConcurrency: ui.hardwareConcurrency.trim() === "" ? null : Number(ui.hardwareConcurrency),
         gpuMode: ui.gpuMode,
         disableSpoofing: [...(current.disableSpoofing ?? []).filter((surface: string) => !["gpu", "canvas"].includes(surface)),
           ...(ui.canvasMode === "real" ? ["canvas"] : [])],
-        fingerprintReference: ui.fingerprintReference,
+        fingerprintReference: ui.fingerprintReference } : {}),
         confirm: true,
       });
+      ui.accountKey = ui.manualAccountKey = `${ui.accountScope}:${ui.accountId}`;
+      try { sessionStorage.setItem(selectionKey(), ui.manualAccountKey); } catch { /* Sandboxed clients can still use the in-memory selection. */ }
       ui.settings = false;
       ui.error = "";
     } catch (e) {
-      ui.error = String(e);
+      ui.settingsError = e instanceof Error ? e.message : String(e);
     } finally {
       ui.busy = false;
     }
@@ -479,7 +526,7 @@ function createBrowserController(props: Props) {
   async function install() {
     if (ui.environment?.runtimeCapabilities?.canInstall !== true || ui.installing) return;
     ui.installing = true;
-    ui.error = "";
+    ui.settingsError = "";
     ui.installStatus = null;
     try {
       const result = await browserTool(
@@ -493,7 +540,7 @@ function createBrowserController(props: Props) {
       );
       ui.installStatus = { reused: result.reused, version: result.version };
     } catch (e) {
-      ui.error = String(e);
+      ui.settingsError = e instanceof Error ? e.message : String(e);
     } finally {
       ui.installing = false;
     }
@@ -734,6 +781,7 @@ function createBrowserController(props: Props) {
           {ui.settings ? (
             <div className={appClasses("browser-screen-settings")}>
               {ui.settingsLoading ? <p role="status">{text("loadingAccounts")}</p> : null}
+              <SettingsGroup title={text("accountSettings")}>
               <div className="browser-screen-account-picker">
                 <label>{text("account")}
                   <select value={ui.newAccount ? "new" : ui.accountKey} disabled={ui.settingsLoading || ui.busy}
@@ -750,7 +798,7 @@ function createBrowserController(props: Props) {
                 </label>
                 <button disabled={ui.settingsLoading || ui.busy} onClick={createAccount}>{text("create")}</button>
               </div>
-              {ui.newAccount ? <div className="browser-screen-account-picker">
+              {ui.newAccount ? <div className="browser-settings-pair">
                 <label>{text("accountName")}<input value={ui.accountId} maxLength={64} placeholder={text("accountNameHint")}
                   onChange={event => { ui.accountId = event.currentTarget.value; }} /></label>
                 <label>{text("accountStorage")}<select value={ui.accountScope} onChange={event => { ui.accountScope = event.currentTarget.value; }}>
@@ -759,7 +807,9 @@ function createBrowserController(props: Props) {
                 </select></label>
               </div> : null}
               {!accountWritable() ? <p>{text("sharedAccountReadOnly")}</p> : null}
+              </SettingsGroup>
               <fieldset disabled={!accountWritable() || ui.settingsLoading || ui.busy || ui.installing}>
+              <SettingsGroup title={text("browser")}>
               <label>
                 {text("browserChoice")}
                 <select
@@ -767,6 +817,8 @@ function createBrowserController(props: Props) {
                   onChange={(event) => {
                     (() => {
                       ui.mode = event.currentTarget.value as typeof ui.mode;
+                      ui.appliedDraft = "";
+                      ui.browserPath = currentAccount()?.mode === ui.mode ? currentAccount()?.browserPath ?? "" : "";
                       ui.installStatus = null;
                     })();
                   }}
@@ -775,9 +827,17 @@ function createBrowserController(props: Props) {
                     {text("fingerprintBrowser")}
                   </option>
                   <option value="chrome">{text("standardBrowser")}</option>
+                  <option value="obscura">Obscura</option>
                 </select>
               </label>
-              {ui.mode === "fingerprint" ? (
+              <label className="browser-settings-wide">
+                {text("browserPath")}
+                <input value={ui.browserPath ?? ""}
+                  placeholder={ui.mode === "obscura" ? "obscura / obscura.exe" : text("browserPathHint")}
+                  onChange={event => { ui.browserPath = event.currentTarget.value; }} />
+              </label>
+              </SettingsGroup>
+              {ui.mode !== "chrome" ? <SettingsGroup title={text("deviceIdentity")}>
                 <label>
                   {text("fingerprintSeed")}
                   <input
@@ -791,8 +851,21 @@ function createBrowserController(props: Props) {
                     }}
                   />
                 </label>
-              ) : null}
-              {ui.mode === "fingerprint" ? <div className="browser-screen-account-picker">
+              {ui.mode === "obscura" ? <>
+                <label>{text("obscuraProfile")}
+                <select value={ui.obscuraProfile} onChange={event => { ui.obscuraProfile = event.currentTarget.value; }}>
+                  <option value="">{text("obscuraDefault")}</option>
+                  <option value="rotate">{text("obscuraRotate")}</option>
+                  {obscuraProfiles.map(profile => <option key={profile.id} value={profile.id}>{profile.label}</option>)}
+                </select></label>
+                <label>{text("obscuraPlatform")}<select value={ui.obscuraPlatform} onChange={event => { ui.obscuraPlatform = event.currentTarget.value; }}>
+                  <option value="">{text("obscuraDefault")}</option><option value="host">{text("runtimeEnvironment")}</option>
+                  <option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option>
+                </select></label>
+                <label className="browser-settings-toggle"><input type="checkbox" checked={ui.obscuraStealth} onChange={event => { ui.obscuraStealth = event.currentTarget.checked; }} />{text("obscuraStealth")}</label>
+                <label className="browser-settings-wide">User-Agent<input value={ui.obscuraUserAgent} maxLength={512} placeholder={text("obscuraDefault")} onChange={event => { ui.obscuraUserAgent = event.currentTarget.value; }} /></label>
+              </> : null}
+              {ui.mode === "fingerprint" ? <div className="browser-settings-pair">
                 <label>{text("fingerprintPlatform")}<select value={ui.fingerprintPlatform} onChange={event => { ui.fingerprintPlatform = event.currentTarget.value; }}>
                   <option value="">{text("runtimeEnvironment")}</option><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option>
                 </select></label>
@@ -800,7 +873,7 @@ function createBrowserController(props: Props) {
                   onChange={event => { ui.hardwareConcurrency = event.currentTarget.value; }} /></label>
               </div> : null}
               {ui.mode === "fingerprint" ? <>
-                <div className="browser-screen-account-picker">
+                <div className="browser-settings-pair">
                   <label>GPU / WebGL<select aria-label="GPU / WebGL" value={ui.gpuMode} onChange={event => { ui.gpuMode = event.currentTarget.value; }}>
                     <option value="seed">{text("useFixedSeed")}</option><option value="real">{text("useRuntimeValues")}</option>
                   </select></label>
@@ -814,32 +887,27 @@ function createBrowserController(props: Props) {
                 {ui.canvasMode === "seed" ? <p id="browser-canvas-risk" className="browser-screen-risk-note" role="note">{text("canvasRisk")}</p> : null}
                 {ui.fingerprintReference ? <p>{text("deviceReference", { platform: ui.fingerprintReference.platform || text("unknownDevice"), gpu: ui.fingerprintReference.webgl?.renderer || text("notAvailable"), canvas: ui.fingerprintReference.canvas?.hash || text("notAvailable") })}</p> : null}
               </> : null}
-              <label>
-                {text("browserPath")}
-                <input
-                  value={ui.browserPath ?? ""}
-                  placeholder={text("browserPathHint")}
-                  onChange={(event) => {
-                    (() => {
-                      ui.browserPath = event.currentTarget
-                        .value as typeof ui.browserPath;
-                    })();
-                  }}
-                />
-              </label>
-              <div className="browser-screen-account-picker">
-                <label>{text("browserLanguage")}<input value={ui.locale} onChange={event => { ui.locale = event.currentTarget.value; }} /></label>
+              </SettingsGroup> : null}
+              <SettingsGroup title={text("regionNetwork")}>
+              {ui.mode === "obscura" && !currentAccount()?.proxyRef ? <label className="browser-settings-wide">{text("accountProxy")}
+                <input value={ui.proxyServer} placeholder="http://host:port" onChange={event => { ui.proxyServer = event.currentTarget.value; }} />
+              </label> : null}
+                {ui.mode !== "obscura" ? <label>{text("browserLanguage")}<input value={ui.locale} onChange={event => { ui.locale = event.currentTarget.value; }} /></label> : null}
                 <label>{text("timeZone")}<input value={ui.timezone} placeholder="Asia/Shanghai" onChange={event => { ui.timezone = event.currentTarget.value; }} /></label>
-              </div>
-              <div className="browser-screen-account-picker">
+                {ui.mode === "obscura" ? <div className="browser-settings-pair">
+                  <label>{text("obscuraLatitude")}<input type="number" min={-90} max={90} step="any" value={ui.obscuraLatitude} onChange={event => { ui.obscuraLatitude = event.currentTarget.value; }} /></label>
+                  <label>{text("obscuraLongitude")}<input type="number" min={-180} max={180} step="any" value={ui.obscuraLongitude} onChange={event => { ui.obscuraLongitude = event.currentTarget.value; }} /></label>
+                </div> : null}
+              </SettingsGroup>
+              <SettingsGroup title={text("windowSize")}>
                 <label>{text("windowWidth")}<input type="number" min={320} max={7680} value={ui.viewportWidth}
                   onChange={event => { ui.viewportWidth = Number(event.currentTarget.value); }} /></label>
                 <label>{text("windowHeight")}<input type="number" min={240} max={4320} value={ui.viewportHeight}
                   onChange={event => { ui.viewportHeight = Number(event.currentTarget.value); }} /></label>
-              </div>
+              </SettingsGroup>
               </fieldset>
               <div className="browser-screen-environment">
-                <button disabled={ui.settingsLoading} onClick={() => { ui.detected = detectClientEnvironment(); }}>{text("detectBrowserEnvironment")}</button>
+                <button disabled={ui.settingsLoading} onClick={() => { ui.detected = detectClientEnvironment(); ui.appliedDraft = ""; }}>{text("detectBrowserEnvironment")}</button>
                 {ui.detected ? <>
                   <dl>
                     <dt>{text("currentDevice")}</dt><dd>{text("detectedDevice", { platform: ui.detected.platform || text("unknown"), cores: ui.detected.cores ?? "?", memory: ui.detected.memoryGiB ? `${ui.detected.memoryGiB} GiB` : text("memoryUnavailable") })}</dd>
@@ -849,37 +917,39 @@ function createBrowserController(props: Props) {
                     <dt>GPU / WebGL</dt><dd>{ui.detected.rendering.webgl?.renderer || text("browserDataUnavailable")}</dd>
                     <dt>{text("canvasSample")}</dt><dd>{ui.detected.rendering.canvas?.hash || text("browserDataUnavailable")}</dd>
                   </dl>
-                  <p>{text("detectedReuseHint")}</p>
+                  <p>{text(ui.mode === "obscura" ? "obscuraDetectedReuseHint" : "detectedReuseHint")}</p>
                   <button disabled={!accountWritable() || ui.busy || ui.installing} onClick={applyDetected}>{text("applyToAccountDraft")}</button>
+                  {ui.appliedDraft ? <p role="status">{ui.appliedDraft}</p> : null}
                 </> : <p>{text("detectOnDemandHint")}</p>}
               </div>
               <p>{text("accountChangesHint")}</p>
               {ui.environment ? <p role="status">
                 {text("runtimeStatus", { platform: `${ui.environment.platform}-${ui.environment.arch}`, status:
-                  ui.browserPath.trim() ? text("customPathStatus") : (ui.mode === "fingerprint" ? ui.environment.fingerprintChromium : ui.environment.chrome)?.available
+                  ui.browserPath.trim() ? text("customPathStatus") : (ui.mode === "fingerprint" ? ui.environment.fingerprintChromium : ui.environment[ui.mode])?.available
                     ? text("browserReady", { v1: String(ui.mode === "fingerprint" ? ` · ${ui.environment.fingerprintChromium.version}` : "") })
                     : ui.environment.fingerprintChromium?.status === "unusable-installation" && ui.mode === "fingerprint"
                       ? text("unusableBrowser")
                       : text("missingBrowser")
                 })}
               </p> : null}
-              {ui.environment ? <p>
+              {ui.environment && ui.mode !== "obscura" ? <p>
                 {ui.mode === "fingerprint"
                   ? text("fingerprintVersion", { v1: String(ui.environment.fingerprintChromium?.availableVersion ?? text("unsupportedPlatform")) })
                   : text("standardBrowserRelease", { v1: String(ui.environment.managedChromium?.browserVersion ? text("installedVersion", { version: ui.environment.managedChromium.browserVersion }) : "") })}
                 {ui.environment.runtimeCapabilities?.canInstall !== true ? ` ${ui.environment.runtimeCapabilities?.reason ?? text("browserInstallForbidden")}` : ` ${text(ui.mode === "fingerprint" ? "fingerprintUpdateHint" : "browserUpdateHint")}`}
               </p> : null}
               <div className="browser-screen-account-actions">
-                <button disabled={ui.environment?.runtimeCapabilities?.canInstall !== true || ui.installing || ui.busy || ui.settingsLoading || Boolean(ui.browserPath.trim()) || (ui.mode === "fingerprint" ? ui.environment?.fingerprintChromium?.status === "unsupported-platform" || ui.environment?.fingerprintChromium?.available : ui.environment?.managedChromium?.supported === false)}
+                {ui.mode !== "obscura" ? <button disabled={ui.environment?.runtimeCapabilities?.canInstall !== true || ui.installing || ui.busy || ui.settingsLoading || Boolean(ui.browserPath.trim()) || (ui.mode === "fingerprint" ? ui.environment?.fingerprintChromium?.status === "unsupported-platform" || ui.environment?.fingerprintChromium?.available : ui.environment?.managedChromium?.supported === false)}
                   onClick={() => { void install(); }}>
                   {ui.installing ? text("installing") : ui.mode === "chrome"
                     ? ui.environment?.managedChromium?.available ? text("checkForUpdate") : text("installStableBrowser")
                     : ui.environment?.fingerprintChromium?.available ? text("requiredVersionInstalled")
                       : ui.environment?.fingerprintChromium?.checked?.some((item: any) => item.versions?.length) ? text("updateToRequiredVersion") : text("installRequiredBrowser")}
-                </button>
+                </button> : null}
                 <button disabled={ui.busy || ui.installing || ui.settingsLoading || !accountWritable() || !ui.accountId.trim()}
                   onClick={() => { void save(); }}>{text("save")}</button>
               </div>
+              {ui.settingsError ? <div role="alert" className={appClasses("browser-screen-error")}>{ui.settingsError}</div> : null}
               {ui.installStatus ? <p role="status">{text(ui.installStatus.reused ? "channelUpToDate" : "installed")}{ui.installStatus.version && ` · ${ui.installStatus.version}`}</p> : null}
             </div>
           ) : null}

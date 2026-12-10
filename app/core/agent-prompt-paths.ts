@@ -27,10 +27,10 @@ export const agentPromptPaths: ExtensionFactory = pi => {
     const view = cached.paths;
     prompt.cwd = ".";
     prompt.skills = prompt.skills.map(skill => ({ ...skill,
-      filePath: view.displayPath(skill.filePath), baseDir: view.displayPath(skill.baseDir) }));
+      filePath: view.executionPath(skill.filePath), baseDir: view.executionPath(skill.baseDir) }));
     prompt.contextFiles = prompt.contextFiles.map(file => ({ ...file, path: view.displayPath(file.path) }));
     // Pi's own default docs live in the host installation's node_modules,
     // which is deliberately not exposed to isolated projects.
-    prompt.sections.docs = `Pinory documentation: ${view.executionPath(docsReadmeFile)}. Follow its links for the public SDK and extension contracts.`;
+    prompt.sections.docs = `For questions about Pinory, start with ${view.executionPath(docsReadmeFile)} and follow its links to the relevant documentation.`;
   });
 };

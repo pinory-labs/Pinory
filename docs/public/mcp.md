@@ -6,7 +6,7 @@ Apps and plugins share the `mcp.servers` declaration, discovery and permission m
 
 Declare the actual transport, entry, command or endpoint and supported protocol. Apps use the supported `2026-07-28` core protocol; the MCP Apps UI handshake negotiates separately. Do not claim a newer protocol on behalf of an older SDK. A managed stdio tool receives the execution target's interpreter and authorized paths. Private data directories are allocated to the package as described in [data scopes](plugin-data-scopes.md).
 
-The default stdio and Streamable HTTP client is Pi 1.9. Configure `protocolVersion: "2026-07-28"` explicitly for stateless servers. That adapter preserves per-call `_meta` and argument headers without replaying a tool call on a header mismatch. Servers remain lazily connected.
+All managed stdio servers use Pi 1.9. Set `protocolVersion: "2026-07-28"` explicitly for a stateless server. Each invocation keeps its own `_meta`; a request for additional input fails without running the tool again. Pinory's Runner owns the child process. For Streamable HTTP, older protocols use Pi; the pinned stateless protocol uses the official MCP SDK so a new connection can use a cached tool definition to send the right argument headers on its first call. A header mismatch is reported without repeating the call. Connections remain lazy.
 
 Check source permissions both for connecting and invoking. A connection is not a reusable authorization for arbitrary new operations. Propagate cancellation and bounded progress to the caller. A real request or stream keeps its owner alive; heartbeats should not keep an idle service resident forever. Retain the identity and lifetime of the original request across updates.
 

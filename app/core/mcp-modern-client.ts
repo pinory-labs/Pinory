@@ -2,6 +2,7 @@ import type { Client, Transport } from "@modelcontextprotocol/client";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { HostMcpConnection } from "./mcp-client.ts";
 import { appMcpProtocolVersion } from "../shared/mcp-policy.ts";
+import { resourceSubscriptions } from "./mcp-resource-subscriptions.ts";
 
 export async function modernMcpClient(timeoutMs = 15_000): Promise<Client> {
   const { Client } = await import("@modelcontextprotocol/client");
@@ -14,7 +15,7 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
   const definitions = new Map<string, import("@modelcontextprotocol/client").Tool>();
   let indexed = false;
   const listeners = new Set<(notification: { method: string; params?: Record<string, unknown> }) => void>();
-  const subscriptions = new Set<() => Promise<void>>();
+  const subscriptions = resourceSubscriptions((uris, signal) => client.listen({ resourceSubscriptions: uris }, { signal, timeout: 10_000 }));
   let closing: Promise<void> | undefined;
   for (const method of ["notifications/resources/updated", "notifications/resources/list_changed", "notifications/tools/list_changed"] as const) {
     client.setNotificationHandler(method, notification => {
@@ -55,25 +56,7 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
       if (closing) return async () => {};
       const capabilities = client.getServerCapabilities();
       if (capabilities && !capabilities.resources?.subscribe) return async () => {};
-      const controller = new AbortController();
-      let subscription: Awaited<ReturnType<Client["listen"]>> | undefined, retry: ReturnType<typeof setTimeout> | undefined, delay = 1000;
-      const stop = async () => { controller.abort(); clearTimeout(retry); subscriptions.delete(stop); await subscription?.close(); };
-      const open = async () => {
-        if (controller.signal.aborted) return;
-        try {
-          const opened = await client.listen({ resourceSubscriptions: uris }, { signal: controller.signal, timeout: 10_000 });
-          // A transport may finish opening after cancellation. Never publish or
-          // retry that subscription; it belongs to the retired connection.
-          if (controller.signal.aborted || closing) { await opened.close(); return; }
-          subscription = opened;
-          delay = 1000;
-          void subscription.closed.then(cause => { if (cause === "remote") schedule(); });
-        } catch { schedule(); }
-      };
-      const schedule = () => { if (!controller.signal.aborted) { retry = setTimeout(() => { void open(); }, delay); retry.unref(); delay = Math.min(30_000, delay * 2); } };
-      subscriptions.add(stop);
-      await open();
-      return stop;
+      return subscriptions.listen(uris);
     },
     onNotification(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     close() {
@@ -83,7 +66,7 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
         // An unsubscribe must not wait for a Worker being retired by this close.
         try { await transport.close(); }
         finally {
-          await Promise.allSettled([...subscriptions].map(stop => stop()));
+          await subscriptions.close();
           await client.close();
         }
       });

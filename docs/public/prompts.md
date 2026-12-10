@@ -6,6 +6,8 @@ Pinory supplies its built-in prompts, documentation pointer, and isolated projec
 
 Edit common rules from Agent settings or the corresponding `AGENTS.md`. Global and project rules can both apply. If neither exists the built-in default is used. A named Agent's role and extra instructions are separate from rules shared by every Agent in the project.
 
+The conversation's system prompt panel replays the latest recorded prompt on the selected branch, not a preview of current settings. A branch without a system message has no recorded prompt. In isolated projects, use each Skill's listed execution path as given, not a host path.
+
 | File | Purpose and precedence |
 | --- | --- |
 | `AGENTS.md` | Shared working rules. Global rules load before project additions. |

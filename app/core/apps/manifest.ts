@@ -109,6 +109,14 @@ export function readAppManifest(directory: string): AppManifest {
   const apps = readAppDeclarations(declarations);
   if (apps.some(app => app.dataScopes?.some(scope => !dataScopes.includes(scope)))) throw new Error("App views cannot expand package data scopes");
   if (!apps.length) throw new Error("app.json must declare at least one App view");
+  let browserProvider: AppManifest["browserProvider"];
+  if (raw.browserProvider !== undefined) {
+    const p = raw.browserProvider;
+    if (!p || p.version !== 1 || !apps.some(view => view.id === p.view && view.instanceScope === "project")
+      || Object.keys(p).some(key => !["version", "view", "entry"].includes(key))) throw new Error("Invalid browserProvider declaration");
+    if (p.entry !== undefined) resolveExtensionRuntimeEntry(directory, p.entry);
+    browserProvider = { version: 1, view: p.view, ...(p.entry !== undefined && { entry: p.entry }) };
+  }
   const skills = Array.isArray(raw.skills) ? raw.skills : [];
   if (skills.some((entry: unknown) => typeof entry !== "string" || entry.includes(":") || entry.startsWith("/") || entry.includes("\\") || entry.split("/").includes(".."))) throw new Error("Invalid App Skill path");
   for (const entry of skills) {
@@ -128,6 +136,6 @@ export function readAppManifest(directory: string): AppManifest {
     if (configPanel.rpcEntry) resolveExtensionRuntimeEntry(directory, configPanel.rpcEntry);
   }
   for (const app of apps) { resolveExtensionPanelEntry(directory, app.entry); if (app.preview) resolveExtensionPanelEntry(directory, app.preview.entry); if (app.iconAsset) resolveExtensionPanelAsset(directory, app.entry, app.iconAsset); }
-  return { ...shared, format: "app", id, name: typeof raw.name === "string" ? raw.name : id, description: typeof raw.description === "string" ? raw.description : undefined,
+  return { ...shared, ...(browserProvider && { browserProvider }), format: "app", id, name: typeof raw.name === "string" ? raw.name : id, description: typeof raw.description === "string" ? raw.description : undefined,
     version: typeof raw.version === "string" ? raw.version : undefined, apps, skills, dataScopes, configSchema: raw.configSchema, uiHints: readConfigHints(raw.uiHints), configPanel };
 }

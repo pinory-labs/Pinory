@@ -85,6 +85,11 @@ test("host access gates project creation, rename and deletion; isolated projects
   const targetId = (created.value.project as { id: string }).id;
   const targetBootstrap = await (await fetch(`${origin}/api/bootstrap?projectId=${encodeURIComponent(targetId)}`)).json() as { projectId: string; agentId: string };
   assert.equal(targetBootstrap.projectId, targetId);
+  const providerUrl = `/api/browser-provider?projectId=${targetId}`;
+  assert.deepEqual((await request(providerUrl, "GET")).value, { selected: null, candidates: [] });
+  assert.equal((await request(providerUrl, "PUT", {})).response.status, 400);
+  assert.equal((await request(providerUrl, "PUT", { choice: { id: "missing", binding: "stale" } })).response.status, 409);
+  assert.equal((await request(providerUrl, "PUT", { choice: null })).response.status, 200);
 
   const firstMapping = { ".pdf": "app:first-reader" }, secondMapping = { ".pdf": "app:second-reader" };
   assert.equal((await request("/api/file-associations", "PATCH", { patch: firstMapping })).response.status, 400);

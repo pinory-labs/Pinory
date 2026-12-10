@@ -8,3 +8,6 @@ export type ClientEnvironment = {
     webgl: { version: string; vendor: string; renderer: string; extensionCount: number; maxTextureSize: number } | null };
 };
 export function detectClientEnvironment(): ClientEnvironment;
+type ObscuraProfile = { id: number; platform: "windows" | "macos"; major: number; label: string };
+export const obscuraProfiles: ObscuraProfile[];
+export function matchObscuraProfile(environment: ClientEnvironment): ObscuraProfile | undefined;

@@ -4,6 +4,44 @@
 
 浏览器是内置 App `pinory-browser`，同时提供界面、59 个 MCP 工具和同名 Skill。Core 不再提供固定浏览器右栏、`/api/browser` 或 `/api/display/ws`。从应用列表打开“浏览器”，即可观看任务、接管操作和管理账号。
 
+## 从面板使用 Obscura
+
+在浏览器设置中新建独立的项目账号，选择 **Obscura**。可以填写固定种子（留空会自动生成）、内置浏览器配置、时区和窗口大小。留空程序路径会查找已登记的 Obscura，也可以指定可执行文件。保存后，在面板输入网址即可用这个账号打开页面；切换账号前先退出已有的手动会话。不会改变 Agent 工作流使用的账号。Obscura 没有独立桌面窗口，画面在面板里；Chromium 的 GPU 和 Canvas 开关不适用。
+
+Obscura 0.2.9 还可以设置原生隐私模式（默认开启）、网络传输平台、请求使用的 User-Agent 和地理位置。网络传输平台只对支持 stealth 的构建生效，与页面看到的浏览器预设是两件事。预设默认固定，也可以明确选择每个浏览器上下文随机选择。覆盖项留空就采用浏览器默认值。经纬度指定的是报告位置的中心点，面板不会读取设备定位。屏幕特征、CPU、内存和音频由种子生成，没有独立开关。
+
+`DNS_ADDRESS_BLOCKED` 表示浏览器收到了导航指令，但拒绝访问 DNS 返回的地址。请在**浏览器实际运行的环境里**检查域名解析。如果代理的 Fake-IP 模式给公网网站返回了保留地址，让该网站使用真实 DNS 解析，再通过只读页面验证能否打开。无需关闭浏览器网络保护，也不要重跑已完成的写入步骤。
+
+在 Linux 上，Pinory 启动 Obscura 时会加载 `/usr/share/fonts` 目录（如果存在）。如果面板里的中文显示成方块，请检查浏览器实际运行环境的这个目录是否有中文字体。Pinory 的标准隔离镜像已包含这些字体。新增字体后需要重新启动浏览器进程，仅刷新网页不会重新加载字体。
+
+“应用到当前账号草稿”会填入探测到的时区和窗口大小。对于 Windows 或 macOS 上的 Chromium 系浏览器，还会选中同系统下版本最接近的 Obscura 内置配置；没有匹配项就保留原选择。种子和代理不变，点“保存”才会写入账号。
+
+工作流如果只指定账号、不指定浏览器，下次新启动时会使用该账号保存的浏览器。运行中的会话不会切换内核，Chromium 的登录状态也不会迁移到 Obscura。试用其他浏览器时，新建独立账号即可避免影响既有工作流。
+
+## 第三方浏览器 App
+
+宿主管理员可以在**项目设置 → 应用 → 项目浏览器 App** 选择提供方。安装不等于选中。选择只影响本项目，不影响 Bot。有项目任务在执行时不能切换；切换会关闭原有浏览器连接和会话。选择 **Pinory 内置浏览器** 即可恢复。账号 Profile、Cookie 和未完成的运行不会迁移。
+
+在 `app.json` 声明 `browserProvider: { "version": 1, "view": "main" }`，其中 `main` 指向项目级视图。不写 `entry` 表示只换界面：通过该视图所属的 App 连接使用[浏览器后端 SDK](extension-api.zh-CN.md)。画面授权、一次性票据、人工接管与撤销仍由宿主管理。
+
+需要自己实现工具时，增加 `"entry": "./provider.mjs"`，导出 `callBrowser({ body, context, signal })`。`body` 包含 `version`、公开工具名 `name`、带有宿主分配的 `sessionOwner` 和会话标识的 `arguments`；来自 Skill 的工作流还会附上宿主解析的 `workflowSource`。返回 MCP 工具结果，不支持的操作返回 `isError: true`。提供方按 `sessionOwner` 隔离会话与运行，并自行提供画面，不会获授内置画面或继承内置凭据代理令牌。提供方能看到交给它的工具参数，请只选择可信的 App。
+
+保持内置浏览器包启用，由它发布原有的 Agent MCP 工具名。第三方不要重复注册工具，也不要递归调用 `browser.call`。所选 App 不可用、被停用或绑定发生变化时，调用直接失败，不会交给其他浏览器重试。首版不转发共享运行环境安装（`browser_install`、`fingerprint_install`）和 `workflow_resume`。可把[只读示例](examples/browser-provider/app.json)放入临时项目的 `.pi/apps/example-browser-provider/`，选中后调用 `browser_environment`，结果中的 `provider` 应为 `example-browser-provider`。
+
+## 连接外部浏览器
+
+公开入口是 `browser_connect(session, cdpUrl, confirm)`，本版只提供 CDP 适配。兼容浏览器不需要注册品牌，也不需要修改 Pinory；单独启动后，显式传入它的本机回环地址即可。能直接连接标签页的服务可用 HTTP 发现地址；在同一连接上管理标签页的服务使用浏览器级 WebSocket 地址。不要传标签页或 iframe 的 WebSocket 地址。
+
+依赖已保存账号和受管 Profile 的工作流继续使用 `browser_launch`。安装或连接外部浏览器不会把这些工作流切换到新浏览器。
+
+在 Browser Worker 所在的环境启动浏览器。例如，使用 Obscura 0.2.9 时运行 `obscura serve --host 127.0.0.1 --port 9322`，然后用以下参数调用 `browser_connect`：
+
+```json
+{"session":"obscura-trial","cdpUrl":"ws://127.0.0.1:9322/devtools/browser","confirm":true}
+```
+
+之后照常用 `browser_open` 打开网页，用 `browser_state` 读取页面，传同一个会话名即可。`browser_stop` 只断开连接，不结束外部进程。其他 CDP 浏览器请使用其 `/json/version` 返回的浏览器级 `webSocketDebuggerUrl`；原有 HTTP 连接方式不变。连接不改变默认浏览器或账号。
+
 ## 代码边界
 
 | 内容 | 位置 |
@@ -37,7 +75,7 @@
 
 同一个 Profile 共享账号登录、Cookie 和站点存储；不同账号需使用不同 Profile。不同项目仍各自运行 Worker，不能让不同 Worker 同时写同一个全局 Profile。界面按逻辑会话显示所属页面；多个会话共用有头进程时采用逐页 CDP 画面和输入，避免共享桌面的当前窗口焦点影响其他会话。
 
-Worker 是“接收并执行任务的工作单元”的统称。普通 App 模块在本机可信模式下可以是 Node 内的独立线程，在严格隔离模式下是沙箱中的受管进程。Browser Worker 则始终是项目专属 Node 进程，负责接收浏览器命令、运行 Workflow 和管理会话；它启动的 Chrome / 指纹 Chromium 是另外的真实浏览器进程。Worker 本身不代表 Docker，也不代表独立内核。
+Worker 是“接收并执行任务的工作单元”的统称。普通 App 模块在本机可信模式下可以是 Node 内的独立线程，在严格隔离模式下是沙箱中的受管进程。Browser Worker 则始终是项目专属 Node 进程，负责接收浏览器命令、运行 Workflow 和管理会话；它启动的 Chrome 或 fingerprint-chromium 是独立的浏览器进程。Worker 本身不代表 Docker，也不代表独立内核。
 
 界面使用 App 的 `serverApis.browser` 和标准 App WebSocket 通道。观看者绑定宿主签发的 App 连接、项目和会话；RFB 票据为单次使用、30 秒有效。跨窗口票据和已关闭 App 的连接会被拒绝。撤权时关闭画面并取消相应执行请求。App iframe 的 opaque Origin 由通用 App 通道验证，不单独开放浏览器端口。
 
@@ -117,7 +155,7 @@ MCP server 名仍为 `browser`，工具参数和超时保持兼容，包括 `bro
 
 CDP 页面列表连接失败时，面板清除旧画面并显示断连；Worker 保留明确的空显示状态，前端释放旧画面连接及待重连计时器，异步票据到达后也不为已移除的显示区域建立连接。被动刷新复用断连状态，由原有健康监测确认连接恢复或进程结束，不新增扫描和重试定时器。不同宿主命名空间登记的 PID 和 loopback 地址不能当成本执行环境的活动会话。
 
-指纹 Chromium 150.0.7871.186 开启 Canvas 伪装时，部分页面可能因读取 Canvas 像素而崩溃（[上游问题 #104](https://github.com/adryfish/fingerprint-chromium/issues/104)）。遇到该问题可改用真实 Canvas，这会改变该账号的 Canvas 身份。Pinory 不会自动修改已有账号策略或降级浏览器；页面崩溃也可能由其他原因造成。
+fingerprint-chromium 150.0.7871.186 开启 Canvas 伪装时，部分页面可能因读取 Canvas 像素而崩溃（[上游问题 #104](https://github.com/adryfish/fingerprint-chromium/issues/104)）。遇到该问题可改用真实 Canvas，这会改变该账号的 Canvas 身份。Pinory 不会自动修改已有账号策略或降级浏览器；页面崩溃也可能由其他原因造成。
 
 页面崩溃后，其他逻辑会话继续使用各自的连接。明确调用 browser_open 导航当前页或新开标签页，可以复用原 Profile 恢复，无需重启整个浏览器。附加到已经崩溃的页面也能先识别崩溃状态，不会卡在 Runtime.enable。平台不自动刷新、重新登录或重放业务动作；失败前已执行的操作不视为已回滚。
 

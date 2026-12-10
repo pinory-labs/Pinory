@@ -240,8 +240,12 @@ async function closeTab(state, owner, payload) {
   const index = order.indexOf(targetId);
   const next = order[index + 1] ?? order[index - 1];
   if (state.page?.targetId === targetId) closePanelPage(state);
-  const response = await fetch(`${runtime.cdpUrl}/json/close/${encodeURIComponent(targetId)}`, { method: "GET", signal: AbortSignal.timeout(5000) });
-  if (!response.ok) throw new Error(`failed to close tab: HTTP ${response.status}`);
+  const live = browserManager?.sessions.get(runtime.session);
+  if (live?.endpoint) await browserManager.closeTarget(live, targetId);
+  else {
+    const response = await fetch(`${runtime.cdpUrl}/json/close/${encodeURIComponent(targetId)}`, { method: "GET", signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error(`failed to close tab: HTTP ${response.status}`);
+  }
   const deadline = Date.now() + 3000;
   let remaining = await sessionTargets(runtime);
   while (remaining.some(target => target.id === targetId)) {
@@ -503,10 +507,11 @@ function validateUrl(url, runtime) {
 }
 
 async function getPanelPage(state, runtime, targetId) {
-  if (state.page?.cdpUrl === runtime.cdpUrl && state.page.targetId === targetId) return state.page;
+  if (state.page?.session === runtime.session && state.page.cdpUrl === runtime.cdpUrl && state.page.targetId === targetId) return state.page;
   closePanelPage(state);
-  const page = await connectPage(runtime.cdpUrl, targetId);
-  const cached = { ...page, cdpUrl: runtime.cdpUrl, targetId, unsubscribe: null };
+  const live = browserManager?.sessions.get(runtime.session);
+  const page = live ? await browserManager.connectTarget(live, targetId) : await connectPage(runtime.cdpUrl, targetId);
+  const cached = { ...page, session: runtime.session, cdpUrl: runtime.cdpUrl, targetId, unsubscribe: null };
   cached.unsubscribe = page.connection.onClose(() => {
     if (state.page === cached) state.page = null;
   });

@@ -17,7 +17,6 @@ export const emptyAgentContextFiles: NonNullable<AgentResourceOptions["agentsFil
 
 /** The configured layers have the same order in every workspace. */
 export function agentSessionPrompt(layers: AgentPromptLayers | undefined, view: {
-  documentation?: string;
   identity?: string;
   boundary?: string;
   defaultSystem?: string;
@@ -25,7 +24,7 @@ export function agentSessionPrompt(layers: AgentPromptLayers | undefined, view: 
   return {
     systemPrompt: layers?.systemPrompt ?? view.defaultSystem,
     appendSystemPrompt: [
-      ...(layers?.appendSystemPrompt ?? []), view.documentation, view.identity, ...(layers?.agentRules ?? []), view.boundary,
+      ...(layers?.appendSystemPrompt ?? []), view.identity, ...(layers?.agentRules ?? []), view.boundary,
     ].filter((section): section is string => Boolean(section)),
     // Pinory already resolved the project rules. Skip Pi's independent scan.
     noContextFiles: true,

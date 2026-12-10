@@ -37,12 +37,12 @@ for (const executionMode of ["host-unrestricted", "project-isolated"] as const) 
       const isolated = executionMode === "project-isolated";
       const expectedRoot = ".";
       assert.ok(systems[0]!.includes(`<cwd>\n${expectedRoot}\n</cwd>`));
-      const expectedSkill = ".pi/skills/prompt-fixture/SKILL.md";
-      assert.ok(systems[0]!.includes(expectedSkill));
+      const expectedSkill = isolated ? "/workspace/.pi/skills/prompt-fixture/SKILL.md" : join(skillDir, "SKILL.md");
+      assert.ok(systems[0]!.includes(`<location>${expectedSkill}</location>`));
       if (isolated) {
         assert.ok(!systems[0]!.includes(cwd.replace(/\\/g, "/")));
         assert.ok(!systems[0]!.includes("node_modules"));
-        assert.match(systems[0]!, /\/pinory\/docs\/README\.md/);
+        assert.equal(systems[0]!.split("/pinory/docs/README.md").length - 1, 1);
       }
       assert.deepEqual(systems[1], systems[0], "unchanged prompt sections remain cache-stable across turns");
       assert.equal(session.sessionManager.getCwd(), cwd);

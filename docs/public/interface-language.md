@@ -2,6 +2,8 @@
 
 **English** · [简体中文](interface-language.zh-CN.md)
 
+For MCP tool names in chat, put `"tools": {"browser/workflow_replay": "Replay workflow"}` under `display` in `pinory-locales/en.json` and translate the value in other languages. Keys are `server/local-tool-name`. Chat uses the interface language, then the English title, then the registered tool label or local name. This does not rename the tool for the model or workflows.
+
 Pinory starts in **English**. To change it, open **Settings → Account → Interface language** and choose English, Simplified Chinese, or the option to follow your browser. Only the last option uses the browser's language order; it falls back to English if none matches. The choice takes effect immediately and is remembered by this browser. Host languages ship with Pinory; you don't need to install a language pack.
 
 Changing the language updates sign-in and safe mode, bundled themes, chat controls, settings and localized extensions. Open apps, unsent messages and unsaved forms are preserved. Chat messages, project files, model output and raw provider diagnostics keep their original language. The separate account center and marketplace remember their own language choices. Model service clients can set `Accept-Language` for service errors.

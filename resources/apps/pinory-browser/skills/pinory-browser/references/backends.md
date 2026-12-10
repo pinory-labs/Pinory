@@ -2,6 +2,8 @@
 
 ## Platform Support
 
+For managed Obscura, save an independent `mode: "obscura"` account. `obscuraProfile` selects the default (`null`), a fixed index (0–7 on 0.2.9), or `"rotate"` per browser context. `fingerprintSeed`, timezone, viewport, `obscuraStealth`, `obscuraPlatform` (stealth transport), `obscuraUserAgent` and `obscuraGeolocation` (`latitude`, `longitude`) apply on fresh launch. Use `browser_open` with the account ID and scope. It is headless, uses the shared CDP endpoint and does not support Chromium rendering switches. For an externally owned process, use `browser_connect`.
+
 Windows x64 and Linux x64 are the supported fingerprint-chromium release platforms. The installer selects the matching fixed binary and verifies its SHA-256 before extraction. Both platforms have reproduced native Canvas readback crashes; website triggers differ. Linux support uses the same CDP control plane and `--fingerprint-platform=linux`.
 
 Ordinary Chrome on macOS remains experimental. In `chrome` mode, `browser_launch` selects an explicit `browserPath`, then the newest registered ordinary browser in shared runtime, then project-private runtime, then system Chrome/Chromium. Managed ordinary browsing uses Google's official Chrome for Testing Stable channel (Chromium engine), independent of Playwright. Launch/environment inspection never checks updates or downloads. If discovery fails, inspect platform, runtime metadata and mount visibility before proposing installation. Managed programs require `<actual-browser-version>/<platform>-<arch>/.pinory-runtime.json`; flat files are never implicitly executed. An invalid explicit `browserPath` fails without fallback.

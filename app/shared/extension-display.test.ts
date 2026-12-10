@@ -20,12 +20,12 @@ test("directory index contains only published display fields, and removal or rep
   const root = mkdtempSync(join(tmpdir(),"pinory-display-"));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const dir = join(root,"pinory-locales"); mkdirSync(dir);
-  const manifest={name:"Library",apps:[{id:"main"},{id:"notes",label:"Notes"}]};
+  const manifest={name:"Library",apps:[{id:"main"},{id:"notes",label:"Notes"}],mcp:{servers:{main:{}}}};
   const catalog=(language:string,display:object)=>writeFileSync(join(dir, language+".json"),JSON.stringify({
     language,sourceVersion:"1",messages:{button:"EXTENSION_PRIVATE_UI_TEXT"},display}));
   assert.throws(()=>compileDisplayCatalog(root,{}),/English/);
-  catalog("en",{description:"Search documents"});
-  catalog("fr",{name:"Bibliothèque", apps:{notes:{name:"Carnet"}}});
+  catalog("en",{description:"Search documents",tools:{"main/lookup":"Look up"}});
+  catalog("fr",{name:"Bibliothèque", apps:{notes:{name:"Carnet"}},tools:{"main/lookup":"Rechercher"}});
   catalog("fr-CA",{description:"Chercher"});
   prepareDisplayCatalog(root,manifest);
   const index=installedDisplayCatalog(root)!;
@@ -33,6 +33,8 @@ test("directory index contains only published display fields, and removal or rep
   assert.equal(displayText(index.package,"fr-CA","description"),"Chercher");
   assert.equal(displayText(index.package,"de","description"),"Search documents");
   assert.equal(displayText(index.apps.notes,"fr-CA","name"),"Carnet");
+  assert.equal(displayText(index.tools?.["main/lookup"],"fr-CA","name"),"Rechercher");
+  assert.equal(displayText(index.tools?.["main/lookup"],"de","name"),"Look up");
   assert.equal(readFileSync(join(root,displayIndexFile),"utf8").includes("EXTENSION_PRIVATE_UI_TEXT"),false);
   catalog("fr",{apps:{unknown:{name:"typo"}}});
   assert.throws(()=>prepareDisplayCatalog(root,manifest),/Unknown App/);

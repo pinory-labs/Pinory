@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { collectMcpServerPlans } from "../../core/mcp-plan.ts";
-import { browserTools, browserRoot } from "./plan.ts";
+import { browserTools, browserRoot, createBrowserToolCatalog } from "./plan.ts";
+import { checkAppValue } from "../../core/apps/validation.ts";
 import { RfbClientFilter } from "./rfb-input-filter.ts";
 import { DisplayTickets } from "./display-tickets.ts";
 import { browserCall, browserAccountCapabilities, browserRuntimeCapabilities, revokeBrowserPlugin, authorizeBrowser, resolveBrowserWorkflowSource } from "./service.ts";
@@ -16,6 +17,28 @@ import { getSecurityRuntime } from "../../core/security/runtime.ts";
 import { writeProjectRuntimeSettings } from "../../core/project-settings.ts";
 import { extensionDataPath } from "../../../resources/extension-runtime/extension-data.ts";
 import { RunnerUnavailableError } from "../../core/security/runner.ts";
+
+test("account validation reuses an unchanged catalog and picks up replaced tool declarations", () => {
+  const root = mkdtempSync(join(tmpdir(), "browser-catalog-"));
+  try {
+    const file = join(root, "tools.json");
+    const current = browserTools().find(t => t.name === "account_save")!;
+    const old = structuredClone(current);
+    delete (old.inputSchema as { properties: Record<string, unknown> }).properties.obscuraStealth;
+    const args = { accountId: "fixture", mode: "obscura", obscuraStealth: false, confirm: true };
+    writeFileSync(file, JSON.stringify([old]));
+    const read = createBrowserToolCatalog(file), initial = read();
+    assert.throws(() => checkAppValue(args, initial[0]!.inputSchema));
+    assert.equal(read(), initial);
+    writeFileSync(file, JSON.stringify([current]));
+    const updated = read();
+    assert.doesNotThrow(() => checkAppValue(args, updated[0]!.inputSchema));
+    assert.throws(() => checkAppValue({ ...args, unlisted: true }, updated[0]!.inputSchema));
+    assert.equal(read(), updated);
+    writeFileSync(file, "{");
+    assert.throws(read);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test("browser SDK rejects hidden Worker options before approval or process startup", async () => {
   const root = mkdtempSync(join(tmpdir(), "browser-input-boundary-"));

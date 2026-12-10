@@ -3,14 +3,13 @@ import { createMcpWorkerEnvironment } from "./mcp-worker-env.ts";
 import type { UiMcpServerConfig } from "./types.ts";
 import { authorizeExecutionAsync, type ExecutionRequest } from "./execution-policy.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
-import { RunnerPiStdioTransport, createRunnerSdkStdioTransport, type RunnerStdioOptions } from "./security/stdio-transport.ts";
+import { RunnerPiStdioTransport, type RunnerStdioOptions } from "./security/stdio-transport.ts";
 import { prepareWindowsJob } from "./security/windows-job.ts";
 import { RunnerUnavailableError, type AuthorizedExecution } from "./security/runner.ts";
 import type { ExecutionConstraints } from "./security/types.ts";
 import { createNetworkMcpClient } from "./mcp-network-client.ts";
 import { createRunnerNetworkMcpConnection } from "./mcp-network-worker.ts";
 import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
-import { modernMcpClient, modernMcpConnection } from "./mcp-modern-client.ts";
 import { piMcpConnection } from "./mcp-connection.ts";
 export { connectMcpConnection } from "./mcp-connection.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
@@ -159,27 +158,12 @@ async function createRawMcpConnection(config: UiMcpServerConfig, extraEnv?: Reco
   }
   const stdioOptions = await createRunnerStdioOptions(config, env, projectDir, execution);
   connectionAuthorization = stdioOptions.authorization;
-  if (config.protocolVersion !== "2026-07-28") {
-    const transport = new RunnerPiStdioTransport(stdioOptions);
-    const connection = await piMcpConnection(transport, config);
-    const call = connection.callTool.bind(connection);
-    connection.callTool = async (params, options) => { await authorizeToolCall(params.name, options); return call(params, options); };
-    stdioOptions.onStderr = chunk => connection.onstderr?.(chunk);
-    return connection;
-  }
-
-  if (config.protocolVersion === "2026-07-28") {
-    const transport = createRunnerSdkStdioTransport(stdioOptions);
-    const connection = modernMcpConnection(await modernMcpClient(config.connectionTimeoutMs), transport);
-    const transportClose = transport.onclose;
-    transport.onclose = error => { transportClose?.(error); connection.onclose?.(error); };
-    const call = connection.callTool.bind(connection);
-    connection.callTool = async (params, options) => { await authorizeToolCall(params.name, options); return call(params, options); };
-    if ("stderr" in transport) transport.stderr?.on("data", (chunk: Buffer | string) => connection.onstderr?.(String(chunk)));
-    return connection;
-  }
-
-  throw new Error("Unsupported MCP protocol configuration");
+  const transport = new RunnerPiStdioTransport(stdioOptions);
+  const connection = await piMcpConnection(transport, config);
+  const call = connection.callTool.bind(connection);
+  connection.callTool = async (params, options) => { await authorizeToolCall(params.name, options); return call(params, options); };
+  stdioOptions.onStderr = chunk => connection.onstderr?.(chunk);
+  return connection;
 }
 
 

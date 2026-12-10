@@ -15,8 +15,23 @@ function pageCrashedError(method) {
   });
 }
 
-export class CdpConnection {
+export class CdpPageCommands {
+  async send(method, params = {}, timeoutMs = 15000) {
+    return await this.sendTo(undefined, method, params, timeoutMs);
+  }
+
+  session(sessionId) {
+    return sessionId ? new CdpSessionConnection(this, sessionId) : this;
+  }
+
+  context(executionContextId, offset = { x: 0, y: 0 }) {
+    return new CdpFrameContextConnection(this, executionContextId, offset);
+  }
+}
+
+export class CdpConnection extends CdpPageCommands {
   constructor(wsUrl, { beforeSend, afterSend } = {}) {
+    super();
     this.wsUrl = wsUrl;
     this.beforeSend = beforeSend;
     this.afterSend = afterSend;
@@ -82,10 +97,6 @@ export class CdpConnection {
     return await attempt.promise;
   }
 
-  async send(method, params = {}, timeoutMs = 15000) {
-    return await this.sendTo(undefined, method, params, timeoutMs);
-  }
-
   isCrashed(sessionId) {
     return this.crashedSessions.has(sessionId ?? "") || Boolean(sessionId && this.crashedSessions.has(""));
   }
@@ -137,15 +148,6 @@ export class CdpConnection {
     });
   }
 
-  session(sessionId) {
-    if (!sessionId) return this;
-    return new CdpSessionConnection(this, sessionId);
-  }
-
-  context(executionContextId, offset = { x: 0, y: 0 }) {
-    return new CdpFrameContextConnection(this, executionContextId, offset);
-  }
-
   on(method, listener) {
     const listeners = this.eventListeners.get(method) ?? new Set();
     listeners.add(listener);
@@ -182,8 +184,14 @@ export class CdpConnection {
       clearTimeout(pending.timer);
       this.pending.delete(message.id);
       if (message.error) {
-        const error = new Error(`CDP command failed: ${pending.method}`);
+        // Browser error text can contain full URLs or credentials. Expose only a known cause.
+        const blockedAddress = pending.method === "Page.navigate" && typeof message.error.message === "string" &&
+          /SSRF blocked: '[^'\r\n]+' resolves to forbidden address \S+$/.test(message.error.message);
+        const error = new Error(blockedAddress
+          ? "Navigation refused: DNS resolved the site to an address blocked by the browser's network policy."
+          : `CDP command failed: ${pending.method}`);
         Object.assign(error, { code: "CDP_PROTOCOL_ERROR", method: pending.method,
+          ...(blockedAddress ? { networkCode: "DNS_ADDRESS_BLOCKED" } : {}),
           ...(Number.isInteger(message.error.code) ? { protocolCode: message.error.code } : {}) });
         pending.reject(error);
       }
@@ -474,6 +482,10 @@ export async function connectPage(baseUrl, targetId, options = {}) {
       ?? targets.at(-1);
   if (!target) throw new Error("No page target is available");
   const connection = new CdpConnection(target.webSocketDebuggerUrl, options);
+  return await initializePage(connection, target);
+}
+
+export async function initializePage(connection, target) {
   try {
     await connection.connect();
     await connection.send("Inspector.enable");

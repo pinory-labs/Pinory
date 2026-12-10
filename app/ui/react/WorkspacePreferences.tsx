@@ -2,6 +2,7 @@ import { observer } from "mobx-react-lite";
 import type { WorkspaceView } from "../app/workspace-controller";
 import { OwnerAccountSettings } from "./settings-components";
 import { AgentSettings } from "./AgentSettings";
+import { BrowserProviderSettings } from "./BrowserProviderSettings";
 import { setInterfaceLanguage, useInterfaceLanguagePreference } from "../app/interface-language";
 import { interfaceLanguages, isInterfaceLanguage } from "../app/interface-catalogs";
 import { useUiText } from "../app/interface-messages";
@@ -40,6 +41,7 @@ export const WorkspacePreferences = observer(function WorkspacePreferences({ v }
 
   if (v.activeSettingsPage !== "applications") return null;
   return <div className="general-settings-content file-open-settings">
+    {v.activeProjectId && v.authStatus?.user?.provider === "local-owner" && <BrowserProviderSettings key={v.activeProjectId} projectId={v.activeProjectId} />}
     {v.fileAssociationsError && <p role="alert" className="settings-save-error">{v.fileAssociationsError}</p>}
     <section className="file-association-settings" aria-labelledby="file-open-settings-heading">
       <header className="settings-content-heading">

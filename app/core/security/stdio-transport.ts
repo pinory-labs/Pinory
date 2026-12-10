@@ -1,5 +1,4 @@
-import { PassThrough } from "node:stream";
-import type { JsonRpcMessage } from "@earendil-works/pi-mcp";
+import type { JsonRpcMessage, McpTransportSendOptions } from "@earendil-works/pi-mcp";
 import { authorizeExecutionAsync } from "../execution-policy.ts";
 import { ExecutionRunner, type AuthorizedExecution, type ManagedExecutionProcess, type CommandExecutionRequest } from "./runner.ts";
 import type { ExecutionConstraints } from "./types.ts";
@@ -73,14 +72,24 @@ export class RunnerPiStdioTransport {
     return this.starting;
   }
 
-  async send(message: JsonRpcMessage): Promise<void> {
+  async send(message: JsonRpcMessage, options?: McpTransportSendOptions): Promise<void> {
+    options?.signal?.throwIfAborted();
     if (!this.managed || this.closed) throw new Error("MCP stdio transport is not running");
+    // A grant covers the original operation, not Pi's automatic input_required
+    // continuation. These are protocol fields, never fields inside tool arguments.
+    if ("method" in message && "id" in message && message.params && typeof message.params === "object"
+        && ("inputResponses" in message.params || "requestState" in message.params)) {
+      throw new Error("MCP input_required requires explicit host support; the operation was not replayed");
+    }
     const line = `${JSON.stringify(message)}\n`;
     const max = this.options.maxMessageBytes ?? 10 * 1024 * 1024;
     if (Buffer.byteLength(line) > max) throw new Error("MCP message exceeds the configured limit");
     const id = "id" in message ? message.id : undefined;
     const key = id !== undefined && id !== null ? JSON.stringify(id) : undefined;
     const request = "method" in message;
+    if (request && message.method === "notifications/cancelled" && message.params && typeof message.params === "object" && "requestId" in message.params) {
+      this.pendingRequests.delete(`out:${JSON.stringify(message.params.requestId)}`);
+    }
     if (key) { if (request) this.trackRequest(`out:${key}`); else this.pendingRequests.delete(`in:${key}`); }
     try { await writeStdin(this.managed.child.stdin, line); }
     catch (error) { if (key && request) this.pendingRequests.delete(`out:${key}`); throw error; }
@@ -126,35 +135,6 @@ export class RunnerPiStdioTransport {
     this.closed = true;
     for (const listener of this.closeListeners) listener(error);
   }
-}
-
-/** Adapter for @modelcontextprotocol/client's Transport interface. */
-export function createRunnerSdkStdioTransport(options: RunnerStdioOptions): {
-  start: () => Promise<void>;
-  send: (message: unknown) => Promise<void>;
-  close: () => Promise<void>;
-  stderr: PassThrough;
-  get pid(): number | undefined;
-  onclose?: (error?: Error) => void;
-  onerror?: (error: Error) => void;
-  onmessage?: (message: unknown) => void;
-} {
-  const stderr = new PassThrough();
-  const pi = new RunnerPiStdioTransport({ ...options, onStderr: (chunk) => { stderr.write(chunk); options.onStderr?.(chunk); } });
-  pi.onMessage((message) => transport.onmessage?.(message));
-  pi.onError((error) => transport.onerror?.(error));
-  pi.onClose(error => transport.onclose?.(error));
-  const transport = {
-    start: () => pi.start(),
-    send: (message: unknown) => pi.send(message as JsonRpcMessage),
-    close: () => pi.close(),
-    stderr,
-    get pid() { return pi.pid; },
-    onclose: undefined as ((error?: Error) => void) | undefined,
-    onerror: undefined as ((error: Error) => void) | undefined,
-    onmessage: undefined as ((message: unknown) => void) | undefined
-  };
-  return transport;
 }
 
 async function startRunnerStdio(options: RunnerStdioOptions): Promise<ManagedExecutionProcess> {
