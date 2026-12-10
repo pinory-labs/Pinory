@@ -15,6 +15,11 @@ export async function prepareShellCommand(request: SandboxStartContext): Promise
   const config = await getPinoryShellConfig();
   const commandText = [request.executable, ...(request.arguments ?? [])].join(" ");
   const env = process.platform === "win32" ? { PATH: pinoryShellEnvironment(request.env ?? process.env).PATH } : undefined;
+  if (config.commandTransport === "env") {
+    const { SHELL_COMMAND_ENV_VAR } = await import("@earendil-works/pi-coding-agent");
+    return { executable: config.shell, arguments: config.args, stdin: request.stdin, shell: false,
+      env: { ...env, [SHELL_COMMAND_ENV_VAR]: commandText } };
+  }
   return config.commandTransport === "stdin"
     ? { executable: config.shell, arguments: config.args, stdin: commandText, shell: false, env }
     : { executable: config.shell, arguments: [...config.args, commandText], stdin: request.stdin, shell: false, env };

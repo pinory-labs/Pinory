@@ -2,7 +2,7 @@
 
 **English** · [简体中文](pi-runtime.zh-CN.md)
 
-Pinory pins the Pi 1.4.0 coding Agent, Agent core, AI, MCP and Codemode packages and TypeBox 1.3.27 in its package and lock files. It reuses Pi's agent loop, session structures, provider adapters and resource loading while the host manages web access, project identity, permissions and extension lifecycle.
+Pinory pins the Pi 1.9.0 coding Agent, Agent core, AI, MCP and Codemode packages and TypeBox 1.3.27. Pi owns the agent loop, session structures, provider adapters, resource loading and tool ranking. Pinory owns web access, project identity, authorization and extension lifecycle.
 
 Select a real Pi entry point for each capability. Native Pi tools and resources are not automatically Pinory apps or managed background services. A project Agent's ordinary conversation, a delegated assignment and an external Bot run have different identities even when they use the same model runtime. Keep that ownership when constructing prompts and loading tools.
 

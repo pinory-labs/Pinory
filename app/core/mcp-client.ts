@@ -22,6 +22,7 @@ import { runProjectTask } from "./project-execution-gate.ts";
 import { mcpToolInvocation, stdioMcpStart } from "./mcp-operation.ts";
 
 export type McpCallOptions = {
+  toolDefinition?: import("@modelcontextprotocol/client").Tool;
   timeout?: number;
   maxTotalTimeout?: number;
   signal?: AbortSignal;

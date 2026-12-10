@@ -65,4 +65,4 @@ export function createRunnerNetworkMcpConnection(config: UiMcpServerConfig, proj
   return connection;
 }
 
-function wireOptions(options?: McpCallOptions) { return options ? { timeout: options.timeout, maxTotalTimeout: options.maxTotalTimeout } : undefined; }
+function wireOptions(options?: McpCallOptions) { return options ? { timeout: options.timeout, maxTotalTimeout: options.maxTotalTimeout, toolDefinition: options.toolDefinition } : undefined; }

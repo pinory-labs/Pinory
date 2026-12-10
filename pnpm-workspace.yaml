@@ -1,7 +1,24 @@
 packages: []
 nodeLinker: hoisted
 verifyDepsBeforeRun: warn
+allowBuilds:
+  '@google/genai': false
+  esbuild: false
+  protobufjs: false
+
+overrides:
+  cross-spawn: 7.1.2
+  undici: 8.14.1
+  '@earendil-works/pi-coding-agent>minimatch': 11.0.12
 
 patchedDependencies:
-  '@earendil-works/pi-ai@1.4.0': patches/pi-ai@1.4.0.patch
-  '@earendil-works/pi-coding-agent@1.4.0': patches/pi-coding-agent@1.4.0.patch
+  '@earendil-works/pi-coding-agent@1.9.0': patches/pi-coding-agent@1.9.0.patch
+minimumReleaseAgeExclude:
+  - '@earendil-works/pi-agent-core@1.9.0'
+  - '@earendil-works/pi-ai@1.9.0'
+  - '@earendil-works/pi-codemode@1.9.0'
+  - '@earendil-works/pi-coding-agent@1.9.0'
+  - '@earendil-works/pi-mcp@1.9.0'
+  - '@earendil-works/pi-schema@1.9.0'
+  - '@earendil-works/pi-telemetry@1.9.0'
+  - '@earendil-works/pi-tui@1.9.0'

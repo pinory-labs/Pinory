@@ -1529,6 +1529,7 @@
         },
         {
           "type": "array",
+          "minItems": 1,
           "prefixItems": [
             {
               "$ref": "#/$defs/__schema62"

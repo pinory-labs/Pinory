@@ -6,7 +6,7 @@ Pinory 是一个轻量图形界面和后端适配层，自带用户数据目录�
 
 由 Pi 出发，让应用与智能能力共同栖居的本地运行空间。应用与智能，共栖一处。
 
-当前内核为 Pi 1.4.0。Pinory Runtime｜元栖运行时提供宿主能力，Pinory Studio｜元栖工作台沿用现有 Web 工作界面；Pinory SDK｜元栖开发套件提供可纳入独立包构建的扩展 SDK，跨语言后端通过版本化 Host API 接入。升级详情见 [Pi 运行时契约](docs/public/pi-runtime.zh-CN.md)。
+当前内核为 Pi 1.9.0。Pinory Runtime｜元栖运行时提供宿主能力，Pinory Studio｜元栖工作台沿用现有 Web 工作界面；Pinory SDK｜元栖开发套件提供可纳入独立包构建的扩展 SDK，跨语言后端通过版本化 Host API 接入。升级详情见 [Pi 运行时契约](docs/public/pi-runtime.zh-CN.md)。
 
 ## 目录
 

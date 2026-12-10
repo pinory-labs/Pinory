@@ -159,8 +159,8 @@ test("get_tools exposes deferred search and exact searches activate upgraded bro
     await loader.execute("call-2", { query: "workflow_replay", limit: 1 }, undefined, undefined, {});
     assert.equal(active.includes("mcp__sample__main__workflow_replay"), true);
     pi.setActiveTools(["read", "pinory_search_tools"]);
-    const nativeResult = await loader.execute("call-3", { query: "workflows", limit: 1 }, undefined, undefined, {}) as { details: { loaded: string[] } };
-    assert.deepEqual(nativeResult.details.loaded, ["mcp__sample__main__workflow_replay"]);
+    const nativeResult = await loader.execute("call-3", { query: "workflows", limit: 1 }, undefined, undefined, {}) as { details: { added: string[] } };
+    assert.deepEqual(nativeResult.details.added, ["mcp__sample__main__workflow_replay"]);
     assert.equal(active.includes("mcp__sample__main__workflow_replay"), true);
     pi.registerTool({ name: "native_lookup", description: "Native lookup", parameters: {}, execute: async () => ({ content: [] }) } as never);
     pi.registerTool({ name: "hidden_lookup", description: "Hidden lookup", exposure: "hidden", parameters: {}, execute: async () => ({ content: [] }) } as never);

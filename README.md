@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Pinory gives you a local workspace for chatting with agents, running apps and working with project files. Its runtime hosts Pi 1.4.0, its web interface runs in a browser, and its SDK lets you build extensions as independent packages. Backends written in other languages can use the versioned Host API. See [the Pi runtime contract](docs/public/pi-runtime.md).
+Pinory gives you a local workspace for chatting with agents, running apps and working with project files. Its runtime hosts Pi 1.9.0, its web interface runs in a browser, and its SDK lets you build extensions as independent packages. Backends written in other languages can use the versioned Host API. See [the Pi runtime contract](docs/public/pi-runtime.md).
 
 ## Start Pinory
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { normalizeContext, type Api, type Model } from '@earendil-works/pi-ai';
-import { Type } from '@earendil-works/pi-ai/compat';
+import { Type } from 'typebox';
 import { streamSimple as gemini } from '@earendil-works/pi-ai/api/google-generative-ai';
 import { streamSimple as vertex } from '@earendil-works/pi-ai/api/google-vertex';
 import { streamSimple as completions } from '@earendil-works/pi-ai/api/openai-completions';

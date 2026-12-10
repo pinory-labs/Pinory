@@ -57,7 +57,7 @@ for (const dir of new Set(scopes)) {
       openclawReferences: /openclaw/i.test(body) });
   }
 }
-const report = { piVersion: "1.4.0", generatedAt: new Date().toISOString(), plugins, apps, skills, diagnostics };
+const report = { piVersion: JSON.parse(readFileSync(join(root, "package.json"), "utf8")).dependencies["@earendil-works/pi-coding-agent"], generatedAt: new Date().toISOString(), plugins, apps, skills, diagnostics };
 const output = process.argv[2];
 if (output) writeFileSync(resolve(output), JSON.stringify(report, null, 2) + "\n");
 console.log(JSON.stringify(report, null, 2));

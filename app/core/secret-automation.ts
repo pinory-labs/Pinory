@@ -112,7 +112,8 @@ function windowsProtect(executable: string, data: Buffer, open: boolean): Promis
     `[Console]::Out.Write([System.Convert]::ToBase64String($r));`;
   return new Promise((resolve, reject) => {
     const child = spawn(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-      { windowsHide: true, timeout: 10_000, stdio: ["pipe", "pipe", "ignore"] });
+      // This deadline includes a cold Windows PowerShell startup under the service identity.
+      { windowsHide: true, timeout: 60_000, stdio: ["pipe", "pipe", "ignore"] });
     const chunks: Buffer[] = [];
     child.stdout.on("data", chunk => chunks.push(chunk));
     const failed = () => reject(new Error("Windows 无法保护自动使用凭据"));

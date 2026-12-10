@@ -9,6 +9,7 @@ __pycache__/
 *.py[cod]
 
 userdata/
+/.data/
 /.pi/
 docker-data/
 /runtime/

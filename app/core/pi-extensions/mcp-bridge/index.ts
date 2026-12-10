@@ -13,6 +13,7 @@ export { resolveExactDeferredToolReferences, searchDeferredTools } from "../../m
 import type { McpServerPlan } from "../../mcp-plan.ts";
 import { writeMcpToolCache } from "../../mcp-cache.ts";
 import type { UiMcpToolConfig } from "../../types.ts";
+import { mcpWireDefinition } from "../../mcp-tool-definition.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   collectSensitiveValues,
@@ -429,6 +430,7 @@ function createMcpToolExecutor(
           {
             timeout: timeoutMs,
             maxTotalTimeout: timeoutMs,
+            toolDefinition: mcpWireDefinition(tool),
             signal,
             onprogress(progress: any) {
               onUpdate?.(mcpProgressResult(server.plan, tool.name, {

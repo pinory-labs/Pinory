@@ -468,7 +468,8 @@ test("Apps share MCP, avoid periodic keepalive, release it after five idle minut
   failTool = true;
   await assert.rejects(recovered.callTool({ name: "write-once" }), /connection lost/);
   assert.equal(businessMethods().filter(method => method === "tools/call").length, 2);
-  assert.equal(businessMethods().length, recoveredRequests + 1, "failed writes are reported without reconnection or replay");
+  assert.deepEqual(businessMethods().slice(recoveredRequests), ["tools/list", "tools/call"],
+    "the replacement connection reads its tool definition once, then reports the failed write without reconnecting or replaying");
   failTool = false;
   // View events and data updates do not keep MCP alive. A running tool does.
   t.mock.method(Date, "now", () => now + 32000);

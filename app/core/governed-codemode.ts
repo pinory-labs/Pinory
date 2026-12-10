@@ -74,7 +74,7 @@ export const governedCodemodeExtension: ExtensionFactory = (pi) => {
     if (values) return { message: redactMcpValue(event.message, undefined, [...values]) as typeof event.message };
   });
   pi.on("session_shutdown", () => { completedSecrets.clear(); pendingSources.clear(); });
-  const native = createCodemodeExtension({ models: false, mode: "on", inlineBudget: 600 });
+  const native = createCodemodeExtension({ models: false, mode: "on" });
   return native(new Proxy(pi, { get(target, key) {
     if (key === "appendEntry") return (type: string, data: unknown) => {
       const json = JSON.stringify(data);

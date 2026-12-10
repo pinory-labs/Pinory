@@ -82,7 +82,7 @@ test('saving strict tool settings changes only the selected model and preserves 
 test('the editor and chat runtime honor the same strict override without copying unrelated inherited fields', async () => {
   const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');
   const { installConfiguredChatAdapters } = await import('./chat-provider-adapters.ts');
-  const { Type } = await import('@earendil-works/pi-ai/compat');
+  const { Type } = await import('typebox');
   const key = 'supportsStrictMode';
   writeFileSync(globalModels, JSON.stringify({ providers: { fixture: { api: 'google-generative-ai',
     baseUrl: 'https://models.example/v1', apiKey: 'fixture', models: [{ id: 'gemini-4-fixture' }],

@@ -71,7 +71,7 @@ async function runProbe(model: Model<Api>, input: Pick<TestProviderModelInput, '
     controller.abort();
   }, 30000);
   try {
-    const { Type } = await import("@earendil-works/pi-ai/compat");
+    const { Type } = await import("typebox");
     const strictTool = testKind === 'tools'
       ? {
         name: "pinory_model_test",

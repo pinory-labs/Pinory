@@ -1,5 +1,7 @@
 import { basename } from "node:path";
-import { createToolSearchExtension, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { searchCatalog, type DiscoveryTool } from "@earendil-works/pi-codemode/discovery";
+import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { Type } from "typebox";
 import { modelVisibleMcpTool } from "../shared/mcp-policy.ts";
 import { describeMcpTool, type McpToolSource } from "./mcp-tool-definition.ts";
@@ -93,7 +95,7 @@ export class McpToolCatalog {
   activate() {
     const deferred = this.entries().filter(tool => tool.deferred);
     if (!deferred.length && !this.pending.size) return;
-    registerDeferredToolSearch(this.pi, this.registered, () => this.entries(), deferred,
+    registerDeferredToolSearch(this.pi, this.registered, () => this.entries(),
       [...this.pending].map(([id, { plan }]) => ({ id, name: `${plan.pluginName} / ${plan.serverName}` })), this.discover);
     const names = new Set(deferred.map(tool => tool.name));
     const initial = this.pi.getActiveTools().filter(name => !names.has(name));
@@ -156,56 +158,41 @@ function registerDeferredToolSearch(
   pi: ExtensionAPI,
   registeredTools: Set<string>,
   catalog: () => McpToolCatalogEntry[],
-  deferred: McpToolCatalogEntry[],
   undiscovered: McpServiceDirectoryEntry[],
   discover?: (query: string, server: string | undefined, signal?: AbortSignal) => Promise<string | undefined>,
 ): void {
-  const directory = buildDeferredPluginDirectory(deferred);
   const discoveryHint = undiscovered.length ? `尚无工具清单的服务：${undiscovered.map(({ name, id }) => `${name} (${id})`).join("、")}。请在 server 填服务标识，再用 query 指定能力；query 可以填服务标识以列出该服务的候选工具。` : "";
 
   if (!registeredTools.has(deferredToolSearchName)) {
     registeredTools.add(deferredToolSearchName);
-    const nativeSearch = createToolSearchExtension();
-    // Search the live session registry, including native and already-active tools.
-    // The MCP catalog adds local names and package metadata, not an allowlist.
-    nativeSearch(new Proxy(pi, { get(target, key) {
-      if (key === "getAllTools") return () => target.getAllTools().filter(tool => tool.exposure !== "hidden" && tool.name !== deferredToolSearchName);
-      if (key !== "registerTool") return Reflect.get(target, key);
-      return (nativeTool: ToolDefinition) => target.registerTool({
+    pi.registerTool({
         name: deferredToolSearchName,
-        exposure: nativeTool.exposure,
+        exposure: "model-only",
         reachesTools: () => "all",
         defaultActive: true,
         label: "搜索工具",
-        description: `搜索当前会话的工具，包括原生插件、App、MCP 和已经启用的工具；未启用的匹配工具会被激活。指令或 Skill 提到准确工具名时，按该名称搜索；能力未知时按任务搜索。MCP 插件：${directory}。${discoveryHint}`,
+        description: `搜索当前会话的工具，包括原生插件、App、MCP 和已经启用的工具；未启用的匹配工具会被激活。指令或 Skill 提到准确工具名时，按该名称搜索；能力未知时按任务搜索。${discoveryHint}`,
         parameters: Type.Object({
           query: Type.String({ description: "需要查找的能力或任务" }),
           ...(undiscovered.length ? { server: Type.Optional(Type.String({ description: "要加载的准确扩展服务标识" })) } : {}),
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: maxDeferredToolSearchLimit }))
         }),
         constrainedSampling: preferJsonSchemaConstrainedSampling,
-        async execute(_toolCallId, params, signal, onUpdate, ctx) {
+        async execute(_toolCallId, params, signal) {
           const limit = Math.min(maxDeferredToolSearchLimit, Math.max(1, params.limit ?? defaultDeferredToolSearchLimit));
           const query = params.query.trim().toLowerCase();
-          const localQuery = query.includes("__") ? query.split("__").at(-1)! : query;
           const requested = "server" in params && typeof params.server === "string" ? params.server.trim() : undefined;
           const discovered = await discover?.(params.query.trim(), requested, signal);
           const known = new Map(catalog().map(tool => [tool.name, tool]));
-          const liveCatalog = target.getAllTools()
-            .filter(tool => tool.exposure !== "hidden" && tool.name !== deferredToolSearchName)
-            .map(tool => known.get(tool.name) ?? {
+          const liveCatalog = pi.getAllTools()
+            .filter(tool => tool.exposure !== "hidden" && tool.name !== deferredToolSearchName && isMcpInputSchemaDeclarable(tool.parameters))
+            .map(tool => ({ ...(known.get(tool.name) ?? {
               name: tool.name, localName: tool.name, description: tool.description ?? "",
               serverId: "", pluginId: tool.sourceInfo?.path ?? "", pluginName: "", serverName: "", deferred: false
-            });
+            }), inputSchema: tool.parameters as Record<string, unknown> }));
           const candidates = discovered ? liveCatalog.filter(tool => tool.serverId === discovered) : liveCatalog;
           const matches = discovered?.toLowerCase() === query
             ? candidates.slice(0, limit).map(tool => tool.name) : searchDeferredTools(candidates, params.query, limit);
-          const exact = liveCatalog.some(tool => tool.name.toLowerCase() === query || tool.localName.toLowerCase() === localQuery);
-          const hasNativeMatch = matches.some(name => !known.has(name));
-          if (!discovered && !exact && !hasNativeMatch && !/[\p{Script=Han}]/u.test(query)) {
-            const result = await nativeTool.execute(_toolCallId, { query: params.query, limit }, signal, onUpdate, ctx);
-            if ((result.details as { loaded?: string[] } | undefined)?.loaded?.length) return result;
-          }
           if (matches.length === 0) {
             return {
               content: [{ type: "text", text: `当前会话工具列表中未找到与“${params.query}”匹配的工具。搜索未命中不能判断插件是否启用、保险库是否解锁或服务是否运行。` }],
@@ -214,7 +201,7 @@ function registerDeferredToolSearch(
           }
           const active = pi.getActiveTools();
           const added = matches.filter((name) => !active.includes(name));
-          pi.setActiveTools([...new Set([...active, ...added])]);
+          if (added.length) pi.setActiveTools([...active, ...added]);
           const summaries = matches.map((name) => formatDeferredToolMatch(requireCatalogToolByName(liveCatalog, name)));
           return {
             content: [{ type: "text", text: summaries.join("\n") }],
@@ -222,7 +209,6 @@ function registerDeferredToolSearch(
           };
         }
       });
-    } }));
   }
 }
 
@@ -234,51 +220,33 @@ export function searchDeferredTools(
     pluginId?: string;
     pluginName?: string;
     serverName?: string;
+    serverId?: string;
+    inputSchema?: DiscoveryTool["inputSchema"];
   }>,
   query: string,
   limit = defaultDeferredToolSearchLimit
 ): string[] {
-  const normalizedQuery = query.trim().toLowerCase();
-  const terms = tokenizeToolSearch(normalizedQuery);
-  if (!normalizedQuery || terms.length === 0) return [];
-  return catalog
-    .map((tool) => {
-      const name = tool.name.toLowerCase();
-      const localName = (tool.localName ?? tool.name).toLowerCase();
-      const description = tool.description.toLowerCase();
-      const plugin = `${tool.pluginName ?? ""} ${tool.pluginId ?? ""} ${tool.serverName ?? ""}`.toLowerCase();
-      let score = name === normalizedQuery || localName === normalizedQuery
-        ? 20
-        : name.includes(normalizedQuery) || localName.includes(normalizedQuery)
-          ? 10
-          : 0;
-      for (const term of terms) {
-        if (name === term || localName === term) score += 8;
-        else if (name.includes(term) || localName.includes(term)) score += 4;
-        if (description.includes(term)) score += 1;
-        if (plugin.includes(term)) score += 2;
-      }
-      return { name: tool.name, score };
-    })
-    .filter((item) => item.score > 0)
-    .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name))
-    .slice(0, Math.min(maxDeferredToolSearchLimit, Math.max(1, Math.trunc(limit))))
-    .map((item) => item.name);
-}
-
-function tokenizeToolSearch(value: string): string[] {
-  const tokens = value.match(/[\p{L}\p{N}_]+/gu) ?? [];
-  const expanded = [...tokens, ...tokens.flatMap(token => token.includes("__") ? token.split("__").filter(Boolean) : [])];
-  for (const token of tokens) {
-    const sequences = token.match(/[\p{Script=Han}]+/gu) ?? [];
-    for (const sequence of sequences) {
-      const chars = [...sequence];
-      for (let index = 0; index < chars.length - 1; index += 1) {
-        expanded.push(`${chars[index]}${chars[index + 1]}`);
-      }
-    }
-  }
-  return [...new Set(expanded)];
+  const cap = Math.min(maxDeferredToolSearchLimit, Math.max(1, Math.trunc(limit)));
+  const key = query.trim().toLowerCase();
+  if (!key) return [];
+  const local = key.startsWith("mcp__") ? key.split("__").at(-1) : undefined;
+  const exact = catalog.filter(tool => tool.name.toLowerCase() === key);
+  if (exact.length) return exact.slice(0, cap).map(tool => tool.name);
+  const byAlias = catalog.filter(tool => tool.localName?.toLowerCase() === (local || key));
+  if (byAlias.length) return byAlias.slice(0, cap).map(tool => tool.name);
+  // A tool identifier is a reference, not prose. A shared suffix such as
+  // "_lookup" must not activate an unrelated tool in its place.
+  if (/^[a-z0-9]+(?:_[a-z0-9_]+)+$/i.test(key))
+    catalog = catalog.filter(tool => tool.name.toLowerCase().includes(key) || tool.localName?.toLowerCase().includes(key));
+  const namespaces = new Map<string, { name: string; description: string }>();
+  const tools = catalog.map(tool => {
+    const namespace = tool.serverId || tool.pluginId;
+    if (namespace && !namespaces.has(namespace)) namespaces.set(namespace, { name: namespace,
+      description: [tool.pluginId, tool.pluginName, tool.serverName].filter(Boolean).join(" ") });
+    return { name: tool.name, description: [tool.localName, tool.description].filter(Boolean).join(" "),
+      inputSchema: tool.inputSchema ?? {}, namespace };
+  });
+  return searchCatalog({ tools, namespaces: [...namespaces.values()] }, query, cap).map(tool => tool.name);
 }
 
 export function resolveExactDeferredToolReferences(
@@ -335,24 +303,6 @@ function toolResultText(content: unknown): string {
     .join("\n");
 }
 
-function buildDeferredPluginDirectory(catalog: McpToolCatalogEntry[]): string {
-  const plugins = new Map<string, { name: string; count: number }>();
-  for (const tool of catalog) {
-    const current = plugins.get(tool.pluginId);
-    if (current) current.count += 1;
-    else plugins.set(tool.pluginId, { name: compactDirectoryLabel(tool.pluginName || tool.pluginId), count: 1 });
-  }
-  return [...plugins.values()]
-    .sort((left, right) => left.name.localeCompare(right.name))
-    .map((plugin) => `${plugin.name}(${plugin.count})`)
-    .join("；");
-}
-
-function compactDirectoryLabel(value: string): string {
-  const normalized = value.replace(/\s+/g, " ").trim();
-  return normalized.length <= 64 ? normalized : `${normalized.slice(0, 61)}...`;
-}
-
 function formatDeferredToolMatch(tool: McpToolCatalogEntry): string {
   return `${tool.localName} [${tool.name}] - ${tool.description}`;
 }
@@ -371,9 +321,7 @@ export function prepareMcpArguments(args: unknown, schema: JsonValue): JsonObjec
   if (isObject(args)) return args;
   const propertyName = singleObjectSchemaProperty(schema);
   if (!propertyName) return {};
-  return {
-    [propertyName]: coerceMcpValue(args, objectSchemaProperty(schema, propertyName))
-  };
+  return { [propertyName]: args };
 }
 
 function singleObjectSchemaProperty(schema: JsonValue): string | undefined {
@@ -387,36 +335,8 @@ function singleObjectSchemaProperty(schema: JsonValue): string | undefined {
   return propertyNames.length === 1 ? propertyNames[0] : undefined;
 }
 
-function objectSchemaProperty(schema: JsonValue, propertyName: string): JsonValue | undefined {
-  if (!isObject(schema) || !isObject(schema.properties)) return undefined;
-  const value = schema.properties[propertyName];
-  return isJsonValue(value) ? value : undefined;
-}
-
-function coerceMcpValue(value: unknown, schema: JsonValue | undefined): JsonValue {
-  if (schema && isObject(schema)) {
-    if (schemaHasType(schema, "string") && (typeof value === "number" || typeof value === "boolean")) return String(value);
-    if (schemaHasType(schema, "number") || schemaHasType(schema, "integer")) {
-      if (typeof value === "string" && value.trim() !== "") {
-        const parsed = Number(value);
-        if (Number.isFinite(parsed)) return parsed;
-      }
-    }
-    if (schemaHasType(schema, "boolean") && typeof value === "string") {
-      const normalized = value.trim().toLowerCase();
-      if (normalized === "true") return true;
-      if (normalized === "false") return false;
-    }
-  }
-  return toJsonValue(value) ?? null;
-}
-
 function schemaHasType(schema: JsonObject, typeName: string): boolean {
   return schema.type === typeName || (Array.isArray(schema.type) && schema.type.includes(typeName));
-}
-
-function isJsonValue(value: unknown): value is JsonValue {
-  return toJsonValue(value) !== undefined;
 }
 
 export function toJsonValue(value: unknown): JsonValue | undefined {

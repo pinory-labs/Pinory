@@ -12,11 +12,13 @@ export async function modernMcpClient(timeoutMs = 15_000): Promise<Client> {
 /** Shared standard SDK adapter. Transport and execution policy are supplied separately. */
 export function modernMcpConnection(client: Client, transport: Transport): HostMcpConnection {
   const definitions = new Map<string, import("@modelcontextprotocol/client").Tool>();
+  let indexed = false;
   const listeners = new Set<(notification: { method: string; params?: Record<string, unknown> }) => void>();
   const subscriptions = new Set<() => Promise<void>>();
   let closing: Promise<void> | undefined;
   for (const method of ["notifications/resources/updated", "notifications/resources/list_changed", "notifications/tools/list_changed"] as const) {
     client.setNotificationHandler(method, notification => {
+      if (method === "notifications/tools/list_changed") { definitions.clear(); indexed = false; }
       for (const listener of listeners) listener(notification as { method: string; params?: Record<string, unknown> });
     });
   }
@@ -30,10 +32,16 @@ export function modernMcpConnection(client: Client, transport: Transport): HostM
       if (capabilities && !capabilities.tools) { definitions.clear(); return []; }
       const tools = (await client.listTools({}, options)).tools;
       definitions.clear(); for (const tool of tools) definitions.set(tool.name, tool);
+      indexed = true;
       return tools as Tool[];
     },
     async callTool(params, options) {
-      const result = await client.callTool(params, { ...options, toolDefinition: definitions.get(params.name) ?? { name: params.name, inputSchema: { type: "object" } } });
+      // A warm host catalog does not populate a new protocol client's header bindings.
+      // Pass the authorized definition when available; never send a speculative call to obtain it.
+      if (!options?.toolDefinition && !indexed) await connection.listTools(options);
+      const definition = definitions.get(params.name) ?? options?.toolDefinition;
+      if (definition && definition.name !== params.name) throw new Error("MCP tool definition does not match the requested name");
+      const result = await client.callTool(params, { ...options, toolDefinition: definition ?? { name: params.name, inputSchema: { type: "object" } } });
       if (result.resultType && result.resultType !== "complete") throw new Error(`MCP ${result.resultType} requires explicit host support; the operation was not replayed`);
       if (!Array.isArray(result.content)) throw new Error("MCP tool returned invalid content");
       return result as CallToolResult;

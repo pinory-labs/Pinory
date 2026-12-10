@@ -3,7 +3,7 @@ import { isAbsolute, relative } from "node:path";
 import type { AppMcpContext } from "../../../resources/extension-runtime/app-server.ts";
 import { appMcpProtocolVersion, modelVisibleMcpTool } from "../../shared/mcp-policy.ts";
 import { createNetworkMcpClient } from "../mcp-network-client.ts";
-import { listMcpToolMetadata, mcpToolPrefix } from "../mcp-tool-definition.ts";
+import { listMcpToolMetadata, mcpToolPrefix, mcpWireDefinition } from "../mcp-tool-definition.ts";
 import { acquireSharedMcpRuntimeTask, releaseSharedMcpRuntimesForOwner, stopSharedMcpRuntime } from "../mcp-runtime-coordinator.ts";
 import type { UiMcpToolConfig } from "../types.ts";
 import type { HostMcpConnection } from "../mcp-client.ts";
@@ -178,12 +178,13 @@ export class BotPackageMcpRuntime {
 
   async call(id: string, name: string, args: Record<string, unknown>, signal: AbortSignal) {
     const entry = this.servers.get(id);
-    if (!entry?.tools?.some(tool => tool.name === name && modelVisibleMcpTool(tool))) throw new Error("此扩展工具未开放");
+    const tool = entry?.tools?.find(tool => tool.name === name && modelVisibleMcpTool(tool));
+    if (!tool) throw new Error("此扩展工具未开放");
     return this.use(id, signal, async (connection, { server, package: pkg }, currentSignal) => {
       let result;
       try {
         result = await connection.callTool({ name, arguments: args },
-          { signal: currentSignal, timeout: server.toolTimeouts?.[name] ?? server.requestTimeoutMs ?? 30_000 });
+          { signal: currentSignal, toolDefinition: mcpWireDefinition(tool), timeout: server.toolTimeouts?.[name] ?? server.requestTimeoutMs ?? 30_000 });
       } catch {
         currentSignal.throwIfAborted();
         throw new Error(`扩展服务「${pkg.id}/${server.name}」执行失败，请联系作者检查。`);

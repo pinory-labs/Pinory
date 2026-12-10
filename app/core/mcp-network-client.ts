@@ -16,7 +16,7 @@ export async function createNetworkMcpClient(config: UiMcpServerConfig, customFe
 
   if (config.transport !== "sse") {
     const { StreamableHttpTransport } = await import("@earendil-works/pi-mcp");
-    return piMcpConnection(new StreamableHttpTransport({ url: config.url!, headers: config.headers,
+    return piMcpConnection(new StreamableHttpTransport({ url: config.url!, headers: config.headers, fetch: customFetch,
       reconnect: { maxRetries: 0 } }), config);
   }
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");

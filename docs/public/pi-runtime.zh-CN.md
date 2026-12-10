@@ -2,7 +2,7 @@
 
 [English](pi-runtime.md) · **简体中文**
 
-Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai`、`pi-mcp`、`pi-codemode` 1.4.0，TypeBox 为 1.3.27。版本在 `package.json` 与 `pnpm-lock.yaml` 精确锁定；配套包升级必须一起验证，运行时不保留旧 Pi API 分支。
+Pinory 锁定 `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai`、`pi-mcp`、`pi-codemode` 1.9.0 和 TypeBox 1.3.27。Agent 循环、会话结构、供应商适配、资源加载和工具排序由 Pi 负责；Web 接入、项目身份、授权和扩展生命周期由 Pinory 负责。
 
 `pi-coding-agent` 的发布包自带 `npm-shrinkwrap.json`；直接用 npm 安装可能形成包内副本。Pinory 使用 pnpm 12.18.0 与 `nodeLinker: hoisted`，让配套依赖共享锁定的物理包并保持 Windows 发布所需的平坦目录。不要手工删除依赖文件；安装和发布均以冻结的 pnpm 锁文件为准。
 
@@ -43,7 +43,7 @@ Pinory 直接复用 `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai
 
 正常总结使用 Pi 的序列化、生成、瞬时错误重试和提交流程，不发送旧思考全文，不设置固定 8192 输出上限，也不根据 `reserveTokens` 另造输出上限。宿主只保留最终请求计数、价格输入预算、已超限的分块恢复、空白或未完成总结保护。手动总结和恢复总结不受聊天价格预算阻断，但仍受模型物理上下文限制；物理窗口不会抬高用户设置的价格预算。
 
-请求计数使用 Pi 原生 `fetch` / `onPayload` 扩展接口，由宿主的 `provider-input-count.ts` 调用供应商 SDK。OpenAI / Anthropic 的计数沿用 Pi 实际生成请求的地址、认证及头部，不修改生成请求；Google 无法完整计数时继续估算。未设置输入预算时不增加计数，不加载计数 SDK。SDK 原已属于 Pi 的间接依赖，宿主直接调用后显式声明相同版本，不安装另一套版本。`pi-ai` 使用官方原包，不再打补丁。
+请求计数使用 Pi 原生 `fetch` / `onPayload` 扩展接口，由宿主的 `provider-input-count.ts` 调用显式声明的供应商 SDK。OpenAI / Anthropic 的计数沿用 Pi 实际生成请求的地址、认证及头部，不修改生成请求；Google 无法完整计数时继续估算。未设置输入预算时不增加计数，不加载计数 SDK。`pi-ai` 使用官方原包。
 
 内置 App 通过宿主 API 调用 Agent，不应为此声明一套 Pi 内核依赖。运行依赖写在各包 `dependencies`；UI 源码构建依赖和仅用于类型检查的宿主 SDK 写在 `devDependencies`，不作为 App 的运行依赖分发。
 

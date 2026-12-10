@@ -4,6 +4,29 @@ import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { createNetworkMcpClient } from "./mcp-network-client.ts";
 import { modernMcpConnection } from "./mcp-modern-client.ts";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { mcpWireDefinition } from "./mcp-tool-definition.ts";
+
+test("a fresh stateless connection uses a warm catalog's header bindings without discovery or replay", async () => {
+  const methods: string[] = [];
+  const definition = mcpWireDefinition({ name: "write", inputSchema: { type: "object",
+    properties: { target: { type: "string", "x-mcp-header": "Target" } } } });
+  const connection = await createNetworkMcpClient({ transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://fixture/mcp" }, async (input, init) => {
+    const req = new Request(input, init), message = await req.json();
+    methods.push(message.method);
+    if (message.method === "tools/call") {
+      assert.equal(req.headers.get("Mcp-Param-Target"), "project");
+      assert.equal(message.params._meta.fixture, "kept");
+    }
+    const result = message.method === "server/discover" ? { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } } : { content: [] };
+    return Response.json({ jsonrpc: "2.0", id: message.id, result: { resultType: "complete",
+      _meta: { "io.modelcontextprotocol/serverInfo": { name: "fixture", version: "1" } }, ...result } });
+  });
+  try {
+    await connection.connect();
+    await connection.callTool({ name: "write", arguments: { target: "project" }, _meta: { fixture: "kept" } }, { toolDefinition: definition });
+    assert.deepEqual(methods, ["server/discover", "tools/call"]);
+  } finally { await connection.close(); }
+});
 
 for (const advertised of [undefined, ["2025-11-25"]]) {
   test(`pinned App MCP rejects ${advertised ? "old discovery versions" : "legacy-only service"} without fallback or tool calls`, async () => {

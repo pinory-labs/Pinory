@@ -1,21 +1,21 @@
 diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
-index aba2a96..75bde3e 100644
+index ee7b3d9..4de7a58 100644
 --- a/dist/core/agent-session.d.ts
 +++ b/dist/core/agent-session.d.ts
-@@ -218,6 +218,8 @@ export interface SessionStats {
-     contextUsage?: ContextUsage;
- }
+@@ -232,6 +232,8 @@ export interface TreeNavigationTarget {
+  */
+ export declare function resolveTreeNavigationTarget(entry: SessionEntry): TreeNavigationTarget;
  export declare class AgentSession {
-+    /** Compact request history without cancelling its active Agent turn. */
++    /** Compact request history without cancelling the active turn. */
 +    compactForInputBudget(signal?: AbortSignal, model?: Model<any>, summarizeAll?: boolean): Promise<void>;
      readonly agent: Agent;
      readonly sessionManager: SessionManager;
      readonly settingsManager: SettingsManager;
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index 8728a3e..9d7059b 100644
+index 0be74a1..6d2734c 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
-@@ -2208,6 +2208,25 @@ export class AgentSession {
+@@ -2344,6 +2344,25 @@ export class AgentSession {
          const request = await this._getSummarizationRequestAuth(model, signal);
          return compact(preparation, request.model, request.apiKey, request.headers, customInstructions, signal, request.thinkingLevel, this.agent.streamFunction, request.env, this.settingsManager.getRetrySettings(), this._summarizationRetryCallbacks({ source: "compaction", reason }), undefined);
      }
@@ -41,7 +41,7 @@ index 8728a3e..9d7059b 100644
      _clearManualCompactionState() {
          this._compactionAbortController = undefined;
          this._resolveIdleWaitIfIdle();
-@@ -2240,7 +2259,9 @@ export class AgentSession {
+@@ -2376,7 +2395,9 @@ export class AgentSession {
              }
              const settings = this.settingsManager.getCompactionSettings(model);
              const pathEntries = this.sessionManager.getBranch();
@@ -52,7 +52,7 @@ index 8728a3e..9d7059b 100644
              if (!preparation) {
                  // Check why we can't compact
                  const lastEntry = pathEntries[pathEntries.length - 1];
-@@ -2294,6 +2315,7 @@ export class AgentSession {
+@@ -2430,6 +2451,7 @@ export class AgentSession {
              if (this._compactionAbortController.signal.aborted) {
                  throw new Error("Compaction cancelled");
              }
@@ -60,7 +60,7 @@ index 8728a3e..9d7059b 100644
              this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
              const newEntries = this.sessionManager.getEntries();
              this._refreshFinalizedContext();
-@@ -2518,8 +2540,7 @@ export class AgentSession {
+@@ -2654,8 +2676,7 @@ export class AgentSession {
       * @param willRetry Whether to continue the interrupted turn after overflow compaction
       * @returns Whether the post-run loop should call `agent.continue()`
       */
@@ -70,7 +70,7 @@ index 8728a3e..9d7059b 100644
          const settings = this.settingsManager.getCompactionSettings(model);
          let abortController;
          let started = false;
-@@ -2530,7 +2551,7 @@ export class AgentSession {
+@@ -2666,7 +2687,7 @@ export class AgentSession {
                  return false;
              }
              const pathEntries = this.sessionManager.getBranch();
@@ -79,7 +79,7 @@ index 8728a3e..9d7059b 100644
              if (!preparation) {
                  return false;
              }
-@@ -2583,6 +2604,7 @@ export class AgentSession {
+@@ -2719,6 +2740,7 @@ export class AgentSession {
                  details = compactResult.details;
              }
              abortController.signal.throwIfAborted();
@@ -121,10 +121,10 @@ index 4c2a270..aea2fed 100644
   * Generate summaries for compaction using prepared data.
   * Returns CompactionResult - SessionManager adds uuid/parentUuid when saving.
 diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compaction.js
-index 9b1a409..a13e7ca 100644
+index 495f1ad..8439880 100644
 --- a/dist/core/compaction/compaction.js
 +++ b/dist/core/compaction/compaction.js
-@@ -452,6 +452,8 @@ ${UPDATE_SUMMARIZATION_INSTRUCTIONS}`;
+@@ -455,6 +455,8 @@ ${UPDATE_SUMMARIZATION_INSTRUCTIONS}`;
   * A length stop contains partial text and must not become a session checkpoint.
   */
  export function getSummarizationFailure(response, label) {
@@ -133,7 +133,7 @@ index 9b1a409..a13e7ca 100644
      if (response.stopReason === "error") {
          return `${label} failed: ${response.errorMessage || "Unknown error"}`;
      }
-@@ -463,7 +465,7 @@ export function getSummarizationFailure(response, label) {
+@@ -466,7 +468,7 @@ export function getSummarizationFailure(response, label) {
  function createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId) {
      const options = { signal, apiKey, headers, env, sessionId };
      if (model.reasoning && thinkingLevel && thinkingLevel !== "off") {
@@ -142,7 +142,7 @@ index 9b1a409..a13e7ca 100644
      }
      return options;
  }
-@@ -480,6 +482,7 @@ export async function completeSummarization(model, context, options, streamFn, r
+@@ -483,6 +485,7 @@ export async function completeSummarization(model, context, options, streamFn, r
      const requestOptions = {
          ...options,
          cacheRetention: "none",
@@ -150,7 +150,7 @@ index 9b1a409..a13e7ca 100644
          sessionId: options.sessionId ?? uuidv7(),
      };
      const produce = async () => streamFn
-@@ -509,6 +512,67 @@ function buildSummarizationContext(promptText) {
+@@ -512,6 +515,67 @@ function buildSummarizationContext(promptText) {
          ],
      });
  }
@@ -218,7 +218,7 @@ index 9b1a409..a13e7ca 100644
  /** Generate or update a conversation summary and return its provider usage. */
  export async function generateSummaryWithUsage(currentMessages, model, 
  // Unused. Kept for existing callers; summaries use the model's output limit (#9512).
-@@ -522,24 +586,10 @@ _reserveTokens, apiKey, headers, signal, customInstructions, previousSummary, th
+@@ -525,24 +589,10 @@ _reserveTokens, apiKey, headers, signal, customInstructions, previousSummary, th
      // Convert to LLM messages first (handles custom types like bashExecution, custom, etc.)
      const llmMessages = convertToLlm(currentMessages);
      const conversationText = serializeConversation(llmMessages);
@@ -245,7 +245,7 @@ index 9b1a409..a13e7ca 100644
  function isProjectedTurnStart(entry) {
      if (entry.sourceEntry.type === "compaction")
          return false;
-@@ -606,8 +656,8 @@ function findProjectedCutPoint(entries, startIndex, endIndex, keepRecentTokens)
+@@ -609,8 +659,8 @@ function findProjectedCutPoint(entries, startIndex, endIndex, keepRecentTokens)
          isSplitTurn: !startsTurn && turnStartIndex !== -1,
      };
  }
@@ -256,7 +256,7 @@ index 9b1a409..a13e7ca 100644
          return undefined;
      }
      const projection = buildSessionProjection(pathEntries);
-@@ -625,11 +675,13 @@ export function prepareCompaction(pathEntries, settings) {
+@@ -628,11 +678,13 @@ export function prepareCompaction(pathEntries, settings) {
      }
      const boundaryEnd = projectedEntries.length;
      const tokensBefore = estimateProjectedContextTokens(projection, pathEntries).tokens;
@@ -273,7 +273,7 @@ index 9b1a409..a13e7ca 100644
      const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;
      const messagesToSummarize = projectedEntries
          .slice(boundaryStart, historyEnd)
-@@ -651,6 +703,7 @@ export function prepareCompaction(pathEntries, settings) {
+@@ -654,6 +706,7 @@ export function prepareCompaction(pathEntries, settings) {
      }
      return {
          firstKeptEntryId,
@@ -281,7 +281,7 @@ index 9b1a409..a13e7ca 100644
          messagesToSummarize,
          turnPrefixMessages,
          isSplitTurn: cutPoint.isSplitTurn,
-@@ -712,7 +765,7 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
+@@ -715,7 +768,7 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
      // Compute file lists and append to summary
      const { readFiles, modifiedFiles } = computeFileLists(fileOps);
      summary += formatFileOperations(readFiles, modifiedFiles);
@@ -290,7 +290,7 @@ index 9b1a409..a13e7ca 100644
          throw new Error("First kept entry has no UUID - session may need migration");
      }
      return {
-@@ -729,21 +782,8 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
+@@ -732,21 +785,8 @@ export async function compact(preparation, model, apiKey, headers, customInstruc
  async function generateTurnPrefixSummary(messages, model, apiKey, headers, env, signal, thinkingLevel, streamFn, retry, callbacks, sessionId, customInstructions) {
      const llmMessages = convertToLlm(messages);
      const conversationText = serializeConversation(llmMessages);
@@ -314,14 +314,12 @@ index 9b1a409..a13e7ca 100644
 +    return summarizeNormally(conversationText, instructions, undefined, model,
 +        createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId), streamFn, retry, callbacks);
  }
--//# sourceMappingURL=compaction.js.map
-\ No newline at end of file
-+//# sourceMappingURL=compaction.js.map
+ //# sourceMappingURL=compaction.js.map
 diff --git a/dist/core/compaction/utils.js b/dist/core/compaction/utils.js
-index ff5292a..c37ec3c 100644
+index 94da190..1b98e3f 100644
 --- a/dist/core/compaction/utils.js
 +++ b/dist/core/compaction/utils.js
-@@ -116,7 +116,8 @@ export function serializeConversation(messages) {
+@@ -117,7 +117,8 @@ export function serializeConversation(messages) {
              const toolCalls = [];
              for (const block of msg.content) {
                  if (block.type === "toolCall") {
@@ -331,73 +329,11 @@ index ff5292a..c37ec3c 100644
                      const argsStr = Object.entries(args)
                          .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
                          .join(", ");
-diff --git a/dist/index.js b/dist/index.js
---- a/dist/index.js
-+++ b/dist/index.js
-@@ -1,3 +1,4 @@
-+export { resolveToCwd, resolveReadPathAsync } from "./core/tools/path-utils.js";
- // Core session management
- export { parseArgs } from "./cli/args.js";
- // Config paths
-diff --git a/dist/index.d.ts b/dist/index.d.ts
---- a/dist/index.d.ts
-+++ b/dist/index.d.ts
-@@ -1,3 +1,4 @@
-+export { resolveToCwd, resolveReadPathAsync } from "./core/tools/path-utils.js";
- export { type Args, parseArgs } from "./cli/args.ts";
- export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, VERSION, } from "./config.ts";
- export { AgentSession, type AgentSessionConfig, type AgentSessionEvent, type AgentSessionEventListener, type ModelCycleResult, type ParsedSkillBlock, type PromptOptions, parseSkillBlock, type SessionStats, } from "./core/agent-session.ts";
-diff --git a/dist/core/tools/grep.js b/dist/core/tools/grep.js
---- a/dist/core/tools/grep.js
-+++ b/dist/core/tools/grep.js
-@@ -163,8 +163,16 @@
-                                 return;
-                             }
-                             if (event.type === "match") {
-+                                const filePath = event.data?.path?.text;
-+                                try {
-+                                    if (!filePath || (options?.filterPath && !options.filterPath(filePath)))
-+                                        return;
-+                                } catch (error) {
-+                                    stopChild();
-+                                    settle(() => reject(error));
-+                                    return;
-+                                }
-                                 matchCount++;
--                                const filePath = event.data?.path?.text;
-                                 const lineNumber = event.data?.line_number;
-                                 const lineText = event.data?.lines?.text;
-                                 if (filePath && typeof lineNumber === "number")
-diff --git a/dist/core/tools/grep.d.ts b/dist/core/tools/grep.d.ts
---- a/dist/core/tools/grep.d.ts
-+++ b/dist/core/tools/grep.d.ts
-@@ -32,6 +32,8 @@
-     readFile: (absolutePath: string) => Promise<string> | string;
- }
- export interface GrepToolOptions {
-+    /** Host filter before matching content enters results or consumes the match limit. */
-+    filterPath?: (absolutePath: string) => boolean;
-     /** Custom operations for grep. Default: local filesystem plus ripgrep */
-     operations?: GrepOperations;
- }
-diff --git a/package.json b/package.json
---- a/package.json
-+++ b/package.json
-@@ -16,6 +16,10 @@
- 			"types": "./dist/index.d.ts",
- 			"import": "./dist/index.js"
- 		},
-+		"./tools": {
-+			"types": "./dist/core/tools/index.d.ts",
-+			"import": "./dist/core/tools/index.js"
-+		},
- 		"./rpc-entry": {
- 			"import": "./dist/bundle/rpc-entry.js"
- 		}
 diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
+index af9485d..b43e227 100644
 --- a/dist/core/session-manager.js
 +++ b/dist/core/session-manager.js
-@@ -199,7 +199,9 @@
+@@ -199,7 +199,9 @@ export function sessionEntryToContextMessages(entry) {
   * compaction entry. Older summarized entries are omitted.
   */
  export function buildContextEntries(entries, leafId, byId) {
@@ -408,7 +344,7 @@ diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
      let compaction = null;
      for (const entry of path) {
          if (entry.type === "compaction") {
-@@ -252,13 +254,48 @@
+@@ -255,13 +257,48 @@ export function projectContextEntry(entry, edit) {
          return { ...message, content };
      });
  }
@@ -459,7 +395,7 @@ diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
          if (entry.type === "context_edit")
              edits.set(entry.targetId, entry);
      }
-@@ -271,6 +308,11 @@
+@@ -274,6 +311,11 @@ export function buildSessionProjection(entries, leafId, byId) {
              ? []
              : projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
      }));
@@ -471,3 +407,68 @@ diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
      return {
          entries: projectedEntries,
          messages: projectedEntries.flatMap((entry) => entry.messages),
+diff --git a/dist/core/tools/grep.d.ts b/dist/core/tools/grep.d.ts
+index 5155633..924e96c 100644
+--- a/dist/core/tools/grep.d.ts
++++ b/dist/core/tools/grep.d.ts
+@@ -34,6 +34,8 @@ export interface GrepOperations {
+     readFile?: (absolutePath: string) => Promise<string> | string;
+ }
+ export interface GrepToolOptions {
++    /** Authorize each path before match or context lines enter results or consume limits. */
++    filterPath?: (absolutePath: string) => boolean;
+     /** Custom operations for grep. Default: local filesystem plus ripgrep */
+     operations?: GrepOperations;
+ }
+diff --git a/dist/core/tools/grep.js b/dist/core/tools/grep.js
+index 7ef0a0d..88b53b4 100644
+--- a/dist/core/tools/grep.js
++++ b/dist/core/tools/grep.js
+@@ -181,6 +181,14 @@ export function createGrepToolDefinition(cwd, options) {
+                             const lineNumber = event.data?.line_number;
+                             if (!filePath || typeof lineNumber !== "number")
+                                 return;
++                            try {
++                                if (options?.filterPath && !options.filterPath(isDirectory ? path.resolve(searchPath, filePath) : searchPath))
++                                    return;
++                            } catch (error) {
++                                stopChild();
++                                settle(() => reject(error));
++                                return;
++                            }
+                             const lineText = decodeRgText(event.data?.lines);
+                             if (!limitHit) {
+                                 pushLine(filePath, lineNumber, lineText, isMatch);
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 69cd52b..532eb79 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1,3 +1,4 @@
++export { resolveToCwd, resolveReadPathAsync } from "./core/tools/path-utils.js";
+ export { type Args, parseArgs } from "./cli/args.ts";
+ export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, VERSION, } from "./config.ts";
+ export { AgentSession, type AgentSessionConfig, type AgentSessionEvent, type AgentSessionEventListener, type ModelCycleResult, type ParsedSkillBlock, type PromptOptions, parseSkillBlock, type SessionStats, } from "./core/agent-session.ts";
+diff --git a/dist/index.js b/dist/index.js
+index 592c645..cff2863 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,3 +1,4 @@
++export { resolveToCwd, resolveReadPathAsync } from "./core/tools/path-utils.js";
+ // Core session management
+ export { parseArgs } from "./cli/args.js";
+ // Config paths
+diff --git a/package.json b/package.json
+index cb3276f..5911e6b 100644
+--- a/package.json
++++ b/package.json
+@@ -16,6 +16,10 @@
+ 			"types": "./dist/index.d.ts",
+ 			"import": "./dist/index.js"
+ 		},
++		"./tools": {
++			"types": "./dist/core/tools/index.d.ts",
++			"import": "./dist/core/tools/index.js"
++		},
+ 		"./rpc-entry": {
+ 			"import": "./dist/bundle/rpc-entry.js"
+ 		}

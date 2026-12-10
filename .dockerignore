@@ -3,6 +3,7 @@ node_modules
 resources/extensions/mempalace
 /runtime
 userdata
+/.data
 /.pi
 /development
 docs/commercial

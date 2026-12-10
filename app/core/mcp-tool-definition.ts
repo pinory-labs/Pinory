@@ -1,4 +1,5 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createMcpResultSchema, isMcpInputSchemaDeclarable, normalizeMcpInputSchema } from "@earendil-works/pi-mcp";
 import { Unsafe } from "typebox";
 import type { HostMcpConnection, McpCallOptions } from "./mcp-client.ts";
 import type { UiMcpToolConfig } from "./types.ts";
@@ -18,6 +19,14 @@ export function qualifiedMcpToolName(plan: McpToolSource, name: string) {
   return plan.toolPrefix + (name.trim().replace(/[^a-z0-9_]+/gi, "_").replace(/^_+|_+$/g, "") || "tool");
 }
 
+/** The wire definition for a governed call, including header annotations from a warm catalog. */
+export function mcpWireDefinition(tool: UiMcpToolConfig): import("@modelcontextprotocol/client").Tool {
+  const schema = tool.inputSchema;
+  const inputSchema = schema && typeof schema === "object" && !Array.isArray(schema) ? schema : {};
+  return { name: tool.name, inputSchema: { ...inputSchema, type: "object" },
+    ...(tool.outputSchema && { outputSchema: { ...tool.outputSchema, type: "object" } }) };
+}
+
 /** Protocol metadata is normalized once, for either execution environment. */
 export async function listMcpToolMetadata(connection: HostMcpConnection, options?: McpCallOptions): Promise<UiMcpToolConfig[]> {
   const raw = await connection.listTools(options);
@@ -33,17 +42,17 @@ export async function listMcpToolMetadata(connection: HostMcpConnection, options
 }
 /** All MCP transports expose the same model-facing tools, independent of where they execute. */
 export function describeMcpTool(plan: McpToolSource, tool: { name: string; title?: string; description?: string;
-  inputSchema: unknown }): Omit<ToolDefinition, "execute"> {
+  inputSchema: unknown; outputSchema?: unknown }): Omit<ToolDefinition, "execute"> {
+  const objectSchema = (schema: unknown) => schema && typeof schema === "object" && !Array.isArray(schema)
+    ? schema as Record<string, unknown> : undefined;
   return {
     name: qualifiedMcpToolName(plan, tool.name),
     label: tool.title ?? tool.name,
     description: tool.description ?? `MCP tool ${tool.name} from ${plan.serverName}`,
-    exposure: plan.config.toolLoading === "deferred" ? "deferred" : "direct",
+    exposure: !isMcpInputSchemaDeclarable(tool.inputSchema) ? "codemode" : plan.config.toolLoading === "deferred" ? "deferred" : "direct",
     namespace: { name: plan.toolPrefix.replace(/__$/, ""), aliases: [plan.pluginId, plan.serverName, plan.pluginName],
       description: `Tools from ${plan.pluginId} / ${plan.serverName}` },
-    outputSchema: Unsafe({ type: "object", properties: { content: { type: "array", items: { type: "object" } },
-      structuredContent: {}, isError: { type: "boolean" } }, required: ["content"], additionalProperties: true }),
-    parameters: Unsafe(tool.inputSchema && typeof tool.inputSchema === "object" && !Array.isArray(tool.inputSchema)
-      ? tool.inputSchema as Record<string, unknown> : { type: "object", properties: {} }),
+    outputSchema: Unsafe(createMcpResultSchema(objectSchema(tool.outputSchema))),
+    parameters: Unsafe(normalizeMcpInputSchema(objectSchema(tool.inputSchema) ?? {})),
   };
 }

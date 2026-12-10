@@ -16,6 +16,7 @@ test("relocated Pinory selects its bundled Bash from a different project cwd", {
   try {
     mkdirSync(cwd, { recursive: true });
     for (const file of ["app/core/paths.ts", "app/core/agent-context.ts", "app/core/path-utils.ts", "resources/extension-runtime/path.ts", "app/core/runtime-env.ts", "app/core/security/shell-config.ts",
+      "app/core/security/sandbox/process.ts", "app/core/security/sandbox/lifecycle.ts", "app/core/security/sandbox/types.ts",
       "resources/extension-runtime/runtime-environment.mjs", "resources/extension-runtime/runtime-manager.mjs",
       "resources/extension-runtime/package-fingerprint.mjs", "resources/extension-runtime/runtime-lock.mjs", "resources/extension-runtime/dependency-layout.mjs"]) {
       const target = join(relocated, file);
@@ -31,13 +32,15 @@ test("relocated Pinory selects its bundled Bash from a different project cwd", {
     const script = `
       import { spawnSync } from 'node:child_process';
       import { createPinoryEnvironment } from ${JSON.stringify(pathToFileURL(join(relocated, "app/core/runtime-env.ts")).href)};
-      import { getPinoryShellConfig, pinoryShellEnvironment } from ${JSON.stringify(pathToFileURL(join(relocated, "app/core/security/shell-config.ts")).href)};
+      import { pinoryShellEnvironment } from ${JSON.stringify(pathToFileURL(join(relocated, "app/core/security/shell-config.ts")).href)};
+      import { prepareShellCommand } from ${JSON.stringify(pathToFileURL(join(relocated, "app/core/security/sandbox/process.ts")).href)};
       const environment = createPinoryEnvironment();
-      const config = await getPinoryShellConfig();
       const shellEnvironment = pinoryShellEnvironment(environment);
-      const result = spawnSync(config.shell, [...config.args, "find . -maxdepth 0; printf 'a\\nb\\n' | sort -r; command -v find; command -v tar; command -v bash"],
-        { env: shellEnvironment, encoding: 'utf8', windowsHide: true, timeout: 10000 });
-      console.log(JSON.stringify({ config, path: environment.PATH, shellPath: shellEnvironment.PATH,
+      const command = "# " + "x".repeat(9000) + "\\nfind . -maxdepth 0; printf 'a\\nb\\n' | sort -r; command -v find; command -v tar; command -v bash; read -r line; echo \\"$line\\"; exit 7";
+      const config = await prepareShellCommand({ executable: command, shell: true, stdin: "independent input\\n", env: environment });
+      const result = spawnSync(config.executable, config.arguments,
+        { env: {...environment,...config.env}, input: config.stdin, encoding: 'utf8', windowsHide: true, timeout: 10000 });
+      console.log(JSON.stringify({ executable: config.executable, inArgv: config.arguments.includes(command), path: environment.PATH, shellPath: shellEnvironment.PATH,
         shellPathKeys: Object.keys(shellEnvironment).filter(key => key.toLowerCase() === 'path'),
         status: result.status, stdout: result.stdout, stderr: result.stderr }));
     `;
@@ -47,12 +50,12 @@ test("relocated Pinory selects its bundled Bash from a different project cwd", {
       cwd, env: environment, encoding: "utf8", windowsHide: true, timeout: 20000
     });
     assert.equal(child.status, 0, child.stderr);
-    const result = JSON.parse(child.stdout) as { config: { shell: string; args: string[] }; path: string; shellPath: string; shellPathKeys: string[]; status: number; stdout: string; stderr: string };
-    assert.equal(result.config.shell, join(relocatedBashDir, String(runtimeBashInstallation!.manifest.executable)));
-    assert.equal(basename(result.config.shell).toLowerCase(), "bash.exe");
-    assert.deepEqual(result.config.args, ["-c"]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(result.stdout.trim().split(/\r?\n/), [".", "b", "a", "/usr/bin/find", "/usr/bin/tar", "/usr/bin/bash"]);
+    const result = JSON.parse(child.stdout);
+    assert.equal(result.executable, join(relocatedBashDir, String(runtimeBashInstallation!.manifest.executable)));
+    assert.equal(basename(result.executable).toLowerCase(), "bash.exe");
+    assert.equal(result.inArgv, false);
+    assert.equal(result.status, 7, result.stderr);
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), [".", "b", "a", "/usr/bin/find", "/usr/bin/tar", "/usr/bin/bash", "independent input"]);
     assert.equal(result.path.split(";").some((entry: string) => entry.toLowerCase() === join(relocatedBashDir, "usr", "bin").toLowerCase()), false);
     assert.equal(result.shellPath!.split(";")[0].toLowerCase(), join(relocatedBashDir, "usr", "bin").toLowerCase());
     assert.deepEqual(result.shellPathKeys, ["PATH"]);

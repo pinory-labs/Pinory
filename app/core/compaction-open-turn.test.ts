@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { normalizeContext, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/google-generative-ai";
-import { Type } from "@earendil-works/pi-ai/compat";
+import { Type } from "typebox";
 import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 
 const original = "Make the site accessible.\nKeep the existing navigation and the French copy.";

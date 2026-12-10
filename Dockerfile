@@ -12,9 +12,9 @@ COPY . .
 RUN test ! -e /app/development && test ! -e /app/docs/commercial && test ! -e /app/docs/planning && test ! -e /app/.pi \
     && node scripts/install-bundled-extension-dependencies.mjs \
     && node scripts/bundle-linux-dependencies.mjs --builtins "$(node -p process.arch)" \
-    && node scripts/pnpm.mjs run check \
+    && node scripts/pnpm.mjs run check
+RUN node scripts/pnpm.mjs run build \
     && find /app/resources -type d -name node_modules -prune -exec rm -rf -- {} +
-RUN node scripts/pnpm.mjs run build
 RUN bash -o pipefail -c 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - build resources docs/public | sha256sum | cut -d " " -f1 > /app/.pinory-image-assets-id'
 
 FROM deps AS production-deps
