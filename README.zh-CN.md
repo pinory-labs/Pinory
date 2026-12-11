@@ -22,7 +22,7 @@ userdata\     用户配置、会话、插件数据，未纳入 Git
 
 ## 安装与启动
 
-新机器可用[远程一条命令安装](docs/public/releasing.zh-CN.md#远程一条命令安装)。安装器会下载对应的发行包，并为当前用户注册 `pinory` 命令。
+从 [Pinory 最新发行版](https://github.com/pinory-labs/Pinory/releases/latest)下载 Windows、Linux、macOS 或 Docker 安装包。
 
 Windows 发行包解压后双击 `Pinory.exe`，就绪后自动打开浏览器。Windows、Linux、macOS 和 Docker 均可用 `pinory start` 启动、`pinory status` 查看状态、`pinory logs --follow` 看日志、`pinory stop` 停止。发行版默认地址为 `http://127.0.0.1:30143`。详见[安装与更新](docs/public/releasing.zh-CN.md)。
 

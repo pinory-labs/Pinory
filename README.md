@@ -6,7 +6,7 @@ Pinory gives you a local workspace for chatting with agents, running apps and wo
 
 ## Start Pinory
 
-For a fresh machine, use the [one-command installer for Windows, Linux, macOS or Docker](docs/public/releasing.md#one-command-install). It downloads the prebuilt release and registers the CLI.
+Download the Windows, Linux, macOS or Docker package from the [latest Pinory release](https://github.com/pinory-labs/Pinory/releases/latest).
 
 In the Windows release, double-click `Pinory.exe` to open Pinory without a console window. Windows, Linux, macOS and Docker releases also provide `pinory start`, `pinory status`, `pinory logs --follow` and `pinory stop`. The default release address is `http://127.0.0.1:30143`. See [installation and updates](docs/public/releasing.md).
 
