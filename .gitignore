@@ -19,13 +19,12 @@ release/
 /docs/commercial/
 /pinory.system.json
 /docs/planning/
-/development/releasing.md
+/development/
 /docs/releasing.md
-/development/research/verification/
-/development/research/next-development-plan.md
-/development/research/deepseek-harness-competitive-audit-2026-11-07.md
-/development/research/project-resource-enforcement.md
-/development/research/bot-extension-dependency-assembly.md
+/reference/
+/.env
+/.env.*
+!/.env.example
 
 # Rebuilt from package locks when preparing the public release tree.
 /resources/apps/*/vendor/
@@ -43,7 +42,10 @@ release/
 /scripts/nas-runtime.sh
 /scripts/rename-nas-directory.sh
 /scripts/update-nas.ps1
+/scripts/migrate-nas-extension-data.py
+/scripts/clean-generated-files.ps1
 /tests/maintenance/nas-*
+/tests/verification/verify-live-*
 
 *.log
 *.tmp

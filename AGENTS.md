@@ -13,7 +13,7 @@
 
 - `docs/commercial/` 维护商业版现行流程、部署运营说明和各服务文档入口。
 - `docs/planning/` 维护商业路线、未交付清单、商业决策和旧方案。两个目录都不进 Git 或发行包，公开文档不得依赖它们。
-- [development/](development/README.md) 只放源码维护、技术设计、复验入口和工程证据。自动生成、未整理的结果放在 `reports/` 或临时目录。
+- 本地 `development/` 保存内部维护资料、技术设计和复验记录，不进入 Git 或发行包。自动生成的结果放在 `reports/` 或临时目录。源码仓库保留构建和可复验的测试，入口见 [scripts](scripts/README.md) 和 [tests](tests/README.md)。
 
 同一流程只维护一份主说明；其他位置提供入口。修复改变行为时，将用户或 Agent 需要知道的结果写回对应说明，不把计划、测试输出或本机信息混进去。
 
