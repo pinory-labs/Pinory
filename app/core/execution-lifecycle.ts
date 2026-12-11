@@ -126,8 +126,8 @@ export async function quiesceProjectExecutionServices(projectDir: string, option
 }
 
 /** Remove both environments before deleting the registered source or its files. */
-export async function removeProjectExecutionEnvironments(projectDir: string): Promise<void> {
-  await projectContainers.removeProject(botContainerRoot(projectDir));
+export async function removeProjectExecutionEnvironments(projectDir: string, stateDirectory?: string): Promise<void> {
+  await projectContainers.removeProject(botContainerRoot(projectDir, stateDirectory));
   await projectContainers.removeProject(projectDir);
 }
 

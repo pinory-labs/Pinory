@@ -70,22 +70,30 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
   const opened = [], databases = [], admins = [];
   let plane, accounts, host;
   t.after(async () => {
-    console.log('[platform] closing host control');
-    await host?.close();
-    console.log('[platform] closing marketplace delivery');
-    await (await import('../../app/core/platform/market-delivery.ts')).closeMarketSharing();
-    (await import('../../app/core/platform/index.ts')).closeServiceAccounts(); plane?.closeControlPlane();
-    for (const server of opened.reverse()) {
-      console.log('[platform] closing', server.cfg.PUBLIC_URL);
-      server.app.server.closeAllConnections();
-      await server.app.close();
+    try {
+      console.log('[platform] closing host control');
+      await host?.close();
+      console.log('[platform] closing marketplace delivery');
+      await (await import('../../app/core/platform/market-delivery.ts')).closeMarketSharing();
+      (await import('../../app/core/platform/index.ts')).closeServiceAccounts(); plane?.closeControlPlane();
+      for (const server of opened.reverse()) {
+        console.log('[platform] closing', server.cfg.PUBLIC_URL);
+        server.app.server.closeAllConnections();
+        await server.app.close();
+      }
+      console.log('[platform] removing test databases');
+      for (const [pool, name] of databases.reverse()) await pool.query('DROP DATABASE "' + name + '" WITH (FORCE)');
+      for (const pool of admins) await pool.end();
+    } finally {
+      process.chdir(original);
+      // Stop the on-demand compiler before removing test-owned files on Windows.
+      (await import('esbuild')).stop();
+      if (existsSync(join(home, 'project'))) {
+        const { removeProjectExecutionEnvironments } = await import('../../app/core/execution-lifecycle.ts');
+        await removeProjectExecutionEnvironments(join(home, 'project'), join(home, 'host', '.pi', 'pinory'));
+      }
+      assert.equal(dirname(home), resolve(tmpdir())); await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
-    console.log('[platform] removing test databases');
-    for (const [pool, name] of databases.reverse()) await pool.query('DROP DATABASE "' + name + '" WITH (FORCE)');
-    for (const pool of admins) await pool.end(); process.chdir(original);
-    // Stop the on-demand compiler before removing test-owned files on Windows.
-    (await import('esbuild')).stop();
-    assert.equal(dirname(home), resolve(tmpdir())); await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   try {
   const database = async (db, base, name) => {

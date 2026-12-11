@@ -329,4 +329,15 @@ try{
     title:document.title,name:window.name,focus:document.activeElement?.tagName,
     heading:document.querySelector("h1")?.textContent,status:document.querySelector('[role="status"]')?.textContent
   })).catch(()=>null));throw error;
-}finally{await browser?.close();await close();}
+}finally{
+  try { await browser?.close(); }
+  finally {
+    try { await close(); }
+    finally {
+      if (docker) {
+        const { removeProjectExecutionEnvironments } = await import("../../app/core/execution-lifecycle.ts");
+        await removeProjectExecutionEnvironments(project, join(env.PINORY_HOME, ".pi", "pinory"));
+      }
+    }
+  }
+}

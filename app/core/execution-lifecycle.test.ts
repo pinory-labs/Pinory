@@ -4,9 +4,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { installBrowserService } from "./browser-service-port.ts";
-import { quiesceProjectExecutionServices } from "./execution-lifecycle.ts";
+import { quiesceProjectExecutionServices, removeProjectExecutionEnvironments } from "./execution-lifecycle.ts";
+import { projectContainers } from "./security/sandbox/project-containers.ts";
+import { botContainerRoot } from "./security/sandbox/task-workspace.ts";
 import { processManager } from "./process-manager.ts";
 import { closeAgentStates } from "./agent-state.ts";
+
+test("deleting a project removes the Bot environment in its owning host and the project environment", async t => {
+  const project = join(tmpdir(), "fixture-project"), state = join(tmpdir(), "fixture-host", ".pi", "pinory");
+  const remove = t.mock.method(projectContainers, "removeProject", async () => {});
+  await removeProjectExecutionEnvironments(project, state);
+  assert.deepEqual(remove.mock.calls.map(call => call.arguments), [[botContainerRoot(project, state)], [project]]);
+  remove.mock.resetCalls();
+  await removeProjectExecutionEnvironments(project);
+  assert.deepEqual(remove.mock.calls.map(call => call.arguments), [[botContainerRoot(project)], [project]]);
+});
 
 test("Core project quiescence preserves pending-start policy and propagates owner failure before terminating executions", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-core-quiesce-"));
