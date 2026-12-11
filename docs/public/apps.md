@@ -6,6 +6,8 @@ An app has its own package, one or more workspace entries and, optionally, busin
 
 ## Manifest and package
 
+Keep UI framework dependencies in the App's own build manifest and lockfile. Shared UI components must use the same renderer as their consuming page. Do not rely on a copy of React installed in the host. During a cold start, the App window reports dependency approval and package or network preparation before the page is ready.
+
 Here is a package manifest from the developer reference. Entry paths are package-relative. The package's English display name belongs in `name`; additional languages and descriptions go in [language packs](interface-language.md).
 
 ```json

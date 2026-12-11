@@ -410,7 +410,7 @@ export async function reloadAppInstance(projectDir: string, instanceId: string, 
 export function subscribeApp(token: string, listener: (event: AppHostEvent) => void) {
   const connection = getViewLease(token); connection.listeners.add(listener); connection.detachedAt = undefined;
   let announced = false;
-  const stop = connection.preview ? undefined : watchDependencyPreparation(connection.projectDir, connection.packageId, phase => {
+  const stop = connection.preview ? undefined : watchDependencyPreparation(connection.projectDir, "app", connection.packageId, phase => {
     if (phase || announced) listener({ type: "dependency-preparation", phase });
     announced = Boolean(phase);
   });

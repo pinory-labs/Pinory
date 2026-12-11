@@ -1,0 +1,9 @@
+{
+  "name": "pinory-store-ui",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

@@ -35,6 +35,7 @@ import { agentDir, runtimeDir } from "../../paths.ts";
 import { currentProjectAgent } from "../../agent-context.ts";
 import { createMcpWorkerEnvironment } from "../../mcp-worker-env.ts";
 import { currentSecurityContext, withSecurityContext } from "../../security/context.ts";
+import { watchDependencyPreparation } from "../../extension-preparation-events.ts";
 
 type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = Record<string, unknown>;
@@ -394,7 +395,12 @@ function createMcpToolExecutor(
       });
       const sensitivePlaintext = collectSensitiveValues(toolArguments, tool.inputSchema);
       const startedTaskId = getSecretTaskId();
-      const serverLease = await getServer();
+      const preparingAt = Date.now();
+      const stopWatching = plan.extensionKind && onUpdate && watchDependencyPreparation(projectDir, plan.extensionKind, plan.pluginId, phase => {
+        if (phase && !signal?.aborted) onUpdate(mcpProgressResult(plan, tool.name, { status: "running", elapsedMs: Date.now() - preparingAt,
+          message: phase === "approval" ? "Checking installation permissions" : phase === "offline" ? "Preparing packaged dependencies" : "Preparing runtime dependencies; a download may be required" }));
+      });
+      const serverLease = await getServer().finally(() => stopWatching?.());
       const server = serverLease.value;
       if (signal?.aborted || startedTaskId !== getSecretTaskId()) { serverLease.release(); throw new Error("MCP tool call task ended before it started"); }
       const taskId = server.revokeSecretBrokerRuntime ? startedTaskId : undefined;

@@ -262,7 +262,9 @@ export function ReactAppHost(props: ReactAppHostProps) {
     const signal = abort.signal;
     let recoveryTask: Promise<boolean> | undefined;
     let invalidated = false;
-    let eventStreamStarted = false;
+    let uiInitialized!: () => void;
+    const uiReady = new Promise<void>(resolve => { uiInitialized = resolve; });
+    let startupFailed = false;
     let eventStreamConnected = false;
     let eventStreamNeedsRefresh = false;
     let expectedInvalidation = false;
@@ -322,6 +324,9 @@ export function ReactAppHost(props: ReactAppHostProps) {
     const fail = (caught: unknown) => {
       clearInitializationTimer();
       if (signal.aborted) return;
+      startupFailed = true;
+      uiInitialized();
+      eventStream.current?.abort();
       const failure = caught instanceof Error ? caught : new Error(String(caught));
       setStatus("failed");
       setError(failure.message);
@@ -544,10 +549,8 @@ export function ReactAppHost(props: ReactAppHostProps) {
     };
 
     const watchEvents = async () => {
-      if (!bridge.current || eventStreamStarted) return;
-      eventStreamStarted = true;
       let retry = 500;
-      while (!signal.aborted && !invalidated && !expectedInvalidation) {
+      while (!signal.aborted && !invalidated && !expectedInvalidation && !startupFailed) {
         const stream = new AbortController();
         eventStream.current = stream;
         setDependencyPhase(undefined);
@@ -558,6 +561,8 @@ export function ReactAppHost(props: ReactAppHostProps) {
             token: connection.current.token,
             signal: AbortSignal.any([signal, stream.signal]),
             connected: async connectedSignal => {
+              await uiReady;
+              if (startupFailed || connectedSignal.aborted) return;
               await publishTools(connectedSignal);
               if (eventStreamConnected || eventStreamNeedsRefresh) {
                 await bridge.current?.notification({ method: "pinory/notifications/data-changed", params: {} } as never);
@@ -588,7 +593,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
           if (eventStream.current === stream) eventStream.current = undefined;
           stream.abort();
         }
-        if (signal.aborted || invalidated || expectedInvalidation || latest.current.transition) return;
+        if (signal.aborted || invalidated || expectedInvalidation || startupFailed || latest.current.transition) return;
         if (connection.current.token !== streamToken) { retry = 500; continue; }
         if (connectedAt !== undefined && Date.now() - connectedAt >= 30_000) retry = 500;
         await waitForRetry(Math.round(retry * (0.8 + Math.random() * 0.4)));
@@ -839,7 +844,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
           if (lifecycleReady) runtimeLifecycle.ready(lifecycleContext());
           if (!readyNotified) { readyNotified = true; callbacks.current.onReady?.(); }
           void nextBridge.sendToolInput({ arguments: {} }).catch(caught => setError(caught instanceof Error ? caught.message : String(caught)));
-          void watchEvents();
+          uiInitialized();
         };
         bridge.current = nextBridge;
         ownBridge = nextBridge;
@@ -857,10 +862,10 @@ export function ReactAppHost(props: ReactAppHostProps) {
         frame.current.srcdoc = renderAppResource(content.text, new URL(connection.current.assetUrl, location.origin).href, content._meta?.ui, new URL(connection.current.sourceUrl, location.origin).href, runtime);
         if (connection.current.definition.connection === "page") {
           const loaded = () => {
+            uiInitialized();
             if (!signal.aborted && !readyNotified) { readyNotified = true; callbacks.current.onReady?.(); }
           };
           frame.current.addEventListener("load", loaded, { once: true, signal });
-          void watchEvents();
         }
       } catch (caught) {
         if (!mounted.current || signal.aborted) return;
@@ -869,12 +874,14 @@ export function ReactAppHost(props: ReactAppHostProps) {
       }
     };
 
+    void watchEvents();
     void mount();
     return () => {
       mounted.current = false;
       clearInitializationTimer();
       eventStream.current?.abort();
       abort.abort();
+      uiInitialized();
       for (const delivery of [...(latest.current.fileDeliveries ?? [])]) delivery.complete(new Error(currentInterfaceText()("appClosedBeforeDelivery")));
       removeBackHandler?.();
       fileApi.current = async () => { throw new Error(currentInterfaceText()("appAlreadyClosed")); };

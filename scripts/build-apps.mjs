@@ -2,6 +2,7 @@ import { readdirSync, existsSync, statSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
+import { appUiDependencies } from "./app-ui-dependencies.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -33,14 +34,17 @@ function sharedSourceLatestModification() {
     ...listFiles(join(root, "resources/extension-runtime")),
     join(root, "package.json"),
     join(root, "pnpm-lock.yaml"),
+    fileURLToPath(import.meta.url),
+    join(root, "scripts/app-ui-dependencies.mjs"),
   ]);
 }
 
 function sourceLatestModification(appRoot, sharedLatest) {
   return Math.max(sharedLatest, latestModification([
-    ...listFiles(join(appRoot, "ui"), new Set(["dist"])),
+    ...listFiles(join(appRoot, "ui"), new Set(["dist", "node_modules"])),
     ...listFiles(join(appRoot, "pinory-locales")),
     join(appRoot, "package.json"),
+    join(appRoot, "package-lock.json"),
   ]));
 }
 
@@ -68,7 +72,7 @@ export async function buildAppUis() {
       if (process.env.PINORY_FORCE_APP_UI_BUILD !== "1" && hasCurrentBuild(appRoot, sharedLatest)) {
         continue;
       }
-      await build({ configFile });
+      await build({ configFile, plugins: [appUiDependencies(appRoot)] });
       built++;
     }
   } finally {

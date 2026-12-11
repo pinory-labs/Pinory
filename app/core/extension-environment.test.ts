@@ -13,6 +13,7 @@ import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { ExecutionRunner } from "./security/runner.ts";
 import { withSecurityContext } from "./security/context.ts";
 import { flushSecurityAuditLogs } from "./security/audit.ts";
+import { watchDependencyPreparation } from "./extension-preparation-events.ts";
 
 test("cold runtime and dependency preparation keep the command receipt and return no installer privileges", async t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-cold-preparation-"));
@@ -22,6 +23,9 @@ test("cold runtime and dependency preparation keep the command receipt and retur
       operation: "bash", command: "node run.mjs", constraints: { cwd: root, roots: [root] } });
     const original = structuredClone(execution.result.snapshot.effectiveConstraints);
     let attempts = 0;
+    const phases: (string | undefined)[] = [];
+    const detach = watchDependencyPreparation(root, "skill", "fixture", phase => phases.push(phase));
+    t.after(detach);
     t.mock.method(ExecutionRunner.prototype, "run", async (request: Parameters<ExecutionRunner["run"]>[0]) => {
       attempts++;
       assert.ok(request.authorization);
@@ -39,6 +43,8 @@ test("cold runtime and dependency preparation keep the command receipt and retur
     const plan = await prepareExtensionCommand({ projectDir: root, extensionId: "fixture", extensionKind: "skill",
       packageRoot: root, command: "node", args: ["run.mjs"], environment: { language: "node" }, authorization: execution });
     assert.equal(attempts, 3);
+    assert.deepEqual(phases.filter(Boolean), ["approval", "online", "approval", "online"]);
+    assert.equal(phases.at(-1), undefined);
     assert.equal(plan.authorization.request, execution.request);
     assert.deepEqual(plan.authorization.result.snapshot.effectiveConstraints, { ...original, runner: plan.backend });
     assert.deepEqual(execution.result.snapshot.effectiveConstraints, original);

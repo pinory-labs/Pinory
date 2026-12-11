@@ -14,12 +14,17 @@ export function installBundledExtensionDependencies(root, { development = true, 
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
       const cwd = join(directory, entry.name), file = join(cwd, "package.json");
+      if (development && parent === "resources/apps" && existsSync(join(cwd, "ui/package.json"))) {
+        const result = spawnSync(process.execPath, [npm, "ci", "--include=dev", "--ignore-scripts", ...(cache ? ["--cache", cache] : [])],
+          { cwd: join(cwd, "ui"), windowsHide: true, stdio: "inherit" });
+        if (result.error || result.status !== 0) throw result.error ?? new Error(`UI dependency installation failed for ${entry.name}`);
+      }
       if (!existsSync(file)) continue;
       const manifest = JSON.parse(readFileSync(file, "utf8"));
       if (!Object.keys(manifest.dependencies ?? {}).length && !Object.keys(manifest.optionalDependencies ?? {}).length) continue;
       const issues = extensionPackageLockIssues(cwd, parent + "/" + entry.name);
       if (issues.length) throw new Error(issues.join("\n"));
-      const args = [npm, "ci", "--ignore-scripts", ...(development ? [] : ["--omit=dev"]), ...(cache ? ["--cache", cache] : [])];
+      const args = [npm, "ci", "--ignore-scripts", development ? "--include=dev" : "--omit=dev", ...(cache ? ["--cache", cache] : [])];
       const result = spawnSync(process.execPath, args, { cwd, windowsHide: true, stdio: "inherit" });
       if (result.error) throw result.error;
       if (result.status !== 0) throw new Error(`Dependency installation failed for ${parent}/${entry.name} (${result.status})`);

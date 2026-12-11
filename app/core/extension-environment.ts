@@ -443,6 +443,8 @@ export async function prepareExtensionCommand(options: {
   };
   let activeAuthorization: AuthorizedExecution = preparation;
   const runtimeDirectories = new Set<string>();
+  const stage = <T>(phase: DependencyPhase, action: () => Promise<T>) => options.extensionId
+    ? withDependencyPreparation(options.projectDir, extensionKind, options.extensionId, phase, action) : action();
   const authorizedDependencies = new Set<string>();
   let result = await runPreparation(activeAuthorization);
   const maxPreparationRetries = 4 + Object.keys(options.environment?.subprocesses ?? {}).length;
@@ -457,9 +459,9 @@ export async function prepareExtensionCommand(options: {
         result = await runPreparation(activeAuthorization, [], authorizedDependencies.size > 0);
         continue;
       }
-      activeAuthorization = await authorizeRuntimePreparation(options.projectDir, [failure.directory!], activeAuthorization, options.signal);
+      activeAuthorization = await stage("approval", () => authorizeRuntimePreparation(options.projectDir, [failure.directory!], activeAuthorization, options.signal));
       runtimeDirectories.add(failure.directory!);
-      result = await runPreparation(activeAuthorization, [...runtimeDirectories], authorizedDependencies.size > 0);
+      result = await stage("online", () => runPreparation(activeAuthorization, [...runtimeDirectories], authorizedDependencies.size > 0));
       continue;
     }
     const privateRuntime = failure.stage === "runtime-install";
@@ -467,8 +469,6 @@ export async function prepareExtensionCommand(options: {
     if (failure.code === "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED" && !authorizedDependencies.has(authorizationKey) && options.extensionId
       && (privateRuntime || failure.language && dependencySlots.has(failure.language))) {
       const id = options.extensionId;
-      const stage = <T>(phase: DependencyPhase, action: () => Promise<T>) => extensionKind === "app"
-        ? withDependencyPreparation(options.projectDir, id, phase, action) : action();
       activeAuthorization = await stage("approval", () => authorizeDependencyInstallation(options.projectDir, activeAuthorization,
         { kind: extensionKind, id, networkRequired: failure.networkRequired }, options.signal));
       authorizedDependencies.add(authorizationKey);
