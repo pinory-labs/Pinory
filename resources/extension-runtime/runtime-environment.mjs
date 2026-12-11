@@ -24,10 +24,11 @@ export function compareRuntimeVersions(left, right) {
 export function versionMatches(actual, requirement) {
   if (!/^\d+(?:\.\d+){2,3}(?:\.[A-Za-z0-9-]+)*$/.test(actual)) return false;
   if (!requirement || requirement === "*") return true;
-  if (!/^\d+\.\d+\.\d+$/.test(actual)) return false;
-  const match = /^(>=|\^|~|=)?(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(requirement);
+  if (!/^\d+(?:\.\d+){2,3}$/.test(actual)) return false;
+  const match = /^(>=|\^|~|=)?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?$/.exec(requirement);
   if (!match) throw new Error("Runtime version must be a version, >=version, ^version or ~version");
   const current = actual.split(".").map(Number), expected = match.slice(2).map(value => Number(value ?? 0));
+  if (current.length === 3 && match[5] !== undefined) return false;
   const compare = current.reduce((value, part, index) => value || Math.sign(part - expected[index]), 0);
   if (match[1] === ">=") return compare >= 0;
   if (match[1] === "^") return compare >= 0 && current[0] === expected[0] && (expected[0] > 0 || current[1] === expected[1] && (expected[1] > 0 || current[2] === expected[2]));

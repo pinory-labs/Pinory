@@ -242,6 +242,17 @@ test("search tools select the installed version and platform directory, never th
   assert.equal(resolved, selected);
 });
 
+test("cold native search installation resolves the current platform before downloading", async () => {
+  const layout = { runtime: join(temporary, "cold-search") };
+  for (const [tool, repo] of [["rg", "BurntSushi/ripgrep"], ["fd", "sharkdp/fd"]]) {
+    const requests = [];
+    await assert.rejects(resolveSearchRuntime({ tool, layout, env: { PATH: "" }, allowInstall: true,
+      download: async url => { requests.push(url); return new Response(null, { status: 503 }); }
+    }), /503/);
+    assert.deepEqual(requests, [`https://api.github.com/repos/${repo}/releases?per_page=100`]);
+  }
+});
+
 test("managed environments are organized by language, version, operating system, and architecture", () => {
   const layout = { runtime: join(temporary, "organized-runtime") };
   assert.equal(runtimeInstallationDirectory(layout, "node", "22.21.1", "linux", "x64"),

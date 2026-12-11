@@ -273,8 +273,8 @@ export async function renameManagedDirectory(source, destination) {
   }
 }
 
-async function extractRuntimeArchive({ archive, asset, destination, layout, env, run }) {
-  const pythonTarFallback = process.platform === "win32" && /\.tar\.(?:xz|gz)$/.test(asset.name);
+export async function extractRuntimeArchive({ archive, asset, destination, layout, env, run }) {
+  const pythonTarFallback = process.platform === "win32" && asset.root && /\.tar\.(?:xz|gz)$/.test(asset.name);
   const listing = await run("tar", ["-tf", archive], { env, timeoutMs: 120000 });
   if (listing.code === 0) {
     const unsafe = listing.stdout.split(/\r?\n/).some(entry => entry
@@ -427,6 +427,17 @@ export function pythonDependencyLockHash(lock, runtime, platform = process.platf
 }
 
 const pythonVenvExecutable = root => join(root, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+
+// Windows' venv launcher can run at an extended path, but ensurepip starts
+// it a second time via CreateProcess' command-line executable lookup (MAX_PATH).
+// Run pip from the same stdlib-bundled wheels in the selected venv instead.
+const windowsPipBootstrap = `import os, pathlib, runpy, sys, ensurepip
+wheels = sorted((pathlib.Path(ensurepip.__file__).parent / "_bundled").glob("*.whl"))
+if not any(w.name.startswith("pip-") for w in wheels): raise RuntimeError("Managed Python has no bundled pip wheel")
+os.environ["PIP_CONFIG_FILE"] = os.devnull
+sys.path[:0] = list(map(str, wheels))
+sys.argv = ["pip", "--isolated", "--no-cache-dir", "--disable-pip-version-check", "install", "--no-index", "--no-deps", *map(str, wheels)]
+runpy.run_module("pip", run_name="__main__", alter_sys=True)`;
 
 function dependencyReceipt(directory, hash, legacy) {
   let ready;
@@ -655,12 +666,11 @@ export async function prepareExtensionEnvironment({ environment, command, args =
         catch (error) { throw dependencyInstallFailure(language, "dependency-environment", error, !pythonWheelhouse); }
         if (created.code !== 0) throw dependencyInstallFailure(language, "dependency-environment", created.stderr, !pythonWheelhouse);
         const interpreter = venvExecutable(venv);
-        // Launch the selected venv explicitly so its Windows extended path is
-        // retained, and expose the real pip error instead of venv's wrapper.
         let bootstrapped;
-        try { bootstrapped = await run(interpreter, ["-I", "-m", "ensurepip", "--upgrade", "--default-pip"], { env, cwd: target, timeoutMs: 120000 }); }
-        catch (error) { throw dependencyInstallFailure(language, "dependency-bootstrap", error, !pythonWheelhouse); }
-        if (bootstrapped.code !== 0) throw dependencyInstallFailure(language, "dependency-bootstrap", bootstrapped.stderr, !pythonWheelhouse);
+        const bootstrap = process.platform === "win32" ? ["-I", "-c", windowsPipBootstrap] : ["-I", "-m", "ensurepip", "--upgrade", "--default-pip"];
+        try { bootstrapped = await run(interpreter, bootstrap, { env, cwd: target, timeoutMs: 120000 }); }
+        catch (error) { throw dependencyInstallFailure(language, "dependency-bootstrap", error, false); }
+        if (bootstrapped.code !== 0) throw dependencyInstallFailure(language, "dependency-bootstrap", bootstrapped.stderr, false);
         const pipArgs = ["-I", "-m", "pip", ...(maintainPackage ? ["--isolated", "--no-cache-dir"] : []), "install", "--require-hashes",
           ...(maintainPackage || offlinePython && isolated ? ["--only-binary=:all:"] : []),
           ...(offlinePython && isolated ? ["--no-deps"] : []),
@@ -824,8 +834,6 @@ async function prepareNodeSourceCopy(packageRoot, target, modules, lock, nodePac
 export async function resolveSearchRuntime({ tool, layout, env = process.env, run = executeProcess, download = fetchDistribution, allowInstall = false }) {
   if (!["rg", "fd"].includes(tool)) throw new Error("Unsupported search executable: " + tool);
   const filename = tool + (process.platform === "win32" ? ".exe" : "");
-  const toolRoot = join(layout.runtime, "tools", tool);
-  const platformKey = `${process.platform}-${process.arch}`;
   const probe = async candidate => { try { return (await run(candidate, ["--version"], { env, timeoutMs: 10000 })).code === 0; } catch { return false; } };
   const installed = listRuntimeInstallations(layout.runtime, `tools/${tool}`).map(item => item.executable);
   for (const candidate of [...installed,
@@ -833,7 +841,7 @@ export async function resolveSearchRuntime({ tool, layout, env = process.env, ru
     if (existsSync(candidate) && await probe(candidate)) return candidate;
   }
   if (!allowInstall) throw new RuntimeInstallationRequiredError(`tools/${tool}`);
-  return installSearchRuntime({ tool, layout, env, run, download });
+  return installSearchRuntime({ tool, platform: process.platform, arch: process.arch, layout, env, run, download });
 }
 
 export async function resolveSearchRuntimeVersion({ tool, version = "*", platform, arch, download = fetchDistribution }) {

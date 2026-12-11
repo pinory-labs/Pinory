@@ -17,6 +17,10 @@ test("runtime catalog and missing status use the project's execution target with
   assert.equal(catalog.target.platform, "linux");
   assert.ok(catalog.components.some((item: any) => item.id === "node" && item.supported));
   assert.ok(catalog.components.some((item: any) => item.id === "tools/rg" && item.supported));
+  assert.ok(catalog.components.some((item: any) => item.id === "browsers/obscura" && item.supported));
+  const browser = await manageRuntime({ projectDir: root }, { action: "status", component: "browsers/obscura", version: "=0.0.0" }) as any;
+  assert.equal(browser.target.platform, "linux");
+  assert.equal(browser.status, "missing");
   const status = await manageRuntime({ projectDir: root }, { action: "status", component: "node", version: "=0.0.0" }) as any;
   assert.deepEqual(status, {
     component: "node", requirement: "=0.0.0", target: { platform: "linux", arch: process.arch }, status: "missing"

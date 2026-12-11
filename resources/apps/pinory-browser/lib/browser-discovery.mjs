@@ -32,6 +32,6 @@ export function browserInstallationError(discovery) {
   const detail = discovery.checked?.map(item => `${item.path} (${item.status}${item.version ? `: ${item.version}` : ""})`).join("; ");
   return Object.assign(new Error(detail
     ? `发现 fingerprint-chromium 目录，但当前 ${discovery.platform}-${discovery.arch} 无法使用：${detail}。先检查版本、可执行权限和 runtime 挂载；若是已验证的外部程序，可在账号的 browserPath 明确指定。标准安装应使用 <版本>/<系统>-<架构> 目录和 .pinory-runtime.json；不要直接重新下载。`
-    : `当前执行环境未找到 fingerprint-chromium。先用 browser_environment 检查 runtime 可见性；若宿主已安装，请检查程序路径和挂载；确认确实缺少后，由有本机模式和 runtime 写入权限的用户运行 fingerprint_install。`),
+    : `当前执行环境未找到 fingerprint-chromium。先用 browser_environment 检查 runtime 可见性；若宿主已安装，请检查程序路径和挂载。确认缺少后，请让项目 Agent 通过 manage_runtime 申请 browsers/fingerprint-chromium。`),
   { code: "BROWSER_PROGRAM_UNAVAILABLE", browserDiscovery: discovery });
 }

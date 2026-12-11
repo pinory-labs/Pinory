@@ -46,6 +46,10 @@ Node、Python、Go、Rust、.NET、rg 和 fd 共用安装清单与版本选择�
 
 Agent 可用 `manage_runtime` 查看当前执行目标支持的组件、检查安装状态或请求安装缺少的组件。内置白名单包括 Node.js、Python、Go、.NET Runtime、ASP.NET Core Runtime、.NET SDK、ripgrep 和 fd；具体系统与架构支持范围由各上游分发包决定。省略 `version` 时选择最新受支持版本，也可指定精确版本或兼容范围。Pinory 自行选择官方来源和目标目录、校验上游摘要，并立即返回任务 ID；随后用 `status` 和任务 ID 查询 `authorizing`、`resolving`、`installing`、`ready` 或 `failed` 状态。联网权限与精确 runtime 目录写入权限分别检查。扩展不能通过此工具传入下载地址、目标平台或安装目录。
 
+浏览器组件同样在白名单中：`browsers/chromium`、`browsers/fingerprint-chromium`（App 支持的版本）和 `browsers/obscura`。例如，在 Windows 的隔离项目中，项目 Agent 可通过 `manage_runtime` 请求 `{"action":"install","component":"browsers/obscura","version":"0.2.9"}`，宿主会准备 Linux 版本。返回 `ready` 即可使用；否则用 `{"action":"status","jobId":"返回的任务 ID"}` 查询。这不会切换账号、重启会话或授予浏览器 App 写权限。
+
+下载浏览器时，任务状态中的 `progress.received` 表示已接收的字节数；上游提供文件大小时，还会返回 `progress.total`。字节收齐不等于安装完成，请等校验和解压完成并返回 `ready` 后再使用。
+
 私有安装沿用同一安装器、版本/平台目录、清单、校验、锁及原子发布规则，不创建另一套分发格式。私有程序不加入公共 PATH，子进程通过准备计划提供的明确路径调用。扩展也可以在自己的合法可写范围内自行安装工具，并通过显式 `executable` 使用，仍受文件、联网与资源限制；不能写宿主共享 runtime。关闭扩展或容器不会删除这些持久文件，其回收跟随所属扩展数据与项目资源的生命周期。
 
 默认版本不满足扩展声明的版本范围时，仍可使用已安装的兼容私有版本或显式可执行文件；不会换用系统 PATH，也不会下载不兼容版本。自动安装版本当前为 Node `22.21.1`、Python `3.12.15`；Python 使用完整的 python-build-standalone（发布批次 `20261013`），支持 venv/pip，不使用 Windows embeddable 裁剪版。下载使用锁和临时目录，验证成功后才提交安装；离线或不可写时报告失败原因。

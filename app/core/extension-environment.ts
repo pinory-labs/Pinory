@@ -552,7 +552,7 @@ function formatPreparationFailure(command: string, stderr: string, timedOut: boo
   };
   if (failure.code === "EXTENSION_DEPENDENCY_INSTALL_FAILED" || failure.code === "EXTENSION_RUNTIME_INSTALL_FAILED") {
     const subject = failure.code === "EXTENSION_RUNTIME_INSTALL_FAILED" ? "扩展运行环境" : "扩展依赖";
-    if (/Temporary failure in name resolution|Name or service not known|EAI_AGAIN|ENOTFOUND/i.test(detail))
+    if (/Temporary failure in name resolution|Name or service not known|\b(?:EAI_AGAIN|ENOTFOUND)\b/i.test(detail))
       return error(`${subject}准备失败（${command}）：沙箱内 DNS 无法解析下载源。请检查隔离环境的 DNS/网络，或提供当前平台的离线资产。原始错误：${detail}`);
     if (/ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|Network is unreachable/i.test(detail))
       return error(`${subject}准备失败（${command}）：沙箱无法连接下载源。请检查隔离环境网络和目标服务。原始错误：${detail}`);

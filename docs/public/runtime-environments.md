@@ -14,6 +14,10 @@ An isolated workload cannot write the shared `runtime/` mount. Its project Agent
 
 The built-in catalog covers Node.js, Python, Go, .NET Runtime, ASP.NET Core Runtime, .NET SDK, ripgrep and fd for the targets supported by each upstream distribution. Omit `version` to select the newest supported release, or provide an exact version or compatible range. Pinory controls the official download origins, checksums and destination; extensions cannot supply a URL, target platform or host path. Network access and the exact runtime destination are permission-checked separately. Installation returns a job ID immediately; poll `status` with that ID for `authorizing`, `resolving`, `installing`, `ready` or `failed`.
 
+Browser programs are also in the catalog: `browsers/chromium`, `browsers/fingerprint-chromium` (the build supported by the App), and `browsers/obscura`. In an isolated project on Windows, the project Agent can request `{"action":"install","component":"browsers/obscura","version":"0.2.9"}`. The host targets Linux, not Windows. Use a `ready` result immediately; otherwise query `{"action":"status","jobId":"<returned id>"}`. Installation does not switch accounts, restart sessions, or give the browser App write access.
+
+During a browser download, job status includes `progress.received` in bytes and `progress.total` when the upstream reports the size. A completed download is not a ready installation: wait for `ready` after verification and extraction.
+
 ```json
 {
   "language": "another-language",

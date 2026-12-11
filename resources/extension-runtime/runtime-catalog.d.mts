@@ -1,7 +1,7 @@
 import type { RuntimeLayout, RuntimeInstallation } from "./runtime-environment.mjs";
 import type { RuntimeCommandResult } from "./runtime-manager.mjs";
 
-export type RuntimeComponentCategory = "runtime" | "compiler" | "tool";
+export type RuntimeComponentCategory = "runtime" | "compiler" | "tool" | "browser";
 export type RuntimeComponent = Readonly<{
   id: string;
   directory: string;
@@ -20,5 +20,6 @@ export function resolveRuntimeComponentVersion(options: { id: string; requiremen
   download?: typeof fetch }): Promise<string>;
 export function installRuntimeComponent(options: { id: string; version: string; platform: string; arch: string;
   layout: RuntimeLayout; env?: NodeJS.ProcessEnv;
+  onProgress?: (progress: { received: number; total?: number }) => void;
   run?: (executable: string, args: string[], options?: { env?: NodeJS.ProcessEnv; timeoutMs?: number }) => Promise<RuntimeCommandResult>;
   download?: typeof fetch }): Promise<RuntimeInstallation>;

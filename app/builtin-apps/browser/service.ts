@@ -463,7 +463,7 @@ export function browserAccountCapabilities(projectDir: string, constraints = cur
 export function browserRuntimeCapabilities(projectDir: string, constraints = currentSecurityContext()?.constraints) {
   const canInstall = browserAccountCapabilities(projectDir, constraints).globalWritable
     && !constraints?.readOnly && constraints?.runner !== "container" && constraints?.runner !== "isolated-strict";
-  return { canInstall, ...(!canInstall ? { reason: "安装或更新浏览器需要本机模式及共享 runtime 写入权限；当前项目可使用已安装的浏览器。" } : {}) };
+  return { canInstall, ...(!canInstall ? { reason: "浏览器 App 不能直接写入共享 runtime。可使用已安装的浏览器；如缺少当前系统版本，请让项目 Agent 通过 manage_runtime 查询或申请安装。" } : {}) };
 }
 function assertBrowserInstallation(projectDir: string, name: string, constraints = currentSecurityContext()?.constraints) {
   if (!["browser_install", "fingerprint_install"].includes(name)) return;

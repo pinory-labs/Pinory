@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { buffer } from "node:stream/consumers";
+import yazl from "yazl";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installRuntimeComponent, runtimeComponent, runtimeComponentDirectory, runtimeComponents, runtimeComponentSupports } from "./runtime-catalog.mjs";
+import { installRuntimeComponent, installedRuntimeComponent, resolveRuntimeComponentVersion, runtimeComponent, runtimeComponentDirectory, runtimeComponents, runtimeComponentSupports } from "./runtime-catalog.mjs";
 
 test("the managed runtime catalog is the source of supported targets, official origins and destinations", () => {
   assert.deepEqual(runtimeComponents.map(component => component.id), [
-    "node", "python", "go", "dotnet", "dotnet-aspnetcore", "dotnet-sdk", "tools/rg", "tools/fd"
+    "node", "python", "go", "dotnet", "dotnet-aspnetcore", "dotnet-sdk", "tools/rg", "tools/fd",
+    "browsers/obscura", "browsers/chromium", "browsers/fingerprint-chromium"
   ]);
   for (const component of runtimeComponents) {
     assert.ok(Object.isFrozen(component));
@@ -27,6 +31,43 @@ test("the managed runtime catalog is the source of supported targets, official o
 test("component destinations reject unknown targets and unresolved version requirements", () => {
   assert.throws(() => runtimeComponentDirectory("node", "latest", "linux", "x64"), /version/);
   assert.throws(() => runtimeComponentDirectory("tools/rg", "1.2.3", "freebsd", "x64"), /Unsupported runtime component target/);
+});
+
+test("Chrome resolves a compatible four-part version using only the target's official archive", async () => {
+  const id = "browsers/chromium", platform = "linux", arch = "x64";
+  const download = async url => {
+    assert.equal(url, "https://googlechromelabs.github.io/chrome-for-testing/known-good-versions-with-downloads.json");
+    const versions = ["143.0.1.8", "143.0.1.12", "144.0.0.0"].map(version => ({ version, downloads: { chrome: [{
+      platform: "linux64", url: `https://storage.googleapis.com/chrome-for-testing-public/${version}/linux64/chrome-linux64.zip`
+    }] } }));
+    return Response.json({ versions });
+  };
+  assert.equal(await resolveRuntimeComponentVersion({ id, platform, arch, requirement: "143", download }), "143.0.1.12");
+  assert.equal(await resolveRuntimeComponentVersion({ id, platform, arch, requirement: "=143.0.1.8", download }), "143.0.1.8");
+});
+
+test("browser checksum failure cleans the lock and partial files; only a verified target becomes visible", async t => {
+  const id = "browsers/chromium", version = "143.0.1.12", platform = "linux", arch = "x64";
+  const runtime = mkdtempSync(join(tmpdir(), "pinory-catalog-browser-"));
+  t.after(() => rmSync(runtime, { recursive: true, force: true }));
+  const zip = new yazl.ZipFile();
+  zip.addBuffer(Buffer.from("fixture"), "chrome-linux64/chrome", { mode: 0o100755 });
+  zip.end();
+  const bytes = await buffer(zip.outputStream);
+  let checksum = "";
+  const download = async () => new Response(bytes, { headers: { "x-goog-hash": `crc32c=aaaa, md5=${checksum}`, "content-length": String(bytes.length) } });
+  let progress;
+  const install = () => installRuntimeComponent({ id, version, platform, arch, layout: { runtime }, download, onProgress: value => progress = value });
+  await assert.rejects(install(), /checksum mismatch/);
+  assert.deepEqual(readdirSync(join(runtime, id, version)), []);
+  assert.equal(installedRuntimeComponent(id, runtime, platform, arch), undefined);
+  checksum = createHash("md5").update(bytes).digest("base64");
+  await install();
+  assert.deepEqual(progress, { received: bytes.length, total: bytes.length });
+  assert.equal(installedRuntimeComponent(id, runtime, platform, arch, `=${version}`).version, version);
+  assert.equal(installedRuntimeComponent(id, runtime, platform, arch, "=143.0.1.11"), undefined);
+  assert.equal(installedRuntimeComponent(id, runtime, "win32", arch), undefined);
+  assert.deepEqual(readdirSync(join(runtime, id, version)), ["linux-x64"]);
 });
 
 test("Go toolchain installation uses the caller's allowlisted downloader", async () => {

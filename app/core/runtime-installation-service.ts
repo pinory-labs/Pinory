@@ -18,6 +18,7 @@ type JobStatus = "authorizing" | "resolving" | "installing" | "ready" | "failed"
 type RuntimeInstallJob = {
   id: string; projectDir: string; component: string; requirement: string; target: RuntimeTarget;
   status: JobStatus; createdAt: number; updatedAt: number; version?: string; error?: string;
+  progress?: { received: number; total?: number };
 };
 type RuntimeRegistry = { jobs: Map<string, RuntimeInstallJob>; active: Map<string, string> };
 const runtimeState = globalThis as typeof globalThis & { __pinoryRuntimeInstallations?: RuntimeRegistry };
@@ -63,7 +64,7 @@ function runtimeStatus(projectDir: string, request: RuntimeManagementRequest) {
   const installed = installedRuntimeComponent(component, runtimeDir, target.platform, target.arch, requirement);
   const job = latestJob(projectDir, component, requirement, target);
   return { component, requirement, target: { platform: target.platform, arch: target.arch },
-    status: installed ? "ready" : job?.status ?? "missing", ...(installed ? { version: installed.version } : {}),
+    status: installed ? "ready" : job && job.status !== "ready" ? job.status : "missing", ...(installed ? { version: installed.version } : {}),
     ...(job ? { job: snapshotJob(job) } : {}) };
 }
 
@@ -107,7 +108,8 @@ async function runInstallJob(job: RuntimeInstallJob, key: string) {
   await authorizeRuntimeCatalogInstallation(job.projectDir, job.component, job.version, job.target.platform, job.target.arch);
   job.status = "installing"; job.updatedAt = Date.now();
   await installRuntimeComponent({ id: job.component, version: job.version, platform: job.target.platform, arch: job.target.arch,
-    layout: resolveRuntimeLayout(projectRoot, process.env), env: process.env, run: executeProcess, download });
+    layout: resolveRuntimeLayout(projectRoot, process.env), env: process.env, run: executeProcess, download,
+    onProgress: progress => { job.progress = progress; job.updatedAt = Date.now(); } });
   const installed = installedRuntimeComponent(job.component, runtimeDir, job.target.platform, job.target.arch, `=${job.version}`);
   if (!installed) throw new Error("Runtime installation did not publish a verified ready manifest");
   finishReady(job, key);
@@ -122,7 +124,7 @@ function finishFailed(job: RuntimeInstallJob, key: string, cause: unknown) {
   job.status = "failed";
   const runtimePath = runtimeDir.replaceAll("\\", "/");
   const runtimePathPattern = new RegExp(runtimePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
-  job.error = (cause instanceof Error ? cause.message : String(cause)).replace(runtimePathPattern, "runtime").slice(0, 1200);
+  job.error = (cause instanceof Error ? cause.message : String(cause)).replaceAll("\\", "/").replace(runtimePathPattern, "runtime").slice(0, 1200);
   job.updatedAt = Date.now();
   if (registry.active.get(key) === job.id) registry.active.delete(key);
 }
@@ -194,5 +196,6 @@ function isTerminal(status: JobStatus) {
 function snapshotJob(job: RuntimeInstallJob) {
   return { id: job.id, component: job.component, requirement: job.requirement, target: { platform: job.target.platform, arch: job.target.arch },
     status: job.status, createdAt: job.createdAt, updatedAt: job.updatedAt,
-    ...(job.version ? { version: job.version } : {}), ...(job.error ? { error: job.error } : {}) };
+    ...(job.version ? { version: job.version } : {}), ...(job.error ? { error: job.error } : {}),
+    ...(job.progress ? { progress: { ...job.progress } } : {}) };
 }
