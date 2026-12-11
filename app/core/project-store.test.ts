@@ -150,3 +150,27 @@ test("project IDs and assistant IDs survive directory and name changes", () => {
     assert.equal(result.old, undefined);
   } finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
+
+test("new local installs start in host mode and isolate later projects only after runner verification", () => {
+  const home = mkdtempSync(join(tmpdir(), "pinory-project-mode-"));
+  try {
+    const moduleUrl = pathToFileURL(join(process.cwd(), "app/core/project-store.ts")).href;
+    const planeUrl = pathToFileURL(join(process.cwd(), "app/core/control-plane/index.ts")).href;
+    const script = `
+      import assert from 'node:assert/strict';
+      const store = await import(${JSON.stringify(moduleUrl)});
+      const { controlPlane } = await import(${JSON.stringify(planeUrl)});
+      const first = store.listProjects()[0];
+      assert.equal(first.executionMode, 'host-unrestricted');
+      const second = store.addProject(${JSON.stringify(join(home, "second"))}, "Second", { isolationReady: false });
+      assert.equal(second.executionMode, 'host-unrestricted');
+      const third = store.addProject(${JSON.stringify(join(home, "third"))}, "Third", { isolationReady: true });
+      assert.equal(third.executionMode, 'project-isolated');
+      controlPlane().database.close();
+    `;
+    const child = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], {
+      cwd: process.cwd(), encoding: "utf8", env: { ...process.env, PINORY_HOME: home }
+    });
+    assert.equal(child.status, 0, child.stderr);
+  } finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});

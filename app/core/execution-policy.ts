@@ -22,7 +22,8 @@ import { checkCollaborationContext } from "./collaboration-context.ts";
 import { agentResourceReadPath, copyAgentResourceRead } from "./agent-resources.ts";
 import { markInstalledPackageRead, installedPackageReadPath, installedExtensionPackagePath, copyInstalledPackageRead, verifiedExtensionPackage } from "./extension-code.ts";
 import { isStrictSandbox } from "./security/sandbox/registry.ts";
-import { isManagedRuntimeInstallation, markManagedRuntimeInstallation } from "./security/managed-resources.ts";
+import { isManagedRuntimeCatalogInstallation, isManagedRuntimeInstallation, markManagedRuntimeCatalogInstallation,
+  markManagedRuntimeInstallation } from "./security/managed-resources.ts";
 import { isProjectConfigPath, projectConfigAllowed, projectConfigWriteIssue } from "./security/project-config.ts";
 import { readSourcePermissions } from "./security/source-permissions.ts";
 import { copyExecutionFile, executionFileBinding } from "./security/execution-file-resource.ts";
@@ -562,9 +563,10 @@ function toCapabilityRequest(request: ExecutionRequest, settings: ProjectRuntime
     constraints: request.constraints,
     summary: request.summary
   };
-  const markedCapabilityRequest = isManagedRuntimeInstallation(request)
-    ? markManagedRuntimeInstallation(capabilityRequest) as CapabilityRequest
-    : capabilityRequest;
+  const markedCapabilityRequest = isManagedRuntimeCatalogInstallation(request)
+    ? markManagedRuntimeCatalogInstallation(capabilityRequest) as CapabilityRequest
+    : isManagedRuntimeInstallation(request) ? markManagedRuntimeInstallation(capabilityRequest) as CapabilityRequest
+      : capabilityRequest;
   const withResourceRead = copyExecutionFile(request, copyInstalledPackageRead(request, copyAgentResourceRead(request, markedCapabilityRequest)));
   if (isBuiltin(request)) return markBuiltin(withResourceRead);
   return isScopedServiceRead(request) ? markScopedServiceRead(withResourceRead) : withResourceRead;

@@ -6,6 +6,7 @@ import type { CapabilityRequest } from "./types.ts";
 
 // Host-only provenance. Worker/RPC JSON callers cannot manufacture this symbol.
 const managedRuntimeProvenance = Symbol("managed-runtime-installation");
+const catalogRuntimeProvenance = Symbol("managed-runtime-catalog-installation");
 
 /**
  * A runtime installation is a host-maintained operation. Its target is outside
@@ -20,6 +21,11 @@ export function markManagedRuntimeInstallation<T extends object>(request: T): T 
   return { ...request, [managedRuntimeProvenance]: true };
 }
 
+/** Separate authority for the exact destination derived by Pinory's built-in runtime catalog. */
+export function markManagedRuntimeCatalogInstallation<T extends object>(request: T): T {
+  return { ...markManagedRuntimeInstallation(request), [catalogRuntimeProvenance]: true };
+}
+
 export function isManagedRuntimeInstallation(request: Partial<Pick<ExecutionRequest, "source" | "capability" | "operation" | "resource" | "resourceKind">>
   | Pick<CapabilityRequest, "source" | "capability" | "operation" | "resource">): boolean {
   if ((request as Record<symbol, unknown>)[managedRuntimeProvenance] !== true) return false;
@@ -31,4 +37,9 @@ export function isManagedRuntimeInstallation(request: Partial<Pick<ExecutionRequ
       ? (resource as { path?: unknown }).path : undefined;
   if (!path) return false;
   return typeof path === "string" && pathInside(resolve(runtimeDir), resolve(path));
+}
+
+export function isManagedRuntimeCatalogInstallation(request: Partial<Pick<ExecutionRequest, "source" | "capability" | "operation" | "resource" | "resourceKind">>
+  | Pick<CapabilityRequest, "source" | "capability" | "operation" | "resource">): boolean {
+  return (request as Record<symbol, unknown>)[catalogRuntimeProvenance] === true && isManagedRuntimeInstallation(request);
 }

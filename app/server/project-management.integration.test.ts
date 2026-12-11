@@ -14,7 +14,7 @@ import { provisionProjects } from "../../tests/fixtures/control-plane.ts";
 import { ownerClient } from "../../tests/fixtures/owner-client.ts";
 import { authCookieName } from "./auth-cookie.ts";
 
-test("host access gates project creation, rename and deletion; isolated projects remain readable", { timeout: 45_000 }, async t => {
+test("local owner can manage projects from isolated projects; unverified isolation creates local projects", { timeout: 45_000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-project-management-"));
   const home = join(root, "home"), targetPath = join(root, "target");
   mkdirSync(home, { recursive: true });
@@ -73,15 +73,16 @@ test("host access gates project creation, rename and deletion; isolated projects
   assert.equal(foreignOrigin.status, 403);
   assert.equal((await request(cancelConnection, "DELETE")).response.status, 200);
 
-  const bootstrap = await (await fetch(origin + "/api/bootstrap")).json() as { projectId: string; projects: Array<{ id: string }> };
+  const bootstrap = await (await fetch(origin + "/api/bootstrap")).json() as { projectId: string; projects: Array<{ id: string; executionMode: string }> };
   assert.equal(bootstrap.projectId, bootstrap.projects[0]!.id);
+  assert.equal(bootstrap.projects[0]!.executionMode, "host-unrestricted");
   const health = await (await fetch(origin + "/api/health")).json() as Record<string, unknown>;
   assert.equal("defaultProjectPath" in health, false);
   assert.equal((await fetch(`${origin}/api/bootstrap?projectId=unknown-project`)).status, 404);
   const permissionProjectId = bootstrap.projects[0]!.id;
   const created = await request("/api/projects", "POST", { path: targetPath, name: "Target", permissionProjectId });
   assert.equal(created.response.status, 200, JSON.stringify(created.value));
-  assert.equal((created.value.project as { executionMode: string }).executionMode, "project-isolated");
+  assert.equal((created.value.project as { executionMode: string }).executionMode, "host-unrestricted");
   const targetId = (created.value.project as { id: string }).id;
   const targetBootstrap = await (await fetch(`${origin}/api/bootstrap?projectId=${encodeURIComponent(targetId)}`)).json() as { projectId: string; agentId: string };
   assert.equal(targetBootstrap.projectId, targetId);
@@ -152,11 +153,22 @@ test("host access gates project creation, rename and deletion; isolated projects
   const restricted = await request("/api/project-runtime-settings", "PATCH", { projectId: permissionProjectId, executionMode: "project-isolated" });
   assert.equal(restricted.response.status, 200, JSON.stringify(restricted.value));
   assert.equal((await request(accountConnection, "GET")).response.status, 403);
-  assert.equal((await request("/api/default-cwd", "POST", { permissionProjectId })).response.status, 403);
-  assert.equal((await request("/api/projects", "POST", { path: join(root, "denied"), name: "Denied", permissionProjectId })).response.status, 403);
-  assert.equal((await request("/api/project-delete", "POST", { projectId: targetId, mode: "keepData", permissionProjectId })).response.status, 403);
+  assert.equal((await request("/api/default-cwd", "POST", { permissionProjectId })).response.status, 200);
+  const isolatedProjectManagementPath = join(root, "managed-from-isolated");
+  mkdirSync(isolatedProjectManagementPath);
+  const managedFromIsolated = await request("/api/projects", "POST", {
+    path: isolatedProjectManagementPath, name: "Managed from isolated", permissionProjectId
+  });
+  assert.equal(managedFromIsolated.response.status, 200, JSON.stringify(managedFromIsolated.value));
+  const isolatedManagedId = (managedFromIsolated.value.project as { id: string }).id;
+  assert.equal((managedFromIsolated.value.project as { executionMode: string }).executionMode, "host-unrestricted");
+  assert.equal((await request("/api/project-name", "POST", {
+    projectId: isolatedManagedId, name: "Renamed while isolated", permissionProjectId
+  })).response.status, 200);
+  assert.equal((await request("/api/project-delete", "POST", {
+    projectId: isolatedManagedId, mode: "keepData", permissionProjectId
+  })).response.status, 200);
 
-  assert.equal((await request("/api/project-name", "POST", { projectId: targetId, name: "Denied", permissionProjectId })).response.status, 403);
   assert.equal((await request("/api/project-name", "POST", { projectId: targetId, name: "Denied" })).response.status, 400);
   const unrestricted = await request("/api/project-runtime-settings", "PATCH", { projectId: permissionProjectId, executionMode: "host-unrestricted" });
   assert.equal(unrestricted.response.status, 200, JSON.stringify(unrestricted.value));
@@ -173,6 +185,10 @@ test("host access gates project creation, rename and deletion; isolated projects
 
   // Seed two already validated account sessions for the same project.
   const sharedProjectId = (recreated.value.project as { id: string }).id;
+  const sharedIsolation = await request("/api/project-runtime-settings", "PATCH", {
+    projectId: sharedProjectId, executionMode: "project-isolated"
+  });
+  assert.equal(sharedIsolation.response.status, 200, JSON.stringify(sharedIsolation.value));
   const plane = openControlPlane(join(home, ".pi", "pinory", "control.sqlite"));
   const memberToken = (userId: string) => plane.identity.createExternalSession({
     userId, subject: userId, username: userId, issuer: "https://accounts.example.test", projectIds: [sharedProjectId]

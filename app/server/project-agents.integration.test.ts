@@ -10,12 +10,22 @@ import { verificationBrowserExecutable, verificationTemp } from "../../tests/ver
 import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { openControlPlane } from "../core/control-plane/index.ts";
 import { BotRepository } from "../core/bots/repository.ts";
+import { defaultRunnerConfig } from "../core/security/runner-config.ts";
 import { botSourceModelRequired } from "../shared/bots.ts";
 
 test("real multi-Agent APIs and React menus/settings preserve identity, permissions and mobile layout", { timeout: 240_000 }, async t => {
   const root = mkdtempSync(join(verificationTemp(), "pinory-multi-agent-ui-")), home = join(root, "home"), project = join(root, "project");
   mkdirSync(project, { recursive: true });
   provisionProjects(home, [{ id: "ui-project", name: "验收项目", path: project, summary: "", executionMode: "host-unrestricted" }]);
+  if (process.platform === "win32") {
+    const runnerConfig = {
+      ...defaultRunnerConfig, wslDistribution: `pinory-test-${process.pid}-unused`
+    };
+    for (const pinoryHome of [home, process.env.PINORY_HOME].filter(Boolean) as string[]) {
+      mkdirSync(join(pinoryHome, ".pi", "pinory"), { recursive: true });
+      writeFileSync(join(pinoryHome, ".pi", "pinory", "security-runner.json"), JSON.stringify(runnerConfig));
+    }
+  }
   // This fixture cannot contact a real model, business database or runtime.
   mkdirSync(join(project, ".pi"), { recursive: true });
   writeFileSync(join(project, ".pi/settings.json"), "{}");
@@ -107,7 +117,16 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   assert.equal((await call(item, "DELETE")).status, 400, "Last Agent cannot be deleted");
   const isolatedMode = await call("/api/project-runtime-settings", "PATCH", { projectId: "ui-project", executionMode: "project-isolated" });
   assert.equal(isolatedMode.status, 200, JSON.stringify(isolatedMode.value));
-  assert.equal((await call("/api/project-name", "POST", { projectId: "ui-project", permissionProjectId: "ui-project", name: "Denied" })).status, 403);
+  const renamedWhileIsolated = await call("/api/project-name", "POST", {
+    projectId: "ui-project", permissionProjectId: "ui-project", name: "隔离项目管理"
+  });
+  assert.equal(renamedWhileIsolated.status, 200);
+  const renamedProject = renamedWhileIsolated.value.projects.find((project: any) => project.id === "ui-project");
+  assert.equal(renamedProject.name, "隔离项目管理");
+  assert.equal(renamedProject.executionMode, "project-isolated");
+  assert.equal((await call("/api/project-name", "POST", {
+    projectId: "ui-project", permissionProjectId: "ui-project", name: "验收项目"
+  })).status, 200);
   const localMode = await call("/api/project-runtime-settings", "PATCH", { projectId: "ui-project", executionMode: "host-unrestricted" });
   assert.equal(localMode.status, 200, `${JSON.stringify(localMode.value)}\n${output}`);
   assert.equal((await call("/api/bots?projectId=ui-project", "POST", { agentId: second.id })).status, 403);

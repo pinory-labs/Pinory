@@ -1,47 +1,132 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installedWslDistributions } from "./sandbox/container-engine.ts";
 import { prepareWslEngine } from "./sandbox/wsl-engine.ts";
 import { runContainerCommand } from "./sandbox/container-command.ts";
 import { projectContainers } from "./sandbox/project-containers.ts";
-import { projectRoot } from "../paths.ts";
+import { hostStateDir, projectRoot } from "../paths.ts";
 import { effectiveRunnerConfig, parseRunnerProbeTarget, runnerConfigStore } from "./runner-config.ts";
 import { ExecutionRunner, RunnerUnavailableError, getRunnerCapabilities, resolveBackend, resolveContainerRuntime } from "./runner.ts";
 import { getSandboxAdapter } from "./sandbox/registry.ts";
 import { CapabilityBroker, createSystemPrincipal } from "./broker.ts";
 import { createDefaultSecurityPolicy } from "./policy.ts";
 import { installRuntimeDistribution, runtimeExecutableTarget, runtimeInstallationDirectory, runtimeVersions } from "../../../resources/extension-runtime/runtime-manager.mjs";
-import { containerNodeRuntime, ensureContainerImage } from "./sandbox/docker.ts";
+import { containerNodeRuntime, ensureContainerImage, SUPERVISOR_IMAGE_VERSION } from "./sandbox/docker.ts";
 import { resolveRuntimeLayout } from "../../../resources/extension-runtime/runtime-environment.mjs";
+import { readJsonFile, writeJsonAtomic } from "../json-file.ts";
 
 let preparation: { state: "idle" | "preparing" | "ready" | "failed"; message: string; updatedAt: number } =
   { state: "idle", message: "尚未准备隔离环境", updatedAt: Date.now() };
+let preparationConfigKey: string | undefined;
+let preparationRevision = 0;
+const preparationFile = join(hostStateDir, "security-runner-readiness.json");
+type PersistedPreparation = { schema: 1; configKey: string; checkedAt: number };
+let persistedPreparationLoaded = false;
+let persistedPreparation: PersistedPreparation | undefined;
 function preparationMessage(message: string): void {
   preparation = { state: "preparing", message, updatedAt: Date.now() };
 }
 
 export function runnerConfigurationStatus() {
+  const effective = effectiveRunnerConfig();
   const backends = getRunnerCapabilities();
   let backend: string | undefined, reason: string | undefined;
   try { backend = resolveBackend("isolated-strict", {}, projectRoot); }
   catch (error) { reason = error instanceof RunnerUnavailableError ? error.reason ?? error.message : error instanceof Error ? error.message : String(error); }
-  return { config: runnerConfigStore.read(), effective: effectiveRunnerConfig(), strictConfigured: Boolean(backend), backend,
-    backends, reason, runtimeAvailable: Boolean(resolveContainerRuntime()), preparation, platform: process.platform, buildDirectory: projectRoot, wslDistributions: installedWslDistributions(), environments: projectContainers.status() };
+  const configKey = runnerPreparationConfigKey(effective);
+  const verified = hasVerifiedPreparation(configKey);
+  const currentPreparation = preparation.state === "preparing" || preparation.state === "failed"
+    ? preparation
+    : verified && backend
+      ? { state: "ready" as const, message: "隔离环境最近一次检测通过。", updatedAt: readPersistedPreparation()?.checkedAt ?? preparation.updatedAt }
+      : preparation.state === "ready"
+        ? { state: "idle" as const, message: preparationConfigKey !== configKey ? "隔离环境配置已变化，请重新检测。" : reason ?? "隔离后端当前不可用，请重新检测。", updatedAt: Date.now() }
+        : preparation;
+  return { config: runnerConfigStore.read(), effective, strictConfigured: Boolean(backend), backend,
+    backends, reason, runtimeAvailable: Boolean(resolveContainerRuntime()), preparation: currentPreparation, platform: process.platform, buildDirectory: projectRoot, wslDistributions: installedWslDistributions(), environments: projectContainers.status() };
+}
+
+export function isSandboxRunnerPrepared(): boolean {
+  let configKey: string;
+  try { configKey = runnerPreparationConfigKey(effectiveRunnerConfig()); }
+  catch { return false; }
+  if (!hasVerifiedPreparation(configKey)) return false;
+  try { resolveBackend("isolated-strict", {}, projectRoot); return true; }
+  catch { return false; }
+}
+
+export function invalidateSandboxRunnerPreparation(): void {
+  preparationRevision++;
+  preparation = { state: "idle", message: "隔离环境配置已变化，请重新检测。", updatedAt: Date.now() };
+  preparationConfigKey = undefined;
+  persistedPreparation = undefined;
+  persistedPreparationLoaded = true;
+  try { rmSync(preparationFile, { force: true }); } catch { /* A stale record cannot match the new configuration key. */ }
 }
 
 type ProbeResult = { ready: boolean; stage: string; message: string; backend?: string };
 let inFlight: Promise<ProbeResult> | undefined;
 export function checkSandboxRunner(): Promise<ProbeResult> {
   if (inFlight) return inFlight;
+  const configKey = runnerPreparationConfigKey(effectiveRunnerConfig());
+  const revision = preparationRevision;
   preparation = { state: "preparing", message: "正在准备隔离环境…", updatedAt: Date.now() };
   return inFlight = probe().then(result => {
+    if (revision !== preparationRevision || configKey !== runnerPreparationConfigKey(effectiveRunnerConfig())) {
+      result = { ready: false, stage: "configuration", message: "检测期间隔离环境配置发生变化，请重新检测。" };
+    }
     preparation = { state: result.ready ? "ready" : "failed", message: result.message, updatedAt: Date.now() };
+    preparationConfigKey = result.ready ? configKey : undefined;
+    if (result.ready) {
+      const record = { schema: 1 as const, configKey, checkedAt: Date.now() };
+      try { writeJsonAtomic(preparationFile, record); persistedPreparation = record; persistedPreparationLoaded = true; }
+      catch { /* The live process can use this check even if its durable record cannot be written. */ }
+    } else {
+      persistedPreparation = undefined;
+      persistedPreparationLoaded = true;
+      try { rmSync(preparationFile, { force: true }); } catch { /* The failed check remains authoritative in memory. */ }
+    }
     return result;
   }, error => {
     preparation = { state: "failed", message: error instanceof Error ? error.message : String(error), updatedAt: Date.now() };
+    preparationConfigKey = undefined;
+    persistedPreparation = undefined;
+    persistedPreparationLoaded = true;
+    try { rmSync(preparationFile, { force: true }); } catch { /* The failed check remains authoritative in memory. */ }
     throw error;
   }).finally(() => { inFlight = undefined; });
+}
+
+function runnerPreparationConfigKey(config: ReturnType<typeof effectiveRunnerConfig>): string {
+  let workerSignature = "missing";
+  try {
+    const worker = statSync(join(projectRoot, "build", "server", "security-worker.mjs"));
+    workerSignature = `${worker.mtimeMs}:${worker.size}`;
+  } catch { /* A missing worker cannot validate an isolation environment. */ }
+  return createHash("sha256").update(JSON.stringify({
+    runtime: config.runtime, image: config.image, backend: config.backend, network: config.network,
+    dnsServers: config.dnsServers, probeTarget: config.probeTarget, wslDistribution: config.wslDistribution,
+    platform: process.platform, arch: process.arch, projectRoot, supervisorImageVersion: SUPERVISOR_IMAGE_VERSION, workerSignature
+  })).digest("hex");
+}
+
+function hasVerifiedPreparation(configKey: string): boolean {
+  if (preparation.state === "failed") return false;
+  return preparation.state === "ready" && preparationConfigKey === configKey
+    || readPersistedPreparation()?.configKey === configKey;
+}
+
+function readPersistedPreparation(): PersistedPreparation | undefined {
+  if (persistedPreparationLoaded) return persistedPreparation;
+  persistedPreparationLoaded = true;
+  try {
+    const value = readJsonFile(preparationFile) as Partial<PersistedPreparation> | undefined;
+    if (value?.schema === 1 && typeof value.configKey === "string" && Number.isSafeInteger(value.checkedAt))
+      persistedPreparation = value as PersistedPreparation;
+  } catch { /* An unreadable readiness record never authorizes isolation. */ }
+  return persistedPreparation;
 }
 
 async function probe(): Promise<ProbeResult> {

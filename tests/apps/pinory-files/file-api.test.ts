@@ -68,6 +68,8 @@ test("Files HTTP gates project configuration while preserving outer boundaries a
   mkdirSync(join(projectDir, ".pi", "data", "plugin.example"), { recursive: true });
   writeFileSync(join(projectDir, ".pi", "data", "plugin.example", "fixture-state.json"), '{}\n');
   const registeredProject = addProject(projectDir);
+  const { writeProjectRuntimeSettings } = await import("../../../app/core/project-settings.ts");
+  writeProjectRuntimeSettings(projectDir, { executionMode: "project-isolated" });
   const resource=await saveAccepted(projectDir,{name:"quote",path:shared,participants:[{projectId:registeredProject.id,projectPath:projectDir,access:"read"}]});
   const identity=markExtensionPackage({source:"app" as const,extensionId:"pinory-files",extensionKind:"app" as const,extensionInstallationScope:"system" as const},join(resourceAppsDir,"pinory-files"));
   const access=createFileAccess(projectDir,request=>enforceExecutionAsync({...request,...identity,projectDir}));

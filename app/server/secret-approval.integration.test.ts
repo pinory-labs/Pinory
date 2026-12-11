@@ -8,11 +8,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ownerClient } from "../../tests/fixtures/owner-client.ts";
+import { defaultRunnerConfig } from "../core/security/runner-config.ts";
 import type { SecurityGrant } from "../core/security/types.ts";
 
 test("HTTP permissions share credential grants, enforce scope and modes, and support grouped revocation", { timeout: 120_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-approval-http-"));
   mkdirSync(join(root, ".pi"));
+  if (process.platform === "win32") {
+    const runnerConfig = {
+      ...defaultRunnerConfig, wslDistribution: `pinory-test-${process.pid}-unused`
+    };
+    for (const pinoryHome of [root, process.env.PINORY_HOME].filter(Boolean) as string[]) {
+      mkdirSync(join(pinoryHome, ".pi", "pinory"), { recursive: true });
+      writeFileSync(join(pinoryHome, ".pi", "pinory", "security-runner.json"), JSON.stringify(runnerConfig));
+    }
+  }
   writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: {
     "pi-secrets-local": { enabled: true }
   } } }));

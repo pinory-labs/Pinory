@@ -8,13 +8,17 @@ export type RuntimeCommandResult = { code: number | null; stdout: string; stderr
 export type RuntimeExecutor = (executable: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }) => Promise<RuntimeCommandResult>;
 export const runtimeVersions: { node: string; python: string };
 export function runtimeProxyEnvironment(env?: NodeJS.ProcessEnv): RuntimeProxyEnvironment;
-export function fetchRuntimeDistribution(url: string, options?: RequestInit, proxyEnvironment?: RuntimeProxyEnvironment): Promise<Response>;
+export function fetchRuntimeDistribution(url: string | URL, options?: RequestInit, proxyEnvironment?: RuntimeProxyEnvironment): Promise<Response>;
 export function runtimeInstallationDirectory(layout: Pick<RuntimeLayout, "runtime"> | { runtime: string }, language: string, version: string, platform?: string, arch?: string): string;
 export function runtimeExecutablePath(layout: Pick<RuntimeLayout, "runtime"> | { runtime: string }, language: "node" | "python", version: string, platform?: string, arch?: string): string;
 export function runtimeExecutableTarget(language: "node" | "python", version: string, platform: "linux", arch: string): string;
 export function installRuntimeDistribution(options: { language: "node" | "python"; version?: string; platform: string; arch: string; layout: Pick<RuntimeLayout, "runtime"> | { runtime: string };
   env?: NodeJS.ProcessEnv; run?: RuntimeExecutor; download?: typeof fetch }): Promise<string>;
 export function resolveSearchRuntime(options: { tool: "rg" | "fd"; layout: RuntimeLayout; env?: NodeJS.ProcessEnv; run?: RuntimeExecutor; download?: typeof fetch; allowInstall?: boolean }): Promise<string>;
+export function resolveRuntimeDistributionVersion(options: { language: "node" | "python"; version?: string; platform: string; arch: string; download?: typeof fetch }): Promise<string>;
+export function resolveSearchRuntimeVersion(options: { tool: "rg" | "fd"; version?: string; platform: string; arch: string; download?: typeof fetch }): Promise<string>;
+export function installSearchRuntime(options: { tool: "rg" | "fd"; version?: string; platform: string; arch: string; layout: RuntimeLayout;
+  env?: NodeJS.ProcessEnv; run?: RuntimeExecutor; download?: typeof fetch }): Promise<string>;
 export function executeProcess(executable: string, args: string[], options?: Parameters<RuntimeExecutor>[2]): Promise<RuntimeCommandResult>;
 export function versionMatches(actual: string, requirement?: string): boolean;
 export function runtimeLanguageForCommand(command: string): string | undefined;

@@ -119,7 +119,7 @@ import { ExecutionPathContext } from "../core/security/execution-path-context.ts
 import { isolatedProjectMount } from "../shared/execution-mode.ts";
 import { decideExtensionPermission } from "../core/security/permission-settings.ts";
 import { runnerConfigStore,validateRunnerConfig } from "../core/security/runner-config.ts";
-import { checkSandboxRunner,runnerConfigurationStatus } from "../core/security/runner-probe.ts";
+import { checkSandboxRunner,invalidateSandboxRunnerPreparation,isSandboxRunnerPrepared,runnerConfigurationStatus } from "../core/security/runner-probe.ts";
 import { ExecutionRunner,stopManagedExecutions } from "../core/security/runner.ts";
 import { configureAutomaticCredentialRevocation, getSecurityRuntime } from "../core/security/runtime.ts";
 import { projectContainers } from "../core/security/sandbox/project-containers.ts";
@@ -478,10 +478,10 @@ async function getLoadedRpcSession(sessionId: string) {
 
 function assertProjectManagementAllowed(permissionProjectId?: string): void {
   if (workspaceShellPolicy().projectNavigation !== "local-picker") throw new HttpError(403, "项目由部署管理端分配。");
+  if (currentRequestIdentity()?.provider !== "local-owner") throw new HttpError(403, "只有本机所有者可以管理本机项目。");
   const projectDir = currentSecurityContext()?.projectDir
     ?? (permissionProjectId ? findProject(permissionProjectId)?.path : undefined);
   if (!projectDir) throw new HttpError(400, "项目管理需要有效的当前权限项目。");
-  assertResourceScopeAllowed(projectDir, "global", "新建和删除项目");
 }
 
 async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -757,7 +757,9 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
   if (pathname === "/api/projects" && request.method === "POST") {
     const body = await readJsonBody(request);
     assertProjectManagementAllowed(readOptionalString(body, "permissionProjectId"));
-    const project = addProject(readString(body, "path"), readOptionalString(body, "name"));
+    const project = addProject(readString(body, "path"), readOptionalString(body, "name"), {
+      isolationReady: isSandboxRunnerPrepared()
+    });
     scheduleProjectPluginServicesReconcile([project], "reload");
     sendJson(response, 200, { project });
     return;
@@ -1597,6 +1599,7 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
         await Promise.all(transitions.map(item => item.transition.ready));
         await Promise.all(projects.map(project => quiesceProjectExecutionServices(project.path, { retireActiveContainer: projectBoundaryChanged })));
         runnerConfigStore.save(config);
+        invalidateSandboxRunnerPreparation();
       } finally {
         if (workerPolicyChanged) scheduleProjectPluginServicesReconcile(projects, "reload");
         for (const item of transitions) item.transition.release();

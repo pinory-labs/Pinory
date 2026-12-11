@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { evaluateExecutionRequest } from "../execution-policy.ts";
-import { markManagedRuntimeInstallation } from "./managed-resources.ts";
+import { markManagedRuntimeCatalogInstallation, markManagedRuntimeInstallation } from "./managed-resources.ts";
 import { runtimeDir } from "../paths.ts";
 import { createDefaultSecurityPolicy, evaluateCapabilityRequest } from "./policy.ts";
 import type { CapabilityRequest } from "./types.ts";
@@ -37,6 +37,9 @@ test("host installation provenance survives capability conversion but never wide
   const marked = markManagedRuntimeInstallation(request);
   assert.equal(evaluate(marked), "allow", "host installation is independent of the project execution mount");
   assert.equal(evaluate({ ...marked, constraints: { roots: [projectDir] } }), "deny");
+  const catalogMarked = markManagedRuntimeCatalogInstallation(request);
+  assert.equal(evaluate({ ...catalogMarked, constraints: { roots: [projectDir] } }), "allow",
+    "the catalog installer is the only runtime writer allowed to cross an isolated project's read-only mount");
   assert.equal(evaluate({ ...marked, constraints: { readOnly: true } }), "deny");
   assert.equal(evaluate({ ...marked, resource: { kind: "path", path: "/tmp/outside-runtime" } }), "deny");
   assert.equal(evaluate({ ...marked, source: "plugin" }), "deny");

@@ -9,7 +9,7 @@ import { isScopedServiceRead } from "./scoped-service-read.ts";
 import { agentResourceReadPath } from "../agent-resources.ts";
 import { installedPackageReadPath } from "../extension-code.ts";
 import { resourcesDir } from "../paths.ts";
-import { isManagedRuntimeInstallation } from "./managed-resources.ts";
+import { isManagedRuntimeCatalogInstallation, isManagedRuntimeInstallation } from "./managed-resources.ts";
 import { isProjectConfigPath, projectConfigAllowed, projectConfigWriteIssue } from "./project-config.ts";
 import { executionFileBinding } from "./execution-file-resource.ts";
 import { isHostPrivatePath } from "./host-private-files.ts";
@@ -92,6 +92,7 @@ export function evaluateCapabilityRequest(
     .find(source => policy.sourcePermissions?.[permissionSourceKey(source)]?.[category] === "deny");
   const pathResource = request.resource?.kind === "path" ? request.resource : undefined;
   const managedRuntimeInstallation = isManagedRuntimeInstallation(request);
+  const managedRuntimeCatalogInstallation = isManagedRuntimeCatalogInstallation(request);
   const unrestrictedLocalAgent = request.constraints?.unrestrictedLocalAgent === true;
   const storageAccess = pathResource && ["fs.read", "fs.write"].includes(request.capability)
     ? extensionStorageAccess(request.constraints, pathResource.path, request.principal.projectPath) : undefined;
@@ -135,7 +136,8 @@ export function evaluateCapabilityRequest(
   } else if (!unrestrictedLocalAgent && request.resource?.kind === "command" && request.resource.cwd
     && pathInside(resourcesDir, request.resource.cwd, request.principal.projectPath)) {
     reason = "System resources cannot be used as a writable command directory";
-  } else if (pathResource && request.constraints?.roots && !storageAccess && !request.constraints.roots.some(root => pathInside(root, pathResource.path, request.principal.projectPath))) {
+  } else if (pathResource && request.constraints?.roots && !storageAccess && !managedRuntimeCatalogInstallation
+    && !request.constraints.roots.some(root => pathInside(root, pathResource.path, request.principal.projectPath))) {
     reason = "资源路径超出本次调用的文件范围";
   } else if (!unrestrictedLocalAgent && storageAccess === "read" && request.capability === "fs.write") {
     reason = "System extension data is read-only";

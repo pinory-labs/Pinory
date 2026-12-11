@@ -3,6 +3,10 @@ export type ExecutionMode = "project-isolated" | "host-unrestricted";
 
 export const defaultExecutionMode: ExecutionMode = "project-isolated";
 
+export function projectCreationExecutionMode(existingProjectCount: number, isolationReady: boolean): ExecutionMode {
+  return existingProjectCount > 0 && isolationReady ? "project-isolated" : "host-unrestricted";
+}
+
 export const isolatedProjectMount = "/workspace";
 
 export const executionModes = [

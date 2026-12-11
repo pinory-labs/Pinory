@@ -6,7 +6,7 @@
 
 ## 用户配置
 
-项目只选择 project-isolated（项目隔离，默认）或 host-unrestricted（本机完整访问）。选择、审批与配置位置见[安全规则](security.zh-CN.md)。机器的 Runner 配置只准备一次，点击“保存、准备并检测”完成准备和实际检测。
+项目只选择 project-isolated（项目隔离）或 host-unrestricted（本机完整访问）。本机新项目的默认模式取决于项目数量和隔离环境检测结果，见[项目管理](projects.zh-CN.md)。选择、审批与配置位置见[安全规则](security.zh-CN.md)。机器的 Runner 配置只准备一次，点击“保存、准备并检测”完成准备和实际检测。
 
 | 系统 | 本机完整访问 | 项目隔离 |
 | --- | --- | --- |

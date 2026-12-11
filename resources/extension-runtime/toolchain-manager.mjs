@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, mkdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { executeProcess, packagePath, renameManagedDirectory, versionMatches, withRuntimeLock, RuntimeInstallationRequiredError } from "./runtime-manager.mjs";
 import { compareRuntimeVersions, inspectRuntimeInstallation, managedRuntimeCandidates, managedRuntimeDirectory } from "./runtime-environment.mjs";
 
-const platformKey = `${process.platform}-${process.arch}`;
-const suffix = process.platform === "win32" ? ".exe" : "";
-const targetHost = () => ({ "win32-x64": "x86_64-pc-windows-msvc", "win32-arm64": "aarch64-pc-windows-msvc", "linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu", "darwin-x64": "x86_64-apple-darwin", "darwin-arm64": "aarch64-apple-darwin" })[platformKey];
+const targetHost = (platform = process.platform, arch = process.arch) =>
+  ({ "win32-x64": "x86_64-pc-windows-msvc", "win32-arm64": "aarch64-pc-windows-msvc", "linux-x64": "x86_64-unknown-linux-gnu",
+    "linux-arm64": "aarch64-unknown-linux-gnu", "darwin-x64": "x86_64-apple-darwin", "darwin-arm64": "aarch64-apple-darwin" })[`${platform}-${arch}`];
 const dotnetProfiles = new Map([
   ["dotnet", { release: "runtime", archive: "dotnet-runtime", framework: "Microsoft.NETCore.App" }],
   ["dotnet-aspnetcore", { release: "aspnetcore-runtime", archive: "aspnetcore-runtime", framework: "Microsoft.AspNetCore.App" }],
@@ -20,8 +20,10 @@ const dotnetEnvironment = {
 
 /** An open environment contract. Built-in downloaders are conveniences, not a language whitelist. */
 export async function resolveToolchain({ language, version, executable, distribution, probeArgs, target, layout, env = process.env,
-  run = executeProcess, download = fetch, allowInstall = false }) {
+  run = executeProcess, download = fetch, allowInstall = false, targetPlatform = process.platform, targetArch = process.arch }) {
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(language)) throw new Error("Invalid environment language identifier");
+  const platformKey = `${targetPlatform}-${targetArch}`, suffix = targetPlatform === "win32" ? ".exe" : "";
+  const canExecuteTarget = targetPlatform === process.platform && targetArch === process.arch;
   const dotnet = dotnetProfiles.get(language);
   const binary = dotnet ? "dotnet" : language === "rust" ? "cargo" : language;
   const probeFailures = [];
@@ -49,7 +51,8 @@ export async function resolveToolchain({ language, version, executable, distribu
   const complete = async (path, actual, source, root) => {
     const bin = dirname(path);
     const tools = language === "rust" ? { cargo: path, rustc: join(bin, "rustc" + suffix), rustdoc: join(bin, "rustdoc" + suffix) } : { [binary]: path };
-    const selectedEnv = { PATH: bin + delimiter + (env.PATH ?? env.Path ?? ""),
+    const pathDelimiter = targetPlatform === "win32" ? ";" : ":";
+    const selectedEnv = { PATH: bin + pathDelimiter + (env.PATH ?? env.Path ?? ""),
       ...(language === "go" ? { GOROOT: dirname(bin), GOTOOLCHAIN: "local" } : {}),
       ...(language === "rust" ? { RUSTC: tools.rustc, RUSTDOC: tools.rustdoc, ...(target ? { CARGO_BUILD_TARGET: target } : {}), ...(root ? { RUSTUP_HOME: join(root, "rustup") } : {}) } : {}),
       ...(dotnet ? { ...dotnetEnvironment, ...(isAbsolute(path) ? { DOTNET_ROOT: dirname(realpathSync(path)) } : {}) } : {}) };
@@ -61,8 +64,9 @@ export async function resolveToolchain({ language, version, executable, distribu
     if (!actual) throw new Error(`Configured ${language} executable is unavailable or incompatible: ${executable}: ${probeFailures.at(-1)}`);
     return complete(executable, actual, "explicit");
   }
-  const candidates = managedRuntimeCandidates(layout, language, process.platform, process.arch, version);
+  const candidates = managedRuntimeCandidates(layout, language, targetPlatform, targetArch, version);
   for (const candidate of candidates) {
+    if (!canExecuteTarget) return complete(candidate.executable, candidate.version, "portable", candidate.directory);
     const actual = await probe(candidate.executable, candidate.version);
     if (actual) {
       return complete(candidate.executable, actual, "portable", candidate.directory);
@@ -71,17 +75,19 @@ export async function resolveToolchain({ language, version, executable, distribu
   if (candidates.length) throw Object.assign(new Error(`Installed ${language} runtime failed execution/version check: ${probeFailures.join("; ")}`),
     { code: "RUNTIME_PROBE_FAILED", stage: "runtime-probe" });
   if (!allowInstall) throw new RuntimeInstallationRequiredError(language);
-  const asset = distribution ? customDistribution(distribution) : dotnet ? await dotnetAsset(dotnet, version, download)
-    : language === "go" ? await goAsset(version, download) : language === "rust" ? await rustAsset(version, download) : undefined;
+  if (language === "rust" && !canExecuteTarget) throw new Error(`Rust cross-target preparation is not supported for ${platformKey}`);
+  const asset = distribution ? customDistribution(distribution, platformKey) : dotnet ? await dotnetAsset(dotnet, version, targetPlatform, targetArch, download)
+    : language === "go" ? await goAsset(version, targetPlatform, targetArch, download)
+      : language === "rust" ? await rustAsset(version, targetPlatform, targetArch, download) : undefined;
   if (!asset) throw new Error(`No managed distribution for ${language}; supply an executable or a pinned distribution for ${platformKey}`);
   if (!versionMatches(asset.version, version)) throw new Error("Distribution version does not satisfy environment.version");
-  const managed = managedRuntimeDirectory(layout, language, asset.version);
+  const managed = managedRuntimeDirectory(layout, language, asset.version, targetPlatform, targetArch);
   let installed;
   try { installed = await withRuntimeLock(managed, async () => {
     if (existsSync(managed)) {
-      const registered = inspectRuntimeInstallation(managed, language, asset.version, process.platform, process.arch);
+      const registered = inspectRuntimeInstallation(managed, language, asset.version, targetPlatform, targetArch);
       if (!registered) throw new Error("Managed toolchain has an invalid Pinory runtime manifest: " + managed);
-      const path = registered.executable, actual = await probe(path, asset.version);
+      const path = registered.executable, actual = canExecuteTarget ? await probe(path, asset.version) : asset.version;
       if (!actual) throw new Error(`Managed toolchain is corrupt: ${managed}: ${probeFailures.at(-1)}`);
       return { path, actual };
     }
@@ -103,9 +109,9 @@ export async function resolveToolchain({ language, version, executable, distribu
       if (asset.rustup) {
         content = join(stage, "installed"); mkdirSync(content);
         const installEnv = { ...env, CARGO_HOME: join(content, "cargo"), RUSTUP_HOME: join(content, "rustup") };
-        const result = await run(archive, ["-y", "--no-modify-path", "--profile", "minimal", "--default-host", targetHost(), "--default-toolchain", asset.version], { env: installEnv, timeoutMs: 600000 });
+        const result = await run(archive, ["-y", "--no-modify-path", "--profile", "minimal", "--default-host", targetHost(targetPlatform, targetArch), "--default-toolchain", asset.version], { env: installEnv, timeoutMs: 600000 });
         if (result.code !== 0) throw new Error("Rust toolchain installation failed: " + result.stderr);
-        relativeExecutable = `rustup/toolchains/${asset.version}-${targetHost()}/bin/cargo${suffix}`;
+        relativeExecutable = `rustup/toolchains/${asset.version}-${targetHost(targetPlatform, targetArch)}/bin/cargo${suffix}`;
       } else {
         const unpack = join(stage, "unpack"); mkdirSync(unpack);
         const listing = await run("tar", ["-tf", archive], { env, timeoutMs: 120000 });
@@ -116,9 +122,11 @@ export async function resolveToolchain({ language, version, executable, distribu
         content = asset.root ? packagePath(unpack, asset.root) : unpack;
         relativeExecutable = asset.executable;
       }
-      const path = packagePath(content, relativeExecutable), actual = await probe(path, asset.version);
-      if (!actual || actual !== asset.version) throw new Error(`Downloaded toolchain failed version/execution check: ${probeFailures.at(-1) ?? actual}`);
-      writeFileSync(join(content, ".pinory-runtime.json"), JSON.stringify({ language, version: actual, platform: process.platform, arch: process.arch, executable: relativeExecutable }) + "\n");
+      const path = packagePath(content, relativeExecutable);
+      const actual = canExecuteTarget ? await probe(path, asset.version) : asset.version;
+      if (!existsSync(path) || !actual || actual !== asset.version)
+        throw new Error(`Downloaded toolchain failed version/execution check: ${probeFailures.at(-1) ?? actual ?? "executable missing"}`);
+      writeFileSync(join(content, ".pinory-runtime.json"), JSON.stringify({ language, version: actual, platform: targetPlatform, arch: targetArch, executable: relativeExecutable }) + "\n");
       await renameManagedDirectory(content, managed);
       return { path: packagePath(managed, relativeExecutable), actual };
     } finally { rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
@@ -132,10 +140,19 @@ export async function resolveToolchain({ language, version, executable, distribu
   return complete(installed.path, installed.actual, "download", managed);
 }
 
-async function dotnetAsset(profile, requirement, download) {
-  const os = { win32: "win", darwin: "osx", linux: "linux" }[process.platform];
-  if (!os || !["x64", "arm64"].includes(process.arch)) throw new Error("No managed .NET archive for " + platformKey);
-  const rid = `${os}-${process.arch}`;
+export async function resolveToolchainVersion({ language, version = "*", platform, arch, download = fetch }) {
+  const dotnet = dotnetProfiles.get(language);
+  const asset = dotnet ? await dotnetAsset(dotnet, version, platform, arch, download)
+    : language === "go" ? await goAsset(version, platform, arch, download) : undefined;
+  if (!asset) throw new Error(`No version resolver for ${language}`);
+  return asset.version;
+}
+
+async function dotnetAsset(profile, requirement, platform, arch, download) {
+  const os = { win32: "win", darwin: "osx", linux: "linux" }[platform];
+  const platformKey = `${platform}-${arch}`;
+  if (!os || !["x64", "arm64"].includes(arch)) throw new Error("No managed .NET archive for " + platformKey);
+  const rid = `${os}-${arch}`;
   const name = `${profile.archive}-${rid}.${os === "win" ? "zip" : "tar.gz"}`;
   const base = "https://builds.dotnet.microsoft.com/dotnet/";
   versionMatches("0.0.0", requirement); // Validate before making a network request.
@@ -163,13 +180,13 @@ async function dotnetAsset(profile, requirement, download) {
       if (!file) continue;
       if (!/^https:\/\/builds\.dotnet\.microsoft\.com\/dotnet\//.test(file.url ?? "") || !/^[a-f0-9]{128}$/i.test(file.hash ?? ""))
         throw new Error(`Missing verified .NET archive metadata for ${name} (${release.version})`);
-      return { version: release.version, url: file.url, name, executable: "dotnet" + suffix, sha512: file.hash.toLowerCase() };
+      return { version: release.version, url: file.url, name, executable: "dotnet" + (platform === "win32" ? ".exe" : ""), sha512: file.hash.toLowerCase() };
     }
   }
   throw new Error(`No compatible .NET ${profile.release} archive for ${rid} (${requirement ?? "supported LTS"}); supply a compatible executable or pinned distribution`);
 }
 
-function customDistribution(distribution) {
+function customDistribution(distribution, platformKey) {
   const asset = distribution.platforms?.[platformKey];
   if (!/^\d+\.\d+\.\d+$/.test(distribution.version ?? "") || !asset || !/^https:\/\//.test(asset.url ?? "") || !/^[a-f0-9]{64}$/.test(asset.sha256 ?? "")) throw new Error("A pinned HTTPS distribution with SHA256 is required for " + platformKey);
   for (const path of [asset.root, asset.executable].filter(value => value !== undefined)) if (typeof path !== "string" || !path || /^(?:[a-z]:|[\\/])/i.test(path) || path.split(/[\\/]/).includes("..")) throw new Error("Distribution paths must stay inside the archive");
@@ -177,23 +194,25 @@ function customDistribution(distribution) {
   return { url: asset.url, sha256: asset.sha256, root: asset.root, executable: asset.executable, version: distribution.version,
     name: "distribution" + (new URL(asset.url).pathname.endsWith(".zip") ? ".zip" : ".tar.gz") };
 }
-async function goAsset(version, download) {
+async function goAsset(version, platform, arch, download) {
   const response = await download("https://go.dev/dl/?mode=json&include=all");
   if (!response.ok) throw new Error("Cannot resolve Go release");
   const release = (await response.json()).find(item => item.stable && versionMatches(item.version.replace(/^go/, ""), version));
-  const file = release?.files.find(item => item.os === ({ win32: "windows", darwin: "darwin", linux: "linux" })[process.platform]
-    && item.arch === ({ x64: "amd64", arm64: "arm64" })[process.arch] && item.kind === "archive");
+  const file = release?.files.find(item => item.os === ({ win32: "windows", darwin: "darwin", linux: "linux" })[platform]
+    && item.arch === ({ x64: "amd64", arm64: "arm64" })[arch] && item.kind === "archive");
   if (!file || !/^[a-f0-9]{64}$/.test(file.sha256)) throw new Error("No compatible verified Go release");
-  return { version: release.version.slice(2), url: "https://go.dev/dl/" + file.filename, name: file.filename, root: "go", executable: "bin/go" + suffix, sha256: file.sha256 };
+  return { version: release.version.slice(2), url: "https://go.dev/dl/" + file.filename, name: file.filename, root: "go",
+    executable: "bin/go" + (platform === "win32" ? ".exe" : ""), sha256: file.sha256 };
 }
-async function rustAsset(version, download) {
-  if (!targetHost()) throw new Error("No managed Rust host for " + platformKey);
+async function rustAsset(version, platform, arch, download) {
+  const platformKey = `${platform}-${arch}`;
+  if (!targetHost(platform, arch)) throw new Error("No managed Rust host for " + platformKey);
   const channel = /^=?\d+\.\d+\.\d+$/.test(version ?? "") ? version.replace(/^=/, "") : "stable";
   const response = await download(`https://static.rust-lang.org/dist/channel-rust-${channel}.toml`);
   if (!response.ok) throw new Error("Cannot resolve Rust release");
   const actual = (await response.text()).match(/\[pkg\.rust\]\s*version\s*=\s*"(\d+\.\d+\.\d+)/)?.[1];
   if (!actual || !versionMatches(actual, version)) throw new Error("No compatible Rust release");
-  const url = `https://static.rust-lang.org/rustup/dist/${targetHost()}/rustup-init${suffix}`;
+  const url = `https://static.rust-lang.org/rustup/dist/${targetHost(platform, arch)}/rustup-init${platform === "win32" ? ".exe" : ""}`;
   const sums = await download(url + ".sha256");
   if (!sums.ok) throw new Error("Cannot resolve rustup checksum");
   const sha256 = (await sums.text()).match(/^([a-f0-9]{64})\b/)?.[1];
@@ -202,6 +221,7 @@ async function rustAsset(version, download) {
 }
 async function checkRustTarget({ root, target, tools, env, run, allowInstall }) {
   if (!/^[a-zA-Z0-9_.-]{1,100}$/.test(target)) throw new Error("Invalid Rust target");
+  const suffix = process.platform === "win32" ? ".exe" : "";
   if (root) {
     const rustup = join(root, "cargo", "bin", "rustup" + suffix);
     if (allowInstall && existsSync(rustup)) {

@@ -8,6 +8,12 @@ Use the managed `runtime/` for interpreters and toolchains. Keep extension libra
 
 Declare the language and compatible version required by your entry point. The host resolves an interpreter for the **execution target**, which can differ from the host OS. Native Node, Python, Go, Rust and .NET are supported paths; other executables can use explicit versioned platform distributions with a digest. A Windows binary on the host is not a Linux binary for the isolated project.
 
+## Preparing shared runtimes
+
+An isolated workload cannot write the shared `runtime/` mount. Its project Agent can request a catalog-listed component through Pinory's host manager, which selects the execution target and exact installation directory. The workload continues to see the mount as read-only. Use the `manage_runtime` Agent tool to inspect supported components, check status or request a missing component.
+
+The built-in catalog covers Node.js, Python, Go, .NET Runtime, ASP.NET Core Runtime, .NET SDK, ripgrep and fd for the targets supported by each upstream distribution. Omit `version` to select the newest supported release, or provide an exact version or compatible range. Pinory controls the official download origins, checksums and destination; extensions cannot supply a URL, target platform or host path. Network access and the exact runtime destination are permission-checked separately. Installation returns a job ID immediately; poll `status` with that ID for `authorizing`, `resolving`, `installing`, `ready` or `failed`.
+
 ```json
 {
   "language": "another-language",

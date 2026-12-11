@@ -4,7 +4,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { authorizeExecutionAsync } from "./execution-policy.ts";
-import { authorizeDependencyInstallation, authorizeRuntimeInstallation, authorizeRuntimePreparation, installationDirectoryWritable, sharedRuntimeInstallationAvailable } from "./runtime-installation.ts";
+import { authorizeDependencyInstallation, authorizeRuntimeCatalogDownload, authorizeRuntimeCatalogInstallation, authorizeRuntimeInstallation,
+  authorizeRuntimePreparation, installationDirectoryWritable, sharedRuntimeInstallationAvailable } from "./runtime-installation.ts";
 import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
 import { withSecurityContext } from "./security/context.ts";
@@ -165,6 +166,27 @@ test("runtime installation respects isolation, parent roots, read-only ceilings,
     const chain = [{ kind: "project" as const, id: root }, { kind: "app" as const, id: "fixture" }];
     setSourcePermission(root, { kind: "app", id: "fixture" }, "files-write", "deny");
     await assert.rejects(withSecurityContext({ projectDir: root, chain }, () => authorizeRuntimeInstallation(root, ["python"])), /阻止|拒绝/);
+  } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("allowlisted runtime preparation can request one exact host destination from an isolated project", async () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-runtime-catalog-permissions-"));
+  try {
+    writeProjectRuntimeSettings(root, { approvalMode: "trusted", executionMode: "project-isolated" });
+    const download = await authorizeRuntimeCatalogDownload(root, "tools/rg");
+    assert.equal(download.request.capability, "net.connect");
+    assert.equal(download.result.snapshot.effectiveConstraints.network, "allow");
+    const install = await authorizeRuntimeCatalogInstallation(root, "tools/rg", "15.2.0", "linux", "x64");
+    assert.equal(install.request.capability, "fs.write");
+    assert.equal(install.request.operation, "runtime.install");
+    assert.equal(install.request.resource?.kind, "path");
+    assert.equal(install.request.resource?.path,
+      join(runtimeDir, "tools", "rg", "15.2.0", "linux-x64"));
+    assert.equal(install.result.snapshot.effectiveConstraints.runner, "isolated-strict");
+    await assert.rejects(authorizeRuntimeCatalogInstallation(root, "tools/rg", "15.2.0", "freebsd", "x64"),
+      /Unsupported runtime component target/);
+    await assert.rejects(withSecurityContext({ projectDir: root, constraints: { readOnly: true } },
+      () => authorizeRuntimeCatalogInstallation(root, "node", "22.21.1", "linux", "x64")), /只允许读取/);
   } finally { await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
 });
 

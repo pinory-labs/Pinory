@@ -13,7 +13,7 @@ import { planExtensionDataAccess } from "../directory-access.ts";
 import { sandboxRuntimeMounts } from "./runtime-mounts.ts";
 import { dataMountTarget } from "./mount-identity.ts";
 import { getRunnerCapabilities, getSandboxAdapter, registerSandboxAdapter, resolveBackend } from "./registry.ts";
-import { checkSandboxRunner, runnerConfigurationStatus } from "../runner-probe.ts";
+import { checkSandboxRunner, isSandboxRunnerPrepared, runnerConfigurationStatus } from "../runner-probe.ts";
 import { RunnerConfigStore, runnerConfigStore } from "../runner-config.ts";
 import type { SandboxAdapter, SandboxProcess, SandboxStartContext } from "./types.ts";
 
@@ -284,6 +284,7 @@ test("missing Docker reports the container setup cause without trying another is
     assert.doesNotMatch(status.reason!, /isolated-strict/);
     const result = await checkSandboxRunner();
     assert.equal(result.ready, false);
+    assert.equal(isSandboxRunnerPrepared(), false);
     assert.equal(result.stage, "configuration");
     assert.match(result.message, /Docker is offline/);
     assert.doesNotMatch(result.message, /isolated-strict/);

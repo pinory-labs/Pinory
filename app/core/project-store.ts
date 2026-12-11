@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync,mkdirSync,readdirSync,rmSync } from "node:fs";
 import { basename,join,parse,resolve } from "node:path";
-import { defaultExecutionMode,isExecutionMode } from "../shared/execution-mode.ts";
+import { defaultExecutionMode,isExecutionMode,projectCreationExecutionMode } from "../shared/execution-mode.ts";
 import { closeAgentStateAt } from "./agent-state.ts";
 import { controlPlane } from "./control-plane/index.ts";
 import { adoptHostApprovalPolicy } from "./control-plane/security.ts";
@@ -43,10 +43,10 @@ export function listProjects(): UiProject[] {
   return projects.list().filter(visibleProject);
 }
 
-export function addProject(path: string, name?: string): UiProject {
+export function addProject(path: string, name?: string, options: { isolationReady?: boolean } = {}): UiProject {
   assertProjectOwner();
   const projectPath = normalizeProjectPath(path);
-  listProjects();
+  const existingProjects = listProjects();
   const { database, projects } = controlPlane();
   const projectName = normalizeAssistantName(name);
   return database.transaction(() => {
@@ -55,8 +55,11 @@ export function addProject(path: string, name?: string): UiProject {
       return projectName && existing.name !== projectName ? projects.update(existing.id, { name: projectName }) : existing;
     }
     const transientSettings = transientProjectSecuritySettings.get(pathKey(projectPath));
+    const executionMode = transientSettings?.executionMode === "host-unrestricted"
+      ? "host-unrestricted"
+      : projectCreationExecutionMode(existingProjects.length, options.isolationReady === true);
     const project = projects.create({
-      id: randomUUID(), ...defaultProjectSecuritySettings, ...(transientSettings ?? {}),
+      id: randomUUID(), executionMode,
       name: projectName || basename(projectPath) || "项目助手", path: projectPath, summary: "项目助手"
     });
     transientProjectSecuritySettings.delete(pathKey(projectPath));
@@ -211,7 +214,7 @@ function isSameOrParent(candidatePath: string, targetPath: string): boolean {
 function createDefaultProject(): UiProject {
   return {
     id: randomUUID(),
-    ...defaultProjectSecuritySettings,
+    executionMode: "host-unrestricted",
     name: "默认项目",
     path: defaultProjectDir,
     summary: "默认工作目录"

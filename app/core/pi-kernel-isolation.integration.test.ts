@@ -56,7 +56,7 @@ test("strict projects do not load project or global Pi extension factories in th
     assert.ok(!loadedPaths.includes(globalAppEntry));
     assert.ok(!loadedPaths.includes(projectAppEntry));
   } finally {
-    await projectContainers.removeProject(cwd);
+    if (projectContainers.status().some(entry => entry.project === cwd)) await projectContainers.removeProject(cwd);
     clearSecurityRuntime(cwd);
     await flushSecurityAuditLogs();
     rmSync(home, { recursive: true, force: true });

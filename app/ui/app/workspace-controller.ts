@@ -710,7 +710,7 @@ const secretApprovalPluginLabel = computed(() => extensionResources.get().find((
 const canManageHost = computed(() => identity.authStatus?.user?.provider === "local-owner");
 const canEditGlobalSettings = computed(() => canManageHost.get() && workspace.configSummary?.executionMode === "host-unrestricted");
 const canEditGlobalModels = computed(() => canEditGlobalSettings.get());
-const canManageProjects = computed(() => agentWorkspace.shellPolicy.projectNavigation === "local-picker" && workspace.configSummary?.executionMode === "host-unrestricted");
+const canManageProjects = computed(() => canManageHost.get() && agentWorkspace.shellPolicy.projectNavigation === "local-picker");
 
 const projectIdForSession = (sessionId: string): string | undefined =>
       workspace.sessions.find((session) => session.id === sessionId)?.projectId
@@ -3808,7 +3808,7 @@ async function applyCustomProject() {
       workspace.newProjectName = "";
       workspace.customProjectPath = "";
       await selectProject(project.id);
-      workspace.notice = "已添加并切换助手。";
+      workspace.notice = `已添加并切换助手（${project.executionMode === "project-isolated" ? "项目隔离" : "本机完整访问"}）。`;
     }
 function startRenameProject(project: Project) {
       if (!canManageProjects.get()) return;

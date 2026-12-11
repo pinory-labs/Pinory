@@ -84,6 +84,7 @@ export async function createPinoryResourceOptions(options: {
     { name: "pinory-collaboration", factory: (await import("./pi-extensions/collaboration/index.ts")).default },
     { name: "pinory-app-interaction", factory: (await import("./pi-extensions/app-interaction/index.ts")).default },
     { name: "pinory-resource-management", factory: (await import("./pi-extensions/resource-management/index.ts")).default },
+    { name: "pinory-runtime-management", factory: (await import("./pi-extensions/runtime-management/index.ts")).default },
     { name: "pinory-process-management", factory: (await import("./pi-extensions/process-management/index.ts")).default },
     { name: "pinory-compaction", factory: (await import("./pi-extensions/compaction/index.ts")).default },
     { name: "pinory-media-references", factory: (await import("./pi-extensions/media-references/index.ts")).default }

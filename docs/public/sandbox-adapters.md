@@ -4,6 +4,8 @@
 
 Choose project isolation or full native access under **Settings → Permissions**. Save the choice. Use the runner setup and test action to verify the actual environment. Finding a binary on `PATH` does not prove the policy can enforce a restricted filesystem or process view.
 
+On personal local installations, the first project uses full native access; later projects default to isolation only after the isolation environment passes its check. See [projects](projects.md).
+
 | Host | Native mode | Strict project isolation |
 | --- | --- | --- |
 | Windows | Managed native process and Job Object | Docker Engine in the configured WSL 2 distribution; Docker Desktop is not required |

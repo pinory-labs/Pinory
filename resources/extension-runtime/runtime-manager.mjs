@@ -4,7 +4,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep,
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { pipeline } from "node:stream/promises";
-import { inspectRuntimeInstallation, listRuntimeInstallations, managedRuntimeCandidates, managedRuntimeDirectory, resolveRuntimeCandidates, versionMatches } from "./runtime-environment.mjs";
+import { compareRuntimeVersions, inspectRuntimeInstallation, listRuntimeInstallations, managedRuntimeCandidates, managedRuntimeDirectory, resolveRuntimeCandidates, versionMatches } from "./runtime-environment.mjs";
 import { hashExtensionPackage, hashNodeDependencyInputs } from "./package-fingerprint.mjs";
 import { withFilesystemLock } from "./runtime-lock.mjs";
 import { packageInstallDirectory, platformDependencyDirectory } from "./dependency-layout.mjs";
@@ -15,6 +15,7 @@ export const runtimeVersions = { node: "22.21.1", python: "3.12.15" };
 const pythonRelease = "20261013";
 const pending = new Map();
 const runtimeProxyAgents = new Map();
+const pythonBuildReleases = new Map();
 const proxyEnvironmentNames = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "no_proxy", "NO_PROXY"];
 
 export function runtimeProxyEnvironment(env = process.env) {
@@ -205,6 +206,10 @@ export async function resolveLanguageRuntime({ language, version, executable, di
 }
 
 export async function installRuntimeDistribution({ language, version = runtimeVersions[language], platform, arch, layout, env = process.env, run = executeProcess, download = fetchDistribution }) {
+  if (version === "*" || version?.startsWith("^") || version?.startsWith("~") || version?.startsWith(">=")
+    || !/^\d+\.\d+\.\d+$/.test(version ?? "")) {
+    version = await resolveRuntimeDistributionVersion({ language, version, platform, arch, download });
+  }
   if (!["node", "python"].includes(language) || !/^\d+\.\d+\.\d+$/.test(version ?? "")
     || !["win32", "linux", "darwin"].includes(platform) || !["x64", "arm64"].includes(arch))
     throw new Error(`Unsupported runtime target: ${language}/${version}/${platform}-${arch}`);
@@ -324,12 +329,71 @@ async function runtimeAsset(language, version, platform, arch, download) {
   }
   const target = ({ "win32-x64": "x86_64-pc-windows-msvc", "linux-x64": "x86_64-unknown-linux-gnu", "linux-arm64": "aarch64-unknown-linux-gnu", "darwin-x64": "x86_64-apple-darwin", "darwin-arm64": "aarch64-apple-darwin" })[`${platform}-${arch}`];
   if (!target) throw new Error("No portable Python distribution for this platform");
-  const base = `https://github.com/astral-sh/python-build-standalone/releases/download/${pythonRelease}/`;
-  const name = `cpython-${version}+${pythonRelease}-${target}-install_only_stripped.tar.gz`;
+  const release = await findPythonBuildRelease(version, target, download);
+  const base = `https://github.com/astral-sh/python-build-standalone/releases/download/${release}/`;
+  const name = `cpython-${version}+${release}-${target}-install_only_stripped.tar.gz`;
   // Use checksums published with the pinned archive rather than fetching
   // release metadata through GitHub's anonymous REST API quota.
   const sha256 = await distributionChecksum(download, base + "SHA256SUMS", name, "Python");
   return { name, root: "python", url: base + name, sha256 };
+}
+
+export async function resolveRuntimeDistributionVersion({ language, version = "*", platform, arch, download = fetchDistribution }) {
+  if (!["node", "python"].includes(language) || !["win32", "linux", "darwin"].includes(platform)
+    || !["x64", "arm64"].includes(arch)) throw new Error(`Unsupported runtime target: ${language}/${platform}-${arch}`);
+  if (/^\d+\.\d+\.\d+$/.test(version ?? "")) return version;
+  versionMatches("0.0.0", version);
+  if (language === "node") {
+    const response = await download("https://nodejs.org/dist/index.json");
+    if (!response.ok) throw new Error(`Cannot resolve Node.js releases (${response.status})`);
+    const releases = await response.json();
+    const candidates = releases.flatMap(item => {
+      const actual = /^v(\d+\.\d+\.\d+)$/.exec(item.version ?? "")?.[1];
+      return actual && versionMatches(actual, version) && (!(!version || version === "*") || item.lts) ? [actual] : [];
+    }).sort((left, right) => compareRuntimeVersions(right, left));
+    if (!candidates.length) throw new Error(`No supported Node.js release satisfies ${version ?? "*"}`);
+    return candidates[0];
+  }
+  const target = ({ "win32-x64": "x86_64-pc-windows-msvc", "linux-x64": "x86_64-unknown-linux-gnu",
+    "linux-arm64": "aarch64-unknown-linux-gnu", "darwin-x64": "x86_64-apple-darwin",
+    "darwin-arm64": "aarch64-apple-darwin" })[`${platform}-${arch}`];
+  if (!target) throw new Error(`No portable Python distribution for ${platform}-${arch}`);
+  const releases = await pythonStandaloneReleases(download);
+  const candidates = new Set();
+  for (const release of releases) for (const asset of release.assets ?? []) {
+    const match = /^cpython-(\d+\.\d+\.\d+)\+(\d{8})-(.+)-install_only_stripped\.tar\.gz$/.exec(asset.name ?? "");
+    if (match && match[3] === target && versionMatches(match[1], version)) candidates.add(match[1]);
+  }
+  const selected = [...candidates].sort((left, right) => compareRuntimeVersions(right, left))[0];
+  if (!selected) throw new Error(`No supported Python release for ${platform}-${arch} satisfies ${version ?? "*"}`);
+  return selected;
+}
+
+async function pythonStandaloneReleases(download) {
+  const key = download;
+  if (!pythonBuildReleases.has(key)) {
+    const pendingReleases = (async () => {
+      const response = await download("https://api.github.com/repos/astral-sh/python-build-standalone/releases?per_page=100");
+      if (!response.ok) throw new Error(`Cannot resolve Python releases (${response.status})`);
+      const releases = await response.json();
+      if (!Array.isArray(releases)) throw new Error("Invalid Python release metadata");
+      return releases.filter(release => /^\d{8}$/.test(release.tag_name ?? "") && Array.isArray(release.assets));
+    })();
+    pythonBuildReleases.set(key, pendingReleases);
+    if (pythonBuildReleases.size > 8) pythonBuildReleases.delete(pythonBuildReleases.keys().next().value);
+    pendingReleases.catch(() => { if (pythonBuildReleases.get(key) === pendingReleases) pythonBuildReleases.delete(key); });
+  }
+  return pythonBuildReleases.get(key);
+}
+
+async function findPythonBuildRelease(version, target, download) {
+  if (version === runtimeVersions.python && pythonRelease) return pythonRelease;
+  const releases = await pythonStandaloneReleases(download);
+  for (const release of releases) {
+    if (release.assets.some(asset => asset.name === `cpython-${version}+${release.tag_name}-${target}-install_only_stripped.tar.gz`))
+      return release.tag_name;
+  }
+  throw new Error(`No verified Python standalone build for ${version} (${target})`);
 }
 
 async function distributionChecksum(download, url, name, label) {
@@ -769,34 +833,91 @@ export async function resolveSearchRuntime({ tool, layout, env = process.env, ru
     if (existsSync(candidate) && await probe(candidate)) return candidate;
   }
   if (!allowInstall) throw new RuntimeInstallationRequiredError(`tools/${tool}`);
+  return installSearchRuntime({ tool, layout, env, run, download });
+}
+
+export async function resolveSearchRuntimeVersion({ tool, version = "*", platform, arch, download = fetchDistribution }) {
+  if (!["rg", "fd"].includes(tool)) throw new Error("Unsupported search executable: " + tool);
   const repository = tool === "rg" ? "BurntSushi/ripgrep" : "sharkdp/fd";
-  const response = await download(`https://api.github.com/repos/${repository}/releases/latest`);
-  if (!response.ok) throw new Error(`Cannot resolve ${tool} release (${response.status})`);
-  const release = await response.json();
-  const version = /^v?(\d+(?:\.\d+){2,3}(?:\.[A-Za-z0-9-]+)*)$/.exec(release.tag_name ?? "")?.[1];
-  if (!version) throw new Error(`Invalid ${tool} release version: ${release.tag_name ?? "missing"}`);
+  const response = await download(`https://api.github.com/repos/${repository}/releases?per_page=100`);
+  if (!response.ok) throw new Error(`Cannot resolve ${tool} releases (${response.status})`);
+  const releases = await response.json();
+  if (!Array.isArray(releases)) throw new Error(`Invalid ${tool} release metadata`);
+  const target = searchArchiveTarget(tool, platform, arch);
+  const candidates = releases.flatMap(release => {
+    if (release.draft || release.prerelease) return [];
+    const actual = /^v?(\d+(?:\.\d+){1,3})$/.exec(release.tag_name ?? "")?.[1];
+    if (!actual || !versionMatches(actual, version)) return [];
+    const prefix = tool === "rg" ? `ripgrep-${actual}-${target}` : `fd-v${actual}-${target}`;
+    const asset = release.assets?.find(item => item.name === prefix && item.name.startsWith(tool === "rg" ? "ripgrep-" : "fd-v"));
+    if (!asset || !/^sha256:[a-f0-9]{64}$/i.test(asset.digest ?? "")) return [];
+    return [{ version: actual }];
+  }).sort((left, right) => compareRuntimeVersions(right.version, left.version));
+  if (!candidates.length) throw new Error(`No verified ${tool} release supports ${platform}-${arch} and ${version}`);
+  return candidates[0].version;
+}
+
+function searchArchiveTarget(tool, platform, arch) {
+  const architecture = { x64: "x86_64", arm64: "aarch64" }[arch];
+  if (!architecture) throw new Error(`No ${tool} executable for ${platform}-${arch}`);
+  const suffix = {
+    win32: "pc-windows-msvc.zip",
+    darwin: "apple-darwin.tar.gz",
+    linux: "unknown-linux-musl.tar.gz",
+  }[platform];
+  if (!suffix) throw new Error(`No ${tool} executable for ${platform}-${arch}`);
+  const target = `${architecture}-${suffix}`;
+  if (tool === "fd" && platform === "linux") return `${architecture}-unknown-linux-musl.tar.gz`;
+  return target;
+}
+
+export async function installSearchRuntime({ tool, version = "*", platform, arch, layout, env = process.env,
+  run = executeProcess, download = fetchDistribution }) {
+  if (!["rg", "fd"].includes(tool)) throw new Error("Unsupported search executable: " + tool);
+  if (!["win32", "linux", "darwin"].includes(platform) || !["x64", "arm64"].includes(arch))
+    throw new Error(`No ${tool} executable for ${platform}-${arch}`);
+  version = await resolveSearchRuntimeVersion({ tool, version, platform, arch, download });
+  const hostTarget = platform === process.platform && arch === process.arch;
+  const filename = tool + (platform === "win32" ? ".exe" : "");
+  const toolRoot = join(layout.runtime, "tools", tool);
+  const platformKey = `${platform}-${arch}`;
+  const repository = tool === "rg" ? "BurntSushi/ripgrep" : "sharkdp/fd";
+  const response = await download(`https://api.github.com/repos/${repository}/releases?per_page=100`);
+  if (!response.ok) throw new Error(`Cannot resolve ${tool} release ${version} (${response.status})`);
+  const releases = await response.json();
+  const release = releases.find(item => item.tag_name?.replace(/^v/, "") === version && !item.draft && !item.prerelease);
+  if (!release) throw new Error(`Cannot find verified ${tool} release ${version}`);
+  const target = searchArchiveTarget(tool, platform, arch);
+  const expectedPrefix = tool === "rg" ? `ripgrep-${version}-${target}` : `fd-v${version}-${target}`;
+  const asset = release.assets?.find(item => item.name === expectedPrefix && /^sha256:[a-f0-9]{64}$/i.test(item.digest ?? ""));
+  if (!asset || !/^https:\/\/github\.com\//.test(asset.browser_download_url ?? ""))
+    throw new Error(`No verified ${tool} archive for ${platform}-${arch} at ${version}`);
   const destination = join(toolRoot, version, platformKey);
   const binaryPath = join(destination, filename);
   return withRuntimeLock(destination, async () => {
     if (existsSync(destination)) {
       const installed = listRuntimeInstallations(layout.runtime, `tools/${tool}`).find(item => item.directory === destination);
-      if (installed && await probe(installed.executable)) return installed.executable;
+      if (installed && (!hostTarget || await probeSearch(installed.executable, run, env))) return installed.executable;
       throw new Error("Managed search executable is corrupt: " + destination);
     }
-    const arch = { x64: "x86_64", arm64: "aarch64" }[process.arch];
-    const platform = { win32: "pc-windows-msvc.zip", linux: "unknown-linux-musl.tar.gz", darwin: "apple-darwin.tar.gz" }[process.platform];
-    if (!arch || !platform) throw new Error("No search executable for this platform");
-    const asset = release.assets.find(item => item.name.endsWith(`-${arch}-${platform}`));
-    if (!asset || !/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? "")) throw new Error("No verified search executable archive");
-    const stage = destination + ".partial-" + randomUUID(); mkdirSync(stage);
+    const versionRelease = release.tag_name?.replace(/^v/, "");
+    if (versionRelease !== version) throw new Error(`Resolved ${tool} release tag changed during installation`);
+    const stage = destination + ".partial-" + randomUUID(); mkdirSync(stage, { recursive: true });
     try {
       const archiveResponse = await download(asset.browser_download_url);
       if (!archiveResponse.ok) throw new Error(`Search executable download failed (${archiveResponse.status})`);
-      const bytes = Buffer.from(await archiveResponse.arrayBuffer());
-      if (createHash("sha256").update(bytes).digest("hex") !== asset.digest.slice(7)) throw new Error("Search executable checksum mismatch");
-      const archive = join(stage, asset.name); writeFileSync(archive, bytes);
+      if (!archiveResponse.body) throw new Error("Search executable download returned an empty body");
+      const archive = join(stage, asset.name);
+      const checksum = createHash("sha256");
+      await pipeline(archiveResponse.body, async function* (chunks) { for await (const chunk of chunks) { checksum.update(chunk); yield chunk; } },
+        createWriteStream(archive, { flags: "wx" }));
+      if (checksum.digest("hex") !== asset.digest.slice(7).toLowerCase()) throw new Error("Search executable checksum mismatch");
       const unpacked = join(stage, "unpacked"); mkdirSync(unpacked);
-      const extracted = await run("tar", ["-xf", archive, "-C", unpacked], { env });
+      const listing = await run("tar", ["-tf", archive], { env, timeoutMs: 120000 });
+      if (listing.code !== 0 || listing.stdout.split(/\r?\n/).some(entry => entry
+        && (/^(?:[a-z]:|[\\/])/i.test(entry) || entry.split(/[\\/]/).includes(".."))))
+        throw new Error("Unsafe search executable archive entries");
+      const extracted = await run("tar", ["-xf", archive, "-C", unpacked], { env, timeoutMs: 120000 });
       if (extracted.code !== 0) throw new Error("Search executable extraction failed: " + extracted.stderr);
       const locate = directory => { for (const entry of readdirSync(directory, { withFileTypes: true })) {
         if (entry.isSymbolicLink()) continue;
@@ -806,14 +927,20 @@ export async function resolveSearchRuntime({ tool, layout, env = process.env, ru
       } };
       const binary = locate(unpacked);
       if (!binary) throw new Error("Downloaded search executable archive has no executable");
-      if (process.platform !== "win32") chmodSync(binary, 0o755);
-      if (!await probe(binary)) throw new Error("Downloaded search executable failed execution check");
+      if (platform !== "win32") chmodSync(binary, 0o755);
+      if (hostTarget && !await probeSearch(binary, run, env)) throw new Error("Downloaded search executable failed execution check");
       const payload = dirname(binary);
-      writeFileSync(join(payload, ".pinory-runtime.json"), JSON.stringify({ language: tool, version, platform: process.platform, arch: process.arch, executable: filename }) + "\n");
+      writeFileSync(join(payload, ".pinory-runtime.json"), JSON.stringify({ language: tool, version, platform, arch, executable: filename }) + "\n");
       mkdirSync(dirname(destination), { recursive: true });
-      renameSync(payload, destination);
-      if (!await probe(binaryPath)) throw new Error("Installed search executable failed execution check");
+      await renameManagedDirectory(payload, destination);
+      if (!existsSync(binaryPath) || hostTarget && !await probeSearch(binaryPath, run, env))
+        throw new Error("Installed search executable failed execution check");
       return binaryPath;
-    } finally { rmSync(stage, { recursive: true, force: true }); }
+    } finally { rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   });
+}
+
+async function probeSearch(candidate, run, env) {
+  try { return (await run(candidate, ["--version"], { env, timeoutMs: 10000 })).code === 0; }
+  catch { return false; }
 }

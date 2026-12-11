@@ -29,8 +29,8 @@ function fixture() {
   mkdirSync(appDir, { recursive: true }); writeFileSync(join(appDir, "ui.html"), "<html></html>");
   writeFileSync(join(appDir, "app.json"), JSON.stringify({ id: "document-test", name: "Document test", apps: [{ id: "view", label: "Document test", connection: "page", entry: "ui.html", instanceScope: "project", acceptsFiles: true, fileOpenMode: "reference", fileTypes: [".md", ".txt"] }] }));
   writeFileSync(join(project, ".pi/settings.json"), JSON.stringify({ apps: { entries: { "document-test": { enabled: true } } } }));
-  writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
   const registered = addProject(project);
+  writeProjectRuntimeSettings(project, { approvalMode: "trusted", executionMode: "project-isolated" });
   const definition = discoverApps(project).find(app => app.packageId === "document-test")!;
   assert.ok(definition);
   return { project, definition, projectId: registered.id };

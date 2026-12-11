@@ -4,8 +4,9 @@ import { authorizeExecutionAsync, previewExecution, resolveExecutionContext } fr
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { runtimeDir } from "./paths.ts";
 import type { AuthorizedExecution } from "./security/runner.ts";
-import { markManagedRuntimeInstallation } from "./security/managed-resources.ts";
+import { markManagedRuntimeCatalogInstallation, markManagedRuntimeInstallation } from "./security/managed-resources.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";
+import { runtimeComponent, runtimeComponentDirectory } from "../../resources/extension-runtime/runtime-catalog.mjs";
 
 /** Called only when choosing an install destination, not when reusing a program.
  * A missing directory inherits its nearest existing parent's ability to create it. */
@@ -107,6 +108,66 @@ export async function authorizeRuntimeInstallation(projectDir: string, directori
       Object.assign(error, { stage: "runtime-install", runtimeDirectories: [...directories] });
       error.message = `运行组件准备失败（${directories.join("、")}）：${error.message}`;
     }
+    throw error;
+  });
+}
+
+/** Approve network access only for origins registered to a built-in component. */
+export async function authorizeRuntimeCatalogDownload(projectDir: string, componentId: string,
+  execution?: AuthorizedExecution, signal?: AbortSignal): Promise<AuthorizedExecution> {
+  const component = runtimeComponent(componentId);
+  if (!component) throw new Error("Unknown managed runtime component");
+  const parent = currentSecurityContext();
+  const principal = execution?.request.principal ?? { ...parent,
+    chain: parent?.chain ?? [{ kind: "project" as const, id: projectDir }] };
+  const constraints = execution?.result.snapshot.effectiveConstraints ?? parent?.constraints;
+  if (constraints?.network === "deny" || constraints?.network === "proxy")
+    throw new Error("当前运行环境禁止直接联网下载 runtime 组件");
+  const context = resolveExecutionContext({ projectDir, chain: principal.chain, constraints });
+  return withSecurityContext({ ...parent, ...context, chain: principal.chain,
+    sessionId: principal.sessionId, taskId: principal.taskId, signal: signal ?? parent?.signal }, async () => {
+    let authorized: AuthorizedExecution | undefined;
+    const matchedRuleIds = new Set(execution?.result.matchedRuleIds ?? []);
+    for (const origin of component.origins) {
+      authorized = await authorizeExecutionAsync({ projectDir, source: "system", capability: "network-access",
+        operation: "runtime.download", resourceKind: "network", resource: origin, networkHost: origin,
+        constraints: { network: "allow" }, chain: principal.chain, sessionId: principal.sessionId, taskId: principal.taskId,
+        signal, summary: `从 Pinory 登记的官方来源下载运行组件：${origin}` });
+      for (const id of authorized.result.matchedRuleIds) matchedRuleIds.add(id);
+      if (authorized.result.snapshot.effectiveConstraints.network !== "allow")
+        throw new Error(`运行组件下载未获得联网权限：${origin}`);
+    }
+    if (!authorized) throw new Error("Runtime component has no registered download origin");
+    return { ...authorized, result: { ...authorized.result, matchedRuleIds: [...matchedRuleIds] } };
+  }).catch(error => {
+    if (error instanceof Error) Object.assign(error, { stage: "runtime-install", runtimeComponent: componentId });
+    throw error;
+  });
+}
+
+/** Approve only a component/version/target directory derived by the host catalog. */
+export async function authorizeRuntimeCatalogInstallation(projectDir: string, componentId: string, version: string,
+  platform: string, arch: string, execution?: AuthorizedExecution, signal?: AbortSignal): Promise<AuthorizedExecution> {
+  const directory = runtimeComponentDirectory(componentId, version, platform, arch);
+  const parent = currentSecurityContext();
+  const principal = execution?.request.principal ?? { ...parent,
+    chain: parent?.chain ?? [{ kind: "project" as const, id: projectDir }] };
+  const constraints = execution?.result.snapshot.effectiveConstraints ?? parent?.constraints;
+  if (constraints?.readOnly) throw new Error("当前调用只允许读取，不能安装共享运行组件");
+  const context = resolveExecutionContext({ projectDir, chain: principal.chain,
+    constraints: { ...constraints, readOnly: constraints?.readOnly } });
+  return withSecurityContext({ ...parent, ...context, chain: principal.chain,
+    sessionId: principal.sessionId, taskId: principal.taskId, signal: signal ?? parent?.signal }, async () => {
+    const authorization = await authorizeExecutionAsync(markManagedRuntimeCatalogInstallation({
+      projectDir, source: "system", capability: "file-write", operation: "runtime.install",
+      resourceKind: "path", resource: join(runtimeDir, directory), chain: principal.chain,
+      sessionId: principal.sessionId, taskId: principal.taskId, signal,
+      summary: `安装白名单运行组件 ${componentId} ${version} 到 ${platform}-${arch}`
+    }));
+    return { ...authorization, result: { ...authorization.result,
+      matchedRuleIds: [...new Set([...(execution?.result.matchedRuleIds ?? []), ...authorization.result.matchedRuleIds])] } };
+  }).catch(error => {
+    if (error instanceof Error) Object.assign(error, { stage: "runtime-install", runtimeDirectories: [directory] });
     throw error;
   });
 }
