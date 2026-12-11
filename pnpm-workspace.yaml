@@ -9,6 +9,7 @@ allowBuilds:
 overrides:
   cross-spawn: 7.1.2
   undici: 8.14.1
+  protobufjs: 7.6.6
   '@earendil-works/pi-coding-agent>minimatch': 11.0.12
 
 patchedDependencies:
