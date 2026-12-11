@@ -181,11 +181,17 @@ async function managed(parsed, o) {
   if (!o.remote && o.deployment === "docker" && (command === "start" || command === "restart")) {
     const installed = readJson(join(o.root, "pinory-install.json"));
     if (installed?.deployment === "docker" && installed.image && installed.imageId) {
-      const inspect = () => runFile("docker", ["image", "inspect", "--format", "{{.Id}}", installed.image], o.timeout);
-      if ((await inspect()).stdout.trim() !== installed.imageId) {
+      // Classic stores report the config digest; containerd can report the manifest digest.
+      const matchesImage = async () => {
+        const result = await runFile("docker", ["image", "inspect", "--format", "{{.Id}}", installed.image], o.timeout);
+        const digest = result.stdout.trim();
+        return result.code === 0 && /^sha256:[a-f0-9]{64}$/.test(digest)
+          && (digest === installed.imageId || digest === installed.imageConfigId);
+      };
+      if (!(await matchesImage())) {
         if (!o.quiet && !o.json) console.error("Loading the bundled Pinory image…");
         assertCommandSucceeded(await runFile("docker", ["load", "--input", join(o.root, "pinory-image.tar.gz")], Math.max(o.timeout, 600_000)), "load image");
-        if ((await inspect()).stdout.trim() !== installed.imageId) throw new Error("The imported image does not match this Pinory release");
+        if (!(await matchesImage())) throw new Error("The imported image does not match this Pinory release");
       }
     }
   }
