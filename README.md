@@ -4,7 +4,7 @@
 
 **Pinory is an open-source, self-hosted AI operating system.** Describe an app in chat, then open it in the same project as soon as it's built. There's no separate server to deploy it to.
 
-[Download](https://github.com/pinory-labs/Pinory/releases/latest) · [Docker](docs/public/docker.md) · [Build an app](docs/public/apps.md) · [Handbook](docs/public/README.md) · [MIT license](LICENSE)
+[One-command install](#one-command-install) · [Download](https://github.com/pinory-labs/Pinory/releases/latest) · [Docker](docs/public/docker.md) · [Build an app](docs/public/apps.md) · [Handbook](docs/public/README.md) · [MIT license](LICENSE)
 
 ## Build an app in chat and use it right away
 
@@ -64,7 +64,29 @@ An app can also let an agent work **in the UI you're using**. In the [Notes exam
 
 ## Run Pinory
 
-[Download a release](https://github.com/pinory-labs/Pinory/releases/latest) for Windows, macOS, Linux or Docker. On Windows, extract the archive and open `Pinory.exe`. See [installation and updates](docs/public/releasing.md) for other platforms.
+### One-command install
+
+With [GitHub CLI](https://cli.github.com/) (`gh`), install the latest release into a new `Pinory` folder in the current directory. Node is included. For a private repository, first run `gh auth login` with an account that has access. Already installed? Follow the [update guide](docs/public/releasing.md#update) instead.
+
+**Windows x64 · Command Prompt (`cmd.exe`)**
+
+```bat
+mkdir Pinory && gh release download -R pinory-labs/Pinory -p "*-windows-x64.zip" -O Pinory.zip && tar -xf Pinory.zip -C Pinory --strip-components=1
+```
+
+Open `Pinory\Pinory.exe` to start. You can delete `Pinory.zip` after extraction.
+
+**Linux x64 · Terminal**
+
+```sh
+mkdir Pinory && gh release download -R pinory-labs/Pinory -p '*-linux-x64.tar.gz' -O - | tar -xz -C Pinory --strip-components=1 && ./Pinory/install.sh
+```
+
+On **macOS**, replace `linux-x64` with `macos-arm64` for Apple silicon or `macos-x64` for Intel. Run `pinory start` (or `~/.local/bin/pinory start` if the command isn't on your PATH).
+
+### Manual download or Docker
+
+No `gh`? [Download a release](https://github.com/pinory-labs/Pinory/releases/latest) for Windows, macOS, Linux or Docker. See [installation and updates](docs/public/releasing.md) for checksum verification and platform instructions.
 
 Or build from a checkout with Docker Compose, from the repository root:
 

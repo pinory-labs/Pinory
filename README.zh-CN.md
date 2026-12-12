@@ -4,7 +4,7 @@
 
 **Pinory 是一套开源、可自托管的 AI 操作系统。** 在对话里说出你想要的应用，AI 做好后，你就能在当前项目里打开使用，不用另找服务器部署。
 
-[下载发行包](https://github.com/pinory-labs/Pinory/releases/latest) · [Docker 部署](docs/public/docker.zh-CN.md) · [开发应用](docs/public/apps.zh-CN.md) · [使用手册](docs/public/README.zh-CN.md) · [MIT 许可证](LICENSE)
+[一条命令安装](#一条命令安装) · [下载发行包](https://github.com/pinory-labs/Pinory/releases/latest) · [Docker 部署](docs/public/docker.zh-CN.md) · [开发应用](docs/public/apps.zh-CN.md) · [使用手册](docs/public/README.zh-CN.md) · [MIT 许可证](LICENSE)
 
 ## 用对话做应用，做完就能用
 
@@ -64,7 +64,29 @@ Agent    ── MCP ── Pinory 适配器 ──┘
 
 ## 跑起来
 
-[下载发行包](https://github.com/pinory-labs/Pinory/releases/latest)，支持 Windows、macOS、Linux 和 Docker。Windows 解压后双击 `Pinory.exe`，其他平台见[安装与更新](docs/public/releasing.zh-CN.md)。
+### 一条命令安装
+
+装有 [GitHub CLI](https://cli.github.com/)（`gh`）时，在想存放 Pinory 的位置运行下面的命令，就会把最新版装到新建的 `Pinory` 文件夹里。安装包自带 Node。仓库为私有时，先用 `gh auth login` 登录有访问权限的账号。已有安装请按[更新说明](docs/public/releasing.zh-CN.md#更新)操作。
+
+**Windows x64 · 命令提示符（`cmd.exe`）**
+
+```bat
+mkdir Pinory && gh release download -R pinory-labs/Pinory -p "*-windows-x64.zip" -O Pinory.zip && tar -xf Pinory.zip -C Pinory --strip-components=1
+```
+
+双击 `Pinory\Pinory.exe` 启动。解压完成后可以删除 `Pinory.zip`。
+
+**Linux x64 · 终端**
+
+```sh
+mkdir Pinory && gh release download -R pinory-labs/Pinory -p '*-linux-x64.tar.gz' -O - | tar -xz -C Pinory --strip-components=1 && ./Pinory/install.sh
+```
+
+**macOS** 使用同一条命令，先把 `linux-x64` 换成 `macos-arm64`（Apple 芯片）或 `macos-x64`（Intel 芯片）。安装后运行 `pinory start`，如果终端找不到命令，就运行 `~/.local/bin/pinory start`。
+
+### 手动下载或使用 Docker
+
+没有 `gh`？可以直接[下载发行包](https://github.com/pinory-labs/Pinory/releases/latest)，支持 Windows、macOS、Linux 和 Docker。文件校验和各平台安装步骤见[安装与更新](docs/public/releasing.zh-CN.md)。
 
 也可以在源码仓库根目录用 Docker Compose 构建并启动：
 
