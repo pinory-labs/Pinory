@@ -5,7 +5,7 @@ import type { UiExtensionManifest } from "./types.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import type { ExtensionInstallationScope } from "../shared/extension-scope.ts";
 
-export type ExtensionResource = { kind: ExtensionKind; path: string; scope: ExtensionInstallationScope; enabled: boolean; manifest: UiExtensionManifest; error?: string };
+export type ExtensionResource = { kind: ExtensionKind; path: string; scope: ExtensionInstallationScope; enabled: boolean; manifest: UiExtensionManifest; error?: string; compatibilityError?: string };
 
 /** Keep discovery failures actionable instead of collapsing missing, invalid
  * and disabled installations into the same opaque transport error. */

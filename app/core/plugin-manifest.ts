@@ -52,7 +52,7 @@ export function extensionPluginName(extensionPath: string): string {
   return extension ? basename(name, extension) : name;
 }
 
-export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, kind: "plugin" | "app"): UiExtensionManifest {
+export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, kind: "plugin" | "app", options: { placeholder?: boolean } = {}): UiExtensionManifest {
   if (raw.runtime !== undefined) throw new Error("Use top-level runtimeEntries, projectServices and serverApis");
   if (raw.dataScopes !== undefined && (!Array.isArray(raw.dataScopes) || raw.dataScopes.some(scope => !["project", "global", "system"].includes(String(scope))))) throw new Error("Invalid extension dataScopes");
   if (raw.lifecycle !== undefined && !["static", "lazy", "project"].includes(String(raw.lifecycle))) throw new Error("Invalid extension lifecycle");
@@ -60,7 +60,7 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
   const manifestPath = join(rootPath, kind === "app" ? "app.json" : "plugin.json");
   const serverApis = readServerApis(raw.serverApis, kind);
   const manifest: UiExtensionManifest = {
-      executionRequirements: installedRequirements(rootPath),
+      executionRequirements: options.placeholder ? undefined : installedRequirements(rootPath),
       id,
       name: readNonEmptyString(raw.name),
       description: readNonEmptyString(raw.description),

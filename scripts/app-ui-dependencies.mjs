@@ -1,14 +1,11 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { normalizePath } from "vite";
 
 // Shared UI source must bind its hooks and observables to the consuming App.
 const singletons = ["react", "react-dom", "mobx", "mobx-react-lite"];
 
-export function appUiDependencies(appRoot) {
-  const owner = existsSync(join(appRoot, "ui/package.json")) ? join(appRoot, "ui") : appRoot;
-  const file = join(owner, "package.json");
-  const manifest = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+export function appUiDependencies({ owner, manifest }) {
   const declared = { ...manifest.dependencies, ...manifest.devDependencies };
   return {
     name: "pinory-app-owned-ui-dependencies",

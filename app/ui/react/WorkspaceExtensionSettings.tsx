@@ -111,7 +111,7 @@ onClick={() => { void v.uninstallApp(v.selectedApp); }}
 className={cx("manager-danger")}>{text("uninstall")}
 </button>) : (null)}
 {(v.selectedApp.hasBackgroundServices) ? (<button type="button"
-disabled={v.appAvailabilityBusy}
+disabled={v.appAvailabilityBusy || !v.selectedApp.available}
 title={text("appBackgroundHint")}
 onClick={() => { v.toggleAppBackground(v.selectedApp); }}
 className={cx("skill-toggle labeled",{ active: v.appBackgroundEnabled(v.selectedApp) })}><em >{text("backgroundExecution")}
@@ -119,10 +119,10 @@ className={cx("skill-toggle labeled",{ active: v.appBackgroundEnabled(v.selected
 <span  />
 </button>) : (null)}
 <button type="button"
-disabled={v.appAvailabilityBusy}
+disabled={v.appAvailabilityBusy || !v.selectedApp.available}
 title={text("currentProjectOnly")}
 onClick={() => { v.toggleAppEnabled(v.selectedApp); }}
-className={cx("skill-toggle labeled",{ active: v.appSettingEnabled(v.selectedApp) })}><em >{text("enable")}
+className={cx("skill-toggle labeled",{ active: v.selectedApp.available && v.appSettingEnabled(v.selectedApp) })}><em >{text("enable")}
 </em>
 <span  />
 </button>
@@ -157,6 +157,7 @@ id={v.selectedApp.packageId}
 description={v.selectedApp.description}
 displayPath={v.selectedApp.displayPath}
 skills={v.selectedApp.skills} />
+{v.selectedApp.compatibilityError && <p className="manager-empty error" role="status">{v.selectedApp.compatibilityError}</p>}
 <div className={cx("extension-app-actions")}><button type="button"
 disabled={!v.selectedApp.available || !v.selectedApp.enabled}
 onClick={() => { void v.openApp(v.selectedApp);
@@ -177,7 +178,7 @@ onClick={() => { v.appAdvancedOpen = !v.appAdvancedOpen; }}
 className={cx("manager-add compact-add extension-advanced-toggle")}>{v.appAdvancedOpen ? text("collapseAdvancedConfiguration") : text("showAdvancedConfiguration")}
 </button>) : (null)}
 </div>
-{(v.selectedApp.configPanel && v.selectedApp.enabled) ? (<div className={cx("extension-panel-host")}><ExtensionPanelFrame src={v.appConfigPanelUrl(v.selectedApp)}
+{(v.selectedApp.configPanel && v.selectedApp.available && v.selectedApp.enabled) ? (<div className={cx("extension-panel-host")}><ExtensionPanelFrame src={v.appConfigPanelUrl(v.selectedApp)}
 title={text("appConfigPanel")}
 sandbox="allow-scripts allow-forms allow-same-origin allow-modals"
 allow="clipboard-write"
@@ -215,7 +216,7 @@ onClick={() => { void v.uninstallExtensionResource(v.selectedExtension); }}
 className={cx("manager-danger")}>{text("uninstall")}
 </button>) : (null)}
 {(v.extensionHasBackground(v.selectedExtension)) ? (<button type="button"
-disabled={v.isSavingExtensions}
+disabled={v.isSavingExtensions || !!v.selectedExtension.compatibilityError}
 title={text("pluginBackgroundHint")}
 onClick={() => { v.toggleExtensionBackground(v.selectedExtension); }}
 className={cx("skill-toggle labeled",{ active: v.extensionBackgroundEnabled(v.selectedExtension) })}><em >{text("backgroundExecution")}
@@ -223,10 +224,10 @@ className={cx("skill-toggle labeled",{ active: v.extensionBackgroundEnabled(v.se
 <span  />
 </button>) : (null)}
 <button type="button"
-disabled={v.isSavingExtensions}
+disabled={v.isSavingExtensions || !!v.selectedExtension.compatibilityError}
 title={text("currentProjectOnly")}
 onClick={() => { void v.toggleExtensionResource(v.selectedExtension); }}
-className={cx("skill-toggle labeled",{ active: v.extensionSettingEnabled(v.selectedExtension) })}><em >{text("enable")}
+className={cx("skill-toggle labeled",{ active: !v.selectedExtension.compatibilityError && v.extensionSettingEnabled(v.selectedExtension) })}><em >{text("enable")}
 </em>
 <span  />
 </button>
@@ -261,6 +262,7 @@ id={v.selectedExtension.pluginId || v.selectedExtension.manifest?.id || ''}
 description={v.selectedExtension.description}
 displayPath={v.selectedExtension.displayPath || text("pathUnavailable")}
 skills={v.selectedExtension.manifest?.skills || []} />
+{v.selectedExtension.compatibilityError && <p className="manager-empty error" role="status">{v.selectedExtension.compatibilityError}</p>}
 {(v.selectedExtension.manifest?.mcp?.servers) ? (<div className={cx("extension-mcp-list")}><div className={cx("extension-config-head compact")}><span ><strong >{"MCP"}
 </strong>
 <em >{text("pluginBackgroundLifecycle")}

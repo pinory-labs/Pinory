@@ -3,7 +3,7 @@ import { validFileType } from "../../shared/file-associations.ts";
 import { join, relative, isAbsolute } from "node:path";
 import type { AppDeclaration, AppManifest } from "../../shared/apps.ts";
 import { appIconShapes, isAppIconName } from "../../shared/app-icons.ts";
-import { parseAppRuntimeDeclaration } from "../../../resources/extension-runtime/app-runtime-contract.ts";
+import { parseAppRuntimeDeclaration, UnsupportedAppRuntime } from "../../../resources/extension-runtime/app-runtime-contract.ts";
 import { readConfigHints, readConfigPanel } from "../extension-settings.ts";
 import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../extension-assets.ts";
@@ -40,7 +40,7 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
     if (item.hostCapabilities !== undefined) {
       const declaration = item.hostCapabilities as Record<string, unknown>;
       if (!declaration || typeof declaration !== "object" || Array.isArray(declaration) || Object.keys(declaration).some(key => !["required", "optional"].includes(key))) throw new Error(`App ${id}: invalid hostCapabilities`);
-      for (const key of ["required", "optional"]) if (declaration[key] !== undefined && (!Array.isArray(declaration[key]) || (declaration[key] as unknown[]).some(name => !PLATFORM_CAPABILITIES.includes(name as any)))) throw new Error(`App ${id}: unsupported ${key} host capability`);
+      for (const key of ["required", "optional"]) if (declaration[key] !== undefined && (!Array.isArray(declaration[key]) || (declaration[key] as unknown[]).some(name => !PLATFORM_CAPABILITIES.includes(name as any)))) throw new UnsupportedAppRuntime(`App ${id}: unsupported ${key} host capability`);
       hostCapabilities = declaration as AppDeclaration["hostCapabilities"];
     }
     if (typeof item.label !== "string" || !item.label.trim() || item.label.length > 120) throw new Error(`App ${id}: label is required`);

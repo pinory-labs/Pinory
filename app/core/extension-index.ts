@@ -64,7 +64,7 @@ export function discoverIndexedExtensionResources(options: {
   const kinds: ExtensionKind[] = options.kind ? [options.kind] : ["plugin", "app"];
   const resources = kinds.flatMap(kind => [...indexedExtensionResources(options.cwd, options.agentDir, kind).values()]);
   if (!options.tolerateInvalid) {
-    const invalidPlugin = resources.find(resource => resource.kind === "plugin" && resource.error);
+    const invalidPlugin = resources.find(resource => resource.kind === "plugin" && resource.error && !resource.compatibilityError);
     if (invalidPlugin?.error) throw new Error(invalidPlugin.error);
   }
   return resources.filter(resource => options.includeDisabled || resource.enabled);

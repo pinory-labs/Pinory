@@ -26,7 +26,7 @@ Obscura 0.2.9 还可以设置原生隐私模式（默认开启）、网络传输
 
 需要自己实现工具时，增加 `"entry": "./provider.mjs"`，导出 `callBrowser({ body, context, signal })`。`body` 包含 `version`、公开工具名 `name`、带有宿主分配的 `sessionOwner` 和会话标识的 `arguments`；来自 Skill 的工作流还会附上宿主解析的 `workflowSource`。返回 MCP 工具结果，不支持的操作返回 `isError: true`。提供方按 `sessionOwner` 隔离会话与运行，并自行提供画面，不会获授内置画面或继承内置凭据代理令牌。提供方能看到交给它的工具参数，请只选择可信的 App。
 
-保持内置浏览器包启用，由它发布原有的 Agent MCP 工具名。第三方不要重复注册工具，也不要递归调用 `browser.call`。所选 App 不可用、被停用或绑定发生变化时，调用直接失败，不会交给其他浏览器重试。首版不转发共享运行环境安装（`browser_install`、`fingerprint_install`）和 `workflow_resume`。可把[只读示例](examples/browser-provider/app.json)放入临时项目的 `.pi/apps/example-browser-provider/`，选中后调用 `browser_environment`，结果中的 `provider` 应为 `example-browser-provider`。
+保持内置浏览器包启用，由它发布原有的 Agent MCP 工具名。第三方不要重复注册工具，也不要递归调用 `browser.call`。所选 App 不可用、被停用或绑定发生变化时，调用直接失败，不会交给其他浏览器重试。首版不转发共享运行环境安装（`browser_install`、`fingerprint_install`）和 `workflow_resume`。可在临时项目中试用[只读示例](examples/browser-provider/README.zh-CN.md)。
 
 ## 连接外部浏览器
 

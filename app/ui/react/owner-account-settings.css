@@ -1,3 +1,22 @@
+.pinory-about {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 18px 0 4px;
+  border-top: 1px solid var(--ui-border);
+  color: var(--ui-text);
+  overflow-wrap: anywhere;
+}
+.pinory-about h2, .pinory-about-contact { display: flex; flex-wrap: wrap; align-items: baseline; }
+.pinory-about h2 { gap: 4px 10px; margin: 0; font-size: 14px; font-weight: 600; }
+.pinory-about h2 span, .pinory-about-contact { font-size: 12px; font-weight: 400; color: var(--ui-text-muted); }
+.pinory-about h2 span { font-variant-numeric: tabular-nums; }
+.pinory-about-contact { gap: 4px 16px; align-items: center; margin-top: 5px; }
+.pinory-about-contact a { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; color: var(--ui-accent); text-decoration: none; }
+.pinory-about-contact a:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
+.pinory-about-contact svg { flex: none; }
+
 .owner-account-settings {
   display: grid;
   align-content: start;

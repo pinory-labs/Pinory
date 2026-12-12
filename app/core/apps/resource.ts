@@ -1,18 +1,21 @@
 import { join } from "node:path";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { parseExtensionManifest } from "../plugin-manifest.ts";
+import { installedVersionError } from "../platform/execution.ts";
+import { UnsupportedAppRuntime } from "../../../resources/extension-runtime/app-runtime-contract.ts";
 import { appSegment, readAppManifest } from "./manifest.ts";
 import { extensionDataScopeError } from "../extension-installations.ts";
 import type { AppManifest } from "../../shared/apps.ts";
 import type { ExtensionInstallationScope } from "../../shared/extension-scope.ts";
 
-export type AppResource = { path: string; scope: ExtensionInstallationScope; manifest: AppManifest; error?: string };
+export type AppResource = { path: string; scope: ExtensionInstallationScope; manifest: AppManifest; error?: string; compatibilityError?: string };
 
 export function readAppResource(path: string, scope: ExtensionInstallationScope): AppResource | undefined {
   if (!existsSync(path)) return undefined;
   try {
     const manifest = readAppManifest(path);
-    return { path, scope, manifest, error: extensionDataScopeError(manifest.dataScopes, scope) };
+    const compatibilityError = installedVersionError(manifest.executionRequirements);
+    return { path, scope, manifest, compatibilityError, error: extensionDataScopeError(manifest.dataScopes, scope) ?? compatibilityError };
   } catch (caught) {
     // A broken higher-priority package still shadows a lower-priority copy.
     let raw: Record<string, unknown> = {};
@@ -25,7 +28,8 @@ export function readAppResource(path: string, scope: ExtensionInstallationScope)
         instanceScope: "project", dataScopes: ["project"] }); } catch { /* Skip unroutable view IDs. */ }
     }
     return { path, scope, error: caught instanceof Error ? caught.message : String(caught),
-      manifest: { ...parseExtensionManifest({ id }, path, "app"), format: "app", name: typeof raw.name === "string" ? raw.name : id, apps: views } };
+      compatibilityError: caught instanceof UnsupportedAppRuntime ? caught.message : undefined,
+      manifest: { ...parseExtensionManifest({ id }, path, "app", { placeholder: true }), format: "app", name: typeof raw.name === "string" ? raw.name : id, apps: views } };
   }
 }
 

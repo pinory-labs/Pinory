@@ -143,7 +143,7 @@ test("compute changes share the control request and batch independent acknowledg
   });
   await agent.tick();
   assert.deepEqual(calls, [
-    ["control", { openingProtocol: "reserve-begin", acceptProjectCompute: true, acceptRetirements:true,
+    ["control", { openingProtocol: "reserve-begin", acceptHosting:true, acceptProjectCompute: true, acceptRetirements:true,
       storagePool:await storagePoolActivation.status(), ...((await storagePoolActivation.status()).state==="enabled" &&
         {projectStoragePoolBytes:(await storagePoolActivation.status()).bytes}) }],
     ["complete", { projectComputeResults: [{ revision: revisions[0], error: "资源不足" }, { revision: revisions[1] }] }],

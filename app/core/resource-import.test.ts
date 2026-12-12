@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { applyResourceImport, previewResourceImport, readResourceOrigin } from "./resource-import.ts";
+import { resolveAgentSkillFiles } from "./agent-skill-resources.ts";
 
 for (const kind of ["plugin", "app"] as const) {
   test(`${kind} imports retain validation, lifecycle and rollback without an installer extension`, async t => {
@@ -55,6 +56,27 @@ test("Skill imports preserve references and scripts and require explicit overwri
   assert.equal(readFileSync(join(installed.preview.targetPath, "references", "guide.md"), "utf8"), "full guide");
   assert.equal(readFileSync(join(installed.preview.targetPath, "scripts", "run.mjs"), "utf8"), "console.log('sample');");
   await assert.rejects(applyResourceImport(options), /目标已存在/);
+});
+
+test("a standalone Skill cannot bypass the version contract on import or discovery", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-skill-version-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const projectDir = join(root, "project"), sourcePath = join(projectDir, ".pi", "skills", "future-skill");
+  mkdirSync(sourcePath, { recursive: true });
+  writeFileSync(join(sourcePath, "SKILL.md"), "---\nname: future-skill\ndescription: Example\n---\nTest\n");
+  const discover = async () => (await resolveAgentSkillFiles(projectDir, join(root, "agent"), {
+    installed: [], selected: [], documents: { global: {}, project: {} },
+  })).some(entry => entry.skill.name === "future-skill");
+  assert.equal(await discover(), true);
+  writeFileSync(join(sourcePath, "pinory-package.json"), JSON.stringify({
+    schemaVersion: 2, extensionId: "future-skill", id: "example/future-skill", kind: "skill",
+    name: "Future", version: "1.0.0", entry: "SKILL.md",
+    requirements: { version: 1, minPinoryVersion: "99.0.0", environments: [{ modes: ["host-unrestricted"], platforms: ["linux"] }] },
+  }));
+  const options = { projectDir, sourcePath, kind: "skill" as const, scope: "project" as const };
+  assert.throws(() => previewResourceImport(options), /99\.0\.0/);
+  assert.throws(() => previewResourceImport({ ...options, sourcePath: join(sourcePath, "SKILL.md") }), /99\.0\.0/);
+  assert.equal(await discover(), false);
 });
 
 test("installed packages from a private NAS umask remain readable to isolated Workers", async t => {

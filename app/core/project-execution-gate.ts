@@ -4,6 +4,7 @@ import { currentSecurityContext, withSecurityContext } from "./security/context.
 import { pathKey } from "./path-utils.ts";
 
 type ProjectGate = {
+  deadline?: number;
   retired?:boolean;
   projectDir: string;
   generation: number;
@@ -60,6 +61,7 @@ function notifyTaskActivity(gate: ProjectGate, active: boolean): void {
 
 /** Admit one real project task. Idle MCP connections do not acquire this lease. */
 export async function acquireProjectTask(projectDir: string, signal?: AbortSignal): Promise<ProjectTaskLease> {
+  assertProjectRunnable(projectDir);
   const key = pathKey(projectDir);
   const inherited = currentTask.getStore() ?? taskFromSecurityContext();
   if (inherited?.key === key && inherited.references > 0 && !inherited.suspended) {
@@ -75,6 +77,7 @@ export async function acquireProjectTask(projectDir: string, signal?: AbortSigna
     // before incrementing so no task slips between generations.
     if (gate.transitionTail !== barrier) continue;
     if (gate.retired) throw new Error("此项目已退役");
+    assertProjectRunnable(projectDir);
     const wasActive = gate.active > 0;
     gate.active++;
     const context = { id: randomUUID(), key, gate, references: 1, suspended: false };
@@ -87,8 +90,21 @@ export async function acquireProjectTask(projectDir: string, signal?: AbortSigna
 /** Called under the project's exclusive transition before queued work resumes. */
 export function markProjectRetired(projectDir:string) {gateFor(projectDir).retired=true;}
 
+export function setProjectDeadline(projectDir:string, deadline:number) {
+  const gate=gateFor(projectDir);
+  if(gate.deadline!==deadline) {
+    if((gate.deadline??Infinity)<=Date.now() || deadline<=Date.now())gate.generation++;
+    gate.deadline=deadline;
+  }
+}
+export function assertProjectRunnable(projectDir:string) {
+  if((gates.get(pathKey(projectDir))?.deadline??Infinity)<=Date.now())
+    throw new Error("云端项目使用期已结束，请在账号中心续费");
+}
+
 /** Run a submitted task with a host-owned identity that can cross extension RPC. */
 export async function runProjectTask<T>(projectDir: string, execute: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  assertProjectRunnable(projectDir);
   const key = pathKey(projectDir);
   const inherited = currentTask.getStore() ?? taskFromSecurityContext();
   if (inherited?.key === key && inherited.references > 0 && !inherited.suspended) return await execute();
@@ -117,6 +133,7 @@ export async function waitForProjectPreparation<T>(projectDir: string, preparati
       if (gate.transitionTail === barrier) break;
     }
     resume();
+    assertProjectRunnable(projectDir);
   }
 }
 

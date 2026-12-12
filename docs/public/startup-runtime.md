@@ -4,6 +4,14 @@
 
 In a release installation, run `pinory start` and open `http://127.0.0.1:30143`. On Windows, double-clicking `Pinory.exe` also opens the browser. A Windows source checkout uses `start.cmd` and serves its development frontend on port `30142`. For another computer or phone, substitute the host's LAN address. Set up the owner and sign in. Remote first-time setup also requires the one-time code from the host. See the [installation guide](releasing.md).
 
+Open **Settings → Account → About Pinory** to find the version number, author, contact email and official website. Include the version number when reporting an extension compatibility issue.
+
+## Extension compatibility
+
+On discovery, Pinory checks the declared minimum Core and Host API versions for Apps and plugins, plus every App view contract. An incompatible package stays installed but does not load. Extension settings show the mismatch. A compatible replacement restores the previous enable preference. The marketplace recommends the highest compatible stable release among up to 100 recent published versions. If a legacy App lacks view metadata, choose package preflight before installation. Device checks run when the view opens. Replacing an installation requires confirmation.
+
+From a source checkout, run `node scripts/check-extension-upgrade.mjs target/pinory-compatibility.json userdata/.pi project/.pi` with the target release's profile and the actual installation roots. The read-only report checks App, plugin and skill distribution requirements and view declarations without executing code. A nonzero exit indicates an issue or invalid input. This is not a test of project permissions, native dependencies or devices.
+
 ## If startup fails
 
 If the host is not listening, inspect `server-current.err.log` and `server-current.out.log` under `<PINORY_HOME>/logs/`. Check an occupied port before starting a second instance. If the sign-in page or workspace fails to load, retry at the same address. Slow loading, a network interruption or closing the tab does not reset the selected theme or personal layout.

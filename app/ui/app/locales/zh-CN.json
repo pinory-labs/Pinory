@@ -552,6 +552,8 @@
     "accountSignedOut": "已退出该登录",
     "newPasswordsDoNotMatch": "两次新密码不一致",
     "accountSettingsRegion": "账号设置",
+    "aboutPinory": "关于 Pinory",
+    "pinoryAuthor": "作者：{name}",
     "accountDetails": "账户信息",
     "signInAccount": "登录账号",
     "usernameLabel": "用户名",

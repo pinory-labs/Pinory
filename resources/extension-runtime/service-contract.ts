@@ -19,10 +19,11 @@ export type PackagePreview = {
   requirements?: import('./package-contract.ts').ExecutionRequirements;
   versions: { pinory?: string; hostApi?: string }; previousPublisher?: string;
 };
-export type PackageListing = { summary?: string; description?: string; licenseMode?: 'free' | 'identity' | 'licensed' };
+export type PackageListing = { summary?: string; description?: string; sourceLocale?: string; licenseMode?: 'free' | 'identity' | 'licensed' };
 export type PackageOperation =
   | { action: 'installed' }
   | { action: 'compatibility'; requirements: unknown }
+  | { action: 'compatibilityBatch'; groups: unknown }
   | { action: 'preview'; kind: PackageKind; extensionId: string; scope: PackageSourceScope; workspaceThemeKey?: string; signal?: AbortSignal }
   | { action: 'install'; sourceId: string; packageId: string; releaseId: string; overwrite?: boolean; signal?: AbortSignal }
   | ({ action: 'publish'; sourceId: string; kind: PackageKind; extensionId: string;

@@ -8,6 +8,7 @@ import { resolveAgentPromptLayers } from "../resource-policy.ts";
 import { digest, type BotDefinition, type BotExecutionInput, type BotModelRef, type BotVersion } from "./repository.ts";
 import { resolveBotLoadout, type BotExecutionAssets } from "./capabilities.ts";
 import { executeBotAgent } from "./agent-execution.ts";
+import { assertProjectRunnable } from "../project-execution-gate.ts";
 import { IsolatedBotWorkspace } from "./workspace.ts";
 import type { TaskFile } from "./task-files.ts";
 import { projectCommandAuthorization } from "../security/noninteractive-command.ts";
@@ -101,6 +102,7 @@ export async function runBotModel(project: string, version: BotVersion, input: B
   signal, maxOutputTokens, assertSource, references = [], assets, retainedFilesRoot, prepared, credentials, tasks, usageBudget, authorizeModel,
 }: BotModelExecutionOptions) {
   signal.throwIfAborted();
+  assertProjectRunnable(project);
   const { runtime, models } = prepared ?? await resolveBotProjectModelRuntime(project);
   const model = models.find(item => item.provider === version.model.provider && item.id === version.model.id);
   if (!model || connectionHash(model) !== version.model.connectionHash)
@@ -120,6 +122,7 @@ export async function runBotModel(project: string, version: BotVersion, input: B
         authorizeCommand, inference, tasks, credentialWorkflow: credentials?.browserWorkflow })
       : Promise.resolve(undefined),
     complete: async (context, child, options) => {
+      assertProjectRunnable(project);
       const complete = () => runtime.completeSimple(model, context, {
         signal: child, maxTokens: Math.min(maxTokens, options?.maxTokens ?? maxTokens),
         sessionId: options?.sessionId ?? input.cacheSessionId,

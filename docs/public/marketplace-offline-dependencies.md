@@ -6,6 +6,18 @@ Apps, plugins and skills can declare four independent targets: **Windows**, **ma
 
 Selecting **Isolated system** means that the published package must carry the Linux dependencies for every architecture it claims to support. A dependency-free script or UI needs no empty bundle. The host verifies and prepares packaged dependencies on first use and reuses them afterward. If preparation fails, it does not silently contact public registries. This also applies to isolated systems hosted on Windows. Native installations retain their normal platform, lockfile and permission rules. Pinory manages interpreters; exclude credentials, database connections and business data from your package.
 
+For a standalone Skill with a `pinory-package.json` manifest, the minimum Pinory and Host API versions apply whether you select the directory or `SKILL.md`. Incompatible Skills are excluded from discovery without deleting the files. Skills bundled with an app or plugin follow that package's contract.
+
+## Listing screenshots
+
+Screenshots are optional. Each listing can have up to six PNG, JPEG or WebP images, up to 2 MiB each. They belong to the listing, not to an individual release. Removing an image or replacing a logo removes the old reference immediately. Storage cleanup retries on failure. A live listing or a submission under review or awaiting publication keeps its images. After seven consecutive days without any of these uses, the store removes the images automatically. Keep the originals.
+
+## Resubmitting a rejected package
+
+A rejection closes that submission, not the version number. Correct the package and submit the same version again. Published versions remain reserved even after revocation. The store retains the review history and digest. Rejected archives expire after seven days unless an administrator places them on hold. Licensed versions register with the account service after approval and are published only once registration succeeds.
+
+Browse older submissions and releases using the history pages. If an administrator cancels publication after approval but before distribution, the version stays reserved. Submit a new version instead.
+
 ## Build the package
 
 - **Node:** Include `package.json` and an npm v2/v3 `package-lock.json` at the extension root. From the Pinory source tree run `node scripts/bundle-linux-dependencies.mjs "<extension-directory>" x64 arm64`, listing only the architectures you support. It verifies SHA-512 and writes all required archives, including transitive dependencies, to `vendor/npm/`. Shared archives are stored once. Do not copy the developer machine's `node_modules`. Use `PINORY_BUNDLE_NPM_REGISTRY` for an HTTPS mirror or `NPM_CONFIG_CACHE` to reuse npm's content cache. Prebuild dependencies that require local directories, Git or installation-time compilation. Publishing does not execute dependency installation scripts.

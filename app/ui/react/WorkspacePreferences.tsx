@@ -1,4 +1,7 @@
 import { observer } from "mobx-react-lite";
+import { Globe, Mail } from "lucide-react";
+import { version as pinoryVersion } from "../../../package.json";
+import { BrandMark } from "./BrandMark";
 import type { WorkspaceView } from "../app/workspace-controller";
 import { OwnerAccountSettings } from "./settings-components";
 import { AgentSettings } from "./AgentSettings";
@@ -22,6 +25,21 @@ export function DeviceLanguageSettings() {
   </div>;
 }
 
+function AboutPinory() {
+  const text = useUiText();
+  return <section className="pinory-about" aria-labelledby="pinory-about-heading">
+    <BrandMark size={36} />
+    <div>
+      <h2 id="pinory-about-heading">{text("aboutPinory")} <span>v{pinoryVersion}</span></h2>
+      <div className="pinory-about-contact">
+        <span>{text("pinoryAuthor", { name: "LiuXuan" })}</span>
+        <a href="mailto:loyos@foxmail.com"><Mail size={14} aria-hidden="true" />loyos@foxmail.com</a>
+        <a href="https://pinory.org/" target="_blank" rel="noopener noreferrer"><Globe size={14} aria-hidden="true" />pinory.org</a>
+      </div>
+    </div>
+  </section>;
+}
+
 export const WorkspacePreferences = observer(function WorkspacePreferences({ v }: { v: WorkspaceView }) {
   const text = useUiText();
   if (v.activeSettingsPage === "account") {
@@ -32,7 +50,9 @@ export const WorkspacePreferences = observer(function WorkspacePreferences({ v }
       onNameChanged={username => {
         const auth = v.authStatus;
         if (auth?.user?.provider === "local-owner") v.authStatus = { ...auth, user: { ...auth.user, username } };
-      }} onServicesChanged={v.refreshServiceModels} /></div>;
+      }} onServicesChanged={v.refreshServiceModels} />
+      <AboutPinory />
+    </div>;
   }
 
   if (v.activeSettingsPage === "agent") {

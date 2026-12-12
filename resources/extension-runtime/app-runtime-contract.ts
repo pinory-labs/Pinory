@@ -12,6 +12,13 @@ export const APP_RUNTIME_CAPABILITIES = [
 ] as const;
 
 export type AppRuntimeCapability = typeof APP_RUNTIME_CAPABILITIES[number];
+// A declaration selects the protocol the client actually speaks. Never infer
+// compatibility from a numeric comparison or rewrite the installed manifest.
+export const APP_RUNTIME_PROFILES = {
+  "1.0": { capabilities: ["viewport", "pauseResume"], optional: false },
+  [APP_RUNTIME_CONTRACT_VERSION]: { capabilities: APP_RUNTIME_CAPABILITIES, optional: true },
+} as const;
+export type AppRuntimeVersion = keyof typeof APP_RUNTIME_PROFILES;
 export type AppRuntimeReasonCode =
   | "UNSUPPORTED_CONTRACT"
   | "UNKNOWN_CAPABILITY"
@@ -38,7 +45,7 @@ export type AppRuntimeSnapshot = {
 };
 
 export type AppRuntimeDeclaration = {
-  contractVersion: typeof APP_RUNTIME_CONTRACT_VERSION;
+  contractVersion: AppRuntimeVersion;
   preferred: "web"[];
   minimum: "web";
   requiredCapabilities: AppRuntimeCapability[];
@@ -67,17 +74,31 @@ export function isAppRuntimeSnapshot(value: unknown): value is AppRuntimeSnapsho
   });
 }
 
+export class UnsupportedAppRuntime extends Error {}
+
+export type ViewContracts = Readonly<Record<string, { capabilities: readonly string[]; optional: boolean }>>;
+
 export function parseAppRuntimeDeclaration(value: unknown, appId: string): AppRuntimeDeclaration {
+  return validateRuntime(value, appId, APP_RUNTIME_PROFILES) as AppRuntimeDeclaration;
+}
+
+export function validateRuntime(value: unknown, appId: string, contracts: ViewContracts) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`App ${appId}: invalid runtime contract`);
   const input = value as Record<string, unknown>;
+  const version = input.contractVersion;
+  if (typeof version !== "string" || !Object.hasOwn(contracts, version)) {
+    const requested = typeof version === "string" && /^\d{1,6}\.\d{1,6}$/.test(version) ? version : "?";
+    throw new UnsupportedAppRuntime(`App ${appId}: unsupported runtime contract ${requested}; Pinory supports ${Object.keys(contracts).join(", ")}`);
+  }
+  const contractVersion = version;
+  const profile = contracts[version]!;
   for (const key of Object.keys(input)) {
     if (!["contractVersion", "preferred", "minimum", "requiredCapabilities", "optionalCapabilities"].includes(key)) {
       throw new Error(`App ${appId}: unknown runtime option ${key}`);
     }
   }
-  if (input.contractVersion !== APP_RUNTIME_CONTRACT_VERSION) {
-    throw new Error(`App ${appId}: unsupported runtime contractVersion ${String(input.contractVersion)}; expected 1.1`);
-  }
+  if (!profile.optional && Object.hasOwn(input, "optionalCapabilities"))
+    throw new UnsupportedAppRuntime(`App ${appId}: runtime ${version} does not support optionalCapabilities`);
   const preferred = input.preferred ?? ["web"];
   if (!Array.isArray(preferred) || preferred.length === 0 || preferred.some(platform => platform !== "web") || new Set(preferred).size !== preferred.length) {
     throw new Error(`App ${appId}: invalid preferred runtime`);
@@ -87,18 +108,18 @@ export function parseAppRuntimeDeclaration(value: unknown, appId: string): AppRu
 
   const parseCapabilities = (name: "requiredCapabilities" | "optionalCapabilities") => {
     const raw = input[name] ?? [];
-    if (!Array.isArray(raw) || raw.some(capability => !APP_RUNTIME_CAPABILITIES.includes(capability as AppRuntimeCapability))) {
-      throw new Error(`App ${appId}: invalid ${name}; supported values are ${APP_RUNTIME_CAPABILITIES.join(", ")}`);
+    if (!Array.isArray(raw) || raw.some(capability => !(profile.capabilities as readonly string[]).includes(capability))) {
+      throw new UnsupportedAppRuntime(`App ${appId}: invalid ${name}; supported values are ${profile.capabilities.join(", ")}`);
     }
     if (new Set(raw).size !== raw.length) throw new Error(`App ${appId}: duplicate ${name}`);
-    return [...raw] as AppRuntimeCapability[];
+    return [...raw] as string[];
   };
   const requiredCapabilities = parseCapabilities("requiredCapabilities");
   const optionalCapabilities = parseCapabilities("optionalCapabilities");
   const optional = new Set(optionalCapabilities);
   const conflict = requiredCapabilities.find(capability => optional.has(capability));
   if (conflict) throw new Error(`App ${appId}: runtime capability ${conflict} cannot be both required and optional`);
-  return { contractVersion: APP_RUNTIME_CONTRACT_VERSION, preferred: [...preferred] as "web"[], minimum: "web", requiredCapabilities, optionalCapabilities };
+  return { contractVersion, preferred: [...preferred] as "web"[], minimum: "web", requiredCapabilities, optionalCapabilities };
 }
 
 export function missingRequiredRuntimeCapabilities(

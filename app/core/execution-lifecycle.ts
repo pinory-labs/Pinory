@@ -25,6 +25,7 @@ import { stopManagedExecutions } from "./security/runner.ts";
 import { projectContainers } from "./security/sandbox/project-containers.ts";
 import { botContainerRoot } from "./security/sandbox/task-workspace.ts";
 import { userInputs } from "./user-input.ts";
+import { restoreHosting } from "./platform/hosting.ts";
 
 export type ExtensionLifecyclePorts = {
   invalidateSecrets(extensionId: string, kind: ExtensionKind, projectDir?: string): Promise<void>;
@@ -36,6 +37,7 @@ let ports: ExtensionLifecyclePorts | undefined;
 /** Composition supplies infrastructure; Core owns stop order and refresh policy. */
 export function initializeExecutionLifecycle(value: ExtensionLifecyclePorts): void {
   ports = value;
+  restoreHosting();
   setExtensionLifecycleCoordinator({
     async assertReloadable(options) {
       assertAppPackageReloadable(options.extensionPath);
@@ -123,6 +125,17 @@ export async function quiesceProjectExecutionServices(projectDir: string, option
   // checked against the new boundary when acquired; saving settings must not
   // start an engine merely to inspect a project that has never used Docker.
   if (retireActiveContainer) await projectContainers.closeProject(projectDir);
+}
+
+/** Stop compute without invoking retirement or removing the retained workspace. */
+export async function stopHostedProject(projectDir:string) {
+  const results=await Promise.allSettled([
+    quiesceProjectExecutionServices(projectDir,{closing:true}),
+    projectContainers.stopProject(projectDir),
+    projectContainers.stopProject(botContainerRoot(projectDir)),
+  ]);
+  const failed=results.find(result=>result.status==="rejected");
+  if(failed)throw failed.reason;
 }
 
 /** Remove both environments before deleting the registered source or its files. */

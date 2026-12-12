@@ -2754,6 +2754,7 @@ function withExtensionEnableState(resource: UiResourceItem, projectDir: string, 
     ...resource,
     displayPath: extensionPackageDisplayPath(extensionRootPath(resource.path), isolated, projectDir),
     enabled: pluginEnabled,
+    compatibilityError: discovered?.compatibilityError,
     name: manifest.name ?? resource.name,
     description: manifest.description ?? resource.description,
     extensionLevel,
@@ -3142,6 +3143,7 @@ function findDeclaredExtension(projectDir: string, extensionPath: string) {
   const match = discoverPluginResources({ cwd: projectDir, agentDir, includeDisabled: true })
     .find((resource) => pathKey(resource.path) === normalized);
   if (!match) throw new Error("Plugin is not in a managed directory");
+  if (match.compatibilityError) throw new Error(match.compatibilityError);
   return match;
 }
 

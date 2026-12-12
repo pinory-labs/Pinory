@@ -2,106 +2,89 @@
 
 [English](README.md) · **简体中文**
 
-Pinory 是一个轻量图形界面和后端适配层，自带用户数据目录和绿色运行时目录，不依赖外部旧安装。
+**Pinory 是一套开源、可自托管的 AI 操作系统。** 在对话里说出你想要的应用，AI 做好后，你就能在当前项目里打开使用，不用另找服务器部署。
 
-由 Pi 出发，让应用与智能能力共同栖居的本地运行空间。应用与智能，共栖一处。
+[下载发行包](https://github.com/pinory-labs/Pinory/releases/latest) · [Docker 部署](docs/public/docker.zh-CN.md) · [开发应用](docs/public/apps.zh-CN.md) · [使用手册](docs/public/README.zh-CN.md) · [MIT 许可证](LICENSE)
 
-当前内核为 Pi 1.9.0。Pinory Runtime｜元栖运行时提供宿主能力，Pinory Studio｜元栖工作台沿用现有 Web 工作界面；Pinory SDK｜元栖开发套件提供可纳入独立包构建的扩展 SDK，跨语言后端通过版本化 Host API 接入。升级详情见 [Pi 运行时契约](docs/public/pi-runtime.zh-CN.md)。
+## 用对话做应用，做完就能用
 
-## 目录
+> 给我做个报价小应用。输入品名、单价和数量，自动计算总价，能把每次报价保存下来。
 
-```text
-app\          Pinory 程序代码
-resources\    Pinory 内置 prompt / skill / extension / theme 默认资源
-docs\         Pinory 文档
-node_modules\ 程序主体依赖，pnpm hoisted 布局，未纳入 Git
-patches\      pnpm 依赖补丁源码，随 Git 保存，安装时应用到 node_modules
-runtime\      绿色运行时，未纳入 Git
-userdata\     用户配置、会话、插件数据，未纳入 Git
-```
+应用在项目里安装并启用后，直接从应用栏打开，填一笔真实的报价试试。发现少了折扣？回到对话里说「加个折扣栏，原价和折后价都要显示」。下次报价，直接打开这个应用就行，不用翻聊天记录，也不用再让 AI 算一遍。
 
-## 安装与启动
+**已经写过报价脚本？** 也可以直接告诉 AI：「沿用我现有的 Python 报价逻辑，用 Vue 做个表单，再把查价功能开放给 Agent。」
 
-从 [Pinory 最新发行版](https://github.com/pinory-labs/Pinory/releases/latest)下载 Windows、Linux、macOS 或 Docker 安装包。
+<p align="center">
+  <a href=".github/images/desktop-zh-CN.webp"><img src=".github/images/desktop-zh-CN.webp" width="76%" alt="元栖桌面：星环弹球在独立窗口中运行，左侧是项目和助手，底部是任务栏"></a>
+  <a href=".github/images/webapp-zh-CN.webp"><img src=".github/images/webapp-zh-CN.webp" width="22%" alt="手机 Web App：星环弹球的竖屏球场、触控操作和底部导航"></a>
+</p>
 
-Windows 发行包解压后双击 `Pinory.exe`，就绪后自动打开浏览器。Windows、Linux、macOS 和 Docker 均可用 `pinory start` 启动、`pinory status` 查看状态、`pinory logs --follow` 看日志、`pinory stop` 停止。发行版默认地址为 `http://127.0.0.1:30143`。详见[安装与更新](docs/public/releasing.zh-CN.md)。
+*同一个[星环弹球](resources/apps/pinory-starbreaker/)，左边在[元栖桌面](docs/public/workspace-themes.zh-CN.md)的窗口里运行，右边在手机 Web App 里用手指滑动挡板。*
 
-以下为 Windows 源码开发环境的启动方式。
+## 你和 AI 用的是同一套应用
 
-```cmd
-start.cmd
-```
+**一个项目就是一套工作环境。** 你在里面安装应用、管理文件、安排后台任务，决定每个 Agent 可以用哪些工具。你可以从界面开始，让 AI 接着做，也可以随时自己接手。
 
-启动后打开：
+![Pinory 的任务应用和对话并排显示：右侧让 AI 读取发布清单，左侧已添加“更新安装指南”这条待办](.github/images/release-tasks-zh-CN.webp)
 
-```text
-http://127.0.0.1:30142
-```
+图中，AI 读了项目里的 `release-checklist.md`，把没做完的「更新安装指南」加进了「任务」。关掉对话，这条待办还在。你可以直接编辑它、把它转成定时任务，或者做完后勾选完成。
 
-启动脚本会先确认后端 `30143` 可用，再启动前端。后端启动失败时查看：
+内置的[文件管理器](resources/apps/pinory-files/)、[任务](resources/apps/pinory-tasks/)和[浏览器](resources/apps/pinory-browser/)本身就是应用。你可以参考它们的源码，写一个更适合自己的版本，只装到需要的项目里，不用重新编译 Pinory。
 
-```text
-userdata\logs\server-current.out.log
-userdata\logs\server-current.err.log
-```
+## 用你熟悉的编程语言做应用
 
-局域网访问使用本机 IP：
+前端和后端可以自由搭配。比如用 TypeScript 和 React 写界面，用 Python 处理数据，已有的业务代码也不用改写成 JavaScript。
+
+- **[前端](docs/public/apps.zh-CN.md)**：可以用原生 HTML、CSS 和 JavaScript，也可以用 React、Vue 等框架。应用自带前端依赖，不依赖 Pinory 内部的 React。
+- **[后端](docs/public/extension-backends.zh-CN.md)**：可以用 Node.js 模块，也可以用 Python、C#/.NET 等语言写独立的 HTTP 服务。Go、Rust 等语言编译的程序也能按同一套接口接入。
+- **[运行环境](docs/public/runtime-environments.zh-CN.md)**：在应用清单里声明所需的运行时和版本。直接分发编译好的程序时，随包提供适用于目标系统和处理器架构的版本。
+
+### 一套后端，既给人用，也给 AI 用
+
+以报价应用为例，用户在手机上点「计算」，Agent 在对话里查价，走的是同一个接口。[示例项目](docs/public/examples/http-process-app/README.zh-CN.md)提供了 [Python](docs/public/examples/http-process-app/backend.py) 和 [Go](docs/public/examples/http-process-app/backend.go) 两种后端实现：
 
 ```text
-http://<本机IP>:30142
+Web 表单 ── HTTP ──────────────────┐
+                                   ├── POST /calculate ── 你的后端
+Agent    ── MCP ── Pinory 适配器 ──┘
 ```
 
-iPhone / iPad 可用 Safari 打开地址，通过「分享 → 添加到主屏幕」添加 Pinory 图标；Android 可用 Chrome 菜单中的「添加到主屏幕」或「安装应用」添加。以后点图标即可在独立窗口中使用，无需开发者账号。页面内「设置 → 添加到主屏幕」提供操作说明，详见 [iPhone / iPad 主屏幕应用](docs/public/iphone.zh-CN.md) 和 [Android 主屏幕应用](docs/public/android.zh-CN.md)。
+[表单](docs/public/examples/http-process-app/client.ts)直接请求后端。你在[应用清单](docs/public/examples/http-process-app/app.json)里声明 `calculate` 工具的参数和对应接口，Pinory 就能把工具调用转给同一个后端。你不用再写一套 MCP 服务，报价规则变了也只改一处。
 
-开发时也可以分开启动：
+应用还可以让 AI **直接在你正在用的界面里工作**。比如在[笔记应用示例](docs/public/examples/notes-app/README.zh-CN.md)里，让 AI 精简草稿，改动就出现在当前输入框里。要是你在它改稿期间又写了两行，应用会拒绝用旧稿覆盖新内容。最后由你决定是否保存。平时编辑、保存笔记都不需要调用模型。
 
-```cmd
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\start-pinory.ps1 -Development
+## 哪些事不用自己从头做？
+
+| 需求 | Pinory 怎么处理 |
+| --- | --- |
+| 同一个应用，分开管理几套数据 | 全局安装一次，按[项目](docs/public/projects.zh-CN.md)启用。各项目有自己的文件、配置和应用数据。需要共用某份原件时，可以单独授权[只读或编辑](docs/public/collaboration.zh-CN.md)。 |
+| 关掉网页后，任务照常跑 | [定时插件](docs/public/examples/scheduled-plugin/README.zh-CN.md)返回下次运行时间，宿主到点唤醒。两次执行之间不需要插件常驻，也不需要调用模型。 |
+| 让不同项目的工具分开运行 | 每个[隔离项目](docs/public/sandbox-adapters.zh-CN.md)使用自己的 Docker 容器。同一项目里的应用和 Agent 共用这套环境，不用给每个工具单独部署容器。 |
+| 自动化跑到一半，需要人工操作 | 在[浏览器应用](docs/public/browser.zh-CN.md)里查看实时画面，接管操作，处理完再交还控制权，全程使用同一个浏览器会话。 |
+
+## 跑起来
+
+[下载发行包](https://github.com/pinory-labs/Pinory/releases/latest)，支持 Windows、macOS、Linux 和 Docker。Windows 解压后双击 `Pinory.exe`，其他平台见[安装与更新](docs/public/releasing.zh-CN.md)。
+
+也可以在源码仓库根目录用 Docker Compose 构建并启动：
+
+```sh
+docker compose up --build
 ```
 
-启动器会从 `runtime/node/<版本>/win32-<架构>` 选择最高的已安装版本，至少需要 Node 22.21.1；没有可用版本时会下载并校验该默认版本。Agent 的 `node` 命令跟随当前 Pinory 进程使用的 Node，App、插件和 Skill 的显式版本要求由运行环境解析器单独匹配。
+打开 `http://127.0.0.1:30143`，创建本机所有者账号，无需注册云端账号。通过局域网或代理首次设置时，还要输入主机上 `userdata/.pi/pinory/owner-setup-code` 里的初始化码。使用[仓库的 Compose 配置](docker-compose.yml)时，路径是 `docker-data/userdata/.pi/pinory/owner-setup-code`。
 
-默认地址：
+可以先试试[定时插件](docs/public/examples/scheduled-plugin/README.zh-CN.md)，不用安装额外依赖，也不用配置模型。需要 Agent 时，再到设置里[接入模型](docs/public/model-configuration.zh-CN.md)。使用远程模型时，发给模型的内容会交给相应服务商处理。
 
-```text
-前端：http://0.0.0.0:30142
-后端：http://0.0.0.0:30143
-```
+### 应用和 AI 能读写哪些文件？
 
-## 登录
+- **本机完整访问**：第一个本地项目默认用这种模式。选了「工作」文件夹，不代表只能访问它。应用和 AI 执行的命令还可能读写「工作」以外的文件，具体取决于运行 Pinory 的系统账号有什么权限。
+- **项目隔离**：如果只想让它们接触这个项目的资料，请选这种模式。其他项目的文件需要你明确共享才能访问。
 
-首次启动先设置本机所有者账号和密码（至少 6 个字符）。本机与远程访问都使用同一登录会话，没有默认账号、固定口令或本机免登录入口。身份、会话摘要和项目登记保存在：
+从第二个本地项目开始，[隔离环境](docs/public/projects.zh-CN.md)就绪时默认选「项目隔离」，否则仍选「本机完整访问」。用 Docker 部署 Pinory 服务本身不会自动开启项目隔离。
 
-```text
-userdata\.pi\pinory\control.sqlite
-```
+## 开发者资源
 
-从远程页面首次初始化时，还需输入 Pinory 所在机器上 `userdata/.pi/pinory/owner-setup-code` 中的一次性初始化码。直接在服务所在机器的回环地址访问可完成初始化；经代理访问仍需要初始化码。设置完成后该文件自动删除。
-
-登录 Cookie 有效期为 30 天；关闭页面或重启服务不使它失效，主动退出、撤销设备会话或修改密码会使对应会话失效。设置中的“本机账号”可查看和撤销登录会话。临时网络断开不清空已打开的工作区。
-
-忘记本机密码时，先用 `pinory account-status` 核对数据目录，再运行 `pinory recover-owner` 重设密码。恢复后旧会话失效。Windows 和 SSH 的调用方式见[运维 CLI 手册](docs/public/cli.zh-CN.md)。身份库应连同整个用户数据目录一起备份，复制运行中的 SQLite 数据库时不能漏掉 WAL。
-
-## 文档
-
-Pinory 的使用和开发规则从这里进入：
-
-[公开文档入口](docs/public/README.zh-CN.md)
-
-核心规则：
-
-```text
-resources < userdata\.pi < 当前项目\.pi
-```
-
-插件目录存在不等于加载，只有 Pinory 启用清单里的插件才会加载。
-
-## 已接入能力
-
-- 项目列表、项目切换、项目改名、工作目录扫描。
-- 会话列表、切换会话、新建会话、当前会话改名、安全归档会话。
-- 真实 RPC 聊天、引导、停止、总结、分叉、克隆、导出 HTML。
-- 模型选择、思考等级、模型 provider/models 配置保存和重载。
-- Skill/Prompt/Extension 资源扫描。
-- 文件/图片附件上传、工作目录文件引用，按默认打开方式交给文件 App 或其它查看器。
-- 自动总结、自动重试动作、引导/跟进队列模式。
+- [Core](app/core/) 管理项目、权限和进程生命周期，[Pi](docs/public/pi-runtime.zh-CN.md) 负责运行 Agent 会话。
+- 从[内置应用](resources/apps/)和[插件](resources/extensions/)看实际项目怎么使用[扩展接口](docs/public/extension-contract.zh-CN.md)。
+- [应用开发](docs/public/apps.zh-CN.md) · [跨语言后端](docs/public/extension-backends.zh-CN.md) · [Host API 定义](docs/public/schemas/host-api-v1.openapi.json) · [运维命令](docs/public/cli.zh-CN.md)

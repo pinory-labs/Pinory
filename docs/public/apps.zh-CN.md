@@ -143,7 +143,9 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 
 `adapterVersion`、`storageVersion`、`stateSchema`、`initialState`、`actions` 和旧 `capabilities` 字段已移除，出现时拒绝清单。宿主不要求业务采用统一 JSON 状态快照。业务数据、草稿存储、事务和版本冲突由 App 所有。
 
-`runtime` 是可选的 App 运行时合同。当前只支持 `contractVersion: "1.1"`、`minimum: "web"` 和 `preferred: ["web"]`。`requiredCapabilities` 和 `optionalCapabilities` 可声明 `viewport`、`pauseResume`、`wasm`、`dedicatedWorker`、`webgl2`、`webgpu`、`persistentBrowserStorage`、`crossOriginIsolated`；同一能力不能重复或同时出现在两组中。打开 App 前，宿主会先在相同 `sandbox` 和 CSP 的临时 iframe 中检测所声明的能力，再加载 App 页面。必需能力缺失时页面脚本不会运行；可选能力缺失时仍会打开，App 应检查查询结果后降级。探测只对清单中声明的能力执行，Worker、图形上下文和临时 IndexedDB 会在检测后释放/删除，不启动业务后台或 MCP。旧清单未声明 `runtime` 时不执行这些探测。
+`runtime` 是可选的 App 运行契约。新视图使用 `contractVersion: "1.1"`、`minimum: "web"` 和 `preferred: ["web"]`。`requiredCapabilities` 和 `optionalCapabilities` 可声明 `viewport`、`pauseResume`、`wasm`、`dedicatedWorker`、`webgl2`、`webgpu`、`persistentBrowserStorage`、`crossOriginIsolated`；同一能力不能重复或同时出现在两组中。打开 App 前，宿主会先在相同 `sandbox` 和 CSP 的临时 iframe 中检测所声明的能力，再加载 App 页面。必需能力缺失时页面脚本不会运行；可选能力缺失时仍会打开，App 应检查查询结果后降级。探测只对清单中声明的能力执行，Worker、图形上下文和临时 IndexedDB 会在检测后释放/删除，不启动业务后台或 MCP。旧清单未声明 `runtime` 时不执行这些探测。
+
+旧视图可沿用 `1.0`，只允许要求 `viewport` 和 `pauseResume`，不能声明 `optionalCapabilities`，宿主上下文不提供能力快照。Pinory 不改写清单，也不接受未知协议。同一包的每个视图都须通过检查。参见[升级检查](startup-runtime.zh-CN.md)。
 
 页面通过 `client.runtimeCapabilities()` 取得本次打开的运行快照；它只读取宿主已经生成的结果，不会重新探测。快照仅包含 `requiredCapabilities` 和 `optionalCapabilities` 中列出的能力。`supported` 表示浏览器/宿主实现认识该能力，`available` 表示当前 iframe 沙箱、设备和配置实际能使用；例如不透明来源下 `persistentBrowserStorage` 不可用，当前 CSP 未开放 Blob Worker 时 `dedicatedWorker` 不可用。各项可带 `reasonCode`、面向开发者的 `reason` 和 `limits`。`client.capabilities()` 仍只查询 Pinory 平台服务，不能代替 `runtimeCapabilities()`。
 

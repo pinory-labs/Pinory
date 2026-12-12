@@ -215,7 +215,8 @@ export function ReactAppHost(props: ReactAppHostProps) {
         visible: context.visible, navigation: p.navigation, refreshKey: p.refreshKey,
         presentation: immersive ? "mobile-immersive" : "workspace", browserFullscreen: context.browserFullscreen,
         viewport: context.viewport, capabilities: capabilities.current,
-        ...(p.runtime ? { runtime: { contractVersion: p.runtime.contractVersion, adapter: "web", capabilities: ["viewport", "pauseResume"], snapshot: runtimeSnapshot.current, state: runtimeState.current,
+        ...(p.runtime ? { runtime: { contractVersion: p.runtime.contractVersion, adapter: "web", capabilities: ["viewport", "pauseResume"],
+          ...(p.runtime.contractVersion !== "1.0" && { snapshot: runtimeSnapshot.current }), state: runtimeState.current,
           ...(runtimePauseReason.current ? { pauseReason: runtimePauseReason.current } : {}) } } : {}),
         httpBaseUrl: new URL("_api/", location.origin + connection.current.sourceUrl).href,
       })),
@@ -686,7 +687,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
           const result = (value: unknown) => ({ content: [], structuredContent: value });
           if (params.name === "pinory.platform.capabilities") return result(browserCapabilities(await request("platform", { action: "capabilities" }, requestSignal) as PlatformCapabilities));
           if (params.name === "pinory.runtime.capabilities") {
-            if (!runtimeSnapshot.current) throw new Error(currentInterfaceText()("appRuntimeNotDeclared"));
+            if (!runtimeSnapshot.current || runtime?.contractVersion === "1.0") throw new Error(currentInterfaceText()("appRuntimeNotDeclared"));
             return result(runtimeSnapshot.current);
           }
           if (params.name === "pinory.navigation.backState") { setAppBackState(connection.current.token, args.canGoBack === true); return result({}); }

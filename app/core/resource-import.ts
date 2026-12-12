@@ -5,6 +5,8 @@ import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
 import { readAppManifest } from "./apps/manifest.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
+import { installedVersionError, installedRequirements, requireExecutionRequirements } from "./platform/execution.ts";
+import { UnsupportedAppRuntime } from "../../resources/extension-runtime/app-runtime-contract.ts";
 import { extensionDataScopeError } from "./extension-installations.ts";
 import { isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
 import { pathInside } from "./security/resources.ts";
@@ -102,11 +104,16 @@ export function previewResourceImport(options: ResourceImportOptions): ResourceI
   }
   const sourceStat = statSync(sourcePath);
   const targetRoot = targetRootFor(options.scope, options.projectDir);
+  if (sourceStat.isDirectory() || options.kind === "skill") {
+    const packageRoot = sourceStat.isDirectory() ? sourcePath : dirname(sourcePath);
+    const reason = installedVersionError(installedRequirements(packageRoot));
+    if (reason) throw new ResourceImportValidationError(reason);
+  }
   if (options.kind === "app") {
     if (!sourceStat.isDirectory()) throw new ResourceImportValidationError("应用来源必须是包含 app.json 的目录");
     let manifest: ReturnType<typeof readAppManifest>;
     try { manifest = readAppManifest(sourcePath); }
-    catch (error) { throw new ResourceImportValidationError("无法读取应用清单，请检查 app.json 和清单中声明的路径。", { cause: error }); }
+    catch (error) { throw new ResourceImportValidationError(error instanceof UnsupportedAppRuntime ? error.message : "无法读取应用清单，请检查 app.json 和清单中声明的路径。", { cause: error }); }
     const dataError = extensionDataScopeError(manifest.dataScopes, options.scope);
     if (dataError) throw new ResourceImportValidationError(dataError);
     if (options.scope === "project" && manifest.apps.some(app => app.instanceScope === "global")) throw new ResourceImportValidationError("项目安装的应用不能使用全局实例数据");
@@ -178,9 +185,10 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
       // package directories traversable and code readable by the Worker.
       if (preview.kind === "app" || preview.kind === "plugin") normalizeInstalledPackagePermissions(stagePath);
     },
-    validate(stagePath) {
+    async validate(stagePath) {
       if (preview.kind === "app" || preview.kind === "plugin") {
         const manifest = preview.kind === "app" ? readAppManifest(stagePath) : readPluginManifest(stagePath);
+        if (manifest.executionRequirements) await requireExecutionRequirements(manifest.executionRequirements, options.projectDir);
         const declaredId = preview.kind === "app" ? manifest.id : preview.sourceType === "directory" ? readPluginManifestInfo(stagePath).raw.id : undefined;
         if (typeof declaredId === "string" && declaredId !== preview.id) throw new Error("安装包身份在准备期间发生变化，请重新预览");
         const dataError = extensionDataScopeError(manifest.dataScopes, preview.scope);
@@ -189,6 +197,8 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
       if (preview.kind === "plugin" && preview.sourceType === "directory") readPluginManifestInfo(stagePath);
       if (preview.kind === "skill" && !existsSync(join(stagePath, "SKILL.md"))) throw new Error("Staged Skill is missing SKILL.md");
       if (preview.kind === "skill") {
+        const requirements = installedRequirements(stagePath);
+        if (requirements) await requireExecutionRequirements(requirements, options.projectDir);
         const name = readSkillName(join(stagePath, "SKILL.md"));
         if (name && sanitizePathSegment(name) !== preview.id) throw new Error("Skill 名称在准备期间发生变化，请重新预览");
       }

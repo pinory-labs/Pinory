@@ -24,7 +24,7 @@ export type ExecutionRequirements = z.infer<typeof executionRequirements>;
 export type ExecutionTarget = { mode: 'host-unrestricted' | 'project-isolated'; platform: string;
   architecture?: string; pinoryVersion?: string; hostApiVersion?: string;
   capabilities: readonly string[]; runtimes: readonly string[]; known: boolean };
-export type Compatibility = { status: 'compatible' | 'incompatible' | 'check-required'; reasons: string[] };
+export type Compatibility = { status: 'compatible' | 'incompatible' | 'check-required'; reasons: string[]; archivePreflight?: boolean; deviceChecks?: string[] };
 
 export function runtimeRequirementCategory(runtime: string): string {
   return runtime === 'chromium' || runtime === 'fingerprint-chromium' ? 'browser' : runtime;
@@ -39,18 +39,25 @@ export function runtimeRequirementLabel(runtime: string): string {
   }
 }
 
-/** Each candidate must match in full; never combine OS/architecture from different candidates. */
-export function assessExecution(requirements: ExecutionRequirements, target: ExecutionTarget): Compatibility {
-  if (!target.known) return { status: 'check-required', reasons: ['尚未取得实际执行环境信息'] };
-  if (target.mode === 'project-isolated' && target.platform !== 'linux') return { status: 'incompatible', reasons: ['隔离模式的执行系统必须是 Linux'] };
+export function assessHostVersions(requirements: Pick<ExecutionRequirements, 'minPinoryVersion' | 'minHostApiVersion'>,
+  target: Pick<ExecutionTarget, 'pinoryVersion' | 'hostApiVersion'>): Compatibility {
   const versions: string[] = [], missing: string[] = [];
   for (const [label, required, actual] of [['Pinory', requirements.minPinoryVersion, target.pinoryVersion], ['扩展接口', requirements.minHostApiVersion, target.hostApiVersion]]) {
     if (!required) continue;
     if (!actual || !valid(actual)) missing.push('需要检查' + label + '版本');
-    else if (!gte(actual, required)) versions.push('需要 ' + label + ' ' + required + ' 或更新版本');
+    else if (!gte(actual, required)) versions.push('需要 ' + label + ' ' + required + ' 或更新版本（当前 ' + actual + '）');
   }
   if (versions.length) return { status: 'incompatible', reasons: versions };
   if (missing.length) return { status: 'check-required', reasons: missing };
+  return { status: 'compatible', reasons: [] };
+}
+
+/** Each candidate must match in full; never combine OS/architecture from different candidates. */
+export function assessExecution(requirements: ExecutionRequirements, target: ExecutionTarget): Compatibility {
+  if (!target.known) return { status: 'check-required', reasons: ['尚未取得实际执行环境信息'] };
+  if (target.mode === 'project-isolated' && target.platform !== 'linux') return { status: 'incompatible', reasons: ['隔离模式的执行系统必须是 Linux'] };
+  const host = assessHostVersions(requirements, target);
+  if (host.status !== 'compatible') return host;
   const candidates = requirements.environments.map(env => {
     const reasons: string[] = [];
     if (!env.modes.includes(target.mode)) reasons.push('执行方式不适用');

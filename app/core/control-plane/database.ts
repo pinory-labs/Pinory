@@ -143,6 +143,10 @@ const migrations = [String.raw`
   CREATE TABLE project_browser_providers (
     project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     package_id TEXT NOT NULL, binding TEXT NOT NULL, package_path TEXT NOT NULL
+  ) STRICT;`, String.raw`
+  CREATE TABLE project_hosting (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    deadline INTEGER NOT NULL
   ) STRICT;`];
 
 /** Host metadata only. Never mount this database into a project runner. */

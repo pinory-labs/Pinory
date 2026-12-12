@@ -24,4 +24,6 @@ For scheduled or continuous work, declare a [project service](extension-backgrou
 
 ## Build, install and verify
 
+When working from Pinory source, install the host dependencies first. Before rebuilding a bundled App UI, the development server and the build command check the App's own dependencies. They use `ui/package.json` if present, otherwise the App's `package.json`, and restore missing or outdated dependencies from the adjacent `package-lock.json` with npm lifecycle scripts disabled. React and MobX must come from the App, not the host. To prepare all bundled packages in advance, run `node scripts/install-bundled-extension-dependencies.mjs`; `--production` installs only runtime dependencies. Installed Apps ship their own built UI.
+
 Package all runtime assets and declared dependencies, without imports into Pinory source. Preview and install the built package, then test in a fresh project under its intended execution mode with the declared permissions. Check that disabling and uninstalling release connections, workers, schedules and package-owned state. For an isolated marketplace target, verify the [Linux offline bundle](marketplace-offline-dependencies.md). Start with [Notes](examples/notes-app/README.md) or the [scheduled plugin](examples/scheduled-plugin/README.md).

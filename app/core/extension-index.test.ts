@@ -8,6 +8,32 @@ import { syncBuiltinESMExports } from "node:module";
 import { discoverIndexedExtensionResources, indexedExtensionResources, findExtensionResource } from "./extension-index.ts";
 import { findAppPackage } from "./apps/registry.ts";
 
+test("incompatible plugins keep their settings, do not block siblings and recover on replacement", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "pinory-compatible-")), agentDir = join(cwd, "agent");
+  const options = { cwd, agentDir, kind: "plugin" as const };
+  const folder = join(cwd, ".pi/extensions/example");
+  const requirement = (minPinoryVersion: string) => writeFileSync(join(folder, "pinory-package.json"), JSON.stringify({
+    schemaVersion: 2, kind: "plugin", id: "test/example", version: "1.0.0", name: "Example", extensionId: "example", entry: "plugin.json",
+    requirements: { version: 1, minPinoryVersion, environments: [{ modes: ["host-unrestricted"], platforms: ["linux"] }] },
+  }));
+  try {
+    for (const id of ["example", "sibling"]) {
+      const dir = join(cwd, ".pi/extensions", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "plugin.json"), JSON.stringify({ id }));
+      writeFileSync(join(dir, "index.ts"), "throw Error('must not execute')");
+    }
+    writeFileSync(join(cwd, ".pi/settings.json"), JSON.stringify({ plugins: { entries: { example: { enabled: true }, sibling: { enabled: true } } } }));
+    requirement("999.0.0");
+    const visible = discoverIndexedExtensionResources(options);
+    assert.ok(visible.some(item => item.manifest.id === "sibling"));
+    assert.ok(!visible.some(item => item.manifest.id === "example"));
+    assert.match(findExtensionResource({ ...options, id: "example", includeDisabled: true })?.compatibilityError ?? "", /999\.0\.0/);
+    requirement("1.0.0");
+    assert.equal(findExtensionResource({ ...options, id: "example" })?.enabled, true);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});
+
 test("parsed extension index observes disabling, broken shadows, replacement and asset repair immediately", () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-index-")), agent = join(root, "agent"), a = join(root, "a"), b = join(root, "b");
   const global = join(agent, "extensions", "fixture"), local = join(a, ".pi", "extensions", "fixture");

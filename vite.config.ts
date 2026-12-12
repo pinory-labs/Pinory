@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import { readWebAccessSettings } from "./app/core/web-settings.ts";
 import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./app/server/web-host-policy.ts";
 import { buildAppUis } from "./scripts/build-apps.mjs";
+import { coreProfile } from "./app/shared/core-profile.ts";
 import { decorateAppLaunchHtml } from "./app/core/apps/launch.ts";
 import { closeControlPlane } from "./app/core/control-plane/index.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -62,6 +63,9 @@ export default defineConfig({
     name: "pinory-app-ui-builds",
     apply: "build",
     buildStart: buildAppUis,
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: "pinory-compatibility.json", source: JSON.stringify(coreProfile, null, 2) });
+    },
   }, {
     name: "pinory-app-ui-development",
     apply: "serve",

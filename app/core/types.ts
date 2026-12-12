@@ -114,6 +114,7 @@ export type UiResourceItem = {
   projectBackgroundConfigured?: boolean;
   description?: string;
   pluginId?: string;
+  compatibilityError?: string;
   manifest?: UiExtensionManifest;
   config?: UiExtensionConfigState;
   mcpWorkers?: UiMcpWorker[];

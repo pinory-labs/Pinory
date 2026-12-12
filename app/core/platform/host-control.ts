@@ -6,6 +6,7 @@ import {
   resizeManagedProjectStorage,
 } from "./project-provisioner.ts";
 import { z } from "zod";
+import { syncHosting } from "./hosting.ts";
 import { isExecutionMode, type ExecutionMode } from "../../shared/execution-mode.ts";
 
 const executionMode = z.custom<ExecutionMode>(isExecutionMode);
@@ -113,11 +114,13 @@ export class HostControlAgent {
       const storageFacts=this.storageBatch?.slice(0,modesPerReport);
       const response = z
         .object({ release: z.boolean(), job: openingJobSchema.nullable(), executionChange: executionChange.nullish(),
+          hosting:z.array(z.object({projectId:z.uuid(),until:z.iso.datetime()})).max(100000).optional(),
           computeChanges: z.array(computeChange).max(8).optional(), storageChanges: z.array(storageChange).max(8).optional(),
           enableStoragePool: z.object({revision:z.uuid(),pool:z.uuid(),bytes:z.number().int().min(1024**2).max(2**50)}).optional(),
           retirements:z.array(z.object({projectId:z.uuid(),revision:z.uuid()})).max(8).optional() })
         .parse(await this.transport.request("control", {
           openingProtocol: "reserve-begin",
+          acceptHosting:true,
           storagePool,
           ...(modes && { projectModes: modes }),
           ...(storageFacts?.length && { storageFacts }),
@@ -141,6 +144,7 @@ export class HostControlAgent {
         await this.transport.release();
         return;
       }
+      if(response.hosting)syncHosting(response.hosting);
       if (response.enableStoragePool) {
         const { revision, pool, bytes } = response.enableStoragePool;
         const actual = await storagePoolActivation.enable(pool, bytes);

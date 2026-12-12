@@ -3,6 +3,7 @@ import { resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { appUiDependencies } from "./app-ui-dependencies.mjs";
+import { ensureAppUiDependencies } from "./install-bundled-extension-dependencies.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -72,7 +73,8 @@ export async function buildAppUis() {
       if (process.env.PINORY_FORCE_APP_UI_BUILD !== "1" && hasCurrentBuild(appRoot, sharedLatest)) {
         continue;
       }
-      await build({ configFile, plugins: [appUiDependencies(appRoot)] });
+      const dependencies = ensureAppUiDependencies(appRoot);
+      await build({ configFile, plugins: [appUiDependencies(dependencies)] });
       built++;
     }
   } finally {

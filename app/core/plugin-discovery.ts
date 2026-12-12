@@ -1,4 +1,5 @@
 import { basename, extname } from "node:path";
+import { installedVersionError } from "./platform/execution.ts";
 import { extensionInstallations, extensionDataScopeError, type ExtensionInstallation } from "./extension-installations.ts";
 import { parseExtensionManifest, pluginEntryFromSettings, readPluginManifest } from "./plugin-manifest.ts";
 import { extensionSettingsDocuments, type ExtensionSettingsDocuments } from "./extension-settings.ts";
@@ -10,6 +11,7 @@ export type PluginResource = {
   path: string;
   scope: PluginScope;
   enabled: boolean;
+  compatibilityError?: string;
   error?: string;
 };
 
@@ -31,10 +33,12 @@ export function readPluginResource(candidate: ExtensionInstallation, tolerateInv
   try {
     manifest = readPluginManifest(candidate.path);
     error = extensionDataScopeError(manifest.dataScopes, candidate.scope);
+    const compatibilityError = installedVersionError(manifest.executionRequirements);
+    if (!error && compatibilityError) return { ...candidate, manifest, enabled: false, compatibilityError, error: compatibilityError };
   } catch (caught) {
     if (!tolerateInvalid) throw caught;
     error = caught instanceof Error ? caught.message : String(caught);
-    manifest ??= parseExtensionManifest({ id }, candidate.path, "plugin");
+    manifest ??= parseExtensionManifest({ id }, candidate.path, "plugin", { placeholder: true });
   }
   return { ...candidate, enabled: false, error, manifest };
 }

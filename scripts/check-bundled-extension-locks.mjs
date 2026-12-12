@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** Validate one package's install inputs before it is run or distributed. */
-export function extensionPackageLockIssues(packageRoot, label = "Extension package") {
+export function extensionPackageLockIssues(packageRoot, label = "Extension package", { development = false } = {}) {
   const issues = [];
   const manifestPath = join(packageRoot, "package.json");
   if (!existsSync(manifestPath)) return issues;
@@ -15,10 +15,11 @@ export function extensionPackageLockIssues(packageRoot, label = "Extension packa
   }
   const dependencies = manifest.dependencies ?? {};
   const optionalDependencies = manifest.optionalDependencies ?? {};
-  if (!Object.keys(dependencies).length && !Object.keys(optionalDependencies).length) return issues;
+  const devDependencies = development ? manifest.devDependencies ?? {} : {};
+  if (!Object.keys(dependencies).length && !Object.keys(optionalDependencies).length && !Object.keys(devDependencies).length) return issues;
   const lockPath = join(packageRoot, "package-lock.json");
   if (!existsSync(lockPath)) {
-    issues.push(`${label} declares runtime dependencies but has no package-lock.json`);
+    issues.push(`${label} declares ${development ? "build" : "runtime"} dependencies but has no package-lock.json`);
     return issues;
   }
   let lock;
@@ -36,6 +37,7 @@ export function extensionPackageLockIssues(packageRoot, label = "Extension packa
     issues.push(`${label}/package-lock.json package name does not match package.json`);
   for (const [groupName, wanted, actual] of [
     ["dependencies", dependencies, lockedRoot.dependencies ?? {}],
+    ["devDependencies", devDependencies, lockedRoot.devDependencies ?? {}],
     ["optionalDependencies", optionalDependencies, lockedRoot.optionalDependencies ?? {}]
   ]) {
     for (const [name, version] of Object.entries(wanted)) {

@@ -3,7 +3,7 @@ import { z } from "zod/v4";
 import { runAppCall, AppCallError, type AppCallOptions } from "./app-operation.ts";
 import { selectHostThemeVariables, type HostThemeVariables } from "./app-theme.ts";
 import type { AppRuntimeLifecycleEvent, AppRuntimePauseReason } from "./app-runtime-lifecycle.ts";
-import type { AppRuntimeSnapshot } from "./app-runtime-contract.ts";
+import type { AppRuntimeSnapshot, AppRuntimeVersion } from "./app-runtime-contract.ts";
 export type * from "./app-runtime-contract.ts";
 import type { AgentRequestOptions, AgentWork } from "./agent-contract.ts";
 import type { AppLayout, PlatformCapabilities, AppOpenTarget, AppLaunch, FileSelection, FileSaveResult, PlatformFile, ActivityInput, ActivityItem } from "./platform-contract.ts";
@@ -25,7 +25,7 @@ export type AppHostContext = {
   capabilities?: PlatformCapabilities;
   /** Dedicated launch: the host fixes the current conversation for foreground Agent work. */
   exclusive?: { agentPanel: boolean };
-  runtime?: { contractVersion: "1.1"; adapter: "web"; capabilities: ("viewport" | "pauseResume")[]; snapshot?: AppRuntimeSnapshot; state: "starting" | "running" | "paused" | "closing" | "closed" | "failed"; pauseReason?: AppRuntimePauseReason };
+  runtime?: { contractVersion: AppRuntimeVersion; adapter: "web"; capabilities: ("viewport" | "pauseResume")[]; snapshot?: AppRuntimeSnapshot; state: "starting" | "running" | "paused" | "closing" | "closed" | "failed"; pauseReason?: AppRuntimePauseReason };
   navigation?: Record<string, unknown>; refreshKey?: number; httpBaseUrl: string;
 };
 export type { AppRuntimeLifecycleEvent, AppRuntimePauseReason };

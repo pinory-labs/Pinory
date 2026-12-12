@@ -112,6 +112,7 @@ export type ResourceItem = {
   projectConfigured?: boolean;
   description?: string;
   pluginId?: string;
+  compatibilityError?: string;
   manifest?: PluginManifest;
   config?: PluginConfigState;
   mcpWorkers?: McpWorker[];

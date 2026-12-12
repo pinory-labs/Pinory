@@ -39,7 +39,7 @@ export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
   displayPath: string;
   skills: string[]; config: ExtensionConfigState; uiPanels: UiExtensionManifest["uiPanels"];
   installationScope: ExtensionInstallationScope; enabled: boolean; globalEnabled: boolean; projectEnabled: boolean;
-  globalConfigured: boolean; projectConfigured: boolean; available: boolean; error?: string;
+  globalConfigured: boolean; projectConfigured: boolean; available: boolean; error?: string; compatibilityError?: string;
   hasBackgroundServices?: boolean; globalBackgroundEnabled?: boolean; projectBackgroundEnabled?: boolean; projectBackgroundConfigured?: boolean;
 };
 export type AppNavigation = Record<string, unknown> & { revision?: number };

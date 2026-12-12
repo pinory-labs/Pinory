@@ -2,6 +2,16 @@ import { createContext, useContext } from 'react';
 import { createLocaleText, parseLocaleCatalog, selectExtensionLocale } from '../../../extension-runtime/localization.mjs';
 
 const messages = {
+  minPinoryVersion: ['最低 Pinory 版本', 'Minimum Pinory version'],
+  minHostApiVersion: ['最低 Host API 版本', 'Minimum Host API version'],
+  optionalVersion: ['选填', 'Optional'],
+  recommendedVersion: ['推荐 {version}', 'Recommended {version}'],
+  previousVersions: ['较新版本', 'Newer versions'], olderVersions: ['更早版本', 'Older versions'],
+  newestVersion: ['最新 {version}', 'Latest {version}'],
+  compatibleHosts: ['已知兼容的 Pinory 版本：{versions}', 'Known compatible Pinory versions: {versions}'],
+  preflightInstall: ['预检通过后安装', 'Check package and install'],
+  deviceChecks: ['打开时检测设备能力：{capabilities}', 'Device checks on launch: {capabilities}'],
+  preflightReplace: ['预检通过后替换', 'Check package and replace'],
   botHostOffline: ['作者主机离线，恢复后可开通。', 'The author’s host is offline. Plans will be available when it reconnects.'],
   botSourceUnavailable: ['Bot 暂停服务，恢复后可开通。', 'This Bot is temporarily unavailable. Plans will return when service resumes.'],
   noBotOffers: ['暂无可开通的套餐。', 'No plans are currently on sale.'],
@@ -71,6 +81,12 @@ const messages = {
   requirementsHint: ['随包提供所选 CPU 架构需要的 Linux 运行依赖。', 'Include the Linux dependencies needed for each supported CPU architecture.'],
   hostApiVersion: ['扩展接口 ≥ {version}', 'Extension API ≥ {version}'], addEnvironment: ['添加另一种可用环境', 'Add another supported environment'],
   productIcon: ['商品图标', 'Product icon'], screenshot: ['商品截图', 'Product screenshot'],
+  screenshots: ['商品截图（选填）','Screenshots (optional)'],
+  imageLimits: ['最多 6 张，单张不超过 2 MB。未上架且无待审版本时，图片保留 7 天。','Up to 6 images, 2 MB each. Images expire after 7 days without a listing or pending review.'],
+  imageInvalid: ['请选择不超过 2 MB 的 PNG、JPEG 或 WebP 图片，合计最多 6 张。','Select up to 6 PNG, JPEG or WebP images, 2 MB each.'],
+  imageFailed: ['版本已提交，部分截图未上传。可以单独重试。','Version submitted. Some screenshots were not uploaded. Retry them separately.'],
+  saveScreenshots: ['上传截图','Upload screenshots'], removeScreenshot: ['移除截图','Remove screenshot'],
+  expandScreenshot: ['查看大图','Enlarge screenshot'], dismissImage: ['关闭大图','Close image'],
   imageUnavailable: ['图片暂时无法加载', 'Could not load image'], loadingImage: ['正在载入图片…', 'Loading image…'],
   currentProject: ['当前项目', 'Current project'], global: ['全局', 'Global'], builtIn: ['内置', 'Built-in'], themeLibrary: ['工作区主题库', 'Theme library'],
   operationFailed: ['操作失败', 'Operation failed'], pickInstalled: ['请选择已安装扩展', 'Choose an installed extension'],
@@ -82,6 +98,7 @@ const messages = {
   loadingExtensionInfo: ['正在读取扩展资料…', 'Loading extension information…'], version: ['版本', 'Version'],
   missingVersion: ['扩展清单缺少版本，请在扩展中设置版本后再发布。', 'Set a version in the extension manifest before publishing.'],
   alreadySubmitted: ['此版本已提交。发布更新时请使用新的版本号。', 'This version has already been submitted. Choose a new version number to publish an update.'],
+  resubmission: ['上次审核未通过，可修改后使用原版本号重新提交。', 'The previous submission was rejected. You can resubmit the corrected package with the same version.'],
   summary: ['简介', 'Summary'], summaryHint: ['可选，默认使用扩展自带的介绍', 'Optional. Defaults to the extension description.'],
   moreOptions: ['更多选项', 'More options'], releaseOptions: ['更新说明、适用环境', 'Release notes and system requirements'],
   listingOptions: ['默认免费 · 可设置授权和适用环境', 'Free by default · Configure licensing and system requirements'],
@@ -94,6 +111,8 @@ const messages = {
   submitting: ['正在提交…', 'Submitting…'], submit: ['提交审核', 'Submit for review'],
   submissionCancelled: ['已取消请求。若版本已提交，可在版本记录查看；未提交的草稿可以重试。', 'Request cancelled. Check version history for a submitted release, or retry an unsubmitted draft.'],
   submissionProgress: ['正在提交发布包', 'Submitting release package'], manageReleases: ['在账号系统管理发布', 'Manage releases in Account Center'],
+  machineTranslation:['机器翻译','Machine translation'], originalListing:['查看原文','View original'],
+  sourceLanguage:['原文语言','Source language'], autoLanguage:['自动识别，如 en、zh-CN','Auto-detect, e.g. en or zh-CN'],
 } as const;
 
 type Key = keyof typeof messages;

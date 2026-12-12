@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -24,7 +24,17 @@ function install(id: string, patch: Record<string, unknown> = {}) {
   writeFileSync(join(path, "app.json"), JSON.stringify(raw)); return { path, raw };
 }
 
-test("Apps reject old and unspecified MCP versions and old UI contracts; plugins retain version support", async () => {
+test("App discovery and connection preserve a 1.0 view without rewriting its files", () => {
+  const runtime = { contractVersion: "1.0", requiredCapabilities: ["viewport", "pauseResume"] };
+  const { path, raw } = install("legacy-runtime", { apps: [{ id: "main", label: "Old", entry: "ui.html", instanceScope: "project", connection: "page", runtime }] });
+  const connection = openAppConnection(directory, "project", "legacy-runtime:main");
+  try {
+    assert.equal(readAppManifest(path).apps[0]?.runtime?.contractVersion, "1.0");
+    assert.equal(readFileSync(join(path, "app.json"), "utf8"), JSON.stringify(raw));
+  } finally { closeAppConnection(connection.token); }
+});
+
+test("Apps reject old and unspecified MCP versions and obsolete UI fields; plugins retain version support", async () => {
   for (const protocolVersion of [undefined, "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]) {
     const { path, raw } = install("old", { mcp: { servers: { main: { transport: "streamable-http", protocolVersion, url: "http://localhost/mcp" } } } });
     assert.throws(() => readAppManifest(path), /App MCP requires/);

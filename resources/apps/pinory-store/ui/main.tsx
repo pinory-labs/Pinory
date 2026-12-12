@@ -20,7 +20,7 @@ const client = createAppClient({ name: 'pinory-store', init: updateHost, changed
 // App documents have opaque origins. Keep view preferences within this live
 // document instead of relying on browser storage that the sandbox forbids.
 const viewPreferences = new Map<string, { query?: string; kind?: string; source?: string }>();
-type Release = { id: string; version: string; notes: string; size_bytes: number; manifest: DistributionManifest; compatibility?: Compatibility };
+type Release = { id: string; version: string; notes: string; size_bytes: number; manifest: DistributionManifest; compatibility?: Compatibility; compatibleCoreVersions?: string[] };
 type Item = { id: string; name: string; summary: string; description?: string; kind: string; publisher: string; version: string; license_mode: string; account_issuer?: string; logo_id?: string; manifest: DistributionManifest; compatibility?: Compatibility; releases?: Release[]; media?: ProductImage[] };
 type Installed = { id: string; kind: string; scope: string; version?: string; origin?: { marketUrl: string; packageId: string } };
 const kinds = ['app', 'plugin', 'skill', 'theme', 'bot'] as const;
@@ -50,7 +50,7 @@ function Catalog({ context }: { context: AppHostContext }) {
   const [query, setQuery] = useState(String(saved.query ?? '')), [search, setSearch] = useState(String(saved.query ?? '')), [preferredKind, setKind] = useState(String(saved.kind ?? 'app'));
   const [offset, setOffset] = useState(0), [compatibleOnly, setCompatibleOnly] = useState(false);
   const [filters,setFilters]=useState<Query>({});
-  const [items, setItems] = useState<Item[]>([]), [detail, setDetail] = useState<Item>(), [installed, setInstalled] = useState<Installed[]>();
+  const [items, setItems] = useState<MarketItem[]>([]), [detail, setDetail] = useState<MarketItem & {offset?:number; nextOffset?:number|null}>(), [installed, setInstalled] = useState<Installed[]>();
   const [loading, setLoading] = useState(false), [detailLoading, setDetailLoading] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null), [catalogAttempt, retryCatalog] = useState(0);
   const [error, setError] = useState(''), [publishing, setPublishing] = useState(false), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0);
@@ -106,18 +106,17 @@ function Catalog({ context }: { context: AppHostContext }) {
     if (sourcesLoading) return;
     if (!source || kind === 'bot') { setItems([]); setDetail(undefined); setUpdate(undefined); setLoading(false); return; }
     const controller = new AbortController(); setLoading(true); setError(''); setDetail(undefined); setUpdate(undefined);
-    client.request<{ items: Item[] }>('market', { action: 'catalog', sourceId: source, q: search, kind, offset,...filters }, { signal: controller.signal })
+    client.request<{ items: Item[] }>('market', { action: 'catalog', sourceId: source, q: search, kind, offset,locale,...filters }, { signal: controller.signal })
       .then(catalog => { if (!controller.signal.aborted) setItems(catalog.items); })
       .catch(e => { if (!controller.signal.aborted) { setItems([]); setCatalogError(e instanceof Error ? e.message : ''); } })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [source, search, kind, offset, sourcesLoading, catalogAttempt, revision,filters]);
-  const show = async (item: Pick<Item,'id'>) => {
+  }, [source, search, kind, offset, sourcesLoading, catalogAttempt, revision,filters,locale]);
+  const show = async (item: Pick<Item,'id'>, offset=0) => {
     detailRequest.current?.abort(); const controller = new AbortController(); detailRequest.current = controller;
     setDetailLoading(true); setError(''); setResult(undefined);
     try {
-      const r = await request({ action: 'detail', packageId: item.id }, controller.signal) as Item;
-      r.releases = await Promise.all((r.releases ?? []).map(async release => ({ ...release, compatibility: await request({ action: 'compatibility', requirements: release.manifest.requirements }, controller.signal) })));
+      const r = await request({ action: 'detail', packageId: item.id,offset,locale }, controller.signal) as MarketItem;
       if (!controller.signal.aborted) setDetail(r);
     } catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : text('extensionUnavailable')); }
     finally { if (!controller.signal.aborted) setDetailLoading(false); }
@@ -155,30 +154,41 @@ function Catalog({ context }: { context: AppHostContext }) {
         <p>{!catalogError || /^(?:fetch failed|failed to fetch|networkerror when attempting to fetch resource\.?)$/i.test(catalogError)
           ? text('catalogConnectionHint') : catalogError}</p><button onClick={() => retryCatalog(n => n + 1)}>{text('retry')}</button></div>
       : detail ? <article><button disabled={busy} onClick={backToCatalog}>{text('back')}</button><div className="listing-heading detail-heading"><ProductIcon name={detail.name} packageId={detail.id} mediaId={detail.media?.find(item => item.kind === 'logo')?.id} request={request} /><div><h1>{detail.name}</h1><p className="identity">{detail.publisher} · {text(detail.license_mode === 'licensed' ? 'licenseRequired' : 'free')}</p></div></div>{detail.summary !== detail.name && <p>{detail.summary}</p>}{detail.description && <p className="description">{detail.description}</p>}
+        {detail.original && <details><summary>{detail.translation==='machine' && text('machineTranslation')+' · '}{text('originalListing')}</summary>
+          <strong>{detail.original.name}</strong><p>{detail.original.summary}</p><p className="description">{detail.original.description}</p></details>}
         {detail.media?.some(item => item.kind === 'screenshot') && <div className="product-gallery">{detail.media.filter(item => item.kind === 'screenshot').map(item => <ProductMedia key={item.id} item={item} packageId={detail.id} request={request} />)}</div>}
         {detail.license_mode === 'licensed' && <Offers key={source + ':' + detail.id} packageId={detail.id} issuer={detail.account_issuer} request={request} />}
         <Series key={source+':'+detail.id} id={detail.id} disabled={busy} request={request} open={show}/>
         <Community key={'community:'+source+detail.id} id={detail.id} request={request}/>
         {!installed && <p className="identity">{text('readingInstalled')}</p>}
-        {detail.releases?.map(release => {
+        {detail.latest && <p className="identity">{text('newestVersion', { version: detail.latest })}{detail.recommended && ' · ' + text('recommendedVersion', { version: detail.recommended })}</p>}
+        {detail.releases?.slice().sort((a, b) => Number(b.version === detail.recommended) - Number(a.version === detail.recommended)).map(release => {
           const theme = detail.kind === 'theme';
           const local = installed?.find(i => i.scope === (theme ? 'workspace' : 'project') && i.kind === detail.kind && i.id === release.manifest.extensionId);
           const conflict = local && (!local.origin || local.origin.marketUrl !== selectedSource?.url || local.origin.packageId !== detail.id);
           const same = local && !conflict && local.version === release.version;
+          const preflight = release.compatibility?.archivePreflight === true;
           return <section key={release.id}><div className="row"><h3>{release.version}</h3><span className="identity">{Math.ceil(release.size_bytes / 1024)} KB{local && ' · ' + text('installedVersion', { version: local.version ?? text('localVersion') })}</span></div><p>{release.notes}</p>
             <p className="identity">{requirementsLabel(release.manifest.requirements, text)}</p>
+            {release.compatibleCoreVersions?.length ? <p className="identity">{text('compatibleHosts', { versions: release.compatibleCoreVersions.join(', ') })}</p> : null}
+            {release.compatibility?.deviceChecks && <p className="identity">{text('deviceChecks', { capabilities: release.compatibility.deviceChecks.join(reasonSeparator) })}</p>}
             {release.compatibility?.status !== 'compatible' && <p className="error">{release.compatibility?.reasons?.join(reasonSeparator)}</p>}
             {conflict && <p className="error">{text(theme ? 'themeConflict' : 'extensionConflict')}</p>}
-            <button disabled={busy || !installed || same || Boolean(conflict) || release.compatibility?.status !== 'compatible'} onClick={() => local ? setUpdate(release.id) : void install(release, false)}>{text(conflict ? 'sourceConflict' : same ? 'installed' : local ? 'replace' : theme ? 'installTheme' : 'installExtension')}</button>
+            <button disabled={busy || !installed || same || Boolean(conflict) || (!preflight && release.compatibility?.status !== 'compatible')} onClick={() => local ? setUpdate(release.id) : void install(release, false)}>{text(conflict ? 'sourceConflict' : same ? 'installed' : preflight ? local ? 'preflightReplace' : 'preflightInstall' : local ? 'replace' : theme ? 'installTheme' : 'installExtension')}</button>
             {update === release.id && <div className="update-confirm" role="group" aria-label={text('confirmUpdate')}><p>{text(theme ? 'replaceThemeNote' : 'replaceExtensionNote', { version: release.version })}</p><button disabled={busy} onClick={() => void install(release, true)}>{text('confirmReplace')}</button><button disabled={busy} onClick={() => setUpdate(undefined)}>{text('cancel')}</button></div>}
           </section>;
-        })}</article>
+        })}
+        <div className="row">
+          {!!detail.offset && <button disabled={busy} onClick={()=>void show(detail,Math.max(0,detail.offset!-12))}>{text('previousVersions')}</button>}
+          {detail.nextOffset!=null && <button disabled={busy} onClick={()=>void show(detail,detail.nextOffset!)}>{text('olderVersions')}</button>}
+        </div></article>
       : <><nav>{categories}<label className="filter"><input type="checkbox" checked={compatibleOnly} onChange={e => setCompatibleOnly(e.target.checked)} />{text('compatibleOnly')}</label></nav>
         <Discovery key={source} query={filters} change={v=>{setOffset(0);setFilters(v);}} request={request}/>
-        <div className="catalog">{visible.map(item => <button className="item" key={source + ':' + item.id} onClick={() => void show(item)}><ProductIcon name={item.name} packageId={item.id} mediaId={item.logo_id} request={request} /><div><strong>{item.name}</strong>{item.summary !== item.name && <p>{item.summary}</p>}<small>{item.publisher} · {item.version}{item.compatibility?.status !== 'compatible' && ' · ' + (item.compatibility?.reasons?.join(reasonSeparator) ?? text('checkNeeded'))}</small></div><span>{text(item.license_mode === 'licensed' ? 'licenseRequired' : 'free')}</span></button>)}</div>
+        <div className="catalog">{visible.map(item => <button className="item" key={source + ':' + item.id} onClick={() => void show(item)}><ProductIcon name={item.name} packageId={item.id} mediaId={item.logo_id} request={request} /><div><strong>{item.name}</strong>{item.summary !== item.name && <p>{item.summary}</p>}<small>{item.translation==='machine' && text('machineTranslation')+' · '}{item.publisher} · {item.recommended ? text('recommendedVersion', { version: item.recommended }) : item.latest ?? item.version}{item.latest && item.recommended && item.latest !== item.recommended && ' · ' + text('newestVersion', { version: item.latest })}{item.compatibility?.status !== 'compatible' && ' · ' + (item.compatibility?.reasons?.join(reasonSeparator) ?? text('checkNeeded'))}</small></div><span>{text(item.license_mode === 'licensed' ? 'licenseRequired' : 'free')}</span></button>)}</div>
         {!visible.length && <p className="empty">{text(compatibleOnly && items.length ? 'incompatiblePage' : 'noExtensions')}</p>}
         {(offset > 0 || items.length === 30) && <div className="pagination"><button disabled={!offset} onClick={() => setOffset(n => n - 30)}>{text('previous')}</button><span>{text('page', { number: offset / 30 + 1 })}</span><button disabled={items.length < 30} onClick={() => setOffset(n => n + 30)}>{text('next')}</button></div>}
       </>}
   </main>;
 }
+type MarketItem = Item & { recommended?: string; latest?: string;translation?:string;original?:{name:string;summary:string;description:string} };
 createRoot(document.getElementById('app')!).render(<Store />);

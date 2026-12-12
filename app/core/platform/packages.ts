@@ -22,6 +22,7 @@ import { previewResourceImport, readResourceOrigin } from '../resource-import.ts
 import { importManagedResource } from '../extension-lifecycle-coordinator.ts';
 import { serviceAccounts } from './index.ts';
 import { projectExecutionTarget, checkExecutionRequirements, requireExecutionRequirements } from './execution.ts';
+import { assessReleaseGroups } from './release-compatibility.ts';
 import { packExtension, unpackExtension, inspectPackageFiles } from './package-codec.ts';
 import { writeWorkspaceThemeZip } from './workspace-theme-zip.ts';
 import { readMarketRange, readServiceJson } from './http.ts';
@@ -53,7 +54,21 @@ function installed(projectDir: string, ref?: SourceRef): PublishableSource[] {
       const iconView = views.find(view => view.id === manifest.id && view.iconAsset) ?? views.find(view => view.iconAsset);
       items.push({ ...item, kind, id: manifest.id, name: manifest.name?.trim() || views[0]?.label || manifest.id, version: manifest.version,
         description: manifest.description, iconView, icon: iconView?.icon ?? views[0]?.icon ?? manifest.uiPanels[0]?.icon });
-    } catch { /* Broken installations cannot be published. */ }
+    } catch {
+      // A previous release can be unreadable to this host. Keep its origin
+      // visible to the installer, but never offer it as a publishing source.
+      if (ref || item.scope !== 'project') continue;
+      const origin = readResourceOrigin(item.path);
+      if (!origin) continue;
+      try {
+        const file = join(item.path, 'pinory-package.json');
+        const stat = lstatSync(file);
+        if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue;
+        const pkg = distributionManifest.parse(JSON.parse(readFileSync(file, 'utf8')));
+        if (pkg.kind === kind && pkg.version === origin.version)
+          items.push({ ...item, kind, id: pkg.extensionId, name: pkg.name, version: pkg.version });
+      } catch { /* An invalid distribution record cannot establish identity. */ }
+    }
   }
   for (const [root, scope] of [[resourceSkillsDir, 'system'], [join(agentDir, 'skills'), 'global'], [join(projectDir, '.pi/skills'), 'project']] as const) {
     if (!include('skill', scope) || !existsSync(root) || lstatSync(root).isSymbolicLink()) continue;
@@ -89,6 +104,7 @@ function publicationDisplay(source: PublishableSource) {
   return { ...source, name: manifest.name.trim(), description: display.package.en?.description };
 }
 const listingInput = z.object({ summary: z.string().max(200).optional(), description: z.string().max(20000).optional(),
+  sourceLocale: z.string().trim().min(2).max(35).optional(),
   licenseMode: z.enum(['free', 'identity', 'licensed']).default('free') });
 const keys = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 const operations = new Set<string>();
@@ -101,6 +117,7 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
       origin: origin && { marketUrl: origin.marketUrl, packageId: origin.packageId } };
   }), target: projectExecutionTarget(projectDir) };
   if (input.action === 'compatibility') return checkExecutionRequirements(executionRequirements.parse(input.requirements), projectDir);
+  if (input.action === 'compatibilityBatch') return assessReleaseGroups(input.groups, projectDir);
   if (input.action === 'preview') {
     const source = installed(projectDir, input)[0];
     if (!source) throw new Error('扩展已移除，请重新选择');
@@ -138,7 +155,7 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
     };
     if (input.action === 'install') {
       z.uuid().parse(input.releaseId);
-      const detail = await json('/packages/' + input.packageId, 'market:read');
+      const detail = await json('/packages/' + input.packageId + '?releaseId=' + encodeURIComponent(input.releaseId), 'market:read');
       const release = detail.releases.find((r: any) => r.id === input.releaseId); if (!release) throw new Error('版本已停止分发');
       const {cache,peers}= (await import('./market-delivery.ts')).marketHost();
       const policyScope=cache.policy().scope;
@@ -211,14 +228,14 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
       const listing = listingInput.parse(input.listing);
       item = await json('/publisher/packages', 'market:publish', { extensionId: source.id, name, kind: source.kind,
         summary: publicationSummary(listing.summary) || publicationSummary(metadata.description) || name,
-        description: listing.description?.trim() || '', licenseMode: listing.licenseMode });
+        description: listing.description?.trim() || '', sourceLocale: listing.sourceLocale, licenseMode: listing.licenseMode });
     }
     const manifest = distributionManifest.parse({ schemaVersion: 2, id: item.publisher_slug + '/' + item.slug, extensionId: source.id,
       kind: source.kind, version: input.version, entry: packageEntries[source.kind],
       name, description: item.summary, requirements });
-    const previous = await json('/publisher/packages/' + item.id + '/releases', 'market:publish');
+    const previous = await json('/publisher/packages/' + item.id + '/releases?version=' + encodeURIComponent(manifest.version), 'market:publish');
     if (previous.items.some((release: any) => release.manifest?.extensionId && release.manifest.extensionId !== source.id)) throw new Error('所选扩展与已发布版本的标识不一致');
-    let release = previous.items.find((release: any) => release.version === manifest.version);
+    let release = previous.items.find((release: any) => release.version === manifest.version && release.status !== 'rejected');
     if (release && release.status !== 'draft') throw new Error('此版本已提交，修改内容请使用新版本；草稿可直接重新提交');
     const archive = join(temporary, 'archive.zip');
     const packaged = await (async () => {
@@ -229,7 +246,7 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
       await pipeline(stream, createWriteStream(archive, { flags: 'wx', mode: 0o600 }), { signal });
       return stats;
     })();
-    if (!previous.items.some((release: any) => release.manifest)) {
+    if (!(previous.hasManifest ?? previous.items.some((release: any) => release.manifest))) {
       const icon = await publicationIcon(source);
       if (icon) await json('/publisher/packages/' + item.id + '/media', 'market:publish', { kind: 'logo', contentBase64: icon, ifMissing: true });
     }

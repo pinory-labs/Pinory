@@ -6,6 +6,7 @@ import { createAuthCookie, isManagedSignOut, managedSignOutCookie, parseCookies,
 import { HttpError } from "./http.ts";
 import { sessionClient } from "./owner-auth.ts";
 import { safeWorkspacePath } from "../shared/workspace-routes.ts";
+import { exportExpiredWorkspace } from "../core/platform/hosting-export.ts";
 
 const loginPath = "/platform/login", callbackPath = "/platform/callback";
 
@@ -35,7 +36,7 @@ export async function handlePlatformLogin(request: IncomingMessage, response: Se
     if (starting) {
       const bot = url.searchParams.get("bot");
       const flow = await host.beginLogin(url.searchParams.get("system") ?? undefined, recovery,
-        bot && /^[a-z0-9][a-z0-9:._/-]{2,159}$/.test(bot) ? bot : undefined, isManagedSignOut(request.headers.cookie ?? ""));
+        bot && /^[a-z0-9][a-z0-9:._/-]{2,159}$/.test(bot) ? bot : undefined, isManagedSignOut(request.headers.cookie ?? ""),url.searchParams.get("export")==="1");
       response.setHeader("Set-Cookie", platformLoginCookie(flow.id, secure));
       response.writeHead(302, { Location: flow.url });
       response.end();
@@ -44,6 +45,11 @@ export async function handlePlatformLogin(request: IncomingMessage, response: Se
     const cookies = parseCookies(request.headers.cookie ?? "");
     const result = await host.completeLogin(new URL(callbackPath + url.search, summary.baseUrl), cookies[platformLoginCookieName],
       sessionClient(request), value => { recovery = value; });
+    if(result.exportProject!==undefined) {
+      response.setHeader("Set-Cookie",platformLoginCookie("",secure));
+      await exportExpiredWorkspace(result.exportProject,response);
+      return true;
+    }
     response.setHeader("Set-Cookie", [
       createAuthCookie(result.token, Date.now(), { expiresAt: result.session.expiresAt, secure }),
       platformLoginCookie("", secure), managedSignOutCookie(false, secure),
@@ -51,6 +57,7 @@ export async function handlePlatformLogin(request: IncomingMessage, response: Se
     // If the browser does not keep the new session cookie, show a retry instead of starting SSO again.
     finish(response, "returned", result.projectId, recovery, result.bot);
   } catch (error) {
+    if(response.headersSent || response.destroyed){response.destroy();return true;}
     // An expired or mismatched return might belong to a different browser tab.
     if (!starting && !(error instanceof HostLoginError && error.result === "expired"))
       response.setHeader("Set-Cookie", platformLoginCookie("", secure));

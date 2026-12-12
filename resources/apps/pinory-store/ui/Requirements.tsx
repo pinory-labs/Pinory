@@ -33,8 +33,9 @@ export function Requirements({ value, onChange, disabled, theme }: { value: Publ
       {group(index, 'runtimes', [...new Set(['node', 'python', 'browser', ...env.runtimes])].map(id => [id, runtimeName(id, text)]), text('runtimes'))}
       </details>
     </div>)}
-    {(value.minPinoryVersion || value.minHostApiVersion) && <p className="identity">{[value.minPinoryVersion && 'Pinory ≥ ' + value.minPinoryVersion,
-      value.minHostApiVersion && text('hostApiVersion', { version: value.minHostApiVersion })].filter(Boolean).join(' · ')}</p>}
+    <div className="row">{(['minPinoryVersion', 'minHostApiVersion'] as const).map(key =>
+      <label key={key}>{text(key)}<input disabled={disabled} value={value[key] ?? ''} placeholder={text('optionalVersion')}
+        onChange={event => onChange({ ...value, [key]: event.currentTarget.value.trim() || undefined })} /></label>)}</div>
     {count > 16 && <p role="alert">{text('environmentLimit')}</p>}
     <button type="button" disabled={disabled || value.groups.length >= 16 || count >= 16} onClick={() => onChange({ ...value, groups: [...value.groups, emptyGroup()] })}>{text('addEnvironment')}</button>
   </section>;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Requirements } from './Requirements.tsx';
 import { allTargets, editRequirements, emptyGroup, releaseRequirements, type PublishDraft } from './release-targets.ts';
 import type { PackageListing, PackagePreview, PackageSource } from '../../../extension-runtime/service-contract.ts';
-import { ProductIcon } from './Media.tsx';
+import { ProductIcon, ProductMedia, type ProductImage } from './Media.tsx';
 import { useStoreText } from './store-language.tsx';
 
 export type MarketRequest = (body: Record<string, unknown>, signal?: AbortSignal) => Promise<any>;
@@ -15,10 +15,44 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
   const [selected, setSelected] = useState(''), [source, setSource] = useState(''), [version, setVersion] = useState(''), [notes, setNotes] = useState('');
   const [license, setLicense] = useState<NonNullable<PackageListing['licenseMode']>>('free');
   const [listingSummary, setListingSummary] = useState<string>(), [listingDescription, setListingDescription] = useState('');
+  const [sourceLocale,setSourceLocale] = useState('');
   const [draft, setDraft] = useState<PublishDraft>({ version: 1, groups: [emptyGroup()] }), [preview, setPreview] = useState<PackagePreview>(), [confirmed, setConfirmed] = useState(false);
   const requirements = releaseRequirements(draft);
   const [message, setMessage] = useState(''), [busy, setBusy] = useState(true), [releases, setReleases] = useState<any[]>([]);
   const [notice, setNotice] = useState<'submitted' | 'submissionCancelled'>();
+  const [shots,setShots]=useState<ProductImage[]>([]);
+  const [pending,setPending]=useState<string[]>([]);
+  const [mediaReady,setMediaReady]=useState(false);
+  const [mediaRevision,reloadMedia]=useState(0);
+  useEffect(()=>{
+    const controller=new AbortController();
+    setShots([]); setMediaReady(!selected);
+    if(selected) request({action:'listMedia',packageId:selected},controller.signal).then(({items})=>{
+      if(controller.signal.aborted)return;
+      setShots(items.filter((image:ProductImage)=>image.kind==='screenshot'));setMediaReady(true);
+    }).catch(error=>{if(!controller.signal.aborted)setMessage(error.message)});
+    return ()=>controller.abort();
+  },[selected,mediaRevision]);
+  const pickScreenshots=async(files: File[],signal:AbortSignal)=>{
+    if(files.length+pending.length+shots.length>6 || files.some(file=>!['image/png','image/jpeg','image/webp'].includes(file.type)||!file.size||file.size>2*1024*1024))
+      throw new Error(text('imageInvalid'));
+    const urls=await Promise.all(files.map(file=>new Promise<string>((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(String(reader.result));
+      reader.onerror=()=>reject(new Error(text('imageInvalid')));
+      reader.readAsDataURL(file);
+    })));
+    if(!signal.aborted)setPending(current=>[...current,...urls]);
+  };
+  const uploadShots=async(packageId:string,signal:AbortSignal)=>{
+    try {
+      for(const url of pending){
+        signal.throwIfAborted();
+        await request({action:'saveMedia',kind:'screenshot',packageId,contentBase64:url.split(',')[1]},signal);
+        setPending(current=>current.slice(1));
+      }
+    } finally {reloadMedia(v=>v+1);}
+  };
   const [submitting, setSubmitting] = useState(false);
   const operation = useRef<AbortController | undefined>(undefined);
   const item = items.find(p => p.id === selected);
@@ -31,7 +65,8 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
     setSelected(list.some(p => p.id === id) ? id : '');
   };
   const chooseSource = (value: string) => {
-    setSource(value); setPreview(undefined); setConfirmed(false); setMessage(''); setNotice(undefined); setNotes(''); setListingSummary(undefined); setListingDescription(''); setLicense('free');
+    setPending([]);
+    setSource(value); setPreview(undefined); setConfirmed(false); setMessage(''); setNotice(undefined); setNotes(''); setListingSummary(undefined); setListingDescription(''); setSourceLocale(''); setLicense('free');
     const candidate = installed.find(i => key(i) === value);
     if (candidate && !item) {
       const existing = listingFor(candidate);
@@ -61,23 +96,30 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
     return () => { operation.current?.abort(); operation.current = undefined; };
   }, []);
   useEffect(() => {
-    setReleases([]); if (!selected) return; const controller = new AbortController();
-    request({ action: 'releases', packageId: selected }, controller.signal).then(r => { if (!controller.signal.aborted) setReleases(r.items); }).catch(e => { if (!controller.signal.aborted) setMessage(e.message); });
-    return () => controller.abort();
-  }, [selected]);
+    setReleases([]);
+    if (!selected || !/^\d+\.\d+\.\d+(?:[-+].+)?$/.test(version)) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      request({ action: 'releases', packageId: selected, version }, controller.signal)
+        .then(r => { if (!controller.signal.aborted) setReleases(r.items); })
+        .catch(e => { if (!controller.signal.aborted) setMessage(e.message); });
+    }, 200);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [selected,version]);
   useEffect(() => {
     setPreview(undefined); setConfirmed(false); if (!source) return;
     if (!resource) return;
     const controller = new AbortController(); setVersion(resource.version ?? (lockedVersion ? '' : selected ? '' : '1.0.0'));
     request({ action: 'preview', extensionId: resource.id, kind: resource.kind, scope: resource.scope, workspaceThemeKey: resource.workspaceThemeKey }, controller.signal).then(r => {
       if (!controller.signal.aborted) { setPreview(r); setDraft(r.requirements ? editRequirements(r.requirements) : { version: 1,
-        groups: [{ ...emptyGroup(), targets: resource.kind === 'theme' ? allTargets : [] }], minPinoryVersion: r.versions?.pinory, minHostApiVersion: r.versions?.hostApi }); }
+        groups: [{ ...emptyGroup(), targets: resource.kind === 'theme' ? allTargets : [] }] }); }
     }).catch(e => { if (!controller.signal.aborted) setMessage(e.message); });
     return () => controller.abort();
   }, [source, installed]);
   const choosePackage = (id: string) => {
+    setPending([]);
     fillListing(id); setNotes(''); setMessage(''); setNotice(undefined); setPreview(undefined); setConfirmed(false);
-    setListingSummary(undefined); setListingDescription(''); setLicense('free');
+    setListingSummary(undefined); setListingDescription(''); setSourceLocale(''); setLicense('free');
     const found = items.find(p => p.id === id);
     const candidate = found?.extension_id ? installed.find(i => i.id === found.extension_id && i.kind === found.kind) : undefined;
     if (candidate && key(candidate) === source) { setConfirmed(false); setPreview(preview); }
@@ -87,7 +129,7 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
     if (!resource || !sourcePreview || !requirements) throw new Error(text('pickInstalled'));
     setSubmitting(true);
     try {
-      const result = await request({ action: 'publish', ...(item ? { packageId: item.id } : { listing: { summary: listingSummary ?? summaryFromSource, description: listingDescription, licenseMode: license } }),
+      const result = await request({ action: 'publish', ...(item ? { packageId: item.id } : { listing: { summary: listingSummary ?? summaryFromSource, description: listingDescription, sourceLocale:sourceLocale.trim()||undefined, licenseMode: license } }),
         kind: resource.kind, extensionId: resource.id, scope: resource.scope, workspaceThemeKey: resource.workspaceThemeKey, version, notes, requirements, redistributionConfirmed: confirmed }, signal);
       if (signal.aborted) return;
       setConfirmed(false); setNotice('submitted');
@@ -98,19 +140,44 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
           if (list.some(p => p.id === result.packageId)) fillListing(result.packageId, list);
         }).catch(() => {});
       }
+      if(pending.length) {
+        try { await uploadShots(item?.id ?? result.packageId,signal); }
+        catch { if(!signal.aborted)setMessage(text('imageFailed')); }
+      }
     } catch (e) {
       if (item && !signal.aborted) {
-        await request({ action: 'releases', packageId: item.id }, signal).then(r => { if (!signal.aborted) setReleases(r.items); }).catch(() => {});
+        await request({ action: 'releases', packageId: item.id, version }, signal).then(r => { if (!signal.aborted) setReleases(r.items); }).catch(() => {});
       }
       throw e;
     } finally { if (!signal.aborted) setSubmitting(false); }
   };
-  const submitted = releases.some(r => r.version === version && r.status !== 'draft');
+  const submitted = releases.some(r => r.version === version && r.status !== 'draft' && r.status !== 'rejected');
+  const rejected = releases.find(r => r.version === version && r.status === 'rejected');
   return <article className="publisher"><button onClick={close}>{text('backToStore')}</button><h1>{text('myReleases')}</h1>
     {message && <p role="alert" className="error">{message}</p>}
     {notice && <p role="status">{text(notice)}</p>}
     {!ready ? busy && <p role="status">{text('loadingRelease')}</p> : <>
       {items.length > 0 && <label>{text('myExtensions')}<select aria-label={text('myExtensions')} disabled={busy} value={selected} onChange={e => choosePackage(e.target.value)}><option value="">{text('publishLocal')}</option>{items.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>}
+      {(item || sourcePreview) && <fieldset className="screenshots" disabled={busy||!mediaReady}>
+        <legend>{text('screenshots')} · {shots.length+pending.length}/6</legend>
+        <div className="product-gallery">
+          {shots.map(shot=><div className="shot" key={shot.id}>
+            <ProductMedia item={shot} packageId={selected} request={request}/>
+            <button type="button" className="remove-shot" title={text('removeScreenshot')} aria-label={text('removeScreenshot')}
+              onClick={()=>void run(async signal=>{
+                await request({action:'removeMedia',packageId:selected,mediaId:shot.id},signal);
+                setShots(current=>current.filter(it=>it.id!==shot.id));
+              })}>×</button>
+          </div>)}
+          {pending.map((url,index)=><div key={index} className="shot"><img src={url} alt={text('screenshot')}/>
+            <button type="button" className="remove-shot" title={text('removeScreenshot')} aria-label={text('removeScreenshot')}
+              onClick={()=>setPending(current=>current.filter((_,i)=>i!==index))}>×</button></div>)}
+        </div>
+        {pending.length+shots.length<6 && <input type="file" multiple aria-label={text('screenshots')} accept="image/png,image/jpeg,image/webp"
+          onChange={e=>{const files=Array.from(e.currentTarget.files??[]);e.currentTarget.value='';void run(signal=>pickScreenshots(files,signal))}}/>}
+        <small>{text('imageLimits')}</small>
+        {selected && pending.length>0 && <button type="button" onClick={()=>void run(signal=>uploadShots(selected,signal))}>{text('saveScreenshots')}</button>}
+      </fieldset>}
       <form className="publish-form" onSubmit={e => { e.preventDefault(); void run(publish); }}>
         <label>{text('installedExtensions')}<select aria-label={text('installedExtensions')} disabled={busy} required value={source} onChange={e => chooseSource(e.target.value)}><option value="">{text('pickExtension')}</option>{installed.filter(i => !item || (item.kind === i.kind && (!item.extension_id || item.extension_id === i.id))).map(i => <option key={key(i)} value={key(i)}>{i.name} · {text(scopes[i.scope])}{i.workspaceThemeKey ? ` · ${i.version ?? i.workspaceThemeKey.slice(0, 8)}` : ''}</option>)}</select></label>
         {!source && installed.length === 0 && <p className="identity">{text('installBeforePublish')}</p>}
@@ -122,11 +189,13 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
         {!lockedVersion && <label>{text('version')}<input required disabled={busy} placeholder="1.0.0" value={version} onChange={e => setVersion(e.target.value)} /></label>}
         {lockedVersion && !version && <p className="error">{text('missingVersion')}</p>}
         {submitted && <small>{text('alreadySubmitted')}</small>}
+        {!submitted && rejected && <p role="status">{text('resubmission')} {rejected.review_note}</p>}
         {!item && <label>{text('summary')}<input disabled={busy} maxLength={200} placeholder={text('summaryHint')} value={listingSummary ?? summaryFromSource} onChange={e => setListingSummary(e.target.value)} /></label>}
         <Requirements value={draft} onChange={setDraft} disabled={busy} theme={resource?.kind === 'theme'} />
         <details className="publish-options"><summary>{text('moreOptions')} <span>{text(item ? 'releaseOptions' : 'listingOptions')}</span></summary>
           {!item && <><label>{text('licenseMode')}<select value={license === 'licensed' ? 'licensed' : 'free'} disabled={busy} onChange={e => setLicense(e.target.value as typeof license)}><option value="free">{text('freeToUse')}</option><option value="licensed">{text('licenseRequired')}</option></select></label>
           {license !== 'licensed' && <label><input type="checkbox" disabled={busy} checked={license === 'identity'} onChange={e => setLicense(e.target.checked ? 'identity' : 'free')}/>{text('verifyOnly')}</label>}
+          <label>{text('sourceLanguage')}<input disabled={busy} maxLength={35} value={sourceLocale} placeholder={text('autoLanguage')} onChange={e=>setSourceLocale(e.target.value)}/></label>
           <label>{text('description')}<textarea disabled={busy} maxLength={20000} value={listingDescription} onChange={e => setListingDescription(e.target.value)} /></label></>}
           <label>{text('releaseNotes')}<input disabled={busy} maxLength={10000} value={notes} onChange={e => setNotes(e.target.value)} /></label>
         </details>

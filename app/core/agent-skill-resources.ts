@@ -8,6 +8,7 @@ import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import { resourcesDir, resourceSettingsFile, resourceSkillsDir } from "./paths.ts";
 import { readJsonFile } from "./json-file.ts";
 import { canonicalPath, pathInside } from "./security/resources.ts";
+import { installedRequirements, installedVersionError } from "./platform/execution.ts";
 
 export function additionalAgentSkillPaths(resources: readonly ExtensionResource[], configured?: readonly string[]): string[] {
   return [...new Set([
@@ -30,7 +31,12 @@ export function agentSkillSelector(installed: readonly ExtensionResource[], pref
   const packages = installed.map(owner => ({ owner, root: canonicalPath(owner.path) }));
   return (skill: Skill, path = canonicalPath(skill.filePath)) => {
     const owner = packages.find(({ root }) => isSameOrInsideDirectory(root, path))?.owner;
-    const selected = agentAllowsCapability(preference, { extensionKind: owner?.kind, pluginId: owner?.manifest.id, skillName: skill.name });
+    let selected = agentAllowsCapability(preference, { extensionKind: owner?.kind, pluginId: owner?.manifest.id, skillName: skill.name });
+    // Bundled Skills inherit their owner. Only an independent package owns a separate contract.
+    if (selected && !owner) {
+      try { selected = !installedVersionError(installedRequirements(dirname(skill.filePath))); }
+      catch { selected = false; }
+    }
     return { owner, selected, id: owner ? `${owner.kind}:${owner.manifest.id}` : `skill:${skill.name}` };
   };
 }

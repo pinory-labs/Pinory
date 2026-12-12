@@ -134,8 +134,8 @@ export async function createPinoryResourceOptions(options: {
       boundary: buildExecutionBoundaryPrompt(options.cwd),
     })
   };
-  if (agent?.extensions.mode === "select") resourceOptions.skillsOverride = base => {
-    const select = agentSkillSelector(allExtensionResources, agent.extensions);
+  resourceOptions.skillsOverride = base => {
+    const select = agentSkillSelector(allExtensionResources, agent?.extensions);
     return { ...base, skills: base.skills.filter(skill => select(skill).selected) };
   };
 

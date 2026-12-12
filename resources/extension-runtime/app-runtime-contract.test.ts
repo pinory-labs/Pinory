@@ -12,13 +12,22 @@ test("runtime 1.1 accepts only declared Web capabilities and rejects ambiguous d
     contractVersion: "1.1", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport"], optionalCapabilities: ["wasm"],
   });
   for (const value of [
-    { contractVersion: "1.0" },
+    { contractVersion: "1.2" },
     { contractVersion: "1.1", requiredCapabilities: ["unknown"] },
     { contractVersion: "1.1", requiredCapabilities: ["wasm", "wasm"] },
     { contractVersion: "1.1", requiredCapabilities: ["wasm"], optionalCapabilities: ["wasm"] },
     { contractVersion: "1.1", optionalCapabilities: ["viewport", "viewport"] },
     { contractVersion: "1.1", unexpected: true },
   ]) assert.throws(() => parseAppRuntimeDeclaration(value, "demo"));
+});
+
+test("1.0 keeps the original client protocol without accepting 1.1 options", () => {
+  const legacy = { contractVersion: "1.0", requiredCapabilities: ["viewport", "pauseResume"] };
+  const runtime = parseAppRuntimeDeclaration(legacy, "legacy");
+  assert.deepEqual(runtime, { ...legacy, preferred: ["web"], minimum: "web", optionalCapabilities: [] });
+  for (const changes of [{ optionalCapabilities: [] }, { requiredCapabilities: ["wasm"] },
+    { requiredCapabilities: ["viewport", "viewport"] }, { preferred: ["native"] }, { contractVersion: "toString" }])
+    assert.throws(() => parseAppRuntimeDeclaration({ ...legacy, ...changes }, "legacy"));
 });
 
 test("runtime snapshots validate observed capabilities and report every required miss", () => {

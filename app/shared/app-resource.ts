@@ -1,4 +1,4 @@
-import type { AppRuntimeDeclaration } from "../../resources/extension-runtime/app-runtime-contract.ts";
+import { APP_RUNTIME_CONTRACT_VERSION, type AppRuntimeDeclaration } from "../../resources/extension-runtime/app-runtime-contract.ts";
 
 type ResourceCsp = { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
 const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
@@ -178,7 +178,7 @@ export function renderAppRuntimeProbe(baseUrl: string, metadata: { csp?: Resourc
     };
     const probe = async () => {
       await Promise.all(${JSON.stringify(requested)}.map(async name => { capabilities[name] = await probeCapability(name); }));
-      parent.postMessage({ type: 'pinory:runtime-probe', token: ${JSON.stringify(token)}, snapshot: { contractVersion: '1.1', adapter: 'web', capabilities } }, '*');
+      parent.postMessage({ type: 'pinory:runtime-probe', token: ${JSON.stringify(token)}, snapshot: { contractVersion: ${JSON.stringify(APP_RUNTIME_CONTRACT_VERSION)}, adapter: 'web', capabilities } }, '*');
     };
     void probe();
   })();</script></body></html>`;

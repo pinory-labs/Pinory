@@ -48,7 +48,7 @@ function appDefinitions(projectDir: string, globalAgentDir: string, resources: A
         globalEnabled, projectEnabled, globalConfigured: typeof global.enabled === "boolean", projectConfigured: typeof project.enabled === "boolean",
         hasBackgroundServices: Object.keys(manifest.projectServices).length > 0,
         ...readExtensionBackgroundState(projectDir, globalAgentDir, "apps", manifest.id, { global: globalSettings, project: projectSettings }),
-        enabled: projectEnabled, available: !error, error } satisfies AppDefinition;
+        enabled: projectEnabled, available: !error, error, compatibilityError: resource.compatibilityError } satisfies AppDefinition;
     });
   }).sort((a, b) => a.label.localeCompare(b.label));
 }
@@ -81,6 +81,7 @@ export function prepareAppSettings(projectDir: string, patches: AppSettingsPatch
   for (const patch of [...patches].sort((a, b) => Number(a.scope === "project") - Number(b.scope === "project"))) {
     if (!["project", "global"].includes(patch.scope)) throw new Error("Invalid App settings scope");
     const resource = findAppPackage(projectDir, appSegment(patch.packageId), globalAgentDir);
+    if (resource.compatibilityError && (patch.enabled || patch.backgroundEnabled)) throw new Error(resource.compatibilityError);
     if (resource.scope === "project" && patch.scope === "global") throw new Error("项目应用只能保存项目设置");
     if (patch.enabled !== undefined && typeof patch.enabled !== "boolean") throw new Error("Invalid App enabled state");
     if (patch.backgroundEnabled !== undefined && (typeof patch.backgroundEnabled !== "boolean" || !Object.keys(resource.manifest.projectServices).length)) throw new Error("App background entry is not declared");

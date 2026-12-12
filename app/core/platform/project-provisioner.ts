@@ -2,6 +2,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import { controlPlane } from "../control-plane/index.ts";
+import { restoreHosting } from "./hosting.ts";
 import { appHomeDir } from "../paths.ts";
 import { ensureProjectAgents } from "../project-agents.ts";
 import { pathsEqual } from "../path-utils.ts";
@@ -36,6 +37,7 @@ export const openingJobSchema = z
     template: z.literal("default-v1"),
     claimToken: z.uuid(),
     storageBytes: projectStorageBytes.optional(),
+    metered: z.literal(true).optional(),
   })
   .strict();
 export type OpeningJob = z.infer<typeof openingJobSchema>;
@@ -129,7 +131,9 @@ export class ManagedProjectProvisioner {
         plane.database.sql
           .prepare("INSERT INTO platform_openings(id,project_id) VALUES(?,?)")
           .run(job.id, job.projectId);
+      if(job.metered)plane.database.sql.prepare("INSERT OR IGNORE INTO project_hosting(project_id,deadline) VALUES(?,0)").run(job.projectId);
     });
+    if(job.metered)restoreHosting();
     ensureProjectAgents(target);
   }
 }

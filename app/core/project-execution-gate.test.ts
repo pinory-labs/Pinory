@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { beginProjectTransition, installAgentToolTaskGate, runProjectTask, transitionProjectContainer, waitForProjectPreparation } from "./project-execution-gate.ts";
+import { setProjectDeadline } from "./project-execution-gate.ts";
+
+test("hosting expiry blocks nested and queued work but remains renewable",async()=>{
+  const project="project-hosting-fixture";
+  await runProjectTask(project,async()=>{
+    setProjectDeadline(project,0);
+    await assert.rejects(runProjectTask(project,async()=>{}),/使用期/);
+  });
+  await assert.rejects(runProjectTask(project,async()=>{}),/使用期/);
+  setProjectDeadline(project,Date.now()+60000);
+  assert.equal(await runProjectTask(project,async()=>1),1);
+  const transition=beginProjectTransition(project);
+  const queued=runProjectTask(project,async()=>2);
+  setProjectDeadline(project,0);
+  transition.release();
+  await assert.rejects(queued,/使用期/);
+});
 
 const delay = () => new Promise(resolve => setImmediate(resolve));
 

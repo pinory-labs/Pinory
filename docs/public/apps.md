@@ -48,6 +48,8 @@ Here is a package manifest from the developer reference. Entry paths are package
 
 Build the UI before packaging. Verify that the installed artifact contains every entry, asset, lockfile and runtime dependency used in production. Choose the supported native or isolated targets accurately. See the [extension contract](extension-contract.md), [runtime requirements](runtime-environments.md) and [offline publishing guide](marketplace-offline-dependencies.md).
 
+Use `runtime.contractVersion: "1.1"` for new Web views. Existing `"1.0"` views retain their original protocol: only `viewport` and `pauseResume` may be required, `optionalCapabilities` is not a 1.0 field, and the host context has no capability snapshot. No manifest is rewritten. Views without a runtime declaration skip the runtime probe. Unknown protocols are rejected. Every declared view must pass the package check. See [upgrade checks](startup-runtime.md).
+
 ## Open the UI and read data
 
 For a static app page, use `uiSource: "entry"`. Connect the page to the host using the MCP Apps UI bridge. Waiting for that handshake supplies the page context and business HTTP base URL; it does not require an Agent tool connection. Bind input handlers before asynchronous reads, show pending state, and handle errors. A late response must not overwrite a newer draft. Keep credentials and model calls in the backend.

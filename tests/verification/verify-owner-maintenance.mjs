@@ -77,6 +77,12 @@ try { for(const [commercial,hasAddress] of [[false,false],[false,true],[true,fal
     await client.addBrowserSession(context);await page.goto(origin+'/?projectId=stable');
     await page.locator('.settings-nav summary').click();await page.locator('.settings-nav').getByRole('button',{name:'Account',exact:true}).click();
     const prefs=page.locator('.owner-account-settings');await prefs.waitFor();
+    const about = page.getByRole('region', { name: 'About Pinory' });
+    const { default: core } = await import('../../package.json', { with: { type: 'json' } });
+    assert.ok((await about.getByRole('heading').innerText()).includes(core.version));
+    assert.ok((await about.innerText()).includes('LiuXuan'));
+    assert.equal(await about.getByRole('link', { name: 'loyos@foxmail.com' }).getAttribute('href'), 'mailto:loyos@foxmail.com');
+    assert.equal(await about.getByRole('link', { name: 'pinory.org' }).getAttribute('href'), 'https://pinory.org/');
     const edit=prefs.getByRole('button',{name:'Edit sign-in name'});
     const editor=prefs.getByRole('form',{name:'Edit sign-in name'});
     const name=editor.getByLabel('New sign-in name');

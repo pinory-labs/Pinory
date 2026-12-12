@@ -35,6 +35,10 @@ export function ProductMedia({ item, packageId, request }: { item: ProductImage;
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [packageId, item.id]);
-  return url ? <img className={'product-image ' + item.kind} src={url} alt={text(item.kind === 'logo' ? 'productIcon' : 'screenshot')} />
+  return url ? <><button type="button" className="shot-expand" aria-label={text('expandScreenshot')}
+      onClick={e=>(e.currentTarget.nextElementSibling as HTMLDialogElement).showModal()}>
+      <img className={'product-image ' + item.kind} src={url} alt={text(item.kind === 'logo' ? 'productIcon' : 'screenshot')} /></button>
+      <dialog className="shot-full" onClick={e=>e.currentTarget.close()}><img src={url} alt={text('screenshot')} />
+        <button type="button" autoFocus aria-label={text('dismissImage')}>×</button></dialog></>
     : <span className="identity" role="status">{text(failed ? 'imageUnavailable' : 'loadingImage')}</span>;
 }

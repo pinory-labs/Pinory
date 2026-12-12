@@ -31,6 +31,7 @@ type Connection = {
   draining?: boolean;
 };
 type Flow = {
+  exportOnly?:boolean;
   state: string;
   nonce: string;
   verifier: string;
@@ -401,11 +402,12 @@ export class HostConnection {
       }
       : undefined;
   }
-  async beginLogin(projectId?: string, recovery?: boolean, bot?: string, requireFreshLogin = false) {
+  async beginLogin(projectId?: string, recovery?: boolean, bot?: string, requireFreshLogin = false,exportOnly=false) {
     const connection = this.summary();
     if (!connection) throw new Error("此 Pinory 尚未连接用户系统");
     if (projectId && !controlPlane().projects.find(projectId))
       throw new Error("系统不存在");
+    if(exportOnly && (!projectId || recovery || bot))throw new Error("无效的项目导出请求");
     for (const [id, flow] of this.flows)
       if (flow.expiresAt < Date.now()) this.flows.delete(id);
     if (this.flows.size >= 128) throw new Error("登录请求过多，请稍后重试");
@@ -414,6 +416,7 @@ export class HostConnection {
       nonce = oauth.randomNonce(),
       verifier = oauth.randomPKCECodeVerifier();
     this.flows.set(id, {
+      exportOnly,
       state,
       nonce,
       verifier,
@@ -425,7 +428,7 @@ export class HostConnection {
     const url = oauth.buildAuthorizationUrl(await this.configuration(), {
       redirect_uri: connection.baseUrl + "/platform/callback",
       ...(requireFreshLogin ? { prompt: "login" } : {}),
-      scope: loginScope,
+      scope: exportOnly?"openid systems:read":loginScope,
       resource: connection.resource,
       state,
       nonce,
@@ -460,6 +463,16 @@ export class HostConnection {
     );
     const claims = token.claims();
     if (!claims?.sub) throw new Error("账号服务未返回身份");
+    if(flow.exportOnly && flow.projectId) {
+      const endpoint=new URL(`/api/v1/systems/expired/${encodeURIComponent(flow.projectId)}/export`,connection.issuer);
+      const response=await fetch(endpoint,{headers:{authorization:`Bearer ${token.access_token}`},
+        redirect:"error",signal:AbortSignal.timeout(10000)});
+      if(!response.ok)throw new HostLoginError("not-assigned","项目不可导出");
+      const grant=z.object({project:z.uuid(),origin:z.url()}).parse(await readServiceJson(response));
+      if(grant.project!==flow.projectId || new URL(grant.origin).origin!==connection.baseUrl ||
+        this.summary()?.clientId!==connection.clientId)throw new Error("项目授权已改变");
+      return {exportProject:grant.project};
+    }
     const [assignments, username] = await Promise.all([
       this.assignments(token.access_token),
       loginDisplayName(config, token.access_token, claims.sub, claims),
@@ -529,6 +542,7 @@ export class HostConnection {
               project_ref: z.string(),
               base_url: z.url(),
               role: z.string(),
+              expired: z.boolean().optional(),
             }),
           )
           .max(500),
@@ -537,6 +551,7 @@ export class HostConnection {
     return data.items
       .filter(
         (p) =>
+          !p.expired &&
           new URL(p.base_url).origin === connection.baseUrl &&
           controlPlane()
             .database.sql.prepare("SELECT 1 FROM projects WHERE id=?")

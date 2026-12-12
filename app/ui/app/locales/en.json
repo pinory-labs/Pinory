@@ -552,6 +552,8 @@
     "accountSignedOut": "Signed out on that device.",
     "newPasswordsDoNotMatch": "The new passwords do not match.",
     "accountSettingsRegion": "Account settings",
+    "aboutPinory": "About Pinory",
+    "pinoryAuthor": "Author: {name}",
     "accountDetails": "Account details",
     "signInAccount": "Sign-in account",
     "usernameLabel": "Username",

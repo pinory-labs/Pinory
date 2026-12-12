@@ -45,11 +45,11 @@ const server = createServer(async (request, response) => {
 });
 server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
 try {
-  await buildAppUis();
+  if (!process.argv.includes("--runtime-contract-only")) await buildAppUis();
   await buildHost({ configFile: false, plugins: hostUiPlugins(), build: { outDir: join(root, "host"), emptyOutDir: true,
     rollupOptions: { input: join(workspace, "tests/fixtures/app-host-react.tsx"), output: { entryFileNames: "host.js", assetFileNames: "host.[ext]" } } }, logLevel: "warn" });
   const ui = await buildUi({ entryPoints: [join(workspace, "tests/fixtures/app-capabilities.ts")], bundle: true, format: "esm", platform: "browser", target: "es2022", write: false, logLevel: "silent" });
-  for (const mode of ["no-tools", "tools", "broken", "required-storage", "theme"]) {
+  for (const mode of ["no-tools", "tools", "broken", "required-storage", "theme", "legacy"]) {
     const id = "capability-" + mode, directory = join(project, ".pi/apps", id);
     mkdirSync(join(directory, "ui"), { recursive: true });
     writeFileSync(join(directory, "app.json"), JSON.stringify({ id, name: id,
@@ -57,7 +57,9 @@ try {
       apps: [{ id: "main", label: id, entry: "ui/index.html", instanceScope: "project", server: "main", resourceUri: `ui://${id}/main.html`,
         ...(mode === "theme" ? { hostCapabilities: { optional: ["theme"] } } : {}),
         acceptsFiles: true,
-        ...(mode === "no-tools" ? {} : { runtime: mode === "required-storage"
+        ...(mode === "no-tools" ? {} : { runtime: mode === "legacy"
+          ? { contractVersion: "1.0", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport", "pauseResume"] }
+          : mode === "required-storage"
           ? { contractVersion: "1.1", preferred: ["web"], minimum: "web", requiredCapabilities: ["persistentBrowserStorage"], optionalCapabilities: [] }
           : { contractVersion: "1.1", preferred: ["web"], minimum: "web", requiredCapabilities: ["viewport", "pauseResume"], optionalCapabilities: mode === "tools" ? ["wasm", "dedicatedWorker", "persistentBrowserStorage", "crossOriginIsolated"] : [] } }) }] }));
     writeFileSync(join(directory, "ui/index.html"), `<html><head><script>document.documentElement.dataset.appResourceExecuted='true'</script><script type="module" src="./client.js"></script></head><body data-mode="${mode}"></body></html>`);
@@ -163,6 +165,21 @@ export function handleMcp(request,context) {
   assert.equal(activeUpdate.styles, undefined, "active state changes do not resend the unchanged theme palette");
   await page.evaluate(id => window.fixture.close(id), themed.instanceId);
   console.log("PASS theme is opt-in, limited to the documented semantic token set, updates on palette changes, and is omitted from unrelated context changes");
+
+  const legacy = await open("legacy");
+  const legacyBody = frame("legacy").locator("body");
+  await frame("legacy").getByText("Backend read: ok").waitFor();
+  const legacyEvent = type => legacyBody.evaluate((_, t) => window.capabilityApp.lifecycle().some(event => event.type === t), type);
+  await waitFor(() => legacyEvent("ready"));
+  const legacyRuntime = await legacyBody.evaluate(() => window.capabilityApp.hostContext().pinory.runtime);
+  assert.equal(legacyRuntime.contractVersion, "1.0");
+  assert.equal(Object.hasOwn(legacyRuntime, "snapshot"), false);
+  await page.evaluate(id => window.fixture.setActive(id, false), legacy.instanceId);
+  await waitFor(() => legacyEvent("pause"));
+  await page.evaluate(id => window.fixture.setActive(id, true), legacy.instanceId);
+  await waitFor(() => legacyEvent("resume"));
+  await page.evaluate(id => window.fixture.close(id), legacy.instanceId);
+  console.log("PASS A 1.0 App receives the legacy context, pauses, resumes and closes");
 
   const denied = await open("required-storage");
   const deniedHost = page.locator(".app-host").filter({ has: page.locator('iframe[title="capability-required-storage"]') });

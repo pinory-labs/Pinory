@@ -1,21 +1,24 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { assessExecution, distributionManifest, type ExecutionRequirements, type ExecutionTarget } from '../../../resources/extension-runtime/package-contract.ts';
+import { assessExecution, assessHostVersions, distributionManifest, type ExecutionRequirements, type ExecutionTarget } from '../../../resources/extension-runtime/package-contract.ts';
 import { readProjectSecuritySettings } from '../project-store.ts';
 import { runtimeDir } from '../paths.ts';
-import packageInfo from '../../../package.json' with { type: 'json' };
-import { PINORY_HOST_API_VERSION } from '../../../resources/extension-runtime/host-api-contract.ts';
+import { coreProfile } from '../../shared/core-profile.ts';
 import { resolveRuntimeInstallation, resolveSystemChromium } from '../../../resources/extension-runtime/runtime-environment.mjs';
 
 const browserImageLabel = 'io.pinory.runtime.browser';
 type ImageFacts = { architecture?: string; browser: boolean };
 let image: { key: string; until: number; task?: Promise<ImageFacts | undefined> } | undefined;
-const pinoryVersion = packageInfo.version;
+export function installedVersionError(requirements?: ExecutionRequirements) {
+  if (!requirements) return;
+  const result = assessHostVersions(requirements, coreProfile);
+  return result.status === 'compatible' ? undefined : result.reasons.join('；');
+}
 
 export function projectExecutionTarget(projectDir: string): ExecutionTarget {
   const mode = readProjectSecuritySettings(projectDir).executionMode;
   return { mode, platform: mode === 'project-isolated' ? 'linux' : process.platform,
-    pinoryVersion, hostApiVersion: PINORY_HOST_API_VERSION,
+    pinoryVersion: coreProfile.pinoryVersion, hostApiVersion: coreProfile.hostApiVersion,
     architecture: mode === 'host-unrestricted' ? process.arch : undefined,
     capabilities: mode === 'host-unrestricted' ? ['host-filesystem'] : [], runtimes: ['node',
       ...(mode === 'host-unrestricted' && resolveRuntimeInstallation(runtimeDir, 'python', process.platform, process.arch) ? ['python'] : [])], known: true };
