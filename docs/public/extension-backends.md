@@ -39,7 +39,7 @@ Read `PINORY_HOST_URL`, `PINORY_HOST_TOKEN`, `PINORY_PACKAGE_DIR` and `PINORY_DA
 | Method | Arguments and behavior |
 | --- | --- |
 | `runtime.context` | `{}`. Returns trusted project, Agent and session identifiers when available. |
-| `services.list` | `{awaitDelegations?,retryDelegations?}`. Discover available marketplace sources; does not expose account credentials. |
+| `services.list` | `{awaitDelegations?,retryDelegations?,refresh?,withStatus?}`. Returns marketplace sources without credentials. `withStatus: true` returns `{items,connected}` instead of an array. `refresh: true` revalidates the account directory on manual refresh. |
 | `services.request` | `{sourceId,scope,path,method?,body?}`. Request an endpoint of a discovered marketplace with a target-scoped credential. |
 | `services.packages` | `installed`, `compatibility`, `preview`, `install` or `publish`. See [accounts and marketplaces](service-accounts.md). |
 | `services.authorization` | `{sourceId,action,delivery?}` for the calling extension’s own product. Use `inspect` to check eligibility, `acquire` to start or renew protected work, `release` when done, `context` to link a merchant identity, and `activate` or `deactivate` for a device license. `inspect` and `acquire` accept `delivery: "online"` or `"offline"`. |

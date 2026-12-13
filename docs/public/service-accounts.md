@@ -2,11 +2,15 @@
 
 **English** · [简体中文](service-accounts.zh-CN.md)
 
+Linking an account does not register a marketplace. If your account is connected but no marketplaces appear, ask the account administrator to check that a marketplace connection is verified and active. Then select **Refresh** in the Extension Store to check again immediately. You do not need to unlink the account.
+
 In the Extension Store, **Works in this series** links the original and all visible adaptations. An adaptation can be based on another adaptation; its detail page identifies the exact source release. Each work has its own installation, releases and license. Opening a related work does not install it or replace the original.
 
 Filter by tag, access, runtime and saved items together. Favorites follow your marketplace account between the website and the Extension Store. You can rate free products without downloading them; licensed products require an active qualifying license. Authors cannot rate their own products. Comments appear only when the store enables them. Download and installation rankings count distinct accounts reporting a completed transfer or installation; repeated installs by one account do not increase the rank.
 
 Package downloads start from the marketplace and can also receive verified chunks from other Pinory hosts. Downloading works without uploading. Only marketplace archives are shared. The host keeps its cache outside projects, checks access before installation even on a cache hit, and rechecks partial downloads when you retry. The local administrator can disable uploads or limit retained cache size. A zero limit still allows temporary space for an installation.
+
+The cache limit is not a minimum free-space requirement. Pinory checks the bytes still missing after verification against space available on the host cache drive, accounting for other downloads. If space is short, free space on the host or wait for other downloads to finish and retry. Unpacking and installation also need space in the host temporary directory and the installation destination.
 
 Each marketplace accepts one account system. An account system can connect to several marketplaces; each has its own catalog. Sign in with the account shown for that store to download free packages. An extension may identify its users at runtime without changing the download requirements.
 

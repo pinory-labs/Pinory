@@ -24,6 +24,7 @@ test("model test uses the selected Chat Completions API and probes strict tools"
   assert.equal(requestUrl, "https://models.example.test/v1/chat/completions");
   assert.equal(requestBody.model, "test-model");
   assert.equal(requestBody.stream, true);
+  assert.equal(requestBody.max_tokens ?? requestBody.max_completion_tokens, 512);
   const tools = requestBody.tools as Array<{ function?: { name?: string; strict?: boolean } }>;
   assert.equal(tools[0]?.function?.name, "pinory_model_test");
   assert.equal(tools[0]?.function?.strict, true);
@@ -116,6 +117,23 @@ test('an accepted request without a valid tool call does not pass a tool test', 
   });
 });
 
+test('Google tool probes allow reasoning before the call and distinguish truncation from missing arguments', async () => {
+  let requests = 0;
+  await withFetch(async (input, init) => {
+    requests++;
+    const body = await new Request(input, init).json();
+    assert.equal(body.generationConfig.maxOutputTokens, 512);
+    assert.equal(body.tools[0].functionDeclarations[0].name, 'pinory_model_test');
+    const chunk = { candidates: [{ content: { role: 'model', parts: [] }, finishReason: 'MAX_TOKENS' }] };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  }, async () => {
+    const result = await testProviderModel(createInput({ api: 'google-generative-ai', testKind: 'tools' }));
+    assert.equal(result.ok, false);
+    assert.match(result.message, /截断.*512.*无法判断/);
+    assert.equal(requests, 1);
+  });
+});
+
 test('generation testing remains separate from strict tool configuration', async () => {
   let body: Record<string, unknown> = {};
   await withFetch(async (input, init) => {
@@ -126,6 +144,7 @@ test('generation testing remains separate from strict tool configuration', async
     assert.equal(result.ok, true);
     assert.equal(result.testKind, 'generation');
     assert.equal(body.tools, undefined);
+    assert.equal(body.max_tokens ?? body.max_completion_tokens, 8);
   });
 });
 

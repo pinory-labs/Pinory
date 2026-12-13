@@ -43,7 +43,7 @@ export type PinoryHostApi = {
     services: {
         authorization: (input: import('./service-contract.ts').ProductAuthorization) => Promise<unknown>;
         packages: (input: import('./service-contract.ts').PackageOperation) => Promise<unknown>;
-        list: (options?: import('./service-contract.ts').ServiceListOptions) => Promise<import('./service-contract.ts').ConnectedService[]>;
+        list: <T extends import('./service-contract.ts').ServiceListOptions = {}>(options?: T) => Promise<import('./service-contract.ts').ServiceListResult<T>>;
         request: (input: import('./service-contract.ts').ServiceRequest) => Promise<unknown>;
     };
     runtime: {

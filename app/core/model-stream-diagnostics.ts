@@ -27,6 +27,34 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let writing = Promise.resolve();
 let flushing = false;
 
+const coreToolNames = ["read", "bash", "edit", "write"];
+
+/** Inspect only bounded, already serialized SDK requests. Never consume a stream or retain the body. */
+export function summarizeHttpTools(body: unknown) {
+  if (typeof body !== "string" || body.length > 2 * 1024 * 1024) return;
+  let request: unknown;
+  try { request = JSON.parse(body); } catch { return; }
+  if (!isRecord(request) || !(Array.isArray(request.contents) || Array.isArray(request.messages)
+    || Array.isArray(request.input) || typeof request.input === "string")) return;
+  if (request.tools !== undefined && !Array.isArray(request.tools)) return;
+  const names = new Set<string>();
+  for (const tool of request.tools ?? []) {
+    if (!isRecord(tool)) continue;
+    const declarations = tool.functionDeclarations ?? tool.function_declarations;
+    if (Array.isArray(declarations)) {
+      for (const fn of declarations) if (isRecord(fn) && typeof fn.name === "string") names.add(fn.name);
+    } else if (tool.type === "function" || "input_schema" in tool) {
+      const fn = isRecord(tool.function) ? tool.function : tool;
+      if (typeof fn.name === "string") names.add(fn.name);
+    }
+  }
+  const config = isRecord(request.toolConfig) ? request.toolConfig.functionCallingConfig : undefined;
+  const choice = request.tool_choice;
+  const disabled = choice === "none" || (isRecord(choice) && choice.type === "none")
+    || (isRecord(config) && config.mode === "NONE");
+  return { count: names.size, core: coreToolNames.filter(name => names.has(name)), disabled };
+}
+
 /** One bounded record per request; no payload, credentials or generated text. */
 export function createRequestTimeline(model: Model<string>, sessionId?: string) {
   const started = Date.now(), requestId = randomUUID();
@@ -35,6 +63,7 @@ export function createRequestTimeline(model: Model<string>, sessionId?: string) 
   let toolArgumentDeltaEvents = 0, emptyToolArgumentDeltas = 0, toolArgumentChars = 0;
   let lastProviderEventType: string | undefined, lastNormalizedEventType: string | undefined;
   let status: number | undefined, finished = false;
+  let httpTools: ReturnType<typeof summarizeHttpTools>;
   const mark = (stage: string) => {
     if (stage in timing) return;
     timing[stage] = Date.now() - started;
@@ -47,6 +76,7 @@ export function createRequestTimeline(model: Model<string>, sessionId?: string) 
     finished = true; mark("finished");
     recordModelStreamDiagnostic({ type: "request_timeline", requestId, sessionId,
       model: { api: model.api, provider: model.provider, id: model.id }, timing, status, providerEvents, normalizedEvents,
+      ...(httpTools ? { httpTools } : {}),
       ...(firstProviderEventType ? { firstProviderEventType } : {}), outcome,
       ...(lastProviderEventType ? { lastProviderEventType } : {}),
       ...(toolArgumentDeltaEvents ? { toolArgumentDeltaEvents, emptyToolArgumentDeltas, toolArgumentChars } : {}),
@@ -55,6 +85,10 @@ export function createRequestTimeline(model: Model<string>, sessionId?: string) 
   };
   return {
     payload: () => mark("payload_ready"),
+    httpResponse: (code: number, tools: ReturnType<typeof summarizeHttpTools>) => {
+      status = code;
+      httpTools = tools;
+    },
     response: (response: ProviderResponse) => { status = response.status; mark("response_headers"); },
     provider: (event?: unknown) => {
       providerEvents++;

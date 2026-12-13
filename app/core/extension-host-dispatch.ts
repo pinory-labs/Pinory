@@ -4,9 +4,14 @@ import type { PinoryHostApi } from "./extension-host-api.ts";
  * Authorization always lives in PinoryHostApi, never in a transport registry. */
 type Handler=(api:PinoryHostApi,value:any)=>unknown;
 const methods:Record<string,Handler>={
-  "services.list": (api, value) => value?.awaitDelegations === true
-    ? api.services.list({ awaitDelegations: true, retryDelegations: value.retryDelegations === true })
-    : api.services.list(),
+  "services.list": (api, value) => {
+    const options = {
+      ...(value?.awaitDelegations === true && { awaitDelegations: true, retryDelegations: value.retryDelegations === true }),
+      ...(value?.refresh === true && { refresh: true }),
+      ...(value?.withStatus === true && { withStatus: true }),
+    };
+    return Object.keys(options).length ? api.services.list(options) : api.services.list();
+  },
   "services.authorization": (api, value) => api.services.authorization(value),
   "services.packages": (api, value) => api.services.packages(value),
   "services.request": (api, value) => api.services.request(value),

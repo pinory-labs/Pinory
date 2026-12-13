@@ -1,8 +1,9 @@
 import {createHash} from 'node:crypto';
 import {createReadStream,mkdirSync} from 'node:fs';
-import {open,rename,rm,statfs,stat} from 'node:fs/promises';
+import {open,rename,rm,statfs} from 'node:fs/promises';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {DownloadSpaceError} from './package-space.ts';
 export const chunkSize=1048576;
 const day=86400000,sha=(b:Buffer)=>createHash('sha256').update(b).digest('hex');
 export type Artifact={digest:string;size:number;chunks?:string[]};
@@ -59,25 +60,51 @@ export class MarketCache {
     let abort!:()=>void;const cancelled=new Promise<never>((_,reject)=>{abort=()=>reject(signal.reason);signal.addEventListener('abort',abort,{once:true});});
     try{await Promise.race([job.promise,cancelled]);signal.throwIfAborted();return await install(file);}finally{signal.removeEventListener('abort',abort);if(!--job.users){job.controller.abort();try{await job.promise;}catch{}if(!job.users&&this.active.get(k)===job){this.active.delete(k);await this.prune();}}}
   }
+  private async freeBytes(){
+    const {bavail,bsize}=await statfs(this.root);
+    return bavail*bsize;
+  }
+  private async reserve(a:Artifact,received:number,signal:AbortSignal){
+    const remaining=a.size-received;
+    await this.exclusive(async()=>{
+      // Capacity controls retention, not free disk space. Count only outstanding writes.
+      const reserved=[...this.reservations.values()].reduce((n,v)=>n+v,0);
+      const available=remaining ? Math.max(0,await this.freeBytes()-reserved) : 0;
+      signal.throwIfAborted();
+      if(remaining>available)throw new DownloadSpaceError(remaining,available);
+      this.db.prepare('INSERT OR REPLACE INTO objects VALUES(?,?,0,?)').run(a.digest,received,Date.now());
+      this.reservations.set(a.digest,remaining);
+    });
+  }
   private async prepare(a:Artifact,fill:(from:number,to:number,s:AbortSignal)=>Promise<AsyncIterable<Uint8Array>>,signal:AbortSignal,peers?:PeerSource){
     const k=a.digest,target=this.path(k),partial=this.path(k,true);let row=this.db.prepare('SELECT * FROM objects WHERE digest=?').get(k);
     if(row?.complete){const h=createHash('sha256');try{for await(const b of createReadStream(target,{signal}))h.update(b);if(h.digest('hex')===k){this.db.prepare('UPDATE objects SET touched=? WHERE digest=?').run(Date.now(),k);return;}}catch(e){signal.throwIfAborted();}await this.drop(k);row=undefined;}
-    await this.prune(Math.max(0,a.size-Number(row?.size??0)),k);
-    await this.exclusive(async()=>{
-      const s=await statfs(this.root);
-      const reserved=[...this.reservations.values()].reduce((n,v)=>n+v,0);
-      if(s.bavail*s.bsize-reserved-a.size<2**31)throw Error('Insufficient free space for download');
-      this.db.prepare('INSERT OR REPLACE INTO objects VALUES(?,0,0,?)').run(k,Date.now());
-      this.reservations.set(k,a.size);
-    });
+    const existing=a.chunks ? await open(partial,'r+').catch(error=>{
+      if(error.code!=='ENOENT')throw error;
+      return undefined;
+    }) : undefined;
+    let handle=existing;
     try {
-    const f=await open(partial,(await stat(partial).catch(()=>null))?'r+':'w+',0o600);try{
-      const parts=Math.ceil(a.size/chunkSize),missing:number[]=[];const len=(i:number)=>Math.min(chunkSize,a.size-i*chunkSize);const previous=(await f.stat()).size;
+      const parts=Math.ceil(a.size/chunkSize),missing:number[]=[];const len=(i:number)=>Math.min(chunkSize,a.size-i*chunkSize);
+      const previous=existing ? (await existing.stat()).size : 0;
       let received=0;
+      // A sparse or damaged partial archive cannot be credited by file length alone.
+      for(let i=0;i<parts;i++){
+        signal.throwIfAborted();
+        if(existing && a.chunks && previous>=i*chunkSize+len(i)){
+          const b=Buffer.alloc(len(i));
+          if((await existing.read(b,0,b.length,i*chunkSize)).bytesRead===b.length && sha(b)===a.chunks[i]){
+            received+=b.length;
+            continue;
+          }
+        }
+        missing.push(i);
+      }
+      await this.prune(Math.max(0,a.size-Number(row?.size??0)),k);
+      await this.reserve(a,received,signal);
+      const f=handle??=await open(partial,'w+',0o600);
       const progress=this.db.prepare('UPDATE objects SET size=? WHERE digest=?');
       const record=(n:number)=>{received+=n;progress.run(received,k);this.reservations.set(k,a.size-received);};
-      for(let i=0;i<parts;i++){signal.throwIfAborted();if(a.chunks && previous>=(i*chunkSize+len(i))){const b=Buffer.alloc(len(i));if((await f.read(b,0,b.length,i*chunkSize)).bytesRead===b.length&&sha(b)===a.chunks[i]){received+=len(i);continue;}}missing.push(i);}
-      record(0);
       const write=async(i:number,b:Buffer)=>{if(b.length!==len(i)||a.chunks&&sha(b)!==a.chunks[i])throw Error('Invalid marketplace chunk');for(let at=0;at<b.length;){const {bytesWritten}=await f.write(b,at,b.length-at,i*chunkSize+at);if(!bytesWritten)throw Error('Short archive write');at+=bytesWritten;}record(b.length);};
       const origin=async(first:number,last:number)=>{const bytes=await fill(first*chunkSize,last*chunkSize+len(last)-1,signal);let i=first,b=Buffer.alloc(len(i)),used=0;for await(const raw of bytes){signal.throwIfAborted();for(let at=0;at<raw.length;){if(i>last)throw Error('Oversize archive stream');const n=Math.min(raw.length-at,b.length-used);b.set(raw.subarray(at,at+n),used);at+=n;used+=n;if(used===b.length){await write(i,b);i++;used=0;if(i<=last)b=Buffer.alloc(len(i));}}}if(i!==last+1)throw Error('Incomplete marketplace download');};
       // The origin never waits for discovery. Peers claim the opposite end of the queue.
@@ -94,8 +121,8 @@ export class MarketCache {
         await origin(i,j);
       }}finally{const done=await Promise.allSettled(workers);for(const r of done)if(r.status==='rejected')throw r.reason;}
       retry.sort((x,y)=>x-y);while(retry.length){const i=retry.shift()!;let j=i;while(retry[0]===j+1)j=retry.shift()!;await origin(i,j);}
-      await f.truncate(a.size);await f.sync();}finally{await f.close();}
+      await f.truncate(a.size);await f.sync();
+    } finally {this.reservations.delete(k);await handle?.close();}
     const h=createHash('sha256');for await(const b of createReadStream(partial,{signal}))h.update(b);if(h.digest('hex')!==k){await this.drop(k);throw Error('Invalid archive digest');}await rename(partial,target);this.db.prepare('UPDATE objects SET complete=1,touched=? WHERE digest=?').run(Date.now(),k);
-    } finally {this.reservations.delete(k);}
   }
 }

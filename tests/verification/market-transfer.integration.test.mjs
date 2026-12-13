@@ -9,6 +9,7 @@ import test from 'node:test';
 import testnet from 'hyperdht/testnet.js';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { chunkSize, MarketCache } from '../../app/core/platform/market-cache.ts';
+import { DownloadSpaceError, installStorageError } from '../../app/core/platform/package-space.ts';
 import { MarketPeers } from '../../app/core/platform/market-peers.ts';
 test('changing host authority drops old leases and suspends personal cache settings',async()=>{
   const {root,remove}=await scratch();let scope='personal';const cache=new MarketCache(root,()=>scope);
@@ -48,6 +49,49 @@ async function scratch() {
   }};
 }
 const install = expected => async file => assert.equal(hash(await readFile(file)), expected);
+
+test('downloads need only the missing bytes, not the cache limit or a free-space floor', async t => {
+  const {root,remove}=await scratch(),cache=new MarketCache(root),{artifact,bytes}=fixture(1);
+  t.after(async()=>{await cache.close();await remove();});
+  let free=artifact.size-1,requests=0;
+  t.mock.method(cache,'freeBytes',async()=>free);
+  const run=()=>cache.use(artifact,AbortSignal.timeout(5000),async()=>{requests++;return [bytes];},install(artifact.digest));
+  await assert.rejects(run(),error=>{
+    assert.ok(error instanceof DownloadSpaceError);
+    assert.match(installStorageError(error,'zh-CN').message,/需要 137 B.*可用 136 B.*再腾出 1 B/);
+    assert.match(installStorageError(error,'en').message,/137 B.*136 B.*Free 1 B/);
+    return true;
+  });
+  assert.equal(requests,0);
+  assert.equal(cache.settings().used,0);
+  free=artifact.size;
+  await run();
+  free=0;
+  await run();
+  assert.equal(requests,1,'a verified cache hit needs no new reservation');
+});
+
+test('a transfer cannot use bytes already reserved by another download', async t=>{
+  const {root,remove}=await scratch(),cache=new MarketCache(root),a=fixture(1),b=fixture(1);
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(async()=>{release.resolve();await cache.close();await remove();});
+  t.mock.method(cache,'freeBytes',async()=>a.artifact.size);
+  const first=cache.use(a.artifact,AbortSignal.timeout(5000),async()=>{
+    started.resolve();await release.promise;return [a.bytes];
+  },install(a.artifact.digest));
+  await Promise.race([first,started.promise]);
+  const second=()=>cache.use(b.artifact,AbortSignal.timeout(5000),async()=>[b.bytes],install(b.artifact.digest));
+  await assert.rejects(second(),{available:0,required:b.artifact.size});
+  release.resolve();await first;
+  await second();
+});
+
+test('installation distinguishes disk exhaustion, quota and unrelated errors',()=>{
+  assert.match(installStorageError({code:'ENOSPC'},'zh-CN').message,/磁盘空间不足/);
+  assert.match(installStorageError({code:'ERR_SQLITE_ERROR',errcode:13},'en').message,/disk filled up/);
+  assert.match(installStorageError({code:'EDQUOT'},'zh-CN').message,/配额/);
+  assert.equal(installStorageError({code:'EACCES',errcode:13},'en'),undefined);
+});
 
 test('two independent hosts supply authenticated chunks to a download-only host', {timeout:45000}, async t => {
   const {root,remove} = await scratch(), network = await testnet(3);
@@ -122,6 +166,12 @@ test('no peers: one origin range; interrupted transfer reopens and repairs only 
   assert.equal(cache.settings().used,2*chunkSize,'interrupted downloads count only received chunks');
   cache.db.close(); cache=new MarketCache(root);calls.length=0;
   assert.equal(cache.settings().used,2*chunkSize);
+  let free=bytes.length-2*chunkSize-1;
+  t.mock.method(cache,'freeBytes',async()=>free);
+  await assert.rejects(cache.use(artifact,AbortSignal.timeout(5000),async()=>assert.fail('must not download'),
+    install(artifact.digest)),{required:bytes.length-2*chunkSize,available:free});
+  assert.equal(cache.settings().used,2*chunkSize);
+  free++;
   const corrupt=[];
   await cache.use(artifact,new AbortController().signal,async(a,b)=>{calls.push([a,b]);return [bytes.subarray(a,b+1)];},install(artifact.digest),{
     available:()=>true,read:async i=>{corrupt.push(i);return Buffer.alloc(Math.min(chunkSize,bytes.length-i*chunkSize));}

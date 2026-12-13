@@ -35,6 +35,7 @@ const messages = {
   catalogFailed: ['未能加载商品目录', 'Could not load the catalog'],
   catalogConnectionHint: ['暂时连不上商城。请稍后重试；如果仍然失败，请联系商城管理员。', 'The marketplace could not be reached. Try again, or contact the marketplace administrator if the problem persists.'],
   noSources: ['暂无可用商城', 'No marketplaces available'],
+  connectedNoSources: ['账号已连接，但账号系统没有提供可用的商城。请联系管理员检查商城连接，确认后刷新。', 'Your account is connected, but its provider lists no available marketplaces. Ask the administrator to check the marketplace connection, then refresh.'],
   noSourcesHint: ['连接账号系统后，这里会显示该账号可访问的商城。', 'Connect an account service to see the marketplaces available to that account.'],
   connectHint: ['本机账号可在「设置 → 账户 → 账号系统」连接；企业账号由管理员配置商城来源。', 'Link a local account under Settings → Account → Account service. Administrators manage marketplace connections for organization accounts.'],
   app: ['应用', 'Apps'], plugin: ['插件', 'Plugins'], skill: ['Skill', 'Skills'], theme: ['主题', 'Themes'], bot: ['Bot', 'Bots'],

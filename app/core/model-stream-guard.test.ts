@@ -24,6 +24,7 @@ import {
 } from "./model-stream-guard.ts";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { streamSimple as streamOpenAICompletions } from "@earendil-works/pi-ai/api/openai-completions";
+import { streamSimple as streamGoogle } from "@earendil-works/pi-ai/api/google-generative-ai";
 import { flushModelStreamDiagnostics } from "./model-stream-diagnostics.ts";
 import { onSessionRuntimeEvent } from "./session-events.ts";
 import { hostStateDir } from "./paths.ts";
@@ -75,6 +76,43 @@ test("request diagnostics forward native callbacks and persist timing and usage 
 });
 
 const context = normalizeContext({ messages: [] });
+
+test("Google HTTP diagnostics reflect the final SDK request without changing transport or logging custom names", async () => {
+  const sessionId = crypto.randomUUID(), secret = `private_${crypto.randomUUID().replaceAll("-", "")}`;
+  const model = { ...completionsModel(), api: "google-generative-ai" as const, id: "gemini-test" };
+  const requestContext = normalizeContext({
+    messages: [{ role: "user", content: secret, timestamp: 1 }],
+    tools: ["read", "bash", "edit", "write", secret].map(name => ({
+      name, description: secret, parameters: { type: "object" as const, properties: {} }
+    }))
+  });
+  const bodies: string[] = [];
+  const options = { apiKey: secret, sessionId, fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(String(init?.body));
+    const chunk = { candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }] };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\n`, { headers: { "content-type": "text/event-stream" } });
+  } };
+  let requestId: unknown;
+  const unsubscribe = onSessionRuntimeEvent(event => {
+    if (event.sessionId === sessionId) requestId = event.event.requestId;
+  });
+  try {
+    await streamGoogle(model, requestContext, options).result();
+    const guarded = createModelStreamGuard((model, context, options) => streamGoogle(model as Model<"google-generative-ai">, context, options));
+    const result = await (await guarded(model, requestContext, options)).result();
+    assert.equal(result.stopReason, "stop");
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[0], bodies[1]);
+    assert.equal(JSON.parse(bodies[1]!).tools[0].functionDeclarations.length, 5);
+    await flushModelStreamDiagnostics();
+    assert.ok(requestId);
+    const record = readFileSync(join(hostStateDir, "diagnostics/model-stream.jsonl"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line)).find(row => row.requestId === requestId);
+    assert.equal(record.status, 200);
+    assert.deepEqual(record.httpTools, { count: 5, core: ["read", "bash", "edit", "write"], disabled: false });
+    assert.equal(JSON.stringify(record).includes(secret), false);
+  } finally { unsubscribe(); }
+});
 
 test("raw usage provenance survives guard, Pi JSONL persistence and UI message normalization", async () => {
   const directory = mkdtempSync(join(tmpdir(), "pinory-cache-provenance-"));

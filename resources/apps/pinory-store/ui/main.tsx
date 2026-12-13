@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createAppClient, type AppHostContext } from '../../../extension-runtime/app-client.ts';
-import type { ConnectedService } from '../../../extension-runtime/service-contract.ts';
+import { marketSources, type MarketSources } from '../sources.ts';
 import type { Compatibility, DistributionManifest } from '../../../extension-runtime/package-contract.ts';
 import { Publisher } from './Publisher.tsx';
 import { requirementsLabel } from './Requirements.tsx';
@@ -46,7 +46,7 @@ function Catalog({ context }: { context: AppHostContext }) {
   const reasonSeparator = locale === 'zh-CN' ? '；' : '; ';
   const storageKey = 'market:' + context.project.id + ':' + context.instanceId;
   const [saved] = useState(() => viewPreferences.get(storageKey) ?? {});
-  const [discovery, setDiscovery] = useState<{ revision: number; items: ConnectedService[]; updating?: boolean; error?: string }>({ revision: -1, items: [] }), [source, setSource] = useState('');
+  const [discovery, setDiscovery] = useState<MarketSources & { revision: number; updating?: boolean; error?: string }>({ revision: -1, items: [] }), [source, setSource] = useState('');
   const [query, setQuery] = useState(String(saved.query ?? '')), [search, setSearch] = useState(String(saved.query ?? '')), [preferredKind, setKind] = useState(String(saved.kind ?? 'app'));
   const [offset, setOffset] = useState(0), [compatibleOnly, setCompatibleOnly] = useState(false);
   const [filters,setFilters]=useState<Query>({});
@@ -76,20 +76,24 @@ function Catalog({ context }: { context: AppHostContext }) {
   };
   useEffect(() => {
     const controller = new AbortController(); setError('');
-    const read = (awaitDelegations = false) => client.request<{ items: ConnectedService[] }>('market',
-      { action: 'sources', awaitDelegations, retryDelegations: revision > 0 }, { signal: controller.signal });
-    const show = (items: ConnectedService[], updating: boolean) => {
+    const read = (awaitDelegations = false) => client.request<unknown>('market',
+      { action: 'sources', awaitDelegations, refresh: revision > 0 && !awaitDelegations, retryDelegations: revision > 0 }, { signal: controller.signal }).then(marketSources);
+    const show = (listing: MarketSources, updating: boolean) => {
       if (controller.signal.aborted) return;
-      setDiscovery({ revision, items, updating });
+      const { items } = listing;
+      setDiscovery({ revision, ...listing, updating });
       setSource(current => items.find(item => item.id === preferredSource.current)?.id
         ?? items.find(item => item.id === current)?.id ?? items[0]?.id ?? '');
     };
-    void read().then(async ({ items }) => {
-      show(items, true);
-      if (controller.signal.aborted) return;
-      try { show((await read(true)).items, false); }
-      catch { show(items, false); }
-    }).catch(e => { if (!controller.signal.aborted) { setDiscovery({ revision, items: [], error: e.message }); setSource(''); } });
+    void read().then(async listing => {
+      show(listing, listing.connected !== false);
+      if (controller.signal.aborted || listing.connected === false) return;
+      try { show(await read(true), false); }
+      catch (error) {
+        if (!listing.items.length) throw error;
+        show(listing, false);
+      }
+    }).catch(e => { if (!controller.signal.aborted) { setDiscovery({ revision, items: [], connected: false, error: e.message }); setSource(''); } });
     return () => controller.abort();
   }, [revision]);
   // Installed extensions depend on the project, not on the marketplace, query or page.
@@ -126,7 +130,7 @@ function Catalog({ context }: { context: AppHostContext }) {
     if (operation.current || !detail) return;
     const controller = new AbortController(); operation.current = controller; setBusy(true); setError(''); setResult(undefined);
     try {
-      const result = await request({ action: 'install', packageId: detail.id, releaseId: release.id, overwrite }, controller.signal);
+      const result = await request({ action: 'install', packageId: detail.id, releaseId: release.id, overwrite, locale }, controller.signal);
       setResult(result.workspaceTheme ? (overwrite ? 'themeUpdated' : 'themeInstalled')
         : (overwrite ? 'extensionUpdated' : 'extensionInstalled')); setUpdate(undefined);
     } catch (e) { setError(controller.signal.aborted ? text('installCancelled') : e instanceof Error ? e.message : text('installFailed')); }
@@ -145,7 +149,9 @@ function Catalog({ context }: { context: AppHostContext }) {
     {busy && <div className="installation" role="status"><span>{text('installing')}</span><button onClick={() => operation.current?.abort()}>{text('cancel')}</button><progress aria-label={text('installProgress')} /></div>}
     {sourcesLoading || discovery.updating && !sources.length ? <div className="empty" role="status">{text('readingSources')}</div>
       : discovery.error ? <div className="empty" role="alert"><h2>{text('sourcesFailed')}</h2><p>{discovery.error}</p><button onClick={() => setRevision(r => r + 1)}>{text('retry')}</button></div>
-      : !sources.length ? <div className="empty"><h2>{text('noSources')}</h2><p>{text('noSourcesHint')}</p><p>{text('connectHint')}</p></div>
+      : !sources.length ? <div className="empty"><h2>{text('noSources')}</h2>{discovery.connected === undefined ? null : discovery.connected
+        ? <p>{text('connectedNoSources')}</p>
+        : <><p>{text('noSourcesHint')}</p><p>{text('connectHint')}</p></>}</div>
       : publishing ? <Publisher key={source + ':' + (context.navigation?.revision ?? 0)} request={request} accountUrl={selectedSource?.issuer} marketId={selectedSource?.id.split(':').at(-1)} close={() => setPublishing(false)} selection={context.navigation?.action === 'publish' ? context.navigation : undefined} />
       : kind === 'bot' && selectedSource?.botCatalog ? <><nav>{categories}</nav>
           <BotCatalog key={source + '|' + search} search={search} issuer={selectedSource.issuer} request={request} /></>

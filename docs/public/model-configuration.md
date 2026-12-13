@@ -8,6 +8,8 @@ Saving a type change removes the entry from its previous type in the selected sc
 
 Open model settings and select a provider. Manage chat, image, video, speech and embedding models under the same provider when they share a connection. Use an independent connection for a capability model with its own endpoint or no provider reference. Test the intended capability; a successful chat request does not establish image, tool or speech support.
 
+The tool test checks that the model returns the requested call and arguments without executing the tool. It requests up to 512 output tokens, subject to the saved model's limit. If the output is truncated before a valid call arrives, the result is inconclusive. This test does not change the chat output limit or verify which tools were sent in a particular conversation.
+
 Distinguish the provider connection, model ID and intended use. Keep the provider's actual protocol and model identifier. Use supported reasoning levels and compatibility fields, not a guessed provider feature. When an Agent inherits the project default, set a usable chat model for the project; capture the requested identity when starting work.
 
 **Strict tool parameters** controls whether this model may enforce a tool's argument schema during generation. With the option off, tools that prefer strict parameters still work with ordinary function calling. A tool that requires strict parameters reports an error before sending the request. Local argument validation still applies. Each model inherits its provider's setting unless it has its own value. Changing the setting for one model in a project leaves other models and projects on their existing settings. Choose the thinking level separately in chat.

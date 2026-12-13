@@ -203,7 +203,7 @@ export function upgradeBusiness({ context: { request, socket, head } }) {
 | 方法 | 参数 / 行为 |
 | --- | --- |
 | `runtime.context` | `{}`，可信的 `{projectId,agentId?,sessionId?}`，没有当前调用身份时不猜默认 Agent |
-| `services.list` | `{awaitDelegations?,retryDelegations?}`；先返回当前主体已知的商城来源，可等待企业外部目录，不返回账号凭据 |
+| `services.list` | `{awaitDelegations?,retryDelegations?,refresh?,withStatus?}`；默认返回商城来源数组，可等待企业外部目录，不返回凭据。`withStatus: true` 改为返回 `{items,connected}`；手动刷新时传 `refresh: true` 重新向账号系统查询。 |
 | `services.request` | `{sourceId,scope,path,method?,body?}`；只访问所选已发现商城的接口，使用按目标缩小范围的短期凭据 |
 | `services.packages` | `installed/compatibility/preview/install/publish`；读取安装信息、判断适用性、预览成品或经校验安装/发布，见[账号与商城](service-accounts.zh-CN.md) |
 | `services.authorization` | `{sourceId,action,delivery?}` 针对调用扩展自己的商品。`inspect` 查看资格，`acquire` 开始或续订受保护工作，`release` 结束占用，`context` 绑定商家身份，`activate` 和 `deactivate` 管理设备许可。`inspect` 和 `acquire` 可指定 `delivery: "online"` 或 `"offline"`。 |

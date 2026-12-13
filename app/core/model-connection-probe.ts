@@ -4,6 +4,8 @@ import { chatProtocolDefaults, resolveChatRequestHeaders } from "../shared/chat-
 import { resolveModelConnection } from '../shared/model-connections.ts';
 import { resolveTemplateConfigValue, strictToolCompatKey, supportedApis } from "./model-config-values.ts";
 import type { UiModelConfigModel } from "./model-config.ts";
+const toolProbeMaxTokens = 512;
+
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 
 export type TestProviderModelInput = {
@@ -44,7 +46,7 @@ export async function testProviderModel(input: TestProviderModelInput): Promise<
   const model = {
     id: modelId, name: modelId, api: api as Api, provider: input.provider.trim() || "pinory-model-test",
     baseUrl, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128000, maxTokens: 64, ...(Object.keys(compat).length > 0 ? { compat } : {})
+    contextWindow: 128000, maxTokens: toolProbeMaxTokens, ...(Object.keys(compat).length > 0 ? { compat } : {})
   } as Model<Api>;
   const { completeSimple } = await import("@earendil-works/pi-ai/compat");
   return runProbe(model, input, completeSimple, {
@@ -61,6 +63,9 @@ async function runProbe(model: Model<Api>, input: Pick<TestProviderModelInput, '
   completeSimple: ModelRuntime['completeSimple'], auth?: Pick<ModelsSimpleStreamOptions, 'apiKey' | 'headers'>): Promise<TestProviderModelResult> {
   const started = Date.now();
   const testKind = input.testKind ?? (input.strictTools ? 'tools' : 'generation');
+  // Some providers count reasoning against the output budget before emitting a tool call.
+  const budget = testKind === 'tools' ? toolProbeMaxTokens : auth ? 8 : 64;
+  const maxTokens = Math.min(model.maxTokens || budget, budget);
   const resultDetails = { testKind, checkedAt: new Date().toISOString() };
   const controller = new AbortController();
   let timedOut = false;
@@ -101,7 +106,7 @@ async function runProbe(model: Model<Api>, input: Pick<TestProviderModelInput, '
             return response;
           }
         }),
-      maxTokens: Math.min(model.maxTokens || 64, testKind === 'tools' || !auth ? 64 : 8),
+      maxTokens,
       maxRetries: 0,
       timeoutMs: 30000,
       onResponse(response) {
@@ -125,9 +130,14 @@ async function runProbe(model: Model<Api>, input: Pick<TestProviderModelInput, '
       .map((item) => item.text)
       .join(" ");
     const returnedToolCall = message.content.some((item) => item.type === "toolCall" && item.name === strictTool?.name && item.arguments.value === 'ok');
+    const ok = testKind === 'tools' ? returnedToolCall : !!assistantText.trim();
+    if (!ok && message.stopReason === "length") {
+      return { ...resultDetails, ok, status, latencyMs,
+        message: `模型输出被截断（测试请求上限 ${maxTokens} token），未获得完整测试结果，无法判断模型是否支持${testKind === 'tools' ? '工具调用' : '文字生成'}` };
+    }
     return {
       ...resultDetails,
-      ok: testKind === 'tools' ? returnedToolCall : !!assistantText.trim(),
+      ok,
       status,
       latencyMs,
       message: testKind === 'tools'

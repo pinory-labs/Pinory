@@ -391,6 +391,9 @@ test('account chat and saved-model probes use the gateway contract without chang
     const probe = await testSavedModel(runtime, model, { testKind: 'generation', strictTools: false });
     assert.equal(probe.status, 418, probe.message);
     assert.equal((requests.at(-1)?.body as { max_output_tokens?: number }).max_output_tokens, 64);
+    const toolProbe = await testSavedModel(runtime, model, { testKind: 'tools', strictTools: false });
+    assert.equal(toolProbe.status, 418, toolProbe.message);
+    assert.equal((requests.at(-1)?.body as { max_output_tokens?: number }).max_output_tokens, 350);
     const before = requests.length;
     await assert.rejects(accounts.modelToken('fixture-account', 'https://untrusted.example/v1'), /请求地址已改变/);
     assert.equal(requests.length, before, 'credential destination mismatch fails before outgoing HTTP');

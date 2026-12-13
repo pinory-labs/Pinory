@@ -2,7 +2,9 @@
 import type { PackageKind } from './package-contract.ts';
 export type ConnectedService = { id: string; name: string; kind: 'market'; issuer: string; accountName: string; url: string; botCatalog: boolean };
 /** Initial discovery uses the local directory; a second read can wait for enterprise sources. */
-export type ServiceListOptions = { awaitDelegations?: boolean; retryDelegations?: boolean };
+export type ServiceListOptions = { awaitDelegations?: boolean; retryDelegations?: boolean; refresh?: boolean; withStatus?: boolean };
+export type ServiceListing = { items: ConnectedService[]; connected: boolean };
+export type ServiceListResult<T extends ServiceListOptions> = T extends { withStatus: true } ? ServiceListing : ConnectedService[];
 export type ServiceRequest = { sourceId: string; scope: 'market:read' | 'market:download' | 'market:publish' | 'market:community';
   path: string; method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal };
 /** Optional product qualification. Opening a UI does not acquire a terminal. */
@@ -25,7 +27,7 @@ export type PackageOperation =
   | { action: 'compatibility'; requirements: unknown }
   | { action: 'compatibilityBatch'; groups: unknown }
   | { action: 'preview'; kind: PackageKind; extensionId: string; scope: PackageSourceScope; workspaceThemeKey?: string; signal?: AbortSignal }
-  | { action: 'install'; sourceId: string; packageId: string; releaseId: string; overwrite?: boolean; signal?: AbortSignal }
+  | { action: 'install'; sourceId: string; packageId: string; releaseId: string; overwrite?: boolean; locale?: string; signal?: AbortSignal }
   | ({ action: 'publish'; sourceId: string; kind: PackageKind; extensionId: string;
       scope: PackageSourceScope; workspaceThemeKey?: string; version: string; notes: string; requirements: unknown; redistributionConfirmed: boolean; signal?: AbortSignal }
       & ({ packageId: string; listing?: never } | { packageId?: never; listing: PackageListing }));

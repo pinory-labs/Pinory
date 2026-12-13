@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-ai";
 import type { AgentSessionLike } from "./pi-types.ts";
 import { providerReportsCache, type CacheStatus } from "../shared/cache-usage.ts";
-import { createRequestTimeline, recordNormalizedToolCalls, recordProviderStreamEvent } from "./model-stream-diagnostics.ts";
+import { createRequestTimeline, recordNormalizedToolCalls, recordProviderStreamEvent, summarizeHttpTools } from "./model-stream-diagnostics.ts";
 import { captureOutbound, wantsSnapshot, registerForegroundSession, preemptBackground } from "./outbound-snapshot.ts";
 import { ModelStreamIdleError, ModelStreamLiveness, normalizedContentProgress, providerContentProgress } from "./model-stream-liveness.ts";
 
@@ -44,11 +44,19 @@ export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
   return async (model, context, options) => {
     const messages = projectToolTranscript(context.messages);
     const timeline = createRequestTimeline(model, options?.sessionId);
+    const transport = options?.fetch ?? globalThis.fetch;
     const liveness = new ModelStreamLiveness(options?.timeoutMs ?? 120_000, options?.signal);
     let cacheReported = false;
     const diagnosticsOptions = {
       ...options,
       signal: liveness.controller.signal,
+      // onPayload may still be SDK parameters. Observe the serialized body passed to the existing transport.
+      fetch: async (...args: Parameters<typeof transport>) => {
+        const tools = summarizeHttpTools(args[1]?.body);
+        const response = await transport(...args);
+        timeline.httpResponse(response.status, tools);
+        return response;
+      },
       onPayload: async (payload: unknown, requestModel: Model<string>) => {
         liveness.controller.signal.throwIfAborted();
         const transformed = await options?.onPayload?.(payload, requestModel);

@@ -1,5 +1,6 @@
 import type { ExtensionServerApiRequest } from '../../../extension-runtime/pinory-host.ts';
 import { serveAppApi } from '../../../extension-runtime/app-http.ts';
+import { marketSources } from '../sources.ts';
 import type { Compatibility } from '../../../extension-runtime/package-contract.ts';
 
 type Release = { version: string; manifest: { requirements: unknown }; views?: unknown };
@@ -30,9 +31,10 @@ export async function handleMarketHttp(request: ExtensionServerApiRequest): Prom
 }
 
 export async function handleMarket({ body, signal, context }: ExtensionServerApiRequest) {
-  if (body.action === 'sources') return { items: await context.pinory.services.list({
-    awaitDelegations: body.awaitDelegations === true, retryDelegations: body.retryDelegations === true,
-  }) };
+  if (body.action === 'sources') return marketSources(await context.pinory.services.list({
+    withStatus: true, refresh: body.refresh === true, awaitDelegations: body.awaitDelegations === true,
+    retryDelegations: body.retryDelegations === true,
+  }));
   if (['installed', 'compatibility', 'preview', 'install', 'publish'].includes(String(body.action)))
     return context.pinory.services.packages({ ...body, signal } as any);
   if (typeof body.sourceId !== 'string') throw new Error('请选择商城');

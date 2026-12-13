@@ -3,7 +3,24 @@ import test from "node:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendBoundedModelDiagnostics, serializeModelStreamDiagnostic, summarizeProviderStreamEvent } from "./model-stream-diagnostics.ts";
+import { appendBoundedModelDiagnostics, serializeModelStreamDiagnostic, summarizeHttpTools, summarizeProviderStreamEvent } from "./model-stream-diagnostics.ts";
+
+test("HTTP diagnostics distinguish function declarations from prompts, past calls and disabled tools", () => {
+  const messages = [{ content: "read bash edit write", tool_calls: [{ function: { name: "read" } }] }];
+  for (const request of [
+    { messages, tools: [{ type: "function", function: { name: "edit" } }], tool_choice: "none" },
+    { input: [], tools: [{ type: "function", name: "edit" }], tool_choice: "none" },
+    { messages, tools: [{ name: "edit", input_schema: {} }], tool_choice: { type: "none" } },
+    { contents: [], tools: [{ functionDeclarations: [{ name: "edit" }] }], toolConfig: { functionCallingConfig: { mode: "NONE" } } }
+  ]) {
+    assert.deepEqual(summarizeHttpTools(JSON.stringify(request)), { count: 1, core: ["edit"], disabled: true });
+  }
+  assert.deepEqual(summarizeHttpTools(JSON.stringify({ messages })), { count: 0, core: [], disabled: false });
+  for (const body of [undefined, new ReadableStream(), "not JSON", "{}", JSON.stringify({ messages, tools: {} }),
+    JSON.stringify({ messages, image: "x".repeat(2 * 1024 * 1024) })]) {
+    assert.equal(summarizeHttpTools(body), undefined);
+  }
+});
 
 test("summarizes tool stream shape without retaining arguments", () => {
   const summary = summarizeProviderStreamEvent({

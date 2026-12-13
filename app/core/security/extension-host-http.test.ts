@@ -157,7 +157,7 @@ test("every published HTTP method uses the bound Worker API rather than a second
   // identity, arguments and results must survive HTTP serialization unchanged.
   const cases: Array<[string, object, () => unknown]> = [
     ["runtime.context",{},()=>api.runtime.context()],
-    ["services.list",{},()=>api.services.list()],
+    ["services.list",{withStatus:true,refresh:true},()=>api.services.list({withStatus:true,refresh:true})],
     ["services.request",{sourceId:"account:store",scope:"market:read",path:"/catalog"},()=>api.services.request({sourceId:"account:store",scope:"market:read",path:"/catalog",signal})],
     ["services.packages",{action:"installed"},()=>api.services.packages({action:"installed"})],
     ["services.authorization",{sourceId:"account:store",action:"inspect"},()=>api.services.authorization({sourceId:"account:store",action:"inspect",signal})],

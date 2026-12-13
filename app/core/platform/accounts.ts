@@ -7,7 +7,7 @@ import type { AccountConnection, AccountModelCatalog, ServiceAccount, ServiceDir
 import { externalAccountDisplayName } from '../../shared/identity.ts';
 import { accountOrigin, trustedEndpoint, serviceOrigin } from './addresses.ts';
 import { PlatformCredentials } from './credentials.ts';
-import type { ConnectedService, ServiceListOptions, ServiceRequest } from '../../../resources/extension-runtime/service-contract.ts';
+import type { ServiceListOptions, ServiceListResult, ServiceRequest } from '../../../resources/extension-runtime/service-contract.ts';
 import type { AccountModelCatalogEntry } from './models.ts';
 import { loadModelCatalog, modelIdentity } from './model-catalog.ts';
 import { readServiceJson } from './http.ts';
@@ -104,9 +104,9 @@ export class ServiceAccounts {
     return id;
   }
 
-  async sources(options?: ServiceListOptions): Promise<ConnectedService[]> {
+  async sources<T extends ServiceListOptions = {}>(options?: T): Promise<ServiceListResult<T>> {
     const roots = this.list().filter(account => !account.delegated);
-    const loaded = new Map(roots.map(account => [account.id, this.discover(account.id)] as const));
+    const loaded = new Map(roots.map(account => [account.id, this.discover(account.id, options?.refresh === true)] as const));
     await Promise.allSettled(loaded.values());
     if (options?.awaitDelegations)
       await Promise.allSettled(roots.map(account => this.refreshDelegations(account.id, false, options.retryDelegations)));
@@ -114,10 +114,11 @@ export class ServiceAccounts {
     const results = await Promise.allSettled(accounts.map(account => account.delegated
       ? Promise.resolve(account.directory!) : loaded.get(account.id) ?? this.discover(account.id)));
     if (accounts.length && results.every(result => result.status === 'rejected')) throw new Error('暂时无法连接已关联的账号服务，请在设置 → 账户查看连接状态');
-    return results.flatMap((result, i) => result.status === 'fulfilled' ? result.value.markets.map(m => ({
+    const items = results.flatMap((result, i) => result.status === 'fulfilled' ? result.value.markets.map(m => ({
       id: accounts[i]!.id + ':' + m.id, name: m.name, kind: 'market' as const, issuer: m.issuer,
       accountName: accounts[i]!.username, url: m.url, botCatalog: !accounts[i]!.delegated && m.issuer === accounts[i]!.issuer,
     })) : []);
+    return (options?.withStatus === true ? { items, connected: accounts.length > 0 } : items) as ServiceListResult<T>;
   }
   async request(input: ServiceRequest, projectDir?: string): Promise<unknown> {
     const { accountId, market } = await this.source(input.sourceId);

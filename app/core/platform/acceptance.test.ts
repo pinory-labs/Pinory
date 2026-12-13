@@ -149,6 +149,36 @@ test('a slow or invalid model catalog does not block marketplace discovery or ma
   assert.ok(reads >= 2);
 });
 
+test('store discovery distinguishes an unbound host from an empty directory and refreshes before expiry', async t => {
+  const db = new ControlDatabase(':memory:');
+  const store = new PlatformCredentials(db, join(home, 'store-directory'));
+  const issuer = 'https://account.example/api/auth';
+  const accounts = new ServiceAccounts(store, () => issuer);
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; accounts.close(); db.close(); });
+  let reads = 0;
+  globalThis.fetch = async input => {
+    assert.equal(String(input), 'https://account.example/api/v1/services?delegations=summary');
+    reads++;
+    return Response.json({ version: 1, issuer, subject: 'caller', name: 'Account', serviceId: 'account',
+      revision: String(reads), expiresAt: new Date(Date.now() + 300_000).toISOString(), models: null,
+      markets: reads === 1 ? [] : [{ id: 'store', name: 'Store', issuer, url: 'https://store.example',
+        resource: 'https://store.example/api', capabilities: ['browse'] }] });
+  };
+  assert.deepEqual(await accounts.sources({ withStatus: true }), { connected: false, items: [] });
+  assert.equal(reads, 0);
+  store.save('account', issuer, { id: 'account', issuer, subject: 'caller', name: 'Account',
+    username: 'Caller', state: 'connected', connectedAt: 1 }, { access: 'fixture', expiresAt: Date.now() + 120_000 });
+  assert.deepEqual(await accounts.sources({ withStatus: true }), { connected: true, items: [] });
+  assert.deepEqual(await accounts.sources(), []);
+  assert.equal(reads, 1);
+  const listing = await accounts.sources({ withStatus: true, refresh: true });
+  assert.equal(listing.connected, true);
+  assert.equal(listing.items[0]?.id, 'account:store');
+  assert.deepEqual(await accounts.sources({ awaitDelegations: true }), listing.items);
+  assert.equal(reads, 2);
+});
+
 test('local storefront is usable while the enterprise directory loads and refreshes are combined', { timeout: 5000 }, async t => {
   const db = new ControlDatabase(':memory:');
   const store = new PlatformCredentials(db, join(home, 'deferred-delegations'));

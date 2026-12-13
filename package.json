@@ -1,7 +1,7 @@
 {
   "name": "pinory",
   "private": true,
-  "version": "1.0.20261213",
+  "version": "1.0.20261214",
   "license": "MIT",
   "bin": {
     "pinory": "scripts/pinory-cli.mjs"

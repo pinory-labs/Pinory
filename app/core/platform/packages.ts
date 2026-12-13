@@ -26,6 +26,7 @@ import { assessReleaseGroups } from './release-compatibility.ts';
 import { packExtension, unpackExtension, inspectPackageFiles } from './package-codec.ts';
 import { writeWorkspaceThemeZip } from './workspace-theme-zip.ts';
 import { readMarketRange, readServiceJson } from './http.ts';
+import { installStorageError } from './package-space.ts';
 import { currentRequestIdentity } from '../request-identity.ts';
 import type { InstalledWorkspaceTheme } from '../../shared/workspace-presentation.ts';
 import { publicationIcon, publicationName, publicationSummary, skillPublicationMetadata, type PublishableSource } from './publishing-source.ts';
@@ -265,5 +266,8 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
       body: Readable.from(multipart()) as any, duplex: 'half' } as RequestInit);
     const submitted = await readServiceJson(response); if (!response.ok) throw new Error(submitted.error?.message ?? '上传失败，草稿保留在发布中心');
     return { ...submitted, ...packaged, packageId: item.id };
+  } catch (error) {
+    if (input.action === 'install') throw installStorageError(error, input.locale) ?? error;
+    throw error;
   } finally { operations.delete(key); if (temporary) await rm(temporary, { recursive: true, force: true, maxRetries: 2 }); }
 }
