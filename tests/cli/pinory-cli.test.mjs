@@ -68,6 +68,53 @@ test('unrelated HTML and an unready authentication endpoint do not satisfy readi
   }
 });
 
+test('Windows start and restart do not wait for a background server to close stdout', {
+  skip: process.platform !== 'win32', timeout: 35000
+}, async t => {
+  const root = await fixture(t), scripts = join(root, 'scripts');
+  await mkdir(scripts);
+  const entry = join(root, 'launch.mjs');
+  await writeFile(entry, `
+    import { spawn } from 'node:child_process';
+    const server = spawn(process.execPath, ['-e', \`
+      const http = require('node:http');
+      const instance = http.createServer((req, res) => {
+        res.end(JSON.stringify(${JSON.stringify(ready)}));
+        if (req.url === '/done') instance.close();
+      });
+      instance.listen(Number(process.env.PINORY_PORT), '127.0.0.1');
+      setTimeout(() => process.exit(), 20000).unref();
+    \`], { detached:true, windowsHide:true, stdio:['ignore','inherit','ignore'] });
+    server.unref();
+  `);
+  await writeFile(join(scripts, 'start-pinory.ps1'), '& $env:PINORY_NODE (Join-Path $PSScriptRoot "..\\launch.mjs")\nexit $LASTEXITCODE\n');
+  await writeFile(join(scripts, 'stop-pinory.ps1'), 'exit 0\n');
+  for (const action of ['start', 'restart']) {
+    const listener = createServer();
+    listener.listen(0, '127.0.0.1'); await once(listener, 'listening');
+    const port = String(listener.address().port);
+    await new Promise(done => listener.close(done));
+    try {
+      const result = await run([action, '--deployment', 'windows', '--root', root, '--port', port, '--timeout', '30000'],
+        { PINORY_NODE: process.execPath, PINORY_HOST: '127.0.0.1' });
+      assert.equal(result.code, 0);
+      assert.equal(result.data.changed, true);
+    } finally {
+      await fetch(`http://127.0.0.1:${port}/done`, {signal: AbortSignal.timeout(2000)}).catch(() => {});
+    }
+  }
+});
+
+test('Windows start surfaces launcher failures without waiting for HTTP', {skip: process.platform !== 'win32'}, async t => {
+  const root = await fixture(t), scripts = join(root, 'scripts');
+  await mkdir(scripts);
+  await writeFile(join(scripts, 'start-pinory.ps1'), '[Console]::Error.WriteLine("launcher failed")\nexit 7\n');
+  const port = await http(t, (_, res) => res.end('not ready'));
+  const result = await run(['start', '--deployment', 'windows', '--root', root, '--port', port]);
+  assert.equal(result.code, 1);
+  assert.match(result.data.error.message, /launcher failed/);
+});
+
 test('a stopped or missing managed unit cannot be healthy just because HTTP is ready', async t => {
   const port = await http(t, (_,res) => res.end(JSON.stringify(ready)));
   const r = await run(['status','--deployment','systemd','--unit',`pinory-cli-absent-${process.pid}.service`,'--port',port]);

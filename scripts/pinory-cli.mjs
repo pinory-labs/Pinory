@@ -499,9 +499,11 @@ async function serviceAction(action, options) {
     if (action === "restart") {
       const stopped = await runFile("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(options.root, "scripts", "stop-pinory.ps1")], options.timeout);
       assertCommandSucceeded(stopped, "stop");
-      result = await runFile("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], options.timeout, launcherEnv);
-    } else result = await runFile("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], options.timeout,
-      action === "start" ? launcherEnv : undefined);
+    }
+    const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script];
+    result = action === "stop"
+      ? await runFile("powershell.exe", args, options.timeout)
+      : await startWindowsHost(args, options.timeout, launcherEnv);
   } else if (deployment === "native") {
     result = await nativeAction(action, options);
   } else throw new Error(`Unsupported deployment: ${deployment}`);
@@ -513,6 +515,23 @@ async function serviceAction(action, options) {
     if (!ready) throw new Error(`Pinory ${action} command completed, but the HTTP readiness check did not pass within ${options.timeout} ms`);
   }
   emit({ ok: true, action, changed: true, deployment, output: result?.stdout?.trim() || undefined }, options);
+}
+
+// A detached Windows server can retain PowerShell's stdout handle after the
+// launcher exits. Startup is signalled by its exit code and the HTTP probe.
+function startWindowsHost(args, timeout, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("powershell.exe", args, {
+      env, timeout, windowsHide: true, stdio: ["ignore", "ignore", "pipe"]
+    });
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", text => { stderr = (stderr + text).slice(-64_000); });
+    child.once("error", reject);
+    child.once("close", code => resolve({
+      code: code ?? 1, stderr: stderr || (child.killed ? "Timed out starting Pinory" : "")
+    }));
+  });
 }
 
 async function nativeAction(action, options) {
