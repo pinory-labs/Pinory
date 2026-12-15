@@ -24,6 +24,7 @@ import { currentInterfaceLanguage, useInterfaceLanguage } from "../app/interface
 import { WorkspaceWindowAppControls } from "./WorkspaceDesktopWindow";
 
 type ReactAppHostProps = {
+  delivery?: import("./MobileAppHostControls").MobileAppHostControlsProps["delivery"];
   displayName?: string;
   connection: AppConnection;
   projectId: string;
@@ -751,7 +752,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
             const p = latest.current;
             const capture = params.name === "pinory.agent.capture";
             const target = args.session as { mode?: string } | undefined;
-            const useCurrent = p.exclusive || target?.mode === "current" || (capture && target === undefined);
+            const useCurrent = !p.delivery && (p.exclusive || target?.mode === "current" || (capture && target === undefined));
             if (useCurrent && !p.sessionId) throw new Error(currentInterfaceText()("chooseTargetConversation"));
             const destination = useCurrent
               ? { agentId: p.agentId, sessionId: p.sessionId || undefined, createSession: p.sessionPending === true }
@@ -911,7 +912,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
         </span> : null}
       {showImmersiveEntry && <button className="mobile-app-enter-immersive" type="button" aria-label={text("enterFullscreen")} title={text("enterFullscreen")} onClick={() => void props.onRequestDisplayMode?.("fullscreen")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg></button>}
       {showMobileControls && props.menuOpen && <div className="mobile-app-host-dismiss" aria-hidden="true" onPointerDown={event => { event.stopPropagation(); props.onMenuOpen?.(false); }} />}
-      {showMobileControls && <MobileAppHostControls exclusive={props.exclusive} agentPanel={props.agentPanel} menuOpen={props.menuOpen === true}
+      {showMobileControls && <MobileAppHostControls delivery={props.delivery} exclusive={props.exclusive} agentPanel={props.agentPanel} menuOpen={props.menuOpen === true}
         browserFullscreenAvailable={browserFullscreenAvailable} browserFullscreenActive={browserFullscreenActive} busy={transition !== undefined}
         onMenuOpen={open => props.onMenuOpen?.(open)} onWorkspace={() => void props.onRequestDisplayMode?.("inline")}
         onChat={() => props.onChat?.()} onDetails={() => props.onDetails?.()} onReload={() => props.onReload?.()}

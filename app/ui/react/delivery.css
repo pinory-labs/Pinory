@@ -1,0 +1,22 @@
+.delivery-directory,.delivery-surface{position:fixed;inset:0;background:var(--ui-bg,#f7f8fa);color:var(--ui-text,#222831);overflow:auto}
+.delivery-directory header,.delivery-chat header,.delivery-directory header div,.delivery-chat form{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.delivery-directory header{padding:18px 5%;border-bottom:1px solid #87919d36}
+.delivery-directory header img{max-width:120px;max-height:36px}
+.delivery-directory header div,.delivery-directory header strong,.delivery-choices strong{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.delivery-directory header button{flex:none}
+.delivery-directory header div{flex-wrap:wrap;justify-content:flex-start}
+.delivery-directory section{width:min(920px,90%);margin:10vh auto}
+.delivery-directory h1{font-size:26px;line-height:1.35;overflow-wrap:anywhere}
+.delivery-directory button,.delivery-chat button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;border:0;background:transparent;color:inherit;cursor:pointer}
+.delivery-directory button:disabled,.delivery-chat button:disabled{cursor:default;opacity:.65}
+.delivery-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:16px;margin:24px 0}
+.delivery-choices button{flex-direction:column;min-height:164px;padding:16px;border:1px solid #88929f40;border-radius:8px;background:var(--ui-surface,#fff);overflow-wrap:anywhere}
+.delivery-choices button:enabled:hover{border-color:var(--ui-accent,#196850)}
+.delivery-choices span,.delivery-directory [role=alert]{color:#ac3d25}
+.delivery-surface{display:flex;overflow:hidden}
+.delivery-app{position:relative;flex:1;min-width:0;height:100%}
+.delivery-chat{display:grid;grid-template-rows:auto 1fr auto;gap:16px;width:min(380px,100%);background:var(--ui-surface,#fff);border-left:1px solid #88929f40;padding:16px;box-sizing:border-box}
+.delivery-chat>div{overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.delivery-chat textarea{flex:1;min-width:0;resize:vertical;border:1px solid #88929f80;border-radius:6px;padding:10px;font:inherit}
+.delivery-chat form button{background:var(--ui-accent,#196850);color:white;width:40px;border-radius:50%}
+@media(max-width:760px){.delivery-chat{position:absolute;inset:0;z-index:100;width:100%}}

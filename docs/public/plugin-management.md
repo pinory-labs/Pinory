@@ -20,6 +20,10 @@ Import the finished package through extension management and review its type, id
 
 The import preview and apply operations are separate. Preview is not installation or authorization. Only request overwrite after verifying the existing identity and the replacement. The manifest's config schema describes saved settings; use [host-rendered forms](configuration-panels.md) when ordinary fields suffice.
 
+Built-in, global and project packages share one local identity: type and manifest ID, for example `app/browser`. With the same identity, the project installation takes precedence over the global installation, then the built-in one. Removing the project copy reveals the next layer. A matching display name alone has no effect.
+
+Marketplace Apps and plugins can coexist with a local package of the same name and manifest ID, even after sign-out. An update replaces only the matching product from the same publisher and marketplace. Use the installation ID returned by the host for settings, data and runtime calls; keep the author's original ID in the manifest. Existing installations keep their original keys.
+
 ```json
 {
   "id": "my-plugin",

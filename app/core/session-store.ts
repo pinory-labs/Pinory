@@ -2,6 +2,8 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, s
 import { basename, join, resolve } from "node:path";
 import { currentProjectAgent } from "./agent-context.ts";
 import { projectAgentState } from "./agent-state.ts";
+import { reconcileTranscripts } from "./transcript-index.ts";
+import { cacheSessionPath } from "./session-reader.ts";
 import { controlPlane } from "./control-plane/index.ts";
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import { projectSessionDir } from "./paths.ts";
@@ -72,8 +74,11 @@ export function listSessions(projectId: string): UiSession[] {
       const filePath = join(directory, entry.name);
       return { filePath, stats: statSync(filePath) };
     }) : [];
-  if (!sessionFiles.length) return [];
   const owner = currentProjectAgent(project.path)!;
+  if (!sessionFiles.length) {
+    reconcileTranscripts(project.path, owner.agentId, sessionFiles);
+    return [];
+  }
   const workSessions = new Set(projectAgentState(project.path).prepare("SELECT session_id FROM session_index WHERE agent_id=? AND kind='collaboration'").all(owner.agentId).map(row => String(row.session_id)));
   const signature = sessionFilesSignature(sessionFiles) + JSON.stringify([...workSessions].sort());
   const cacheKey = `${project.id}|${currentProjectAgent(project.path)!.agentId}|${projectPath}`;
@@ -82,6 +87,7 @@ export function listSessions(projectId: string): UiSession[] {
     return cached.sessions;
   }
 
+  reconcileTranscripts(project.path, owner.agentId, sessionFiles);
   const records = sessionFiles
     .map(({ filePath, stats }) => ({
       filePath,
@@ -103,6 +109,7 @@ export function listSessions(projectId: string): UiSession[] {
     }));
   const idByPath = new Map(records.map((record) => [pathKey(record.filePath), record.id]));
   const sessions = records.map((record): SessionListItem => {
+    cacheSessionPath(record.id, record.path);
     const parentSessionPath = record.sessionInfo.parentSessionPath ? resolve(record.sessionInfo.parentSessionPath) : undefined;
     const parentSessionId = parentSessionPath ? idByPath.get(pathKey(parentSessionPath)) : undefined;
     return {

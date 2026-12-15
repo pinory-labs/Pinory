@@ -61,6 +61,8 @@ export class OwnerAuthentication {
       ...(this.onlineLogin?.() ? { onlineLogin:this.onlineLogin() } : {}),
       ...(this.externalLogin?.() ? { externalLogin: this.externalLogin() } : {}),
       setupCodeRequired: !directLoopback(request), ...(session ? {
+        ...(session.access && {managedAccess:{restricted:!!session.access.delivery,
+          validUntil:session.access.validUntil,brandRevision:session.access.brandRevision}}),
         user: { instanceId: session.instanceId, userId: session.userId, provider: session.provider,
           username: session.provider === "oidc" ? externalAccountDisplayName(session.username, session.subject) : session.username },
         session: { id: session.sessionId, expiresAt: session.expiresAt }

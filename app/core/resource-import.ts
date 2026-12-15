@@ -13,7 +13,9 @@ import { pathInside } from "./security/resources.ts";
 import { pathKey } from "./path-utils.ts";
 import { packageInstallDirectory } from "../../resources/extension-runtime/dependency-layout.mjs";
 import { assertResourceScopeAllowed } from "./resource-scope.ts";
-import { resourceOriginKey, type ResourceOrigin } from "./resource-origin.ts";
+import { resourceOriginKey } from "./resource-origin.ts";
+import { declaredIdentity, importIdentity, originFile, readResourceOrigin, type ManagedResourceOrigin } from "./installation-identity.ts";
+export { readResourceOrigin, type ManagedResourceOrigin } from "./installation-identity.ts";
 export type ResourceImportKind = "app" | "plugin" | "skill";
 export type ResourceImportScope = "global" | "project";
 
@@ -24,6 +26,7 @@ export type ResourceImportPreview = {
   sourceType: "directory" | "file";
   name: string;
   id: string;
+  declaredId?: string;
   manifestFormat: "app" | "plugin" | "openclaw" | "none";
   targetPath: string;
   detailPath: string;
@@ -45,28 +48,11 @@ export type ResourceImportOptions = {
   scope: ResourceImportScope;
   sourcePath: string;
   projectDir: string;
+  managedOrigin?: ManagedResourceOrigin;
 };
-
-export type ManagedResourceOrigin = ResourceOrigin & {
-  version: string;
-  sha256: string;
-};
-
-const originFile = ".pinory-origin.json";
-export function readResourceOrigin(path: string): ManagedResourceOrigin | undefined {
-  try {
-    const file = join(path, originFile);
-    const stat = lstatSync(file);
-    if (!stat.isFile() || stat.size > 16384) return;
-    const origin = JSON.parse(readFileSync(file, "utf8"));
-    if (origin && ["marketId", "marketUrl", "packageId", "publisherId", "version", "sha256"]
-      .every(key => typeof origin[key] === "string" && origin[key])) return origin;
-  } catch { /* An absent or damaged source record does not establish origin. */ }
-}
 
 export type ResourceImportApplyOptions = ResourceImportOptions & {
   overwrite: boolean;
-  managedOrigin?: ManagedResourceOrigin;
   expectedTargetPath?: string;
   validateSource?: () => void | Promise<void>;
   validateSourceFile?: (path: string) => void;
@@ -118,13 +104,15 @@ export function previewResourceImport(options: ResourceImportOptions): ResourceI
     if (dataError) throw new ResourceImportValidationError(dataError);
     if (options.scope === "project" && manifest.apps.some(app => app.instanceScope === "global")) throw new ResourceImportValidationError("项目安装的应用不能使用全局实例数据");
     const targetAppsRoot = join(targetRoot, "apps");
-    const targetPath = assertTargetPath(join(targetAppsRoot, manifest.id), targetAppsRoot);
-    return { kind: "app", scope: options.scope, sourcePath, sourceType: "directory", name: manifest.name, id: manifest.id,
-      manifestFormat: "app", targetPath, detailPath: targetPath, targetLabel: targetLabel(options.scope, "apps", manifest.id),
+    const declaredId = declaredIdentity(sourcePath, "app", manifest.id);
+    const id = importIdentity("app", declaredId, options.managedOrigin);
+    const targetPath = assertTargetPath(join(targetAppsRoot, id), targetAppsRoot);
+    return { kind: "app", scope: options.scope, sourcePath, sourceType: "directory", name: manifest.name, id, declaredId,
+      manifestFormat: "app", targetPath, detailPath: targetPath, targetLabel: targetLabel(options.scope, "apps", id),
       exists: existsSync(targetPath), openClawMigration: false, actions: ["复制整个应用目录", "按 app.json 注册应用及设置"], warnings: [], skills: manifest.skills };
   }
   return options.kind === "plugin"
-    ? previewPluginImport(sourcePath, sourceStat.isDirectory(), options.scope, targetRoot)
+    ? previewPluginImport(sourcePath, sourceStat.isDirectory(), options.scope, targetRoot, options.managedOrigin)
     : previewSkillImport(sourcePath, sourceStat.isDirectory(), options.scope, targetRoot);
 }
 
@@ -190,7 +178,7 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
         const manifest = preview.kind === "app" ? readAppManifest(stagePath) : readPluginManifest(stagePath);
         if (manifest.executionRequirements) await requireExecutionRequirements(manifest.executionRequirements, options.projectDir);
         const declaredId = preview.kind === "app" ? manifest.id : preview.sourceType === "directory" ? readPluginManifestInfo(stagePath).raw.id : undefined;
-        if (typeof declaredId === "string" && declaredId !== preview.id) throw new Error("安装包身份在准备期间发生变化，请重新预览");
+        if (typeof declaredId === "string" && declaredId !== (preview.declaredId ?? preview.id)) throw new Error("安装包身份在准备期间发生变化，请重新预览");
         const dataError = extensionDataScopeError(manifest.dataScopes, preview.scope);
         if (dataError) throw new Error(dataError);
       }
@@ -248,7 +236,8 @@ function previewPluginImport(
   sourcePath: string,
   isDirectory: boolean,
   scope: ResourceImportScope,
-  targetRoot: string
+  targetRoot: string,
+  origin?: ManagedResourceOrigin
 ): ResourceImportPreview {
   const extensionRoot = join(targetRoot, "extensions");
   const actions: string[] = [];
@@ -281,7 +270,8 @@ function previewPluginImport(
   }
 
   const manifest = readPluginManifestInfo(sourcePath);
-  const id = sanitizePathSegment(manifest.id);
+  const declaredId = sanitizePathSegment(manifest.id);
+  const id = importIdentity("plugin", declaredId, origin);
   const targetPath = assertTargetPath(join(extensionRoot, id), extensionRoot);
   actions.push("复制整个插件目录");
   if (manifest.format === "openclaw") {
@@ -299,6 +289,7 @@ function previewPluginImport(
     sourceType: "directory",
     name: manifest.name,
     id,
+    declaredId,
     manifestFormat: manifest.format,
     targetPath,
     detailPath: targetPath,

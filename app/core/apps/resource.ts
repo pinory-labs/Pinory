@@ -4,6 +4,7 @@ import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { installedVersionError } from "../platform/execution.ts";
 import { UnsupportedAppRuntime } from "../../../resources/extension-runtime/app-runtime-contract.ts";
 import { appSegment, readAppManifest } from "./manifest.ts";
+import { invalidInstallationId } from "../installation-identity.ts";
 import { extensionDataScopeError } from "../extension-installations.ts";
 import type { AppManifest } from "../../shared/apps.ts";
 import type { ExtensionInstallationScope } from "../../shared/extension-scope.ts";
@@ -21,7 +22,7 @@ export function readAppResource(path: string, scope: ExtensionInstallationScope)
     let raw: Record<string, unknown> = {};
     try { const file = join(path, "app.json"); if (lstatSync(file).size < 2 * 1024 * 1024) raw = JSON.parse(readFileSync(file, "utf8")); } catch { /* Report the invalid package. */ }
     let id: string;
-    try { id = appSegment(raw.id ?? path.split(/[\\/]/).at(-1)); } catch { return undefined; }
+    try { id = appSegment(invalidInstallationId(path, appSegment(raw.id ?? path.split(/[\\/]/).at(-1)))); } catch { return undefined; }
     const views: AppManifest["apps"] = [];
     for (const item of Array.isArray(raw.apps) && raw.apps.length ? raw.apps.slice(0, 32) : [{ id: "app", label: id }]) {
       try { views.push({ id: appSegment(item.id), label: typeof item.label === "string" ? item.label : id, entry: "", server: "", resourceUri: "",

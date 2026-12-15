@@ -170,7 +170,9 @@ function Catalog({ context }: { context: AppHostContext }) {
         {detail.latest && <p className="identity">{text('newestVersion', { version: detail.latest })}{detail.recommended && ' · ' + text('recommendedVersion', { version: detail.recommended })}</p>}
         {detail.releases?.slice().sort((a, b) => Number(b.version === detail.recommended) - Number(a.version === detail.recommended)).map(release => {
           const theme = detail.kind === 'theme';
-          const local = installed?.find(i => i.scope === (theme ? 'workspace' : 'project') && i.kind === detail.kind && i.id === release.manifest.extensionId);
+          const scoped = detail.kind === 'app' || detail.kind === 'plugin';
+          const local = installed?.find(i => i.scope === (theme ? 'workspace' : 'project') && i.kind === detail.kind
+            && (scoped ? i.origin?.marketUrl === selectedSource?.url && i.origin?.packageId === detail.id : i.id === release.manifest.extensionId));
           const conflict = local && (!local.origin || local.origin.marketUrl !== selectedSource?.url || local.origin.packageId !== detail.id);
           const same = local && !conflict && local.version === release.version;
           const preflight = release.compatibility?.archivePreflight === true;

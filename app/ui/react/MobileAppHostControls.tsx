@@ -2,6 +2,7 @@ import { useUiText } from "../app/interface-messages";
 import { useEffect, useRef } from "react";
 
 export type MobileAppHostControlsProps = {
+  delivery?: { switchApps?:()=>void; signOut:()=>void; switchText:string; signOutText:string };
   exclusive?: boolean;
   agentPanel?: boolean;
   browserFullscreenAvailable: boolean;
@@ -78,11 +79,13 @@ export function MobileAppHostControls(props: MobileAppHostControlsProps) {
       {props.menuOpen && (
         <div className="mobile-app-host-menu" role="menu" aria-label={text("pinoryAppMenu")}>
           {props.agentPanel !== false && <button type="button" role="menuitem" onClick={() => run(props.onChat)}>{props.exclusive ? text("openAgentConversation") : text("openAgentChat")}</button>}
-          {props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onClearSession)}>{text("clearConversation")}</button>}
+          {props.exclusive && !props.delivery && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onClearSession)}>{text("clearConversation")}</button>}
           {props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onRefresh)}>{text("refreshAppView")}</button>}
           {props.exclusive && <button type="button" role="menuitem" disabled={props.busy} onClick={() => run(props.onReload)}>{text("reloadApp")}</button>}
           <button type="button" role="menuitem" onClick={() => run(props.onDetails)}>{text("appDetails")}</button>
-          <button type="button" role="menuitem" onClick={() => run(props.onInstall)}>{text("addToHomeScreen")}</button>
+          {!props.delivery && <button type="button" role="menuitem" onClick={() => run(props.onInstall)}>{text("addToHomeScreen")}</button>}
+          {props.delivery?.switchApps && <button type="button" role="menuitem" onClick={()=>run(props.delivery!.switchApps!)}>{props.delivery.switchText}</button>}
+          {props.delivery && <button type="button" role="menuitem" onClick={()=>run(props.delivery!.signOut)}>{props.delivery.signOutText}</button>}
           {!props.exclusive && props.browserFullscreenAvailable && (
             <button type="button" role="menuitem" onClick={() => run(props.onBrowserFullscreen)}>{props.browserFullscreenActive ? text("exitBrowserFullscreen") : text("browserFullscreen")}</button>
           )}

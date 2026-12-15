@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { agentDir, resourceSkillsDir } from "./paths.ts";
 import { extensionInstallations } from "./extension-installations.ts";
+import { installedIdentity } from "./installation-identity.ts";
 import { packageDataSegment } from "./project-pi-layout.ts";
 import type { StoragePackageIdentity } from "../shared/project-storage-usage.ts";
 
@@ -17,7 +18,8 @@ export function installedPackageIdentity(path: string, kind: "app" | "plugin" | 
       if (!stat.isFile() || stat.size > 2 * 1024 * 1024) throw new Error("Invalid extension manifest");
       try {
         const raw = JSON.parse(readFileSync(manifest, "utf8").replace(/^\uFEFF/, ""));
-        const id = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : fallback;
+        const declared = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : fallback;
+        const id = installedIdentity(path, kind, declared);
         return { id, name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : id };
       } catch { /* Disabled or damaged installations still have a directory identity. */ }
     }

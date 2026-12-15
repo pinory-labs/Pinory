@@ -100,6 +100,8 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
   return manifest;
 }
 
+import { installedIdentity } from "./installation-identity.ts";
+
 export function readPluginManifest(extensionPath: string): UiExtensionManifest {
   const rootPath = pluginRootPath(extensionPath);
   for (const fileName of manifestFileNames) {
@@ -107,7 +109,9 @@ export function readPluginManifest(extensionPath: string): UiExtensionManifest {
     if (!existsSync(manifestPath)) continue;
     const raw = readJsonObject(manifestPath);
     if (raw.apps !== undefined) throw new Error("Applications belong in apps directories with app.json, not plugin.json");
-    return parseExtensionManifest(raw, rootPath, "plugin");
+    const manifest = parseExtensionManifest(raw, rootPath, "plugin");
+    manifest.id = installedIdentity(rootPath, "plugin", manifest.id);
+    return manifest;
   }
 
   const directEntry = existsSync(extensionPath) && statSync(extensionPath).isFile();

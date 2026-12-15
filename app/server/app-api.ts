@@ -262,6 +262,7 @@ export async function handleAppApi(options: {
         json(200, { apps: discoverApps(project.path) });
       }
     } else if (url.pathname === "/api/apps/close") {
+      if(currentRequestIdentity()?.access?.delivery)getAppConnection(token);
       // A normal UI close keeps a successfully-started MCP lease warm. The
       // server-side default remains eager cleanup for invalidation and tests.
       closeAppConnection(token, { keepWarm: body.keepWarm === true }); json(200, { ok: true });
@@ -372,6 +373,13 @@ export async function handleAppApi(options: {
       json(200, {ok: true});
     } else if (url.pathname === "/api/apps/agent") {
       const connection = getAppConnection(token);
+      const caller=currentRequestIdentity();
+      if(caller?.access?.delivery && (body.capture===true ||
+        (typeof body.originId!=="string" && typeof body.requestId!=="string" && body.release!==true))){
+        body.session={mode:"app",key:`app:${caller.userId}:${connection.view.definition.id}`};
+        delete body.agentId;delete body.sessionId;delete body.createSession;
+        body.tools=false;
+      }
       const owner = { projectDir: connection.projectDir, extensionKind: "app" as const, extensionId: connection.packageId, instanceId: connection.id };
       const agentOptions = { agentId: body.agentId as string | undefined, session: body.session as import("../../resources/extension-runtime/agent-contract.ts").AgentSessionTarget | undefined,
         output: body.output as "full" | "text" | "final" | undefined, tools: body.tools as false | string[] | undefined };

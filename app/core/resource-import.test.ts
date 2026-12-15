@@ -5,6 +5,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { applyResourceImport, previewResourceImport, readResourceOrigin } from "./resource-import.ts";
 import { resolveAgentSkillFiles } from "./agent-skill-resources.ts";
+import { installedPackageIdentity } from "./project-storage-packages.ts";
+import { indexedExtensionResources } from "./extension-index.ts";
+import { planExtensionUninstall } from "./extension-uninstall.ts";
 
 for (const kind of ["plugin", "app"] as const) {
   test(`${kind} imports retain validation, lifecycle and rollback without an installer extension`, async t => {
@@ -128,7 +131,7 @@ test("changed package identity cannot redirect an authorized installation or act
   assert.equal(existsSync(join(projectDir, ".pi/extensions/changed")), false);
 });
 
-test("market upgrades retain their source and reject concurrent replacements from another publisher or a local archive", async t => {
+test("two market sources and a local plugin share a declared ID without sharing upgrades", async t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-install-origin-"));
   const projectDir = join(root, "project"), sourcePath = join(root, "package");
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -144,12 +147,66 @@ test("market upgrades retain their source and reject concurrent replacements fro
     applyResourceImport({ ...options, managedOrigin: origin }),
     applyResourceImport({ ...options, managedOrigin: alternate }),
   ]);
-  assert.equal(races.filter(result => result.status === "fulfilled").length, 1);
-  const target = previewResourceImport(options).targetPath;
+  assert.equal(races.filter(result => result.status === "fulfilled").length, 2);
+  const target = previewResourceImport({ ...options, managedOrigin: origin }).targetPath;
+  const other = previewResourceImport({ ...options, managedOrigin: alternate }).targetPath;
   const installed = readResourceOrigin(target)!;
-  assert.ok([origin.marketId, alternate.marketId].includes(installed.marketId));
-  await assert.rejects(applyResourceImport(options), /其他来源/);
+  assert.deepEqual(installed, origin);
+  const local = await applyResourceImport(options);
+  assert.equal(readResourceOrigin(local.preview.targetPath), undefined);
+  assert.equal(new Set([target, other, local.preview.targetPath]).size, 3);
+  await assert.rejects(applyResourceImport({ ...options, expectedTargetPath: target }), /身份/);
   const updated = { ...installed, version: "2.0.0", sha256: "b".repeat(64) };
   await applyResourceImport({ ...options, managedOrigin: updated });
   assert.deepEqual(readResourceOrigin(target), updated);
+  assert.deepEqual(readResourceOrigin(other), alternate);
+  const plugins = indexedExtensionResources(projectDir, join(root, "agent"), "plugin");
+  for (const path of [target, other, local.preview.targetPath]) {
+    const key = installedPackageIdentity(path, "plugin").id;
+    assert.equal(plugins.get(key)?.path, path);
+  }
+});
+
+test("project, global and built-in apps share one local identity alongside a separate store installation", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-app-identity-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const projectDir = join(root, "project"), sourcePath = join(root, "source"), agentDir = join(root, "agent");
+  mkdirSync(projectDir); mkdirSync(sourcePath); mkdirSync(agentDir);
+  const manifest = { id: "pinory-browser", name: "Browser", apps: [{ id: "main", label: "Browser", entry: "index.html", connection: "page", instanceScope: "project" }] };
+  const current = () => indexedExtensionResources(projectDir, agentDir, "app").get(manifest.id);
+  assert.equal(current()?.scope, "system");
+  const globalDir = join(agentDir, "apps", manifest.id);
+  mkdirSync(globalDir, { recursive: true });
+  writeFileSync(join(globalDir, "app.json"), JSON.stringify(manifest));
+  writeFileSync(join(globalDir, "index.html"), "Global");
+  assert.equal(current()?.scope, "global");
+  writeFileSync(join(sourcePath, "app.json"), JSON.stringify(manifest));
+  writeFileSync(join(sourcePath, "index.html"), "Local");
+  const options = { projectDir, sourcePath, kind: "app" as const, scope: "project" as const, overwrite: false };
+  const managedOrigin = { marketId: "store", marketUrl: "https://example.org", publisherId: "publisher",
+    packageId: "store-browser", version: "1.0.0", sha256: "a".repeat(64) };
+  const local = (await applyResourceImport(options)).preview;
+  assert.equal(local.id, manifest.id);
+  assert.equal(current()?.path, local.targetPath);
+  writeFileSync(join(sourcePath, "index.html"), "Store");
+  const store = (await applyResourceImport({ ...options, managedOrigin })).preview;
+  assert.notEqual(store.id, local.id);
+  assert.equal(JSON.parse(readFileSync(join(store.targetPath, "app.json"), "utf8")).id, manifest.id);
+  writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ apps: { entries: { [manifest.id]: { enabled: false } } } }));
+  const resources = indexedExtensionResources(projectDir, agentDir, "app");
+  assert.equal(resources.get(local.id)?.enabled, false);
+  assert.equal(resources.get(store.id)?.enabled, true);
+  assert.equal(resources.get(store.id)?.path, store.targetPath);
+  const plan = planExtensionUninstall({ projectDir, agentDir, kind: "app", targetPath: store.targetPath, projects: [{ path: projectDir }] });
+  assert.equal(plan.resourceId, store.id);
+  assert.equal(readFileSync(join(local.targetPath, "index.html"), "utf8"), "Local");
+  await assert.rejects(applyResourceImport({ ...options, managedOrigin }), /确认覆盖/);
+  assert.equal(previewResourceImport({ ...options, managedOrigin: { ...managedOrigin, version: "2.0.0" } }).id, store.id);
+  assert.notEqual(previewResourceImport({ ...options, managedOrigin: { ...managedOrigin, publisherId: "other" } }).id, store.id);
+  rmSync(join(projectDir, ".pi", "settings.json"));
+  rmSync(join(projectDir, ".pi", "apps", manifest.id), { recursive: true });
+  assert.equal(current()?.scope, "global");
+  rmSync(globalDir, { recursive: true });
+  assert.equal(current()?.scope, "system");
+  assert.equal(indexedExtensionResources(projectDir, agentDir, "app").get(store.id)?.path, store.targetPath);
 });

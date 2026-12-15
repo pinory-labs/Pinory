@@ -13,6 +13,7 @@ import { accountOrigin, pinoryHostOrigin, trustedEndpoint } from "./addresses.ts
 import { readServiceJson } from "./http.ts";
 import { externalAccountDisplayName, type ManagedLoginResult, type SessionClient, type UserIdentity } from "../../shared/identity.ts";
 import { HostControlAgent } from "./host-control.ts";
+import { assignedAccess } from "./delivery.ts";
 import { storageReportTotals } from "../control-plane/project-storage-reports.ts";
 import { BotHostPolicy } from "../bots/host-policy.ts";
 import { managedBotDrain,removeManagedBots } from '../bots/host-release.ts';
@@ -473,7 +474,7 @@ export class HostConnection {
         this.summary()?.clientId!==connection.clientId)throw new Error("项目授权已改变");
       return {exportProject:grant.project};
     }
-    const [assignments, username] = await Promise.all([
+    const [{assignments,access}, username] = await Promise.all([
       this.assignments(token.access_token),
       loginDisplayName(config, token.access_token, claims.sub, claims),
     ]);
@@ -505,6 +506,7 @@ export class HostConnection {
         username,
         issuer: connection.issuer,
         subject: claims.sub,
+        access,
         projectIds: assignments.map((p) => p.id),
         ownedProjectIds: assignments.filter(p => p.role === "owner").map(p => p.id),
       },
@@ -520,13 +522,11 @@ export class HostConnection {
     );
     return { ...session, projectId: flow.projectId ?? assignments[0]!.id, bot: flow.bot };
   }
-  private async assignments(
-    token: string,
-  ): Promise<{ id: string; role: string }[]> {
+  private async assignments(token: string) {
     const connection = this.summary();
     if (!connection) throw new Error("用户系统已断开");
     const response = await fetch(
-      new URL("/api/v1/systems", connection.issuer),
+      new URL("/api/v1/systems/access", connection.issuer),
       {
         headers: { authorization: "Bearer " + token },
         redirect: "error",
@@ -534,31 +534,8 @@ export class HostConnection {
       },
     );
     if (!response.ok) throw new Error("无法确认系统访问权，请重新登录");
-    const data = z
-      .object({
-        items: z
-          .array(
-            z.object({
-              project_ref: z.string(),
-              base_url: z.url(),
-              role: z.string(),
-              expired: z.boolean().optional(),
-            }),
-          )
-          .max(500),
-      })
-      .parse(await readServiceJson(response));
-    return data.items
-      .filter(
-        (p) =>
-          !p.expired &&
-          new URL(p.base_url).origin === connection.baseUrl &&
-          controlPlane()
-            .database.sql.prepare("SELECT 1 FROM projects WHERE id=?")
-            .get(p.project_ref) &&
-          ["owner", "member"].includes(p.role),
-      )
-      .map((p) => ({ id: p.project_ref, role: p.role }));
+    const exists=controlPlane().database.sql.prepare("SELECT 1 FROM projects WHERE id=?");
+    return assignedAccess(await readServiceJson(response),connection.baseUrl,id=>!!exists.get(id));
   }
   async validate(session: OwnerSession) {
     if (session.provider !== "oidc") return;
@@ -568,6 +545,10 @@ export class HostConnection {
       )
       .get(session.sessionId);
     if (!row) throw new Error("登录会话已失效，请重新登录");
+    if (!session.access || (session.access.validUntil!==undefined && session.access.validUntil<=Date.now())) {
+      controlPlane().identity.revoke(session.sessionId);
+      throw new Error("账号已到期");
+    }
     if (Number(row.checked_at) > Date.now() - 60000) return;
     let task = this.validating.get(session.sessionId);
     if (!task) {
@@ -582,7 +563,7 @@ export class HostConnection {
           const stored = JSON.parse(String(row.identity)) as UserIdentity;
           const subject = stored.subject;
           const username = externalAccountDisplayName(stored.username, subject);
-          const [assignments, profileName] = await Promise.all([
+          const [{assignments,access}, profileName] = await Promise.all([
             this.assignments(token),
             !username && subject
               ? this.configuration()
@@ -591,6 +572,7 @@ export class HostConnection {
               : "",
           ]);
           if (!assignments.length) throw new Error("系统访问权已撤销");
+          if (JSON.stringify(stored.access)!==JSON.stringify(access)) throw new Error("账号访问策略已变更，请重新登录");
           controlPlane().identity.refreshExternalProjects(
             session.sessionId, assignments.map((p) => p.id), username || profileName, assignments.filter(p => p.role === "owner").map(p => p.id),
           );
@@ -677,6 +659,14 @@ export class HostConnection {
       ...(connection.draining && {botDrain:managedBotDrain(controlPlane().database.sql,controlPlane().identity.ownerId)}),
       ...payload, downloadCache:await (async()=>{const {capacity,optOut}=(await import('./market-delivery.ts')).marketHost().cache.settings();return {capacity,optOut};})(),acceptBotHostStorage: true, botHostSettingsVersion: 3, acceptBotHosting: true, acceptHostAddress: true,
     }, signal);
+    if (!signal.aborted && result && typeof result==="object" && "catalogRequest" in result && result.catalogRequest) {
+      const request=z.object({projectId:z.string().max(160),request:z.uuid()}).parse(result.catalogRequest);
+      const project=controlPlane().projects.find(request.projectId);
+      const {deliveryCatalog}=await import("../apps/delivery.ts");
+      await this.signedRequest(connection,this.key(),"complete",{
+        appCatalog:{...request,apps:project?await deliveryCatalog(project.path):[]},
+      },signal);
+    }
     if (!signal.aborted && result && typeof result==='object' && 'draining' in result && result.draining===true) {
       const current=this.summary();
       if(current?.clientId===connection.clientId && !current.draining) controlPlane().database.sql.prepare("UPDATE platform_host_connection SET summary=? WHERE id='host'").run(JSON.stringify({...current,draining:true}));

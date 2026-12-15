@@ -21,11 +21,12 @@ async function verifyPrivateBot(t: TestContext, managed: boolean) {
   let concurrency: number | undefined;
   let origin: string, issuer: string, assignmentChecks = 0;
   const provider = createServer(async (req, res) => {
-    if (req.url === "/api/v1/systems") {
+    if (req.url === "/api/v1/systems/access") {
       assignmentChecks++;
       const assigned = ["Bearer author", "Bearer colleague"].includes(req.headers.authorization ?? "");
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ items: assigned ? [{ project_ref: "bot-fixture", base_url: origin, role: "member" }] : [] }));
+      res.end(JSON.stringify({ origin, mode:"workspace", validUntil:null, brandId:null, brandRevision:null,
+        revision:null, apps:[], projects:assigned ? [{ id:"bot-fixture",role:"member" }] : [] }));
       return;
     }
     const chunks: Buffer[] = [];
@@ -89,7 +90,7 @@ async function verifyPrivateBot(t: TestContext, managed: boolean) {
         const accountId = `fixture-${userId}`;
         vault.save(accountId, issuer, { id: accountId, username: userId, subject: userId, issuer, ownerId: userId },
           { access: userId, expiresAt: Date.now() + 600_000 });
-        return `pinory_auth=${plane.identity.createExternalSession({ userId, username: userId, subject: userId, issuer, projectIds },
+        return `pinory_auth=${plane.identity.createExternalSession({ userId, username: userId, subject: userId, issuer, projectIds,access:{} },
           id => vault.encrypt(JSON.stringify({ accountId }), id)).token}`;
       };
       return { author: cookie("author", ["bot-fixture"]), colleague: cookie("colleague", ["bot-fixture"]), outsider: cookie("outsider", []) };

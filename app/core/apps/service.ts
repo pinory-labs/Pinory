@@ -21,6 +21,7 @@ import { watchDependencyPreparation } from "../extension-preparation-events.ts";
 import { runProjectTask, waitForProjectPreparation } from "../project-execution-gate.ts";
 import { platformCapabilities } from "../platform-capabilities.ts";
 import { currentRequestIdentity } from "../request-identity.ts";
+import { currentGrant } from "./delivery.ts";
 export class AppUnavailable extends Error {}
 export class AppConnectionBusy extends Error {}
 type Connection = {
@@ -103,6 +104,8 @@ const binding = (definition: AppDefinition) => {
 function createViewLease(projectDir: string, projectId: string, key: string, resumeToken?: string, preview=false) {
   if (connections.size >= 256) throw new Error("Too many App views");
   const view = resolveApp(projectDir, key), { definition, resource } = view;
+  try { currentGrant(projectId,key,resource); }
+  catch { throw new AppUnavailable("此应用未获授权或已到期"); }
   const token = randomBytes(32).toString("base64url");
   const revision = extensionRevision(resource.path);
   rememberAssetRevision(pathKey(resource.path), revision);
@@ -195,8 +198,12 @@ export function getAppAssetCapability(token: string): AppAssetCapability {
 export function getViewLease(token: string): Connection {
   const connection = connections.get(token);
   if (!connection || expired(connection)) { closeAppConnection(token); throw new AppUnavailable("应用连接已失效，请重新打开"); }
+  const caller=currentRequestIdentity();
+  if(caller?.ownerSessionId && caller.ownerSessionId!==connection.ownerSessionId)
+    throw new AppUnavailable("应用连接不属于当前登录");
   try {
     const current = resolveApp(connection.projectDir, connection.key);
+    currentGrant(connection.projectId,connection.key,current.resource);
     if (current.resource.path !== connection.installedPath || binding(current.definition) !== connection.definitionHash) throw new Error("changed");
     connection.view = current;
   } catch { closeAppConnection(token); throw new AppUnavailable("应用已更新或停用，请重新打开"); }

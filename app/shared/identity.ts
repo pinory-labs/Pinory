@@ -9,6 +9,15 @@ export function externalAccountDisplayName(name: unknown, subject?: string): str
 export type SessionClient = { userAgent: string; ipAddress: string };
 export type LoginSessionInfo = SessionClient & { id: string; createdAt: number; expiresAt: number; lastActiveAt: number };
 
+export type AssignedApp = { projectId: string; key: string; source: string; label: string; agent: boolean; position: number; until?: number };
+export type Delivery = { revision: string; apps: AssignedApp[] };
+export type ManagedAccess = {
+  validUntil?: number;
+  brandId?: string;
+  brandRevision?: string;
+  delivery?: Delivery;
+};
+
 export type UserIdentity = Readonly<{
   instanceId: string;
   userId: string;
@@ -18,6 +27,7 @@ export type UserIdentity = Readonly<{
   subject?: string;
   projectIds?: readonly string[];
   ownedProjectIds?: readonly string[];
+  access?: ManagedAccess;
 }>;
 
 export type AuthStatus = {
@@ -32,6 +42,7 @@ export type AuthStatus = {
   onlineLogin?: { name: string; url: string };
   user?: UserIdentity;
   session?: { id: string; expiresAt: number };
+  managedAccess?: { restricted: boolean; brandRevision?: string; validUntil?: number };
 };
 
 export type ManagedLoginResult = "not-assigned" | "expired" | "denied" | "failed" | "returned";

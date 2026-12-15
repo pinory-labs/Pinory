@@ -19,6 +19,7 @@ import { readAppManifest } from '../apps/manifest.ts';
 import { compileDisplayCatalog } from '../extension-display-catalog.ts';
 import { readPluginManifest } from '../plugin-manifest.ts';
 import { previewResourceImport, readResourceOrigin } from '../resource-import.ts';
+import { declaredIdentity } from '../installation-identity.ts';
 import { importManagedResource } from '../extension-lifecycle-coordinator.ts';
 import { serviceAccounts } from './index.ts';
 import { projectExecutionTarget, checkExecutionRequirements, requireExecutionRequirements } from './execution.ts';
@@ -53,7 +54,7 @@ function installed(projectDir: string, ref?: SourceRef): PublishableSource[] {
       if (ref && ref.extensionId !== manifest.id) continue;
       const views = manifest.format === 'app' && 'apps' in manifest ? (manifest as ReturnType<typeof readAppManifest>).apps : [];
       const iconView = views.find(view => view.id === manifest.id && view.iconAsset) ?? views.find(view => view.iconAsset);
-      items.push({ ...item, kind, id: manifest.id, name: manifest.name?.trim() || views[0]?.label || manifest.id, version: manifest.version,
+      items.push({ ...item, kind, id: ref ? declaredIdentity(item.path, kind, manifest.id) : manifest.id, name: manifest.name?.trim() || views[0]?.label || manifest.id, version: manifest.version,
         description: manifest.description, iconView, icon: iconView?.icon ?? views[0]?.icon ?? manifest.uiPanels[0]?.icon });
     } catch {
       // A previous release can be unreadable to this host. Keep its origin
@@ -197,8 +198,6 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
         await receipt(true).catch(()=>{});return { installed: true, id: installed.theme.id, version: manifest.version, workspaceTheme: true };
       }
       const source = join(temporary!, manifest.extensionId); await unpackExtension(archive, source, manifest, signal);
-      const preview = previewResourceImport({ projectDir, sourcePath: source, kind: manifest.kind, scope: 'project' });
-      if (preview.id !== manifest.extensionId) throw new Error('运行清单与安装身份不一致');
       const managedOrigin = {
         marketId: market.id,
         marketUrl: market.url,
@@ -207,8 +206,10 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
         version: manifest.version,
         sha256: digest,
       };
+      const preview = previewResourceImport({ projectDir, sourcePath: source, kind: manifest.kind, scope: 'project', managedOrigin });
+      if ((preview.declaredId ?? preview.id) !== manifest.extensionId) throw new Error('运行清单与安装身份不一致');
       const result = await importManagedResource({ projectDir, sourcePath: source, kind: manifest.kind, scope: 'project', overwrite: input.overwrite === true,
-        managedOrigin,
+        managedOrigin, expectedTargetPath: preview.targetPath,
         validateSource: async () => { signal.throwIfAborted(); await requireExecutionRequirements(manifest.requirements, projectDir); } });
       await receipt(true).catch(()=>{});return { installed: true, id: result.preview.id, version: manifest.version, transaction: result.transaction };
       },ticket.peerGrant?{available:()=>discovered?nodes.some(n=>!bad.has(n)):undefined,read:async(i,s)=>{const live=nodes.filter(n=>!bad.has(n));if(!live.length)return null;const n=live[cursor++%live.length]!;try{await current(s);if(!ticket.peerGrant)return null;const b=await peers.chunk(n,i,ticket.peerGrant,s);if(createHash('sha256').update(b).digest('hex')!==chunks?.[i])throw Error('Incorrect peer chunk');return b;}catch{bad.add(n);return null;}}}:undefined);

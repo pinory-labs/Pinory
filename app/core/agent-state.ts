@@ -26,6 +26,14 @@ export function agentStateAt(directory: string): DatabaseSync {
     CREATE TABLE IF NOT EXISTS artifacts(task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,branch_id TEXT PRIMARY KEY,text TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS bindings(identity TEXT PRIMARY KEY,agent_id TEXT NOT NULL,session_id TEXT NOT NULL,initialized INTEGER NOT NULL CHECK(initialized IN(0,1))) STRICT;
     CREATE TABLE IF NOT EXISTS session_index(agent_id TEXT NOT NULL,session_id TEXT NOT NULL,kind TEXT NOT NULL,owner TEXT NOT NULL,PRIMARY KEY(agent_id,session_id)) STRICT;
+    CREATE TABLE IF NOT EXISTS transcript_files(
+      id INTEGER PRIMARY KEY, agent TEXT NOT NULL, file TEXT NOT NULL, revision TEXT NOT NULL,
+      bytes INTEGER NOT NULL, boundary TEXT NOT NULL, UNIQUE(agent,file)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS transcript_blocks(
+      file_id INTEGER NOT NULL REFERENCES transcript_files(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL, records TEXT NOT NULL, PRIMARY KEY(file_id,position)
+    ) STRICT, WITHOUT ROWID;
     PRAGMA user_version=1;`);
   const timer = setTimeout(() => closeAgentStateAt(directory), idleMs); timer.unref();
   handles.set(key, { db, timer });

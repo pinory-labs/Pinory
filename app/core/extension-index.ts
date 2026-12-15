@@ -22,6 +22,7 @@ function signature(file: string): string {
 function installationFiles(item: ExtensionInstallation, kind: ExtensionKind): string[] {
   const files = new Set<string>();
   files.add(join(item.path, 'pinory-package.json'));
+  files.add(join(item.path, ".pinory-origin.json"));
   const manifest = join(item.path, kind === "app" ? "app.json" : "plugin.json");
   for (const file of [item.path, manifest, join(item.path, "index.ts"), join(item.path, "index.js")]) files.add(file);
   // Asset existence and symlink checks are part of manifest validity. Watch declared

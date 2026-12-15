@@ -48,6 +48,8 @@ export async function handlePlatformApi(options: Options) {
     }
     const token = request.headers["x-pinory-app-connection"];
     const connection = getAppConnection(typeof token === "string" ? token : "");
+    if(currentRequestIdentity()?.access?.delivery && !["page","files","capabilities"].includes(String(body.action)))
+      throw new HttpError(403,"此操作不在指定应用的授权范围内");
     admitted = true;
     const definition = connection.view.definition;
     const owner: PlatformOwner = {projectId: connection.projectId, kind:"app", packageId: connection.packageId};

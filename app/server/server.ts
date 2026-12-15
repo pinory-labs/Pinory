@@ -143,6 +143,7 @@ import { isAppSandboxPath,requiresApiAuthentication } from "./api-auth-policy.ts
 import { previewResourceRoute } from "../shared/preview-route.ts";
 import { previewOwner } from "../core/apps/document-previews.ts";
 import { handleAppApi } from "./app-api.ts";
+import { deliveryRoute } from "./delivery-policy.ts";
 import { upgradeAppEvents } from "./app-event-bridge.ts";
 import { handleAttachmentApi } from "./attachment-api.ts";
 import { callExtensionHttpApi,callExtensionServerApi } from "./extension-server-api.ts";
@@ -156,7 +157,8 @@ import { BotRepository } from "../core/bots/repository.ts";
 import { localBots } from "../core/bots/service.ts";
 import { createRequestLifetime } from "./request-lifecycle.ts";
 import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
-import { createMessagePage,prepareSessionPathMessageProjection,projectSessionPathMessagePage,type SessionPathMessageProjection } from "./session-message-projection.ts";
+import { createMessagePage,indexedChatProjection,prepareSessionPathMessageProjection,projectSessionPathMessagePage,type SessionPathMessageProjection } from "./session-message-projection.ts";
+import { transcriptThreshold } from "../core/transcript-index.ts";
 import { SessionReadCache } from "./session-read-cache.ts";
 import { recordedSystemPrompt } from "../core/recorded-system-prompt.ts";
 import { handleSpeechApi } from "./speech-api.ts";
@@ -349,6 +351,7 @@ server.on("upgrade", (request, socket, head) => {
     if (!current || socket.destroyed) { socket.destroy(); return; }
     try {
       const route = new URL(request.url ?? "/", "http://localhost");
+      if(current.access?.delivery && !deliveryRoute("GET",route.pathname,true)){socket.destroy();return;}
       ownerAuth.track(current, socket, extensionRouteProjectId(route.pathname));
     } catch { socket.destroy(); return; }
     withRequestIdentity({ ...current, ownerSessionId: current.sessionId }, () => {
@@ -499,6 +502,11 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (rejectDisallowedWebHost(request, response, webAccess)) return;
+  const caller=currentRequestIdentity();
+  if(caller?.access?.delivery && !deliveryRoute(request.method??"",pathname)){
+    if(pathname.startsWith("/launch/")){response.writeHead(302,{Location:"/","Cache-Control":"no-store"});response.end();return;}
+    throw new HttpError(403,"此账号仅允许使用管理员指定的应用");
+  }
   if (pathname.startsWith("/api/bot-invocation/") && await handleBotInvocation(request, response, url)) return;
   if (await handlePlatformLogin(request, response, url)) return;
   if (await onlineOwnerLogin.handle(request,response,url)) return;
@@ -531,6 +539,10 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
     return;
   }
   await assertExternalTransportAccess(request, url);
+  if(pathname.startsWith("/api/delivery/")){
+    await (await import("./delivery-api.ts")).handleDelivery(request,response,url,findProject);
+    return;
+  }
   if (pathname === "/api/workspace-policy/events" && request.method === "GET") {
     subscribeWorkspacePolicy(response);
     return;
@@ -2262,7 +2274,7 @@ async function handleSessionFileRequest(request: IncomingMessage, response: Serv
   if (!filePath) throw new HttpError(404, "Session not found");
   if (request.method === "GET") {
     const view = url.searchParams.get("view");
-    const data = await readSessionData(sessionId, filePath, url.searchParams.has("includeState"), view, readIntegerQuery(url, "limit"));
+    const data = await readSessionData(sessionId, filePath, url.searchParams.has("includeState"), view, readIntegerQuery(url, "limit"), url.searchParams.get("tree") !== "0");
     sendJsonNegotiated(request, response, 200, data);
     return;
   }
@@ -2298,7 +2310,7 @@ async function handleSessionContextRequest(request: IncomingMessage, url: URL, r
   const cursor = url.searchParams.get("cursor") ?? undefined;
   const limit = readIntegerQuery(url, "limit");
   const chatView = url.searchParams.get("view") === "chat";
-  const projection = await readSessionProjection(filePath, leafId);
+  const projection = chatView ? await readChatProjection(filePath, leafId, cursor, limit) : await readSessionProjection(filePath, leafId);
   const data = projectSessionContextData(projection, cursor, limit, !chatView);
   if (chatView) {
     const { messages: _messages, entryIds: _entryIds, ...context } = data.context;
@@ -2306,12 +2318,13 @@ async function handleSessionContextRequest(request: IncomingMessage, url: URL, r
   } else sendJsonNegotiated(request, response, 200, data);
 }
 
-async function readSessionData(sessionId: string, filePath: string, includeState: boolean, view?: string | null, limit = defaultMessageLimit): Promise<Record<string, JsonValue>> {
+async function readSessionData(sessionId: string, filePath: string, includeState: boolean, view?: string | null, limit = defaultMessageLimit, includeTree = true): Promise<Record<string, JsonValue>> {
   if (view === "tree") {
     const treeSnapshot = await readSessionTreeSnapshot(filePath);
     return { sessionId, tree: treeSnapshot.tree, leafId: treeSnapshot.leafId };
   }
-  const projection = await readSessionProjection(filePath);
+  const lazyTree = view === "chat" && !includeTree;
+  const projection = lazyTree ? await readChatProjection(filePath, undefined, undefined, limit) : await readSessionProjection(filePath);
   const leafId = projection.leafId;
   const contextData = projectSessionContextData(projection, undefined, limit, view !== "chat");
   const context: Record<string, JsonValue> = contextData.context;
@@ -2344,7 +2357,7 @@ async function readSessionData(sessionId: string, filePath: string, includeState
     sessionId,
     filePath,
     info: info as JsonValue,
-    tree: projection.tree,
+    ...(lazyTree ? {} : { tree: projection.tree }),
     leafId,
     context,
     messagePage: contextData.messagePage,
@@ -2376,6 +2389,15 @@ function projectSessionContextData(projection: Extract<SessionReadCacheValue, { 
     ...(projected.entryIds ? { entryIds: projected.entryIds } : {}),
     firstMessage: projected.firstMessage
   };
+}
+
+async function readChatProjection(file: string, leaf: string | null | undefined, cursor: string | undefined, limit: number | undefined) {
+  if (statSync(file).size >= transcriptThreshold) {
+    const { buildSessionContext } = await loadPiCodingAgent();
+    const indexed = indexedChatProjection(file, leaf, cursor, limit, maxMessageLimit, buildSessionContext);
+    if (indexed) return indexed;
+  }
+  return readSessionProjection(file, leaf);
 }
 
 async function readSessionProjection(filePath: string, leafId?: string | null): Promise<Extract<SessionReadCacheValue, { kind: "messages" }>> {

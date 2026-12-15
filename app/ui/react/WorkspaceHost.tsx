@@ -13,6 +13,8 @@ import {
 } from "../app/workspace-presentation";
 import { BootScreen } from "./BootScreen";
 import "./workspace-host.css";
+import { useManagedBrand } from "./managed-brand";
+import { ManagedBrandContext } from "./BrandMark";
 
 const WorkspaceRoot = lazy(() => import("./ReactWorkspaceRoot").then(module => ({ default: module.ReactWorkspaceRoot })));
 const bundledThemeAssets = import.meta.glob<string>("../../../resources/workspace-themes/*/assets/**/*.png", {
@@ -30,6 +32,7 @@ const loading = <BootScreen />;
 type Props = { status: AuthStatus; expireSession: (status: AuthStatus) => void };
 
 export function WorkspaceHost({ status, expireSession }: Props) {
+  const brand=useManagedBrand(status);
   const text = useUiText();
   const [device] = useState(readWorkspaceDevice);
   const [selection, setSelection] = useState<WorkspaceBoot>();
@@ -266,7 +269,7 @@ export function WorkspaceHost({ status, expireSession }: Props) {
     loadPreview: loadChoiceResource,
     library: available ? { themes: library, busy: libraryBusy, notice: libraryNotice, refresh: refreshLibrary, change: changeLibrary } : undefined,
   };
-  return selection ? <WorkspaceThemeSettingsContext.Provider value={themeSettings}>
+  return selection ? <ManagedBrandContext.Provider value={brand}><WorkspaceThemeSettingsContext.Provider value={themeSettings}>
       <Suspense fallback={loading}><WorkspaceRoot initialAuthStatus={status} onSessionExpired={expireSession}
         preset={choice.preset} theme={workspaceThemeOf(choice)} preferences={themeSettings.preferences} loadResource={loadResource}
         themeData={available && device ? themeData : undefined}
@@ -278,5 +281,5 @@ export function WorkspaceHost({ status, expireSession }: Props) {
         } : undefined}
         onPresented={presented} />
       </Suspense>
-    </WorkspaceThemeSettingsContext.Provider> : loading;
+    </WorkspaceThemeSettingsContext.Provider></ManagedBrandContext.Provider> : loading;
 }

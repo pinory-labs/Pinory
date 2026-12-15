@@ -5,6 +5,8 @@ import { resolveSessionEntryPath } from "../core/session-path.ts";
 import { isAbortMessage } from "../shared/abort-message.ts";
 import type { JsonValue, UiMessage, UiMessagePage } from "../core/types.ts";
 import { compactSkillInvocationContent } from "../shared/skill-invocation.ts";
+import { withTranscript, type EntryPointer } from "../core/transcript-index.ts";
+import { recordedSystemPrompt } from "../core/recorded-system-prompt.ts";
 
 export function normalizeSessionPathMessages(entries: SessionEntry[], leafId: string | null | undefined, contextMessages: unknown[]): UiMessage[] {
   const path = buildSessionPath(entries, leafId);
@@ -113,7 +115,92 @@ export type SessionPathMessageProjection = {
   candidates: SessionPathMessageCandidate[];
   mediaPathByToolCallId: ReadonlyMap<string, string>;
   firstMessage?: string;
+  window?: { start: number; total: number };
 };
+
+function describeEntry(entry: SessionEntry) {
+  if (entry.type === "message") {
+    const message = entry.message;
+    const reads = message.role === "assistant" ? [...collectReadMediaPaths([entry]).keys()] : [];
+    return { tag: message.role, visible: message.role !== "system" && isVisibleSessionMessage(message),
+      ...(reads.length && { reads }) };
+  }
+  const visible = entry.type === "compaction" || (entry.type === "custom_message"
+    && entry.customType === mediaTaskCustomType && entry.display !== false
+    && prepareSessionPathMessageProjection([{ ...entry, parentId: null }], entry.id, []).candidates.length > 0);
+  return { tag: entry.type, visible };
+}
+
+function pageRange(total: number, cursor: string | undefined, requested: number | undefined, max: number) {
+  const seq = readCursorSeq(cursor);
+  const end = seq === undefined ? total : clampInteger(seq - 1, 0, total);
+  return { start: Math.max(0, end - clampInteger(requested ?? total, 1, max)), end };
+}
+
+/** Only the chat view needs a page. Export, editing and agent execution still use Pi's full transcript. */
+export function indexedChatProjection(file: string, leaf: string | null | undefined, cursor: string | undefined,
+  limit: number | undefined, max: number, buildContext: typeof import("@earendil-works/pi-coding-agent").buildSessionContext) {
+  return withTranscript(file, describeEntry, ({ header, entries, read }) => {
+    const leafId = leaf === undefined ? entries.at(-1)!.id : leaf;
+    const { path, recovered } = resolveSessionEntryPath(entries, leafId);
+    if (recovered || !path.length) return;
+    const visible = path.filter(entry => entry.visible);
+    const { start, end } = pageRange(visible.length, cursor, limit, max);
+    const page = visible.slice(start, end);
+    const firstUser = visible.find(row => row.tag === "user");
+    const required = new Set<EntryPointer>(page);
+    if (firstUser) required.add(firstUser);
+    // Pi folds all system deltas since the last checkpoint, including section removals.
+    let model = false, thinking = false, checkpoint = false;
+    for (let i = path.length - 1; i >= 0; i--) {
+      const row = path[i]!;
+      if (!model && (row.tag === "assistant" || row.tag === "model_change")) {
+        required.add(row); model = true;
+      }
+      if (!thinking && row.tag === "thinking_level_change") {
+        required.add(row); thinking = true;
+      }
+      if (!checkpoint && (row.tag === "system" || row.tag === "compaction")) {
+        required.add(row);
+        checkpoint = row.tag === "compaction";
+      }
+      if (row.tag === "context_edit") required.add(row);
+    }
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i]!.tag === "session_info") { required.add(entries[i]!); break; }
+    }
+    const selected = [...required];
+    const values = read(selected);
+    const loaded = new Map(selected.map((row, i) => [row, values[i]!]));
+    const media = new Set<string>();
+    for (const entry of values) {
+      if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.content?.some(isPersistedBase64Image)) {
+        media.add(entry.message.toolCallId);
+      }
+    }
+    // The read call can be on the previous page. Fetch only its record, never the image payload twice.
+    const extras = path.filter(row => !required.has(row) && row.reads?.some(id => media.has(id)));
+    read(extras).forEach((value, i) => loaded.set(extras[i]!, value));
+    const subset: SessionEntry[] = [];
+    for (const row of path) {
+      const entry = loaded.get(row);
+      if (entry) subset.push({ ...entry, parentId: subset.at(-1)?.id ?? null });
+    }
+    const context = buildContext(subset);
+    const projection = prepareSessionPathMessageProjection(subset, undefined, context.messages);
+    const ids = new Set(page.map(row => row.id));
+    projection.candidates = projection.candidates.filter(c => ids.has(c.entryId));
+    if (projection.candidates.length !== page.length) return;
+    projection.window = { start, total: visible.length };
+    const info = values.find((entry): entry is Extract<SessionEntry, { type: "session_info" }> => entry.type === "session_info");
+    return {
+      kind: "messages" as const, leafId, header: { id: header.id, cwd: header.cwd ?? "", timestamp: header.timestamp },
+      tree: null, sessionName: info?.name?.trim() ?? "", pathProjection: projection,
+      contextSettings: { systemPrompt: recordedSystemPrompt(context.messages), thinkingLevel: context.thinkingLevel,
+        model: context.model ? { ...context.model } : null }
+    };
+  });
+}
 
 export function prepareSessionPathMessageProjection(
   entries: SessionEntry[],
@@ -179,12 +266,10 @@ export function projectSessionPathMessagePage(
   includeEntryIds = false
 ): { messagePage: UiMessagePage; entryIds?: string[]; firstMessage?: string } {
   const { candidates, mediaPathByToolCallId } = projection;
-  const total = candidates.length;
-  const limit = clampInteger(requestedLimit ?? total, 1, maxLimit);
-  const cursorSeq = readCursorSeq(requestedCursor);
-  const end = cursorSeq === undefined ? total : clampInteger(cursorSeq - 1, 0, total);
-  const start = Math.max(0, end - limit);
-  const pageMessages = candidates.slice(start, end).flatMap((candidate, index) => {
+  const total = projection.window?.total ?? candidates.length;
+  const { start, end } = pageRange(total, requestedCursor, requestedLimit, maxLimit);
+  const selected = projection.window ? candidates : candidates.slice(start, end);
+  const pageMessages = selected.flatMap((candidate, index) => {
     const message = candidate.converted ?? normalizeSessionEntryMessage(candidate.source, candidate.entryId, mediaPathByToolCallId);
     if (!message) return [];
     const timestamped = candidate.converted ? message : withEntryTimestamp(message, candidate.timestamp);

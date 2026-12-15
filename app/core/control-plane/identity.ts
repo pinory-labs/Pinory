@@ -136,7 +136,8 @@ export class LocalIdentityService {
   assertAuthority(identity: RequestIdentity): void {
     if (identity.provider === 'oidc') {
       const session = identity.ownerSessionId && this.externalSession('id', identity.ownerSessionId);
-      if (!session || session.userId !== identity.userId || identity.instanceId !== this.instanceId) throw new Error('登录会话已失效，请重新登录');
+      if (!session || session.userId !== identity.userId || identity.instanceId !== this.instanceId ||
+          (session.access?.validUntil!==undefined && this.now()>=session.access.validUntil)) throw new Error('登录会话已失效，请重新登录');
       return;
     }
     if (!this.initialized || identity.instanceId !== this.instanceId || identity.userId !== this.ownerId

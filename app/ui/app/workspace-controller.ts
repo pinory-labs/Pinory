@@ -1959,7 +1959,8 @@ async function loadMessages(session?: Session, options: {
       }
       const requestProjectId = session?.projectId ?? workspace.activeProjectId;
       const requestModelSelectionRevision = composerModelSelectionRevision;
-      const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat&limit=${messagePageLimit()}`, requestProjectId);
+      const tree = workspace.activeTopPanel === "branches" ? "1" : "0";
+      const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat&limit=${messagePageLimit()}&tree=${tree}`, requestProjectId);
       const response = await fetch(url, { signal: options.signal });
       if (!response.ok) return null;
       const data = (await response.json()) as {
@@ -1977,6 +1978,7 @@ async function loadMessages(session?: Session, options: {
       if (data.leafId !== undefined) conversation.activeLeafId = data.leafId;
       conversation.systemPrompt = data.context?.systemPrompt ?? null;
       if (data.tree) conversation.sessionTree = data.tree;
+      else if (workspace.activeTopPanel !== "branches") conversation.sessionTree = [];
       if (composerModelSelectionRevision === requestModelSelectionRevision) {
         pendingSessionComposerContext = { sessionId, context: data.context ?? {}, selectionRevision: requestModelSelectionRevision };
         syncModelSelectionFromSessionContext(data.context);
