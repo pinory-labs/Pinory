@@ -2,42 +2,40 @@
 
 [English](README.md) · **简体中文**
 
-**跟 AI 说你想要什么应用，做好就能用。你可以自己操作，也可以让 AI 来。**
+**Pinory 不仅能帮你做应用，还能和你一起用它把事情做完。**
 
-比如，AI 把客户的需求填进报价单，你勾两行打个折。下次报价，直接打开这个应用。
+你在对话里说想要什么应用，AI 做好后，你就能直接打开用。
+
+比如，你让 AI 做个报价工具。它把客户的需求整理成报价单，你给其中两项打个折。你确认后，AI 就按你改好的价格导出 PDF。下次报价，直接打开这个工具就行。
 
 Pinory 是开源的 AI 操作系统，装在自己的电脑或服务器上，应用不用单独部署。
 
 [一条命令安装](#一条命令安装) · [下载发行包](https://github.com/pinory-labs/Pinory/releases/latest) · [Docker 部署](docs/public/docker.zh-CN.md) · [开发应用](docs/public/apps.zh-CN.md) · [使用手册](docs/public/README.zh-CN.md) · [MIT 许可证](LICENSE)
 
-## 试着做个报价工具
+## 你和 AI 用的是同一套应用
 
-> 给我做个报价小应用。输入品名、单价和数量，自动计算总价，能把每次报价保存下来。
+你可以让 AI 读一遍项目里的发布清单，把没做完的事加进「任务」。关掉对话，待办还在。你可以直接改内容、设定执行时间，或者做完后打个勾。
 
-从应用栏打开它，试着填一笔报价。发现少了什么，接着说：「加个导出 PDF 的按钮，方便我把报价单发给客户。」
+每个项目都有自己的应用、文件和后台任务。你决定每个 Agent 能用哪些工具。内置的[文件管理器](resources/apps/pinory-files/)、[任务](resources/apps/pinory-tasks/)和[浏览器](resources/apps/pinory-browser/)也都是应用，可以换成你自己写的版本，不用重新编译 Pinory。
 
-**已经写过报价脚本？** 也可以直接告诉 AI：「沿用我现有的 Python 报价逻辑，用 Vue 做个表单，再把查价功能开放给 Agent。」
+## 界面预览
+
+### 工作台
+
+![Pinory 工作台：左侧是任务列表，右侧是与 AI 的对话](.github/images/release-tasks-zh-CN.webp)
+
+### 桌面和手机
+
+左边是[元栖桌面](docs/public/workspace-themes.zh-CN.md)，右边是手机 Web App。两边打开的都是[星环弹球](resources/apps/pinory-starbreaker/)。
 
 <p align="center">
   <a href=".github/images/desktop-zh-CN.webp"><img src=".github/images/desktop-zh-CN.webp" width="76%" alt="元栖桌面：星环弹球在独立窗口中运行，左侧是项目和助手，底部是任务栏"></a>
   <a href=".github/images/webapp-zh-CN.webp"><img src=".github/images/webapp-zh-CN.webp" width="22%" alt="手机 Web App：星环弹球的竖屏球场、触控操作和底部导航"></a>
 </p>
 
-*同一个[星环弹球](resources/apps/pinory-starbreaker/)，左边在[元栖桌面](docs/public/workspace-themes.zh-CN.md)的窗口里运行，右边在手机 Web App 里用手指滑动挡板。*
-
-## 你和 AI 用的是同一套应用
-
-**一个项目就是一套工作环境。** 你在里面安装应用、管理文件、安排后台任务，决定每个 Agent 可以用哪些工具。你可以从界面开始，让 AI 接着做，也可以随时自己接手。
-
-![Pinory 的任务应用和对话并排显示：右侧让 AI 读取发布清单，左侧已添加“更新安装指南”这条待办](.github/images/release-tasks-zh-CN.webp)
-
-图中，AI 读了项目里的 `release-checklist.md`，把没做完的「更新安装指南」加进了「任务」。关掉对话，这条待办还在。你可以直接编辑它、把它转成定时任务，或者做完后勾选完成。
-
-内置的[文件管理器](resources/apps/pinory-files/)、[任务](resources/apps/pinory-tasks/)和[浏览器](resources/apps/pinory-browser/)本身就是应用。你可以参考它们的源码，写一个更适合自己的版本，只装到需要的项目里，不用重新编译 Pinory。
-
 ## 用你熟悉的编程语言做应用
 
-前端和后端可以自由搭配。比如用 TypeScript 和 React 写界面，用 Python 处理数据，已有的业务代码也不用改写成 JavaScript。
+前端和后端可以自由搭配。比如，你已经有一套 Python 报价脚本，就可以告诉 AI：「保留原来的报价逻辑，用 Vue 做个表单，再让 Agent 也能查价。」
 
 - **[前端](docs/public/apps.zh-CN.md)**：可以用原生 HTML、CSS 和 JavaScript，也可以用 React、Vue 等框架。应用自带前端依赖，不依赖 Pinory 内部的 React。
 - **[后端](docs/public/extension-backends.zh-CN.md)**：可以用 Node.js 模块，也可以用 Python、C#/.NET 等语言写独立的 HTTP 服务。Go、Rust 等语言编译的程序也能按同一套接口接入。

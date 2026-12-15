@@ -2,42 +2,40 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Tell AI what app you need and start using it as soon as it's built. You and AI can both use the same app.**
+**Pinory helps you build apps, then works alongside you to get things done in them.**
 
-For example, AI turns a customer's email into a quote. You select two rows and apply a discount. Next time, just open the app.
+Describe the app you need in chat. As soon as AI builds it, you can open it and start using it.
+
+Say you ask AI to build a quoting app. It turns a customer's email into a quote, and you apply a discount to two items. Once you approve the new prices, AI exports the updated quote as a PDF. Next time, just open the app.
 
 Pinory is an open-source AI operating system for your computer or server. Apps run right in Pinory, with no separate deployment.
 
 [One-command install](#one-command-install) · [Download](https://github.com/pinory-labs/Pinory/releases/latest) · [Docker](docs/public/docker.md) · [Build an app](docs/public/apps.md) · [Handbook](docs/public/README.md) · [MIT license](LICENSE)
 
-## Try building a quoting app
+## You and your agents use the same apps
 
-> Build me a quoting app. Let me enter an item, unit price and quantity. Calculate the total and save each quote.
+Ask an agent to read your project's release checklist and add the unfinished items to Tasks. Close the chat and the to-dos are still there. You can edit them, schedule them or check them off yourself.
 
-Open it from the app bar and try a real quote. Need something else? Go back to chat: “Add a button to export a PDF so I can send the quote to my customer.”
+Each project has its own apps, files and background jobs. You choose which tools each agent can use. The built-in [file manager](resources/apps/pinory-files/), [Tasks](resources/apps/pinory-tasks/) and [browser](resources/apps/pinory-browser/) are apps too. You can replace them with your own versions without rebuilding Pinory.
 
-**Already have a quoting script?** Try asking, “Keep my existing Python pricing logic, build a Vue form around it and make the calculation available to the agent.”
+## Screenshots
+
+### Workspace
+
+![Pinory workspace with Tasks on the left and a conversation with AI on the right](.github/images/release-tasks-en.webp)
+
+### Desktop and mobile
+
+The [Pinory desktop](docs/public/workspace-themes.md) is on the left and the mobile web app is on the right. Both show [Starbreaker](resources/apps/pinory-starbreaker/).
 
 <p align="center">
   <a href=".github/images/desktop-en.webp"><img src=".github/images/desktop-en.webp" width="76%" alt="Starbreaker running in a Pinory desktop window with the project panel on the left and the taskbar below"></a>
   <a href=".github/images/webapp-en.webp"><img src=".github/images/webapp-en.webp" width="22%" alt="Starbreaker in the mobile web app with a portrait playfield, touch controls and bottom navigation"></a>
 </p>
 
-*The same [Starbreaker app](resources/apps/pinory-starbreaker/) runs in a [Pinory desktop](docs/public/workspace-themes.md) window on the left and in the mobile web app on the right. On a phone, drag to move the paddle.*
-
-## You and your agents use the same apps
-
-**Each project is a working environment of its own.** Install apps, manage files, schedule background jobs and choose which tools each agent can use. Start in an app, hand a step to an agent and pick up where it left off.
-
-![Pinory with Tasks and chat side by side: the agent reads a release checklist on the right and adds Update the installation guide to the list on the left](.github/images/release-tasks-en.webp)
-
-Here, the agent read `release-checklist.md` and added the remaining item, “Update the installation guide,” to Tasks. Close the conversation and the to-do is still there. You can edit it, schedule it or check it off in the app.
-
-The built-in [file manager](resources/apps/pinory-files/), [Tasks](resources/apps/pinory-tasks/) and [browser](resources/apps/pinory-browser/) are apps themselves. You can read their source, build an alternative and install it in one project without rebuilding Pinory.
-
 ## Build apps in the languages you know
 
-Choose your frontend and backend independently. For example, write the UI in TypeScript and React while keeping your data processing in Python. You don't have to port your business logic to JavaScript.
+Choose your frontend and backend independently. Already have a Python pricing script? Ask AI to “Keep my existing pricing logic, build a Vue form around it and let the agent look up prices too.”
 
 - **[Frontend](docs/public/apps.md):** Use plain HTML, CSS and JavaScript or a framework like React or Vue. Each app ships its own dependencies, independent of Pinory's internal React version.
 - **[Backend](docs/public/extension-backends.md):** Use a Node.js module or run a separate HTTP service in Python, C#/.NET or another language. Compiled programs written in Go or Rust can implement the same HTTP interface.
