@@ -2,15 +2,19 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-**Pinory is an open-source, self-hosted AI operating system.** Describe an app in chat, then open it in the same project as soon as it's built. There's no separate server to deploy it to.
+**Tell AI what app you need and start using it as soon as it's built. You and AI can both use the same app.**
+
+For example, AI turns a customer's email into a quote. You select two rows and apply a discount. Next time, just open the app.
+
+Pinory is an open-source AI operating system for your computer or server. Apps run right in Pinory, with no separate deployment.
 
 [One-command install](#one-command-install) · [Download](https://github.com/pinory-labs/Pinory/releases/latest) · [Docker](docs/public/docker.md) · [Build an app](docs/public/apps.md) · [Handbook](docs/public/README.md) · [MIT license](LICENSE)
 
-## Build an app in chat and use it right away
+## Try building a quoting app
 
 > Build me a quoting app. Let me enter an item, unit price and quantity. Calculate the total and save each quote.
 
-Once the app is installed and enabled in your project, open it from the app bar and try a real quote. Missing a discount field? Go back to chat and ask, “Add a discount field and show both the original and discounted prices.” Next time, open the app directly. No need to find the conversation or ask a model to do the math again.
+Open it from the app bar and try a real quote. Need something else? Go back to chat: “Add a button to export a PDF so I can send the quote to my customer.”
 
 **Already have a quoting script?** Try asking, “Keep my existing Python pricing logic, build a Vue form around it and make the calculation available to the agent.”
 
@@ -66,7 +70,7 @@ An app can also let an agent work **in the UI you're using**. In the [Notes exam
 
 ### One-command install
 
-With [GitHub CLI](https://cli.github.com/) (`gh`), install the latest release into a new `Pinory` folder in the current directory. Node is included. For a private repository, first run `gh auth login` with an account that has access. Already installed? Follow the [update guide](docs/public/releasing.md#update) instead.
+With [GitHub CLI](https://cli.github.com/) (`gh`), install the latest release into a new `Pinory` folder in the current directory. Node is included. If `gh` prompts you to sign in, run `gh auth login` first. Already installed? Follow the [update guide](docs/public/releasing.md#update) instead.
 
 **Windows x64 · Command Prompt (`cmd.exe`)**
 

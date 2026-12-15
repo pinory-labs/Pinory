@@ -4,7 +4,7 @@
 
 ## 下载 Pinory
 
-从 [Pinory 最新发行版](https://github.com/pinory-labs/Pinory/releases/latest)下载对应平台的安装包和 `SHA256SUMS`。需要指定版本时，在[发行历史](https://github.com/pinory-labs/Pinory/releases)选择对应标签。仓库处于私有状态时，请用有读取权限的 GitHub 账号登录。
+从 [Pinory 最新发行版](https://github.com/pinory-labs/Pinory/releases/latest)下载对应平台的安装包和 `SHA256SUMS`。需要指定版本时，在[发行历史](https://github.com/pinory-labs/Pinory/releases)选择对应标签。
 
 解压前，将下载包的 SHA-256 与 `SHA256SUMS` 中同名文件的校验值比对。Windows PowerShell 使用 `Get-FileHash`，Linux 使用 `sha256sum`，macOS 使用 `shasum -a 256`。
 

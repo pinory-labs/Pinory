@@ -2,15 +2,19 @@
 
 [English](README.md) · **简体中文**
 
-**Pinory 是一套开源、可自托管的 AI 操作系统。** 在对话里说出你想要的应用，AI 做好后，你就能在当前项目里打开使用，不用另找服务器部署。
+**跟 AI 说你想要什么应用，做好就能用。你可以自己操作，也可以让 AI 来。**
+
+比如，AI 把客户的需求填进报价单，你勾两行打个折。下次报价，直接打开这个应用。
+
+Pinory 是开源的 AI 操作系统，装在自己的电脑或服务器上，应用不用单独部署。
 
 [一条命令安装](#一条命令安装) · [下载发行包](https://github.com/pinory-labs/Pinory/releases/latest) · [Docker 部署](docs/public/docker.zh-CN.md) · [开发应用](docs/public/apps.zh-CN.md) · [使用手册](docs/public/README.zh-CN.md) · [MIT 许可证](LICENSE)
 
-## 用对话做应用，做完就能用
+## 试着做个报价工具
 
 > 给我做个报价小应用。输入品名、单价和数量，自动计算总价，能把每次报价保存下来。
 
-应用在项目里安装并启用后，直接从应用栏打开，填一笔真实的报价试试。发现少了折扣？回到对话里说「加个折扣栏，原价和折后价都要显示」。下次报价，直接打开这个应用就行，不用翻聊天记录，也不用再让 AI 算一遍。
+从应用栏打开它，试着填一笔报价。发现少了什么，接着说：「加个导出 PDF 的按钮，方便我把报价单发给客户。」
 
 **已经写过报价脚本？** 也可以直接告诉 AI：「沿用我现有的 Python 报价逻辑，用 Vue 做个表单，再把查价功能开放给 Agent。」
 
@@ -66,7 +70,7 @@ Agent    ── MCP ── Pinory 适配器 ──┘
 
 ### 一条命令安装
 
-装有 [GitHub CLI](https://cli.github.com/)（`gh`）时，在想存放 Pinory 的位置运行下面的命令，就会把最新版装到新建的 `Pinory` 文件夹里。安装包自带 Node。仓库为私有时，先用 `gh auth login` 登录有访问权限的账号。已有安装请按[更新说明](docs/public/releasing.zh-CN.md#更新)操作。
+装有 [GitHub CLI](https://cli.github.com/)（`gh`）时，在想存放 Pinory 的位置运行下面的命令，就会把最新版装到新建的 `Pinory` 文件夹里。安装包自带 Node。如果 `gh` 提示登录，先运行 `gh auth login`。已有安装请按[更新说明](docs/public/releasing.zh-CN.md#更新)操作。
 
 **Windows x64 · 命令提示符（`cmd.exe`）**
 

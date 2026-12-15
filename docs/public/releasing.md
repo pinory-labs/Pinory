@@ -4,7 +4,7 @@
 
 ## Download Pinory
 
-Download the archive for your platform and `SHA256SUMS` from the [latest Pinory release](https://github.com/pinory-labs/Pinory/releases/latest). For a specific version, choose its tag from the [release history](https://github.com/pinory-labs/Pinory/releases). Sign in with an account that has access while the repository is private.
+Download the archive for your platform and `SHA256SUMS` from the [latest Pinory release](https://github.com/pinory-labs/Pinory/releases/latest). For a specific version, choose its tag from the [release history](https://github.com/pinory-labs/Pinory/releases).
 
 Compare the archive's SHA-256 with its entry in `SHA256SUMS` before extracting it. Use `Get-FileHash` in PowerShell, `sha256sum` on Linux, or `shasum -a 256` on macOS.
 
