@@ -51,6 +51,9 @@ export type ContainerLeaseKind = "task" | "service";
 /** One fixed outer environment per project; each execution's grant is enforced by its Supervisor policy. */
 export class ProjectContainerPool {
   private entries = new Map<string, Entry>();
+  // Only a live host-to-isolated transition proves that this generation has
+  // no work yet. An empty pool after a restart alone proves nothing.
+  private readonly unusedIsolation = new Set<string>();
   private readonly budgetChanges = new Map<string, Promise<void>>();
   private managedNetworkPreparation = new Map<string, Promise<void>>();
   private owner = randomUUID().slice(0, 8);
@@ -163,10 +166,16 @@ export class ProjectContainerPool {
   private readonly idleStopMs: number;
   private readonly runningCheckIntervalMs: number;
 
+  beginIsolation(project: string): void {
+    const key = projectKey(project);
+    if (!this.closed && !this.entries.has(key)) this.unusedIsolation.add(key);
+  }
+
   async acquire(project: string, runtime: ContainerEngine, specification: string[], signal?: AbortSignal, kind: ContainerLeaseKind = "task",
     policy: ContainerPoolPolicy = {}): Promise<ContainerLease> {
     const normalizedProject = process.platform === "win32" ? resolve(project).toLowerCase() : resolve(project);
     const key = projectKey(normalizedProject);
+    this.unusedIsolation.delete(key);
     const fixedResourceLimits = policy.fixedResourceLimits === true;
     if(this.groups){
       const source=resolve(policy.sourceProject??project);
@@ -694,6 +703,7 @@ export class ProjectContainerPool {
 
   /** Delete a project and its private extension-data backing volume, even after a server restart. */
   async removeProject(project: string, runtimeOverride?: ContainerEngine): Promise<void> {
+    this.unusedIsolation.delete(projectKey(project));
     const entries = this.entriesForProject(project);
     const runtime = runtimeOverride ?? entries[0]?.runtime ?? await resolveContainerEngineAsync();
     await this.replaceProjectEnvironment(project, runtime);
@@ -703,14 +713,14 @@ export class ProjectContainerPool {
 
   /** Stop a project's environment but keep its container and data volume for later reuse. */
   async stopProject(project: string, runtimeOverride?: ContainerEngine): Promise<void> {
+    const key = projectKey(project);
+    if (this.unusedIsolation.delete(key) && !this.entries.has(key)) return;
     const entries = this.entriesForProject(project);
     let runtime: ContainerEngine | undefined = runtimeOverride ?? entries[0]?.runtime;
     if (!runtime) {
-      runtime = await resolveContainerEngineAsync();
-      if (runtime?.distribution) {
-        const ready = await (await import("./wsl-engine.ts")).prewarmWslEngine();
-        if (!ready) throw new RunnerUnavailableError("container", "WSL Docker 尚未就绪，无法安全检查已保存的项目环境；请稍后重试");
-      }
+      runtime = process.platform === "win32"
+        ? await (await import("./wsl-engine.ts")).resolveWslEngineForStop()
+        : await resolveContainerEngineAsync();
     }
     for (const entry of entries) {
       this.clearIdleStop(entry);
@@ -734,11 +744,13 @@ export class ProjectContainerPool {
     const labels = projectExtensionDataLabels(project);
     const name = projectContainerName(project);
     const inspected = await this.run(runtime, ["inspect", "--format",
-      '{{index .Config.Labels "com.pinory.installation"}} {{index .Config.Labels "com.pinory.project"}} {{.State.Running}}', name], 5000);
-    if (inspected.code !== 0 && isMissingContainerResource(inspected.stderr)) return;
+      '{{index .Config.Labels "com.pinory.installation"}} {{index .Config.Labels "com.pinory.project"}} {{.State.Running}}', name], projectContainerInspectTimeout(runtime));
+    if (!inspected.timedOut && inspected.code !== 0 && isMissingContainerResource(inspected.stderr)) return;
     if (inspected.code !== 0 || inspected.timedOut)
       throw new RunnerUnavailableError("container", "无法检查已保存的项目环境：" + (inspected.timedOut ? "引擎超时" : inspected.stderr));
     const [ownerInstallation, ownerProject, running] = (inspected.stdout ?? "").trim().split(/\s+/);
+    if (running !== "true" && running !== "false")
+      throw new RunnerUnavailableError("container", "无法确认项目容器运行状态");
     if (ownerInstallation !== labels.installation || ownerProject !== labels.project)
       throw new RunnerUnavailableError("container", "项目容器身份不匹配，拒绝停止");
     if (running === "true") {
@@ -825,6 +837,7 @@ export class ProjectContainerPool {
       (process.platform === "win32" ? resolve(entry.project).toLowerCase() : resolve(entry.project)) === normalized);
   }
   async stopAll(): Promise<void> {
+    this.unusedIsolation.clear();
     this.closed = true;
     this.unregisterTaskActivity();
     const results = await Promise.allSettled([...this.entries.values()].map(async entry => {
@@ -844,6 +857,7 @@ export class ProjectContainerPool {
     if (failure?.status === "rejected") throw failure.reason;
   }
   async close(): Promise<void> {
+    this.unusedIsolation.clear();
     this.closed = true;
     this.unregisterTaskActivity();
     await this.closeEntries([...this.entries.values()]);

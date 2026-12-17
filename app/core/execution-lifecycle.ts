@@ -172,6 +172,7 @@ export async function applyProjectExecutionSettings(projectId: string, patch: Pa
     }
     signal?.throwIfAborted();
     const settings = writeProjectRuntimeSettings(project.path, patch);
+    if (reload && settings.executionMode === "project-isolated") projectContainers.beginIsolation(project.path);
     getSecurityRuntime(project.path, settings);
     if (reload) ports?.projectExecutionModeChanged?.(project.path);
     return settings;

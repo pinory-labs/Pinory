@@ -1,8 +1,8 @@
-import { join } from "node:path";
 import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import type { ProjectAgent } from "../../shared/agents.ts";
-import { agentDir, globalModelsFile } from "../paths.ts";
+import { agentDir } from "../paths.ts";
+import { modelRuntimeOptions } from "../model-config.ts";
 import { agentChatDefaults, configureProjectChatModels } from "../project-chat-models.ts";
 import { resolveAgentPromptLayers } from "../resource-policy.ts";
 import { digest, type BotDefinition, type BotExecutionInput, type BotModelRef, type BotVersion } from "./repository.ts";
@@ -21,9 +21,7 @@ import { withAccountModelGrant } from "../chat-provider-adapters.ts";
 import type { AccountModelGrant } from "../platform/model-requests.ts";
 
 export async function resolveBotProjectModelRuntime(project: string, modelOwnerId?: string) {
-  const runtime = await ModelRuntime.create({
-    authPath: join(agentDir, "auth.json"), modelsPath: globalModelsFile, allowModelNetwork: false, refreshOnCreate: false,
-  });
+  const runtime = await ModelRuntime.create(modelRuntimeOptions(project));
   return { runtime, ...await configureProjectChatModels(runtime, project, modelOwnerId) };
 }
 type ProjectModelRuntime = Awaited<ReturnType<typeof resolveBotProjectModelRuntime>>;

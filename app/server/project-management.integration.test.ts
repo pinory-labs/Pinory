@@ -191,7 +191,7 @@ test("local owner can manage projects from isolated projects; unverified isolati
   assert.equal(sharedIsolation.response.status, 200, JSON.stringify(sharedIsolation.value));
   const plane = openControlPlane(join(home, ".pi", "pinory", "control.sqlite"));
   const memberToken = (userId: string) => plane.identity.createExternalSession({
-    userId, subject: userId, username: userId, issuer: "https://accounts.example.test", projectIds: [sharedProjectId]
+    userId, subject: userId, username: userId, issuer: "https://accounts.example.test", projectIds: [sharedProjectId], access: {}
   }, () => "unused-for-validated-session").token;
   let firstMember: string, secondMember: string;
   try {

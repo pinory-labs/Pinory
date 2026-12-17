@@ -1,5 +1,6 @@
 import { withLifecycleDeadline } from "./extension-lifecycle-timeout.ts";
 import { forgetOutbound } from "./outbound-snapshot.ts";
+import { activeModelScope, modelRuntimeOptions } from "./model-config.ts";
 import { recordedSystemPrompt } from "./recorded-system-prompt.ts";
 import { sessionCacheCoverage, coverageStatus } from "../shared/cache-usage.ts";
 ﻿import { basename, dirname, extname, join } from "node:path";
@@ -9,6 +10,7 @@ import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   createBashToolDefinition,
+  ModelRuntime,
   SessionManager,
   SettingsManager,
   stripFrontmatter,
@@ -723,7 +725,9 @@ export async function applyRpcModelConfigChange(change: ModelConfigChange, proje
   const pendingStarts = await Promise.allSettled([...getLocks().values()]);
   const sessions = new Set(getRegistry().values());
   for (const pending of pendingStarts) if (pending.status === 'fulfilled') sessions.add(pending.value.session);
-  await Promise.allSettled([...sessions].filter(session => !projectDir || pathKey(session.inner.sessionManager.getCwd()) === pathKey(projectDir))
+  await Promise.allSettled([...sessions].filter(session => projectDir
+    ? pathKey(session.inner.sessionManager.getCwd()) === pathKey(projectDir)
+    : activeModelScope(session.inner.sessionManager.getCwd()) === 'global')
     .map(session => session.applyModelConfigChange(change)));
 }
 /** Account catalogs only update transport/model registries at the next safe command boundary. */
@@ -731,12 +735,14 @@ export function markRpcAccountModelsChanged(): void {
   for (const session of getRegistry().values()) session.markAccountModelsChanged();
 }
 
-export async function invalidateRpcSessionsForCapabilities(kinds: UiModelCapabilityKind[]): Promise<void> {
+export async function invalidateRpcSessionsForCapabilities(kinds: UiModelCapabilityKind[], projectDir?: string): Promise<void> {
   const pendingStarts = await Promise.allSettled([...getLocks().values()]);
   const sessions = new Set(getRegistry().values());
   for (const pending of pendingStarts) if (pending.status === 'fulfilled') sessions.add(pending.value.session);
   await Promise.allSettled([...sessions].filter(session => {
-    const settings = readProjectRuntimeSettings(session.inner.sessionManager.getCwd());
+    const cwd = session.inner.sessionManager.getCwd();
+    if (projectDir ? pathKey(cwd) !== pathKey(projectDir) : activeModelScope(cwd) !== 'global') return false;
+    const settings = readProjectRuntimeSettings(cwd);
     return kinds.some(kind => isCapabilityToolEnabledInProject(settings, kind));
   }).map(session => session.invalidateForReload()));
 }
@@ -799,6 +805,7 @@ async function startScopedRpcSession(sessionId: string, sessionFile: string, cwd
     const runtime = await prepareAgentSession({
       cwd,
       agentDir,
+      modelRuntime: await ModelRuntime.create(modelRuntimeOptions(cwd)),
       settingsManager,
       resourceLoaderOptions
     });

@@ -98,7 +98,7 @@ export async function createPinoryResourceOptions(options: {
   }
   if (enabledModelCapabilityKinds.length > 0) {
     const { default: modelCapabilities } = await import("./pi-extensions/model-capabilities/index.ts");
-    extensionFactories.push({ name: "pinory-model-capabilities", factory: pi => modelCapabilities(pi, enabledModelCapabilityKinds) });
+    extensionFactories.push({ name: "pinory-model-capabilities", factory: pi => modelCapabilities(pi, enabledModelCapabilityKinds, options.cwd) });
   }
   if (mcpServerPlans.length) {
     const { default: bindMcpCatalog } = await import("./pi-extensions/mcp-bridge/index.ts");

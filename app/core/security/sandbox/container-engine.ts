@@ -74,7 +74,7 @@ function containerEngineKey(engine: ContainerEngine): string {
 
 function startContainerEngineHold(engine: ContainerEngine): ContainerEngineHoldChild | undefined {
   if (!engine.distribution) return;
-  return spawn(engine.executable, ["--distribution", engine.distribution, "--user", "root", "--exec", "/bin/cat"],
+  return spawn(engine.executable, ["--distribution", engine.distribution, "--user", "root", "--cd", "/", "--exec", "/bin/cat"],
     { windowsHide: true, stdio: ["pipe", "ignore", "ignore"] }) as unknown as ContainerEngineHoldChild;
 }
 
@@ -132,12 +132,37 @@ export async function wslDistributionVersionAsync(distribution: string): Promise
   return parseWslVersion(decodeWslOutput(output), distribution);
 }
 
-export async function resolveWslDockerEngine(config = effectiveRunnerConfig()): Promise<ContainerEngine | undefined> {
-  if (process.platform !== "win32" || config.runtime === "podman") return;
-  const names = await installedWslDistributionsAsync();
+type WslEngineSelection = Pick<ReturnType<typeof effectiveRunnerConfig>, "runtime" | "wslDistribution">;
+
+function selectWslDockerEngine(config: WslEngineSelection, names: string[]): ContainerEngine | undefined {
   const distribution = config.wslDistribution || names.find(name => /^pinory$/i.test(name)) || names.find(name => /^ubuntu/i.test(name)) || names[0];
   if (!distribution || !names.includes(distribution)) return;
   return { name: "docker", executable: wslExecutable(), distribution };
+}
+
+export async function resolveWslDockerEngine(config = effectiveRunnerConfig()): Promise<ContainerEngine | undefined> {
+  if (process.platform !== "win32" || config.runtime === "podman") return;
+  return selectWslDockerEngine(config, await installedWslDistributionsAsync());
+}
+
+/** A stopped distribution cannot have a running container. Never boot it to stop one. */
+export async function resolveRunningWslDockerEngine(
+  config: WslEngineSelection = effectiveRunnerConfig(), run = runWslCommandBuffer
+): Promise<ContainerEngine | undefined> {
+  if (config.runtime === "podman") throw new RunnerUnavailableError("container", "Windows 项目隔离需要 WSL Docker Engine");
+  try {
+    const running = parseWslDistributions(decodeWslOutput(await run(["--list", "--running", "--quiet"], 5000)));
+    if (!running.length) return;
+    if (config.wslDistribution) return selectWslDockerEngine(config, running);
+    // Select against all installed distributions first. Another running distro is not a fallback.
+    const installed = parseWslDistributions(decodeWslOutput(await run(["--list", "--quiet"], 5000)));
+    const engine = selectWslDockerEngine(config, installed);
+    if (!engine?.distribution) throw new RunnerUnavailableError("container", "找不到配置的 WSL 发行版");
+    return running.includes(engine.distribution) ? engine : undefined;
+  } catch (error) {
+    if (error instanceof RunnerUnavailableError) throw error;
+    throw new RunnerUnavailableError("container", "无法确认 WSL 发行版的运行状态");
+  }
 }
 
 export async function resolveContainerEngineAsync(config = effectiveRunnerConfig()): Promise<ContainerEngine | undefined> {
@@ -285,5 +310,5 @@ export async function containerInvocation(runtime: ContainerRuntime, arguments_:
     const { argument, index: position } = bindMounts[index]!;
     args[position] = argument.replace(/(^|,)source=([^,]+)/, (_match, prefix: string) => prefix + "source=" + mapped[index]);
   }
-  return { executable: runtime.executable, arguments: ["--distribution", distribution, "--user", "root", "--exec", "docker", "--host", wslDockerSocket, ...args] };
+  return { executable: runtime.executable, arguments: ["--distribution", distribution, "--user", "root", "--cd", "/", "--exec", "docker", "--host", wslDockerSocket, ...args] };
 }

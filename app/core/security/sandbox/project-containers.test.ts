@@ -754,6 +754,42 @@ test("a stopped environment starts in place instead of being removed and recreat
   } finally { await pool.close(); await restarted?.close(); }
 });
 
+test("only a new unused isolation period can skip retained environment checks", async () => {
+  const project = "unused-isolation";
+  const { pool, calls, run } = fixture();
+  const restarted = new ProjectContainerPool(run);
+  try {
+    pool.beginIsolation(project);
+    await pool.stopProject(join(process.cwd(), project), runtime);
+    assert.equal(calls.length, 0, "switching straight back must not wait for Docker");
+    pool.beginIsolation(project);
+    await restarted.stopProject(project, runtime);
+    assert.equal(calls.at(-1)?.[0], "inspect", "a restart loses proof that the project is unused");
+    const lease = await pool.acquire(project, runtime, ["image"]);
+    lease.release();
+    await pool.stopProject(project, runtime);
+    assert.equal(calls.at(-1)?.[0], "stop");
+    await pool.stopProject(project, runtime);
+    assert.equal(calls.at(-1)?.[0], "inspect", "first acquire permanently invalidates the unused state");
+  } finally { await pool.close(); await restarted.close(); }
+});
+
+test("retained container checks distinguish absence from timeout and incomplete status", async () => {
+  const project = "retained-stop-check";
+  const labels = projectExtensionDataLabels(project);
+  const missing = { code: 1, stderr: "error: no such object: " + projectContainerName(project) };
+  const results = [missing, { ...missing, timedOut: true }, { code: 0, stderr: "", stdout: labels.installation + " " + labels.project }];
+  const pool = new ProjectContainerPool(async (_, args) => {
+    assert.equal(args[0], "inspect");
+    return results.shift()!;
+  });
+  try {
+    await pool.stopProject(project, runtime);
+    await assert.rejects(pool.stopProject(project, runtime), /引擎超时/);
+    await assert.rejects(pool.stopProject(project, runtime), /运行状态/);
+  } finally { await pool.close(); }
+});
+
 test("a retained project's container and cache can be stopped and removed after a server restart", async () => {
   const { calls, run, pool } = fixture();
   const project = "project-delete-after-restart";

@@ -1,15 +1,8 @@
-export function mergeFetchedModelDrafts<T extends { id: string }>(
-  currentModels: T[],
-  fetchedModelIds: string[],
-  selectedFetchedModelIds: Record<string, boolean>,
-  createModel: (modelId: string) => T
-): T[] {
-  const selectedModelIds = fetchedModelIds.filter((modelId) => selectedFetchedModelIds[modelId]);
-  const currentModelsById = new Map(currentModels.map((model) => [model.id.trim(), model]));
-  return [
-    ...currentModels,
-    ...selectedModelIds.filter((modelId) => !currentModelsById.has(modelId)).map(createModel)
-  ];
+export function catalogModelIds(fetched: readonly string[], pending: ReadonlySet<string>): string[] {
+  const ids = new Set(fetched.map(id => id.trim()).filter(Boolean));
+  // A provider refresh must not hide an unsaved selection from the user.
+  for (const id of pending) ids.add(id);
+  return [...ids];
 }
 
 export function nextProviderId(base: string, existingIds: string[]): string {

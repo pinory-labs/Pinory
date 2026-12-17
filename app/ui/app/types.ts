@@ -467,6 +467,9 @@ export type CapabilityModelGroup = {
 export type ModelCapabilityGroups = Record<ModelCapabilityKind, CapabilityModelGroup>;
 
 export type ModelsConfigResponse = {
+  activeScope?: 'global' | 'project';
+  canEditGlobalModels?: boolean;
+  hasProjectModels?: boolean;
   inputCounting?: Record<string, { source: "sdk" | "estimate"; note: string }>;
   defaultChatModel?: { provider: string; modelId: string } | null;
   path: string;

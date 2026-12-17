@@ -30,8 +30,10 @@ const upstream = createHttpServer(async (request, response) => {
     response.end(JSON.stringify(catalogAvailable ? { data: [
       { id: 'fixture-reasoner', supported_parameters: ['reasoning'], reasoning: { mandatory: true, supported_efforts: ['low', 'high'] }, architecture: { input_modalities: ['text', 'image'] }, context_length: 64000, top_provider: { max_completion_tokens: 4000 } },
       { id: 'fixture-chat-extra', supported_parameters: [], architecture: { input_modalities: ['text'] } },
+      { id: 'fixture-chat-second' },
       { id: 'fixture-catalog-media' },
       { id: 'fixture-batch-a' }, { id: 'fixture-batch-b' },
+      ...Array.from({ length: 16 }, (_, index) => ({ id: `fixture-scroll-${index}` })),
       { id: 'gpt-6.1-sol' }
     ] } : { error: { message: 'fixture catalog unavailable' } }));
     return;
@@ -50,7 +52,12 @@ try {
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
   const upstreamOrigin = 'http://127.0.0.1:' + upstream.address().port;
   mkdirSync(join(project, '.pi'), { recursive: true });
-  await provisionProjects(root, [{ id: 'models-ui-project', name: '模型设置验收', summary: '', path: project, executionMode: 'host-unrestricted' }]);
+  const isolated = join(root, 'isolated');
+  mkdirSync(isolated, { recursive: true });
+  await provisionProjects(root, [
+    { id: 'models-ui-project', name: '模型设置验收', summary: '', path: project, executionMode: 'host-unrestricted' },
+    { id: 'models-isolated', name: '隔离项目', summary: '', path: isolated, executionMode: 'project-isolated' },
+  ]);
   const modelsFile = join(project, '.pi', 'models.json');
   writeFileSync(modelsFile, JSON.stringify({ providers: {
     fixture: { name: '工作账号', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'fixture-key', models: [{ id: 'fixture-reasoner' }, { id: 'gpt-6.1-sol' }] },
@@ -104,10 +111,33 @@ try {
   await page.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
   await supplier().click();
   await page.setViewportSize({ width: 390, height: 844 });
-  const scopeBox = await manager.getByLabel('模型配置范围').boundingBox();
-  const usageBox = await manager.getByLabel('按用途筛选模型').boundingBox();
-  assert.ok(scopeBox && usageBox && scopeBox.y === usageBox.y && usageBox.x > scopeBox.x);
+  const globalScope = manager.getByRole('checkbox', { name: '使用全局模型配置' });
+  assert.equal(await globalScope.isChecked(), false);
+  async function checkScopeLayout(view) {
+    const sidebar = view.locator('.model-manager-sidebar');
+    const label = sidebar.locator('.model-scope-toggle');
+    await label.waitFor();
+    assert.equal(await sidebar.getByRole('searchbox').count(), 0);
+    const [scopeBox, usageBox] = await Promise.all([
+      label.boundingBox(), sidebar.getByRole('combobox').boundingBox()
+    ]);
+    assert.ok(scopeBox && usageBox && scopeBox.y + scopeBox.height <= usageBox.y);
+    assert.ok(Math.abs(scopeBox.x - usageBox.x) < 1 && Math.abs(scopeBox.width - usageBox.width) < 1);
+    assert.ok(await label.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('span')].every(span => {
+      const range = document.createRange();
+      range.selectNodeContents(span);
+      return range.getClientRects().length === 1;
+    })), 'Model source and read-only status must fit on one line');
+  }
+  await checkScopeLayout(page);
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const previous = readFileSync(modelsFile, 'utf8');
+  await globalScope.click();
+  await supplier().waitFor({ state: 'detached' });
+  assert.equal(readFileSync(modelsFile, 'utf8'), previous);
+  await globalScope.click();
+  await supplier().click();
+  assert.equal(readFileSync(modelsFile, 'utf8'), previous);
   const otherSupplier = () => manager.locator('.provider-node').filter({ hasText: '备用账号' });
   const navigationConfirm = page.locator('.model-navigation-confirm-dialog');
   const displayName = () => manager.getByLabel('显示名称（可选）', { exact: true });
@@ -162,7 +192,7 @@ try {
   }
   await newProvider().click();
   await displayName().fill('未保存的新供应商');
-  await manager.getByRole('button', { name: '添加聊天模型', exact: true }).click();
+  await manager.getByLabel('手动添加模型', { exact: true }).selectOption('chat');
   await manager.locator('.model-section input').first().fill('unsaved-new-model');
   await page.keyboard.press('Escape');
   await page.getByRole('dialog', { name: '有未保存的设置', exact: true }).getByRole('button', { name: '放弃并离开', exact: true }).click();
@@ -247,23 +277,81 @@ try {
   await supplier().click();
   assert.equal(await modelNode('图片模型').count(), 1);
   assert.equal(await modelNode('语音模型').count(), 1);
+  const advanced = manager.locator('.model-auth-card summary');
+  await advanced.click();
   assert.equal(await manager.getByLabel('认证覆盖', { exact: true }).inputValue(), 'false');
+  await advanced.click();
   await screenshot('model-settings-supplier');
+  await page.route('**/api/models-config/fetch', route => route.fulfill({ status: 503, json: { error: 'catalog offline' } }), { times: 1 });
+  await manager.getByRole('button', { name: '拉取模型', exact: true }).click();
+  await manager.getByRole('alert').filter({hasText: 'catalog offline'}).waitFor();
   await manager.getByRole('button', { name: '拉取模型', exact: true }).click();
   await manager.getByText('服务器目录', { exact: false }).waitFor();
-  await manager.getByLabel('搜索目录模型', { exact: true }).fill('extra');
-  await manager.getByRole('button', { name: '选择筛选结果', exact: true }).click();
-  await manager.getByRole('button', { name: '添加所选模型', exact: true }).click();
+  assert.equal(await manager.getByRole('alert').count(), 0);
+  const search = manager.getByLabel('搜索目录模型', {exact: true});
+  const catalog = manager.locator('.fetched-model-list');
+  const checkbox = id => catalog.getByRole('checkbox', {name: id, exact: true});
+  const rowType = id => catalog.getByLabel(`${id} 的模型类型`, {exact: true});
+  const batchType = manager.getByLabel('批量改用途', {exact: true});
+  const selectAll = manager.getByRole('button', {name: '全选结果', exact: true});
+  const clearSelected = manager.getByRole('button', {name: '取消选择', exact: true});
+  const saveSettings = manager.getByRole('button', {name: '保存设置', exact: true});
+  assert.ok(await saveSettings.isDisabled());
+  assert.ok(await checkbox('fixture-reasoner').isDisabled());
+  await search.fill('fixture-chat');
+  await selectAll.click();
+  assert.ok(await saveSettings.isEnabled());
+  await clearSelected.click();
+  assert.ok(await saveSettings.isDisabled());
+  await checkbox('fixture-chat-extra').check();
+  assert.equal(await rowType('fixture-chat-extra').inputValue(), 'chat');
+  await search.fill('fixture-scroll');
+  const scrolled = await catalog.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; });
+  assert.ok(scrolled > 0);
+  await catalog.locator('select').last().selectOption('embedding');
+  assert.equal(await catalog.evaluate(el => el.scrollTop), scrolled);
+  assert.equal(await search.inputValue(), 'fixture-scroll');
+  await clearSelected.click();
+  await search.fill('fixture-chat');
+  assert.ok(await checkbox('fixture-chat-extra').isChecked());
+  await checkbox('fixture-chat-second').check();
+  await manager.locator('.settings-page-footer').getByText('待添加 2 个模型').waitFor();
+  await search.clear();
+  await catalog.evaluate(el => { el.scrollTop = 0; });
+  await manager.locator('.fetched-models-panel').scrollIntoViewIfNeeded();
+  await screenshot('model-catalog');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await manager.locator('.model-catalog-toolbar').scrollIntoViewIfNeeded();
+  for (const selector of ['.manager-detail', '.model-catalog-toolbar', '.fetched-model-row']) {
+    assert.ok(await manager.locator(selector).first().evaluate(el => el.scrollWidth <= el.clientWidth + 1), selector);
+  }
+  await screenshot('model-catalog-mobile');
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await search.fill('fixture-chat');
+  const writesBeforeBatch = configWrites.length;
   await save('provider');
-  assert.equal(JSON.parse(readFileSync(modelsFile, 'utf8')).providers.fixture.models.length, 3);
+  assert.equal(configWrites.length, writesBeforeBatch + 1);
+  assert.equal(await search.inputValue(), 'fixture-chat');
+  assert.equal(await catalog.getByText('已添加', {exact: true}).count(), 2);
+  assert.ok(await checkbox('fixture-chat-extra').isDisabled());
+  assert.ok(await saveSettings.isDisabled());
+  assert.deepEqual(JSON.parse(readFileSync(modelsFile, 'utf8')).providers.fixture.models.map(model => model.id).sort(),
+    ['fixture-chat-extra', 'fixture-chat-second', 'fixture-reasoner', 'gpt-6.1-sol']);
+  await manager.locator('.settings-page-close').click();
+  await reopen();
   await supplier().click();
   await manager.getByRole('button', {name: '拉取模型', exact: true}).click();
-  const catalogType = () => manager.getByLabel('fixture-catalog-media 的模型类型', {exact: true});
+  assert.ok(await checkbox('fixture-chat-extra').isDisabled());
+  const catalogType = () => rowType('fixture-catalog-media');
   await catalogType().selectOption('imageGeneration');
   const type = () => manager.getByLabel('模型类型', {exact: true});
-  assert.equal(await type().inputValue(), 'imageGeneration');
+  assert.equal(await catalogType().inputValue(), 'imageGeneration');
+  assert.ok(await checkbox('fixture-catalog-media').isChecked());
+  assert.equal(await type().count(), 0);
   assert.ok(!readFileSync(modelsFile, 'utf8').includes('fixture-catalog-media'));
   await save('capabilities', 'typed-models');
+  await modelNode('fixture-catalog-media').click();
+  assert.equal(await type().inputValue(), 'imageGeneration');
   await type().selectOption('chat');
   await save('typed-models');
   assert.ok(JSON.parse(readFileSync(modelsFile, 'utf8')).providers.fixture.models.some(m => m.id === 'fixture-catalog-media'));
@@ -292,10 +380,12 @@ try {
   await supplier().click();
   await manager.getByRole('button', {name: '拉取模型', exact: true}).click();
   assert.equal(await catalogType().inputValue(), 'videoGeneration');
-  await manager.getByLabel('搜索目录模型', { exact: true }).fill('fixture-batch-');
-  await manager.getByRole('button', { name: '选择筛选结果', exact: true }).click();
-  await manager.getByLabel('所选模型的类型', { exact: true }).selectOption('embedding');
-  await manager.getByRole('button', { name: '添加所选模型', exact: true }).click();
+  await search.fill('fixture-batch-');
+  await selectAll.click();
+  await batchType.selectOption('embedding');
+  assert.equal(await search.inputValue(), 'fixture-batch-');
+  assert.equal(await rowType('fixture-batch-a').inputValue(), 'embedding');
+  assert.equal(await rowType('fixture-batch-b').inputValue(), 'embedding');
   await save('capabilities', 'typed-models');
   const batched = JSON.parse(readFileSync(modelsFile, 'utf8'));
   assert.deepEqual(batched.pinory.capabilityModels.embedding.models.map(m => m.id).sort(), ['fixture-batch-a', 'fixture-batch-b']);
@@ -359,10 +449,8 @@ try {
   await manager.getByRole('button', { name: '拉取模型', exact: true }).click();
   await manager.getByText('缓存目录', { exact: false }).waitFor();
   await manager.locator('.model-catalog-warning').waitFor();
-  await manager.getByLabel('搜索供应商或模型').fill('工作账号');
   assert.equal(await modelNode('fixture-reasoner').count(), 1);
   assert.equal(await modelNode('图片模型').count(), 1);
-  await manager.getByLabel('搜索供应商或模型').fill('');
   await manager.getByLabel('按用途筛选模型').selectOption('imageGeneration');
   assert.equal(await modelNode('fixture-reasoner').count(), 0);
   assert.equal(await modelNode('图片模型').count(), 1);
@@ -417,7 +505,77 @@ try {
   await reopen();
   assert.equal(await modelNode('重复的聊天条目').count(), 0);
   assert.equal(await modelNode('图片模型').count(), 1);
+  catalogAvailable = true;
+  await newProvider().click();
+  await displayName().fill('全新供应商');
+  await manager.getByLabel('默认 API 地址', {exact: true}).fill(upstreamOrigin + '/v1');
+  await manager.getByLabel('API Key', {exact: true}).fill('new-fixture-key');
+  const newId = await manager.getByLabel('供应商标识（Provider ID）', {exact: true}).inputValue();
+  await manager.getByRole('button', {name: '拉取模型', exact: true}).click();
+  await checkbox('fixture-chat-extra').check();
+  await rowType('fixture-catalog-media').selectOption('imageGeneration');
+  assert.equal(await type().count(), 0);
+  const writesBeforeCreate = configWrites.length;
+  await save('typed-models');
+  assert.equal(configWrites.length, writesBeforeCreate + 1);
+  const created = JSON.parse(readFileSync(modelsFile, 'utf8'));
+  assert.deepEqual(created.providers[newId].models.map(model => model.id), ['fixture-chat-extra']);
+  assert.deepEqual(created.pinory.capabilityModels.imageGeneration.models.filter(model => model.provider === newId).map(model => model.id), ['fixture-catalog-media']);
+  assert.deepEqual(created.providers.fixture, repaired.providers.fixture);
   assert.deepEqual(errors, []);
+  await globalScope.click();
+  await supplier().waitFor({ state: 'detached' });
+  const dialog = page.waitForEvent('dialog');
+  const cancelClick = manager.locator('.dialog-save-button').click();
+  await (await dialog).dismiss();
+  await cancelClick;
+  assert.ok(JSON.parse(readFileSync(modelsFile, 'utf8')).providers.fixture);
+  page.once('dialog', dialog => dialog.accept());
+  await save('selection');
+  assert.deepEqual(JSON.parse(readFileSync(modelsFile, 'utf8')).providers, {});
+  assert.equal(JSON.parse(readFileSync(join(project, '.pi', 'settings.json'), 'utf8')).custom, 'preserved');
+  const globalProvider = { name: 'global-test', displayName: 'Shared fixture', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'global-only-key', models: [] };
+  const postConfig = (endpoint, data) => page.request.post(origin + '/api/models-config/' + endpoint, { headers: { Origin: origin }, data });
+  const globalSave = await postConfig('provider', { ...globalProvider, projectId: 'models-ui-project' });
+  assert.equal(globalSave.status(), 200, await globalSave.text());
+  assert.deepEqual(JSON.parse(readFileSync(modelsFile, 'utf8')).providers, {});
+  const isolatedConfig = await (await page.request.get(origin + '/api/models-config?projectId=models-isolated')).json();
+  assert.equal(isolatedConfig.scope, 'global');
+  assert.equal(isolatedConfig.canEditGlobalModels, false);
+  const isolatedView = await browser.newPage({ viewport: { width: 1440, height: 844 } });
+  try {
+    await authenticated.addBrowserSession(isolatedView.context());
+    isolatedView.setDefaultTimeout(10000);
+    await isolatedView.addInitScript(() => {
+      localStorage.setItem('pinory.interface-language', 'zh-CN');
+      localStorage.setItem('pinory.activeProjectId', 'models-isolated');
+    });
+    await isolatedView.route('**/*', route => route.request().url().startsWith(origin) || route.request().url().startsWith('data:') ? route.continue() : route.abort());
+    await isolatedView.goto(origin);
+    await isolatedView.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
+    const source = isolatedView.getByRole('checkbox', { name: /使用全局模型配置\s*只读/ });
+    await isolatedView.locator('.model-provider-tree').getByText('Shared fixture', { exact: true }).waitFor();
+    await source.waitFor();
+    assert.equal(await source.isChecked(), true);
+    assert.equal(await source.isEnabled(), true);
+    for (const width of [1440, 820, 390, 320]) {
+      await isolatedView.setViewportSize({ width, height: 844 });
+      if (screenshots) await isolatedView.locator('.model-manager-sidebar').screenshot({ path: join(screenshots, 'model-scope-' + width + '.png') });
+      await checkScopeLayout(isolatedView);
+    }
+  } finally { await isolatedView.close(); }
+  assert.equal(isolatedConfig.providers.find(p => p.name === globalProvider.name)?.apiKey, '');
+  const forbidden = await postConfig('provider', { ...globalProvider, scope: 'global', projectId: 'models-isolated', apiKey: 'forbidden' });
+  assert.equal(forbidden.status(), 403, await forbidden.text());
+  const toggle = await postConfig('selection', { projectId: 'models-isolated', scope: 'global', disabledCapabilityTools: ['textToSpeech'] });
+  assert.equal(toggle.status(), 200, await toggle.text());
+  assert.deepEqual((await toggle.json()).config.projectDisabledCapabilityTools, ['textToSpeech']);
+  const globalConfig = await (await page.request.get(origin + '/api/models-config?projectId=models-ui-project')).json();
+  assert.equal(globalConfig.providers.find(p => p.name === globalProvider.name)?.apiKey, 'global-only-key');
+  await globalScope.click();
+  await page.waitForFunction(() => !document.querySelector('.model-scope-toggle input')?.checked);
+  await save('selection');
+  assert.equal(JSON.parse(readFileSync(modelsFile, 'utf8')).pinory.modelScope, 'project');
   console.log('PASS: unsaved provider/chat/capability/default/tool edits discarded after confirmation on close, Escape and return; new drafts discarded, failed saves stay unsaved, saved edits persist, further edits clear saved feedback; automatic proxy reasoning, navigation, model tests, defaults, cached fallback, model-based compaction settings; no page errors.');
 } catch (error) {
   if (page) console.error((await page.locator('.model-settings-dialog').innerText().catch(() => '')).slice(0, 4000));

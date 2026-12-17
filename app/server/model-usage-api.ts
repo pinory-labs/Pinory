@@ -5,15 +5,16 @@ import { testProviderModel, testSavedModel, type TestProviderModelInput } from '
 import { findProjectOrDefault } from '../core/project-store.ts';
 import { currentRequestIdentity } from '../core/request-identity.ts';
 import type { CapabilityMode } from '../shared/chat-model-capabilities.ts';
-import { modelConfigForCaller } from './external-access.ts';
 import { HttpError, readJsonBody, readOptionalBoolean, readOptionalString, readString, sendJson } from './http.ts';
 
 type ModelConfig = ReturnType<typeof readModelsConfig>;
 type DraftOverrides = Pick<TestProviderModelInput, 'developerRoleMode' | 'maxTokensField' | 'sessionAffinityFormat'>;
+type ModelWriteTarget = { preview: ModelConfig; project: NonNullable<ReturnType<typeof findProjectOrDefault>>; scope: ModelConfigScope; switching: boolean; projectDir: string | undefined; path: string };
 type Dependencies = {
-  createRuntime(): Promise<ModelRuntime>;
-  resolveScope(value: unknown): ModelConfigScope;
-  resolveWriteTarget(body: Record<string, unknown>): { scope: ModelConfigScope; projectDir?: string; path: string };
+  createRuntime(projectDir: string, scope: ModelConfigScope): Promise<ModelRuntime>;
+  resolveScope(value: unknown, projectDir: string): ModelConfigScope;
+  resolveWriteTarget(body: Record<string, unknown>): ModelWriteTarget;
+  finishSelection(target: ModelWriteTarget): Promise<ModelConfig>;
   applyChange(before: ModelConfig, after: ModelConfig, projectDir?: string): Promise<string>;
   readDraftOverrides(body: Record<string, unknown>): DraftOverrides;
 };
@@ -24,12 +25,13 @@ export async function handleModelUsageApi(request: IncomingMessage, response: Se
   const body = await readJsonBody(request);
   if (path.endsWith('/preferences')) {
     const target = deps.resolveWriteTarget(body);
-    const before = readModelsConfig(target.projectDir, target.scope);
+    const before = target.preview;
     if (!Array.isArray(body.models)) throw new HttpError(400, '模型偏好格式无效');
     const models = body.models.map(readPreferences);
-    const config = saveAccountModelPreferences(readString(body, 'provider'), models, target.path, target.projectDir);
-    const updateScope = await deps.applyChange(before, config, target.projectDir);
-    sendJson(response, 200, { config: modelConfigForCaller(config), updateScope });
+    saveAccountModelPreferences(readString(body, 'provider'), models, target.path, target.projectDir);
+    const selected = await deps.finishSelection(target);
+    const updateScope = await deps.applyChange(before, readModelsConfig(target.project.path, target.scope), target.projectDir);
+    sendJson(response, 200, { config: selected, updateScope });
   } else {
     const testKind = body.testKind === 'tools' ? 'tools' : 'generation';
     const provider = readOptionalString(body, 'provider') ?? 'pinory-model-test';
@@ -37,8 +39,8 @@ export async function handleModelUsageApi(request: IncomingMessage, response: Se
     if (body.saved === true) {
       const project = findProjectOrDefault(readOptionalString(body, 'projectId'));
       if (!project) throw new HttpError(404, '项目不存在或无访问权');
-      const scope = deps.resolveScope(body.configScope);
-      const runtime = await deps.createRuntime();
+      const scope = deps.resolveScope(body.configScope, project.path);
+      const runtime = await deps.createRuntime(project.path, scope);
       const { installConfiguredChatAdapters } = await import('../core/chat-provider-adapters.ts');
       const config = await installConfiguredChatAdapters(runtime, project.path, scope);
       const configured = config.providers.find(item => item.name === provider)?.models.find(item => item.id === modelId);

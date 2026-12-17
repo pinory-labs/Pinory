@@ -134,7 +134,12 @@ const generationParameterGuidance = "Only pass generation options explicitly req
 
 const mediaTaskQuickResultWaitMs = 1_000;
 
-export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKinds: readonly ExecutableCapabilityKind[] = []): void {
+export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKinds: readonly ExecutableCapabilityKind[] = [], cwd?: string): void {
+  const groups = configuredKinds.length ? readModelsConfig(cwd).capabilityModels : undefined;
+  const selected = (kind: ExecutableCapabilityKind) => {
+    const group = groups?.[kind];
+    return group?.models.find(model => capabilityModelKey(model) === group.defaultModel) ?? group?.models[0];
+  };
   const enabledKinds = new Set(configuredKinds);
   const deliverPendingTasks = (_event: unknown, ctx: ExtensionContext) => {
     const sessionId = ctx.sessionManager.getSessionId();
@@ -164,8 +169,8 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
       action: Type.Optional(Type.String({ description: "Optional action: generate (default), status, or cancel. Use status/cancel only when the user explicitly requests it in a later turn; never poll a running task." })),
       taskId: Type.Optional(Type.String({ description: "Task ID for an explicit status or cancel request. Omit it to use the latest image task in this session." })),
       prompt: Type.Optional(Type.String({ description: "Image prompt. Required for generate." })),
-      ...mediaToolGenerationParameters("imageGeneration"),
-      ...mediaToolImageParameters("imageGeneration"),
+      ...mediaToolGenerationParameters("imageGeneration", selected("imageGeneration")),
+      ...mediaToolImageParameters("imageGeneration", selected("imageGeneration")),
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." }))
     }),
     constrainedSampling: preferJsonSchemaConstrainedSampling,
@@ -239,8 +244,8 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
       action: Type.Optional(Type.String({ description: "Optional action: generate (default), status, or cancel. Use status/cancel only when the user explicitly requests it in a later turn; never poll a running task." })),
       taskId: Type.Optional(Type.String({ description: "Task ID for an explicit status or cancel request. Omit it to use the latest video task in this session." })),
       prompt: Type.Optional(Type.String({ description: "Video prompt. Required for generate." })),
-      ...mediaToolGenerationParameters("videoGeneration"),
-      ...mediaToolImageParameters("videoGeneration"),
+      ...mediaToolGenerationParameters("videoGeneration", selected("videoGeneration")),
+      ...mediaToolImageParameters("videoGeneration", selected("videoGeneration")),
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." })),
       timeoutMs: Type.Optional(Type.Integer({ minimum: 10000, maximum: 3600000, description: "Optional polling timeout in milliseconds." }))
     }),
@@ -318,7 +323,7 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
     description: "Generate an audio file from text using the configured Pinory text-to-speech capability model.",
     parameters: Type.Object({
       text: Type.String({ description: "Text to synthesize." }),
-      ...speechToolParameters("textToSpeech"),
+      ...speechToolParameters("textToSpeech", selected("textToSpeech")),
       model: Type.Optional(Type.String({ description: "Optional provider/model override from the configured capability model list." })),
       outputFileName: Type.Optional(Type.String({ description: "Optional output file name. It will still be saved under Attachments." }))
     }),
@@ -361,7 +366,7 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
     description: "Transcribe an audio file using the configured Pinory speech-to-text capability model.",
     parameters: Type.Object({
       audioPath: Type.String({ description: "Audio file path, relative to the current project when possible." }),
-      ...speechToolParameters("speechToText"),
+      ...speechToolParameters("speechToText", selected("speechToText")),
       model: Type.Optional(Type.String({ description: "Optional provider/model override from the configured capability model list." }))
     }),
     constrainedSampling: preferJsonSchemaConstrainedSampling,
@@ -1185,9 +1190,7 @@ export function validateSpeechRequestParameters(api: string, input: Record<strin
 }
 
 export function speechToolParameters(kind: "textToSpeech" | "speechToText", model?: UiCapabilityModelConfig) {
-  const group = readModelsConfig().capabilityModels[kind];
-  const selected = model ?? group.models.find(item => capabilityModelKey(item) === group.defaultModel) ?? group.models[0];
-  return Object.fromEntries(Object.entries(speechParameterRules(selected?.api ?? defaultCapabilityProtocols[kind])).map(([name, rule]) => {
+  return Object.fromEntries(Object.entries(speechParameterRules(model?.api ?? defaultCapabilityProtocols[kind])).map(([name, rule]) => {
     const options = { description: `${rule.label} override. Omit when unspecified to use configured defaults.` };
     return [name, Type.Optional(rule.type === "boolean" ? Type.Boolean(options) : rule.type === "number" || rule.type === "integer" ? Type.Number(options) : Type.String(options))];
   }));
@@ -2194,12 +2197,7 @@ function assertVideoInputs(resolved: ResolvedCapabilityModel, references: number
   assertMediaOperation(resolved, firstFrame || lastFrame ? "keyframe" : references ? "reference" : "text");
 }
 
-function selectedMediaModel(kind: "imageGeneration" | "videoGeneration"): UiCapabilityModelConfig | undefined {
-  const group = readModelsConfig().capabilityModels[kind];
-  return group.models.find((model) => capabilityModelKey(model) === group.defaultModel) ?? group.models[0];
-}
-
-export function mediaToolGenerationParameters(kind: "imageGeneration" | "videoGeneration", model = selectedMediaModel(kind)): Record<string, TSchema> {
+export function mediaToolGenerationParameters(_kind: "imageGeneration" | "videoGeneration", model?: UiCapabilityModelConfig): Record<string, TSchema> {
   const parameters = model ? resolveMediaCapabilities(model).parameters : {};
   const descriptions: Partial<Record<GenerationParameter, string>> = {
     size: "Output dimensions or resolution tier as supported by this model. Only set when the user specifies it.",
@@ -2248,7 +2246,7 @@ function validatedGenerationOptions<T extends GenerationParameters>(resolved: Re
   return { ...rest, ...generation } as T;
 }
 
-export function mediaToolImageParameters(kind: "imageGeneration" | "videoGeneration", model = selectedMediaModel(kind)) {
+export function mediaToolImageParameters(kind: "imageGeneration" | "videoGeneration", model?: UiCapabilityModelConfig) {
   const operations = model ? mediaModelOperations(model) : ["text", "reference"];
   const caps = model ? resolveMediaCapabilities(model) : mediaProtocolCapabilities(defaultCapabilityProtocols[kind]);
   const maxItems = model ? resolveMediaCapabilities(model).maxInputImages : undefined;

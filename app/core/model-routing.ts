@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { estimateTokens, type ModelRuntime, type VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./paths.ts";
+import { activeModelScope, type ModelConfigScope } from './model-config.ts';
 
 export type ModelRouteRule = {
   when: "has_image" | "thinking_high" | "long_context" | "has_tools";
@@ -49,10 +50,9 @@ function validTarget(value: unknown): { provider: string; modelId: string; think
   return { provider: v.provider.trim(), modelId: v.modelId.trim(), ...(typeof v.thinkingLevel === "string" ? { thinkingLevel: v.thinkingLevel as ModelThinkingLevel } : {}) };
 }
 
-export function readModelRoutingConfig(projectDir?: string): ModelRoutingConfig {
-  const global = object(readSettingsRecord(join(agentDir, "settings.json")).pinory);
-  const project = projectDir ? object(readSettingsRecord(join(projectDir, ".pi", "settings.json")).pinory) : {};
-  const raw = { ...object(global.modelRouting), ...object(project.modelRouting) };
+export function readModelRoutingConfig(projectDir?: string, scope: ModelConfigScope = projectDir ? activeModelScope(projectDir) : 'global'): ModelRoutingConfig {
+  const dir = projectDir && scope === 'project' ? join(projectDir, '.pi') : agentDir;
+  const raw = object(object(readSettingsRecord(join(dir, 'settings.json')).pinory).modelRouting);
   const virtualModels: VirtualModelConfig[] = [];
   if (Array.isArray(raw.virtualModels)) for (const item of raw.virtualModels) {
     const v = object(item), target = validTarget(v.default);
@@ -84,8 +84,8 @@ function hasTools(messages: readonly Message[]): boolean {
   return messages.some(message => message.role === "toolResult" || message.role === "assistant" && message.content.some(part => part.type === "toolCall"));
 }
 
-export function registerConfiguredVirtualModels(runtime: ModelRuntime, projectDir: string): number {
-  const config = readModelRoutingConfig(projectDir);
+export function registerConfiguredVirtualModels(runtime: ModelRuntime, projectDir: string, scope?: ModelConfigScope): number {
+  const config = readModelRoutingConfig(projectDir, scope);
   if (config.enabled !== true) return 0;
   let count = 0;
   for (const definition of config.virtualModels ?? []) {

@@ -1,8 +1,45 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
-import { ContainerEngineHoldPool, containerInvocation, isContainerEngineUnavailable, mapWslPaths, parseWslDistributions, parseWslVersion, wslDockerSocket, type ContainerEngineHoldChild } from "./container-engine.ts";
-import { waitForWslDockerAvailability, wslDockerNeedsSetup } from "./wsl-engine.ts";
+import { ContainerEngineHoldPool, containerInvocation, isContainerEngineUnavailable, mapWslPaths, parseWslDistributions, parseWslVersion, resolveRunningWslDockerEngine, wslDockerSocket, type ContainerEngineHoldChild } from "./container-engine.ts";
+import { resolveWslEngineForStop, waitForWslDockerAvailability, wslDockerNeedsSetup } from "./wsl-engine.ts";
+
+test("stopping a retained project never boots WSL or selects another running distro", async () => {
+  const config = { runtime: "docker" };
+  const running = (names: string) => async (args: string[]) => {
+    assert.equal(args[0], "--list");
+    return Buffer.from(args.includes("--running") ? names : "Ubuntu\r\nWork Linux\r\n", "utf16le");
+  };
+  assert.equal(await resolveRunningWslDockerEngine(config, running("")), undefined);
+  assert.equal(await resolveRunningWslDockerEngine(config, running("Work Linux\r\n")), undefined);
+  assert.equal((await resolveRunningWslDockerEngine(config, running("Ubuntu\r\n")))?.distribution, "Ubuntu");
+  assert.equal((await resolveRunningWslDockerEngine({ ...config, wslDistribution: "Work Linux" }, running("Work Linux\r\n")))?.distribution, "Work Linux");
+  await assert.rejects(resolveRunningWslDockerEngine(config, async () => { throw new Error("timeout"); }), /无法确认 WSL/);
+  await assert.rejects(resolveRunningWslDockerEngine(config, async args => {
+    if (args.includes("--running")) return Buffer.from("Ubuntu");
+    throw new Error("discovery failed");
+  }), /无法确认 WSL/);
+});
+
+test("mode switch waits for Docker readiness and never probes a stopped WSL distribution", async () => {
+  const engine = { name: "docker" as const, executable: "wsl.exe", distribution: "Ubuntu" };
+  assert.equal(await resolveWslEngineForStop(async () => undefined, async () => assert.fail("would wake WSL")), undefined);
+  let finishBoot!: (ready: boolean) => void;
+  const boot = new Promise<boolean>(resolve => { finishBoot = resolve; });
+  let finished = false;
+  const pending = resolveWslEngineForStop(async () => engine, () => boot).then(value => { finished = true; return value; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, false);
+  finishBoot(true);
+  assert.equal(await pending, engine);
+  await assert.rejects(resolveWslEngineForStop(async () => engine, async () => false), /Docker 尚未就绪/);
+  const stopped = await resolveWslEngineForStop(async config => {
+    if (!config) return engine;
+    assert.equal(config.wslDistribution, engine.distribution);
+    return undefined;
+  }, async () => false);
+  assert.equal(stopped, undefined);
+});
 
 test("WSL discovery excludes Desktop and handles UTF-16 output", () => {
   assert.deepEqual(parseWslDistributions("Ubuntu\r\nPinory\r\ndocker-desktop\r\ndocker-desktop-data\r\n"), ["Ubuntu", "Pinory"]);
@@ -17,7 +54,7 @@ test("WSL invocation reuses the distribution Docker engine and translates only h
   });
   assert.equal(command.executable, "wsl.exe");
   assert.equal(wslDockerSocket, "unix:///var/run/docker.sock");
-  assert.deepEqual(command.arguments.slice(0, 8), ["--distribution", "Ubuntu", "--user", "root", "--exec", "docker", "--host", wslDockerSocket]);
+  assert.deepEqual(command.arguments.slice(0, 10), ["--distribution", "Ubuntu", "--user", "root", "--cd", "/", "--exec", "docker", "--host", wslDockerSocket]);
   assert.ok(command.arguments.includes("type=bind,source=/mnt/f/a b,target=/workspace"));
   assert.deepEqual(mappedSources, ["F:/a b", "D:/runtime"], "all host bind sources are sent together; volumes are excluded");
   assert.ok(command.arguments.includes("type=volume,source=pinory-extension-data,target=/pinory/extension-data"));
@@ -123,7 +160,7 @@ test("WSL prewarm fails quickly when Docker is not installed in the selected dis
 
 test("WSL cold-start probe can use the remaining readiness deadline", async () => {
   const ready = await waitForWslDockerAvailability(async timeoutMs => {
-    assert.ok(timeoutMs > 10_000 && timeoutMs <= 15_000, "do not repeatedly kill a booting WSL transport after three seconds");
+    assert.ok(timeoutMs > 30_000 && timeoutMs <= 60_000, "a cold WSL launch must get the Docker startup budget");
     return { code: 0, stderr: "" };
   });
   assert.equal(ready, true);

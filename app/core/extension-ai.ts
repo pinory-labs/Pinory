@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
-import { agentDir, globalModelsFile } from "./paths.ts";
+import { agentDir } from "./paths.ts";
+import { modelRuntimeOptions } from "./model-config.ts";
 import { configureProjectChatModels } from "./project-chat-models.ts";
 import { pathKey } from "./path-utils.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
@@ -25,7 +25,7 @@ export async function generateExtensionText(projectDir: string, options: Extensi
   options.signal?.throwIfAborted();
   if (typeof options.prompt !== "string" || !options.prompt.trim() || options.prompt.length > 100_000) throw new Error("Invalid inference prompt");
   if (Boolean(options.provider) !== Boolean(options.modelId)) throw new Error("provider and modelId must be selected together");
-  const runtime = await ModelRuntime.create({ authPath: join(agentDir, "auth.json"), modelsPath: globalModelsFile, allowModelNetwork: false, refreshOnCreate: false });
+  const runtime = await ModelRuntime.create(modelRuntimeOptions(projectDir));
   const { models, defaultModel } = await configureProjectChatModels(runtime, projectDir);
   const model = options.provider && options.modelId
     ? models.find(item => item.provider === options.provider && item.id === options.modelId) : defaultModel;

@@ -1598,13 +1598,6 @@ function SettingsWorkspace({
               </div>
               <div className="flex min-h-[340px] overflow-hidden rounded-md border border-[#dce3e8] bg-white">
                 <div className="w-[210px] shrink-0 border-r border-[#e3e9ed] p-2 max-sm:w-[145px]">
-                  <div className="mb-2 flex items-center gap-1">
-                    <Search size={12} className="text-[#8a979f]" />
-                    <input
-                      placeholder="搜索供应商或模型"
-                      className="min-w-0 text-[10px] outline-none"
-                    />
-                  </div>
                   {["OpenAI · 4", "DeepSeek · 2"].map((item, index) => (
                     <button
                       key={item}

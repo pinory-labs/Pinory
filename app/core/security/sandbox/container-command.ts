@@ -2,6 +2,9 @@ import { spawn } from "node:child_process";
 import { RunnerUnavailableError } from "./types.ts";
 import { containerInvocation, type ContainerRuntime } from "./container-engine.ts";
 
+// WSL can report Running well before the Docker socket accepts requests.
+export const WSL_DOCKER_STARTUP_TIMEOUT_MS = 60_000;
+
 export type ContainerCommandResult = { code: number | null; stderr: string; stdout?: string; timedOut?: boolean };
 export type RunContainerCommand = (runtime: ContainerRuntime, args: string[], timeoutMs: number) => Promise<ContainerCommandResult>;
 
@@ -65,7 +68,7 @@ export async function assertContainerEngineReady(runtime: ContainerRuntime, run:
     // Reading Docker's server version checks the actual daemon without collecting
     // host and storage statistics. Keep Podman's system-service semantics.
     const args = engine === "docker" ? ["version", "--format", "{{.Server.Version}}"] : ["info"];
-    const result = await run(runtime, args, typeof runtime !== "string" && runtime.distribution ? 60000 : 5000);
+    const result = await run(runtime, args, typeof runtime !== "string" && runtime.distribution ? WSL_DOCKER_STARTUP_TIMEOUT_MS : 5000);
     if (result.code === 0) return;
     const detail = result.timedOut ? "容器引擎检测超时，没有响应" : result.stderr.trim() || `exit ${result.code}`;
     throw new Error(detail);

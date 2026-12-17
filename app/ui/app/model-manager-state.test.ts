@@ -1,28 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeFetchedModelDrafts, modelConfigFingerprint } from "./model-manager-state.ts";
+import { catalogModelIds, modelConfigFingerprint } from "./model-manager-state.ts";
 
-test("keeps existing model order when a fetched selection is unchanged", () => {
-  const current = [{ id: "model-b" }, { id: "model-a" }];
-  const result = mergeFetchedModelDrafts(
-    current,
-    ["model-a", "model-b", "model-c"],
-    { "model-a": true, "model-b": true, "model-c": false },
-    (id) => ({ id })
-  );
-  assert.deepEqual(result, current);
-  assert.equal(result[0], current[0]);
-  assert.equal(result[1], current[1]);
+test("catalog IDs keep provider order without duplicates or blank entries", () => {
+  assert.deepEqual(catalogModelIds(["b", " a ", "b", " ", "a"], new Set()), ["b", "a"]);
 });
 
-test("catalog selection adds models without removing existing or manual models", () => {
-  const result = mergeFetchedModelDrafts(
-    [{ id: "manual" }, { id: "old" }],
-    ["old", "new"],
-    { old: false, new: true },
-    (id) => ({ id })
-  );
-  assert.deepEqual(result, [{ id: "manual" }, { id: "old" }, { id: "new" }]);
+test("a refreshed catalog includes pending models even when the provider stops listing them", () => {
+  assert.deepEqual(catalogModelIds(["current"], new Set(["previous", "current"])), ["current", "previous"]);
 });
 
 test("uses a deterministic JSON fingerprint for model drafts", () => {

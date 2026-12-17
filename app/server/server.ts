@@ -15,7 +15,7 @@ import { basename,dirname,extname,isAbsolute,join,normalize,resolve } from "node
 import { gzipSync } from "node:zlib";
 import { open, readFile as readStaticFile, rm } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
-import { readEffectiveModelConfiguration } from "../core/model-config.ts";
+import { activeModelScope, modelRuntimeOptions, projectModelsFile, readEffectiveModelConfiguration, selectModelScope } from "../core/model-config.ts";
 import { installBuiltinBrowserService } from "../builtin-apps/browser/host-port.ts";
 import { browserProviderSettings, changeBrowserProvider, BrowserProviderConflict } from "../builtin-apps/browser/provider.ts";
 import { invalidateBrowserViewers } from "../builtin-apps/browser/panel.ts";
@@ -30,6 +30,7 @@ import { appUiNavigation,appUiScope,withAppUiOrigin } from "../core/apps/ui-navi
 import { collectCapabilityCatalog,publicCapability,type CapabilityCatalogEntry } from "../core/capability-catalog.ts";
 import { closeControlPlane,controlPlane } from "../core/control-plane/index.ts";
 import { applyProjectExecutionSettings,destroyAllRpcSessions,forceRefreshProjectMcpToolCaches,initializeExecutionLifecycle,invalidateRpcSessions,invalidateRpcSessionsForProject,ProjectExecutionModePermissionError,quiesceProjectExecutionServices,refreshExtensionAfterMutation,refreshProjectMcpToolCaches,removeProjectExecutionEnvironments,stopExtensionResourcesForMutation } from "../core/execution-lifecycle.ts";
+import { RunnerUnavailableError } from "../core/security/sandbox/types.ts";
 import { authorizeExecutionAsync } from "../core/execution-policy.ts";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
@@ -1438,8 +1439,12 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
       if (executionMode === "project-isolated") scheduleWslEnginePrewarm();
       sendJson(response, 200, settings);
     } catch (error) {
-      if (!(error instanceof ProjectExecutionModePermissionError)) throw error;
-      sendJson(response, 403, { error: error.message });
+      if (error instanceof ProjectExecutionModePermissionError) {
+        sendJson(response, 403, { error: error.message });
+      } else if (error instanceof RunnerUnavailableError && error.backend === "container") {
+        console.warn("Unable to switch project execution environment", { projectId: project.id, error });
+        sendJson(response, 503, { error: "无法确认原项目的隔离环境已停止。请检查容器服务后重试。" });
+      } else throw error;
     }
     return;
   }
@@ -1543,15 +1548,16 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
 
   if (pathname === "/api/models-config" && request.method === "GET") {
     const project = findProjectOrDefault(url.searchParams.get("projectId"));
-    const scope = readModelConfigScope(url.searchParams.get("scope"));
+    if (!project && url.searchParams.get('projectId')) throw new HttpError(404, '项目不存在或无访问权');
+    const scope = readModelConfigScope(url.searchParams.get('scope'), project?.path);
     const includeAuth = url.searchParams.get("includeAuth") !== "0";
-    const config = modelConfigForCaller(withProjectCapabilityModelSettings(readModelsConfig(project?.path, scope), scope === "project" ? project?.path : undefined));
+    const config = modelConfigForCaller(withProjectCapabilityModelSettings(readModelsConfig(project?.path, scope), project?.path));
     if (!includeAuth) {
       sendJson(response, 200, { ...config, inputCounting: inputCountingStatuses() });
       return;
     }
     try {
-      const auth = await readModelsAuthState();
+      const auth = await readModelsAuthState(project?.path, scope);
       const authByProvider = new Map(auth.providers.map((item) => [item.providerId, item]));
       sendJson(response, 200, {
         ...config,
@@ -1715,7 +1721,9 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
 
   if (pathname === "/api/models-auth/login" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const operation = await startModelAuthLogin(readString(body, "providerId"));
+    const target = resolveModelConfigTarget(body);
+    if (target.switching) throw new HttpError(409, '请先保存模型配置范围');
+    const operation = await startModelAuthLogin(readString(body, 'providerId'), target.project.path, target.scope);
     sendJson(response, 202, publicModelAuthOperation(operation));
     return;
   }
@@ -1757,42 +1765,45 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
   if (pathname === "/api/models-auth/logout" && request.method === "POST") {
     const body = await readJsonBody(request);
     const providerId = readString(body, "providerId");
-    const runtime = await createModelRuntime();
+    const target = resolveModelConfigTarget(body);
+    if (target.switching) throw new HttpError(409, '请先保存模型配置范围');
+    const runtime = await createModelRuntime(target.project.path, target.scope);
     await runtime.logout(providerId);
-    await invalidateRpcSessions();
-    sendJson(response, 200, { success: true, auth: (await readModelsAuthState()).providers.find((item) => item.providerId === providerId) ?? null });
+    if (target.projectDir) await invalidateRpcSessionsForProject(target.projectDir);
+    else await invalidateRpcSessions();
+    sendJson(response, 200, { success: true, auth: (await readModelsAuthState(target.project.path, target.scope)).providers.find(item => item.providerId === providerId) ?? null });
     return;
   }
 
-  if (pathname === "/api/models-config/provider" && request.method === "POST") {
+  if (pathname === '/api/models-config/selection' && request.method === 'POST') {
     const body = await readJsonBody(request);
-    const target = resolveModelConfigTarget(body);
-    const before = readModelsConfig(target.projectDir, target.scope);
-    const config = saveProviderConfig(readProviderDraft(body), target.path, target.projectDir);
-    const updateScope = await applyModelConfigChange(before, config, target.projectDir);
-    const auth = await readModelsAuthState().catch(() => ({ providers: [] }));
-    const authByProvider = new Map(auth.providers.map((item) => [item.providerId, item]));
-    sendJson(response, 200, { config: modelConfigForCaller({ ...config, providers: config.providers.map((provider) => ({ ...provider, auth: authByProvider.get(provider.name) })) }), updateScope });
+    const target = resolveModelConfigTarget(body, 'selection');
+    const disabled = readOptionalStringArray(body, 'disabledCapabilityTools');
+    const config = await finishModelSelection(target, disabled);
+    sendJson(response, 200, { config });
     return;
   }
 
-  if (pathname === "/api/models-config/provider" && request.method === "DELETE") {
+  if (pathname === '/api/models-config/provider' && (request.method === 'POST' || request.method === 'DELETE')) {
     const body = await readJsonBody(request);
     const target = resolveModelConfigTarget(body);
-    const before = readModelsConfig(target.projectDir, target.scope);
-    const config = deleteProviderConfig(readString(body, "name"), target.path, target.projectDir);
-    const updateScope = await applyModelConfigChange(before, config, target.projectDir);
-    const auth = await readModelsAuthState().catch(() => ({ providers: [] }));
-    const authByProvider = new Map(auth.providers.map((item) => [item.providerId, item]));
-    sendJson(response, 200, { config: modelConfigForCaller({ ...config, providers: config.providers.map((provider) => ({ ...provider, auth: authByProvider.get(provider.name) })) }), updateScope });
+    if (request.method === 'DELETE' && target.switching) throw new HttpError(409, '请先保存模型配置范围');
+    const before = target.preview;
+    const saved = request.method === 'DELETE'
+      ? deleteProviderConfig(readString(body, 'name'), target.path, target.projectDir)
+      : saveProviderConfig(readProviderDraft(body), target.path, target.projectDir);
+    const config = await finishModelSelection(target);
+    const updateScope = await applyModelConfigChange(before, saved, target.projectDir);
+    const auth = await readModelsAuthState(target.project.path, target.scope).catch(() => ({ providers: [] }));
+    const authByProvider = new Map(auth.providers.map(item => [item.providerId, item]));
+    sendJson(response, 200, { config: { ...config, providers: config.providers.map(provider => ({ ...provider, auth: authByProvider.get(provider.name) })) }, updateScope });
     return;
   }
 
   if ((pathname === "/api/models-config/capabilities" || pathname === "/api/models-config/typed-models") && request.method === "POST") {
     const body = await readJsonBody(request);
-    const project = findProjectOrDefault(readOptionalString(body, "projectId"));
     const target = resolveModelConfigTarget(body);
-    const before = readModelsConfig(target.projectDir, target.scope);
+    const before = target.preview;
     let capabilityModels: UiModelCapabilityGroups;
     try {
       capabilityModels = readCapabilityModelGroups(body, "capabilityModels");
@@ -1800,8 +1811,7 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
     } catch (error) {
       throw new HttpError(400, error instanceof Error ? error.message : String(error));
     }
-    const previousDisabled = target.scope === "project" && project ? readProjectRuntimeSettings(project.path).disabledCapabilityTools : [];
-    const nextDisabled = readOptionalStringArray(body, "disabledCapabilityTools") ?? previousDisabled;
+    const nextDisabled = readOptionalStringArray(body, 'disabledCapabilityTools');
     if (pathname === "/api/models-config/typed-models" && !isRecord(body.providerDraft)) throw new HttpError(400, "缺少供应商模型配置");
     const draft = isRecord(body.providerDraft) ? readProviderDraft(body.providerDraft) : undefined;
     const normalizedName = (name: string) => name.trim().replace(/\s+/g, '-');
@@ -1825,20 +1835,15 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
       config = readModelsConfig(target.projectDir, target.scope);
       invalidateHostedBotSources(target.projectDir);
     }
+    const result = await finishModelSelection(target, nextDisabled);
     if (draft) await applyModelConfigChange(before, config, target.projectDir);
     const changedKinds = (Object.keys(capabilityModels) as UiModelCapabilityKind[]).filter(kind => Boolean(before.capabilityModels[kind].models.length) !== Boolean(config.capabilityModels[kind].models.length));
     const managerPromise = loadedRpcManager();
     if (changedKinds.length && managerPromise) {
       const { invalidateRpcSessionsForCapabilities } = await managerPromise;
-      await invalidateRpcSessionsForCapabilities(changedKinds);
+      await invalidateRpcSessionsForCapabilities(changedKinds, target.projectDir);
     }
-    if (target.scope === "project" && project) {
-      if (JSON.stringify([...previousDisabled].sort()) !== JSON.stringify([...nextDisabled].sort())) {
-        writeProjectRuntimeSettings(project.path, { disabledCapabilityTools: nextDisabled });
-        await invalidateRpcSessionsForProject(project.path);
-      }
-    }
-    sendJson(response, 200, { config: modelConfigForCaller(withProjectCapabilityModelSettings(config, target.scope === "project" ? project?.path : undefined)) });
+    sendJson(response, 200, { config: result });
     return;
   }
 
@@ -1854,7 +1859,7 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
   }
 
   if ((pathname === "/api/models-config/test" || pathname === "/api/models-config/preferences") && await handleModelUsageApi(request, response, pathname, {
-    createRuntime: createModelRuntime, resolveScope: readModelConfigScope, resolveWriteTarget: resolveModelConfigTarget,
+    createRuntime: createModelRuntime, resolveScope: readModelConfigScope, resolveWriteTarget: body => resolveModelConfigTarget(body, 'account'), finishSelection: finishModelSelection,
     applyChange: applyModelConfigChange,
     readDraftOverrides: body => ({ developerRoleMode: readDeveloperRoleMode(body, "developerRoleMode"),
       maxTokensField: readMaxTokensField(body, "maxTokensField"), sessionAffinityFormat: readSessionAffinityFormat(body, "sessionAffinityFormat") })
@@ -1873,21 +1878,40 @@ async function resumeApprovedProjectWork(project: UiProject): Promise<void> {
   await (await import("../core/extension-background.ts")).resumeExtensionPermissions(project.path);
 }
 
-function resolveModelConfigTarget(body: Record<string, unknown>) {
-  const project = findProjectOrDefault(readOptionalString(body, "projectId"));
-  const scope = readModelConfigScope(body.scope);
-  if (scope === "project" && !project) throw new HttpError(400, "项目模型配置需要有效项目");
-  if (!project) throw new HttpError(400, "修改模型配置需要有效项目");
-  if (scope === "global") assertResourceScopeAllowed(project.path, "global", "全局模型配置");
-  return { projectDir: scope === "project" ? project?.path : undefined, scope,
-    path: scope === "project" && project ? join(project.path, ".pi", "models.json") : globalModelsFile } as const;
+function resolveModelConfigTarget(body: Record<string, unknown>, intent: 'models' | 'selection' | 'account' = 'models') {
+  const project = findProjectOrDefault(readOptionalString(body, 'projectId'));
+  if (!project) throw new HttpError(400, '修改模型配置需要有效项目');
+  const preview = readModelsConfig(project.path, body.scope == null ? undefined : readModelConfigScope(body.scope));
+  const scope = preview.scope;
+  const switching = scope !== preview.activeScope;
+  if (intent === 'models' && scope === 'global' && readProjectRuntimeSettings(project.path).executionMode !== 'host-unrestricted') {
+    throw new HttpError(403, '当前项目只能使用全局模型配置，不能修改它');
+  }
+  if ((switching && body.switchScope !== true) || (body.expectedScope !== undefined && body.expectedScope !== preview.activeScope))
+    throw new HttpError(409, '模型配置范围已变化，请刷新后再保存');
+  if (switching && scope === 'global' && preview.hasProjectModels && body.clearProjectModels !== true)
+    throw new HttpError(409, '请确认清除本项目的独立模型配置');
+  const projectDir = scope === 'project' || intent === 'account' ? project.path : undefined;
+  return { project, preview, scope, switching, projectDir, path: projectDir ? projectModelsFile(projectDir) : globalModelsFile };
 }
 
-function readModelConfigScope(value: unknown): ModelConfigScope {
-  if (value === undefined || value === null || value === "project") return "project";
-  if (value === "global") return "global";
-  if (value === "system") throw new HttpError(400, "System model configuration is read-only; choose global or project scope for an override");
-  throw new HttpError(400, "Model configuration scope must be global or project");
+async function finishModelSelection(target: ReturnType<typeof resolveModelConfigTarget>, disabled?: string[]) {
+  const { project, scope, switching } = target;
+  const dir = project.path;
+  if (switching && (scope === 'global' || activeModelScope(dir) !== scope)) selectModelScope(dir, scope);
+  const toolsChanged = disabled && JSON.stringify([...disabled].sort()) !== JSON.stringify([...readProjectRuntimeSettings(dir).disabledCapabilityTools].sort());
+  if (toolsChanged) writeProjectRuntimeSettings(dir, { disabledCapabilityTools: disabled });
+  availableModelsRequests.delete(pathKey(dir));
+  if (switching) invalidateHostedBotSources(dir);
+  if (switching || toolsChanged) await invalidateRpcSessionsForProject(dir);
+  return modelConfigForCaller(withProjectCapabilityModelSettings(readModelsConfig(dir), dir));
+}
+
+function readModelConfigScope(value: unknown, projectDir?: string): ModelConfigScope {
+  if (value === undefined || value === null) return projectDir ? activeModelScope(projectDir) : 'global';
+  if (value === 'global' || value === 'project') return value;
+  if (value === 'system') throw new HttpError(400, 'System model configuration is read-only; choose global or project scope for an override');
+  throw new HttpError(400, 'Model configuration scope must be global or project');
 }
 
 async function getHealth(): Promise<HealthResponse> {
@@ -1953,28 +1977,9 @@ function isDirectLoopbackRequest(request: IncomingMessage): boolean {
     && !Object.keys(request.headers).some(name => name === "forwarded" || name.startsWith("x-forwarded-"));
 }
 
-async function createModelRuntime() {
+async function createModelRuntime(projectDir?: string, scope?: ModelConfigScope) {
   const { ModelRuntime } = await loadPiCodingAgent();
-  return ModelRuntime.create({
-    authPath: join(agentDir, "auth.json"),
-    modelsPath: globalModelsFile,
-    allowModelNetwork: false,
-    refreshOnCreate: false
-  });
-}
-
-let sharedStartupModelRuntime: ReturnType<typeof createModelRuntime> | undefined;
-
-/** Share only the in-flight cold start. The runtime is not retained after both
- * startup readers finish, so project-specific model registration cannot leak
- * into a later project request. */
-function createSharedStartupModelRuntime(): ReturnType<typeof createModelRuntime> {
-  if (sharedStartupModelRuntime) return sharedStartupModelRuntime;
-  const request = createModelRuntime().finally(() => {
-    if (sharedStartupModelRuntime === request) sharedStartupModelRuntime = undefined;
-  });
-  sharedStartupModelRuntime = request;
-  return request;
+  return ModelRuntime.create(modelRuntimeOptions(projectDir, scope));
 }
 
 function pruneModelAuthOperations(): void {
@@ -1986,9 +1991,9 @@ function pruneModelAuthOperations(): void {
   }
 }
 
-async function readModelsAuthState() {
-  const runtime = await createSharedStartupModelRuntime();
-  const config = readModelsConfig();
+async function readModelsAuthState(projectDir?: string, scope?: ModelConfigScope) {
+  const config = readModelsConfig(projectDir, scope);
+  const runtime = await createModelRuntime(projectDir, config.scope);
   return {
     providers: config.providers.map((provider) => {
       const runtimeProvider = runtime.getProvider(provider.name);
@@ -2046,9 +2051,9 @@ function normalizeAuthPrompt(prompt: Record<string, unknown>): Record<string, un
   };
 }
 
-async function startModelAuthLogin(providerId: string): Promise<ModelAuthOperationState> {
+async function startModelAuthLogin(providerId: string, projectDir: string, scope: ModelConfigScope): Promise<ModelAuthOperationState> {
   pruneModelAuthOperations();
-  const runtime = await createModelRuntime();
+  const runtime = await createModelRuntime(projectDir, scope);
   const { SettingsManager } = await loadPiCodingAgent();
   // Pi's OpenAI ChatGPT OAuth flow requires a stable installation UUID. Keep
   // it in Pi's global settings so every login and runtime instance uses the
@@ -2089,7 +2094,8 @@ async function startModelAuthLogin(providerId: string): Promise<ModelAuthOperati
       operation.prompt = undefined;
       operation.promptResolve = undefined;
       operation.promptReject = undefined;
-      void invalidateRpcSessions();
+      if (scope === 'project') void invalidateRpcSessionsForProject(projectDir);
+      else void invalidateRpcSessions();
     })
     .catch((error) => {
       operation.status = "failed";
@@ -2162,7 +2168,7 @@ async function loadAvailableModels(projectDir: string): Promise<ModelsResponse> 
 
   try {
     const [{ getSupportedThinkingLevels }, modelRuntime, { configureProjectChatModels }] = await Promise.all([
-      loadPiAi(), createModelRuntime(), import("../core/project-chat-models.ts"),
+      loadPiAi(), createModelRuntime(projectDir), import("../core/project-chat-models.ts"),
     ]);
     const { config, models, defaultModel: selected } = await configureProjectChatModels(modelRuntime, projectDir);
     defaultModel = selected ? { provider: selected.provider, modelId: selected.id } : null;
@@ -3448,6 +3454,7 @@ function readResourceDescription(path: string, type: "skill" | "prompt" | "exten
 }
 
 function readConfigSummary(projectDir: string): UiConfigSummary {
+  const { modelsPath } = modelRuntimeOptions(projectDir);
   const projectSettingsPath = join(projectDir, ".pi", "settings.json");
   const runtimeSettings = readProjectRuntimeSettings(projectDir);
   return {
@@ -3461,18 +3468,20 @@ function readConfigSummary(projectDir: string): UiConfigSummary {
     approvalTimeoutMs: runtimeSettings.approvalTimeoutMs,
     globalSettingsPath: globalSettingsFile,
     projectSettingsPath,
-    modelsPath: globalModelsFile,
+    modelsPath,
     hasGlobalSettings: existsSync(globalSettingsFile),
     hasProjectSettings: existsSync(projectSettingsPath),
-    hasModels: existsSync(globalModelsFile)
+    hasModels: existsSync(modelsPath)
   };
 }
 
 function withProjectCapabilityModelSettings(config: UiModelsConfig, projectDir: string | undefined): UiModelsConfig {
-  if (!projectDir) return { ...config, projectDisabledCapabilityTools: [] };
+  if (!projectDir) return { ...config, canEditGlobalModels: false, projectDisabledCapabilityTools: [] };
+  const settings = readProjectRuntimeSettings(projectDir);
   return {
     ...config,
-    projectDisabledCapabilityTools: readProjectRuntimeSettings(projectDir).disabledCapabilityTools
+    canEditGlobalModels: settings.executionMode === 'host-unrestricted',
+    projectDisabledCapabilityTools: settings.disabledCapabilityTools
   };
 }
 

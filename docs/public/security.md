@@ -16,6 +16,8 @@ The project execution mode, approvals and authorization records live in the host
 
 Execution mode determines where code can run; approval determines whether an eligible operation proceeds. Normal automatic approval can still require confirmation for credentials and background side effects. The more restrictive mode permits ordinary reads but asks about writes, commands and external tools. Advanced automatic approval does not override explicit denials, parent restrictions, identity checks or the isolation boundary.
 
+If you switch from full host access to isolation and back before the project requests a container, Pinory can switch back immediately. After a server restart or a container request, Pinory checks for a running project container and stops it without deleting its data. On Windows, a stopped WSL distribution stays off. If Docker is starting, the check waits for it. If Pinory cannot verify the container state, the project stays isolated. Check WSL and Docker, then save again.
+
 The current foreground request is shown centrally on desktop or at the bottom on mobile. Background and other-session requests can be handled from the pending queue. Deferring keeps a pending request; expanding a notification never approves it. Credential use and vault unlocking use trusted host forms. Cancelling, refusing or reaching a deadline does not execute the pending operation.
 
 | Scope | Effect |

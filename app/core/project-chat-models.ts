@@ -25,8 +25,8 @@ export function agentChatDefaults(preference: ProjectAgent["model"] | undefined,
 }
 
 export async function configureProjectChatModels(runtime: ModelRuntime, project: string, modelOwnerId?: string) {
-  const config = await installConfiguredChatAdapters(runtime, project, "project", modelOwnerId);
-  registerConfiguredVirtualModels(runtime, project);
+  const config = await installConfiguredChatAdapters(runtime, project, undefined, modelOwnerId);
+  registerConfiguredVirtualModels(runtime, project, config.scope);
   const models = runtime.getAvailableSnapshot();
   const modelKey = (provider: string, id: string) => `${provider}\0${id}`;
   const available = new Map(models.map(model => [modelKey(model.provider, model.id), model]));

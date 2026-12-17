@@ -8,7 +8,7 @@ import { isExtensionHttpRoute } from './extension-http-routes.ts';
 
 /** Inherited credentials may be used by the broker, never disclosed to a hosted user. */
 export function modelConfigForCaller<T extends UiModelsConfig>(config: T): T {
-  const hosted = currentRequestIdentity()?.provider === 'oidc';
+  const hosted = currentRequestIdentity()?.provider === 'oidc' || config.scope === 'global' && config.canEditGlobalModels === false;
   const local = hosted && config.scope === 'project' && config.projectPath ? readRawModelsConfigFile(config.projectPath) : undefined;
   const record = (value: unknown): Record<string, any> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};
   const groups = record(record(local?.pinory).capabilityModels);
@@ -46,7 +46,9 @@ export async function assertExternalTransportAccess(request: IncomingMessage, ur
     const inspect = (value: unknown, depth = 0): void => {
       if (depth > 8 || !value || typeof value !== 'object') return;
       for (const [key, item] of Object.entries(value)) {
-        if (['scope', 'targetScope'].includes(key) && ['global', 'system'].includes(String(item))) throw new HttpError(403, '只能修改当前系统内的配置和资源');
+        const modelScope = depth === 0 && key === 'scope' && item === 'global'
+          && /^\/api\/models-config\/(provider|capabilities|typed-models|selection|preferences)$/.test(path);
+        if (!modelScope && ['scope', 'targetScope'].includes(key) && ['global', 'system'].includes(String(item))) throw new HttpError(403, '只能修改当前系统内的配置和资源');
         if (key === 'projectId' && item !== undefined) project(item);
         inspect(item, depth + 1);
       }

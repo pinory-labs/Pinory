@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { containerEngineIsHeld, holdContainerEngine, resolveContainerEngine, resolveWslDockerEngine, wslDistributionVersionAsync, wslExecutable, type ContainerEngine } from "./container-engine.ts";
+import { containerEngineIsHeld, holdContainerEngine, resolveContainerEngine, resolveRunningWslDockerEngine, resolveWslDockerEngine, wslDistributionVersionAsync, wslExecutable, type ContainerEngine } from "./container-engine.ts";
 import { effectiveRunnerConfig } from "../runner-config.ts";
 import { RunnerUnavailableError } from "./types.ts";
-import { runContainerCommand } from "./container-command.ts";
+import { runContainerCommand, WSL_DOCKER_STARTUP_TIMEOUT_MS } from "./container-command.ts";
 
 let preparation: Promise<ContainerEngine | undefined> | undefined;
 let preparingConfiguration: string | undefined;
@@ -78,6 +78,38 @@ export function prewarmWslEngine(): Promise<boolean> {
   return current.then(Boolean);
 }
 
+/** Joining an existing warmup must not start a stopped distro or install Docker. */
+export async function resolveWslEngineForStop(
+  resolveRunning = resolveRunningWslDockerEngine,
+  ready = waitForRunningWslDocker
+): Promise<ContainerEngine | undefined> {
+  const engine = await resolveRunning();
+  if (!engine?.distribution) return;
+  if (await ready(engine)) return engine;
+  // The last WSL client can exit during a failed probe. Only a fresh negative
+  // result for this exact distribution proves that its containers stopped.
+  if (!await resolveRunning({ runtime: engine.name, wslDistribution: engine.distribution })) return;
+  throw new RunnerUnavailableError("container", "WSL 正在运行，但 Docker 尚未就绪，无法确认项目容器状态");
+}
+
+async function waitForRunningWslDocker(engine: ContainerEngine): Promise<boolean> {
+  if (readyEngine && sameEngine(readyEngine, engine) && containerEngineIsHeld(engine)) return true;
+  if (prewarming) {
+    const warmed = await prewarming;
+    return sameEngine(engine, warmed);
+  }
+  // A distro started outside Pinory may still be booting. Probe without
+  // acquiring a process-lifetime lease just to stop a retained container.
+  return probeWslDocker(engine);
+}
+
+function probeWslDocker(engine: ContainerEngine): Promise<boolean> {
+  return waitForWslDockerAvailability(
+    timeoutMs => runContainerCommand(engine, ["version", "--format", "{{.Server.Version}}"], timeoutMs),
+    { shouldStop: () => shuttingDown }
+  );
+}
+
 /** Release the WSL keepalive during backend shutdown, after project leases stop. */
 export function releaseWslEngine(): void {
   shuttingDown = true;
@@ -119,10 +151,7 @@ async function prewarmWslEngineOnce(config: ReturnType<typeof effectiveRunnerCon
   prewarmEngineHold = { engine, release };
   let retained = false;
   try {
-    const ready = await waitForWslDockerAvailability(
-      timeoutMs => runContainerCommand(engine, ["info", "--format", "{{.ServerVersion}}"], timeoutMs),
-      { shouldStop: () => shuttingDown }
-    );
+    const ready = await probeWslDocker(engine);
     if (!ready || shuttingDown) return;
 
     processEngineHold?.release();
@@ -147,7 +176,7 @@ export async function waitForWslDockerAvailability(
   probe: (timeoutMs: number) => Promise<EngineProbeResult>,
   options: { timeoutMs?: number; intervalMs?: number; shouldStop?: () => boolean } = {}
 ): Promise<boolean> {
-  const timeoutMs = options.timeoutMs ?? 15_000;
+  const timeoutMs = options.timeoutMs ?? WSL_DOCKER_STARTUP_TIMEOUT_MS;
   const intervalMs = options.intervalMs ?? 250;
   const shouldStop = options.shouldStop ?? (() => false);
   const deadline = Date.now() + timeoutMs;
@@ -178,7 +207,7 @@ async function prepareWslEngineOnce(engine: ContainerEngine | undefined, config:
   if (!engine?.distribution) throw new RunnerUnavailableError("container", "请先安装并启用 WSL 2（wsl --install），完成 Windows 要求的重启后再准备环境。");
   if (await wslDistributionVersionAsync(engine.distribution) !== 2)
     throw new RunnerUnavailableError("container", "项目隔离需要 WSL 2，请先运行 wsl --set-version \"" + engine.distribution + "\" 2，再准备环境");
-  const running = await runContainerCommand(engine, ["info", "--format", "{{.ServerVersion}}"], 60000);
+  const running = await runContainerCommand(engine, ["version", "--format", "{{.Server.Version}}"], WSL_DOCKER_STARTUP_TIMEOUT_MS);
   if (running.code === 0 && !running.timedOut) return engine;
   // A slow WSL launch or a transport failure is not evidence that Docker needs
   // installation or that this distribution may be restarted under active users.
