@@ -86,6 +86,11 @@ export async function handleMarket({ body, signal, context }: ExtensionServerApi
     return context.pinory.services.request({sourceId,scope:'market:read',path:`/packages/${encodeURIComponent(body.packageId)}/series?offset=${offset}`,signal});
   }
   if (body.action === 'publishing') return context.pinory.services.request({ sourceId, scope: 'market:publish', path: '/publisher/packages', signal });
-  if (body.action === 'releases' && typeof body.packageId === 'string') return context.pinory.services.request({ sourceId, scope: 'market:publish', path: '/publisher/packages/' + encodeURIComponent(body.packageId) + '/releases'+(body.version?'?version='+encodeURIComponent(String(body.version)):''), signal });
+  if (body.action === 'releases' && typeof body.packageId === 'string') {
+    const query = body.version ? '?version=' + encodeURIComponent(String(body.version))
+      : Number.isSafeInteger(body.offset) && Number(body.offset) > 0 ? '?offset=' + body.offset : '';
+    return context.pinory.services.request({ sourceId, scope: 'market:publish',
+      path: '/publisher/packages/' + encodeURIComponent(body.packageId) + '/releases' + query, signal });
+  }
   throw new Error('不支持的商城操作');
 }

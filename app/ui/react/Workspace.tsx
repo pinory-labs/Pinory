@@ -39,6 +39,7 @@ import {agentWindowId,auxiliarySurfaceId,settingsWindowId,useWorkspaceSurfaces} 
 import {useWorkspaceThemeResources,type LoadWorkspaceResource} from './useWorkspaceThemeResources';
 import {WorkspaceThemeDataProvider} from './useWorkspaceThemeData';
 import {WorkspaceThemeTextProvider} from './workspace-theme-text';
+import {AppArtworkProvider} from './WorkspaceIcon';
 import type {WorkspaceThemeDataTransport} from '../app/workspace-presentation';
 import {agentPickerEntries,agentPickerKey,botPickerKey,type AgentPickerEntry} from '../app/agent-picker-entries';
 import {createClientId} from '../app/client-id';
@@ -512,7 +513,7 @@ onToggleAppsView:v.toggleAppListView,
 onToggleAllApps:()=>{v.isAllAppsOpen=!v.isAllAppsOpen;v.isAppsExpanded=true;},
 onAppErrorDetails:v.showAppErrorDetails,
 } satisfies WorkspaceSidebarProps;
-return <WorkspaceThemeTextProvider theme={layoutTheme}><div onPointerDownCapture={event => { v.handlePointerDown((event as unknown as PointerEvent)); }}
+return <AppArtworkProvider projectId={v.activeProjectId} apps={v.availableApps}><WorkspaceThemeTextProvider theme={layoutTheme}><div onPointerDownCapture={event => { v.handlePointerDown((event as unknown as PointerEvent)); }}
 className={cx("app-shell",{ dark: v.isDarkMode, 'web-app-mode': standaloneNavigation, 'mobile-app-immersive': !v.activeSettingsPage && v.isMobileAppImmersive, 'exclusive-app-mode': v.isExclusiveApp })}><ConnectedUserInputDialog projectId={v.activeProjectId}
 enabled={!v.isAuthChecking && (!v.authRequired || v.authAuthenticated)}
 blocked={Boolean(v.secretApprovalRequest)||showApproval} />
@@ -960,6 +961,6 @@ style={v.imageViewerStyle} />}
 </div>) : (null)}
 </>, document.body)}
 </div>
-</WorkspaceThemeTextProvider>;
+</WorkspaceThemeTextProvider></AppArtworkProvider>;
 });
 import { OwnerRecoveryHelp } from './OwnerRecoveryHelp';

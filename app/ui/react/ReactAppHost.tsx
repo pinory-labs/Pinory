@@ -117,6 +117,12 @@ export function ReactAppHost(props: ReactAppHostProps) {
   const [dependencyPhase, setDependencyPhase] = useState<"approval" | "offline" | "online">();
   const [error, setError] = useState("");
   const [interfaceError, setInterfaceError] = useState("");
+  const [blockedDialog, setBlockedDialog] = useState<"prompt" | "confirm" | "alert">();
+  useEffect(() => {
+    if (!blockedDialog || !active || status !== "running" || dataLoading || transition) return;
+    const timer = setTimeout(() => setBlockedDialog(undefined), 8000);
+    return () => clearTimeout(timer);
+  }, [blockedDialog, active, status, dataLoading, transition]);
   const [invalidated, setInvalidated] = useState(false);
   const [fileRequest, setFileRequest] = useState<FileDialogRequest | undefined>(undefined);
   const [externalLink, setExternalLink] = useState("");
@@ -864,6 +870,12 @@ export function ReactAppHost(props: ReactAppHostProps) {
             void nextBridge.close();
           }, 30_000);
         }
+        setBlockedDialog(undefined);
+        window.addEventListener("message", event => {
+          if (event.source !== frame.current?.contentWindow || event.data?.type !== "pinory:blocked-dialog") return;
+          const method = event.data.method;
+          if (method === "prompt" || method === "confirm" || method === "alert") setBlockedDialog(method);
+        }, { signal });
         frame.current.srcdoc = renderAppResource(content.text, new URL(connection.current.assetUrl, location.origin).href, content._meta?.ui, new URL(connection.current.sourceUrl, location.origin).href, runtime);
         if (connection.current.definition.connection === "page") {
           const loaded = () => {
@@ -913,6 +925,11 @@ export function ReactAppHost(props: ReactAppHostProps) {
           {(invalidated || status === "failed") && <button type="button" onClick={() => props.onReload?.()}>{text("reloadApp")}</button>}
           <button type="button" onClick={() => onDetails?.(props.operationError || error || interfaceError)}>{text("details")}</button>
         </span> : null}
+      {blockedDialog && active && status === "running" && !dataLoading && !transition &&
+        <div className="app-dialog-notice" role="status">
+          <span>{text(blockedDialog === "prompt" ? "appPromptBlocked" : blockedDialog === "confirm" ? "appConfirmBlocked" : "appAlertBlocked")}</span>
+          <button type="button" onClick={() => setBlockedDialog(undefined)}>{text("closeAction")}</button>
+        </div>}
       {showImmersiveEntry && <button className="mobile-app-enter-immersive" type="button" aria-label={text("enterFullscreen")} title={text("enterFullscreen")} onClick={() => void props.onRequestDisplayMode?.("fullscreen")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4M16 4h4v4M8 20H4v-4M20 16v4h-4" /></svg></button>}
       {showMobileControls && props.menuOpen && <div className="mobile-app-host-dismiss" aria-hidden="true" onPointerDown={event => { event.stopPropagation(); props.onMenuOpen?.(false); }} />}
       {showMobileControls && <MobileAppHostControls delivery={props.delivery} exclusive={props.exclusive} agentPanel={props.agentPanel} menuOpen={props.menuOpen === true}

@@ -37,7 +37,7 @@
   "apps": [
     {
       "id": "browser",
-      "icon": "compass",
+      "iconAsset": "icon.svg",
       "entry": "./ui/dist/index.html",
       "connection": "page",
       "instanceScope": "project",

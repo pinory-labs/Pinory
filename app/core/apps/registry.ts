@@ -40,6 +40,7 @@ function appDefinitions(projectDir: string, globalAgentDir: string, resources: A
       const error = resource.error ?? (declaration.instanceScope === "global" && (scope === "project" || !declaration.dataScopes?.includes("global"))
         ? "Global App instance storage requires global data scope and a system or global installation" : undefined);
       return { ...declaration, key: `${manifest.id}:${declaration.id}`, packageId: manifest.id, packageName: manifest.name,
+        iconRevision: declaration.iconAsset ? resource.iconRevision : undefined,
         packageVersion: manifest.version, displayLocales: display?.apps[declaration.id], packageDisplayLocales: display?.package,
         mcpServerNames: Object.keys(manifest.mcp?.servers ?? {}), toolDisplayLocales: display?.tools,
         description: display?.package.en?.description, displayPath: extensionPackageDisplayPath(resource.path, isolated, projectDir),

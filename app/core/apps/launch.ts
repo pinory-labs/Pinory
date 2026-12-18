@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { projectAppLaunchesFile } from "../paths.ts";
 import { readJsonFile, writeJsonAtomic } from "../json-file.ts";
 import { listProjects } from "../project-store.ts";
 import { resolveApp } from "./registry.ts";
-import { resolveExtensionPanelAsset } from "../extension-assets.ts";
 import type { AppLaunch } from "../../../resources/extension-runtime/platform-contract.ts";
 import { reserveAppAgentSession } from "../extension-agent-sessions.ts";
 import { appLaunchUrl, readAppLaunchOptions } from "../../shared/app-launch.ts";
@@ -38,12 +36,6 @@ export function resolveAppLaunch(id: string, findProject: (id: string) => {id: s
   resolveProjectAgent(project.path, launch.agentId);
   const current = resolveApp(project.path, `${launch.packageId}:${launch.viewId}`);
   return { launch: { ...launch, name: current.definition.label }, project, ...current };
-}
-export function appLaunchIcon(id: string, findProject: (id: string) => {id: string; path: string} | undefined) {
-  const current = resolveAppLaunch(id, findProject);
-  if (!current.definition.iconAsset) return undefined;
-  const asset = resolveExtensionPanelAsset(current.resource.path, current.definition.entry, current.definition.iconAsset);
-  return { data: readFileSync(asset.filePath), contentType: asset.contentType };
 }
 
 /** Used by production HTML and Vite, including the page shown before login. */

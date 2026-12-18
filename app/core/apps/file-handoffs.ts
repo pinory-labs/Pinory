@@ -27,7 +27,7 @@ type FileHandoff = {
 
 const handoffs = new Map<string, FileHandoff>();
 
-export type FileHandoffTarget = Pick<AppDefinition, "key" | "label" | "icon" | "fileOpenMode">;
+export type FileHandoffTarget = Pick<AppDefinition, "key" | "label" | "fileOpenMode">;
 export type FileHandoffContent = { name: string; mimeType: string; size: number; contentBase64: string };
 
 export function fileHandoffTargets(options: {
@@ -38,7 +38,7 @@ export function fileHandoffTargets(options: {
   cleanupExpired();
   return discoverApps(options.projectDir).filter(target => target.enabled && target.available
     && target.acceptsFiles && target.key !== options.source?.key)
-    .map(({ key, label, icon, fileOpenMode }) => ({ key, label, icon, fileOpenMode }));
+    .map(({ key, label, fileOpenMode }) => ({ key, label, fileOpenMode }));
 }
 
 export async function createFileHandoff(options: {

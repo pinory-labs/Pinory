@@ -12,8 +12,9 @@ export function workspaceAppRecord(app: AppDefinition, open: (app: AppDefinition
   const { active = false, disabled = false, pin } = options;
   return {
     key: app.key,
+    appKey: app.key,
     fields: {
-      type: "app", name: app.label, label: text("openAppName", { name: app.label }), icon: app.icon ?? "app", active, disabled,
+      type: "app", name: app.label, label: text("openAppName", { name: app.label }), icon: "app", active, disabled,
       pinned: pin?.pinned, pinLabel: pin ? text(pin.pinned ? "unpinAppName" : "pinAppName", { name: app.label }) : undefined,
     },
     invoke: () => open(app),

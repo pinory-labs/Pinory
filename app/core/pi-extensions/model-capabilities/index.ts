@@ -1,7 +1,10 @@
 import { currentSecurityContext } from "../../security/context.ts";
+import { resolveHostFilePath } from "../../security/sandbox/environment.ts";
+import { pathInside } from "../../security/resources.ts";
+import { readProjectSecuritySettings } from "../../project-store.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, extname, join, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRastermill, readImageMetadataFromHeader, readImageProbeFromHeader } from "rastermill";
 import { Type, type TSchema } from "typebox";
@@ -2067,11 +2070,12 @@ function resolveAttachmentTarget(
 
 function resolveProjectFile(cwd: string, input: string, label: string): string {
   if (!input) throw new Error(`${label} is required`);
-  const resolved = isAbsolute(input) ? resolve(input) : resolve(cwd, input);
-  const rel = relative(resolve(cwd), resolved);
-  if (rel.startsWith("..") || isAbsolute(rel)) {
+  const isolated = readProjectSecuritySettings(cwd).executionMode === "project-isolated";
+  const local = resolveHostFilePath(cwd, input, isolated ? "mapped" : "host");
+  if (local.kind !== "host" || !pathInside(cwd, local.path)) {
     throw new Error(`${label} 只能读取当前项目目录内的文件：${input}`);
   }
+  const resolved = resolve(cwd, local.path);
   if (!existsSync(resolved)) throw new Error(`文件不存在：${input}`);
   return resolved;
 }

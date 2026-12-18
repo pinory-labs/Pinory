@@ -5,7 +5,8 @@ import { inProjectAgent } from "../core/project-agents.ts";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { resolveExtensionPanelAsset } from "../core/extension-assets.ts";
-import { discoverApps, setAppAvailable, findAppPackage, prepareAppSettings, applyAppSettings, type AppSettingsPatch } from "../core/apps/registry.ts";
+import { discoverApps, resolveApp, setAppAvailable, findAppPackage, prepareAppSettings, applyAppSettings, type AppSettingsPatch } from "../core/apps/registry.ts";
+import { appIconPng } from "../core/apps/launch-icon.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
 import { isSettingsRecord } from "../core/extension-settings.ts";
@@ -138,6 +139,21 @@ export async function handleAppApi(options: {
         "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
         "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src ${connectSources}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads` };
       sendAsset(file.filePath, file.contentType, commonHeaders); return true;
+    }
+    if (url.pathname === "/api/apps/icon" && request.method === "GET") {
+      const project = options.findProject(url.searchParams.get("projectId") ?? "");
+      if (project) {
+        try {
+          const { definition, resource } = resolveApp(project.path, url.searchParams.get("key") ?? "");
+          if (definition.iconRevision && definition.iconRevision === url.searchParams.get("v")) {
+            const png = await appIconPng(resource.path, definition, 128);
+            response.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "private, max-age=86400",
+              "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin" });
+            response.end(png); return true;
+          }
+        } catch { /* The launcher uses its local fallback for unavailable artwork. */ }
+      }
+      json(404, { error: "App icon unavailable" }); return true;
     }
     if (url.pathname === "/api/apps/catalog" && request.method === "GET") {
       const project = options.findProject(url.searchParams.get("projectId") ?? "");

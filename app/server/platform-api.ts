@@ -1,14 +1,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import { AppUnavailable, getAppConnection } from "../core/apps/service.ts";
-import { createAppLaunch, resolveAppLaunch, appLaunchIcon } from "../core/apps/launch.ts";
+import { createAppLaunch, resolveAppLaunch } from "../core/apps/launch.ts";
 import { platformCapabilities } from "../core/platform-capabilities.ts";
 import { listPlatformActivity, updatePlatformActivity, markPlatformActivityRead, cancelPlatformActivity, setPlatformReminders, platformRemindersEnabled } from "../core/platform-activity.ts";
 import { appProjectFiles } from "../core/apps/platform-files.ts";
 import type { ActivityInput, PlatformOwner } from "../../resources/extension-runtime/platform-contract.ts";
 import { withSecurityContext } from "../core/security/context.ts";
 import { appLaunchUrl, readAppLaunchOptions } from "../shared/app-launch.ts";
-import { renderAppLaunchIcon } from "../core/apps/launch-icon.ts";
+import { appIconPng } from "../core/apps/launch-icon.ts";
 import { listProjects } from "../core/project-store.ts";
 import { currentRequestIdentity } from "../core/request-identity.ts";
 import { agentDir } from "../core/paths.ts";
@@ -135,9 +135,9 @@ export async function handleLaunchMetadata(options: Omit<Options, "readBody">) {
   if (!match) return false;
   const {response} = options;
   try {
-    const {launch, definition} = resolveAppLaunch(match[1]!, options.findProject);
+    const {launch, definition, resource} = resolveAppLaunch(match[1]!, options.findProject);
     if (match[2] !== "manifest.webmanifest") {
-      const icon = await renderAppLaunchIcon(definition.icon, appLaunchIcon(launch.id, options.findProject));
+      const icon = await appIconPng(resource.path, definition, 512);
       response.writeHead(200, {"Content-Type":"image/png", "Cache-Control":"no-cache", "X-Content-Type-Options":"nosniff"}); response.end(icon);
     } else {
       const start = appLaunchUrl(launch.url, readAppLaunchOptions(new URL(launch.url + options.url.search, options.url.origin)));

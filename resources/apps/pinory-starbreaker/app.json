@@ -16,7 +16,7 @@
   },
   "apps": [{
     "id": "game",
-    "icon": "app",
+    "iconAsset": "icon.svg",
     "entry": "./ui/dist/index.html",
     "uiSource": "entry",
     "instanceScope": "project",

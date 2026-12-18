@@ -776,8 +776,10 @@ async function verifyDesktop(browser, api, origin) {
     await launcher.click();
     await dock.getByRole("searchbox", { name: "搜索应用" }).waitFor();
     assert.equal(await menuSurface(dock.locator('[data-look="app-menu"]')), lightMenuSurface);
-    for (const icon of ["store", "compass", "checklist", "folder"]) {
-      await dock.locator(`[data-look="app-grid"] .app-icon-${icon}`).waitFor();
+    for (const id of ["store", "browser", "tasks", "files", "starbreaker"]) {
+      const picture = dock.locator(`[data-look="app-grid"] .app-icon img[src*="key=pinory-${id}%3A"]`).first();
+      await picture.waitFor();
+      assert.equal(await picture.evaluate(async img => { await img.decode(); return img.naturalWidth; }), 128);
     }
     await capture("pinory-desktop-apps.png");
     if (output) {
@@ -2094,7 +2096,7 @@ test("workspace activation and independent recovery preserve the running Pinory 
       if (window.parent === window) localStorage.setItem(settingsKey, device);
     }, { settingsKey, device });
     const blank = await mobileContext.newPage();
-    await blank.route("**" + normalEntry, route => route.abort(), { times: 1 });
+    await blank.route("**" + normalEntry, route => route.abort(), { times: 2 });
     await blank.goto(origin + homePath, { waitUntil: "commit" });
     await blank.locator("[data-boot-retry]").click();
     await blank.locator('main[data-workspace-preset="standard"]').waitFor();

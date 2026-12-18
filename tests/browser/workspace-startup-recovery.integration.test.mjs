@@ -66,13 +66,22 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   await verifyDefault(); await assertReset();
 
   await desktop();
-  const selected = await post({action:"boot"});
+  // An interrupted entry should recover on its own, without touching layout or routing.
   await page.route("**" + entry, route => route.abort(), { times: 1 });
+  await page.reload({waitUntil:"commit"});
+  await page.locator('main[data-workspace-preset="desktop"]').waitFor();
+  assert.equal(page.url(), origin + home);
+  assert.deepEqual(destinations, ["/", "/"]);
+  assert.deepEqual(actions.filter(a => a === "reset" || a === "reject"), []);
+  await desktop();
+  const selected = await post({action:"boot"});
+  // A second failed download must stop at manual retry, not start a reload loop.
+  await page.route("**" + entry, route => route.abort(), { times: 2 });
   await page.reload({waitUntil:"commit"});
   const retryEntry = page.locator("[data-boot-retry]");
   await retryEntry.waitFor();
   assert.equal(page.url(), origin + home);
-  assert.deepEqual(destinations, ["/"]);
+  assert.deepEqual(destinations, ["/", "/"]);
   assert.deepEqual(await page.evaluate(([a,b]) => [localStorage.getItem(a),localStorage.getItem(b)], [own,peer]), ["{","preserve"]);
   const failedFinish = page.waitForResponse(r => r.url().endsWith("/api/workspace-presentation") && r.status() === 503);
   await page.route("**/api/workspace-presentation", route => route.request().postDataJSON()?.action === "finish"

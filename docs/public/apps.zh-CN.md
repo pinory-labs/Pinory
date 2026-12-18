@@ -104,7 +104,7 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
     "handler": "handleMcp"
   }}},
   "apps": [{
-    "id": "notes", "icon": "document",
+    "id": "notes", "iconAsset": "icon.svg",
     "entry": "./ui/dist/index.html", "instanceScope": "project",
     "server": "main", "resourceUri": "ui://my-notes/main.html",
     "hostCapabilities": {"optional": ["theme"]},
@@ -154,6 +154,16 @@ App 自己声明并携带代码、构建后的 UI、资产和运行依赖。推�
 未知字段、版本、平台、能力，重复声明和 required/optional 冲突会在清单校验时报错，不会静默降级。旧清单没有 `runtime` 和 `presentation` 时继续使用工作区视图；声明 `runtime` 但省略 `presentation` 时，手机默认使用沉浸视图、桌面仍使用工作区。是否进入手机沉浸视图由 App 开发者在 `presentation.mobile` 中明确决定：文件、任务等尚未为宿主胶囊和安全区适配的普通 App 应声明 `workspace`；只有完成适配的 App 才声明 `mobile-immersive`。声明 `presentation.mobile: "workspace"` 可让 App 在手机保留工作区；`preferredOrientation` 只通知当前方向偏好，不会锁定屏幕方向。
 
 `presentation.layout` 决定页面如何占用宿主区域，和 `presentation.mobile` 的工作区/手机沉浸切换是两个独立选项。省略时为 `immersive`：iframe 占满宿主区域，胶囊悬浮在内容上方，应用根据 `viewport.safeArea`、`viewport.capsule` 和 `viewport.usableRect` 排布内容，避免按钮被遮挡。普通表单页面可以显式声明 `"layout": "safe"`：宿主将 iframe 放在安全区及胶囊下方，页面无需重复留白。完整接入方式见[布局与手机安全区](app-platform.zh-CN.md#布局与手机安全区)；内置星环弹球采用铺满布局，笔记和多语言示例显式采用安全布局。
+
+## 应用图标
+
+创建应用时，优先使用作者提供的图标；没有素材时，根据应用用途设计有辨识度的独立图标，优先用自包含的 SVG。把 `icon.svg` 放在构建后的 HTML 入口旁（Vite 项目可放在 `ui/public/icon.svg`），在 `apps[]` 对应视图里写 `"iconAsset": "icon.svg"`。路径相对于入口 HTML 所在目录，不是 `app.json` 所在目录。打包时记得包含图片文件。
+
+提交时，PNG、WebP 必须为 **512 × 512 像素**，SVG 必须使用**正方形画布**，例如 `viewBox="0 0 512 512"`。文件不超过 2 MiB，不引用外部资源。圆角、留白、配色和图案由作者决定，不作为审核条件。默认设计时建议轮廓简洁、对比清楚、适当留白，方便在小尺寸下辨认。
+
+发布到扩展商城时，每个视图都必须声明 `iconAsset` 并随包提供图片。预设名称不能代替图片文件。本机应用没有图标或图片加载失败时，统一显示同一个通用图标，应用仍可正常打开。
+
+商城使用最近上架版本的第一个视图图标。要换图，更新应用里的图片并发布新版本即可。待审核和被驳回的版本不会改变商品图标。撤销版本后，商城使用仍在架的最新版本图标。
 
 ## MCP 接入版本
 
@@ -636,6 +646,6 @@ Worker 启动诊断将依赖检查、Runner/进程启动和模块初始化分别
 
 可选客户端辅助库的工具调用与上下文、消息、关闭操作支持 `timeout`、`maxTotalTimeout`、`signal` 和 `onstate`（pending/succeeded/failed/cancelled）。默认总等待上限 120 秒，包括连接就绪时间；`timeout` 是执行阶段的请求超时，`maxTotalTimeout` 是总等待上限，省略时等于 `timeout`。工具调用还支持 `onprogress`，仅在服务实际报告进度时触发。长操作需明确设置时间上限，并遵循后端清单的请求时限。错误类型为 `TIMEOUT`、`CANCELLED`、`CLOSED` 或 `REMOTE_ERROR`。调用超时或取消只表示等待结束，不能证明写入没有发生，也不保证回滚。宿主和 SDK 不自动重试业务调用；界面应显示“结果尚未确认”，再通过只读查询核实状态。
 
-主界面是无 `allow-same-origin`、无 `allow-modals` 的沙箱 iframe。App 应在自身界面实现确认框、Toast 和表单，避免 `alert/confirm/prompt`；不需要为这些普通 UI 组件新增宿主 API。iframe 隔离页面样式与 DOM，但不承诺独立的内存或 CPU 限额。
+主界面是无 `allow-same-origin`、无 `allow-modals` 的沙箱 iframe。App 应在自身界面实现确认框、Toast 和表单，调用 `alert/confirm/prompt` 时，Pinory 只在当前应用中短暂提示，不显示或转发弹窗内容；`confirm` 返回 `false`，`prompt` 返回 `null`。iframe 隔离页面样式与 DOM，但不承诺独立的内存或 CPU 限额。
 
 App 和插件的定时工作、持续监听、项目身份及资源回收统一遵循[后台工作](extension-background.zh-CN.md)。页面保活与 MCP 协作连接分别管理。

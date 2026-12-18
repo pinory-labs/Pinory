@@ -56,12 +56,13 @@ writeFileSync(join(projects[1].path, ".pi/settings.json"), JSON.stringify({ pino
 writeFileSync(join(fixture, "app.json"), JSON.stringify({ id: "launch-fixture", name: "Launch fixture",
   serverApis: { value: { entry: "api.mjs", handler: "value", transport: "http" } },
   mcp: { servers: { main: { entry: "mcp.mjs", handler: "handle", transport: "streamable-http", protocolVersion: "2026-07-28" } } },
-  apps: [{ id: "main", label: "Launch fixture", uiSource: "entry", entry: "index.html", server: "main", resourceUri: "ui://launch-fixture/main.html", icon: "folder", instanceScope: "project" }] }));
+  apps: [{ id: "main", label: "Launch fixture", uiSource: "entry", entry: "index.html", server: "main", resourceUri: "ui://launch-fixture/main.html", iconAsset: "icon.svg", instanceScope: "project" }] }));
 const bundle = await build({ stdin: { contents: `import {createAppClient} from ${JSON.stringify(join(workspace, "resources/extension-runtime/app-client.ts").replaceAll("\\", "/"))};
 const show=context=>{ document.querySelector('#context').textContent=JSON.stringify(context); document.body.dataset.ready='true'; };
 const client=createAppClient({name:'launch-fixture',init:show,changed:show});
 document.querySelector('#inspect').onclick=()=>{document.querySelector('#context').textContent=JSON.stringify(client.getContext());};
 window.reloadFixture={marker:crypto.randomUUID(),state:body=>client.request('value',body),ping:()=>client.call('read'),dirty:value=>client.dirty(value)};`, resolveDir: workspace }, bundle: true, write: false, format: "esm", target: "es2022" });
+writeFileSync(join(fixture, "icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="teal" d="M0 0h16v16H0z"/></svg>');
 writeFileSync(join(fixture, "index.html"), '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;min-height:100%;background:#def}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body><button id="inspect">Inspect context</button><input aria-label="draft"><pre id="context"></pre><script type="module">' + bundle.outputFiles[0].text.replaceAll("</script", "<\\/script") + '</script></body></html>');
 async function freePort() { const socket = createSocket(); await new Promise(done => socket.listen(0, "127.0.0.1", done)); const port = socket.address().port; await new Promise(done => socket.close(done)); return port; }
 const port = await freePort(), origin = `http://127.0.0.1:${port}`;

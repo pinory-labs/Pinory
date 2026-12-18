@@ -45,6 +45,28 @@ test("launcher HTTP reads survive new clients and parallel saves remain project 
     assert.deepEqual((await fresh.json()).launcher.pinnedKeys.sort(),["files:main","notes:main"]);
     assert.deepEqual((await (await fetch(origin+"/api/apps/catalog?projectId=b")).json()).launcher.pinnedKeys,["tasks:main"]);
     assert.equal((await pin("missing","files:main")).status,404);
+    const dir = join(a, ".pi/apps/art");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "index.html"), "<title>Art</title>");
+    writeFileSync(join(dir, "app.json"), JSON.stringify({ id: "art", apps: [{ id: "main", label: "Art", entry: "index.html",
+      iconAsset: "art.svg", connection: "page", instanceScope: "project" }] }));
+    const artwork = (color: string) => writeFileSync(join(dir, "art.svg"),
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" fill="${color}"/></svg>`);
+    const current = async () => {
+      const { apps } = await (await fetch(origin + "/api/apps/catalog?projectId=a")).json();
+      const revision = apps.find((app: {key: string}) => app.key === "art:main").iconRevision;
+      return `${origin}/api/apps/icon?projectId=a&key=art:main&v=${revision}`;
+    };
+    artwork("red");
+    const first = await current(), icon = await fetch(first);
+    assert.equal(icon.headers.get("content-type"), "image/png");
+    assert.match(icon.headers.get("cache-control")!, /private/);
+    assert.equal((await fetch(first.replace("projectId=a", "projectId=b"))).status, 404);
+    artwork("blue");
+    const next = await current();
+    assert.notEqual(next, first);
+    assert.equal((await fetch(first)).status, 404);
+    assert.notDeepEqual(await icon.arrayBuffer(), await (await fetch(next)).arrayBuffer());
     const file=join(a,".pi","app-launcher.json");writeFileSync(file,"{broken");
     const damaged=await fetch(origin+"/api/apps/catalog?projectId=a"),data=await damaged.json();assert.equal(damaged.status,200);assert.ok(Array.isArray(data.apps));assert.ok(data.launcherError);assert.equal(data.launcher,undefined);
   }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}

@@ -229,7 +229,23 @@ export function useAccountConnections(projectId: string, features: AuthStatus["a
   const boundAddress = data?.defaultAddress ?? '';
   const previous = data?.binding && !data.binding.active ? data.binding : undefined;
   const formAddress = address ?? (data?.binding?.active ? new URL(data.binding.issuer).origin : boundAddress);
-  const canReconnect = account && account.state !== "connected";
+  const canReconnect = account?.state === "expired";
+  useEffect(() => {
+    if (!features || !account || account.state === "connected" || busy || flow) return;
+    let closed = false;
+    const reconcile = () => {
+      void request<AccountSystemStatus>("connection").then(next => {
+        if (!closed) setData(next);
+      }).catch(() => { /* Keep the last known status until the host is reachable. */ });
+    };
+    window.addEventListener("focus", reconcile);
+    window.addEventListener("online", reconcile);
+    return () => {
+      closed = true;
+      window.removeEventListener("focus", reconcile);
+      window.removeEventListener("online", reconcile);
+    };
+  }, [Boolean(features), account, busy, flow, request]);
   const startConnection = (mode: AccountConnectionMode, selectedAddress?: string) => {
     if (!canManageBinding) return;
     if (mode === 'managed' && !confirm(text("confirmSwitchManaged"))) return;
@@ -255,9 +271,13 @@ export function useAccountConnections(projectId: string, features: AuthStatus["a
     setErrorMode(data?.mode ?? "personal");
     try {
       await request("accounts/" + id + "/refresh", "POST", {});
-    } finally {
-      await load();
+    } catch (cause) {
+      const next = await request<AccountSystemStatus>("connection");
+      setData(next);
+      if (cause instanceof AccountRequestError && next.accounts.some(item => item.id === id && item.error === cause.message)) return;
+      throw cause;
     }
+    await load();
     await onChanged?.();
     if (data?.mode === "managed")
       setData(await request<AccountSystemStatus>("accounts/delegations"));

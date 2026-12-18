@@ -29,7 +29,25 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
   const workerPolicy = requested.has("dedicatedWorker") ? "; worker-src blob:" : "";
   const wasmPolicy = requested.has("wasm") ? " 'wasm-unsafe-eval'" : "";
   const policy = `default-src 'none'; script-src 'nonce-${nonce}'${wasmPolicy} ${resources}; style-src 'unsafe-inline' ${resources}; img-src data: blob: ${resources} ${business}; media-src blob: ${resources} ${business}; font-src ${resources}; connect-src ${connects}; frame-src ${frames}; object-src 'none'; base-uri ${base.origin} ${origins(metadata.csp?.baseUriDomains).join(" ")}; form-action 'none'${workerPolicy}`;
-  const prefix = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><base href="${escapeAttribute(base.href)}">`;
+  // Native dialogs are disabled in the App sandbox. Install before App scripts,
+  // keep their synchronous cancellation results and never forward arguments.
+  const blockedDialogs = `<script nonce="${nonce}">(() => {
+    const guard = (method, result) => {
+      let nextNotice = 0;
+      return () => {
+        const now = performance.now();
+        if (now >= nextNotice) {
+          nextNotice = now + 8000;
+          parent.postMessage({ type: 'pinory:blocked-dialog', method }, '*');
+        }
+        return result;
+      };
+    };
+    window.alert = guard('alert', undefined);
+    window.confirm = guard('confirm', false);
+    window.prompt = guard('prompt', null);
+  })();</script>`;
+  const prefix = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><base href="${escapeAttribute(base.href)}">${blockedDialogs}`;
   // Mobile Safari and Chrome zoom a focused form control when its computed
   // font is below 16px. App resources have their own styles, so this guard is
   // injected after the resource head and uses a high-specificity important

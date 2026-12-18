@@ -89,7 +89,7 @@ App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`w
 
 App 通过 `client.getContext()?.exclusive`（或初始化/布局回调中的同名字段）识别独占入口；`agentPanel: false` 表示宿主对话栏不提供，App 应自行实现 Agent 输入和结果展示。前台 `client.agent.start/capture` 的目标固定到入口会话，包括默认 `app` 目标；已有捕获来源沿用原来的会话身份。使用 `httpBaseUrl` 的业务请求不需要 MCP，独占模式不改变这一点。独占入口不允许用 `openApp` 跳到其它项目或 App，请向用户提供普通工作区入口处理这类导航。
 
-Pinory 应用列表和程序坞显示 `icon` 图案。可选 `app`、`folder`、`document`、`code`、`image`、`chart`、`compass`、`checklist`、`store`。安装到设备主屏幕后，图标优先使用 `iconAsset`，没有时使用 `icon`。宿主统一输出 PNG，包含 Safari 的 `apple-touch-icon` 和 manifest 图标；专用 HTML/manifest 在登录前即可读取，业务内容仍需登录。PNG/WebP/SVG 自定义图标应为不超过 2 MB 的独立资源，SVG 不得引用外部文件或网址。开发服务器和生产服务器使用相同的入口页面信息。
+工作台、程序坞和设备主屏幕显示应用自带的[应用图标](apps.zh-CN.md#应用图标)。宿主为主屏幕统一输出 PNG，包含 Safari 的 `apple-touch-icon` 和 manifest 图标；专用 HTML/manifest 在登录前即可读取，业务内容仍需登录。开发服务器和生产服务器使用相同的入口页面信息。
 
 ### 文件
 

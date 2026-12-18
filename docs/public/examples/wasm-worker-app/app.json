@@ -5,7 +5,7 @@
   "runtimeEntries": [],
   "apps": [
     {
-      "id": "hash",
+      "iconAsset": "icon.svg", "id": "hash",
       "entry": "./ui/index.html",
       "connection": "page",
       "instanceScope": "project",

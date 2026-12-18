@@ -79,7 +79,7 @@ export function WorkspaceDesktopDock({ views, windows, mode, items, rules, tabs,
       active: settingsOpen && settings.front, running: settingsOpen }, invoke: () => activate(settings.front, openSettings, settings.minimize) }],
     windows: [...previewTasks,...tabs.map(tab => {
       const { front, minimized, minimize } = windows.frame(appWindowId(tab));
-      return { key: tab.id, fields: { type: "action", kind: "windows", name: tab.definition.label, icon: tab.definition.icon ?? "app",
+      return { key: tab.id, appKey: tab.definition.key, fields: { type: "action", kind: "windows", name: tab.definition.label, icon: "app",
         label: text(windowLabel[action(front, minimized)], { name: tab.definition.label }), active: front, running: true },
       invoke: () => activate(front, () => openApp(tab.definition), minimize) };
     })],

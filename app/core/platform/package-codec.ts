@@ -5,7 +5,7 @@ import { Transform, Writable, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { dependencyArchive, validateReleaseDependencies, type DependencyManifest } from '../../../resources/extension-runtime/linux-release.ts';
+import { dependencyArchive, releaseInputs, validateReleaseDependencies, type DependencyManifest } from '../../../resources/extension-runtime/linux-release.ts';
 import { packageInstallDirectory } from '../../../resources/extension-runtime/dependency-layout.mjs';
 import yauzl from 'yauzl';
 import { ZipFile } from 'yazl';
@@ -19,7 +19,7 @@ export function isPrivatePackagePath(name: string): boolean {
   return name === ".pinory-display.json" || name.split("/", 1)[0]?.toLowerCase() === packageInstallDirectory || excluded.test(name);
 }
 
-export async function validateReleaseDirectory(root: string, manifest: DependencyManifest, names: Set<string>, signal?: AbortSignal, onlyTarget?: string) {
+async function directorySource(root: string, names: Set<string>, signal?: AbortSignal) {
   const physical = await realpath(root);
   const read = async (name: string) => {
     signal?.throwIfAborted();
@@ -28,15 +28,19 @@ export async function validateReleaseDirectory(root: string, manifest: Dependenc
     if (isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) throw new Error('依赖文件越界');
     return open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   };
-  return validateReleaseDependencies(manifest, { names, async text(name) {
+  return { names, async text(name: string) {
     const file = await read(name);
     try { if ((await file.stat()).size > 4 * 1024 * 1024) throw new Error('扩展锁文件过大'); return await file.readFile('utf8'); }
     finally { await file.close(); }
-  }, async hash(name, algorithm) {
+  }, async hash(name: string, algorithm: string) {
     const file = await read(name), hash = createHash(algorithm);
     try { for await (const chunk of file.createReadStream({ autoClose: false, signal })) hash.update(chunk); return hash.digest('hex'); }
     finally { await file.close(); }
-  } }, onlyTarget);
+  } };
+}
+
+export async function validateReleaseDirectory(root: string, manifest: DependencyManifest, names: Set<string>, signal?: AbortSignal, onlyTarget?: string) {
+  return validateReleaseDependencies(manifest, await directorySource(root, names, signal), onlyTarget);
 }
 
 export type PackageContents = 'light' | 'bundled';
@@ -68,10 +72,50 @@ export async function inspectPackageFiles(root: string, signal?: AbortSignal, co
   return { entries, rootPath, files, bytes, omitted, dependencyBytes };
 }
 
+type Inventory = Awaited<ReturnType<typeof inspectPackageFiles>>;
+export async function releaseEnvironment(root: string, inventory: Inventory, manifest: Pick<DependencyManifest, 'kind' | 'entry'>,
+  target: { mode: string; platform: string; architecture?: string }, signal?: AbortSignal) {
+  const source = await directorySource(root, new Set(inventory.entries.map(e => e.name)), signal);
+  const { envs } = await releaseInputs(manifest, source);
+  const runtimes = [...new Set(envs.map(env => env.language))];
+  const locks = envs.map(env => env.dependencies?.lockFiles).filter(table => table && !table.default);
+  const candidates = locks.length ? Object.keys(locks[0]).filter(key => key.startsWith(target.platform + '-')
+    && locks.every(table => table[key] && source.names.has(table[key].replace(/^\.\//, '')))) : [];
+  const architecture = target.architecture ?? (candidates.length === 1 ? candidates[0].slice(target.platform.length + 1) : undefined);
+  if (!architecture) throw new Error('Cannot determine target architecture. Specify verified requirements including architectures.');
+  return { version: 1, environments: [{ modes: [target.mode], platforms: [target.platform], architectures: [architecture], runtimes }] };
+}
+
+function inventoryDigest(inventory: Inventory) {
+  const hash = createHash('sha256');
+  // Lengths frame the bytes. The server-assigned pinory-package.json is not an installed file.
+  for (const { name, size, mode } of inventory.entries) hash.update(JSON.stringify([name, size, mode]));
+  return hash.update('\0');
+}
+
+async function entryStream(entry: Inventory['entries'][number], rootPath: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const handle = await open(entry.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const current = await handle.stat(), local = relative(rootPath, await realpath(entry.path));
+    if (isAbsolute(local) || local === '..' || local.startsWith('..\\') || local.startsWith('../')
+      || !current.isFile() || current.dev !== entry.dev || current.ino !== entry.ino || current.size !== entry.size) throw new Error('发布文件发生变化，请重新打包');
+    return handle.createReadStream({ autoClose: true, signal });
+  } catch (error) { await handle.close(); throw error; }
+}
+
+/** Before creating a first listing there is no assigned manifest ID for the final ZIP yet. */
+export async function sourceDigest(inventory: Inventory, signal?: AbortSignal) {
+  const hash = inventoryDigest(inventory);
+  for (const entry of inventory.entries) for await (const chunk of await entryStream(entry, inventory.rootPath, signal)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
 /** The caller resolves a registered installation; never accept an arbitrary folder from App code. */
-export async function packExtension(root: string, destination: string | undefined, manifest: DistributionManifest, signal?: AbortSignal, contents: PackageContents = 'bundled') {
+export async function packExtension(root: string, destination: string | undefined, manifest: DistributionManifest, signal?: AbortSignal, contents: PackageContents = 'bundled', inventory?: Inventory) {
   manifest = distributionManifest.parse(manifest);
-  const { entries, rootPath, files, bytes, dependencyBytes } = await inspectPackageFiles(root, signal, contents);
+  const { entries, rootPath, files, bytes, dependencyBytes } = inventory ?? await inspectPackageFiles(root, signal, contents);
+  const digest = inventory && inventoryDigest(inventory);
   const zip = new ZipFile();
   zip.on('error', error => (zip.outputStream as Readable).destroy(error));
   if (!entries.some(e => e.name === manifest.entry)) throw new Error('发布入口不在成品目录，请先完成构建');
@@ -81,16 +125,10 @@ export async function packExtension(root: string, destination: string | undefine
   const coverage = await validateReleaseDirectory(root, manifest, new Set(entries.map(entry => entry.name)), signal);
   zip.addBuffer(Buffer.from(JSON.stringify(manifest)), 'pinory-package.json', { mtime: new Date('2000-01-01'), mode: 0o100644 });
   for (const entry of entries) zip.addReadStreamLazy(entry.name, { mtime: new Date('2000-01-01'), mode: entry.mode, size: entry.size }, callback => {
-    void (async () => {
-      signal?.throwIfAborted();
-      const handle = await open(entry.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      try {
-        const current = await handle.stat(), local = relative(rootPath, await realpath(entry.path));
-        if (isAbsolute(local) || local === '..' || local.startsWith('..\\') || local.startsWith('../')
-          || !current.isFile() || current.dev !== entry.dev || current.ino !== entry.ino || current.size !== entry.size) throw new Error('发布文件发生变化，请重新打包');
-        return handle.createReadStream({ autoClose: true });
-      } catch (error) { await handle.close(); throw error; }
-    })().then(stream => callback(null, stream), error => callback(error, undefined!));
+    void entryStream(entry, rootPath, signal).then(stream => {
+      if (digest) stream.on('data', chunk => digest.update(chunk));
+      callback(null, stream);
+    }, error => callback(error, undefined!));
   });
   zip.end();
   let measured = 0;
@@ -98,7 +136,7 @@ export async function packExtension(root: string, destination: string | undefine
     ? new Writable({ write(chunk, _encoding, done) { measured += chunk.length; done(); } })
     : createWriteStream(destination, { flags: 'wx', mode: 0o600 });
   await pipeline(zip.outputStream, output, { signal });
-  return { files: files + 1, expandedBytes: bytes, dependencyBytes: contents === 'light' ? 0 : dependencyBytes, coverage,
+  return { files: files + 1, expandedBytes: bytes, dependencyBytes: contents === 'light' ? 0 : dependencyBytes, coverage, digest: digest?.digest('hex'),
     ...(destination === undefined ? { measuredBytes: measured } : {}) };
 }
 

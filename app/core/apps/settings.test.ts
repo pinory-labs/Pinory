@@ -32,7 +32,8 @@ function install(owner: string, id: string, config: Record<string, unknown> = {}
   writeFileSync(join(path, "app.json"), JSON.stringify({ id, name: id, configSchema: schema, dataScopes,
     uiHints: { "display.compact": { label: "Compact", advanced: true } }, ...config,
     mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, apps: [{ id: "main", label: id, entry: "ui/index.html", server: "main", resourceUri: "ui://fixture/main.html", instanceScope: "project",
-       dataScopes }] }));
+       iconAsset: "icon.svg", dataScopes }] }));
+  writeFileSync(join(path, "ui", "icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>');
   writeFileSync(join(path, "ui", "index.html"), '<html><head></head><script src="./main.js"></script></html>');
   writeFileSync(join(path, "ui", "main.js"), 'window.appReady=true;');
   return path;
@@ -137,6 +138,21 @@ test("App settings and custom panels have independent HTTP endpoints and invalid
     assert.deepEqual(definition("panel").config.effective, { display: { compact: true, title: "Saved" } });
     assert.throws(() => getAppConnection(current.token)); assert.ok(getAppConnection(unrelated.token));
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test("a local App with only a preset still opens, but cannot be published without artwork", async () => {
+  const { manageServicePackage } = await import("../platform/packages.ts");
+  const { appIconPng } = await import("./launch-icon.ts");
+  const id = "local-no-icon", path = install(project, id);
+  const manifest = JSON.parse(readFileSync(join(path, "app.json"), "utf8"));
+  delete manifest.apps[0].iconAsset;
+  manifest.apps[0].icon = "folder";
+  writeFileSync(join(path, "app.json"), JSON.stringify(manifest));
+  const view = openAppConnection(project, "p", `${id}:main`);
+  assert.ok(getAppConnection(view.token));
+  const fallback = await appIconPng(path, view.definition, 128);
+  assert.deepEqual(await appIconPng(path, { entry: "ui/index.html", iconAsset: "absent.svg" }, 128), fallback);
+  await assert.rejects(manageServicePackage(project, {action:"preview",extensionId:id,scope:"project",kind:"app"}), /iconAsset/);
 });
 
 test("single-language and privately localized Apps import, open and preview without a Pinory catalog", async () => {

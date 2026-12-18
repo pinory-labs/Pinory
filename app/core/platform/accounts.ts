@@ -27,6 +27,14 @@ const delegationsSchema = z.array(z.object({ id: z.uuid(), name: z.string(), iss
 const directorySchema = baseDirectorySchema.extend({ delegationDirectory: z.url().optional(), delegations: delegationsSchema.optional() });
 const modelRefreshKey = (account: ServiceAccount, models: ServiceDirectory['models']) =>
   JSON.stringify([account.id, account.connectedAt, modelIdentity(models)]);
+const loginKey = (account: ServiceAccount) => JSON.stringify([account.id, account.subject, account.connectedAt]);
+class AccountRenewalError extends Error {
+  readonly state: 'expired' | 'offline';
+  constructor(expired: boolean, cause?: unknown) {
+    super(expired ? '服务账号登录已过期，请重新连接' : '暂时无法续期，请稍后刷新账号连接', { cause });
+    this.state = expired ? 'expired' : 'offline';
+  }
+}
 const delegatedModels = (directory?: ServiceDirectory) =>
   JSON.stringify(directory?.delegations?.filter(binding => !binding.error && binding.directory?.modelCatalog).map(binding =>
     [binding.id, binding.directory!.modelCatalog]) ?? []);
@@ -116,7 +124,8 @@ export class ServiceAccounts {
     if (accounts.length && results.every(result => result.status === 'rejected')) throw new Error('暂时无法连接已关联的账号服务，请在设置 → 账户查看连接状态');
     const items = results.flatMap((result, i) => result.status === 'fulfilled' ? result.value.markets.map(m => ({
       id: accounts[i]!.id + ':' + m.id, name: m.name, kind: 'market' as const, issuer: m.issuer,
-      accountName: accounts[i]!.username, url: m.url, botCatalog: !accounts[i]!.delegated && m.issuer === accounts[i]!.issuer,
+      accountName: accounts[i]!.username, url: m.url, canPublish: m.capabilities.includes('publish'),
+      botCatalog: !accounts[i]!.delegated && m.issuer === accounts[i]!.issuer,
     })) : []);
     return (options?.withStatus === true ? { items, connected: accounts.length > 0 } : items) as ServiceListResult<T>;
   }
@@ -137,9 +146,20 @@ export class ServiceAccounts {
     if (!response.ok) throw new Error(result.error?.message ?? '服务请求失败');
     this.require(accountId); return result;
   }
+  private sourceParts(id: string) {
+    const match = typeof id === 'string' && /^([\w.-]+):([\w.-]+)$/.exec(id);
+    if (!match) throw new Error('商城来源无效，请从商城列表选择 sourceId，不能使用文件路径或扩展 ID。');
+    return { accountId: match[1], marketId: match[2] };
+  }
+  publicationBinding(id: string) {
+    const { accountId, marketId } = this.sourceParts(id);
+    const account = this.require(accountId);
+    const market = account.directory?.markets.find(m => m.id === marketId);
+    if (!market?.capabilities.includes('publish')) throw new Error('此商城来源不可发布，请刷新商城列表。');
+    return JSON.stringify([id, account.issuer, account.subject, market.issuer, market.resource]);
+  }
   async source(id: string) {
-    const [accountId, marketId] = id.split(':');
-    if (!accountId || !marketId) throw new Error('服务来源无效');
+    const { accountId, marketId } = this.sourceParts(id);
     const directory = await this.discover(accountId), market = directory.markets.find(m => m.id === marketId);
     if (!market) throw new Error('此商城已不在账号提供的列表中，请刷新商城来源。若仍未出现，请联系管理员检查商城连接。');
     return { accountId, market };
@@ -212,14 +232,28 @@ export class ServiceAccounts {
       if (!updated) throw new Error('企业外部服务已断开');
       return updated;
     }
-    if (!force && cached && Date.parse(cached.expiresAt) > Date.now()) return cached;
-    const running = this.discovering.get(id); if (running) return running;
+    if (!force && account.state === 'connected' && cached && Date.parse(cached.expiresAt) > Date.now()) return cached;
+    const key = loginKey(account);
+    const running = this.discovering.get(key); if (running) return running;
     const task = (async () => {
-      const token = await this.token(id), origin = new URL(account.issuer).origin;
-      const response = await fetch(origin + '/api/v1/services?delegations=summary', { redirect: 'error', signal: AbortSignal.any([this.operations.signal, AbortSignal.timeout(10000)]),
-        headers: { authorization: 'Bearer ' + token, ...(cached && !cached.delegationDirectory
-          ? { 'if-none-match': '"' + cached.revision + '"' } : {}) } });
-      if (!response.ok && response.status !== 304) throw new Error(response.status === 401 ? '账号授权已过期，请重新连接' : '暂时无法读取账号服务');
+      const origin = new URL(account.issuer).origin;
+      const readDirectory = (access: string) => fetch(origin + '/api/v1/services?delegations=summary', {
+        redirect: 'error', signal: AbortSignal.any([this.operations.signal, AbortSignal.timeout(10000)]),
+        headers: { authorization: 'Bearer ' + access, ...(cached && !cached.delegationDirectory
+          ? { 'if-none-match': '"' + cached.revision + '"' } : {}) },
+      }).catch(cause => { throw new Error('暂时无法读取账号服务，请稍后刷新账号连接', { cause }); });
+      let credential = await this.accessToken(account);
+      let response = await readDirectory(credential.access);
+      // Only the read-only directory lookup may retry a rejected, locally cached access token.
+      if (response.status === 401 && credential.cached) {
+        await response.body?.cancel();
+        credential = await this.accessToken(account, credential.access);
+        response = await readDirectory(credential.access);
+      }
+      if (!response.ok && response.status !== 304) {
+        await response.body?.cancel();
+        throw new Error('暂时无法读取账号服务，请稍后刷新账号连接');
+      }
       const result = response.status === 304 && cached ? { ...cached, expiresAt: new Date(Date.now() + 300000).toISOString() } : directorySchema.parse(await readServiceJson(response));
       result.expiresAt = new Date(Math.min(Date.parse(result.expiresAt), Date.now() + 300000)).toISOString();
       if (result.issuer !== account.issuer || result.subject !== account.subject) throw new Error('账号服务返回了不匹配的身份');
@@ -233,6 +267,7 @@ export class ServiceAccounts {
         trustedEndpoint(result.models.url, origin); trustedEndpoint(result.models.preferences, origin);
         if (result.models.modelApiBase) serviceOrigin(new URL(result.models.modelApiBase).origin);
       }
+      this.operations.signal.throwIfAborted();
       const current = this.require(id);
       if (current.subject !== account.subject || current.connectedAt !== account.connectedAt) throw new Error('账号已切换，请重新读取');
       this.store.directory(id, result);
@@ -242,18 +277,20 @@ export class ServiceAccounts {
         this.update(id, { state: 'connected', error: undefined,
           ...(clearModels ? { modelCatalog: null, modelError: undefined } : {}) });
       // Catalog failure or latency must never change account/market availability.
-      if (result.models) void this.refreshModelCatalog(account, result.models, token).catch(() => {});
+      if (result.models) void this.refreshModelCatalog(account, result.models, credential.access).catch(() => {});
       if (result.delegationDirectory && result.delegations?.some(binding => binding.status === 'loading'))
         void this.refreshDelegations(id, false).catch(() => {});
       if ((clearModels && current.modelCatalog) || delegatedModels(current.directory) !== delegatedModels(result)) this.changed();
       return result;
     })().catch(e => {
+      if (this.operations.signal.aborted || e instanceof AccountRenewalError) throw e;
       const live = this.serviceScope().find(a => a.id === id);
-      if (live && this.sameLogin(account, live) && live.state !== 'expired')
-        this.update(id, { state: 'offline', error: e instanceof Error ? e.message : '服务不可用' });
+      const error = e instanceof Error ? e.message : '服务不可用';
+      if (live && this.sameLogin(account, live) && live.state !== 'expired' && (live.state !== 'offline' || live.error !== error))
+        this.update(id, { state: 'offline', error });
       throw e;
-    }).finally(() => { this.discovering.delete(id); });
-    this.discovering.set(id, task); return task;
+    }).finally(() => { this.discovering.delete(key); });
+    this.discovering.set(key, task); return task;
   }
 
   async refresh(id: string): Promise<ServiceDirectory> {
@@ -341,27 +378,50 @@ export class ServiceAccounts {
   }
 
   async token(id: string): Promise<string> {
-    this.require(id); const credentials = this.store.tokens<Tokens>(id);
-    if (credentials.expiresAt > Date.now() + 30000) return credentials.access;
-    let task = this.refreshing.get(id);
+    return (await this.accessToken(this.require(id))).access;
+  }
+
+  private async accessToken(account: ServiceAccount, rejected?: string) {
+    const { id } = account;
+    this.operations.signal.throwIfAborted();
+    if (rejected !== undefined && !this.sameLogin(account, this.require(id))) throw new Error('账号已切换');
+    const key = loginKey(account);
+    let task = this.refreshing.get(key);
     if (!task) {
-      const account = this.require(id);
+      const credentials = this.store.tokens<Tokens>(id);
+      if (credentials.access !== rejected && credentials.expiresAt > Date.now() + 30000)
+        return { access: credentials.access, cached: true };
       task = (async () => {
-        if (!credentials.refresh) throw new Error('需要重新连接服务账号');
-        const token = await oauth.refreshTokenGrant(await this.accountConfiguration(id), credentials.refresh, { resource: new URL(account.issuer).origin + '/api/v1' });
+        if (!credentials.refresh) throw new AccountRenewalError(true);
+        const config = await this.accountConfiguration(id);
+        this.operations.signal.throwIfAborted();
+        if (!this.sameLogin(account, this.require(id))) throw new Error('账号已切换');
+        const token = await oauth.refreshTokenGrant(config, credentials.refresh, { resource: new URL(account.issuer).origin + '/api/v1' })
+          .catch(cause => {
+            const invalidGrant = cause instanceof oauth.ResponseBodyError && cause.status === 400 && cause.error === 'invalid_grant';
+            throw new AccountRenewalError(invalidGrant, cause);
+          });
+        this.operations.signal.throwIfAborted();
         const current = this.require(id);
-        if (current.subject !== account.subject || current.connectedAt !== account.connectedAt) throw new Error('账号已切换');
+        if (!this.sameLogin(account, current)) throw new Error('账号已切换');
         const result = { ...credentials, access: token.access_token, refresh: token.refresh_token ?? credentials.refresh, expiresAt: Date.now() + (token.expires_in ?? 300) * 1000 };
-        this.store.updateTokens(id, result); return result;
-      })().catch(e => {
+        this.store.updateTokens(id, result);
+        if (current.state !== 'connected' && !this.discovering.has(key))
+          this.update(id, { state: 'connected', error: undefined });
+        return result;
+      })().catch(cause => {
+        if (this.operations.signal.aborted) throw cause;
         const live = this.serviceScope().find(a => a.id === id);
-        if (live && this.sameLogin(account, live)) this.update(id, { state: 'expired', error: '服务账号登录已过期，请重新连接' });
-        throw e;
+        if (!live || !this.sameLogin(account, live)) throw new Error('账号已切换');
+        const error = cause instanceof AccountRenewalError ? cause : new AccountRenewalError(false, cause);
+        if (live.state !== error.state || live.error !== error.message)
+          this.update(id, { state: error.state, error: error.message });
+        throw error;
       })
-        .finally(() => this.refreshing.delete(id));
-      this.refreshing.set(id, task);
+        .finally(() => this.refreshing.delete(key));
+      this.refreshing.set(key, task);
     }
-    return (await task).access;
+    return { access: (await task).access, cached: false };
   }
 
   async destinationToken(id: string, resource: string, scope: string, projectDir?: string): Promise<string> {

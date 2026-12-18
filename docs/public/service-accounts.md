@@ -22,6 +22,8 @@ If you forget your local password, select **Forgot your password?** on the sign-
 
 To link an online account, open a project in local mode as the local owner. Choose **Settings → Account → Account details → Link Pinory account** and confirm the link on the account page. Only the local owner in a local-mode project can link or unlink the account or manage its download cache. Isolated projects can use the services already authorized for them.
 
+If the account shows **Connection issue**, try **Refresh account connection** when the service is reachable again. Keep the account linked. If it shows **Authorization expired**, choose **Reconnect** and confirm with the same account.
+
 Pinory ships with a built-in account address (`https://account.pinory.org`) and community mode (`commercial: false`). The installation administrator can override either field in an optional `pinory.system.json` in the installation root, or set `PINORY_SYSTEM_CONFIG` to the file path. Docker deployments can mount the file read-only at `/app/pinory.system.json`. For example, `{"accountUrl":"https://account.example.com"}` changes the account address. Omitted fields keep their built-in defaults. Restart the host after editing the file.
 
 When **Account center** appears next to **Sign out**, use it to visit your account system. On its account overview, select the pencil beside your name to change your name or nickname. Your sign-in email stays the same.

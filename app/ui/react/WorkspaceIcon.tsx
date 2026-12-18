@@ -1,4 +1,5 @@
-import type { AppDeclaration } from "../../shared/apps";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import type { AppDefinition } from "../../shared/apps";
 import { appIconShapes, isAppIconName } from "../../shared/app-icons";
 
 export function WorkspaceIcon({ kind }: { kind: "left-panel" | "right-panel" }) {
@@ -9,7 +10,25 @@ export function AppIconGlyph({icon}: {icon?:string}) {
   return isAppIconName(icon) ? <svg aria-hidden="true" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round"
     dangerouslySetInnerHTML={{ __html: appIconShapes[icon] }} /> : null;
 }
-export function AppIcon({ icon }: { icon?: AppDeclaration["icon"] }) {
-  const name = isAppIconName(icon) ? icon : "app";
-  return <span className={`app-icon app-icon-${name}`} aria-hidden="true"><AppIconGlyph icon={name}/></span>;
+const AppArtwork = createContext<ReadonlyMap<string, string>>(new Map());
+
+export function AppArtworkProvider({ projectId, apps, children }: { projectId: string; apps: readonly AppDefinition[]; children: ReactNode }) {
+  const urls = useMemo(() => {
+    const result = new Map<string, string>();
+    for (const { key, iconRevision } of apps) {
+      if (iconRevision) result.set(key, `/api/apps/icon?${new URLSearchParams({ projectId, key, v: iconRevision })}`);
+    }
+    return result;
+  }, [projectId, apps]);
+  return <AppArtwork.Provider value={urls}>{children}</AppArtwork.Provider>;
+}
+
+export function AppIcon({ appKey }: { appKey?: string }) {
+  const url = useContext(AppArtwork).get(appKey ?? "");
+  const [failed, setFailed] = useState<string>();
+  return <span className="app-icon" aria-hidden="true">
+    {url && failed !== url
+      ? <img key={url} src={url} alt="" width="128" height="128" draggable={false} onError={() => setFailed(url)} />
+      : <AppIconGlyph icon="app"/>}
+  </span>;
 }

@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { validFileType } from "../../shared/file-associations.ts";
 import { join, relative, isAbsolute } from "node:path";
 import type { AppDeclaration, AppManifest } from "../../shared/apps.ts";
-import { appIconShapes, isAppIconName } from "../../shared/app-icons.ts";
+import { isAppIconName } from "../../shared/app-icons.ts";
 import { parseAppRuntimeDeclaration, UnsupportedAppRuntime } from "../../../resources/extension-runtime/app-runtime-contract.ts";
 import { readConfigHints, readConfigPanel } from "../extension-settings.ts";
 import { parseExtensionManifest } from "../plugin-manifest.ts";
@@ -11,7 +11,6 @@ import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../ext
 import { normalizeExtensionDataScopes } from "../../shared/extension-scope.ts";
 import { checkAppSchema } from "./validation.ts";
 import { PLATFORM_CAPABILITIES } from "../../../resources/extension-runtime/platform-contract.ts";
-import { resolveExtensionPanelAsset } from "../extension-assets.ts";
 
 export function appSegment(value: unknown): string {
   if (typeof value !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$/.test(value)
@@ -45,9 +44,6 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
       hostCapabilities = declaration as AppDeclaration["hostCapabilities"];
     }
     if (typeof item.label !== "string" || !item.label.trim() || item.label.length > 120) throw new Error(`App ${id}: label is required`);
-    if (item.icon !== undefined && !isAppIconName(item.icon)) {
-      throw new Error(`App ${id}: invalid icon; use ${Object.keys(appIconShapes).join(", ")} (custom files use iconAsset)`);
-    }
     if (item.acceptsFiles !== undefined && typeof item.acceptsFiles !== "boolean") throw new Error(`App ${id}: acceptsFiles must be a boolean`);
     if ((typeof item.entry !== "string" || !/^(?:\.\/)?[a-zA-Z0-9_./-]+\.html?$/.test(item.entry)
       || item.entry.split("/").includes("..") || item.entry.startsWith("/"))) throw new Error(`App ${id}: invalid HTML entry`);
@@ -88,10 +84,10 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
         throw new Error(`App ${id}: invalid document preview`);
       preview = { entry: p.entry, placement: p.placement === "workspace" ? "workspace" : "auxiliary", fileTypes: p.fileTypes as string[] | undefined, ...(p.icon && {icon:p.icon}) };
     }
-    return { id, label: item.label.trim(), icon: item.icon as AppDeclaration["icon"], entry: item.entry as string, ...(preview && {preview}),
+    return { id, label: item.label.trim(), entry: item.entry as string, ...(preview && {preview}),
       fileTypes: item.fileTypes as string[] | undefined,
       fileOpenMode: item.fileOpenMode as AppDeclaration["fileOpenMode"],
-      connection: item.connection as AppDeclaration["connection"], uiSource: item.uiSource as AppDeclaration["uiSource"], iconAsset: item.iconAsset as string | undefined, hostCapabilities,
+      connection: item.connection as AppDeclaration["connection"], uiSource: item.uiSource as AppDeclaration["uiSource"], iconAsset: item.iconAsset, hostCapabilities,
       server: typeof item.server === "string" ? item.server : "", resourceUri: typeof item.resourceUri === "string" ? item.resourceUri : "", instanceScope: item.instanceScope, acceptsFiles: item.acceptsFiles === true,
       dataScopes: normalizeExtensionDataScopes(item.dataScopes), presentation, runtime };
   });
@@ -136,7 +132,8 @@ export function readAppManifest(directory: string): AppManifest {
     resolveExtensionPanelEntry(directory, configPanel.entry);
     if (configPanel.rpcEntry) resolveExtensionRuntimeEntry(directory, configPanel.rpcEntry);
   }
-  for (const app of apps) { resolveExtensionPanelEntry(directory, app.entry); if (app.preview) resolveExtensionPanelEntry(directory, app.preview.entry); if (app.iconAsset) resolveExtensionPanelAsset(directory, app.entry, app.iconAsset); }
+  // A declared icon can fail to load at runtime without disabling an installed App.
+  for (const app of apps) { resolveExtensionPanelEntry(directory, app.entry); if (app.preview) resolveExtensionPanelEntry(directory, app.preview.entry); }
   return { ...shared, ...(browserProvider && { browserProvider }), format: "app", id, name: typeof raw.name === "string" ? raw.name : id, description: typeof raw.description === "string" ? raw.description : undefined,
     version: typeof raw.version === "string" ? raw.version : undefined, apps, skills, dataScopes, configSchema: raw.configSchema, uiHints: readConfigHints(raw.uiHints), configPanel };
 }

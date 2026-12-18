@@ -58,7 +58,7 @@ style={{ display: covered ? 'none' : undefined }}>{(!v.isExclusiveApp && !deskto
 className={cx("app-workspace-tabs")} data-themed-app-navigation={Boolean(panel)||undefined}>
 {views && panel ? <WorkspaceThemeView views={views} panel={panel} area="app-navigation" model={{ slots:{"app-menu": appMenu}, sources:{
   commands, windows:[...v.appTabs.map(tab=>({
-    key:tab.id, fields:{type:"app", name:tab.definition.label,label:text("openAppName",{name:tab.definition.label}),icon:tab.definition.icon ?? "app",
+    key:tab.id, appKey:tab.definition.key, fields:{type:"app", name:tab.definition.label,label:text("openAppName",{name:tab.definition.label}),icon:"app",
       active:!previewActive&&v.activeAppKey===tab.definition.key,dirty:Boolean(v.appDirty[tab.id])},
     invoke:()=>{v.activeAppKey=tab.definition.key;},
     actions:{close:()=>{void v.closeApp(tab.definition.key);}},

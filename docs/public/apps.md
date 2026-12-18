@@ -24,7 +24,7 @@ Here is a package manifest from the developer reference. Entry paths are package
     "handler": "handleMcp"
   }}},
   "apps": [{
-    "id": "notes", "icon": "document",
+    "id": "notes", "iconAsset": "icon.svg",
     "entry": "./ui/dist/index.html", "instanceScope": "project",
     "server": "main", "resourceUri": "ui://my-notes/main.html",
     "hostCapabilities": {"optional": ["theme"]},
@@ -51,6 +51,16 @@ Build the UI before packaging. Keep the built UI, entries, assets and production
 For a project model, use `listProjectModels()` and keep the app's choice separate from the project default and existing sidebar sessions. For unsaved content, target the current instance with `app_ui` and handle revision conflicts. For background work use a backend tool that does not depend on an open view. See [host capabilities](app-platform.md) and the [Notes example](examples/notes-app/README.md).
 
 Use `runtime.contractVersion: "1.1"` for new Web views. Existing `"1.0"` views retain their original protocol: only `viewport` and `pauseResume` may be required, `optionalCapabilities` is not a 1.0 field, and the host context has no capability snapshot. No manifest is rewritten. Views without a runtime declaration skip the runtime probe. Unknown protocols are rejected. Every declared view must pass the package check. See [upgrade checks](startup-runtime.md).
+
+## App icons
+
+When creating an App, use the author's artwork or design a distinctive icon for its purpose. Prefer a self-contained SVG. Put `icon.svg` next to the built HTML entry (for Vite, use `ui/public/icon.svg`) and set `"iconAsset": "icon.svg"` on the view in `apps[]`. The path is relative to the HTML entry, not `app.json`. Include the file in the package.
+
+For submission, PNG and WebP icons must be **512 × 512 pixels**. SVG icons must have a **square canvas**, for example `viewBox="0 0 512 512"`. Keep the file within 2 MiB and do not reference external resources. Rounded corners, padding, color and artwork are design choices, not review criteria. A simple silhouette, clear contrast and a little breathing room generally work well at small sizes.
+
+Every view submitted to the marketplace must declare `iconAsset` and include the image in the package. A preset name cannot replace the file. Locally, Apps without an icon or whose image fails to load use the same generic icon and still open normally.
+
+The store uses the first view's icon from the latest published version. To change it, update the image in the App and publish a new version. Pending and rejected versions do not change the listing. Revoking a version restores the icon of the latest remaining published version.
 
 ## Open the UI and read data
 
@@ -87,6 +97,8 @@ Use [configuration panels](configuration-panels.md) for settings and [project se
 ## Let an Agent operate an open view
 
 Implement the tools on the page: advertise the tools capability on connection, respond to `tools/list` and `tools/call`, and send `notifications/tools/list_changed` if the list changes. A business route or backend MCP method does not automatically expose a visible editor. `app_ui` discovers a live instance and calls its declared tool. Do not hard-code instance IDs. Closing an instance revokes its UI tools; discover the new instance after reopening.
+
+In a sandboxed app view, calling `alert`, `confirm` or `prompt` shows a brief notice in that view without displaying or forwarding the dialog contents. `confirm` returns `false` and `prompt` returns `null`. Use in-app dialogs for these interactions.
 
 ```ts
 app_ui({ action: "open", packageId: "pinory-files", viewId: "main" })

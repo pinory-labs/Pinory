@@ -1,6 +1,6 @@
 /** Optional authenticated services. Credentials remain in Core; Apps receive service data only. */
 import type { PackageKind } from './package-contract.ts';
-export type ConnectedService = { id: string; name: string; kind: 'market'; issuer: string; accountName: string; url: string; botCatalog: boolean };
+export type ConnectedService = { id: string; name: string; kind: 'market'; issuer: string; accountName: string; url: string; botCatalog: boolean; canPublish?: boolean };
 /** Initial discovery uses the local directory; a second read can wait for enterprise sources. */
 export type ServiceListOptions = { awaitDelegations?: boolean; retryDelegations?: boolean; refresh?: boolean; withStatus?: boolean };
 export type ServiceListing = { items: ConnectedService[]; connected: boolean };
@@ -23,14 +23,17 @@ export type PackagePreview = {
   versions: { pinory?: string; hostApi?: string }; previousPublisher?: string;
 };
 export type PackageListing = { summary?: string; description?: string; sourceLocale?: string; licenseMode?: 'free' | 'identity' | 'licensed' };
+export type PackagePublication = { sourceId: string; kind: PackageKind; extensionId: string; contents?: 'light' | 'bundled';
+  scope: PackageSourceScope; workspaceThemeKey?: string; version: string; notes: string; locale?: string; signal?: AbortSignal }
+  & ({ packageId: string; listing?: never } | { packageId?: never; listing: PackageListing });
 export type PackageOperation =
   | { action: 'installed' }
   | { action: 'compatibility'; requirements: unknown }
   | { action: 'measure'; kind: Exclude<PackageKind, 'theme'>; extensionId: string; scope: PackageSourceScope;
-      version: string; requirements: unknown; signal?: AbortSignal }
+      version: string; requirements: unknown; signal?: AbortSignal; contents?: 'light' | 'bundled' }
   | { action: 'compatibilityBatch'; groups: unknown }
   | { action: 'preview'; kind: PackageKind; extensionId: string; scope: PackageSourceScope; workspaceThemeKey?: string; signal?: AbortSignal; contents?: 'light' | 'bundled' }
   | { action: 'install'; sourceId: string; packageId: string; releaseId: string; overwrite?: boolean; locale?: string; signal?: AbortSignal }
-  | ({ action: 'publish'; sourceId: string; kind: PackageKind; extensionId: string; contents?: 'light' | 'bundled';
-      scope: PackageSourceScope; workspaceThemeKey?: string; version: string; notes: string; requirements: unknown; redistributionConfirmed: boolean; locale?: string; signal?: AbortSignal }
-      & ({ packageId: string; listing?: never } | { packageId?: never; listing: PackageListing }));
+  | (PackagePublication & { action: 'preparePublish'; requirements?: unknown; maxUploadBytes?: number; review?: { id: string; status: string } })
+  | { action: 'submit'; planId: string; redistributionConfirmed: boolean; signal?: AbortSignal }
+  | (PackagePublication & { action: 'publish'; requirements: unknown; redistributionConfirmed: boolean });

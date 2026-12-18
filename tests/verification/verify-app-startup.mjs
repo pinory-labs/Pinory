@@ -136,6 +136,44 @@ try {
   await b.getByText('data-ready', { exact: true }).waitFor();
   await page.waitForTimeout(1200);
   assert.equal(await page.locator('.app-host-error').count(), 0);
+  // A blocked browser dialog must explain the cancellation in its own view only.
+  const notices = page.locator('.app-dialog-notice');
+  assert.equal(await notices.count(), 0);
+  await page.evaluate(() => {
+    window.dialogReports = [];
+    window.addEventListener('message', ({ data }) => {
+      if (data?.type === 'pinory:blocked-dialog') window.dialogReports.push(data);
+    });
+  });
+  assert.equal(await b.evaluate(() => {
+    const dialog = document.body.appendChild(document.createElement('dialog'));
+    dialog.showModal();
+    const opened = dialog.open;
+    dialog.close(); dialog.remove();
+    const file = document.body.appendChild(document.createElement('input'));
+    file.type = 'file'; file.id = 'pick-test-file';
+    return opened;
+  }), true);
+  const [picker] = await Promise.all([page.waitForEvent('filechooser'), b.locator('#pick-test-file').click()]);
+  await picker.setFiles({ name: 'sample.txt', mimeType: 'text/plain', buffer: Buffer.from('sample') });
+  await b.locator('#pick-test-file').evaluate(node => node.remove());
+  assert.equal(await notices.count(), 0);
+  const host = page.locator('.app-host').filter({ has: page.locator('iframe[title="second"]') });
+  const notice = host.locator('.app-dialog-notice');
+  assert.deepEqual(await b.evaluate(() => [prompt('private', 'secret'), prompt('private')]), [null, null]);
+  await notice.waitFor({ timeout: 4000 });
+  assert.equal(await notices.count(), 1);
+  assert.match(await notice.textContent(), /input prompt|输入框/);
+  assert.deepEqual(await page.evaluate(() => window.dialogReports), [{ type: 'pinory:blocked-dialog', method: 'prompt' }]);
+  await notice.getByRole('button').click();
+  await notice.waitFor({ state: 'hidden' });
+  assert.equal(await b.evaluate(() => confirm('private')), false);
+  await notice.filter({ hasText: /confirmation|确认框/ }).waitFor({ timeout: 4000 });
+  assert.equal(await b.evaluate(() => alert('private')), undefined);
+  await notice.filter({ hasText: /alert|提示框/ }).waitFor({ timeout: 4000 });
+  assert.equal(await notices.count(), 1);
+  await notice.getByRole('button').click();
+  check('Blocked browser dialogs explain cancellation only in the calling view; local dialogs and file pickers still work');
   assert.equal(discoveries, 0, 'opening multiple views and reading HTTP data does not connect MCP');
   assert.equal(mcpRequests, 0, 'UI readiness and HTTP data do not request MCP');
   assert.equal(resourceReads, 0);
@@ -240,7 +278,9 @@ try {
   await recovered.getByText('data-ready', { exact: true }).waitFor();
   assert.equal(await page.locator('.app-host-error').count(), 0, 'MCP failures never mark the ordinary App disconnected');
   assert.equal(discoveries, beforeFailure, 'opening the UI never consumes an MCP connection attempt');
-  await assert.rejects(recovered.evaluate(() => window.startupClient.agentRead()), /HTTP 503/);
+  // The public App API redacts backend HTTP errors. The stub must still consume the 503.
+  await assert.rejects(recovered.evaluate(() => window.startupClient.agentRead()), /服务器内部错误/);
+  assert.equal(failures, 0, 'the first MCP call reached the failing test backend');
   assert.equal(discoveries, beforeFailure + 1, 'only the actual call attempts the failed connection');
   await page.waitForTimeout(1200);
   assert.equal(discoveries, beforeFailure + 1, 'a failed call is not retried in the background');

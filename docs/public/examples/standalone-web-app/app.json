@@ -15,7 +15,7 @@
   },
   "apps": [
     {
-      "id": "list",
+      "iconAsset": "icon.svg", "id": "list",
       "entry": "./ui/index.html",
       "connection": "page",
       "instanceScope": "project"

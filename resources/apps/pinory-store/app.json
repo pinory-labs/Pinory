@@ -2,8 +2,306 @@
   "id": "pinory-store", "name": "Extension Store", "version": "1.0.0",
 
   "lifecycle": "lazy", "dataScopes": ["project"], "runtimeEntries": [],
-  "serverApis": { "market": { "entry": "./runtime/index.ts", "handler": "handleMarketHttp", "transport": "http" } },
-  "apps": [{ "id": "store", "icon": "store", "entry": "./ui/dist/index.html", "connection": "page",
+  "serverApis": {
+    "market": { "entry": "./runtime/index.ts", "handler": "handleMarketHttp", "transport": "http" },
+    "tools": { "entry": "./runtime/tools.ts", "handler": "handleStoreTool", "transport": "http" }
+  },
+  "mcp": {
+    "servers": {
+      "main": {
+        "transport": "streamable-http", "protocolVersion": "2026-07-28",
+        "toolLoading": "deferred", "requestTimeoutMs": 330000,
+        "adapter": {
+          "api": "tools",
+          "tools": [
+            {
+              "name": "store.sources", "path": "/sources", "title": "List extension stores",
+              "description": "List connected Pinory extension stores (扩展商城 来源 账号). Use the exact sourceId for the intended store and account.",
+              "annotations": { "readOnlyHint": true },
+              "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
+                "refresh": { "type": "boolean", "description": "Refresh the directory after a connection change." }
+              } }
+            },
+            {
+              "name": "store.search", "path": "/search", "title": "Search extensions",
+              "description": "Search the Pinory extension store (扩展商城 搜索 应用 插件 技能 主题). Get sourceId from store.sources. Use store.detail for installable release IDs.",
+              "annotations": { "readOnlyHint": true },
+              "inputSchema": { "type": "object", "additionalProperties": false, "required": ["sourceId"], "properties": {
+                "sourceId": { "type": "string", "minLength": 1 },
+                "q": { "type": "string", "maxLength": 100 },
+                "kind": { "type": "string", "enum": ["app", "plugin", "skill", "theme"] },
+                "license": { "type": "string", "enum": ["free", "licensed"] },
+                "sort": { "type": "string", "enum": ["updated", "new", "favorites", "rated", "downloads", "installs", "trending"] },
+                "locale": { "type": "string", "maxLength": 35 },
+                "offset": { "type": "integer", "minimum": 0, "maximum": 100000 }
+              } }
+            },
+            {
+              "name": "store.detail", "path": "/detail", "title": "Check versions and compatibility",
+              "description": "Inspect an extension listing, release IDs and compatibility with this project (商品详情 版本 兼容性). Follow nextOffset for earlier releases.",
+              "annotations": { "readOnlyHint": true },
+              "inputSchema": { "type": "object", "additionalProperties": false, "required": ["sourceId", "packageId"], "properties": {
+                "sourceId": { "type": "string", "minLength": 1 }, "packageId": { "type": "string", "format": "uuid" },
+                "locale": { "type": "string", "maxLength": 35 }, "offset": { "type": "integer", "minimum": 0, "maximum": 100000 }
+              } }
+            },
+            {
+              "name": "store.installed", "path": "/installed", "title": "List installed extensions",
+              "description": "Find local extensions and their exact extensionId, scope and theme key for store.publish_preview (已安装 本地扩展). Also returns the current execution target.",
+              "annotations": { "readOnlyHint": true },
+              "inputSchema": { "type": "object", "additionalProperties": false, "properties": {
+                "kind": { "type": "string", "enum": ["app", "plugin", "skill", "theme"] },
+                "q": { "type": "string", "maxLength": 100 }, "offset": { "type": "integer", "minimum": 0 }
+              } }
+            },
+            {
+              "name": "store.listings", "path": "/listings", "title": "Find my listings",
+              "description": "Find this account's own store listings and package IDs (我的商品 我的扩展). Use store.releases for review status. Get sourceId from store.sources.",
+              "annotations": { "readOnlyHint": true },
+              "inputSchema": { "type": "object", "additionalProperties": false, "required": ["sourceId"], "properties": {
+                "sourceId": { "type": "string", "minLength": 1 }, "kind": { "type": "string", "enum": ["app", "plugin", "skill", "theme"] },
+                "extensionId": { "type": "string", "minLength": 1 }, "offset": { "type": "integer", "minimum": 0 }
+              } }
+            },
+            {
+              "name": "store.releases", "path": "/releases", "title": "Check review status",
+              "description": "Check a submitted extension version, review status and rejection notes (审核 进度 驳回 上架状态). Use after an interrupted upload before considering a retry. Omit version for history.",
+              "annotations": { "readOnlyHint": true },
+              "inputSchema": { "type": "object", "additionalProperties": false, "required": ["sourceId", "packageId"], "properties": {
+                "sourceId": { "type": "string", "minLength": 1 }, "packageId": { "type": "string", "format": "uuid" },
+                "version": { "type": "string", "minLength": 1, "maxLength": 80 }, "offset": { "type": "integer", "minimum": 0, "maximum": 2147483647 }
+              } }
+            },
+            {
+              "name": "store.publish_preview",
+              "path": "/publish-preview",
+              "title": "Preview a store submission",
+              "description": "Prepare a store submission without uploading (发布 预检 打包 上架). Start with extensionId only. Checks installed source, own listing, review and ZIP. Supply listing only when requested for a new product. Light by default; bundle only on explicit request. Check review notes, inferred targets and distribution rights before submitting. Only ready:true returns a planId.",
+              "annotations": {
+                "readOnlyHint": true
+              },
+              "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "extensionId"
+                ],
+                "properties": {
+                  "sourceId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Only use a choice returned by this tool for multiple stores. Never pass a path or an extension ID."
+                  },
+                  "extensionId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "app",
+                      "plugin",
+                      "skill",
+                      "theme"
+                    ]
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "project",
+                      "global",
+                      "system",
+                      "workspace"
+                    ]
+                  },
+                  "workspaceThemeKey": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80,
+                    "description": "SemVer. For apps and plugins use the manifest version."
+                  },
+                  "contents": {
+                    "type": "string",
+                    "enum": [
+                      "light",
+                      "bundled"
+                    ],
+                    "default": "light"
+                  },
+                  "notes": {
+                    "type": "string",
+                    "maxLength": 10000
+                  },
+                  "packageId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "listing": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "licenseMode"
+                    ],
+                    "properties": {
+                      "summary": {
+                        "type": "string",
+                        "maxLength": 200
+                      },
+                      "description": {
+                        "type": "string",
+                        "maxLength": 20000
+                      },
+                      "sourceLocale": {
+                        "type": "string",
+                        "minLength": 2,
+                        "maxLength": 35
+                      },
+                      "licenseMode": {
+                        "type": "string",
+                        "enum": [
+                          "free",
+                          "identity",
+                          "licensed"
+                        ]
+                      }
+                    }
+                  },
+                  "requirements": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "version",
+                      "environments"
+                    ],
+                    "properties": {
+                      "version": {
+                        "type": "integer",
+                        "enum": [
+                          1
+                        ]
+                      },
+                      "minPinoryVersion": {
+                        "type": "string"
+                      },
+                      "minHostApiVersion": {
+                        "type": "string"
+                      },
+                      "environments": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 16,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "modes",
+                            "platforms"
+                          ],
+                          "description": "Only declare supported targets. Use a separate Linux environment for isolation.",
+                          "properties": {
+                            "modes": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "host-unrestricted",
+                                  "project-isolated"
+                                ]
+                              }
+                            },
+                            "platforms": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "win32",
+                                  "darwin",
+                                  "linux"
+                                ]
+                              }
+                            },
+                            "architectures": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "x64",
+                                  "arm64",
+                                  "ia32",
+                                  "arm",
+                                  "riscv64"
+                                ]
+                              }
+                            },
+                            "capabilities": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "runtimes": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "description": "Optional verified targets. Omit to use the existing contract or current project target. Omitting architectures in an explicit environment means ALL architectures."
+                  }
+                }
+              }
+            },
+            {
+              "name": "store.publish",
+              "path": "/publish",
+              "title": "Submit an extension for review",
+              "description": "Submit the exact store.publish_preview plan for review (发布 上架 提交审核). Only with explicit submission approval and distribution rights. One use. On interruption check store.listings and store.releases, never repeat automatically.",
+              "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false
+              },
+              "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "planId",
+                  "redistributionConfirmed"
+                ],
+                "properties": {
+                  "planId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "redistributionConfirmed": {
+                    "type": "boolean",
+                    "description": "True only after explicit approval of submission and distribution rights."
+                  }
+                }
+              }
+            },
+            {
+              "name": "store.install", "path": "/install", "title": "Install a store release",
+              "description": "Install a signed store release in this project or a theme in the workspace (安装 扩展 升级). Use the exact IDs from store.detail. Only overwrite an existing installation with explicit permission.",
+              "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false },
+              "inputSchema": { "type": "object", "additionalProperties": false, "required": ["sourceId", "packageId", "releaseId"], "properties": {
+                "sourceId": { "type": "string", "minLength": 1 }, "packageId": { "type": "string", "format": "uuid" },
+                "releaseId": { "type": "string", "format": "uuid" }, "overwrite": { "type": "boolean", "default": false }
+              } }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "apps": [{ "id": "store", "iconAsset": "icon.svg", "entry": "./ui/dist/index.html", "connection": "page",
     "uiSource": "entry", "instanceScope": "project", "dataScopes": ["project"], "hostCapabilities": { "optional": ["theme"] },
     "runtime": { "contractVersion": "1.1", "preferred": ["web"], "minimum": "web", "requiredCapabilities": ["viewport", "pauseResume"], "optionalCapabilities": [] },
     "presentation": { "mobile": "workspace", "browserFullscreen": "never" } }]

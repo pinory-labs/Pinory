@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "dataScopes": ["project"],
   "apps": [{
-    "id": "main",
+    "iconAsset": "icon.svg", "id": "main",
     "label": "Language Example", "entry": "./index.html",
     "connection": "page",
     "instanceScope": "project"

@@ -146,7 +146,7 @@ export const WorkspaceLayoutNavigation = observer(function WorkspaceLayoutNaviga
         const apps = view.source === "available" ? model.applications.available : model.applications.pinned;
         return list(view, view.source === "available" ? text("apps") : text("favoriteApps"), () => apps.length ? apps.slice(0, view.limit ?? 6).map(app =>
           <button key={app.key} type="button" aria-pressed={app.key === model.applications.active} onClick={() => openApp(app, selectionRoute(view))}>
-            {(view.display === "cards" || view.display === "rail") && <AppIcon icon={app.icon} />}{app.label}
+            {(view.display === "cards" || view.display === "rail") && <AppIcon appKey={app.key} />}{app.label}
           </button>) : <span>{view.source === "available" ? text("noAvailableApps") : text("noPinnedApps")}</span>);
       }
       case "activity": return <LauncherMenu title={text("activityLabel")}>{() => <ActivityItems key={model.activeProject} read={model.readActivity} openActivity={openActivity} />}</LauncherMenu>;

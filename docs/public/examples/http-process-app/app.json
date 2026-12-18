@@ -42,7 +42,7 @@
     }
   },
   "apps": [{
-    "id": "main", "label": "HTTP Example", "icon": "code", "entry": "./ui.html", "uiSource": "entry",
+    "id": "main", "label": "HTTP Example", "iconAsset": "icon.svg", "entry": "./ui.html", "uiSource": "entry",
     "server": "main", "resourceUri": "ui://http-process-example/main.html", "instanceScope": "project"
   }]
 }

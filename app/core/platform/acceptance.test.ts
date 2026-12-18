@@ -130,6 +130,104 @@ test('LAN account URLs use local HTTP rules and issuer migration preserves accou
   assert.deepEqual(store.tokens(id), { access: 'fresh-token', expiresAt: 2 });
 });
 
+function renewalFixture(t: import('node:test').TestContext, expiresAt = 0) {
+  const db = new ControlDatabase(':memory:');
+  const store = new PlatformCredentials(db, join(home, 'renewal'));
+  const issuer = 'https://account.example/api/auth';
+  const accounts = new ServiceAccounts(store, () => issuer);
+  const login = (connectedAt: number, refresh?: string) => store.save('account', issuer, {
+    id: 'account', issuer, subject: 'caller', name: 'Account', username: 'Caller', state: 'connected', connectedAt,
+  }, { access: 'original', refresh, expiresAt });
+  login(1, 'fixture');
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; accounts.close(); db.close(); });
+  const service = {
+    grants: 0, reads: 0,
+    grant: async () => Response.json({ access_token: 'renewed', refresh_token: 'rotated', token_type: 'Bearer', expires_in: 300 }),
+    directory: async () => Response.json({ version: 1, issuer, subject: 'caller', name: 'Account', serviceId: 'account',
+      revision: 'one', expiresAt: new Date(Date.now() + 300_000).toISOString(), models: null, markets: [] }),
+  };
+  globalThis.fetch = async input => {
+    switch (String(input)) {
+      case issuer + '/.well-known/openid-configuration': return Response.json({ issuer, token_endpoint: issuer + '/token' });
+      case issuer + '/token': service.grants++; return service.grant();
+      case 'https://account.example/api/v1/services?delegations=summary': service.reads++; return service.directory();
+      default: throw new Error('Unexpected URL in renewal fixture');
+    }
+  };
+  return { accounts, service, store, login, summary: () => accounts.list()[0]! };
+}
+
+test('temporary renewal failures preserve the login and a concurrent retry rotates credentials once', async t => {
+  const { accounts, service, store, summary } = renewalFixture(t);
+  const healthy = service.grant;
+  for (const fail of [
+    async () => { throw new DOMException('timeout', 'TimeoutError'); },
+    async () => Response.json({ error: 'temporarily_unavailable' }, { status: 503 }),
+    async () => Response.json({ error: 'invalid_client' }, { status: 400 }),
+  ]) {
+    service.grant = fail;
+    await assert.rejects(accounts.refresh('account'), /稍后刷新/);
+    assert.equal(summary().state, 'offline');
+    assert.equal(store.tokens<{ refresh: string }>('account').refresh, 'fixture');
+  }
+  service.grant = healthy;
+  const [token] = await Promise.all([accounts.token('account'), accounts.refresh('account'), accounts.refresh('account')]);
+  assert.equal(token, 'renewed');
+  assert.equal(service.grants, 4);
+  assert.equal(service.reads, 1);
+  assert.equal(store.tokens<{ refresh: string }>('account').refresh, 'rotated');
+  assert.equal(summary().state, 'connected');
+  assert.equal(summary().error, undefined);
+  await accounts.discover('account');
+  assert.equal(service.reads, 1);
+});
+
+test('only an invalid grant or a missing renewal credential requires reconnecting', async t => {
+  const { accounts, service, summary, login } = renewalFixture(t);
+  service.grant = async () => Response.json({ error: 'invalid_grant' }, { status: 400 });
+  await assert.rejects(accounts.refresh('account'), /重新连接/);
+  assert.equal(summary().state, 'expired');
+  login(2);
+  await assert.rejects(accounts.token('account'), /重新连接/);
+  assert.equal(summary().state, 'expired');
+  assert.equal(service.grants, 1);
+});
+
+test('a directory rejection retries only a cached access token and never loops on a fresh token', async t => {
+  const { accounts, service, summary } = renewalFixture(t, Date.now() + 90_000);
+  const healthy = service.directory;
+  service.directory = async () => service.reads === 1 ? new Response(null, { status: 401 }) : healthy();
+  await accounts.refresh('account');
+  assert.equal(service.reads, 2);
+  assert.equal(service.grants, 1);
+  assert.equal(summary().state, 'connected');
+  service.directory = async () => new Response(null, { status: 401 });
+  await assert.rejects(accounts.refresh('account'), /稍后刷新/);
+  assert.equal(service.reads, 4);
+  assert.equal(service.grants, 2);
+  assert.equal(summary().state, 'offline');
+});
+
+test('a new login does not join or inherit the failure of a previous pending renewal', async t => {
+  const { accounts, service, summary, login } = renewalFixture(t);
+  const healthy = service.grant;
+  let release!: (response: Response) => void, began!: () => void;
+  const started = new Promise<void>(resolve => { began = resolve; });
+  service.grant = () => new Promise<Response>(resolve => { release = resolve; began(); });
+  const previous = accounts.refresh('account');
+  await Promise.race([started, previous]);
+  login(2, 'other');
+  service.grant = healthy;
+  const current = accounts.refresh('account');
+  release(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+  await assert.rejects(previous, /账号已切换/);
+  await current;
+  assert.equal(summary().connectedAt, 2);
+  assert.equal(summary().state, 'connected');
+  assert.equal(service.grants, 2);
+});
+
 test('a slow or invalid model catalog does not block marketplace discovery or mark the account offline', { timeout: 5000 }, async t => {
   const db = new ControlDatabase(':memory:');
   const store = new PlatformCredentials(db, join(home, 'independent-catalogs'));
@@ -433,10 +531,15 @@ test('publication renders declared artwork but never copies icons from excluded 
   const path = join(home, 'icon-source');
   mkdirSync(join(path, 'data'), { recursive: true });
   writeFileSync(join(path, 'index.html'), '<title>Icon fixture</title>');
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 24"><rect width="16" height="24" fill="#2463ed"/></svg>';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#2463ed"/></svg>';
   writeFileSync(join(path, 'icon.svg'), svg); writeFileSync(join(path, 'data/icon.svg'), svg);
   const source = { id: 'icon-source', name: 'Icon source', kind: 'app' as const, scope: 'project' as const, path };
-  const png = await publicationIcon({ ...source, iconView: { entry: 'index.html', iconAsset: 'icon.svg' } });
+  const view = { entry: 'index.html', iconAsset: 'icon.svg' };
+  await assert.rejects(publicationIcon({ ...source, icon: 'folder', iconViews: [{ entry: 'index.html' }] }), /缺少应用图标/);
+  await assert.rejects(publicationIcon({ ...source, iconViews: [view, { entry: 'index.html', iconAsset: 'missing.svg' }] }), /missing.svg/);
+  const png = await publicationIcon({ ...source, iconViews: [view] });
   assert.equal(Buffer.from(png!, 'base64').readUInt32BE(20), 128);
-  assert.equal(await publicationIcon({ ...source, iconView: { entry: 'index.html', iconAsset: 'data/icon.svg' } }), undefined);
+  await assert.rejects(publicationIcon({ ...source, iconViews: [view, { ...view, iconAsset: 'data/icon.svg' }] }), /可分发/);
+  writeFileSync(join(path, 'icon.svg'), svg.replace('0 0 24 24', '0 0 16 24'));
+  await assert.rejects(publicationIcon({ ...source, icon: 'folder', iconViews: [view] }), /正方形/);
 });

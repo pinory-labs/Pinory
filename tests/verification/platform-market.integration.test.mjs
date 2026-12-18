@@ -481,7 +481,7 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
       if (kind === 'app') {
         if (verifyPaidPeers) await writeFile(join(source, 'art.dat'), randomBytes(9 * 1024 * 1024));
         await writeFile(join(source, 'index.html'), '<!doctype html><title>Fixture</title><p>Acceptance fixture</p>');
-        await writeFile(join(source, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 24"><rect width="32" height="24" rx="4" fill="#2463ed"/></svg>');
+        await writeFile(join(source, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="24" rx="4" fill="#2463ed"/></svg>');
       } }
     await writeFile(join(source, 'main.js'), 'export const version = 1;'); await writeFile(join(source, '.env'), 'PRIVATE=excluded');
     const preview = await manageServicePackage(project, { action: 'preview', kind, extensionId: id, scope: 'project' }); assert.ok(preview.excluded.includes('.env'));
@@ -513,10 +513,7 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
     assert.equal(item.name, id);
     if (kind === 'app') {
       assert.equal(item.summary, 'Acceptance fixture');
-      const { items } = await market('/publisher/packages/' + item.id + '/media');
-      assert.equal(items[0].kind, 'logo');
-      const logo = await accounts.request({ sourceId, scope: 'market:read', path: '/packages/' + item.id + '/media/' + items[0].id }, project);
-      assert.equal(logo.dataUrl, 'data:image/png;base64,' + preview.source.iconBase64);
+      assert.deepEqual((await market('/publisher/packages/' + item.id + '/media')).items, []);
     }
     if (kind === 'app') {
       for (let attempt = 0; attempt < 30; attempt++) {
@@ -525,6 +522,12 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
       }
     }
     await req(store, '/api/admin/releases/' + released.id + '/review', { action: 'publish', note: 'Acceptance reviewed' }, 'pns_session=' + cookie);
+    if (kind === 'app') {
+      const { items } = await market('/publisher/packages/' + item.id + '/media');
+      assert.equal(items[0].kind, 'logo');
+      const logo = await accounts.request({ sourceId, scope: 'market:read', path: '/packages/' + item.id + '/media/' + items[0].id }, project);
+      assert.equal(logo.dataUrl, 'data:image/png;base64,' + preview.source.iconBase64);
+    }
     published.push({ ...item, kind, extensionId: id, releaseId: released.id });
     await rm(source, { recursive: true });
   }
@@ -563,7 +566,8 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
     await mkdir(join(appSource, 'pinory-locales'), {recursive:true});
     await writeFile(join(appSource, 'pinory-locales/en.json'),JSON.stringify({language:'en',sourceVersion:'1',display:{description:'Publisher summary'},messages:{}}));
     await writeFile(join(appSource, 'app.json'), JSON.stringify({ id: 'ui-native-publication', name: 'Publisher Example', version: '1.0.0',
-      lifecycle: 'lazy', apps: [{ id: 'main', label: 'Fixture', entry: './index.html', connection: 'page', instanceScope: 'project', icon: 'chart' }] }));
+      lifecycle: 'lazy', apps: [{ id: 'main', label: 'Fixture', entry: './index.html', connection: 'page', instanceScope: 'project', iconAsset: 'icon.svg' }] }));
+    await writeFile(join(appSource, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="teal" d="M0 0h16v16H0z"/></svg>');
     await writeFile(join(appSource, 'index.html'), '<!doctype html><title>Native publisher fixture</title>');
     const { verifyPlatformUi } = await import('./platform-ui.mjs');
     await verifyPlatformUi({ home: join(home, 'host'), projectId: core.projects.findByPath(project).id, packageId: update.id, extensionId: update.extensionId,

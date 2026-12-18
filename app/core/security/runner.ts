@@ -149,7 +149,7 @@ export class ExecutionRunner {
     const effective = authorization.result.snapshot.effectiveConstraints;
     const native = executionFileBinding(grant);
     if (grant.resource?.kind === "execution-path" && !native) throw new Error("Invalid execution file binding");
-    const roots = native ? [native.path] : (effective.roots ?? []).map(root => request.paths.executionPath(root));
+    const roots = native ? [native.path] : request.paths.fileWorkerRoots(effective.roots ?? []);
     if (!roots.length) throw new Error("Filesystem execution has no authorized roots");
     const policy = Buffer.from(JSON.stringify({ roots, projectRoot:request.paths.executionPath(projectDir), writable: grant.capability === "fs.write" && !effective.readOnly })).toString("base64url");
       const launch: CommandExecutionRequest = { executable: "node",

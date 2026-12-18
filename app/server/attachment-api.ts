@@ -71,7 +71,7 @@ export async function handleAttachmentApi(options: {
     const associationType = fileAssociationType(file, [...Object.keys(associations), ...targets.flatMap(app => app.fileTypes ?? [])]);
     sendJson(response, 200, { path: relativePath, scope: isAbsolute(relativePath) ? "native" : "project",
       fragment: link?.fragment, line: link?.line, siteEntry: link?.siteEntry, name, mimeType, size: stats.size, type: file.type,
-      targets: targets.map(({ key, label, icon }) => ({ key, label, icon })), associationType, defaultKey: associations[associationType] }); return true;
+      targets: targets.map(({ key, label }) => ({ key, label })), associationType, defaultKey: associations[associationType] }); return true;
   }
   if (operation === "download" && (request.method === "GET" || request.method === "HEAD")) {
     const project = options.findProject(url.searchParams.get("projectId") ?? "");

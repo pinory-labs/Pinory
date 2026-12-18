@@ -102,6 +102,12 @@ export async function validateReleaseDependencies(manifest: DependencyManifest, 
     const target = os + '-' + arch;
     if (!onlyTarget || onlyTarget === target) targets.set(target, { target, missing: [], bundled: [], runtimes: [], locks: [] });
   }
+  const { envs, pkg } = await releaseInputs(manifest, source);
+  return verifyTargets(source, targets, envs, pkg, onlyTarget);
+}
+
+// Planning and validation must interpret runtime declarations and implicit npm locks identically.
+export async function releaseInputs(manifest: Pick<DependencyManifest, 'kind' | 'entry'>, source: Pick<Source, 'names' | 'text'>) {
   const envs: Dict[] = [];
   const collect = (obj: unknown, depth = 0) => {
     if (!obj || typeof obj !== 'object') return;
@@ -127,6 +133,10 @@ export async function validateReleaseDependencies(manifest: DependencyManifest, 
   const pkg = source.names.has('package.json') ? JSON.parse(await source.text('package.json')) : {};
   if (!envs.some(e => e.language === 'node' && e.dependencies?.lockFiles) && ['dependencies', 'optionalDependencies', 'peerDependencies'].some(field => Object.keys(pkg[field] ?? {}).length))
     envs.push({ language: 'node', dependencies: { lockFiles: { default: 'package-lock.json' } } });
+  return { envs, pkg };
+}
+
+async function verifyTargets(source: Source, targets: Map<string, DependencyCoverage>, envs: Dict[], pkg: Dict, onlyTarget?: string) {
   const verified = new Map<string, string>();
   const hash = async (path: string, alg: string) => {
     if (!source.names.has(path)) throw new Error('缺少依赖：' + path);
@@ -143,7 +153,7 @@ export async function validateReleaseDependencies(manifest: DependencyManifest, 
     if (!coverage.runtimes.includes(runtime)) coverage.runtimes.push(runtime);
     if (!locks) continue;
     const lock = String(locks[platform] ?? locks.default ?? '').replace(/^\.\//, '');
-    if (!source.names.has(lock)) throw new Error(platform + ' 缺少扩展依赖锁文件：' + lock);
+    if (!source.names.has(lock)) throw new Error(`${platform} 缺少扩展依赖锁文件：${lock || '未声明'}。已声明：${Object.keys(locks).join(', ')}。请核实 platforms 和 architectures。`);
     const key = JSON.stringify([platform, runtime, lock]);
     if (checked.has(key)) continue;
     checked.add(key);

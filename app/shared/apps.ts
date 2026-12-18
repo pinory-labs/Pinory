@@ -19,7 +19,7 @@ export type AppDeclaration = {
   /** Relative to the HTML entry directory. */
   iconAsset?: string;
   hostCapabilities?: { required?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[]; optional?: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapability[] };
-  id: string; label: string; icon?: AppIconName;
+  id: string; label: string;
   entry: string; server: string; resourceUri: string; instanceScope: "project" | "global"; acceptsFiles?: boolean;
   /** Reference viewers navigate to an existing server path instead of importing a copy. */
   fileOpenMode?: "copy" | "reference";
@@ -32,6 +32,7 @@ export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & {
   browserProvider?: { version: 1; view: string; entry?: string };
 };
 export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
+  iconRevision?: string;
   mcpServerNames?: string[];
   toolDisplayLocales?: Record<string, import("./extension-display.ts").DisplayLocales>;
   packageDisplayLocales?: import("./extension-display.ts").DisplayLocales;
@@ -53,7 +54,7 @@ export type AppHostEvent = { type: "invalidated" } | { type: "notification"; not
   | { type: "ui-call"; requestId: string; name: string; arguments: Record<string, unknown> }
   | { type: "agent-work"; work: Record<string, unknown> };
 export type AppFileHandoffOpen = { targetKey: string; handoffId: string };
-export type AppShareTarget = Pick<AppDefinition, "key" | "label" | "icon">;
+export type AppShareTarget = Pick<AppDefinition, "key" | "label">;
 export type AppDocumentOpen = { path: string; name: string; mimeType: string; size: number; type: "file" | "folder"; associationType: string; defaultKey?: string; targets: AppShareTarget[]; fragment?: string; line?: number; chooseApp?: boolean; intent?: "open" | "preview"; siteEntry?: string; sourceConnection?: string; placement?: import("../../resources/extension-runtime/document-preview.ts").PreviewPlacement };
 export type AppSharePrompt = {
   title?: string;

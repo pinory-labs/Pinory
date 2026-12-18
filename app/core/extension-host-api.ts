@@ -107,9 +107,14 @@ export function createExtensionHostApi(options: { extensionId: string; cwd?: str
       },
       packages: async input => {
         available();
-        if (input.action === 'publish' || input.action === 'install') await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: 'credential-use', operation: 'services.packages.' + input.action, resourceKind: 'generic', resource: input.sourceId });
+        const authorizeTransfer = async (action: 'publish' | 'install', sourceId: string) => {
+          await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: 'credential-use', operation: 'services.packages.' + action, resourceKind: 'generic', resource: sourceId });
+        };
+        if (input.action === 'publish' || input.action === 'install') await authorizeTransfer(input.action, input.sourceId);
         await authorizeExtensionExecution({ projectDir: cwd, source: extensionKind, capability: input.action === 'install' ? 'file-write' : 'file-read', operation: 'services.packages.' + input.action, resourceKind: 'generic', resource: 'extension-packages' });
-        return (await import('./platform/packages.ts')).manageServicePackage(cwd, { ...input, signal: currentSecurityContext()?.signal ?? ('signal' in input ? input.signal : undefined) } as typeof input);
+        return (await import('./platform/packages.ts')).manageServicePackage(cwd,
+          { ...input, signal: currentSecurityContext()?.signal ?? ('signal' in input ? input.signal : undefined) } as typeof input,
+          { caller: `${extensionKind}:${options.extensionId}`, authorizePublish: id => authorizeTransfer('publish', id) });
       },
       list: async query => {
         available();

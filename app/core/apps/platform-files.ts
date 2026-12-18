@@ -42,7 +42,7 @@ export async function appProjectFiles(input: { projectDir: string; definition: A
     const associations = readFileAssociations(input.projectDir);
     const associationType = fileAssociationType(file, [...Object.keys(associations), ...targets.flatMap(app => app.fileTypes ?? [])]);
     return { ...file, path: appReference(references, path), size: stats.size, associationType, defaultKey: associations[associationType],
-      targets: targets.map(({ key, label, icon }) => ({ key, label, icon })) };
+      targets: targets.map(({ key, label }) => ({ key, label })) };
   }
   if (isList) {
     const allCandidates = readdirSync(path, { withFileTypes: true }).filter(entry => !entry.isSymbolicLink())

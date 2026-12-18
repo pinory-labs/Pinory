@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { writeProjectSecuritySettings } from "../../project-store.ts";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -444,6 +445,23 @@ test("a generated local image feeds a URL-only video through its original source
       assert.deepEqual(asset.bytes, video);
     });
   } finally { globalThis.__pinoryMediaTaskRegistries = previous; removeTemporaryDirectory(directory); }
+});
+
+test("isolated media accepts project execution paths but cannot follow external directories", async () => {
+  const directory = temporaryDirectory(), outside = temporaryDirectory();
+  try {
+    writeProjectSecuritySettings(directory, { executionMode: "project-isolated" });
+    writeFileSync(join(directory, "image.png"), png);
+    writeFileSync(join(outside, "other.png"), png);
+    symlinkSync(outside, join(directory, "link"), "junction");
+    const resolved = model("agnes-video-async", "https://video.example.test/v1");
+    const load = (path: string) => resolveImageInputValues(resolved, "videoGeneration", directory, [path], "reference");
+    assert.deepEqual(await load("/workspace/image.png"), await load("image.png"));
+    for (const path of ["/workspace/link/other.png", "../other.png", "/etc/other.png", join(outside, "other.png")])
+      await assert.rejects(load(path), /只能读取当前项目/);
+  } finally {
+    for (const path of [directory, outside]) rmSync(path, { recursive: true, force: true });
+  }
 });
 
 test("generated image URL survives persistence and is reused only for unchanged, unexpired local content", async () => {

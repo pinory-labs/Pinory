@@ -72,6 +72,18 @@ export class ExecutionPathContext {
     return mapped;
   }
 
+  /** A file worker can only use the intersection of granted roots and its mounts.
+   * Shares outside the mounts remain accessible through the reference API. */
+  fileWorkerRoots(roots: readonly string[]): string[] {
+    if (!this.isolated) return [...roots];
+    const visible = new Set<string>();
+    for (const root of roots) {
+      const mapped = this.mapper.mapPath(resolve(root), "host", "execution");
+      if (mapped) visible.add(mapped);
+    }
+    return [...visible];
+  }
+
   displayPath(value: string): string {
     return projectRelativePath(this.projectDir, value) ?? (this.isolated ? this.executionPath(value) : value);
   }

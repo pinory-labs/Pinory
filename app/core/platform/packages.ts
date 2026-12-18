@@ -3,7 +3,7 @@ import { createWriteStream, existsSync, readdirSync, lstatSync, readFileSync } f
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { Readable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
@@ -22,10 +22,11 @@ import { previewResourceImport, readResourceOrigin } from '../resource-import.ts
 import { declaredIdentity } from '../installation-identity.ts';
 import { importManagedResource } from '../extension-lifecycle-coordinator.ts';
 import { serviceAccounts } from './index.ts';
-import { projectExecutionTarget, checkExecutionRequirements, requireExecutionRequirements } from './execution.ts';
+import { projectExecutionTarget, resolveProjectExecutionTarget, checkExecutionRequirements, requireExecutionRequirements } from './execution.ts';
 import { assessReleaseGroups } from './release-compatibility.ts';
-import { packExtension, unpackExtension, inspectPackageFiles } from './package-codec.ts';
-import { writeWorkspaceThemeZip } from './workspace-theme-zip.ts';
+import { packExtension, unpackExtension, inspectPackageFiles, releaseEnvironment, sourceDigest } from './package-codec.ts';
+import { writeWorkspaceThemeZip, themeDigest } from './workspace-theme-zip.ts';
+import { rememberPublication, takePublication, type PublicationPlan } from './publication-plans.ts';
 import { readMarketRange, readServiceJson } from './http.ts';
 import { installStorageError } from './package-space.ts';
 import { currentRequestIdentity } from '../request-identity.ts';
@@ -55,9 +56,9 @@ function installed(projectDir: string, ref?: SourceRef): PublishableSource[] {
       const manifest = kind === 'app' ? readAppManifest(item.path) : readPluginManifest(item.path);
       if (ref && ref.extensionId !== manifest.id) continue;
       const views = manifest.format === 'app' && 'apps' in manifest ? (manifest as ReturnType<typeof readAppManifest>).apps : [];
-      const iconView = views.find(view => view.id === manifest.id && view.iconAsset) ?? views.find(view => view.iconAsset);
+      const iconViews = views.sort((a, b) => Number(b.id === manifest.id) - Number(a.id === manifest.id));
       items.push({ ...item, kind, id: ref ? declaredIdentity(item.path, kind, manifest.id) : manifest.id, name: manifest.name?.trim() || views[0]?.label || manifest.id, version: manifest.version,
-        description: manifest.description, iconView, icon: iconView?.icon ?? views[0]?.icon ?? manifest.uiPanels[0]?.icon });
+        description: manifest.description, iconViews, icon: kind === 'plugin' ? manifest.uiPanels[0]?.icon : undefined });
     } catch {
       // A previous release can be unreadable to this host. Keep its origin
       // visible to the installer, but never offer it as a publishing source.
@@ -112,8 +113,71 @@ const listingInput = z.object({ summary: z.string().max(200).optional(), descrip
   licenseMode: z.enum(['free', 'identity', 'licensed']).default('free') });
 const keys = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 const operations = new Set<string>();
+type PublicationAccess = { caller: string; authorizePublish(sourceId: string): Promise<void> };
+
+function publicationSource(project: string, ref: SourceRef) {
+  const candidates = installed(project, ref);
+  if (candidates.length !== 1) throw new Error(candidates.length ? '存在多个同名扩展，请确认发布来源' : '扩展已移除，请重新选择');
+  return candidates[0];
+}
+
+async function preparePublication(project: string, input: Extract<PackageOperation, { action: 'preparePublish' }>, caller: string) {
+  const { signal, sourceId, packageId, kind, scope, extensionId, workspaceThemeKey, version } = input;
+  const binding = serviceAccounts().publicationBinding(sourceId);
+  const source = publicationSource(project, input);
+  const contents: 'light' | 'bundled' = input.contents === 'bundled' ? 'bundled' : 'light';
+  const name = publicationName(publicationDisplay(source));
+  if (kind === 'app') await publicationIcon(source);
+  if (Boolean(packageId) === Boolean(input.listing)) throw new Error('Choose an existing package or supply a new listing.');
+  if (!packageId && !input.listing?.licenseMode) throw new Error('Choose a license mode for the new listing.');
+  const destination = packageId ? { packageId: z.uuid().parse(packageId) } : { listing: listingInput.parse(input.listing) };
+  const notes = z.string().max(10000).parse(input.notes);
+  const review = z.object({ id: z.uuid(), status: z.enum(['draft', 'rejected']) }).optional().parse(input.review);
+  const entry = packageEntries[kind];
+  const inventory = kind !== 'theme' ? await inspectPackageFiles(source.path, signal, contents) : undefined;
+  const prior = inventory && previousPublication(source.path);
+  const inferred = input.requirements === undefined && !prior;
+  const requirements = executionRequirements.parse(input.requirements ?? prior?.requirements ?? (inventory
+    ? await releaseEnvironment(source.path, inventory, { kind, entry }, await resolveProjectExecutionTarget(project, undefined, true), signal)
+    : { version: 1, environments: [{ modes: ['host-unrestricted', 'project-isolated'], platforms: ['win32', 'darwin', 'linux'] }] }));
+  const manifest = distributionManifest.parse({ schemaVersion: 2, id: 'publisher/package', extensionId: source.id, kind, version, entry, name, requirements });
+  let digest: string, measuredBytes = 0, delivery, files: number;
+  if (inventory) {
+    const packed = await packExtension(source.path, undefined, manifest, signal, contents, inventory);
+    digest = packed.digest!;
+    measuredBytes = packed.measuredBytes!;
+    delivery = deliverySummary(packed.coverage, packed.expandedBytes, packed.dependencyBytes);
+    files = packed.files;
+  } else {
+    const theme = workspaceThemeKey && workspaceLibrary()?.exportTheme(workspaceThemeKey);
+    if (!theme) throw new Error('主题已移除或资源已损坏，请重新安装');
+    const zip = writeWorkspaceThemeZip(theme, manifest);
+    digest = themeDigest(theme);
+    files = zip.files;
+    await pipeline(zip.stream, new Writable({ write(bytes, _, done) { measuredBytes += bytes.length; done(); } }), { signal });
+  }
+  if (measuredBytes > Math.min(kind === 'theme' ? workspaceThemeZipLimit : 256 * 1024 * 1024,
+    z.number().int().positive().optional().parse(input.maxUploadBytes) ?? Infinity)) throw new Error('ZIP exceeds the package size limit.');
+  const publication = { action: 'publish' as const, sourceId, kind, scope, extensionId, workspaceThemeKey, version, requirements, notes, contents, ...destination };
+  const plan = rememberPublication(project, caller, { publication, binding, digest, review });
+  return { ...plan, name, requirements, inferred, measurement: { measuredBytes, delivery }, totalFiles: files,
+    files: inventory?.entries.slice(0, 30).map(({ name, size }) => ({ name, size })), excluded: inventory?.omitted.slice(0, 30) };
+}
+
 /** Signed packages only. Staging is private, bounded, and always removed; the existing installer owns rollback. */
-export async function manageServicePackage(projectDir: string, input: PackageOperation): Promise<unknown> {
+export async function manageServicePackage(projectDir: string, operation: PackageOperation, access?: PublicationAccess): Promise<unknown> {
+  if (operation.action === 'preparePublish') {
+    if (!access) throw new Error('Missing publication context');
+    return preparePublication(projectDir, operation, access.caller);
+  }
+  let plan: PublicationPlan | undefined;
+  let input: Exclude<PackageOperation, { action: 'preparePublish' | 'submit' }>;
+  if (operation.action === 'submit') {
+    if (!access || operation.redistributionConfirmed !== true) throw new Error('Confirm distribution rights and submission first.');
+    plan = takePublication(projectDir, access.caller, operation.planId);
+    await access.authorizePublish(plan.publication.sourceId);
+    input = { ...plan.publication, redistributionConfirmed: true, signal: operation.signal } as Extract<PackageOperation, { action: 'publish' }>;
+  } else input = operation;
   if (input.action === 'installed') return { items: installed(projectDir).map(({ id, name, kind, scope, version, workspaceThemeKey, path }) => {
     const origin = workspaceThemeKey ? workspaceLibrary()?.themeOrigin(workspaceThemeKey)
       : scope === 'project' ? readResourceOrigin(path) : undefined;
@@ -123,18 +187,18 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
   if (input.action === 'compatibility') return checkExecutionRequirements(executionRequirements.parse(input.requirements), projectDir);
   if (input.action === 'compatibilityBatch') return assessReleaseGroups(input.groups, projectDir);
   if (input.action === 'measure') {
-    const source = installed(projectDir, input)[0];
-    if (!source || source.kind === 'theme') throw new Error('请选择已安装的应用、插件或技能');
+    const source = publicationSource(projectDir, input);
+    if (source.kind === 'theme') throw new Error('请选择已安装的应用、插件或技能');
+    if (source.kind === 'app') await publicationIcon(source);
     const manifest = distributionManifest.parse({ schemaVersion: 2, id: 'publisher/package', extensionId: source.id,
       kind: source.kind, version: input.version, entry: packageEntries[source.kind], name: publicationName(publicationDisplay(source)),
       requirements: executionRequirements.parse(input.requirements) });
     // The store assigns the final publisher/package identity on submission.
-    const result = await packExtension(source.path, undefined, manifest, input.signal);
+    const result = await packExtension(source.path, undefined, manifest, input.signal, input.contents);
     return { measuredBytes: result.measuredBytes, delivery: deliverySummary(result.coverage, result.expandedBytes, result.dependencyBytes) };
   }
   if (input.action === 'preview') {
-    const source = installed(projectDir, input)[0];
-    if (!source) throw new Error('扩展已移除，请重新选择');
+    const source = publicationSource(projectDir, input);
     const themeFiles = source.workspaceThemeKey ? workspaceLibrary()?.themeFiles(source.workspaceThemeKey) : undefined;
     if (source.workspaceThemeKey && !themeFiles) throw new Error('主题已移除，请重新选择');
     const preview = themeFiles ? { entries: themeFiles, files: themeFiles.length,
@@ -159,11 +223,20 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
   try {
     temporary = await mkdtemp(join(tmpdir(), 'pinory-package-'));
     const accounts = serviceAccounts(), { accountId, market } = await accounts.source(input.sourceId);
+    const assertBinding = () => {
+      if (plan && accounts.publicationBinding(plan.publication.sourceId) !== plan.binding)
+        throw new Error('The publisher or store changed. Prepare a new publication plan.');
+    };
+    assertBinding();
     const signal = AbortSignal.any([AbortSignal.timeout(5 * 60_000), ...(input.signal ? [input.signal] : [])]);
-    const open = async (path: string, scope: string, init: RequestInit = {}) => fetch(new URL(market.resource + path), {
-      ...init, redirect: 'error', signal:init.signal??signal,
-      headers: { ...init.headers, authorization: 'Bearer ' + await accounts.destinationToken(accountId, market.resource, scope + ' licensing:read', projectDir) },
-    });
+    const open = async (path: string, scope: string, init: RequestInit = {}) => {
+      const token = await accounts.destinationToken(accountId, market.resource, scope + ' licensing:read', projectDir);
+      assertBinding();
+      return fetch(new URL(market.resource + path), {
+        ...init, redirect: 'error', signal: init.signal ?? signal,
+        headers: { ...init.headers, authorization: 'Bearer ' + token },
+      });
+    };
     const json = async (path: string, scope: 'market:read' | 'market:download' | 'market:publish', body?: unknown, requestSignal=signal) => {
       const response = await open(path, scope, body === undefined ? {signal:requestSignal} : { signal:requestSignal, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
       const result = await readServiceJson(response); if (!response.ok) throw new Error(result.error?.message ?? '商城操作失败'); return result;
@@ -228,19 +301,27 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
       },ticket.peerGrant?{available:()=>discovered?nodes.some(n=>!bad.has(n)):undefined,read:async(i,s)=>{const live=nodes.filter(n=>!bad.has(n));if(!live.length)return null;const n=live[cursor++%live.length]!;try{await current(s);if(!ticket.peerGrant)return null;const b=await peers.chunk(n,i,ticket.peerGrant,s);if(createHash('sha256').update(b).digest('hex')!==chunks?.[i])throw Error('Incorrect peer chunk');return b;}catch{bad.add(n);return null;}}}:undefined);
     }
     if (input.redistributionConfirmed !== true) throw new Error('发布前请确认你有权分发所选扩展');
-    const source = installed(projectDir, input)[0];
-    if (!source) throw new Error('扩展已移除，请重新选择');
+    const source = publicationSource(projectDir, input);
     const metadata = publicationDisplay(source), name = publicationName(metadata), requirements = executionRequirements.parse(input.requirements);
     const notes = z.string().max(10000).parse(input.notes);
     distributionManifest.parse({ schemaVersion: 2, id: 'publisher/package', extensionId: source.id, kind: source.kind,
       version: input.version, entry: packageEntries[source.kind], name, requirements });
     if ((source.kind === 'app' || source.kind === 'plugin') && source.version !== input.version) throw new Error('发布版本必须与扩展清单版本一致，请先更新成品版本');
+    const icon = await publicationIcon(source);
+    const inventory = plan && !source.workspaceThemeKey ? await inspectPackageFiles(source.path, signal, input.contents) : undefined;
+    const theme = source.workspaceThemeKey ? workspaceLibrary()?.exportTheme(source.workspaceThemeKey) : undefined;
+    if (source.workspaceThemeKey && !theme) throw new Error('主题已移除或资源已损坏，请重新安装');
+    const checkDigest = (actual: string | undefined) => {
+      if (plan && plan.digest !== actual) throw new Error('Package contents changed. Run store.publish_preview again.');
+    };
+    if (plan && theme) checkDigest(themeDigest(theme));
     let item;
     if (input.packageId) {
       item = await json('/publisher/packages/' + input.packageId, 'market:publish');
       if (!item || item.kind !== input.kind || (item.extension_id && item.extension_id !== source.id)) throw new Error('请选择自己发布且与所选扩展相符的商品');
     } else {
       const listing = listingInput.parse(input.listing);
+      if (inventory) checkDigest(await sourceDigest(inventory, signal));
       item = await json('/publisher/packages', 'market:publish', { extensionId: source.id, name, kind: source.kind,
         summary: publicationSummary(listing.summary) || publicationSummary(metadata.description) || name,
         description: listing.description?.trim() || '', sourceLocale: listing.sourceLocale, licenseMode: listing.licenseMode });
@@ -249,6 +330,9 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
       kind: source.kind, version: input.version, entry: packageEntries[source.kind],
       name, description: item.summary, requirements });
     const previous = await json('/publisher/packages/' + item.id + '/releases?version=' + encodeURIComponent(manifest.version), 'market:publish');
+    const current = previous.items.find((row: { version: string }) => row.version === manifest.version);
+    if (plan && (current?.id !== plan.review?.id || current?.status !== plan.review?.status))
+      throw new Error('The release status changed. Check the release before preparing a new plan.');
     if (previous.items.some((release: any) => release.manifest?.extensionId && release.manifest.extensionId !== source.id)) throw new Error('所选扩展与已发布版本的标识不一致');
     let release = previous.items.find((release: any) => release.version === manifest.version && release.status !== 'rejected');
     if (release?.status === 'validating') throw new Error(input.locale === 'en'
@@ -259,9 +343,11 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
       : '此版本号已被使用，请刷新状态查看结果。');
     const archive = join(temporary, 'archive.zip');
     const packaged = await (async () => {
-      if (!source.workspaceThemeKey) return packExtension(source.path, archive, manifest, signal, input.contents);
-      const theme = workspaceLibrary()?.exportTheme(source.workspaceThemeKey);
-      if (!theme) throw new Error('主题已移除或资源已损坏，请重新安装');
+      if (!theme) {
+        const packed = await packExtension(source.path, archive, manifest, signal, input.contents, inventory);
+        checkDigest(packed.digest);
+        return packed;
+      }
       const { stream, ...stats } = writeWorkspaceThemeZip(theme, manifest);
       await pipeline(stream, createWriteStream(archive, { flags: 'wx', mode: 0o600 }), { signal });
       return stats;
@@ -276,9 +362,9 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
         ? `The ZIP is ${mib(size)} MiB. The limit is ${mib(limit)} MiB. Try a light package or reduce other assets.`
         : `压缩包为 ${mib(size)} MiB，超过 ${mib(limit)} MiB 的上限。可改选轻量包或精简其他资源后重试。`);
     }
-    if (!(previous.hasManifest ?? previous.items.some((release: any) => release.manifest))) {
-      const icon = await publicationIcon(source);
-      if (icon) await json('/publisher/packages/' + item.id + '/media', 'market:publish', { kind: 'logo', contentBase64: icon, ifMissing: true });
+    // App icons belong to the reviewed archive, not the editable listing.
+    if (source.kind !== 'app' && icon && !previous.hasManifest) {
+      await json('/publisher/packages/' + item.id + '/media', 'market:publish', { kind: 'logo', contentBase64: icon, ifMissing: true });
     }
     if (!release) {
       const path = '/publisher/packages/' + item.id + '/releases';
@@ -292,7 +378,7 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
     const boundary = 'pinory-' + createHash('sha256').update(temporary).digest('hex');
     const submitted = await uploadRelease(archive, size, boundary, input.locale, signal, init =>
       open('/publisher/releases/' + release.id + '/archive', 'market:publish', init));
-    return { ...submitted, packageId: item.id, archiveBytes: size, maxUploadBytes: limit,
+    return { ...submitted, sourceId: input.sourceId, version: input.version, contents: input.contents, packageId: item.id, archiveBytes: size, maxUploadBytes: limit,
       files: packaged.files, expandedBytes: packaged.expandedBytes };
   } catch (error) {
     if (input.action === 'install') throw installStorageError(error, input.locale) ?? error;

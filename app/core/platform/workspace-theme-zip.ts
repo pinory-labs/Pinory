@@ -1,7 +1,14 @@
 import { Readable } from "node:stream";
+import { createHash } from "node:crypto";
 import { ZipFile } from "yazl";
 import { validateDistributionEntry, type DistributionManifest } from "../../../resources/extension-runtime/package-contract.ts";
 import type { WorkspaceThemePackage } from "../../../resources/extension-runtime/workspace-theme-archive.ts";
+
+export function themeDigest(pkg: WorkspaceThemePackage) {
+  const hash = createHash('sha256').update(JSON.stringify(pkg.theme));
+  for (const [path, bytes] of pkg.assets) hash.update(JSON.stringify([path, bytes.byteLength])).update(bytes);
+  return hash.digest('hex');
+}
 
 export function writeWorkspaceThemeZip(pkg: WorkspaceThemePackage, manifest?: DistributionManifest) {
   const definition = JSON.stringify(pkg.theme);

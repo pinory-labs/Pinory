@@ -3,6 +3,6 @@
   "name": "Browser Provider Example",
   "version": "1.0.0",
   "dataScopes": ["project"],
-  "apps": [{ "id": "main", "entry": "./index.html", "connection": "page", "instanceScope": "project" }],
+  "apps": [{ "iconAsset": "icon.svg", "id": "main", "entry": "./index.html", "connection": "page", "instanceScope": "project" }],
   "browserProvider": { "version": 1, "view": "main", "entry": "./provider.mjs" }
 }

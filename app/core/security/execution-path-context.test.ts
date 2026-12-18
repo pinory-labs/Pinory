@@ -14,6 +14,10 @@ test("mapped project tools share one Linux execution path view", () => {
     assert.equal(paths.projectRoot, "/workspace");
     assert.equal(paths.executionPath(project), "/workspace");
     assert.equal(paths.executionPath(file), "/workspace/draft.txt");
+    const other = resolve(project, "..", "unmounted-share");
+    assert.deepEqual(paths.fileWorkerRoots([other, project]), ["/workspace"]);
+    assert.deepEqual(paths.fileWorkerRoots([other]), []);
+    assert.throws(() => paths.executionPath(other));
     assert.equal(paths.hostPath("/workspace/draft.txt"), file);
     assert.equal(paths.displayPath(file), "draft.txt");
     assert.equal(paths.displayPath(join(project, ".pi", "AGENTS.md")), ".pi/AGENTS.md");

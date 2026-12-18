@@ -36,6 +36,8 @@ html, body, #app { width: 100%; height: 100%; margin: 0; }
 
 ## Open, share or install
 
+The workspace, dock and home screen display the [App icon](apps.md#app-icons) or the generic icon when unavailable. Pinory serves PNGs for home-screen icons and the manifest. Launch metadata can load before sign-in; opening business data still requires authentication.
+
 Use the bridge for a host-supported navigation, sharing or installation command. Check capabilities rather than guessing from device type. A dedicated launch can bind a project, app and conversation, with optional Agent chat in exclusive mode. Clearing a dedicated conversation deletes its message history and branches, not the app's business data. See [iOS](iphone.md) and [Android](android.md).
 
 For a standalone SPA, replace its storage/host adapter and bundle its own frontend. The [standalone example](examples/standalone-web-app/README.md) demonstrates the boundary. The [worker example](examples/wasm-worker-app/README.md) shows how to release a browser-side computation when a page closes. For backend and iframe API availability, see [extension interfaces](extension-api.md).

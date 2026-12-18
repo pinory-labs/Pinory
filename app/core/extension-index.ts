@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { resourceAppsDir, resourceExtensionsDir } from "./paths.ts";
@@ -97,12 +98,17 @@ function resolveIndex(cwd: string, agentDir: string, kind: ExtensionKind, target
       && (targetId !== undefined && cached.resource?.manifest.id !== targetId || cached.revision === revisionFor(cached.files))) return cached;
     changed = true;
     const files = installationFiles(installation, kind);
+    const revision = revisionFor(files);
     let resource: IndexedResource | undefined;
     if (kind === "app") {
       const app = readAppResource(installation.path, installation.scope);
-      if (app) resource = { ...app, kind: "app", enabled: false };
+      if (app) {
+        const iconRevision = app.manifest.apps.some(view => view.iconAsset)
+          ? createHash("sha256").update(revision).digest("hex").slice(0, 24) : undefined;
+        resource = { ...app, kind: "app", enabled: false, iconRevision };
+      }
     } else resource = { ...readPluginResource(installation, true), kind: "plugin" };
-    return { installation, files, revision: revisionFor(files), identityRevision, resource } satisfies PackageRecord;
+    return { installation, files, revision, identityRevision, resource } satisfies PackageRecord;
   });
   const settingsRevision = revisionFor([join(agentDir, "settings.json"), join(cwd, ".pi", "settings.json")]);
   if (old && !changed && old.settingsRevision === settingsRevision) return old;

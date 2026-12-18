@@ -3,7 +3,7 @@
   "dataScopes": ["project"], "runtimeEntries": [],
   "mcp": { "servers": { "main": { "transport": "streamable-http", "protocolVersion": "2026-07-28", "entry": "./runtime.mjs", "handler": "handleMcp" } } },
   "serverApis": { "notes": { "entry": "./http.mjs", "handler": "handleHttp", "transport": "http" } },
-  "apps": [{ "id": "notes", "icon": "document", "entry": "./ui/index.html", "uiSource": "entry", "instanceScope": "project", "server": "main", "resourceUri": "ui://pinory-notes-example/notes.html", "presentation": { "mobile": "workspace", "layout": "safe" } }],
+  "apps": [{ "id": "notes", "iconAsset": "icon.svg", "entry": "./ui/index.html", "uiSource": "entry", "instanceScope": "project", "server": "main", "resourceUri": "ui://pinory-notes-example/notes.html", "presentation": { "mobile": "workspace", "layout": "safe" } }],
   "configSchema": { "type": "object", "properties": { "placeholder": { "type": "string", "default": "输入笔记…" } }, "additionalProperties": false },
   "uiHints": {
     "placeholder": {}

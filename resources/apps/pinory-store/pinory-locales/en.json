@@ -1,6 +1,19 @@
 {
   "language": "en",
   "sourceVersion": "1",
-  "display": {"description":"Discover, install and publish extensions."},
+  "display": {
+    "description": "Discover, install and publish extensions.",
+    "tools": {
+      "main/store.sources": "List extension stores",
+      "main/store.search": "Search extensions",
+      "main/store.detail": "Check versions and compatibility",
+      "main/store.installed": "List installed extensions",
+      "main/store.listings": "Find my listings",
+      "main/store.releases": "Check review status",
+      "main/store.publish_preview": "Preview a store submission",
+      "main/store.publish": "Submit an extension for review",
+      "main/store.install": "Install a store release"
+    }
+  },
   "messages": {}
 }

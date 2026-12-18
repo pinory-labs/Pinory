@@ -3,7 +3,7 @@ import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, 
 import type { WorkspaceViewAction, WorkspaceViewField, WorkspaceViewGesture, WorkspaceViewLook, WorkspaceViewNode, WorkspaceViewPanel,
   WorkspaceViewSlot, WorkspaceViewSource, WorkspaceViews, WorkspaceViewValue } from "../../../resources/extension-runtime/workspace-theme-views";
 import { workspaceViewMatches } from "../../../resources/extension-runtime/workspace-theme-views";
-import { AppIcon } from "./WorkspaceIcon";
+import { AppIcon, AppIconGlyph } from "./WorkspaceIcon";
 import { isAppIconName } from "../../shared/app-icons";
 import { observeLayout } from "../app/observe-layout";
 import { ThemeViewStateContext, type ThemeViewState } from "./useWorkspaceThemeData";
@@ -17,6 +17,7 @@ import "./workspace-theme-view.css";
 type Datum = string | number | boolean;
 export type ThemeViewRecord = {
   key: string;
+  appKey?: string;
   fields: Partial<Record<WorkspaceViewField, Datum>>;
   invoke?: () => void | boolean | Promise<boolean | void>;
   openButtonRef?: (button: HTMLButtonElement | null) => void;
@@ -113,7 +114,8 @@ function Node({ item, ...props }: TreeProps & { item: WorkspaceViewNode }) {
       if (!name) return null;
       const Icon = Object.hasOwn(icons, name) ? icons[name as keyof typeof icons] : undefined;
       return <span className="workspace-view-icon" aria-hidden="true" {...base}>
-        {Icon ? <Icon /> : isAppIconName(name) ? <AppIcon icon={name} /> : null}
+        {typeof item.value !== "string" && item.value.field === "icon" && record?.appKey ? <AppIcon appKey={record.appKey} />
+          : Icon ? <Icon /> : isAppIconName(name) ? <span className={`app-icon app-icon-${name}`}><AppIconGlyph icon={name}/></span> : null}
       </span>;
     }
     case "button": {

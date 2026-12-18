@@ -9,7 +9,7 @@ import { extensionDataScopeError } from "../extension-installations.ts";
 import type { AppManifest } from "../../shared/apps.ts";
 import type { ExtensionInstallationScope } from "../../shared/extension-scope.ts";
 
-export type AppResource = { path: string; scope: ExtensionInstallationScope; manifest: AppManifest; error?: string; compatibilityError?: string };
+export type AppResource = { path: string; scope: ExtensionInstallationScope; manifest: AppManifest; iconRevision?: string; error?: string; compatibilityError?: string };
 
 export function readAppResource(path: string, scope: ExtensionInstallationScope): AppResource | undefined {
   if (!existsSync(path)) return undefined;

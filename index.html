@@ -3,24 +3,53 @@
   <head>
     <meta charset="UTF-8" />
     <script>
-      // A failed download can be retried without knowing who is signed in.
+      // The entry module cannot recover its own download. Retry once per tab,
+      // only after this origin serves the application document again.
       (() => {
+        const retryKey = "pinory.entry-retry";
+        const entry = target => target instanceof HTMLScriptElement && target.type === "module"
+          && target.hasAttribute("src") && target.getAttribute("src") !== "/@vite/client";
         const offerRetry = () => {
           const button = document.querySelector("[data-boot-retry]");
           if (!button) return;
           button.hidden = false;
           button.onclick = () => location.reload();
         };
-        const failedScript = event => {
-          const script = event.target;
-          if (script instanceof HTMLScriptElement && script.type === "module" && script.hasAttribute("src")
-              && script.getAttribute("src") !== "/@vite/client") {
-            if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", offerRetry, { once: true });
-            else offerRetry();
+        const slow = setTimeout(offerRetry, 15000);
+        const recover = async () => {
+          try {
+            if (sessionStorage.getItem(retryKey)) return offerRetry();
+            for (const delay of [500, 1000, 2000, 4000, 8000]) {
+              await new Promise(resolve => setTimeout(resolve, delay));
+              if (!document.querySelector("[data-boot-retry]")) return;
+              const response = await fetch("/", {
+                cache: "no-store", redirect: "error", signal: AbortSignal.timeout(3000),
+              }).catch(() => null);
+              if (!response?.ok || !response.headers.get("content-type")?.startsWith("text/html")) continue;
+              if (!(await response.text()).includes("data-boot-message")) continue;
+              sessionStorage.setItem(retryKey, "1");
+              location.reload();
+              return;
+            }
+          } catch { /* Storage can be unavailable. Never reload without a loop guard. */ }
+          offerRetry();
+        };
+        const settled = event => {
+          if (!entry(event.target)) return;
+          document.removeEventListener("load", settled, true);
+          document.removeEventListener("error", settled, true);
+          if (event.type === "load") {
+            clearTimeout(slow);
+            try { sessionStorage.removeItem(retryKey); } catch {}
+          } else if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", recover, { once: true });
+          } else {
+            void recover();
           }
         };
-        window.addEventListener("error", failedScript, true);
-        setTimeout(offerRetry, 15000);
+        // Resource load events stop at the document and do not reach window.
+        document.addEventListener("load", settled, true);
+        document.addEventListener("error", settled, true);
       })();
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />

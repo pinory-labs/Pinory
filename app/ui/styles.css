@@ -2052,6 +2052,8 @@ body.is-resizing-columns::after {
 .app-icon-code { color: #6f60aa; background: #ece7f7; }
 .app-icon-image { color: #b26080; background: #f6e6ec; }
 .app-icon-chart { color: #28847b; background: #dcefe9; }
+.app-shell .app-icon:has(> img), .app-shell.dark .app-icon:has(> img) { background: transparent; }
+.app-icon > img { display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: contain; }
 .app-list-label {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -9939,6 +9941,29 @@ textarea {
 .app-workspace-panel > :where(.workspace-desktop-window) > :where(.workspace-desktop-window-content) > .workspace-app-view { grid-row: 2; }
 .app-host-error { position: absolute; z-index: 1; top: 4px; left: 8px; right: 8px; padding: 4px 8px; background: #fff1f2; border-radius: 4px; }
 .app-host-error button { border: 0; padding: 2px 6px; background: transparent; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.app-host .app-dialog-notice {
+  position: absolute;
+  z-index: 2;
+  inset-inline: 10px;
+  bottom: max(10px, env(safe-area-inset-bottom));
+  margin-inline: auto;
+  width: fit-content;
+  max-width: min(32rem, calc(100% - 20px));
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-control);
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 14%);
+  font-size: 13px;
+  line-height: 1.45;
+  pointer-events: none;
+}
+.app-dialog-notice button { pointer-events: auto; flex: none; padding: 6px; border: 0; background: transparent; color: var(--ui-accent); font: inherit; cursor: pointer; }
 .app-host.dark .app-host-error { color: #fecaca; background: #44252b; }
 .app-host .app-host-status { position: absolute; z-index: 3; inset: 0; display: grid; place-content: center; gap: 10px; transform: none; max-width: none; padding: 24px; border: 0; border-radius: 0; font-size: 13px; color: var(--ui-text-muted); background: color-mix(in srgb, var(--ui-surface) 94%, transparent); pointer-events: auto; }
 .app-host .app-host-status::before { content: ""; width: 21px; height: 21px; justify-self: center; border: 2px solid var(--ui-border); border-top-color: var(--ui-accent); border-radius: 50%; animation: app-loading-spin 800ms linear infinite; }

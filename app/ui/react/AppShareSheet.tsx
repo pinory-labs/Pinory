@@ -45,7 +45,7 @@ export function AppShareSheet({ prompt, onSelect, onClose }: Props) {
         {prompt.targets.length > 0 && (prompt.preview || prompt.downloadUrl) && <p className="file-sheet-label">{text("chooseApp")}</p>}
         {prompt.targets.length > 0 ? <div className="app-share-targets">{prompt.targets.map(target =>
           <button key={target.key} className="app-share-target" type="button" onClick={() => onSelect(target.key, remember)}>
-            <AppIcon icon={target.icon} />
+            <AppIcon appKey={target.key} />
             <span>{target.label}</span>
           </button>
         )}</div> : <p className="app-share-empty">{text("noAppForFileType")}</p>}

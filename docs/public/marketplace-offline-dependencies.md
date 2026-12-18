@@ -12,6 +12,15 @@ For offline delivery, confirm the target OS, CPU and runtime, collect all direct
 
 For a standalone Skill with a `pinory-package.json` manifest, the minimum Pinory and Host API versions apply whether you select the directory or `SKILL.md`. Incompatible Skills are excluded from discovery without deleting the files. Skills bundled with an app or plugin follow that package's contract.
 
+## Using the store in chat
+
+With the Extension Store enabled, ask your Agent to “check my app for publication without uploading it” or “check the review status of version 1.2.0”. The store window can stay closed. Search for `publish` or the local tool names below with `pinory_search_tools`, then call the full name it returns.
+
+1. Use `store.sources` to identify the account and store. Use `store.search` and `store.detail` to check available versions and compatibility. `store.install` takes the exact package and release IDs. Only request `overwrite` when the user wants to replace an installation.
+2. Start with `store.publish_preview` and the installed extension ID. It selects a single publishing account, checks your listings and review history, then validates the ZIP. Resolve ambiguous stores or installations using the returned choices. Only new products need `listing` with the licensing mode and optional original language and description. Apps and plugins use the manifest version.
+3. Prefer a light package. Check the review notes, package origin and targets. Without `requirements`, Pinory uses the previous package contract or proposes the current project target. An explicit environment without architectures covers every architecture. Only `ready: true` is a submission plan. After the user approves submission and confirms distribution rights, call `store.publish` with only `planId` and `redistributionConfirmed: true`. A plan expires after ten minutes or one use. Prepare a new plan after changes.
+4. `review` means pending review. Check `store.releases` with the package ID and version for the outcome or rejection notes. After an interrupted submission, look up the listing and status before retrying.
+
 ## Upload size and status
 
 The default ZIP limit for apps, plugins and skills is 256 MiB. An individual store or its proxy may set a lower limit. Pinory checks the compressed ZIP against the limit reported by the store. The file preview shows the size before compression. Ship ready-to-run files. Build the frontend if it needs a build step. Interpreted scripts can ship as source.

@@ -30,7 +30,7 @@
   "apps": [
     {
       "id": "calculate",
-      "icon": "document",
+      "iconAsset": "icon.svg",
       "entry": "./ui/index.html",
       "uiSource": "entry",
       "instanceScope": "project",

@@ -51,8 +51,10 @@ test("whole-package choices filter Pi runtime entries, bundled Skills and indepe
   writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted" });
   const agentId = defaultProjectAgentId(root), settingsManager = SettingsManager.create(root, global, { projectTrusted: true });
   try {
-    for (const ids of [["app:fixture-app"], ["plugin:fixture-plugin", "skill:standalone"], [], ["plugin:missing"]]) {
-      updateProjectAgent(root, agentId, { extensions: { mode: "select", extensionIds: ids } });
+    for (const selection of [["app:fixture-app"], ["plugin:fixture-plugin", "skill:standalone"], [], ["plugin:missing"], undefined]) {
+      const extensions = selection ? { mode: "select" as const, extensionIds: selection } : { mode: "inherit" as const };
+      const ids = selection ?? ["app:fixture-app", "plugin:fixture-plugin", "skill:standalone"];
+      updateProjectAgent(root, agentId, { extensions });
       await inProjectAgent(root, agentId, async () => {
         const options = await createPinoryResourceOptions({ cwd: root, agentDir: global, settingsManager });
         const names = options.extensionFactories?.map(factory => typeof factory === "function" ? "" : factory.name) ?? [];
@@ -64,12 +66,9 @@ test("whole-package choices filter Pi runtime entries, bundled Skills and indepe
         assert.equal(skills.includes("bundle-app"), ids.includes("app:fixture-app"));
         assert.equal(skills.includes("bundle-plugin"), ids.includes("plugin:fixture-plugin"));
         assert.equal(skills.includes("standalone"), ids.includes("skill:standalone"));
-        assert.equal(agentAllowsCapability({ mode: "select", extensionIds: ids }, { extensionKind: "app", pluginId: "fixture-app", skillName: "bundle-app" }), ids.includes("app:fixture-app"));
+        assert.equal(agentAllowsCapability(extensions, { extensionKind: "app", pluginId: "fixture-app", skillName: "bundle-app" }), ids.includes("app:fixture-app"));
       });
     }
-    updateProjectAgent(root, agentId, { extensions: { mode: "inherit" } });
-    const options = await inProjectAgent(root, agentId, () => createPinoryResourceOptions({ cwd: root, agentDir: global, settingsManager }));
-    assert.equal(options.skillsOverride, undefined, "Inheritance follows project resources without an Agent allowlist");
   } finally { closeAgentStates(); deleteProject(project.id, "keepData"); rmSync(root, { recursive: true, force: true }); }
 });
 

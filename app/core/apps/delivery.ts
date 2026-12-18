@@ -1,8 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync,statSync } from "node:fs";
 import { discoverApps,findAppPackage,resolveApp,type AppResource } from "./registry.ts";
-import { renderAppLaunchIcon } from "./launch-icon.ts";
-import { resolveExtensionPanelAsset } from "../extension-assets.ts";
+import { appIconPng } from "./launch-icon.ts";
 import { readResourceOrigin } from "../installation-identity.ts";
 import { resourceOriginKey } from "../resource-origin.ts";
 import type { AppDefinition } from "../../shared/apps.ts";
@@ -15,9 +13,7 @@ export function deliverySource(resource:AppResource) {
 }
 async function iconOf(resource:AppResource,app:AppDefinition) {
   try {
-    const file=app.iconAsset?resolveExtensionPanelAsset(resource.path,app.entry,app.iconAsset):undefined;
-    const asset=file && statSync(file.filePath).size<=2*1024*1024?{data:readFileSync(file.filePath),contentType:file.contentType}:undefined;
-    const png=await renderAppLaunchIcon(app.icon,asset,128);
+    const png=await appIconPng(resource.path,app,64);
     if(png.length<=6000)return `data:image/png;base64,${png.toString("base64")}`;
   } catch { /* An optional icon never prevents delivery. */ }
 }

@@ -36,7 +36,7 @@
   "apps": [
     {
       "id": "files",
-      "icon": "folder",
+      "iconAsset": "icon.svg",
       "entry": "./ui/dist/index.html",
       "uiSource": "entry",
       "instanceScope": "project",

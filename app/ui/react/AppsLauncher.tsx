@@ -3,7 +3,7 @@ import { AppIcon } from "./WorkspaceIcon";
 import type { AppDefinition } from "../../shared/apps";
 import { useUiText } from "../app/interface-messages";
 
-export type LauncherApp = Pick<AppDefinition, "key" | "label" | "packageId" | "packageName" | "icon">;
+export type LauncherApp = Pick<AppDefinition, "key" | "label" | "packageId" | "packageName">;
 
 export type AppsLauncherProps<T extends LauncherApp> = {
   apps: readonly T[];
@@ -88,7 +88,7 @@ export function AppsLauncher<T extends LauncherApp>(props: AppsLauncherProps<T>)
           aria-label={text(props.openingKey === app.key ? "openingAppName" : "openAppName", { name: app.label })}
           aria-current={props.activeKey === app.key ? "page" : undefined} aria-busy={props.openingKey === app.key}
           onClick={() => props.onOpen(app)} onKeyDown={event => onAppKeyDown(event, index)}>
-          <AppIcon icon={app.icon} /><span className="app-list-copy"><span className="app-list-label">{app.label}</span>
+          <AppIcon appKey={app.key} /><span className="app-list-copy"><span className="app-list-label">{app.label}</span>
             <span className="app-list-caption">{app.packageName === app.label ? app.packageId : app.packageName}</span></span>
         </button>
         {sorting ? <div className="app-sort-actions">

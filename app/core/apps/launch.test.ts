@@ -17,8 +17,9 @@ test("App shortcuts keep independent conversations, mode and PNG metadata before
   t.after(() => { closeAgentStates(); rmSync(project, { recursive: true, force: true }); });
   const projectRecord = addProject(project);
   const dir = join(project, ".pi/apps/test-launch"); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="teal" d="M0 0h16v16H0z"/></svg>');
   writeFileSync(join(dir, "index.html"), "<h1>Test</h1>");
-  writeFileSync(join(dir, "app.json"), JSON.stringify({ id: "test-launch", name: "Test", apps: [{ id: "main", label: "Notes & files", icon: "folder", connection: "page", entry: "index.html", instanceScope: "project" }] }));
+  writeFileSync(join(dir, "app.json"), JSON.stringify({ id: "test-launch", name: "Test", apps: [{ id: "main", label: "Notes & files", iconAsset: "icon.svg", connection: "page", entry: "index.html", instanceScope: "project" }] }));
   const one = createAppLaunch(projectRecord.id, project, "test-launch:main", { sessionId: "chat-a", sessionPending: true });
   const two = createAppLaunch(projectRecord.id, project, "test-launch:main", { sessionId: "chat-b", sessionPending: true });
   assert.notEqual(one.id, two.id);
@@ -44,13 +45,16 @@ test("App shortcuts keep independent conversations, mode and PNG metadata before
   assert.equal(png.readUInt32BE(16), 512);
 });
 
-test("SVG icons render locally; unsafe resource references and extreme dimensions fail", async () => {
+test("App icons enforce source size without constraining the artwork", async () => {
   const data = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="red"/></svg>');
   const png = await renderAppLaunchIcon("app", { data, contentType: "image/svg+xml" });
   assert.equal(png.readUInt32BE(16), 512);
-  const rectangle = await renderAppLaunchIcon("app", { data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1200"><rect width="2400" height="1200" fill="red"/></svg>'), contentType: "image/svg+xml" });
-  assert.equal(rectangle.readUInt32BE(16), 512);
-  assert.equal(rectangle.readUInt32BE(20), 512);
+  const { encodePngRgba } = await import("rastermill");
+  const solid = (width: number) => ({ data: encodePngRgba(Buffer.alloc(width * 512 * 4, 255), width, 512), contentType: "image/png" });
+  const preview = await renderAppLaunchIcon(undefined, solid(512), 128);
+  assert.equal(preview.readUInt32BE(16), 128);
+  await assert.rejects(renderAppLaunchIcon(undefined, solid(511)), /512×512.*511×512/);
+  await assert.rejects(renderAppLaunchIcon(undefined, { data: preview, contentType: "image/png" }), /512×512.*128×128/);
   await assert.rejects(renderAppLaunchIcon("app", { data: Buffer.from('<svg><image href="file:///secret.png"/></svg>'), contentType: "image/svg+xml" }), /外部资源/);
-  await assert.rejects(renderAppLaunchIcon("app", { data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="999999"/>'), contentType: "image/svg+xml" }), /比例/);
+  await assert.rejects(renderAppLaunchIcon("app", { data: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="999999"/>'), contentType: "image/svg+xml" }), /正方形/);
 });

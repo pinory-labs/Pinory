@@ -22,6 +22,8 @@ After sign-in, Pinory switches to the default theme in place when it detects a f
 
 The host and Agent use the managed Node runtime. Other languages are selected on demand under their declared versions; missing Python is prepared and verified rather than silently borrowing an arbitrary system interpreter. See [runtime environments](runtime-environments.md). The HTTP listener, authentication, project registry and static configuration should be available before optional warmup. A browser request need not connect every MCP server or launch every project service.
 
+If a restart interrupts the page's entry script download, the browser reloads the original address once after it can reach the Pinory page again. If the download fails again, select **Retry**. A slow download also shows **Retry** after 15 seconds; you can keep waiting.
+
 Use [Docker deployment](docker.md) for containers; keep user state and project files separate from replaceable program assets. For host access settings, the public format is:
 
 ```json
