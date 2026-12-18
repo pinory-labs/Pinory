@@ -24,7 +24,7 @@ export function projectExecutionTarget(projectDir: string): ExecutionTarget {
       ...(mode === 'host-unrestricted' && resolveRuntimeInstallation(runtimeDir, 'python', process.platform, process.arch) ? ['python'] : [])], known: true };
 }
 /** Optional native constraints use one coalesced image inspection, never the browser or host architecture. */
-export async function resolveProjectExecutionTarget(projectDir: string, requirements?: ExecutionRequirements): Promise<ExecutionTarget> {
+export async function resolveProjectExecutionTarget(projectDir: string, requirements?: ExecutionRequirements, requireArchitecture = false): Promise<ExecutionTarget> {
   const target = projectExecutionTarget(projectDir);
   const requested = new Set(requirements?.environments.flatMap(env => env.runtimes) ?? []);
   const runtimes = new Set(target.runtimes);
@@ -45,7 +45,21 @@ export async function resolveProjectExecutionTarget(projectDir: string, requirem
     addRuntimes(requested.has('browser') && Boolean(resolveSystemChromium()));
     return target;
   }
-  if (!requirements?.environments.some(e => e.architectures?.length || e.runtimes.some(r => r !== 'node'))) return target;
+  if (!requireArchitecture && !requirements?.environments.some(e => e.architectures?.length || e.runtimes.some(r => r !== 'node'))) return target;
+  const facts = await containerImageFacts();
+  target.architecture = facts?.architecture;
+  addRuntimes(facts?.browser);
+  return target;
+}
+
+export async function runnerArchitecture(container: boolean): Promise<string> {
+  if (!container) return process.arch;
+  const architecture = (await containerImageFacts())?.architecture;
+  if (!architecture) throw new Error('Cannot identify the project runner. Check the container service and retry.');
+  return architecture;
+}
+
+async function containerImageFacts() {
   const { DEFAULT_SUPERVISOR_IMAGE, effectiveRunnerConfig } = await import('../security/runner-config.ts');
   const config = effectiveRunnerConfig(), key = JSON.stringify([config.runtime, config.image, config.wslDistribution]);
   if (!image || image.key !== key || image.until < Date.now()) image = { key, until: Date.now() + 60000 };
@@ -55,7 +69,7 @@ export async function resolveProjectExecutionTarget(projectDir: string, requirem
       const { resolveContainerEngineAsync } = await import('../security/sandbox/container-engine.ts');
       const engine = await resolveContainerEngineAsync(config); if (!engine) return undefined;
       const { runContainerCommand } = await import('../security/sandbox/container-command.ts');
-      const result = await runContainerCommand(engine, ['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .Config.Labels}}', config.image], 5000);
+      const result = await runContainerCommand(engine, ['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}} {{json .Config.Labels}}', config.image], 15000);
       if (result.code !== 0) return undefined;
       const [platform, ...labelParts] = (result.stdout ?? '').trim().split(' ');
       const [os, architecture] = platform!.split('/');
@@ -66,9 +80,8 @@ export async function resolveProjectExecutionTarget(projectDir: string, requirem
     } catch { return undefined; }
   })();
   const facts = await entry.task;
-  target.architecture = facts?.architecture;
-  addRuntimes(facts?.browser);
-  return target;
+  if (!facts?.architecture && image === entry) image = undefined;
+  return facts;
 }
 export async function checkExecutionRequirements(requirements: ExecutionRequirements, projectDir: string) {
   return assessExecution(requirements, await resolveProjectExecutionTarget(projectDir, requirements));

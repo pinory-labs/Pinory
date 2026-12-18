@@ -67,16 +67,16 @@ export async function resolveRuntimeComponentVersion({ id, requirement = "*", pl
 }
 
 export async function installRuntimeComponent({ id, version, platform, arch, layout, env = process.env,
-  run = executeProcess, download = fetch, onProgress }) {
+  run = executeProcess, download = fetch, onProgress, policy }) {
   const component = byId.get(id);
   if (!component || !runtimeComponentSupports(id, platform, arch)) throw new Error(`Unsupported runtime component target: ${id}/${platform}-${arch}`);
   runtimeComponentDirectory(id, version, platform, arch);
   if (component.category === "browser") {
     await installBrowserDistribution({ id, version, platform, arch, layout, env, run, download, onProgress });
   } else if (id === "node" || id === "python") {
-    await installRuntimeDistribution({ language: id, version, platform, arch, layout, env, run, download });
+    await installRuntimeDistribution({ language: id, version, platform, arch, layout, env, run, download, policy });
   } else if (id === "go" || id.startsWith("dotnet")) {
-    await resolveToolchain({ language: id, version, layout, env, run, allowInstall: true, targetPlatform: platform, targetArch: arch, download });
+    await resolveToolchain({ language: id, version, layout, env, run, allowInstall: true, targetPlatform: platform, targetArch: arch, download, policy });
   } else if (id === "tools/rg" || id === "tools/fd") {
     await installSearchRuntime({ tool: id.slice("tools/".length), version, platform, arch, layout, env, run, download });
   } else {

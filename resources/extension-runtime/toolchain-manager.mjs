@@ -1,7 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { executeProcess, packagePath, renameManagedDirectory, versionMatches, withRuntimeLock, RuntimeInstallationRequiredError } from "./runtime-manager.mjs";
 import { compareRuntimeVersions, inspectRuntimeInstallation, managedRuntimeCandidates, managedRuntimeDirectory } from "./runtime-environment.mjs";
 
@@ -20,7 +19,7 @@ const dotnetEnvironment = {
 
 /** An open environment contract. Built-in downloaders are conveniences, not a language whitelist. */
 export async function resolveToolchain({ language, version, executable, distribution, probeArgs, target, layout, env = process.env,
-  run = executeProcess, download = fetch, allowInstall = false, targetPlatform = process.platform, targetArch = process.arch }) {
+  run = executeProcess, download = fetch, allowInstall = false, targetPlatform = process.platform, targetArch = process.arch, policy }) {
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(language)) throw new Error("Invalid environment language identifier");
   const platformKey = `${targetPlatform}-${targetArch}`, suffix = targetPlatform === "win32" ? ".exe" : "";
   const canExecuteTarget = targetPlatform === process.platform && targetArch === process.arch;
@@ -56,7 +55,7 @@ export async function resolveToolchain({ language, version, executable, distribu
       ...(language === "go" ? { GOROOT: dirname(bin), GOTOOLCHAIN: "local" } : {}),
       ...(language === "rust" ? { RUSTC: tools.rustc, RUSTDOC: tools.rustdoc, ...(target ? { CARGO_BUILD_TARGET: target } : {}), ...(root ? { RUSTUP_HOME: join(root, "rustup") } : {}) } : {}),
       ...(dotnet ? { ...dotnetEnvironment, ...(isAbsolute(path) ? { DOTNET_ROOT: dirname(realpathSync(path)) } : {}) } : {}) };
-    if (target && language === "rust") await checkRustTarget({ root, target, tools, env: { ...env, ...selectedEnv }, run, allowInstall });
+    if (target && language === "rust") await checkRustTarget({ root, target, tools, env: { ...env, ...selectedEnv }, run, allowInstall, policy, download, actual });
     return { executable: path, version: actual, source, tools, env: selectedEnv };
   };
   if (executable) {
@@ -93,22 +92,14 @@ export async function resolveToolchain({ language, version, executable, distribu
     }
     const stage = managed + ".partial-" + randomUUID(); mkdirSync(stage, { recursive: true });
     try {
-      const response = await download(asset.url);
-      if (!response.ok) throw new Error("Toolchain download failed: " + response.status);
-      if (!response.body) throw new Error("Toolchain download returned an empty body");
       const archive = join(stage, asset.rustup ? "rustup-init" + suffix : asset.name);
-      const hash = createHash(asset.sha512 ? "sha512" : "sha256");
-      await pipeline(response.body, async function* (chunks) {
-        for await (const chunk of chunks) {
-          hash.update(chunk);
-          yield chunk;
-        }
-      }, createWriteStream(archive, { flags: "wx", mode: asset.rustup ? 0o755 : 0o644 }));
-      if (hash.digest("hex") !== (asset.sha512 ?? asset.sha256)) throw new Error("Toolchain archive checksum mismatch");
+      const { fetchRuntimeArchive } = await import("./runtime-archive.mjs");
+      const source = await fetchRuntimeArchive(asset, archive, distribution ? "custom" : language, download, policy);
       let content, relativeExecutable;
       if (asset.rustup) {
         content = join(stage, "installed"); mkdirSync(content);
-        const installEnv = { ...env, CARGO_HOME: join(content, "cargo"), RUSTUP_HOME: join(content, "rustup") };
+        const installEnv = { ...env, CARGO_HOME: join(content, "cargo"), RUSTUP_HOME: join(content, "rustup"),
+          RUSTUP_DIST_SERVER: source.base.replace(/\/$/, "") };
         const result = await run(archive, ["-y", "--no-modify-path", "--profile", "minimal", "--default-host", targetHost(targetPlatform, targetArch), "--default-toolchain", asset.version], { env: installEnv, timeoutMs: 600000 });
         if (result.code !== 0) throw new Error("Rust toolchain installation failed: " + result.stderr);
         relativeExecutable = `rustup/toolchains/${asset.version}-${targetHost(targetPlatform, targetArch)}/bin/cargo${suffix}`;
@@ -219,13 +210,20 @@ async function rustAsset(version, platform, arch, download) {
   if (!sha256) throw new Error("Missing rustup checksum");
   return { version: actual, url, sha256, rustup: true };
 }
-async function checkRustTarget({ root, target, tools, env, run, allowInstall }) {
+async function checkRustTarget({ root, target, tools, env, run, allowInstall, policy, download, actual }) {
   if (!/^[a-zA-Z0-9_.-]{1,100}$/.test(target)) throw new Error("Invalid Rust target");
   const suffix = process.platform === "win32" ? ".exe" : "";
   if (root) {
     const rustup = join(root, "cargo", "bin", "rustup" + suffix);
     if (allowInstall && existsSync(rustup)) {
-      const added = await run(rustup, ["target", "add", target], { env: { ...env, CARGO_HOME: join(root, "cargo") }, timeoutMs: 300000 });
+      const { artifactSources } = await import("./download-sources.mjs");
+      const sources = await artifactSources(policy, "runtime", "rust", `dist/channel-rust-${actual}.toml`, download);
+      let added;
+      for (const source of sources) {
+        added = await run(rustup, ["target", "add", target], { env: { ...env, CARGO_HOME: join(root, "cargo"),
+          RUSTUP_DIST_SERVER: source.base.replace(/\/$/, "") }, timeoutMs: 300000 });
+        if (added.code === 0) break;
+      }
       if (added.code !== 0) throw new Error("Rust target standard library is unavailable: " + added.stderr);
     }
   }

@@ -2,7 +2,20 @@
 
 **English** · [简体中文](runtime-environments.zh-CN.md)
 
-Use the managed `runtime/` for interpreters and toolchains. Keep extension libraries in a compatible writable package location where permitted, or in the assigned project dependency area when the package cannot hold them. Do not use business data as a substitute for an interpreter installation or assume paths from another project's process. Apps, plugins and skills use the same policy.
+Use the managed `runtime/` for interpreters and toolchains. Install dependencies in the project's assigned `.pi/dependencies` area or its dedicated volume, separate from package code and business data. Each project prepares its own environment, even for a global installation. Apps, plugins and skills use the same policy.
+
+### Download sources
+
+On an independent host open **Settings → Account → Download sources** from a native project. Linking a personal account does not change ownership. On a managed host the administrator edits the host's settings in the account system. The host keeps its last confirmed configuration while disconnected. A new binding must sync before downloading.
+
+Only override groups you need. For example, `{"packages":{"npm":{"mode":"fixed","source":"npm-origin"}}}` selects the official npm source. A custom source needs an ID, matching protocol and an HTTPS directory without credentials. `auto` ranks candidates when files are missing. `fixed` uses one source and stops on failure. Restore defaults to remove overrides. Changing sources does not reinstall ready dependencies.
+
+```json
+{
+  "catalog": { "company-npm": { "protocol": "npm", "base": "https://packages.example.org/npm/" } },
+  "packages": { "npm": { "mode": "auto", "sources": ["company-npm", "npm-origin"] } }
+}
+```
 
 ## Select a runtime
 
@@ -66,9 +79,9 @@ For a managed stdio MCP server, declare its command, arguments and environment. 
 
 ## Dependencies and startup
 
-Provide lockfiles for private dependencies. Select the correct platform, architecture and ABI, including transitive dependencies. Do not run a compiler or fetch a private registry on a customer's first isolated launch. For an isolated marketplace target, ship the verified Linux dependencies and test offline. For native mode, preparation follows local permission and lockfile rules. See [offline packaging](marketplace-offline-dependencies.md).
+Provide lockfiles for private dependencies. Select the actual runner's platform, architecture and ABI, including transitive dependencies. Ship prebuilt binaries for other toolchains. See [light packages and offline delivery](marketplace-offline-dependencies.md).
 
-When a Node extension ships `vendor/npm`, dependency preparation uses the included archives and lockfile offline in both native and isolated mode. Missing or mismatched archives fail preparation.
+Ready dependencies are reused first. Pinory verifies supplied archives, then fetches missing ones when authorized. Wrong hashes stop installation. Installers clean up their temporary files. Bots can only reuse prepared dependencies.
 
 Keep heavy initialization out of top-level module code. Prepare the actual backend or tool at first use; a static page should not have to wait for unrelated MCP discovery. Release the process through the host when its owner stops. A cached runtime or warmed connection is reusable only when its identity, package and permission boundary still match.
 

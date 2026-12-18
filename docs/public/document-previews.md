@@ -70,6 +70,8 @@ Custom HTML renderers can bundle `enableHtmlPreviewNavigation` from `resources/e
 
 The browser resolves nested pages, relative assets and root-relative HTML/CSS resource URLs, including stylesheet imports and image candidates, within the declared site. Serving a site does not start an application server. Use a running site for backend APIs, client-side routing or JavaScript that constructs root-relative URLs. The static preview reads UTF-8 HTML and CSS up to 4 MiB each; other assets stream on demand. External web URLs remain external.
 
+Pinory checks file links against the project's saved access mode each time you open them. After changing modes, you can click the original link in an earlier message.
+
 Project links are relative to the Pinory project. In an isolated project, `/workspace/dist` names the project's mounted output; host paths are never searched, mounted or copied. In unrestricted local mode an authorized external site can use an absolute root, e.g. `[Open site](<pinory-site:D:/Sites/demo/dist?entry=en/index.html>)`.
 
 The directory describes the site layout and grants no file permissions. Both the source and the selected handler must be allowed to read the directory and each requested asset. No recursive permission scan runs. Hidden site resources, Git metadata and Pinory internal files cannot be exposed as assets; closing the preview or revoking the matching grant ends access. The sandboxed page can make ordinary browser network requests, independently of the App's background permissions. Do not publish private files alongside public assets.

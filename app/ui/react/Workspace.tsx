@@ -15,6 +15,7 @@ const WorkspaceSettings=lazy(()=>import('./WorkspaceSettings').then(module=>({de
 import {WorkspaceApps} from './WorkspaceApps';
 import {PreviewFrame,PreviewSlot,PreviewSlots,PreviewSlotContext} from './DocumentPreview';
 import {projectLocationLabel} from '../app/project-location.ts';
+import {defaultExecutionMode} from '../../shared/execution-mode.ts';
 import type {BotCard} from '../../shared/bots';
 import {BotConversation,type BotComposerHandle} from './BotConversation';
 import {useBotDirectory} from './useBotDirectory';
@@ -453,7 +454,7 @@ const navigation=(position:'top'|'bottom')=>{
     model={navigationModel} position={position} views={views} returnToChat={!desktop&&!grid&&position===(regions?.bottom?'bottom':'top')}/>;
 };
 const projectPicker={
-  agentWorkspace:v.agentWorkspace,activeProject:v.activeProject,activeProjectId:v.activeProjectId,activeExecutionMode:v.executionMode,
+  agentWorkspace:v.agentWorkspace,activeProject:v.activeProject,activeProjectId:v.activeProjectId,activeExecutionMode:v.activeProject.executionMode ?? defaultExecutionMode,
   projects:v.projects,canManageProjects:v.canManageProjects,isProjectMenuOpen:v.isProjectMenuOpen,isCustomProjectOpen:v.isCustomProjectOpen,
   editingProjectId:v.editingProjectId,deletingProjectId:v.deletingProjectId,projectNameDraft:v.projectNameDraft,newProjectName:v.newProjectName,
   customProjectPath:v.customProjectPath,customProjectMode:v.customProjectMode,customProjectError:v.customProjectError,
@@ -811,7 +812,7 @@ className={cx("fork-list-item")}><strong >{text("forkFromHere")}
 </div>
 <div className={cx("list-row")}><strong >{text("filesystemPath")}
 </strong>
-<span >{projectLocationLabel(v.activeProject, v.executionMode)}
+<span >{projectLocationLabel(v.activeProject, projectPicker.activeExecutionMode)}
 </span>
 </div>
 </>

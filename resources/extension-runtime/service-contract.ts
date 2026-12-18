@@ -16,6 +16,7 @@ export type ProductAuthorization = { sourceId: string; signal?: AbortSignal } & 
 type PackageSourceScope = 'project' | 'global' | 'system' | 'workspace';
 export type PackageSource = { id: string; name: string; kind: PackageKind; scope: PackageSourceScope; version?: string; workspaceThemeKey?: string };
 export type PackagePreview = {
+  dependencyBytes?: number;
   source: PackageSource & { summary?: string; iconBase64?: string };
   files: { name: string; size: number }[]; totalFiles: number; totalBytes: number; excluded: string[];
   requirements?: import('./package-contract.ts').ExecutionRequirements;
@@ -25,9 +26,11 @@ export type PackageListing = { summary?: string; description?: string; sourceLoc
 export type PackageOperation =
   | { action: 'installed' }
   | { action: 'compatibility'; requirements: unknown }
+  | { action: 'measure'; kind: Exclude<PackageKind, 'theme'>; extensionId: string; scope: PackageSourceScope;
+      version: string; requirements: unknown; signal?: AbortSignal }
   | { action: 'compatibilityBatch'; groups: unknown }
-  | { action: 'preview'; kind: PackageKind; extensionId: string; scope: PackageSourceScope; workspaceThemeKey?: string; signal?: AbortSignal }
+  | { action: 'preview'; kind: PackageKind; extensionId: string; scope: PackageSourceScope; workspaceThemeKey?: string; signal?: AbortSignal; contents?: 'light' | 'bundled' }
   | { action: 'install'; sourceId: string; packageId: string; releaseId: string; overwrite?: boolean; locale?: string; signal?: AbortSignal }
-  | ({ action: 'publish'; sourceId: string; kind: PackageKind; extensionId: string;
-      scope: PackageSourceScope; workspaceThemeKey?: string; version: string; notes: string; requirements: unknown; redistributionConfirmed: boolean; signal?: AbortSignal }
+  | ({ action: 'publish'; sourceId: string; kind: PackageKind; extensionId: string; contents?: 'light' | 'bundled';
+      scope: PackageSourceScope; workspaceThemeKey?: string; version: string; notes: string; requirements: unknown; redistributionConfirmed: boolean; locale?: string; signal?: AbortSignal }
       & ({ packageId: string; listing?: never } | { packageId?: never; listing: PackageListing }));

@@ -1,3 +1,4 @@
+import { currentSecurityContext } from "../../security/context.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
@@ -183,7 +184,9 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
       const prompt = normalizeString(params.prompt);
       if (!prompt) throw new Error("image_generate requires prompt");
       if (signal?.aborted) throw new DOMException("image_generate aborted", "AbortError");
-      const resolved = resolveCapabilityModel("imageGeneration", "", ctx.cwd);
+      const requestContext = currentSecurityContext();
+      const imageModel = requestContext?.sessionId === sessionId ? requestContext.appImageModel : undefined;
+      const resolved = resolveCapabilityModel("imageGeneration", imageModel ?? "", ctx.cwd);
       const parameterNotes: string[] = [];
       let generation = validateMediaRequestParameters(resolved, mergeCapabilityRequestDefaults(resolved.model.defaults, params), parameterNotes);
       const inputImagePaths = normalizeStringArray(params.inputImagePaths);

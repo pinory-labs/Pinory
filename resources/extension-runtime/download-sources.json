@@ -1,0 +1,24 @@
+{
+  "runtime": {
+    "node": { "mode": "auto", "sources": ["node-origin"] },
+    "python": { "mode": "auto", "sources": ["python-origin"] },
+    "go": { "mode": "auto", "sources": ["go-origin"] },
+    "rust": { "mode": "auto", "sources": ["rust-origin"] },
+    "dotnet": { "mode": "auto", "sources": ["dotnet-origin"] }
+  },
+  "packages": {
+    "npm": { "mode": "auto", "sources": ["npm-origin", "npm-yarn"] },
+    "pypi": { "mode": "auto", "sources": ["pypi-origin", "pypi-tuna"] }
+  },
+  "catalog": {
+    "node-origin": { "protocol": "node", "base": "https://nodejs.org/dist/" },
+    "python-origin": { "protocol": "python", "base": "https://github.com/astral-sh/python-build-standalone/releases/download/" },
+    "go-origin": { "protocol": "go", "base": "https://go.dev/dl/" },
+    "rust-origin": { "protocol": "rust", "base": "https://static.rust-lang.org/" },
+    "dotnet-origin": { "protocol": "dotnet", "base": "https://builds.dotnet.microsoft.com/dotnet/" },
+    "npm-origin": { "protocol": "npm", "base": "https://registry.npmjs.org/" },
+    "npm-yarn": { "protocol": "npm", "base": "https://registry.yarnpkg.com/" },
+    "pypi-tuna": { "protocol": "pypi", "base": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" },
+    "pypi-origin": { "protocol": "pypi", "base": "https://pypi.org/simple/" }
+  }
+}

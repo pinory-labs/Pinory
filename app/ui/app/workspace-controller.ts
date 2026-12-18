@@ -44,7 +44,7 @@ import { ExtensionSettingsController } from "./extension-settings-controller.ts"
 import { readLocalStorage } from "./local-storage";
 import { isImageMediaPath,isVideoMediaPath } from "./markdown-media";
 import { attachmentFileReference,attachmentImageUrl,chatImageUrl,mediaProjectRelativePath,resolveMediaUrl } from "./media-url";
-import { chatFileLink } from "./chat-file-link";
+import { isChatFileHref } from "../../shared/chat-file-link.ts";
 import type { ClientTurnIds } from "./message-flow";
 import { activeMediaTasks,appendRuntimeMessageToList,applyMessagePageToList,createClientTurnIds as createMessageFlowClientTurnIds,filterResolvedPendingMessages,hasMatchingPendingMessage as hasMatchingPendingMessageInQueue,hasMatchingRealMessageFrom as hasMatchingRealMessageFromList,mediaTaskCustomType,mergeDisplayAndPendingMessages,mergeToolResultMediaBlocks,messageKey } from "./message-flow";
 import { createMobileAppNavigation } from "./mobile-app-navigation";
@@ -473,32 +473,26 @@ function closeAppShare() {
       if (prompt) settleAppShareRequest(prompt.requestId, null);
     }
 function cancelAppShareRequest(requestId: string) { settleAppShareRequest(requestId, null); }
-async function openChatFile(href: string) {
-      const project = activeProject.get();
-      if (!project) return;
-      workspace.fileOpenError = ""; workspace.failedDocument = undefined;
-      const link = chatFileLink(href, project.path, project.executionMode);
-      if (link.kind !== "file") {
-        if (link.kind === "outside-project") workspace.fileOpenError = currentInterfaceText()("chatFileOutsideProject");
-        else if (link.kind === "invalid") workspace.fileOpenError = link.message;
-        return;
-      }
-      return openChatFileReference(project.id,link);
+function openChatFile(href: string) {
+      return openChatFileReference(workspace.activeProjectId, { href });
     }
-async function openChatFileReference(projectId:string, link:{path:string;scope:"project"|"native";fragment?:string;line?:number;siteEntry?:string}) {
+async function openChatFileReference(projectId: string, reference: { href: string } | { path: string; scope: "project" | "native" }) {
+      if (!projectId || projectId !== workspace.activeProjectId) return;
+      const request = projectRequests.begin("openChatFile");
       workspace.fileOpenError = ""; workspace.failedDocument = undefined;
       try {
-        const response = await fetch("/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId, path: link.path, scope: link.scope }), { signal: AbortSignal.timeout(20_000) });
+        const response = await fetch("/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId, ...reference }), { signal: AbortSignal.timeout(20_000) });
         if (response.status === 404) throw new Error(currentInterfaceText()("chatFileMissing"));
         const file = await response.json();
+        if (!request.current() || projectId !== workspace.activeProjectId) return;
+        if (response.status === 403 && file.code === "outside-project") throw new Error(currentInterfaceText()("chatFileOutsideProject"));
         if (!response.ok) throw new Error(file.error ?? currentInterfaceText()("chatFileMissing"));
-        if (projectId !== workspace.activeProjectId) return;
         if (file.type === "file" && isImageMediaPath(file.path) && file.mimeType.startsWith("image/")
           && !file.targets.some((target: { key: string }) => target.key === file.defaultKey)) {
-          const src = attachmentImageUrl(projectId, file.path, link.scope);
+          const src = attachmentImageUrl(projectId, file.path, file.scope);
           openImageViewer({ src, downloadUrl: src, name: file.name, path: file.path, size: file.size, mimeType: file.mimeType });
-        } else await openDocument({ ...file, fragment: link.fragment, line: link.line, siteEntry:link.siteEntry, intent:"preview" });
-      } catch (error) { if (projectId === workspace.activeProjectId) workspace.fileOpenError = error instanceof Error ? error.message : String(error); }
+        } else await openDocument({ ...file, intent:"preview" });
+      } catch (error) { if (request.current() && projectId === workspace.activeProjectId) workspace.fileOpenError = error instanceof Error ? error.message : String(error); }
     }
 async function openDocument(file: import("../../shared/apps").AppDocumentOpen, signal = AbortSignal.timeout(120_000), ownPreviewKey?:string) {
       const projectId = workspace.activeProjectId;
@@ -707,7 +701,7 @@ let secretApprovalRevision = 0;
 let secretApprovalNoticeTimer: number | null = null;
 const secretApprovalPluginLabel = computed(() => extensionResources.get().find((resource) => resource.pluginId === workspace.secretApprovalRequest?.pluginId)?.manifest?.name ?? workspace.secretApprovalRequest?.pluginId ?? "插件");
 const canManageHost = computed(() => identity.authStatus?.user?.provider === "local-owner");
-const canEditGlobalSettings = computed(() => canManageHost.get() && workspace.configSummary?.executionMode === "host-unrestricted");
+const canEditGlobalSettings = computed(() => canManageHost.get() && activeProject.get().executionMode === "host-unrestricted");
 const canEditGlobalModels = computed(() => modelSettings.modelsConfig?.canEditGlobalModels ?? canEditGlobalSettings.get());
 const canManageProjects = computed(() => canManageHost.get() && agentWorkspace.shellPolicy.projectNavigation === "local-picker");
 
@@ -2767,7 +2761,7 @@ function conversationBlockView(message: ChatMessage, block: ChatMessageBlock, in
       return {
         block, index, mediaUrl,
         ...(imagePath && !/^(?:data:|blob:|\/api\/)/i.test(imagePath) ? { imageAlt: basenameForDisplay(stripMediaUrlSuffix(imagePath)) } : {}),
-        ...(href && chatFileLink(href, project.path, project.executionMode).kind === "file" ? { imageFileHref: href } : {}),
+        ...(href && isChatFileHref(href) ? { imageFileHref: href } : {}),
         referenceable: (block.type === "image" || block.type === "video") && canReferenceMediaBlock(block),
         language: block.type === "code" ? codeBlockLanguage(block) : "",
         copied: block.type === "code" && conversation.copiedCodeBlockId === codeBlockId(message, index)
@@ -3003,6 +2997,16 @@ async function loadTools() {
         if (request.current() && sid === conversation.activeSessionId) workspace.tools = [];
       }
     }
+function applyExecutionPolicy(policy: Pick<ConfigSummary, "executionMode" | "approvalMode" | "approvalTimeoutMs">) {
+      const project = activeProject.get();
+      if (project.id !== workspace.activeProjectId) return;
+      project.executionMode = policy.executionMode;
+      if (!workspace.executionPolicyDirty) {
+        workspace.executionMode = policy.executionMode;
+        workspace.approvalMode = policy.approvalMode;
+        workspace.approvalTimeoutMs = policy.approvalTimeoutMs;
+      }
+    }
 async function loadConfigSummary() {
       const request = projectRequests.begin("loadConfigSummary");
       if (!workspace.activeProjectId) return;
@@ -3010,20 +3014,11 @@ async function loadConfigSummary() {
       const response = await fetch(`/api/config-summary?projectId=${encodeURIComponent(projectId)}`);
       if (!response.ok) return;
       const data = (await response.json()) as ConfigSummary;
-      if (!request.current()) return;
-      const preservePolicy = workspace.executionPolicyDirty || policyRevision !== executionPolicyRevision;
-      const previousPolicy = workspace.configSummary;
-      workspace.configSummary = data;
-      if (preservePolicy && previousPolicy) workspace.configSummary = { ...data, executionMode: previousPolicy.executionMode, approvalMode: previousPolicy.approvalMode, approvalTimeoutMs: previousPolicy.approvalTimeoutMs };
-      if (preservePolicy && previousPolicy) {
-        workspace.executionMode = previousPolicy.executionMode;
-      } else {
-        workspace.executionMode = data.executionMode;
-      }
-      if (!preservePolicy) {
-        workspace.approvalMode = data.approvalMode;
-        workspace.approvalTimeoutMs = data.approvalTimeoutMs;
-      }
+      if (!request.current() || projectId !== workspace.activeProjectId || policyRevision !== executionPolicyRevision) return;
+      runInAction(() => {
+        workspace.configSummary = data;
+        applyExecutionPolicy(data);
+      });
     }
 async function loadPromptFiles() {
       const request = projectRequests.begin("loadPromptFiles");
@@ -4308,7 +4303,7 @@ function resetSettingsPage() {
         agentSettingsInitialized = false; applicationSettingsInitialized = false; permissionSettingsInitialized = false;
         workspace.fileAssociations = { ...workspace.savedFileAssociations };
         workspace.executionPolicyDirty = false;
-        executionPolicyRevision++;
+        if (workspace.configSummary) applyExecutionPolicy(workspace.configSummary);
       } else if (workspace.activeSettingsPage === "modelManager") {
         modelController.invalidateConfigRequests();
         resetModelSettingsDrafts();
@@ -5391,7 +5386,7 @@ function openImageViewer(next: Omit<ImageViewerState, "naturalWidth" | "naturalH
 function openMessageImage(block: ImageMessageBlock, projectId?: string, projectPath?: string) {
       const src = messageImageSrc(block, projectId, projectPath, activeProject.get().executionMode);
       if (!src) return;
-      const file = projectId && attachmentFileReference(src, projectId, activeProject.get().executionMode);
+      const file = projectId && attachmentFileReference(src, projectId);
       if (projectId && file) { void openChatFileReference(projectId,file); return; }
       const path = mediaReferencePathForBlock(block, projectPath) || (block.source?.type === "url" ? block.source.url ?? "" : "");
       openImageViewer({
@@ -5526,13 +5521,13 @@ async function saveExecutionPolicySettings() {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
         if (projectId !== workspace.activeProjectId) return;
-        executionPolicyRevision++; workspace.executionPolicyDirty = false;
-        workspace.approvalMode = data.approvalMode;
-        workspace.approvalTimeoutMs = data.approvalTimeoutMs;
-        workspace.executionMode = data.executionMode;
-        if (workspace.configSummary) {
-          workspace.configSummary = { ...workspace.configSummary, executionMode: data.executionMode, approvalMode: data.approvalMode, approvalTimeoutMs: data.approvalTimeoutMs };
-        }
+        const policy = { executionMode: data.executionMode, approvalMode: data.approvalMode, approvalTimeoutMs: data.approvalTimeoutMs };
+        runInAction(() => {
+          executionPolicyRevision++;
+          workspace.executionPolicyDirty = false;
+          if (workspace.configSummary) Object.assign(workspace.configSummary, policy);
+          applyExecutionPolicy(policy);
+        });
         workspace.notice = "当前项目的设置已保存。";
       } catch (error) {
         if (projectId === workspace.activeProjectId) {
@@ -5544,7 +5539,7 @@ async function saveExecutionPolicySettings() {
         workspace.isSavingExecutionPolicy = false;
       }
     }
-function markExecutionPolicyDirty() { workspace.executionPolicyDirty = true; executionPolicyRevision++; }
+function markExecutionPolicyDirty() { workspace.executionPolicyDirty = true; }
 function toggleSessionContextPruning() {
       workspace.compressOldToolResults = !workspace.compressOldToolResults;
       workspace.contextPruningStats = null;

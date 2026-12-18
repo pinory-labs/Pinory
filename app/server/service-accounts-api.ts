@@ -9,6 +9,7 @@ import { accountFeatures } from '../core/platform/installation.ts';
 import { downloadAuthority } from '../core/platform/download-authority.ts';
 import { findProject } from "../core/project-store.ts";
 import { currentSecurityContext } from "../core/security/context.ts";
+import { saveLocalSources, sourceSettings } from "../core/platform/download-sources.ts";
 
 export async function handleServiceAccountsApi(
   request: IncomingMessage,
@@ -46,6 +47,21 @@ export async function handleServiceAccountsApi(
     if (!project || project.executionMode !== "host-unrestricted" || (execution && execution.projectDir !== project.path))
       throw new HttpError(403, "只有本机模式项目可以配置账号系统");
   };
+  if (path === "connection/download-sources") {
+    hostIdentity.assertAuthority(identity);
+    if (!requestProject()) throw new HttpError(403, "需要有访问权的项目");
+    if (request.method === "PUT") {
+      checkAccess();
+      const body = await readJsonBody(request);
+      checkAccess();
+      try { saveLocalSources(body.configured); }
+      catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "Invalid source policy"); }
+    } else if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
+    if (!hostIdentity.managed) checkAccess();
+    const settings = sourceSettings();
+    sendJson(response, 200, settings.managed ? { managed: true, pending: settings.pending, custom: !!settings.configured } : settings);
+    return true;
+  }
   checkAccess();
   const scope = downloadAuthority();
   const canManageDownloads = Boolean(scope);

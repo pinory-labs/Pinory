@@ -13,13 +13,12 @@ test("Linux project media uses the same relative download path as Windows", () =
 
 test("only current-project attachment URLs take part in file associations, without reinterpreting their filenames", () => {
   const path="images/Test #1%2F final.png";
-  assert.deepEqual(attachmentFileReference(attachmentImageUrl("p",path),"p","project-isolated"),{path,scope:"project"});
+  assert.deepEqual(attachmentFileReference(attachmentImageUrl("p",path),"p"),{path,scope:"project"});
   const external=attachmentImageUrl("p","C:/Pictures/test.png","native");
-  assert.equal(attachmentFileReference(external,"p","project-isolated"),undefined);
-  assert.deepEqual(attachmentFileReference(external,"p","host-unrestricted"),{path:"C:/Pictures/test.png",scope:"native"});
+  assert.deepEqual(attachmentFileReference(external,"p"),{path:"C:/Pictures/test.png",scope:"native"});
   for(const src of [attachmentImageUrl("other",path),attachmentImageUrl("p","../test.png"),"data:image/png;base64,abc",
     "https://example.test"+attachmentImageUrl("p",path),"/api/apps/preview-resource/key/test.png"])
-    assert.equal(attachmentFileReference(src,"p","host-unrestricted"),undefined);
+    assert.equal(attachmentFileReference(src,"p"),undefined);
 });
 
 test("media paths do not cross project boundaries or silently fall back to static URLs", () => {

@@ -76,11 +76,14 @@ test("declared subprocess runtimes are resolved by Pinory and exposed to the par
   writeFileSync(python, "managed Python fixture");
   writeFileSync(join(dirname(python), ".pinory-runtime.json"), JSON.stringify({ language: "python", version: "3.12.10",
     platform: process.platform, arch: process.arch, executable: process.platform === "win32" ? "python.exe" : "bin/python3" }));
-  writeFileSync(join(packageRoot, "requirements.lock"), "fixture==1.0 --hash=sha256:" + "a".repeat(64) + "\n");
+  const vendor = join(packageRoot, "vendor", `${process.platform}-${process.arch}`);
+  mkdirSync(vendor, {recursive:true});
+  writeFileSync(join(vendor, "fixture-1.0-py3-none-any.whl"), "fixture");
+  writeFileSync(join(packageRoot, "requirements.lock"), "fixture==1.0 --hash=sha256:" + createHash("sha256").update("fixture").digest("hex") + "\n");
   const calls = [];
   const run = async (executable, args) => {
     calls.push([executable, ...args]);
-    if (executable === python && args[0] === "-m" && args[1] === "venv") {
+    if (executable === python && args.includes("venv")) {
       const venv = args.at(-1);
       const bin = join(venv, process.platform === "win32" ? "Scripts" : "bin");
       mkdirSync(bin, { recursive: true });
@@ -96,7 +99,7 @@ test("declared subprocess runtimes are resolved by Pinory and exposed to the par
     environment: { language: "node", executable: process.execPath, subprocesses: {
       python: { language: "python", version: "~3.12", dependencies: { lockFiles: { default: "requirements.lock" } } }
     } },
-    command: "node", packageRoot, dataRoot, dependencyRoot: join(dataRoot, "dependencies"), layout, env: {}, run, allowDependencyInstall: true
+    command: "node", packageRoot, dataRoot, dependencyRoot: join(dataRoot, "dependencies"), layout, env: {}, run, allowDependencyInstall: true, offline: true
   });
   assert.equal(prepared.executable, process.execPath);
   assert.ok(prepared.env.PINORY_PYTHON.startsWith(toNamespacedPath(join(dataRoot, "dependencies", dependencyPlatformKey(), "python", "venv"))));
@@ -134,7 +137,7 @@ test("dependency installation reports the failing stage and preserves container 
   };
   await assert.rejects(prepareExtensionEnvironment({ environment: { language: "python", version: "~3.12",
     dependencies: { lockFiles: { default: "requirements.lock" } } }, command: "python", packageRoot, dataRoot, dependencyRoot: join(dataRoot, "dependencies"), layout,
-    env: {}, run, allowDependencyInstall: true }), error => {
+    env: {}, run, allowDependencyInstall: true, download: async () => { throw new Error("Temporary failure in name resolution"); } }), error => {
       assert.equal(error.code, "EXTENSION_DEPENDENCY_INSTALL_FAILED");
       assert.equal(error.stage, "dependency-install");
       assert.equal(error.networkRequired, true);
@@ -545,14 +548,21 @@ test("npm runs only after authorization, preserves its runtime path and keeps ou
     mkdirSync(pkg, { recursive: true }); mkdirSync(dirname(npm), { recursive: true });
     writeFileSync(executable, "fixture-node"); writeFileSync(npm, "fixture-installer");
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "staging-fixture", dependencies: { value: "1.0.0" } }));
-    writeFileSync(join(pkg, "package-lock.json"), JSON.stringify({ lockfileVersion: 3 }));
+    const digest = createHash("sha512").update("fixture").digest();
+    writeFileSync(join(pkg, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: {
+      "": {dependencies:{ value: "1.0.0" }}, "node_modules/value": {version:"1.0.0",
+        resolved:"https://registry.invalid/value.tgz", integrity:"sha512-" + digest.toString("base64")}
+    } }));
+    mkdirSync(join(pkg,"vendor","npm"), { recursive:true });
+    writeFileSync(join(pkg,"vendor","npm",digest.toString("hex") + ".tgz"),"fixture");
     let selectedInstaller, installCwd, installs = 0;
     const options = { command: "node", packageRoot: pkg, dataRoot: data, dependencyRoot: join(data, "dependencies"), layout,
       environment: { language: "node", executable, dependencies: { lockFiles: { default: "package-lock.json" } } },
       run: async (_executable, args, settings) => {
         if (args.includes("--version")) return { code: 0, stdout: "v" + runtimeVersions.node, stderr: "" };
         installs++; selectedInstaller = args[0]; installCwd = settings.cwd;
-        assert.equal(settings.env.NPM_CONFIG_CACHE, join(data, "dependencies", dependencyPlatformKey(), ".cache", "npm"));
+        assert.equal(settings.env.NPM_CONFIG_CACHE, join(data, "dependencies", dependencyPlatformKey(), "node", ".install", "npm"));
+        assert.ok(args.includes("--offline") && args.includes("--ignore-scripts"));
         assert.equal(selectedInstaller, npm); assert.equal(readFileSync(selectedInstaller, "utf8"), "fixture-installer");
         return { code: success ? 0 : 1, stdout: "", stderr: success ? "" : "installer failed" };
       } };
@@ -560,13 +570,14 @@ test("npm runs only after authorization, preserves its runtime path and keeps ou
     assert.equal(installs, 0);
     if (success) {
       const prepared = await prepareExtensionEnvironment({ ...options, allowDependencyInstall: true });
-      assert.notEqual(prepared.env.NPM_CONFIG_CACHE, join(data, "dependencies", dependencyPlatformKey(), ".cache", "npm"), "installer-only variables do not replace the business environment");
+      assert.ok(!prepared.env.NPM_CONFIG_CACHE?.includes(".install"), "installer-only variables do not replace the business environment");
       assert.ok(relative(data, prepared.dependencyModulesRoot).startsWith("dependencies"));
       await prepareExtensionEnvironment(options);
       assert.equal(installs, 1, "a ready tree never runs npm again");
     } else await assert.rejects(prepareExtensionEnvironment({ ...options, allowDependencyInstall: true }), { code: "EXTENSION_DEPENDENCY_INSTALL_FAILED" });
     assert.equal(existsSync(selectedInstaller), true, "installation never removes runtime tools");
     assert.ok(relative(data, installCwd).startsWith("dependencies"));
+    assert.equal(existsSync(dirname(installCwd)), false, "installer cache is reclaimed on success and failure");
     assert.equal(readFileSync(npm, "utf8"), "fixture-installer");
   }
 });

@@ -7,7 +7,6 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 import { uploadPreparedAttachment } from "../ui/app/attachment-upload.ts";
 import { attachmentImageUrl, chatImageUrl, resolveMediaUrl } from "../ui/app/media-url.ts";
-import { chatFileLink } from "../ui/app/chat-file-link.ts";
 import { encodePngRgba, readImageMetadataFromHeader } from "rastermill";
 import { messageDisplayBlocks, messageImageSrc, normalizeEventMessage } from "../ui/app/workspace-message-format.ts";
 import { isolatedEnvironment } from "../../tests/verification/context.mjs";
@@ -21,6 +20,7 @@ const { HttpError, sendJson } = await import("./http.ts");
 const { clearSecurityRuntime } = await import("../core/security/runtime.ts");
 const { extractMessage } = await import("../core/session-message-projection.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
+const { readProjectSecuritySettings } = await import("../core/project-store.ts");
 const { closeControlPlane } = await import("../core/control-plane/index.ts");
 after(() => { clearSecurityRuntime(); closeControlPlane(); rmSync(root, { recursive: true, force: true }); });
 
@@ -28,7 +28,7 @@ async function serve(t: test.TestContext) {
   const server = createServer((request, response) => {
     void handleAttachmentApi({ request, response,
       url: new URL(request.url!, "http://localhost"),
-      findProject: id => id === "p" ? { id, path: directory } : undefined
+      findProject: id => id === "p" ? { id, path: directory, ...readProjectSecuritySettings(directory) } : undefined
     }).catch(error => sendJson(response, error instanceof HttpError ? error.statusCode : 500, { error: String(error) }));
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -146,17 +146,20 @@ test("chat clicks inspect and open an authorized native screenshot or an isolate
   mkdirSync(join(root, "other work")); writeFileSync(outside, original);
   const inspect = (path: string, scope: "native" | "project") => fetch(origin + "/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId: "p", path, scope }));
   t.after(() => writeProjectRuntimeSettings(directory, { executionMode: "project-isolated" }));
-  for (const executionMode of ["host-unrestricted", "project-isolated"] as const) {
+  const click = (href: string) => fetch(origin + "/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId: "p", href }));
+  for (const executionMode of ["host-unrestricted", "project-isolated", "host-unrestricted"] as const) {
     writeProjectRuntimeSettings(directory, { executionMode });
     const ref = executionMode === "host-unrestricted" ? outside : "/workspace/" + name;
-    const link = chatFileLink(ref, directory, executionMode);
-    assert.ok(link.kind === "file");
-    const resolved = await inspect(link.path, link.scope);
+    const resolved = await click(ref + "#L7");
     assert.equal(resolved.status, 200, await resolved.clone().text());
+    assert.equal(resolved.headers.get("cache-control"), "no-store");
     const file = await resolved.json();
+    assert.equal(file.scope, executionMode === "host-unrestricted" ? "native" : "project");
+    assert.equal(file.fragment, "L7");
+    assert.equal(file.line, 7);
     assert.equal(file.name, name);
     assert.equal(file.mimeType, "image/png");
-    const url = attachmentImageUrl("p", file.path, link.scope);
+    const url = attachmentImageUrl("p", file.path, file.scope);
     const response = await fetch(origin + url);
     assert.equal(response.status, 200); assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(original));
     assert.equal((await inspect("missing/screenshot.png", "project")).status, 404);
@@ -165,12 +168,36 @@ test("chat clicks inspect and open an authorized native screenshot or an isolate
       assert.equal((await inspect(outside, "native")).status, 403);
       assert.equal((await inspect(outside, "project")).status, 403);
       assert.equal((await fetch(origin + attachmentImageUrl("p", outside, "native"))).status, 403);
-      for (const href of ["/tmp/chat%20picture.png", "/workspace/../tmp/chat%20picture.png"])
-        assert.equal(chatFileLink(href, directory, executionMode).kind, "outside-project");
-      assert.deepEqual(chatFileLink("/workspace/" + name + "#L7", directory, executionMode),
-        { kind: "file", scope: "project", path: name, fragment: "L7", line: 7 });
+      for (const href of [outside + "#L7", "/tmp/chat%20picture.png", "/workspace/../tmp/chat%20picture.png", "D:/output/movie.mp4"]) {
+        const denied = await click(href);
+        assert.equal(denied.status, 403);
+        assert.equal((await denied.json()).code, "outside-project");
+      }
     }
   }
+});
+
+test("chat inspection preserves site entries and decodes only Markdown references", async t => {
+  const origin = await serve(t);
+  const inspect = (params: Record<string, string>) => fetch(origin + "/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId: "p", ...params }));
+  const name = "literal%20#1.html";
+  mkdirSync(join(directory, "dist", "en"), { recursive: true });
+  const path = "dist/en/" + name;
+  writeFileSync(join(directory, path), "preview");
+  writeFileSync(join(directory, "dist/en/index.html"), "home");
+  const entry = await (await inspect({ href: "pinory-site:dist?entry=en/index.html#intro" })).json();
+  assert.equal(entry.path, "dist/en/index.html");
+  assert.equal(entry.siteEntry, "en/index.html");
+  assert.equal(entry.fragment, "intro");
+  const references: Record<string, string>[] = [{ path, scope: "project" }, { href: "dist/en/" + encodeURIComponent(name) }];
+  for (const params of references) {
+    const file = await (await inspect(params)).json();
+    assert.equal(file.path, path);
+    assert.equal(file.scope, "project");
+  }
+  const invalid: Record<string, string>[] = [{ href: "" }, { href: "https://example.org" }, { href: path, path }, { href: path, scope: "native" }];
+  for (const params of invalid)
+    assert.equal((await inspect(params)).status, 400);
 });
 
 test('old base64 upload envelopes are rejected instead of silently retained', async t => {

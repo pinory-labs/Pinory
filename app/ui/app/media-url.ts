@@ -39,7 +39,7 @@ export function attachmentImageUrl(projectId: string, path: string, scope: "proj
 
 /** Only Pinory attachment references take part in Open with. An image URL
  * from a renderer, a data URL or a remote server is not a filesystem path. */
-export function attachmentFileReference(src: string, projectId: string, mode?: ExecutionMode) {
+export function attachmentFileReference(src: string, projectId: string) {
   if (!src.startsWith("/api/attachments?")) return;
   const params = new URLSearchParams(src.slice(src.indexOf("?") + 1).split("#", 1)[0]);
   const path = params.get("path");
@@ -48,5 +48,5 @@ export function attachmentFileReference(src: string, projectId: string, mode?: E
   const absolute = /^(?:[\\/]|[a-z]:)/i.test(path);
   const scope = params.get("scope") ?? (absolute ? "native" : "project");
   if (scope === "project" && !absolute) return { path, scope } as const;
-  if (scope === "native" && absolute && mode === "host-unrestricted") return { path, scope } as const;
+  if (scope === "native" && absolute) return { path, scope } as const;
 }

@@ -40,7 +40,7 @@ import { canAccessExecutionDirectory } from "./security/directory-access.ts";
 import { createProjectPrincipal } from "./security/project-principal.ts";
 import { ExecutionRunner,type AuthorizedExecution,type ManagedExecutionProcess } from "./security/runner.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
-import { extensionDependencyMount } from "./security/sandbox/extension-data-storage.ts";
+import { ensureExtensionDependencyDirectory,extensionDependencyMount } from "./security/sandbox/extension-data-storage.ts";
 import { sandboxLayout } from "./security/sandbox/registry.ts";
 import { planRuntimeAssetMounts } from "./security/sandbox/runtime-mounts.ts";
 import { extensionSdkRoot } from "./security/sandbox/sdk-mounts.ts";
@@ -132,6 +132,13 @@ export async function createExtensionServiceWorker(options: {
   const access = planExtensionDataAccess(data, plan.backend, projectDir, plan.projectDir);
   const dependency = extensionDependencyMount(projectDir, pluginId, extensionKind, plan.backend,
     sandboxLayout(plan.backend).filesystem === "mapped");
+  // Process backends start inside this worker after its mount namespace is fixed.
+  // Expose only this extension's dependency store; the installer owns writes.
+  if (managedModule && sandboxLayout(plan.backend).filesystem === "mapped"
+    && Object.values(pluginManifest.serverApis).some(api => api.process?.environment?.dependencies)) {
+    if (!dependency.volume) ensureExtensionDependencyDirectory(projectDir, dependency.path, true);
+    plan.mounts.push(dependency.mount);
+  }
   plan.mounts.push(...access.readOnlyMounts);
   if (managedModule && existsSync(runtimeDir)) plan.mounts.push(...planRuntimeAssetMounts(runtimeDir,
     plan.backend, [{ directory: "", access: "read" }], "/pinory/shared-runtime").readOnlyMounts);

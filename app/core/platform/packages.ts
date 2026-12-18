@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, readdirSync, lstatSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createWriteStream, existsSync, readdirSync, lstatSync, readFileSync } from 'node:fs';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Readable } from 'node:stream';
@@ -31,6 +31,8 @@ import { installStorageError } from './package-space.ts';
 import { currentRequestIdentity } from '../request-identity.ts';
 import type { InstalledWorkspaceTheme } from '../../shared/workspace-presentation.ts';
 import { publicationIcon, publicationName, publicationSummary, skillPublicationMetadata, type PublishableSource } from './publishing-source.ts';
+import { uploadRelease } from './release-upload.ts';
+import { deliverySummary } from '../../../resources/extension-runtime/linux-release.ts';
 
 type SourceRef = Pick<PublishableSource, 'kind' | 'scope' | 'workspaceThemeKey'> & { extensionId: string };
 function workspaceLibrary() {
@@ -120,6 +122,16 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
   }), target: projectExecutionTarget(projectDir) };
   if (input.action === 'compatibility') return checkExecutionRequirements(executionRequirements.parse(input.requirements), projectDir);
   if (input.action === 'compatibilityBatch') return assessReleaseGroups(input.groups, projectDir);
+  if (input.action === 'measure') {
+    const source = installed(projectDir, input)[0];
+    if (!source || source.kind === 'theme') throw new Error('请选择已安装的应用、插件或技能');
+    const manifest = distributionManifest.parse({ schemaVersion: 2, id: 'publisher/package', extensionId: source.id,
+      kind: source.kind, version: input.version, entry: packageEntries[source.kind], name: publicationName(publicationDisplay(source)),
+      requirements: executionRequirements.parse(input.requirements) });
+    // The store assigns the final publisher/package identity on submission.
+    const result = await packExtension(source.path, undefined, manifest, input.signal);
+    return { measuredBytes: result.measuredBytes, delivery: deliverySummary(result.coverage, result.expandedBytes, result.dependencyBytes) };
+  }
   if (input.action === 'preview') {
     const source = installed(projectDir, input)[0];
     if (!source) throw new Error('扩展已移除，请重新选择');
@@ -127,14 +139,15 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
     if (source.workspaceThemeKey && !themeFiles) throw new Error('主题已移除，请重新选择');
     const preview = themeFiles ? { entries: themeFiles, files: themeFiles.length,
       bytes: themeFiles.reduce((total, file) => total + file.size, 0), omitted: [] }
-      : await inspectPackageFiles(source.path, input.signal);
+      : await inspectPackageFiles(source.path, input.signal, input.contents);
     const previous = source.workspaceThemeKey ? undefined : previousPublication(source.path);
     const target = projectExecutionTarget(projectDir);
     const metadata = publicationDisplay(source), iconBase64 = await publicationIcon(source);
     return { source: { id: source.id, name: publicationName(metadata), kind: source.kind, scope: source.scope, version: source.version, workspaceThemeKey: source.workspaceThemeKey,
       summary: publicationSummary(metadata.description) || undefined, iconBase64 },
       files: preview.entries.slice(0, 200).map(item => ({ name: item.name, size: item.size })), totalFiles: preview.files,
-      totalBytes: preview.bytes, excluded: preview.omitted, requirements: previous?.requirements,
+      totalBytes: preview.bytes, dependencyBytes: 'dependencyBytes' in preview ? preview.dependencyBytes : 0,
+      excluded: preview.omitted, requirements: previous?.requirements,
       versions: { pinory: target.pinoryVersion, hostApi: target.hostApiVersion }, previousPublisher: previous?.id.split('/')[0] } satisfies PackagePreview;
   }
   if (input.action !== 'publish' && input.action !== 'install') throw new Error('不支持的扩展操作');
@@ -238,16 +251,31 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
     const previous = await json('/publisher/packages/' + item.id + '/releases?version=' + encodeURIComponent(manifest.version), 'market:publish');
     if (previous.items.some((release: any) => release.manifest?.extensionId && release.manifest.extensionId !== source.id)) throw new Error('所选扩展与已发布版本的标识不一致');
     let release = previous.items.find((release: any) => release.version === manifest.version && release.status !== 'rejected');
-    if (release && release.status !== 'draft') throw new Error('此版本已提交，修改内容请使用新版本；草稿可直接重新提交');
+    if (release?.status === 'validating') throw new Error(input.locale === 'en'
+      ? 'The store is still receiving or validating this version. Refresh its status before retrying.'
+      : '商城仍在接收或校验这个版本，请刷新状态后再试。');
+    if (release && release.status !== 'draft') throw new Error(input.locale === 'en'
+      ? 'This version is already reserved. Refresh the status to see the result.'
+      : '此版本号已被使用，请刷新状态查看结果。');
     const archive = join(temporary, 'archive.zip');
     const packaged = await (async () => {
-      if (!source.workspaceThemeKey) return packExtension(source.path, archive, manifest, signal);
+      if (!source.workspaceThemeKey) return packExtension(source.path, archive, manifest, signal, input.contents);
       const theme = workspaceLibrary()?.exportTheme(source.workspaceThemeKey);
       if (!theme) throw new Error('主题已移除或资源已损坏，请重新安装');
       const { stream, ...stats } = writeWorkspaceThemeZip(theme, manifest);
       await pipeline(stream, createWriteStream(archive, { flags: 'wx', mode: 0o600 }), { signal });
       return stats;
     })();
+    const size = (await stat(archive)).size;
+    const downloadLimit = source.kind === 'theme' ? workspaceThemeZipLimit : 256 * 1024 * 1024;
+    const limit = Number.isSafeInteger(previous.maxUploadBytes) && previous.maxUploadBytes > 0
+      ? Math.min(downloadLimit, previous.maxUploadBytes) : downloadLimit;
+    if (size > limit) {
+      const mib = (bytes: number) => (bytes / 1048576).toFixed(2);
+      throw new Error(input.locale === 'en'
+        ? `The ZIP is ${mib(size)} MiB. The limit is ${mib(limit)} MiB. Try a light package or reduce other assets.`
+        : `压缩包为 ${mib(size)} MiB，超过 ${mib(limit)} MiB 的上限。可改选轻量包或精简其他资源后重试。`);
+    }
     if (!(previous.hasManifest ?? previous.items.some((release: any) => release.manifest))) {
       const icon = await publicationIcon(source);
       if (icon) await json('/publisher/packages/' + item.id + '/media', 'market:publish', { kind: 'logo', contentBase64: icon, ifMissing: true });
@@ -262,11 +290,10 @@ export async function manageServicePackage(projectDir: string, input: PackageOpe
       release = await json(path, 'market:publish', { version: manifest.version, notes });
     }
     const boundary = 'pinory-' + createHash('sha256').update(temporary).digest('hex');
-    async function* multipart() { yield Buffer.from('--' + boundary + '\r\nContent-Disposition: form-data; name="archive"; filename="package.zip"\r\nContent-Type: application/zip\r\n\r\n'); yield* createReadStream(archive); yield Buffer.from('\r\n--' + boundary + '--\r\n'); }
-    const response = await open('/publisher/releases/' + release.id + '/archive', 'market:publish', { method: 'POST', headers: { 'content-type': 'multipart/form-data; boundary=' + boundary },
-      body: Readable.from(multipart()) as any, duplex: 'half' } as RequestInit);
-    const submitted = await readServiceJson(response); if (!response.ok) throw new Error(submitted.error?.message ?? '上传失败，草稿保留在发布中心');
-    return { ...submitted, ...packaged, packageId: item.id };
+    const submitted = await uploadRelease(archive, size, boundary, input.locale, signal, init =>
+      open('/publisher/releases/' + release.id + '/archive', 'market:publish', init));
+    return { ...submitted, packageId: item.id, archiveBytes: size, maxUploadBytes: limit,
+      files: packaged.files, expandedBytes: packaged.expandedBytes };
   } catch (error) {
     if (input.action === 'install') throw installStorageError(error, input.locale) ?? error;
     throw error;

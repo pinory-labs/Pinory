@@ -35,7 +35,7 @@ export async function handleMarket({ body, signal, context }: ExtensionServerApi
     withStatus: true, refresh: body.refresh === true, awaitDelegations: body.awaitDelegations === true,
     retryDelegations: body.retryDelegations === true,
   }));
-  if (['installed', 'compatibility', 'preview', 'install', 'publish'].includes(String(body.action)))
+  if (['installed', 'compatibility', 'preview', 'measure', 'install', 'publish'].includes(String(body.action)))
     return context.pinory.services.packages({ ...body, signal } as any);
   if (typeof body.sourceId !== 'string') throw new Error('请选择商城');
   const sourceId = body.sourceId;

@@ -16,6 +16,7 @@ import { HostControlAgent } from "./host-control.ts";
 import { assignedAccess } from "./delivery.ts";
 import { storageReportTotals } from "../control-plane/project-storage-reports.ts";
 import { BotHostPolicy } from "../bots/host-policy.ts";
+import { forgetHostSources, receiveHostSources } from "./download-sources.ts";
 import { managedBotDrain,removeManagedBots } from '../bots/host-release.ts';
 import { pathKey } from "../path-utils.ts";
 import { projectComputeLimit, setProjectComputeLimit } from "../control-plane/project-compute-limits.ts";
@@ -608,6 +609,7 @@ export class HostConnection {
     plane.database.transaction(()=>{
       removeManagedBots(plane.database.sql,plane.identity.ownerId);
       plane.database.sql.exec("DELETE FROM platform_host_connection");
+      forgetHostSources();
       plane.identity.revokeSessions();
       serviceAccounts().clearManagedAccounts();
     });
@@ -674,6 +676,10 @@ export class HostConnection {
     }
     if (!signal.aborted && result && typeof result === "object" && "release" in result && result.release === false) {
       const previous = this.botHostingStatus(connection);
+      if ("downloadSources" in result) {
+        try { receiveHostSources(connection, result.downloadSources); }
+        catch { console.warn("Invalid host download source policy; retaining the last confirmed policy"); }
+      }
       const addressChanged = this.receiveAddress(connection, "baseUrl" in result ? result.baseUrl : undefined);
       if ("botHostingEnabled" in result && typeof result.botHostingEnabled === "boolean") {
         this.botHosting = { connection, status: result.botHostingEnabled ? "approved" : "unapproved", checkedAt: Date.now() };

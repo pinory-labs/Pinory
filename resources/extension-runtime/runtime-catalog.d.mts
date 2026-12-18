@@ -22,4 +22,4 @@ export function installRuntimeComponent(options: { id: string; version: string; 
   layout: RuntimeLayout; env?: NodeJS.ProcessEnv;
   onProgress?: (progress: { received: number; total?: number }) => void;
   run?: (executable: string, args: string[], options?: { env?: NodeJS.ProcessEnv; timeoutMs?: number }) => Promise<RuntimeCommandResult>;
-  download?: typeof fetch }): Promise<RuntimeInstallation>;
+  policy?: import("./download-sources.mjs").SourcePolicy | null; download?: typeof fetch }): Promise<RuntimeInstallation>;

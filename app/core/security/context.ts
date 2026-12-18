@@ -20,6 +20,8 @@ export type SecurityExecutionContext = {
   browserProviderId?: string;
   /** Host-owned, request-local ceiling, including nested tool calls. */
   agentToolNames?: readonly string[];
+  /** Request-local selection, only used by the governed image tool. */
+  appImageModel?: string;
   collaborationTaskId?: string;
   collaborationBranchId?: string;
   /** Host-owned project task lease propagated through nested extension calls. */

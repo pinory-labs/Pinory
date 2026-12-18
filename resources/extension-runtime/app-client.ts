@@ -272,6 +272,10 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     async dirty(value: boolean, options?: AppCallOptions) { modelContext.dirty = value; const snapshot = json(modelContext); return runAppCall(ready, request => app.updateModelContext({ structuredContent: snapshot }, request), options, lifetime.signal); },
     async compose(text: string, options?: AppCallOptions) { return runAppCall(ready, request => app.callServerTool({ name: "pinory.view.compose", arguments: {text} }, request), options, lifetime.signal); },
     async ask(text: string, options?: AppCallOptions) { return await runAppCall(ready, request => app.sendMessage({ role: "user", content: [{ type: "text", text }] }, request), options, lifetime.signal) as AgentReceipt; },
+    async listProjectModels(options?: AppCallOptions) {
+      type Choice = { provider: string; modelId: string };
+      return call<{ models: (Choice & { label: string })[]; defaultModel: Choice | null; imageModel: string | null; imageModels: (Choice & { label: string })[] }>("pinory.models.list", {}, options);
+    },
     async startAgent(text: string, options: AgentRequestOptions = {}, callOptions?: AppCallOptions): Promise<AgentWork> {
       return call<AgentWork>("pinory.agent.start", { ...options, session: options.session ?? { mode: "app", key: "default" }, text }, callOptions);
     },

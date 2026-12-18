@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test, { after } from "node:test";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentResourceOperation } from "./agent-resource-management.ts";
 
@@ -165,6 +165,34 @@ test("global install uses the same transaction only when the Agent can access ou
 
 
 function basenameSafe(path: string) { return path.split(/[\\/]/).at(-1)!.toLowerCase(); }
+
+test("delivery exports keep built assets, select only the requested target and validate offline without the author environment", async t => {
+  const f = fixture(t, "skill");
+  writeProjectRuntimeSettings(f.projectDir, { executionMode: "host-unrestricted" });
+  const { createHash } = await import("node:crypto");
+  const packageFile = join(f.sourcePath, "vendor/linux-x64/demo-1.0-py3-none-any.whl");
+  mkdirSync(dirname(packageFile), { recursive: true });
+  writeFileSync(packageFile, "fixture");
+  writeFileSync(join(f.sourcePath, "asset.wasm"), "compiled");
+  writeFileSync(join(f.sourcePath, "main.py"), "print(1)");
+  writeFileSync(join(f.sourcePath, "pinory.runtime.json"), JSON.stringify({ version: 1, scripts: {
+    "main.py": { language: "python", version: "3.12.15", dependencies: { lockFiles: { default: "production.lock" } } }
+  } }));
+  writeFileSync(join(f.sourcePath, "production.lock"), `demo==1.0 --hash=sha256:${createHash("sha256").update("fixture").digest("hex")}`);
+  const args = { action: "export", kind: "skill", sourcePath: f.sourcePath, target: "linux-x64" } as const;
+  const light = await f.run({ ...args, destination: "light" });
+  assert.deepEqual(light.missing, ["demo==1.0"]);
+  assert.equal(light.dependencyBytes, 0);
+  assert.equal(readFileSync(join(light.sourcePath, "asset.wasm"), "utf8"), "compiled");
+  const bundled = await f.run({ ...args, destination: "offline", contents: "bundled" });
+  assert.deepEqual(bundled.missing, []);
+  assert.equal(bundled.dependencyBytes, 7);
+  assert.equal(readFileSync(packageFile, "utf8"), "fixture");
+  writeFileSync(packageFile, "damaged");
+  await assert.rejects(f.run({ ...args, destination: "failed", contents: "bundled" }), /SHA-256/);
+  assert.equal(existsSync(join(f.projectDir, "failed")), false);
+  await assert.rejects(f.run({ ...args, destination: "light" }), /已存在/);
+});
 
 test("maintenance tool has one stable schema and performs no discovery during registration", () => {
   const tools: unknown[] = [];

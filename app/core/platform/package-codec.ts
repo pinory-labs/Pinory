@@ -1,11 +1,11 @@
 import { createWriteStream, constants } from 'node:fs';
 import { lstat, readdir, mkdir, open, realpath, readFile } from 'node:fs/promises';
 import { join, dirname, relative, isAbsolute } from 'node:path';
-import { Transform, type Readable } from 'node:stream';
+import { Transform, Writable, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { validateLinuxRelease } from '../../../resources/extension-runtime/linux-release.ts';
+import { dependencyArchive, validateReleaseDependencies, type DependencyManifest } from '../../../resources/extension-runtime/linux-release.ts';
 import { packageInstallDirectory } from '../../../resources/extension-runtime/dependency-layout.mjs';
 import yauzl from 'yauzl';
 import { ZipFile } from 'yazl';
@@ -13,13 +13,13 @@ import { distributionManifest, safeArchivePath, validateDistributionEntry, type 
 
 // The extension's own runtime/ contains program entries. Host interpreters
 // live outside the registered package root and are never enumerated here.
-const excluded = /(^|\/)(node_modules|\.git|\.pi|\.venv|venv|data|userdata|\.cache)(\/|$)|(^|\/)(\.npmrc|\.env(?:\..*)?|.*\.(pem|key)|id_rsa|id_ed25519|pinory-package\.json|\.pinory-origin\.json)$/i;
+const excluded = /(^|\/)(node_modules|\.git|\.pi|\.venv|venv|data|userdata|\.cache|__pycache__|\.pinory-installed)(\/|$)|(^|\/)(\.npmrc|\.env(?:\..*)?|.*\.(pem|key|pyc)|id_rsa|id_ed25519|pinory-package\.json|\.pinory-origin\.json)$/i;
 
 export function isPrivatePackagePath(name: string): boolean {
   return name === ".pinory-display.json" || name.split("/", 1)[0]?.toLowerCase() === packageInstallDirectory || excluded.test(name);
 }
 
-async function validateReleaseDirectory(root: string, manifest: DistributionManifest, names: Set<string>, signal?: AbortSignal) {
+export async function validateReleaseDirectory(root: string, manifest: DependencyManifest, names: Set<string>, signal?: AbortSignal, onlyTarget?: string) {
   const physical = await realpath(root);
   const read = async (name: string) => {
     signal?.throwIfAborted();
@@ -28,7 +28,7 @@ async function validateReleaseDirectory(root: string, manifest: DistributionMani
     if (isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) throw new Error('依赖文件越界');
     return open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   };
-  await validateLinuxRelease(manifest, { names, async text(name) {
+  return validateReleaseDependencies(manifest, { names, async text(name) {
     const file = await read(name);
     try { if ((await file.stat()).size > 4 * 1024 * 1024) throw new Error('扩展锁文件过大'); return await file.readFile('utf8'); }
     finally { await file.close(); }
@@ -36,11 +36,12 @@ async function validateReleaseDirectory(root: string, manifest: DistributionMani
     const file = await read(name), hash = createHash(algorithm);
     try { for await (const chunk of file.createReadStream({ autoClose: false, signal })) hash.update(chunk); return hash.digest('hex'); }
     finally { await file.close(); }
-  } });
+  } }, onlyTarget);
 }
 
-export async function inspectPackageFiles(root: string, signal?: AbortSignal) {
-  let files = 0, bytes = 0;
+export type PackageContents = 'light' | 'bundled';
+export async function inspectPackageFiles(root: string, signal?: AbortSignal, contents: PackageContents = 'bundled', purpose: 'store' | 'local' = 'store') {
+  let files = 0, bytes = 0, dependencyBytes = 0;
   const omitted: string[] = [];
   const entries: { path: string; name: string; mode: number; dev: number; ino: number; size: number }[] = [];
   const rootPath = await realpath(root);
@@ -51,24 +52,33 @@ export async function inspectPackageFiles(root: string, signal?: AbortSignal) {
       if (!safeArchivePath(local)) throw new Error('发布目录包含不安全路径：' + local);
       const stat = await lstat(path); if (stat.isSymbolicLink() || !stat.isDirectory() && !stat.isFile()) throw new Error('发布包不能包含链接或特殊文件：' + local);
       if (stat.isDirectory()) await walk(path);
-      else { if (++files > 20000 || stat.size > 128 * 1024 * 1024 || (bytes += stat.size) > 512 * 1024 * 1024) throw new Error('发布目录过大'); entries.push({ path, name: local, mode: stat.mode & 0o111 ? 0o100755 : 0o100644, dev: stat.dev, ino: stat.ino, size: stat.size }); }
+      else {
+        if (dependencyArchive(local)) {
+          dependencyBytes += stat.size;
+          if (contents === 'light') continue;
+        }
+        bytes += stat.size;
+        if (++files > (purpose === 'store' ? 19999 : 100000)) throw new Error('Too many files in the package directory');
+        if (purpose === 'store' && (stat.size > 128 * 1024 * 1024 || bytes > 512 * 1024 * 1024)) throw new Error('发布目录过大');
+        entries.push({ path, name: local, mode: stat.mode & 0o111 ? 0o100755 : 0o100644, dev: stat.dev, ino: stat.ino, size: stat.size });
+      }
     }
   };
   await walk(root);
-  return { entries, rootPath, files, bytes, omitted };
+  return { entries, rootPath, files, bytes, omitted, dependencyBytes };
 }
 
 /** The caller resolves a registered installation; never accept an arbitrary folder from App code. */
-export async function packExtension(root: string, destination: string, manifest: DistributionManifest, signal?: AbortSignal) {
+export async function packExtension(root: string, destination: string | undefined, manifest: DistributionManifest, signal?: AbortSignal, contents: PackageContents = 'bundled') {
   manifest = distributionManifest.parse(manifest);
-  const { entries, rootPath, files, bytes } = await inspectPackageFiles(root, signal);
+  const { entries, rootPath, files, bytes, dependencyBytes } = await inspectPackageFiles(root, signal, contents);
   const zip = new ZipFile();
   zip.on('error', error => (zip.outputStream as Readable).destroy(error));
   if (!entries.some(e => e.name === manifest.entry)) throw new Error('发布入口不在成品目录，请先完成构建');
   if (entries.find(e => e.name === manifest.entry)!.size > 1024 * 1024) throw new Error('扩展运行清单过大');
   const contract = validateDistributionEntry(manifest, await readFile(join(root, manifest.entry), 'utf8'));
   if (contract === 'workspace-theme') throw new Error('请从工作区主题库发布此主题');
-  await validateReleaseDirectory(root, manifest, new Set(entries.map(entry => entry.name)), signal);
+  const coverage = await validateReleaseDirectory(root, manifest, new Set(entries.map(entry => entry.name)), signal);
   zip.addBuffer(Buffer.from(JSON.stringify(manifest)), 'pinory-package.json', { mtime: new Date('2000-01-01'), mode: 0o100644 });
   for (const entry of entries) zip.addReadStreamLazy(entry.name, { mtime: new Date('2000-01-01'), mode: entry.mode, size: entry.size }, callback => {
     void (async () => {
@@ -83,8 +93,13 @@ export async function packExtension(root: string, destination: string, manifest:
     })().then(stream => callback(null, stream), error => callback(error, undefined!));
   });
   zip.end();
-  await pipeline(zip.outputStream, createWriteStream(destination, { flags: 'wx', mode: 0o600 }), { signal });
-  return { files: files + 1, expandedBytes: bytes };
+  let measured = 0;
+  const output = destination === undefined
+    ? new Writable({ write(chunk, _encoding, done) { measured += chunk.length; done(); } })
+    : createWriteStream(destination, { flags: 'wx', mode: 0o600 });
+  await pipeline(zip.outputStream, output, { signal });
+  return { files: files + 1, expandedBytes: bytes, dependencyBytes: contents === 'light' ? 0 : dependencyBytes, coverage,
+    ...(destination === undefined ? { measuredBytes: measured } : {}) };
 }
 
 /** No links, special files, case collisions, CRC errors, zip bombs or writes outside fresh staging. */

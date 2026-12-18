@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
-import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,6 +130,10 @@ test("real Agent creates the exact blank target, accepts a live unpersisted targ
   getSecurityRuntime(projectDir).broker.addGrant({ effect: "allow", scope: "project", projectId: projectDir, principalId: "*", capability: "net.connect", resourceKind: "network", resourcePattern: "*" });
   const own = { ...owner, projectDir }, sessionId = randomUUID();
   try {
+    const modelPath = join(process.env.PINORY_HOME!, ".pi/models.json");
+    const config = JSON.parse(readFileSync(modelPath, "utf8"));
+    config.providers.fixture.models.push({ ...config.providers.fixture.models[0], id: "editor" });
+    writeFileSync(modelPath, JSON.stringify(config));
     const options = { ...own, sessionId, createSession: true, text: "first app message", context: { draft: "original" } };
     const work = startExtensionWork(options); options.text = "mutated"; options.sessionId = randomUUID(); options.context.draft = "changed";
     assert.equal(work.sessionId, sessionId);
@@ -137,6 +141,18 @@ test("real Agent creates the exact blank target, accepts a live unpersisted targ
     assert.equal(getRpcSession(sessionId)?.sessionId, sessionId); assert.ok(existsSync((await resolveSessionPath(sessionId, projectDir))!));
     const userMessages = JSON.stringify(provider.requests.at(-1)?.messages.filter(message => message.role === "user"));
     assert.match(userMessages, /first app message/); assert.doesNotMatch(userMessages, /mutated|changed/);
+    const appSession = { mode: "app" as const, key: "image-document" };
+    const model = { provider: "fixture", modelId: "editor" };
+    const appWork = startExtensionWork({ ...own, session: appSession, model, text: "edit document" });
+    model.modelId = "fixture";
+    const edited = await settled(projectDir, appWork.id);
+    assert.equal(edited.status, "completed", edited.error);
+    assert.equal((provider.requests.at(-1) as { model?: string }).model, "editor");
+    assert.equal(getRpcSession(sessionId)?.inner.model?.id, "fixture");
+    assert.throws(() => startExtensionWork({ ...own, session: { mode: "existing", id: sessionId }, model, text: "other" }), /Invalid app model/);
+    const count = provider.requests.length;
+    const missing = await settled(projectDir, startExtensionWork({ ...own, session: appSession, model: { provider: "fixture", modelId: "removed" }, text: "missing" }).id);
+    assert.equal(missing.status, "failed"); assert.equal(provider.requests.length, count);
     const blankId = randomUUID();
     await startRpcSession(blankId, "", projectDir, [], { newSessionId: blankId });
     assert.equal(await resolveSessionPath(blankId, projectDir), null);

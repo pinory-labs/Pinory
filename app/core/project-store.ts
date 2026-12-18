@@ -96,7 +96,7 @@ export function writeProjectSecuritySettings(
   return next;
 }
 
-export function findProject(projectId: string): UiProject | undefined {
+export function findProject(projectId: string): (UiProject & ProjectSecuritySettings) | undefined {
   const project = controlPlane().projects.find(projectId); return project && visibleProject(project) ? project : undefined;
 }
 

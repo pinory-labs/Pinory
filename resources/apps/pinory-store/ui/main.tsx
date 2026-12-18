@@ -20,7 +20,8 @@ const client = createAppClient({ name: 'pinory-store', init: updateHost, changed
 // App documents have opaque origins. Keep view preferences within this live
 // document instead of relying on browser storage that the sandbox forbids.
 const viewPreferences = new Map<string, { query?: string; kind?: string; source?: string }>();
-type Release = { id: string; version: string; notes: string; size_bytes: number; manifest: DistributionManifest; compatibility?: Compatibility; compatibleCoreVersions?: string[] };
+import { DeliveryDetails, type Delivery } from './DeliveryDetails.tsx';
+type Release = { id: string; version: string; notes: string; size_bytes: number; manifest: DistributionManifest; delivery?: Delivery; compatibility?: Compatibility; compatibleCoreVersions?: string[] };
 type Item = { id: string; name: string; summary: string; description?: string; kind: string; publisher: string; version: string; license_mode: string; account_issuer?: string; logo_id?: string; manifest: DistributionManifest; compatibility?: Compatibility; releases?: Release[]; media?: ProductImage[] };
 type Installed = { id: string; kind: string; scope: string; version?: string; origin?: { marketUrl: string; packageId: string } };
 const kinds = ['app', 'plugin', 'skill', 'theme', 'bot'] as const;
@@ -178,6 +179,7 @@ function Catalog({ context }: { context: AppHostContext }) {
           const preflight = release.compatibility?.archivePreflight === true;
           return <section key={release.id}><div className="row"><h3>{release.version}</h3><span className="identity">{Math.ceil(release.size_bytes / 1024)} KB{local && ' · ' + text('installedVersion', { version: local.version ?? text('localVersion') })}</span></div><p>{release.notes}</p>
             <p className="identity">{requirementsLabel(release.manifest.requirements, text)}</p>
+            {!theme && (release.delivery ? <DeliveryDetails delivery={release.delivery}/> : <small>{text('unverifiedDelivery')}</small>)}
             {release.compatibleCoreVersions?.length ? <p className="identity">{text('compatibleHosts', { versions: release.compatibleCoreVersions.join(', ') })}</p> : null}
             {release.compatibility?.deviceChecks && <p className="identity">{text('deviceChecks', { capabilities: release.compatibility.deviceChecks.join(reasonSeparator) })}</p>}
             {release.compatibility?.status !== 'compatible' && <p className="error">{release.compatibility?.reasons?.join(reasonSeparator)}</p>}

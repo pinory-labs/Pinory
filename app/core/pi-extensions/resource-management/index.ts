@@ -10,7 +10,12 @@ export default function resourceManagement(pi: ExtensionAPI) {
       kind: Type.Optional(Type.Union([Type.Literal("app"), Type.Literal("plugin"), Type.Literal("skill")])),
       scope: Type.Optional(Type.Union([Type.Literal("project"), Type.Literal("global")])),
       sourcePath: Type.Optional(Type.String()), installedPath: Type.Optional(Type.String()),
-      destination: Type.Optional(Type.String()), overwrite: Type.Optional(Type.Boolean())
+      destination: Type.Optional(Type.String()), overwrite: Type.Optional(Type.Boolean()),
+      contents: Type.Optional(Type.Union([Type.Literal("light"), Type.Literal("bundled")], {
+        description: "Export a finished sourcePath directory to a new destination. Default light for publication. Use bundled only on explicit request; it fetches missing locked archives. Use installedPath alone for an editable copy."
+      })),
+      target: Type.Optional(Type.String({ description: "Delivery target for export from sourcePath, e.g. linux-x64 or win32-arm64. Defaults to the actual project runner." })),
+      offline: Type.Optional(Type.Boolean({ description: "For preview/install: require complete local dependencies and preinstalled runtimes. Never download missing files." }))
     }),
     async execute(_id, args, signal, _update, context) {
       const { manageAgentResource } = await import("../../agent-resource-management.ts");

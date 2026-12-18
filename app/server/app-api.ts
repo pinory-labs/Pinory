@@ -29,6 +29,7 @@ export async function handleAppApi(options: {
   request: IncomingMessage; response: ServerResponse; url: URL;
   findProject: (id: string) => { id: string; path: string } | undefined;
   readBody: (request: IncomingMessage) => Promise<Record<string, unknown>>;
+  readAvailableModels?: (projectDir: string) => Promise<{ modelList: { id: string; name: string; provider: string }[]; defaultModel: { provider: string; modelId: string } | null }>;
   onAppStopping?: (change: AppPackageChange) => Promise<void>;
   onAppsChanged?: (change?: AppPackageChange) => Promise<void>;
   onResourcesChanged?: (project: { id: string; path: string }) => Promise<void>;
@@ -374,6 +375,19 @@ export async function handleAppApi(options: {
     } else if (url.pathname === "/api/apps/agent") {
       const connection = getAppConnection(token);
       const caller=currentRequestIdentity();
+      if (body.listProjectModels === true) {
+        if (caller?.access?.delivery) throw new HttpError(403, "Model selection unavailable");
+        if (!options.readAvailableModels) throw new HttpError(503, "Project models unavailable");
+        const { modelList, defaultModel } = await options.readAvailableModels(connection.projectDir);
+        const { readModelsConfig } = await import("../core/model-config.ts");
+        const images = readModelsConfig(connection.projectDir).capabilityModels.imageGeneration;
+        // Only public identifiers and labels cross the app boundary.
+        json(200, { models: modelList.map(({ provider, id, name }) => ({ provider, modelId: id, label: name || id })),
+          defaultModel, imageModel: images.defaultModel || null,
+          imageModels: images.models.map(({ provider, id, name }) => ({ provider: provider || "custom", modelId: id, label: name || id })) });
+        return true;
+      }
+      if (caller?.access?.delivery && (body.model !== undefined || body.imageModel !== undefined)) throw new HttpError(403, "Model selection unavailable");
       if(caller?.access?.delivery && (body.capture===true ||
         (typeof body.originId!=="string" && typeof body.requestId!=="string" && body.release!==true))){
         body.session={mode:"app",key:`app:${caller.userId}:${connection.view.definition.id}`};
@@ -381,7 +395,7 @@ export async function handleAppApi(options: {
         body.tools=false;
       }
       const owner = { projectDir: connection.projectDir, extensionKind: "app" as const, extensionId: connection.packageId, instanceId: connection.id };
-      const agentOptions = { agentId: body.agentId as string | undefined, session: body.session as import("../../resources/extension-runtime/agent-contract.ts").AgentSessionTarget | undefined,
+      const agentOptions = { imageModel: body.imageModel as string | undefined, model: body.model as import("../../resources/extension-runtime/agent-contract.ts").AgentRequestOptions["model"], agentId: body.agentId as string | undefined, session: body.session as import("../../resources/extension-runtime/agent-contract.ts").AgentSessionTarget | undefined,
         output: body.output as "full" | "text" | "final" | undefined, tools: body.tools as false | string[] | undefined };
       if (body.capture === true) {
         json(200, captureExtensionOrigin({ ...owner, ...agentOptions, sessionId: body.sessionId as string | undefined, createSession: body.createSession as boolean | undefined, context: body.context === undefined ? connection.context : body.context }));

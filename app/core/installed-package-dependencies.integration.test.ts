@@ -13,6 +13,7 @@ import { packageInstallDirectory } from "../../resources/extension-runtime/depen
 
 const testHome = mkdtempSync(join(tmpdir(), "pinory-install-test-home-"));
 process.env.PINORY_HOME = testHome;
+const { extensionDependencyPath } = await import("./security/sandbox/extension-data-storage.ts");
 const { importManagedResource, setExtensionLifecycleCoordinator } = await import("./extension-lifecycle-coordinator.ts");
 const { writeProjectRuntimeSettings } = await import("./project-settings.ts");
 const { flushSecurityAuditLogs } = await import("./security/audit.ts");
@@ -20,7 +21,7 @@ const { closeControlPlane } = await import("./control-plane/index.ts");
 const { projectRoot, runtimeDir } = await import("./paths.ts");
 after(async () => { await flushSecurityAuditLogs(); closeControlPlane(); rmSync(testHome, { recursive: true, force: true, maxRetries: 8 }); });
 
-for (const language of ["node", "python"] as const) test(`native install and rollback keep the locked ${language} artifact with the package`, async t => {
+for (const language of ["node", "python"] as const) test(`native installs keep the locked ${language} artifact private to each project`, async t => {
   const runtime = resolveRuntimeInstallation(runtimeDir, language, process.platform, process.arch);
   if (!runtime) return t.skip(`No managed ${language} for this test platform`);
   const root = mkdtempSync(join(tmpdir(), "pinory-install-owner-"));
@@ -29,7 +30,7 @@ for (const language of ["node", "python"] as const) test(`native install and rol
   for (const dir of [sourcePath, projectDir]) mkdirSync(dir);
   writeProjectRuntimeSettings(projectDir, { executionMode: "host-unrestricted", approvalMode: "trusted" });
   const kind = language === "node" ? "app" : "skill";
-  const options = { projectDir, sourcePath, kind, scope: kind === "app" ? "global" : "project", overwrite: true } as const;
+  const options = { projectDir, sourcePath, kind, scope: kind === "app" ? "global" : "project", overwrite: true, offline: true } as const;
   const lock = language === "node" ? "package-lock.json" : "requirements.txt";
   const script = language === "node" ? "demo.mjs" : "demo.py";
   const environment = { language, dependencies: { lockFiles: { default: lock } } };
@@ -78,22 +79,27 @@ for (const language of ["node", "python"] as const) test(`native install and rol
   }
   setExtensionLifecycleCoordinator({ async stop() {}, async refresh() {}, async restore() {}, async refreshResourceCatalog() {} });
   const { preview: { targetPath } } = await importManagedResource(options);
-  const store = join(targetPath, packageInstallDirectory), before = statSync(store).mtimeMs;
-  assert.ok(!existsSync(join(store, "forged")));
-  const runFromAnotherProject = async () => {
-    const dependencyRoot = join(root, "unrelated-project", ".pi/dependencies/fixture");
+  const store = extensionDependencyPath(projectDir,id,kind), before = statSync(store).mtimeMs;
+  assert.ok(!existsSync(join(targetPath, packageInstallDirectory)));
+  const runFromProject = async (dependencyRoot: string, install = false) => {
     const plan = await prepareExtensionEnvironment({ command: language, environment, packageRoot: targetPath,
-      dependencyRoot, args: [join(targetPath, script)], layout: resolveRuntimeLayout(projectRoot), allowDependencyMutation: false });
+      dependencyRoot, args: [join(targetPath, script)], layout: resolveRuntimeLayout(projectRoot), allowDependencyMutation: install,
+      allowDependencyInstall: install, download: async () => { throw new Error("Unexpected download"); } });
     const bodyPath = language === "node" ? plan.cwd : plan.executable;
-    assert.ok(!relative(resolve(store), resolve(bodyPath)).startsWith(".."), bodyPath);
+    assert.ok(!relative(resolve(dependencyRoot), resolve(bodyPath)).startsWith(".."), bodyPath);
     const ran = spawnSync(plan.executable, plan.args, { cwd: plan.cwd, env: plan.env, encoding: "utf8" });
     assert.equal(ran.status, 0, ran.stderr); assert.equal(ran.stdout.trim(), "1000");
-    assert.equal(existsSync(dependencyRoot), false);
+    assert.ok(!readdirSync(dependencyRoot,{recursive:true}).some(name=>String(name).split(/[\\/]/).includes(".install")));
   };
-  await runFromAnotherProject();
+  await runFromProject(store);
+  const second = extensionDependencyPath(join(root, "unrelated-project"),id,kind);
+  await assert.rejects(runFromProject(second), /not prepared/);
+  await runFromProject(second,true);
   assert.equal(statSync(store).mtimeMs, before);
   corrupt();
-  await assert.rejects(importManagedResource(options), /dependency|依赖|hash|integrity/i);
+  await assert.rejects(importManagedResource(options), /SHA-(256|512)/i);
+  await assert.rejects(prepareExtensionEnvironment({ command:language, environment, packageRoot:sourcePath,
+    dependencyRoot:join(root,"broken"),layout:resolveRuntimeLayout(projectRoot),allowDependencyInstall:true }), /hash|integrity/i);
   assert.equal(readdirSync(dirname(targetPath)).filter(name => name.includes(".backup-")).length, 0);
-  await runFromAnotherProject();
+  await runFromProject(store);
 });

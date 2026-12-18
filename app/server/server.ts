@@ -1003,7 +1003,9 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
         sourcePath: readString(body, "sourcePath"),
         projectDir: project.path
       });
-      sendJson(response, 200, { preview });
+      const offline = readOptionalBoolean(body, "offline")
+        ? await (await import("../core/offline-import.ts")).offlineImportReport(project.path, preview) : undefined;
+      sendJson(response, 200, { preview, offline });
     } catch (error) {
       if (!(error instanceof ResourceImportValidationError)) throw error;
       if (error.cause) console.warn("Resource import preview validation failed", error.cause);
@@ -1027,6 +1029,7 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
     };
     const applied = await importManagedResource({
       ...importOptions,
+      offline: readOptionalBoolean(body, "offline") ?? false,
       overwrite: readOptionalBoolean(body, "overwrite") ?? false
     });
     sendJson(response, 200, {
@@ -1570,7 +1573,7 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
     return;
   }
 
-  if (await handleAppApi({ request, response, url, findProject, readBody: readJsonBody,
+  if (await handleAppApi({ request, response, url, findProject, readBody: readJsonBody, readAvailableModels,
     onAppStopping: async change => {
       if (change.backgroundOnly) return;
       await stopExtensionResourcesForMutation(change.projectDir, change.scope, change.packageId, change.path, "app");

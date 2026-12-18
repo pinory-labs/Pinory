@@ -31,7 +31,7 @@ Settings open within the workspace. Closing a settings page returns you to the c
 3. Choose [data scopes](plugin-data-scopes.md), request the [permissions](security.md) your operations require, and register [background work](extension-background.md) if it must continue after the page closes.
 4. Connect a [backend and Host API](extension-backends.md), declare [runtime requirements](runtime-environments.md), and expose [MCP](mcp.md) when needed. For native Pi extensions read the [Pi runtime contract](pi-runtime.md) and [capability loading](capability-loading.md).
 
-Ship an independent package with its dependencies. Never import Pinory source files from an installed extension. A project installation is visible only in that project. See [offline dependency requirements](marketplace-offline-dependencies.md). The shared [Host API v1 OpenAPI document](schemas/host-api-v1.openapi.json) describes calls **from** a backend **to** the host; it is not an inventory of host administration endpoints.
+Agents preparing a marketplace release should build a **light package** unless explicitly asked to include dependencies. See [publishing and offline delivery](marketplace-offline-dependencies.md). Never import Pinory source files from an installed extension. A project installation is visible only in that project. The shared [Host API v1 OpenAPI document](schemas/host-api-v1.openapi.json) describes calls **from** a backend **to** the host; it is not an inventory of host administration endpoints.
 
 | Working example | What to try |
 | --- | --- |

@@ -4,69 +4,61 @@ import { readAppManifest } from "./apps/manifest.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
 import { readSkillScriptEnvironments } from "./skill-runtime.ts";
 import { markExtensionPackage } from "./extension-code.ts";
-import { authorizeExecutionAsync, previewExecution, type ExecutionRequest } from "./execution-policy.ts";
+import { authorizeExecutionAsync } from "./execution-policy.ts";
 import { currentSecurityContext } from "./security/context.ts";
-import { readProjectRuntimeSettings } from "./project-settings.ts";
-import { nativeWorkerDependencyEnvironment, prepareExtensionCommand } from "./extension-environment.ts";
+import { projectExecutionTarget, resolveProjectExecutionTarget } from "./platform/execution.ts";
+import { nodeExtensionEnvironment, prepareExtensionCommand } from "./extension-environment.ts";
 import type { ResourceImportPreview } from "./resource-import.ts";
 import type { RuntimeEnvironmentDeclaration } from "../../resources/extension-runtime/runtime-manager.mjs";
-import { resolveRuntimeInstallation } from "../../resources/extension-runtime/runtime-environment.mjs";
-import { runtimeDir } from "./paths.ts";
-import { installationDirectoryWritable } from "./runtime-installation.ts";
-import { packagePath, runtimeVersions, versionMatches } from "../../resources/extension-runtime/runtime-manager.mjs";
-import { packageInstallDirectory } from "../../resources/extension-runtime/dependency-layout.mjs";
+import { packagePath } from "../../resources/extension-runtime/runtime-manager.mjs";
 
-/** Called only after activation, under the replacement lock and before refresh.
- * The project Runner has no authority to maintain a read-only container package. */
+/** Import and first use share the same project Runner, storage, and readiness checks. */
 export async function prepareInstalledPackageDependencies(projectDir: string,
-  { id, kind, scope, targetPath: packageRoot }: Pick<ResourceImportPreview, "id" | "kind" | "scope" | "targetPath">) {
+  { id, kind, scope, targetPath: packageRoot }: Pick<ResourceImportPreview, "id" | "kind" | "scope" | "targetPath">,
+  offline = false) {
   const parent = currentSecurityContext();
-  if (readProjectRuntimeSettings(projectDir).executionMode !== "host-unrestricted"
-    || (parent?.constraints?.runner && !["local", "restricted-local"].includes(parent.constraints.runner))) return;
+  const { platform } = projectExecutionTarget(projectDir);
   const manifest = kind === "app" ? readAppManifest(packageRoot) : kind === "plugin" ? readPluginManifest(packageRoot) : undefined;
+  const nodeLock = existsSync(join(packageRoot, "package-lock.json"));
+  let architecture = nodeLock ? (await resolveProjectExecutionTarget(projectDir, undefined, true)).architecture : undefined;
+  if (nodeLock && !architecture) throw new Error("Cannot identify the project runner. Check the container service and retry.");
   const declarations = [
-    ...(existsSync(join(packageRoot, "package-lock.json")) ? [nativeWorkerDependencyEnvironment(packageRoot)] : []),
+    ...(nodeLock ? [nodeExtensionEnvironment(packageRoot, platform, architecture)] : []),
     ...Object.values(manifest?.mcp?.servers ?? {}).map(server => server.environment),
+    ...Object.values(manifest?.serverApis ?? {}).map(api => api.process?.environment),
     ...readSkillScriptEnvironments(packageRoot).values(),
   ];
-  const prepared = new Set<string>();
-  let writable = false;
+  const plans = new Map<string, RuntimeEnvironmentDeclaration>();
   for (const env of declarations.flatMap(item => item ? [item, ...Object.values(item.subprocesses ?? {})] : [])) {
     // A custom interpreter, probe or distribution is extension code. Installing
     // a package never runs it. Its declared entry may prepare on authorized use.
     if (!env.dependencies || env.executable || env.distribution || env.probeArgs
       || !["node", "python"].includes(env.language)) continue;
-    const lock = env.dependencies.lockFiles[`${process.platform}-${process.arch}`] ?? env.dependencies.lockFiles.default;
-    if (!lock || !resolveRuntimeInstallation(runtimeDir, env.language, process.platform, process.arch, env.version)
-      && !versionMatches(runtimeVersions[env.language as "node" | "python"], env.version)) continue;
+    architecture ??= (await resolveProjectExecutionTarget(projectDir, undefined, true)).architecture;
+    if (!architecture) throw new Error("Cannot identify the project runner. Check the container service and retry.");
+    const lock = env.dependencies.lockFiles[`${platform}-${architecture}`] ?? env.dependencies.lockFiles.default;
+    if (!lock) throw new Error(`Missing ${env.language} lock for ${platform}-${architecture}`);
     // Source workspaces and custom registries are developer installations. Their
     // configurations belong to the explicitly launched Runner, not to import.
     if (env.language === "node" && (existsSync(join(packageRoot, ".npmrc")) ||
       Object.values(JSON.parse(readFileSync(packagePath(packageRoot, lock), "utf8")).packages ?? {})
         .some(item => { const record = item as { link?: boolean; resolved?: string };
           return record?.link || record?.resolved?.startsWith("file:"); }))) continue;
-    const key = JSON.stringify([env.language, env.version, lock]);
-    if (prepared.has(key)) continue;
-    prepared.add(key);
+    const previous = plans.get(env.language);
+    if (previous && (previous.dependencies?.lockFiles.default !== lock || previous.version && env.version && previous.version !== env.version))
+      throw new Error(`${platform}-${architecture}: ${env.language} services must share a compatible runtime and production lock`);
+    plans.set(env.language, { language: env.language, version: env.version ?? previous?.version,
+      dependencies: { lockFiles: { default: lock } } });
+  }
+  for (const environment of plans.values()) {
     parent?.signal?.throwIfAborted();
-    if (!writable) {
-      const request: ExecutionRequest = { projectDir, source: "pi", capability: "file-write", operation: "resource.manage",
-        resource: join(packageRoot, packageInstallDirectory), signal: parent?.signal, chain: parent?.chain };
-      // A directory outside the caller's writable scope stays read-only.
-      // Never retry a rejected interactive request or a failed installer.
-      if (previewExecution(request).effect === "deny" || !installationDirectoryWritable(packageRoot)) return;
-      await authorizeExecutionAsync(request);
-      writable = true;
-    }
-    const environment: RuntimeEnvironmentDeclaration = { language: env.language, version: env.version,
-      dependencies: { lockFiles: { default: lock } } };
     const authorization = await authorizeExecutionAsync(markExtensionPackage({ projectDir, extensionId: id, extensionKind: kind,
       extensionInstallationScope: scope, extensionDataScopes: ["project"], source: kind === "skill" ? "pi" : kind,
-      capability: "command-execute", operation: "extension.dependencies.prepare-package", command: env.language,
+      capability: "command-execute", operation: "extension.dependencies.prepare-package", command: environment.language,
       chain: [...(parent?.chain ?? [{ kind: "project" as const, id: projectDir }]), { kind, id }],
-      signal: parent?.signal, summary: `安装 ${id} 到${scope === "global" ? "全局" : "项目"}扩展目录，并准备锁定的 ${env.language} 依赖`
+      signal: parent?.signal, summary: `为当前项目准备 ${id} 锁定的 ${environment.language} 依赖`
     }, packageRoot));
     await prepareExtensionCommand({ projectDir, extensionId: id, extensionKind: kind, packageRoot, authorization,
-      command: env.language, environment, maintainPackage: true, signal: parent?.signal });
+      command: environment.language, environment, offline, signal: parent?.signal });
   }
 }

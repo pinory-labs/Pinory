@@ -7,6 +7,9 @@ export type AgentSessionTarget =
 export type AgentRequestOptions = {
   /** Registered Agent in this project; omitted uses the project default, never the visible chat. */
   agentId?: string;
+  /** Only app-owned and temporary conversations may override the model. */
+  model?: { provider: string; modelId: string };
+  imageModel?: string;
   session?: AgentSessionTarget;
   output?: "full" | "text" | "final";
   /** Omit to use tools enabled for the project Agent or target session; false disables them; a list only narrows access. */

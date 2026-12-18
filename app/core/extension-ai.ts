@@ -67,6 +67,16 @@ function snapshotOrigin(options: ExtensionOriginOptions): Origin {
   if (options.output !== undefined && !["full", "text", "final"].includes(options.output)) throw new ExtensionAgentRequestError("Invalid Agent output");
   if (options.tools !== undefined && options.tools !== false && (!Array.isArray(options.tools) || options.tools.length > 256 || options.tools.some(name => typeof name !== "string" || !name.trim() || name.length > 256))) throw new ExtensionAgentRequestError("Invalid Agent tools");
   const target = options.session;
+  if (options.imageModel !== undefined && ((target?.mode !== "app" && target?.mode !== "temporary") ||
+      typeof options.imageModel !== "string" || !options.imageModel.trim() || options.imageModel.length > 768)) {
+    throw new ExtensionAgentRequestError("Invalid app image model or session");
+  }
+  if (options.model !== undefined) {
+    const model = options.model;
+    if ((target?.mode !== "app" && target?.mode !== "temporary") || !model || typeof model !== "object" ||
+        typeof model.provider !== "string" || !model.provider.trim() || typeof model.modelId !== "string" || !model.modelId.trim() ||
+        model.provider.length > 256 || model.modelId.length > 512) throw new ExtensionAgentRequestError("Invalid app model or session");
+  }
   if (target !== undefined) {
     if (!target || typeof target !== "object" || !["app", "existing", "current", "temporary"].includes(target.mode) || options.sessionId !== undefined || options.createSession !== undefined) throw new ExtensionAgentRequestError("Invalid Agent target");
     const fields = target.mode === "app" ? ["mode", "key", "title"] : target.mode === "existing" ? ["mode", "id"] : ["mode"];
@@ -93,6 +103,8 @@ function snapshotOrigin(options: ExtensionOriginOptions): Origin {
   const createSession = target ? target.mode === "temporary" || (target.mode === "app" && !binding!.initialized) : options.createSession ?? !(options.sessionId || inheritedSession);
   const { projectDir, extensionId, extensionKind, instanceId } = options;
   return { projectDir, extensionId, extensionKind, instanceId, installation, agentId, id: randomUUID(), sessionId, createSession, binding, session: target ? structuredClone(target) : undefined,
+    imageModel: options.imageModel,
+    ...(options.model ? { model: { provider: options.model.provider, modelId: options.model.modelId } } : {}),
     output: options.output ?? "full", tools: options.tools === false ? false : options.tools?.slice(), context,
     parent: parent ? { ...parent, agentToolNames: parent.agentToolNames?.slice(), chain: parent.chain?.map(item => ({ ...item })), constraints: parent.constraints ? structuredClone(parent.constraints) : undefined } : undefined };
 }
@@ -128,7 +140,7 @@ export async function cancelExtensionWork(projectDir: string, id: string) {
 }
 export function startExtensionWork(options: ExtensionWorkOptions, notify: (work: ExtensionWork) => void = () => {}) {
   if (typeof options.text !== "string" || !options.text.trim() || options.text.length > 100_000) throw new ExtensionAgentRequestError("Invalid Agent request");
-  if (options.originId !== undefined && (typeof options.originId !== "string" || !options.originId.trim() || [options.agentId, options.sessionId, options.createSession, options.context, options.session, options.output, options.tools].some(value => value !== undefined))) throw new ExtensionAgentRequestError("A captured Agent origin cannot be retargeted");
+  if (options.originId !== undefined && (typeof options.originId !== "string" || !options.originId.trim() || [options.agentId, options.sessionId, options.createSession, options.context, options.session, options.output, options.tools, options.model, options.imageModel].some(value => value !== undefined))) throw new ExtensionAgentRequestError("A captured Agent origin cannot be retargeted");
   if (works.size >= 256) { for (const [id, work] of works) if (!active(work)) works.delete(id); }
   if (works.size >= 256) throw new ExtensionAgentRequestError("Too many active Agent requests", 429);
   const origin = options.originId ? ownOrigin(options, options.originId) : snapshotOrigin(options);
@@ -192,6 +204,14 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       if (pathKey(session.inner.sessionManager.getCwd()) !== pathKey(projectDir)) throw new Error("目标会话属于其它项目");
       if (session.inner.isStreaming || session.inner.isCompacting) throw new Error("会话正在执行，请等待完成后再发起 App 工作");
       work.controller.signal.throwIfAborted();
+      if (origin.model) {
+        const { provider, modelId } = origin.model;
+        const available = await session.inner.modelRuntime.getAvailable();
+        const selected = available.find(item => item.provider === provider && item.id === modelId);
+        if (!selected) throw new ExtensionAgentRequestError("Selected model is unavailable in this project");
+        if (session.inner.model?.provider !== provider || session.inner.model?.id !== modelId) await session.inner.setModel(selected);
+        work.controller.signal.throwIfAborted();
+      }
       originalTools = session.inner.getActiveToolNames();
       const requestedTools = origin.tools === false ? [] : origin.tools;
       if (requestedTools?.some(name => !originalTools!.includes(name))) throw new Error("请求包含此会话未启用的工具");
@@ -238,7 +258,7 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       const encodedContext = JSON.stringify(work.context);
       const prompt = encodedContext === "{}" || encodedContext === "[]" || encodedContext === '""' || encodedContext === "null"
         ? text : `${text}\n\n[扩展上下文]\n${encodedContext}`;
-      await withSecurityContext({ ...parent, projectDir, agentId, sessionId: realSessionId, agentToolNames: toolCeiling, chain: [...(parent?.chain ?? []).filter(item => !(item.kind === extensionKind && item.id === extensionId)), { kind: "session", id: realSessionId }, { kind: extensionKind, id: extensionId }], parentRequestId: id, signal: work.controller.signal },
+      await withSecurityContext({ ...parent, projectDir, agentId, sessionId: realSessionId, appImageModel: origin.imageModel, agentToolNames: toolCeiling, chain: [...(parent?.chain ?? []).filter(item => !(item.kind === extensionKind && item.id === extensionId)), { kind: "session", id: realSessionId }, { kind: extensionKind, id: extensionId }], parentRequestId: id, signal: work.controller.signal },
         () => session!.inner.prompt(prompt, { source: "extension", expandPromptTemplates: false }));
       const result = session.inner.messages.slice(firstMessage).filter(message => message.role === "assistant").at(-1);
       work.text = result?.content.filter(item => item.type === "text").map(item => item.text).join("") ?? "";

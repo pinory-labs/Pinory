@@ -209,7 +209,10 @@ async function prepareContainerWorkerRuntime(): Promise<void> {
   preparationMessage("正在准备隔离环境所需的 Linux Node runtime…");
   let selected = containerNodeRuntime();
   if (!existsSync(selected.executable)) {
-    await installRuntimeDistribution({ language: "node", version: runtimeVersions.node, platform: "linux", arch, layout });
+    const { sourceSettings } = await import("../platform/download-sources.ts");
+    const policy = sourceSettings().effective;
+    if (!policy) throw new Error("Host download policy not synced. Reconnect and retry.");
+    await installRuntimeDistribution({ language: "node", version: runtimeVersions.node, platform: "linux", arch, layout, policy });
     selected = containerNodeRuntime();
   }
   const directory = runtimeInstallationDirectory(layout, "node", selected.version, "linux", arch);

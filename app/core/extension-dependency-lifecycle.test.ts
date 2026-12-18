@@ -1,6 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureDependencyUse, changeExtensionDependencies, extensionDependencySlot, retainDependencyUses } from "./extension-dependency-lifecycle.ts";
+import { captureDependencyUse, changeExtensionDependencies, extensionDependencySlot, retainDependencyUses, pendingDependencyChange } from "./extension-dependency-lifecycle.ts";
+
+test("waiting for the same project install is cancellable and never shares another launch plan", async () => {
+  const slot = extensionDependencySlot("/store/linux-x64/node", "a");
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const first = changeExtensionDependencies(slot, async () => {
+    await gate;
+    return { privateLaunch: true };
+  });
+  const controller = new AbortController();
+  const cancelled = pendingDependencyChange(slot, controller.signal)!;
+  const waiting = pendingDependencyChange(slot)!;
+  assert.ok(waiting);
+  assert.equal(pendingDependencyChange(extensionDependencySlot("/store/linux-x64/node", "b")), undefined);
+  controller.abort();
+  await assert.rejects(cancelled, { name: "AbortError" });
+  finish();
+  assert.equal(await waiting, undefined);
+  assert.deepEqual(await first, { privateLaunch: true });
+  assert.equal(pendingDependencyChange(slot), undefined);
+  await assert.rejects(changeExtensionDependencies(slot, async () => { throw Error("install failed"); }), /install failed/);
+  assert.equal(pendingDependencyChange(slot), undefined);
+});
 
 test("dependency updates cannot replace an active process's files and stale launch plans cannot start", async () => {
   const slot = extensionDependencySlot("/pinory/extension-data/fixture/dependencies/linux-x64/node", "project-a");

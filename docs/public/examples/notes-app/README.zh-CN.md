@@ -2,6 +2,8 @@
 
 [English](README.md) · **简体中文**
 
+[商城发布](../../marketplace-offline-dependencies.zh-CN.md)时，保留构建好的界面、服务端、资源和生产依赖锁，省去 `node_modules` 和能按锁下载的归档。在新项目里实际打开笔记并编辑草稿，再报告验证结果。
+
 这个目录是完整源码示例，不会自动作为内置应用加载。界面使用官方 MCP Apps SDK 完成宿主握手，自身笔记读写使用 HTTP，Agent 工具使用官方 MCP Server；两者复用 `note-store.mjs` 的数据和冲突校验，不互相导入协议入口。业务文件、冲突检测和通知由本包实现。
 
 清单使用 `uiSource: "entry"`，页面及首批数据无需等 MCP，宿主也不会在打开后预连接。需要 Agent 协作或显式 MCP 操作时才连接；失败不会影响笔记读写。普通打开、编辑和保存不调用模型。不要给示例加 MCP 心跳或启动探活，也不要把初始化改成先等 `tools/list` 或 MCP 读取成功。

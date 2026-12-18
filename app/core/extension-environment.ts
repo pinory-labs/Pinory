@@ -1,4 +1,6 @@
 import { fileMountTarget, packageMountTarget } from "./security/sandbox/mount-identity.ts";
+import { sourceSettings } from "./platform/download-sources.ts";
+import { runnerArchitecture } from "./platform/execution.ts";
 import { extensionSdkMounts } from "./security/sandbox/sdk-mounts.ts";
 import { sandboxLayout } from "./security/sandbox/registry.ts";
 import { planRuntimeAssetMounts } from "./security/sandbox/runtime-mounts.ts";
@@ -25,7 +27,7 @@ import { ensureExtensionDependencyDirectory, extensionDependencyMount } from "./
 import { extensionDependencyStorage } from "./security/sandbox/filesystem-capabilities.ts";
 import { planNodeInstallerCacheMounts } from "./security/sandbox/installer-cache.ts";
 import { hashExtensionPackage, hashNodeDependencyInputs } from "../../resources/extension-runtime/package-fingerprint.mjs";
-import { captureDependencyUse, changeExtensionDependencies, extensionDependencySlot, isDependencyUseCurrent, type DependencyUse } from "./extension-dependency-lifecycle.ts";
+import { captureDependencyUse, changeExtensionDependencies, extensionDependencySlot, isDependencyUseCurrent, pendingDependencyChange, type DependencyUse } from "./extension-dependency-lifecycle.ts";
 import { dependencyPlatformKey } from "../../resources/extension-runtime/dependency-layout.mjs";
 import { withDependencyPreparation, type DependencyPhase } from "./extension-preparation-events.ts";
 
@@ -78,7 +80,7 @@ export type ExtensionExecutionPlan = Readonly<{
 }>;
 
 /** Resolve the platform lock for a managed Node package without guessing dependencies. */
-export function nodeExtensionEnvironment(packageRoot: string, platform = process.platform, arch = process.arch): RuntimeEnvironmentDeclaration {
+export function nodeExtensionEnvironment(packageRoot: string, platform: string = process.platform, arch: string = process.arch): RuntimeEnvironmentDeclaration {
   const manifest = join(packageRoot, "package.json");
   if (!existsSync(manifest)) return { language: "node" };
   const value = JSON.parse(readFileSync(manifest, "utf8"));
@@ -176,17 +178,22 @@ export async function prepareExtensionPackageForWorker(options: {
   const platform = backendLayout.runtimePlatform ?? process.platform;
   if (backendLayout.dependencies === "host" && existsSync(join(options.packageRoot, "node_modules")))
     return { packageRoot: options.packageRoot };
-  const environment = options.environment ?? nodeExtensionEnvironment(options.packageRoot, platform, process.arch);
+  if (!options.environment && !existsSync(join(options.packageRoot, "package-lock.json"))) {
+    nodeExtensionEnvironment(options.packageRoot);
+    return { packageRoot: options.packageRoot };
+  }
+  const arch = await runnerArchitecture(backend === "container");
+  const environment = options.environment ?? nodeExtensionEnvironment(options.packageRoot, platform, arch);
   if (!environment.dependencies) return { packageRoot: options.packageRoot };
   const startedAt = performance.now();
   const [packageHash, dependencyInputsHash] = await Promise.all([hashExtensionPackage(options.packageRoot),
-    hashNodeDependencyInputs(options.packageRoot, resolveDependencyLockFile(environment.dependencies.lockFiles, platform, process.arch))]);
+    hashNodeDependencyInputs(options.packageRoot, resolveDependencyLockFile(environment.dependencies.lockFiles, platform, arch))]);
   const fingerprintMs = performance.now() - startedAt;
-  const runtime = resolveRuntimeInstallation(runtimeDir, "node", platform, process.arch);
+  const runtime = resolveRuntimeInstallation(runtimeDir, "node", platform, arch);
   const executableStat = runtime ? statSync(runtime.executable) : undefined;
   const key = backend === "container" && !options.signal ? JSON.stringify([
     pathKey(options.projectDir), pathKey(options.packageRoot), options.extensionKind, options.extensionId, options.agentDir,
-    backend, process.arch, packageHash, dependencyInputsHash, runtime?.executable, runtime?.version,
+    backend, arch, packageHash, dependencyInputsHash, runtime?.executable, runtime?.version,
     executableStat?.size, executableStat?.mtimeMs, executableStat?.ctimeMs
   ]) : undefined;
   const existing = key ? preparedWorkerPackages.get(key) : undefined;
@@ -208,15 +215,15 @@ export async function prepareExtensionPackageForWorker(options: {
     && backendLayout.filesystem === "mapped" && options.extensionId) {
     const dependency = extensionDependencyMount(options.projectDir, options.extensionId, options.extensionKind, backend, true);
     if (!dependency.volume && ensureExtensionDependencyDirectory(options.projectDir, dependency.path)) {
-      const lockFile = resolveDependencyLockFile(environment.dependencies.lockFiles, platform, process.arch);
+      const lockFile = resolveDependencyLockFile(environment.dependencies.lockFiles, platform, arch);
       const runtimeVersion = runtime?.version;
       if (runtimeVersion) {
         const reuseStartedAt = performance.now();
         const reused = readPreparedNodePackage({ packageRoot: options.packageRoot, dependencyRoot: dependency.path,
-          packageHash, dependencyInputsHash, lockFile, runtimeVersion, arch: process.arch });
+          packageHash, dependencyInputsHash, lockFile, runtimeVersion, arch });
         if (reused) {
           const storeUse = captureDependencyUse(extensionDependencySlot(dependency.path));
-          const nodeUse = captureDependencyUse(extensionDependencySlot(join(dependency.path, dependencyPlatformKey("linux", process.arch), "node")));
+          const nodeUse = captureDependencyUse(extensionDependencySlot(join(dependency.path, dependencyPlatformKey("linux", arch), "node")));
           const result = { ...reused, dependencyUses: [storeUse, nodeUse],
             preparationStages: [{ stage: "package-fingerprints", durationMs: fingerprintMs },
               { stage: "disk-prepared-artifact-reuse", durationMs: performance.now() - reuseStartedAt }],
@@ -286,8 +293,8 @@ export async function prepareExtensionCommand(options: {
   projectDir: string; extensionId?: string; extensionKind?: RuntimeResourceKind; agentDir?: string; packageRoot?: string;
   command: string; args?: string[]; cwd?: string; env?: Record<string, string>;
   environment?: RuntimeEnvironmentDeclaration; authorization: AuthorizedExecution; signal?: AbortSignal;
-  /** Internal install transaction only; never populated from an extension request. */
-  maintainPackage?: true;
+  /** An offline import cannot request network or install an interpreter. */
+  offline?: boolean;
   nodePackageMode?: "module";
   packageFingerprints?: { packageHash: string; dependencyInputsHash: string };
   onPreparationTiming?: (stage: string, durationMs: number) => void;
@@ -311,10 +318,6 @@ export async function prepareExtensionCommand(options: {
   const resource = options.extensionId && !options.packageRoot && extensionKind !== "skill"
     ? findExtensionResource({ cwd: options.projectDir, agentDir: options.agentDir ?? join(layout.home, ".pi"), kind: extensionKind, id: options.extensionId }) : undefined;
   const packageRoot = options.packageRoot ?? resource?.path ?? options.cwd ?? options.projectDir;
-  if (options.maintainPackage && (virtual || constraints.readOnly
-    || options.authorization.request.operation !== "extension.dependencies.prepare-package"
-    || !constraints.extensionStorage?.packagePath || pathKey(constraints.extensionStorage.packagePath) !== pathKey(packageRoot)))
-    throw new Error("Package preparation requires installation authority for this native package");
   const data = options.extensionId ? extensionKind === "skill"
     ? prepareExtensionDataDirectories({ id: options.extensionId, kind: "skill", projectDir: options.projectDir, dataScopes: ["project"] })
     : createExtensionDataDirectories({ projectDir: options.projectDir, extensionId: options.extensionId, extensionKind, agentDir: options.agentDir }) : {};
@@ -332,7 +335,8 @@ export async function prepareExtensionCommand(options: {
   const volumeProject = dependency?.volume ? options.projectDir : undefined;
   const storeUse = dependencyStorageMount ? captureDependencyUse(extensionDependencySlot(dependencyStorageMount.source, volumeProject)) : undefined;
   const dependencySlots = new Map<string, ReturnType<typeof extensionDependencySlot>>();
-  const platformKey = dependencyPlatformKey(sandboxLayout(backend).runtimePlatform ?? process.platform, process.arch);
+  const arch = await runnerArchitecture(backend === "container");
+  const platformKey = dependencyPlatformKey(sandboxLayout(backend).runtimePlatform ?? process.platform, arch);
   for (const declaration of [options.environment, ...Object.values(options.environment?.subprocesses ?? {})]) {
     if (!declaration?.dependencies || !dependencyStorageMount || !["node", "python"].includes(declaration.language)) continue;
     const suffix = `${platformKey}/${declaration.language}`;
@@ -361,7 +365,7 @@ export async function prepareExtensionCommand(options: {
     ? [options.packageFingerprints.packageHash, options.packageFingerprints.dependencyInputsHash]
     : options.environment?.language === "node" && options.environment.dependencies
     ? await Promise.all([hashExtensionPackage(packageRoot), hashNodeDependencyInputs(packageRoot,
-      resolveDependencyLockFile(options.environment.dependencies.lockFiles, sandboxLayout(backend).runtimePlatform ?? process.platform, process.arch))])
+      resolveDependencyLockFile(options.environment.dependencies.lockFiles, sandboxLayout(backend).runtimePlatform ?? process.platform, arch))])
     : [];
   if (!options.packageFingerprints && options.environment?.language === "node" && options.environment.dependencies)
     options.onPreparationTiming?.("package-fingerprints", performance.now() - fingerprintStartedAt);
@@ -370,7 +374,7 @@ export async function prepareExtensionCommand(options: {
     runtimeHome: workHome, cache: `${workHome}/cache`, state: `${workHome}/.pi/pinory`, logs: `${workHome}/logs`,
   } : layout;
   const workerEnv = virtual ? createMappedExtensionEnvironment(mappedLayout, sourceEnvironment, pathMapper, {
-    platform: sandboxLayout(backend).runtimePlatform ?? process.platform, arch: process.arch,
+    platform: sandboxLayout(backend).runtimePlatform ?? process.platform, arch,
     executable: sandboxLayout(backend).nodeExecutable
   }, extensionEnvironment) : { ...env!, ...extensionEnvironment };
   // Native backends use the same environment and mounts, without requiring an interpreter.
@@ -393,6 +397,16 @@ export async function prepareExtensionCommand(options: {
   let dependencyUses: readonly DependencyUse[] | undefined;
   const runPreparation = async (authorization: AuthorizedExecution, directories: readonly string[] = [],
     allowDependencyInstall = false, mutate?: string) => {
+    // A concurrent installer may have already satisfied this request. Recheck
+    // read-only first so joining it does not invalidate the first launch plan.
+    for (;;) {
+      options.signal?.throwIfAborted();
+      const slot = [...dependencySlots.values()].find(item => pendingDependencyChange(item));
+      if (!slot) break;
+      await pendingDependencyChange(slot, options.signal);
+      mutate = undefined;
+      allowDependencyInstall = false;
+    }
     const attempt = ++preparationAttempt, startedAt = performance.now();
     const execute = () => {
       const uses = Array.from(dependencySlots, ([language, slot]) => ({ language, use: captureDependencyUse(slot) }));
@@ -428,7 +442,8 @@ export async function prepareExtensionCommand(options: {
       dependencyUses: retained,
       stdin: JSON.stringify({ environment: options.environment ? { ...options.environment, executable: options.environment.executable ? mapValue(options.environment.executable) : undefined } : undefined,
         command: mapValue(options.command), args, allowDependencyInstall, allowDependencyMutation: mutate ?? false, runtimeStorage,
-        maintainPackage: options.maintainPackage === true && runtimeStorage === "shared",
+        offline: options.offline === true,
+        policy: !options.offline && (allowDependencyInstall || directories.length > 0) ? sourceSettings().effective : undefined,
         // Proxy credentials are supplied only to the ephemeral runtime installer.
         // They do not become part of the prepared extension's process environment.
         runtimeDownloadProxy: runtimeProxyEnvironment(),
@@ -451,6 +466,8 @@ export async function prepareExtensionCommand(options: {
   for (let attempt = 0; attempt < maxPreparationRetries && result.code !== 0 && !result.timedOut; attempt++) {
     let failure: { code?: string; directory?: string; networkRequired?: boolean; language?: string; stage?: string; message?: string } = {};
     try { failure = JSON.parse(result.stderr.trim()); } catch { /* Ordinary errors are reported below. */ }
+    if (options.offline && (failure.code === "RUNTIME_INSTALLATION_REQUIRED" || failure.stage === "runtime-install" || failure.networkRequired))
+      throw new Error(`离线导入缺少 ${failure.language ?? options.command} 运行时或依赖，请先准备对应版本后重试。${failure.message ?? ""}`);
     if (failure.code === "RUNTIME_INSTALLATION_REQUIRED" && !runtimeDirectories.has(failure.directory ?? "")
       && /^[a-z][a-z0-9-]{0,31}(?:\/[A-Za-z0-9_.-]+)*$/.test(failure.directory ?? "")) {
       if (options.extensionId && runtimeStorage === "shared"

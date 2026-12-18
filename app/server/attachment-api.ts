@@ -14,17 +14,21 @@ import { discoverApps } from "../core/apps/registry.ts";
 import { appOpensFile, fileAssociationType } from "../shared/file-associations.ts";
 import { readFileAssociations } from "../core/apps/file-associations.ts";
 import { sendChatImagePreview } from "./chat-image-preview.ts";
-import { readProjectSecuritySettings } from "../core/project-store.ts";
+import { chatFileLink } from "../shared/chat-file-link.ts";
+import type { ExecutionMode } from "../shared/execution-mode.ts";
 import { readByteRange } from "./file-range.ts";
 
 /** Chat attachment transport remains usable when every App is uninstalled. */
 export async function handleAttachmentApi(options: {
   request: IncomingMessage; response: ServerResponse; url: URL;
-  findProject: (id: string) => { id: string; path: string } | undefined;
+  findProject: (id: string) => { id: string; path: string; executionMode: ExecutionMode } | undefined;
 }): Promise<boolean> {
   const { request, response, url } = options;
   if (url.pathname !== "/api/attachments") return false;
   const operation = url.searchParams.get("operation");
+  const href = url.searchParams.get("href");
+  if (href !== null && (operation !== "inspect" || url.searchParams.has("path") || url.searchParams.has("scope") || url.searchParams.getAll("href").length !== 1))
+    throw new HttpError(400, "Expected a single chat link or a file path");
   if (operation === "inspect" && request.method === "GET" || (operation === "handoff" || operation === "release-handoff") && request.method === "POST") {
     const body = request.method === "POST" ? await readJsonBody(request) : undefined;
     const project = options.findProject(String(body?.projectId ?? url.searchParams.get("projectId") ?? ""));
@@ -35,8 +39,15 @@ export async function handleAttachmentApi(options: {
       sendJson(response, 200, {}); return true;
     }
     const root = realpathSync(project.path);
-    const path = String(body?.path ?? url.searchParams.get("path") ?? "");
-    assertFileScope(root, url.searchParams.get("scope"), path);
+    // A chat href is encoded Markdown; an attachment path is already a literal file name.
+    const link = href === null ? undefined : chatFileLink(href, root, project.executionMode);
+    if (link?.kind === "outside-project") {
+      sendJson(response, 403, { code: "outside-project", error: "File outside isolated project" });
+      return true;
+    }
+    if (link && link.kind !== "file") throw new HttpError(400, link.kind === "invalid" ? link.message : "Expected a file link");
+    const path = link?.path ?? String(body?.path ?? url.searchParams.get("path") ?? "");
+    assertFileScope(project.executionMode, link?.scope ?? url.searchParams.get("scope"), path);
     let actual: string;
     try { actual = serverFilePath(root, path); }
     catch (error) {
@@ -58,7 +69,8 @@ export async function handleAttachmentApi(options: {
     const targets = discoverApps(project.path).filter(app => app.enabled && app.available && appOpensFile(app, file));
     const associations = readFileAssociations(project.path);
     const associationType = fileAssociationType(file, [...Object.keys(associations), ...targets.flatMap(app => app.fileTypes ?? [])]);
-    sendJson(response, 200, { path: relativePath, name, mimeType, size: stats.size, type: stats.isDirectory() ? "folder" : "file",
+    sendJson(response, 200, { path: relativePath, scope: isAbsolute(relativePath) ? "native" : "project",
+      fragment: link?.fragment, line: link?.line, siteEntry: link?.siteEntry, name, mimeType, size: stats.size, type: file.type,
       targets: targets.map(({ key, label, icon }) => ({ key, label, icon })), associationType, defaultKey: associations[associationType] }); return true;
   }
   if (operation === "download" && (request.method === "GET" || request.method === "HEAD")) {
@@ -66,7 +78,7 @@ export async function handleAttachmentApi(options: {
     if (!project) throw new HttpError(404, "Project not found");
     const root = realpathSync(project.path);
     const path = url.searchParams.get("path") ?? "";
-    assertFileScope(root, url.searchParams.get("scope"), path);
+    assertFileScope(project.executionMode, url.searchParams.get("scope"), path);
     let file: string;
     try { file = serverFilePath(root, path); }
     catch (error) {
@@ -137,10 +149,10 @@ export async function handleAttachmentApi(options: {
 
 // Scope can narrow an ordinary attachment read, never grant one. In particular
 // an old native link cannot be used after the project switches execution modes.
-function assertFileScope(root: string, scope: string | null, path: string) {
+function assertFileScope(mode: ExecutionMode, scope: string | null, path: string) {
   if (scope === null) return;
   if (scope === "project" && !/^(?:[/\\]|[a-z]:)/i.test(path) && !path.split(/[\\/]/).includes("..")) return;
-  if (scope === "native" && isAbsolute(path) && readProjectSecuritySettings(root).executionMode === "host-unrestricted") return;
+  if (scope === "native" && isAbsolute(path) && mode === "host-unrestricted") return;
   throw new HttpError(403, "File reference unavailable in this environment");
 }
 

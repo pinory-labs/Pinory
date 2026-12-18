@@ -215,5 +215,50 @@ export function OwnerAccountSettings({ user, onNameChanged, projectId, accountSe
       <div className="account-password-actions"><span>{text("signInWithNewPassword")}</span><Button type="submit" size="sm" disabled={busy}>{text("changePasswordAndSignOut")}</Button></div>
     </form>}
     {connections.data?.canManageDownloads && <Downloads projectId={projectId}/>}
+    {(managed || connections.data) && <DownloadSources key={projectId} projectId={projectId} managed={managed} />}
   </section>;
+}
+
+type DownloadSettings = { configured?: unknown; effective?: unknown; managed: boolean; pending: boolean; custom?: boolean };
+function DownloadSources({ projectId, managed }: { projectId: string; managed: boolean }) {
+  const zh = useInterfaceLanguage() === "zh-CN";
+  const [data, setData] = useState<DownloadSettings>(), [value, setValue] = useState("");
+  const [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  async function request(action: "get" | "save" | "reset") {
+    if (busy) return;
+    setBusy(true); setError(""); setSaved(false);
+    try {
+      const url = `/api/platform/connection/download-sources?${new URLSearchParams({projectId})}`;
+      const response = await fetch(url, action === "get" ? {} : {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ configured: action === "reset" ? null : JSON.parse(value) })
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error?.message ?? body.error ?? response.statusText);
+      setData(body); setValue(JSON.stringify(body.configured ?? {}, null, 2)); setSaved(action !== "get");
+    } catch (cause) { setError((cause as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <details className="account-settings-group" onToggle={e => {
+    if (e.currentTarget.open && !data) void request("get");
+  }}>
+    <summary>{zh ? "下载源配置" : "Download sources"}</summary>
+    {busy && <p role="status">{zh ? "处理中…" : "Working…"}</p>}
+    {error && <p role="alert">{error}</p>}
+    {saved && <p role="status">{zh ? "已保存" : "Saved"}</p>}
+    {data && (managed || data.managed ? <p>{data.pending ? (zh ? "等待账号系统同步" : "Waiting for account system")
+      : data.custom ? (zh ? "由账号系统指定" : "Managed by the account system")
+      : (zh ? "账号系统使用内置源" : "Built-in sources selected by the account system")}</p> : <>
+      <label>{zh ? "运行时和项目依赖 (JSON)" : "Runtimes and project dependencies (JSON)"}
+        <textarea className="w-full font-mono" rows={8} spellCheck={false} disabled={busy} value={value}
+          onChange={e=>{setValue(e.target.value);setSaved(false);}} /></label>
+      <details><summary>{zh ? "生效配置" : "Effective configuration"}</summary>
+        <pre className="overflow-auto">{JSON.stringify(data.effective,null,2)}</pre></details>
+      <div className="account-password-actions">
+        <Button type="button" size="sm" disabled={busy} onClick={()=>void request("reset")}>{zh ? "恢复默认" : "Reset to defaults"}</Button>
+        <Button type="button" size="sm" disabled={busy} onClick={()=>void request("save")}>{zh ? "保存" : "Save"}</Button>
+      </div>
+    </>)}
+  </details>;
 }

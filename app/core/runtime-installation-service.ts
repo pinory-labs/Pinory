@@ -5,6 +5,7 @@ import { executeProcess, fetchRuntimeDistribution, runtimeProxyEnvironment } fro
 import { installRuntimeComponent, installedRuntimeComponent, resolveRuntimeComponentVersion,
   runtimeComponent, runtimeComponents, runtimeComponentSupports } from "../../resources/extension-runtime/runtime-catalog.mjs";
 import { projectRoot, runtimeDir } from "./paths.ts";
+import { sourceSettings } from "./platform/download-sources.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { authorizeRuntimeCatalogDownload, authorizeRuntimeCatalogInstallation } from "./runtime-installation.ts";
@@ -96,7 +97,13 @@ function requestRuntimeInstall(caller: Caller, request: RuntimeManagementRequest
 async function runInstallJob(job: RuntimeInstallJob, key: string) {
   const component = runtimeComponent(job.component);
   if (!component) throw new Error("Unknown managed runtime component");
-  const download = createWhitelistedDownload(component.origins);
+  const policy = sourceSettings().effective;
+  if (!policy) throw new Error("Host download policy not synced");
+  const group = job.component.startsWith("dotnet") ? "dotnet" : job.component;
+  const rule = policy.runtime[group];
+  const sources = rule ? rule.mode === "auto" ? rule.sources : [rule.source] : [];
+  const mirrors = sources.map(id => new URL(policy.catalog[id]!.base).origin);
+  const download = createWhitelistedDownload([...component.origins, ...mirrors]);
   await authorizeRuntimeCatalogDownload(job.projectDir, job.component);
   job.status = "resolving"; job.updatedAt = Date.now();
   job.version = await resolveRuntimeComponentVersion({ id: job.component, requirement: job.requirement,
@@ -108,7 +115,7 @@ async function runInstallJob(job: RuntimeInstallJob, key: string) {
   await authorizeRuntimeCatalogInstallation(job.projectDir, job.component, job.version, job.target.platform, job.target.arch);
   job.status = "installing"; job.updatedAt = Date.now();
   await installRuntimeComponent({ id: job.component, version: job.version, platform: job.target.platform, arch: job.target.arch,
-    layout: resolveRuntimeLayout(projectRoot, process.env), env: process.env, run: executeProcess, download,
+    layout: resolveRuntimeLayout(projectRoot, process.env), env: process.env, run: executeProcess, download, policy,
     onProgress: progress => { job.progress = progress; job.updatedAt = Date.now(); } });
   const installed = installedRuntimeComponent(job.component, runtimeDir, job.target.platform, job.target.arch, `=${job.version}`);
   if (!installed) throw new Error("Runtime installation did not publish a verified ready manifest");
@@ -159,7 +166,7 @@ export function createWhitelistedDownload(origins: readonly string[],
   const allowed = new Set(origins);
   return async (input: RequestInfo | URL, init: RequestInit = {}) => {
     let url = new URL(input instanceof Request ? input.url : String(input));
-    if (init.redirect && init.redirect !== "manual") throw new Error("Runtime downloads must validate every redirect");
+    if (init.redirect && !["manual","error"].includes(init.redirect)) throw new Error("Runtime downloads must validate every redirect");
     for (let attempt = 0; attempt < 6; attempt++) {
       if (url.protocol !== "https:" || url.username || url.password || !allowed.has(url.origin))
         throw new Error(`Runtime source is not registered for this component: ${url.origin}`);
@@ -167,6 +174,7 @@ export function createWhitelistedDownload(origins: readonly string[],
       if (![301, 302, 303, 307, 308].includes(response.status)) return response;
       const location = response.headers.get("location");
       await response.body?.cancel();
+      if (init.redirect === "error") throw new Error("Runtime mirror must serve the requested file directly");
       if (!location) throw new Error("Runtime source returned a redirect without a location");
       url = new URL(location, url);
     }

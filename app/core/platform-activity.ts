@@ -29,8 +29,9 @@ export function updatePlatformActivity(projectDir: string, owner: PlatformOwner,
     || input.progress !== undefined && (!Number.isFinite(input.progress) || input.progress < 0 || input.progress > 1)) throw new PlatformActivityError(400, "工作状态不正确");
   if (input.agentWorkId !== undefined && (typeof input.agentWorkId !== "string" || !/^[\w-]{1,160}$/.test(input.agentWorkId))) throw new PlatformActivityError(400, "工作标识不正确");
   if (input.target !== undefined && (!input.target || typeof input.target !== "object" || Array.isArray(input.target) || JSON.stringify(input.target).length > 8192
-    || Object.keys(input.target).some(key => !["viewId", "sessionId", "data"].includes(key))
+    || Object.keys(input.target).some(key => !["viewId", "sessionId", "agentId", "data"].includes(key))
     || input.target.viewId !== undefined && typeof input.target.viewId !== "string" || input.target.sessionId !== undefined && typeof input.target.sessionId !== "string"
+    || input.target.agentId !== undefined && typeof input.target.agentId !== "string"
     || input.target.data !== undefined && (!input.target.data || typeof input.target.data !== "object" || Array.isArray(input.target.data)))) throw new PlatformActivityError(400, "打开目标不正确");
   const id = input.agentWorkId ? `agent:${input.agentWorkId}` : input.id;
   const key = createHash("sha256").update(ownerKey(owner) + id).digest("hex");

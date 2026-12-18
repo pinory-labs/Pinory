@@ -149,6 +149,8 @@ App 页面向 Agent 提供操作时，通过 MCP Apps UI 工具声明能力、�
 
 需要在后台任务完成后再把结果交给 Agent 时，先调用 `client.captureAgent(contextSnapshot?)` 记住所选会话，完成后调用返回对象的 `reply(text)`。期间切换工作区会话不会改投。若要使用 App 自己的会话，把 `session` 放在第二个参数中。如果任务取消或不再需要回报，调用 `release()`。捕获只记录回报位置，不会启动 Agent。普通的单次独立推理可在 Node 后台调用 `context.pinory.ai.generate()`；它不会创建聊天记录或执行工具循环。
 
+`await client.listProjectModels()` 仅返回当前项目生效的聊天和生图模型的标识、名称与默认项。将所选条目的 `model: { provider, modelId }` 和可选的 `imageModel: "provider/id"` 传给 `startAgent` 可为应用自己的 `app` 会话或 `temporary` 会话指定模型，不改变项目默认值或辅助栏的当前会话。模型不可用时请求失败，不自动换模型。普通会话、专属会话和交付访问不能覆盖模型。
+
 ## App 与插件后台能力
 
 Node 后台通过同一套注入 Host API 使用通用能力：

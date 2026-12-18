@@ -2,6 +2,8 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
+For a [marketplace release](../../marketplace-offline-dependencies.md), keep the built UI, server, assets and production lockfiles. Leave out `node_modules` and downloadable archives. Test opening a note and editing a draft in a new project before reporting success.
+
 This independently installable app uses the official MCP Apps SDK to connect the page to the host. The page reads and writes notes over HTTP. Agent tools use the MCP server; both paths reuse `note-store.mjs` for persistence and conflict checks. A page load does not connect to backend MCP or call a model.
 
 ## Build and install

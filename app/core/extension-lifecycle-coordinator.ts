@@ -42,7 +42,7 @@ function requireCoordinator(): ExtensionLifecycleCoordinator {
 }
 
 /** UI imports and the Agent use the same package validation, stop, refresh and rollback. */
-export async function importManagedResource(options: Pick<ResourceImportApplyOptions, "projectDir" | "kind" | "scope" | "sourcePath" | "overwrite" | "validateSource" | "validateSourceFile" | "expectedTargetPath" | "managedOrigin">) {
+export async function importManagedResource(options: Pick<ResourceImportApplyOptions, "projectDir" | "kind" | "scope" | "sourcePath" | "overwrite" | "validateSource" | "validateSourceFile" | "expectedTargetPath" | "managedOrigin" | "offline">) {
   assertResourceScopeAllowed(options.projectDir, options.scope, "资源安装");
   const lifecycle = requireCoordinator();
   if (options.kind === "skill" && !lifecycle.refreshResourceCatalog) throw new Error("Skill resource refresh is unavailable");
@@ -67,7 +67,7 @@ export async function importManagedResource(options: Pick<ResourceImportApplyOpt
     refresh: async preview => {
       if (preview.sourceType === "directory" || preview.kind === "skill") {
         const { prepareInstalledPackageDependencies } = await import("./installed-package-dependencies.ts");
-        await prepareInstalledPackageDependencies(options.projectDir, preview);
+        await prepareInstalledPackageDependencies(options.projectDir, preview, options.offline);
       }
       if (options.kind === "skill") await lifecycle.refreshResourceCatalog!(options);
       else mcpToolCache = await lifecycle.refresh(mutation(preview)) ?? [];
@@ -78,6 +78,15 @@ export async function importManagedResource(options: Pick<ResourceImportApplyOpt
     }
   });
   const preview = previewResourceImport(options);
+  if (options.offline) {
+    const { offlineImportReport, requireLocalSpace } = await import("./offline-import.ts");
+    const report = await offlineImportReport(options.projectDir, preview, currentSecurityContext()?.signal);
+    if (!report.ready) throw new Error(`Offline import ${report.target}: ` + [
+      report.missingRuntimes.length && `preinstall runtimes: ${report.missingRuntimes.join(", ")}`,
+      report.missing.length && `bundle missing dependencies: ${report.missing.join(", ")}`
+    ].filter(Boolean).join("; "));
+    await requireLocalSpace(options.projectDir, preview.targetPath, report.bytes, preview.scope === "project");
+  }
   const { withExtensionReloadLock } = options.kind === "skill" ? { withExtensionReloadLock: undefined } : await import("./extension-module-host.ts");
   const result = withExtensionReloadLock ? await withExtensionReloadLock(preview.targetPath, apply) : await apply();
   return { ...result, mcpToolCache };

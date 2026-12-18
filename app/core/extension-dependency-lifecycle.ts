@@ -7,6 +7,7 @@ export type DependencyUse = Readonly<{ slot: Slot; revision: symbol }>;
 // and project execution use the same coordinator, with distinct keys only
 // when their stores are physically distinct.
 const slots = new Map<string, WeakRef<Slot>>();
+const preparations = new WeakMap<Slot, Promise<void>>();
 const expired = new FinalizationRegistry<{ key: string; ref: WeakRef<Slot> }>(({ key, ref }) => {
   if (slots.get(key) === ref) slots.delete(key);
 });
@@ -48,8 +49,29 @@ export function retainDependencyUses(uses: readonly DependencyUse[] = []): () =>
 
 export async function changeExtensionDependencies<T>(slot: Slot, change: () => Promise<T>): Promise<T> {
   const release = reserveExtensionDependencyChanges([slot]);
+  let finish!: () => void;
+  preparations.set(slot, new Promise<void>(resolve => { finish = resolve; }));
   try { return await change(); }
-  finally { release(); }
+  finally {
+    release();
+    preparations.delete(slot);
+    finish();
+  }
+}
+
+/** Share the committed files, never another caller's command, credentials or authorization. */
+export function pendingDependencyChange(slot: Slot, signal?: AbortSignal): Promise<void> | undefined {
+  const pending = preparations.get(slot);
+  if (!pending || !signal) return pending;
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    void pending.then(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    });
+  });
 }
 
 /** Reserve all stores before removing any data. No consumer may attach

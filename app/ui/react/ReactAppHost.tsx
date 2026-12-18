@@ -748,6 +748,9 @@ export function ReactAppHost(props: ReactAppHostProps) {
             if (!latest.current.dirty) await teardownRuntime();
             return { content: [] };
           }
+          if (params.name === "pinory.models.list") {
+            return result(await request("agent", { listProjectModels: true }, extra.mcpReq.signal));
+          }
           if (params.name === "pinory.agent.start" || params.name === "pinory.agent.capture") {
             const p = latest.current;
             const capture = params.name === "pinory.agent.capture";

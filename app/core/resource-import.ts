@@ -44,6 +44,7 @@ export type ResourceImportApplyResult = {
 };
 
 export type ResourceImportOptions = {
+  offline?: boolean;
   kind: ResourceImportKind;
   scope: ResourceImportScope;
   sourcePath: string;
@@ -147,7 +148,7 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
       const sourceRoot = importSourceRoot(preview);
       const filter = (path: string) => {
         if (basename(path) === originFile || path === join(sourceRoot, displayIndexFile)
-          || relative(sourceRoot, path).toLowerCase() === packageInstallDirectory) return false;
+          || [packageInstallDirectory, "node_modules", ".venv", "venv", "__pycache__", ".cache"].includes(basename(path).toLowerCase()) && path !== sourceRoot) return false;
         if (lstatSync(path).isSymbolicLink()) throw new Error(`安装包不能包含符号链接：${path}`);
         options.validateSourceFile?.(path);
         return true;

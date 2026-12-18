@@ -1,5 +1,6 @@
 import MarkdownIt from "markdown-it";
 import { chatPathMatches } from "./chat-path-matches.ts";
+import { isChatFileHref } from "../../shared/chat-file-link.ts";
 
 const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
 markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false, fuzzyIP: false });
@@ -7,7 +8,7 @@ markdown.linkify.add("//", null);
 const normalize = markdown.normalizeLink;
 markdown.normalizeLink = href => normalize(/^[a-z]:[\\/]/i.test(href) ? href.replaceAll("\\", "/") : href);
 const external = /^(?:https?:\/\/|mailto:|tel:)/i;
-markdown.validateLink = href => external.test(href) || /^(?:file:\/\/|pinory-site:)/i.test(href) || /^[a-z]:\//i.test(href) || !/^[a-z][a-z\d+.-]*:/i.test(href);
+markdown.validateLink = href => external.test(href) || href.startsWith("#") || isChatFileHref(href);
 
 // Only the host can open a server file. Render a real action instead of an anchor with a fake URL.
 markdown.renderer.rules.link_open = (tokens, index, _options, env) => {

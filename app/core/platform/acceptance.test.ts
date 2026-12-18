@@ -26,6 +26,38 @@ const { themeZip } = await import('../../../tests/fixtures/workspace-theme.ts');
 const { closeControlPlane } = await import('../control-plane/index.ts');
 after(() => { closeControlPlane(); rmSync(home, { recursive: true, force: true }); });
 
+test('download policy belongs to a host binding, survives disconnection and cannot leak across hosts', async t => {
+  const { controlPlane } = await import('../control-plane/index.ts');
+  const { sourceSettings, receiveHostSources, saveLocalSources, forgetHostSources } = await import('./download-sources.ts');
+  const { sql } = controlPlane().database;
+  const local = { packages: { npm: { mode: 'fixed', source: 'npm-origin' } } };
+  const host = { packages: { pypi: { mode: 'fixed', source: 'pypi-origin' } } };
+  const binding = { issuer: 'https://account.example', hostId: 'test-a', clientId: 'a' };
+  const bind = (value: typeof binding) => sql.prepare("INSERT OR REPLACE INTO platform_host_connection VALUES('host',?,'test')").run(JSON.stringify(value));
+  const clear = () => { sql.exec('DELETE FROM platform_host_connection'); forgetHostSources(); saveLocalSources(null); };
+  t.after(clear);
+  saveLocalSources(local);
+  assert.throws(() => saveLocalSources({ packages: { npm: { mode:'fixed',source:'node-origin' } } }));
+  assert.deepEqual(sourceSettings().configured, local);
+  bind(binding);
+  assert.equal(sourceSettings().effective, null);
+  assert.throws(() => saveLocalSources(null), /read-only/);
+  receiveHostSources(binding, host);
+  receiveHostSources(binding, undefined);
+  assert.deepEqual(sourceSettings().configured, host);
+  assert.equal(sourceSettings().effective?.packages.npm?.mode, 'auto');
+  const other = { ...binding, clientId: 'b' };
+  bind(other);
+  receiveHostSources(binding, host);
+  assert.equal(sourceSettings().pending, true);
+  receiveHostSources(other, null);
+  assert.equal(sourceSettings().pending, false);
+  assert.equal(sourceSettings().effective?.packages.pypi?.mode, 'auto');
+  sql.exec('DELETE FROM platform_host_connection');
+  forgetHostSources();
+  assert.deepEqual(sourceSettings().configured, local);
+});
+
 test('external identities cannot guess another system, mutate registration, or survive recovery', async t => {
   const db = new ControlDatabase(':memory:'); t.after(() => db.close());
   const auth = new LocalIdentityService(db), projects = new SqliteProjectRepository(db);
@@ -226,6 +258,8 @@ test('deterministic package excludes private data; streaming unpack validates si
   writeFileSync(join(source, '.env'), 'SECRET=do-not-publish'); writeFileSync(join(source, 'data/private.txt'), 'private'); writeFileSync(join(source, '.pi/private.txt'), 'private');
   const first = join(home, 'first.zip'), second = join(home, 'second.zip');
   await packExtension(source, first, manifest); await packExtension(source, second, manifest);
+  const estimate = await packExtension(source, undefined, manifest);
+  assert.equal(estimate.measuredBytes, readFileSync(first).length);
   assert.deepEqual(readFileSync(first), readFileSync(second));
   const output = join(home, 'unpacked'); await unpackExtension(first, output, manifest);
   assert.equal(readFileSync(join(output, 'main.js'), 'utf8'), 'export const value = 1;');
@@ -243,6 +277,8 @@ test('publisher targets survive pack and unpack without expanding local permissi
   mkdirSync(dir);
   writeFileSync(join(dir, 'app.json'), JSON.stringify({ id: manifest.extensionId, version: manifest.version }));
   writeFileSync(join(dir, 'package.json'), JSON.stringify({ dependencies: { example: '1.0.0' } }));
+  await assert.rejects(packExtension(dir, zip, local), /锁文件/);
+  writeFileSync(join(dir, 'package.json'), '{}');
   await packExtension(dir, zip, local);
   const installed = await unpackExtension(zip, join(home, 'local-only-install'), local);
   const matches = (record: typeof local, platform: string, mode: 'host-unrestricted' | 'project-isolated') =>
@@ -254,7 +290,7 @@ test('publisher targets survive pack and unpack without expanding local permissi
   assert.deepEqual(releaseRequirements(editRequirements(mixed.requirements)), mixed.requirements);
   assert.equal(matches(mixed, 'linux', 'project-isolated'), 'compatible');
   assert.equal(matches(mixed, 'linux', 'host-unrestricted'), 'incompatible');
-  await assert.rejects(packExtension(dir, join(home, 'missing-offline.zip'), mixed), /锁文件/);
+  await packExtension(dir, join(home, 'mixed.zip'), mixed);
 });
 
 test('the marketplace uses the same theme format as local installs and checks the signed identity', async () => {

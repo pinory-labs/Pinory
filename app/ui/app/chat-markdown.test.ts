@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { renderChatMarkdown } from "./chat-markdown.ts";
-import { chatFileLink } from "./chat-file-link.ts";
+import { chatFileLink } from "../../shared/chat-file-link.ts";
 
 test("authored links, bare paths and inline paths share file actions; fenced examples and URLs do not", () => {
   const source = 'See dist/site.css, `E:\\sample\\index.html` and `https://example.com`.\n\n' +

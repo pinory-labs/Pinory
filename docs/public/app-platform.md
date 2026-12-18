@@ -15,6 +15,8 @@ Choose the interface by **where the code runs**. The page runs in an iframe and 
 | Preview a file without launching the main App | An optional [document preview entry](document-previews.md) |
 | Continue working after a window closes | An explicitly enabled project service |
 
+`await client.listProjectModels()` returns the active project's chat and image model identifiers, labels and defaults. Use `model: { provider, modelId }` and optionally `imageModel: "provider/id"` from those lists with `client.startAgent` in an `app` or `temporary` conversation. The choice leaves the project default and the current sidebar conversation alone. Unavailable selections fail instead of silently switching. Current, existing, dedicated and delivery sessions cannot override the model.
+
 ## Layout and mobile safe areas
 
 Declare the intended mobile presentation and layout in the manifest. With `presentation.layout: "safe"`, size the content to the space the host gives it. Do not reserve the same navigation or gesture inset twice. An edge-to-edge layout must put interactive elements inside the safe bounds. Read the current host context again on layout and theme changes without recreating the whole editor.

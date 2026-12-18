@@ -18,6 +18,9 @@ export type AgentResourceOperation = {
   sourcePath?: string;
   installedPath?: string;
   destination?: string;
+  contents?: "light" | "bundled";
+  target?: string;
+  offline?: boolean;
   overwrite?: boolean;
 };
 type Caller = { projectDir: string; sessionId?: string; signal?: AbortSignal };
@@ -74,17 +77,22 @@ export async function manageAgentResource(caller: Caller, args: AgentResourceOpe
     const validateSource = () => validateSourceHeaders(caller, sourcePath, args.kind!);
     const scope = args.scope ?? "project";
     assertResourceScopeAllowed(caller.projectDir, scope, "资源安装");
-    const options = { projectDir: caller.projectDir, kind: args.kind, scope, sourcePath };
+    const options = { projectDir: caller.projectDir, kind: args.kind, scope, sourcePath, offline: args.offline === true };
     const preview = previewResourceImport(options);
-    if (args.action === "preview") return preview;
+    if (args.action === "preview") {
+      if (!options.offline) return preview;
+      const { offlineImportReport } = await import("./offline-import.ts");
+      return { ...preview, offline: await offlineImportReport(caller.projectDir, preview, caller.signal) };
+    }
     // The host derives the exact installation target. This is an fs.write operation,
     // not a caller-supplied path exception or an authenticated browser HTTP request.
     await enforceExecutionAsync(request(caller, "file-write", `${scope}:${args.kind}:${preview.id}`, true));
     caller.signal?.throwIfAborted();
     const result = await importManagedResource({ ...options, overwrite: args.overwrite === true, validateSource,
       expectedTargetPath: preview.targetPath, validateSourceFile: path => assertReadableSource(caller, path) });
-    return { preview: result.preview, transaction: result.transaction,
-      note: "安装完成；不会自动启用或扩大权限。当前回复可继续，后续会话命令使用刷新后的资源。" };
+    return { preview: result.preview, transaction: result.transaction, status: "installed",
+      verification: { entry: "not-tested", services: "not-tested" },
+      note: "安装完成；不会自动启用或扩大权限。请实际打开入口并验证声明的服务，再报告运行结果。" };
   });
 }
 
@@ -125,7 +133,27 @@ function validateSourceHeaders(caller: Caller, path: string, kind: ResourceImpor
 }
 
 async function exportInstalled(caller: Caller, args: AgentResourceOperation) {
-  if (!args.installedPath || !args.destination) throw new Error("请提供已安装资源路径和新的项目工作目录");
+  if (!args.destination || !args.installedPath && !args.sourcePath) throw new Error("请提供资源路径和新的项目工作目录");
+  const destination = serverFilePath(caller.projectDir, args.destination, true);
+  if (!pathInside(caller.projectDir, destination) || canonicalPath(destination) === canonicalPath(caller.projectDir)
+    || relative(caller.projectDir, destination).split(/[\\/]/).some(part => [".pi", ".git"].includes(part.toLowerCase()))) {
+    throw new Error("请使用当前项目中独立的普通工作目录，不能写入 .pi 或 .git");
+  }
+  if (existsSync(destination)) throw new Error("工作目录已存在，请选择一个新目录，避免覆盖已有修改");
+  if (args.sourcePath || args.contents || args.target) {
+    if (!args.kind || !args.sourcePath || args.installedPath || args.contents && !["light", "bundled"].includes(args.contents))
+      throw new Error("Use kind and sourcePath for a delivery, or installedPath alone for editable source.");
+    const sourcePath = serverFilePath(caller.projectDir, args.sourcePath);
+    await validateReadableSource(caller, sourcePath, args.kind);
+    const preview = previewResourceImport({ projectDir: caller.projectDir, kind: args.kind, scope: "project", sourcePath });
+    await enforceExecutionAsync(request(caller, "file-write", destination));
+    const { exportDelivery } = await import("./resource-delivery.ts");
+    return exportDelivery({ ...caller, preview, destination, contents: args.contents ?? "light", target: args.target,
+      checkRead: path => assertReadableSource(caller, path),
+      authorizeDownload: () => enforceExecutionAsync({ ...caller, source: "pi", capability: "network-access",
+        operation: "resource.export.dependencies", summary: "Download missing locked dependency archives for offline delivery" }) });
+  }
+  if (!args.installedPath) throw new Error("请提供已安装资源路径");
   const installedPath = serverFilePath(caller.projectDir, args.installedPath);
   const installation = installations(caller.projectDir, args.kind).find(item => canonicalPath(item.path) === canonicalPath(installedPath));
   if (!installation) throw new Error("只能取出宿主已登记安装位置中的 App、插件、Skill 或主题");
@@ -135,13 +163,7 @@ async function exportInstalled(caller: Caller, args: AgentResourceOperation) {
     if (!existsSync(manifest) || lstatSync(manifest).isSymbolicLink() || !lstatSync(manifest).isFile()) throw new Error("安装包缺少有效清单，不能作为源码取出");
   }
   await enforceExecutionAsync(request(caller, "file-read", `installed:${installation.kind}:${installation.path}`, true));
-  const destination = serverFilePath(caller.projectDir, args.destination, true);
-  if (!pathInside(caller.projectDir, destination) || canonicalPath(destination) === canonicalPath(caller.projectDir)
-    || relative(caller.projectDir, destination).split(/[\\/]/).some(part => [".pi", ".git"].includes(part.toLowerCase()))) {
-    throw new Error("请使用当前项目中独立的普通工作目录，不能写入 .pi 或 .git");
-  }
   await enforceExecutionAsync(request(caller, "file-write", destination));
-  if (existsSync(destination)) throw new Error("工作目录已存在，请选择一个新目录，避免覆盖已有修改");
   const files: { source: string; name: string }[] = [], omitted: string[] = [];
   let omittedCount = 0, totalBytes = 0;
   const omit = (name: string) => { omittedCount++; if (omitted.length < 20) omitted.push(name); };
