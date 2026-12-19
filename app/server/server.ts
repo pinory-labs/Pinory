@@ -302,14 +302,7 @@ const server = createServer(async (request, response) => {
     return;
   }
   try {
-    let identity = ownerAuth.authenticate(request);
-    if (identity?.provider === 'oidc') {
-      try { await hostConnection().validate(identity); }
-      catch { throw new HttpError(401, "登录或系统访问权已失效，请重新登录"); }
-      identity = ownerAuth.authenticate(request);
-    }
-    if (identity) await withRequestIdentity({ ...identity, ownerSessionId: identity.sessionId }, () => route(request, response));
-    else await route(request, response);
+    await route(request, response);
   } catch (error) {
     if (response.headersSent || response.writableEnded) {
       console.error("Request failed after sending headers", { method: request.method, error });
@@ -503,13 +496,26 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (rejectDisallowedWebHost(request, response, webAccess)) return;
+  // The public login shell must boot even when the managed session needs renewal.
+  if (request.method === "GET" && (pathname === "/" || pathname === "/index.html" || isRecoveryEntry(pathname) || pathname.startsWith("/assets/"))) {
+    await serveStatic(request, pathname, response);
+    return;
+  }
+  if (await handlePlatformLogin(request, response, url)) return;
+  const session = await ownerAuth.authenticateRequest(request);
+  const dispatch = () => routeWithSession(request, response, url);
+  if (session) await withRequestIdentity({ ...session, ownerSessionId: session.sessionId }, dispatch);
+  else await dispatch();
+}
+
+async function routeWithSession(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+  const { pathname } = url;
   const caller=currentRequestIdentity();
   if(caller?.access?.delivery && !deliveryRoute(request.method??"",pathname)){
     if(pathname.startsWith("/launch/")){response.writeHead(302,{Location:"/","Cache-Control":"no-store"});response.end();return;}
     throw new HttpError(403,"此账号仅允许使用管理员指定的应用");
   }
   if (pathname.startsWith("/api/bot-invocation/") && await handleBotInvocation(request, response, url)) return;
-  if (await handlePlatformLogin(request, response, url)) return;
   if (await onlineOwnerLogin.handle(request,response,url)) return;
   if (await handleLaunchMetadata({ request, response, url, findProject: id => listProjects().find(project => project.id === id) })) return;
 

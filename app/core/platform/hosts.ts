@@ -9,6 +9,7 @@ import { withRequestIdentity } from "../request-identity.ts";
 import type { OwnerSession } from "../control-plane/identity.ts";
 import { PlatformCredentials } from "./credentials.ts";
 import { serviceAccounts } from "./index.ts";
+import { AccountRenewalError } from "./accounts.ts";
 import { accountOrigin, pinoryHostOrigin, trustedEndpoint } from "./addresses.ts";
 import { readServiceJson } from "./http.ts";
 import { externalAccountDisplayName, type ManagedLoginResult, type SessionClient, type UserIdentity } from "../../shared/identity.ts";
@@ -66,6 +67,8 @@ async function loginDisplayName(
     || externalAccountDisplayName(profile?.email, subject)
     || externalAccountDisplayName(claims?.email, subject);
 }
+
+class AccessServiceUnavailable extends Error {}
 
 export class HostLoginError extends Error {
   readonly result: Extract<ManagedLoginResult, "not-assigned" | "expired">;
@@ -533,8 +536,14 @@ export class HostConnection {
         redirect: "error",
         signal: AbortSignal.timeout(10000),
       },
-    );
-    if (!response.ok) throw new Error("无法确认系统访问权，请重新登录");
+    ).catch(cause => { throw new AccessServiceUnavailable("Access check unavailable", { cause }); });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 408 || response.status === 429 || response.status >= 500) {
+        throw new AccessServiceUnavailable("Access check unavailable");
+      }
+      throw new Error("无法确认系统访问权，请重新登录");
+    }
     const exists=controlPlane().database.sql.prepare("SELECT 1 FROM projects WHERE id=?");
     return assignedAccess(await readServiceJson(response),connection.baseUrl,id=>!!exists.get(id));
   }
@@ -580,7 +589,10 @@ export class HostConnection {
         },
       )
         .catch((e) => {
-          controlPlane().identity.revoke(session.sessionId);
+          // A failed refresh blocks this request. Only a definitive rejection retires the login.
+          if (!(e instanceof AccessServiceUnavailable || e instanceof AccountRenewalError && e.state === "offline")) {
+            controlPlane().identity.revoke(session.sessionId);
+          }
           throw e;
         })
         .finally(() => this.validating.delete(session.sessionId));

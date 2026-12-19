@@ -28,7 +28,7 @@ const directorySchema = baseDirectorySchema.extend({ delegationDirectory: z.url(
 const modelRefreshKey = (account: ServiceAccount, models: ServiceDirectory['models']) =>
   JSON.stringify([account.id, account.connectedAt, modelIdentity(models)]);
 const loginKey = (account: ServiceAccount) => JSON.stringify([account.id, account.subject, account.connectedAt]);
-class AccountRenewalError extends Error {
+export class AccountRenewalError extends Error {
   readonly state: 'expired' | 'offline';
   constructor(expired: boolean, cause?: unknown) {
     super(expired ? '服务账号登录已过期，请重新连接' : '暂时无法续期，请稍后刷新账号连接', { cause });

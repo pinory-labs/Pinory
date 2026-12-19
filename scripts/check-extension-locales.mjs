@@ -1,7 +1,7 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { prepareDisplayCatalog } from "../app/core/extension-display-catalog.ts";
+import { displayIndexFile, prepareDisplayCatalog } from "../app/core/extension-display-catalog.ts";
 
 const root = resolve(process.argv[2] ?? fileURLToPath(new URL("../", import.meta.url)));
 const issues = [];
@@ -16,7 +16,13 @@ for (const [parent, manifestName] of [["resources/extensions", "plugin.json"], [
     const label = `${parent}/${entry.name}/${manifestName}`;
     try {
       const manifest = JSON.parse(readFileSync(manifestPath, "utf8").replace(/^\uFEFF/, ""));
-      prepareDisplayCatalog(join(directory, entry.name), manifest);
+      const packageRoot = join(directory, entry.name);
+      prepareDisplayCatalog(packageRoot, manifest);
+      // Shipped resources can be installed by a different user than the service.
+      const index = join(packageRoot, displayIndexFile);
+      if (process.platform !== "win32" && existsSync(index) && (lstatSync(index).mode & 0o777) !== 0o644) {
+        chmodSync(index, 0o644);
+      }
     } catch (error) {
       issues.push(`${label}: ${error instanceof Error ? error.message : "invalid JSON"}`);
     }

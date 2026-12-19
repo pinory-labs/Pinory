@@ -52,6 +52,19 @@ export class OwnerAuthentication {
     return id ? this.identity.authenticateSession(id) : undefined;
   }
 
+  async authenticateRequest(request: IncomingMessage): Promise<OwnerSession | undefined> {
+    const session = this.authenticate(request);
+    if (session?.provider !== "oidc" || !this.validateSession) return session;
+    try {
+      await this.validateSession(session);
+    } catch {
+      // A revoked cookie is the same as no cookie. A failed check never grants access.
+      if (!this.identity.authenticateSession(session.sessionId)) return undefined;
+      throw new HttpError(503, "Account service temporarily unavailable");
+    }
+    return this.identity.authenticateSession(session.sessionId);
+  }
+
   status(request: IncomingMessage): AuthStatus {
     const session = this.authenticate(request);
     return { required: true, initialized: this.identity.initialized, authenticated: Boolean(session),

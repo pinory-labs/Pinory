@@ -54,8 +54,8 @@ async function fixture(t: test.TestContext) {
   const sockets = new WebSocketServer({ noServer: true });
   const server = createServer((request, response) => {
     void (async () => {
+      const owner = await auth.authenticateRequest(request);
       if (await auth.handle(request, response, request.url!)) return;
-      const owner = auth.authenticate(request);
       const url = new URL(request.url!, "http://localhost");
       const project = url.searchParams.get("projectId");
       if (owner && project && url.pathname === "/project-events") {
@@ -67,7 +67,7 @@ async function fixture(t: test.TestContext) {
       }
       sendJson(response, owner ? 200 : 401, { authenticated: Boolean(owner) });
     })().catch(error => {
-      if (error instanceof HttpError && error.statusCode < 500) sendJson(response, error.statusCode, { error: error.message });
+      if (error instanceof HttpError) sendJson(response, error.statusCode, { error: error.statusCode < 500 ? error.message : "Unavailable" });
       else sendJson(response, 500, { error: "服务器内部错误" });
     });
   });
@@ -111,6 +111,30 @@ test("account status keeps the external subject separate from the display name",
     assert.equal(status.user.username, expected);
     assert.equal(status.user.subject, undefined);
   }
+});
+
+test("managed status recovers a revoked login on the first request and fails closed during an outage", async t => {
+  const f = await fixture(t);
+  f.plane.database.sql.prepare("INSERT INTO platform_host_connection VALUES('host','{}','cipher')").run();
+  const { token } = f.plane.identity.createExternalSession({
+    userId: "external-user", subject: "subject", username: "user",
+  }, () => "encrypted");
+  const cookie = authCookieName + "=" + token;
+  f.auth.validateSession = async () => { throw new Error("offline"); };
+  assert.equal((await f.call("/private", undefined, cookie)).status, 503);
+  assert.equal((await f.call("/api/auth/status", undefined, cookie)).status, 503);
+  f.auth.validateSession = async () => {};
+  assert.equal((await f.call("/private", undefined, cookie)).status, 200);
+  f.auth.validateSession = async session => {
+    f.plane.identity.revoke(session.sessionId);
+    throw new Error("revoked");
+  };
+  const response = await f.call("/api/auth/status", undefined, cookie);
+  assert.equal(response.status, 200);
+  const status = await response.json();
+  assert.equal(status.loginMode, "managed");
+  assert.equal(status.authenticated, false);
+  assert.equal((await f.call("/private", undefined, cookie)).status, 401);
 });
 
 test("explicit managed logout revokes only this session and marks its browser for fresh sign-in", async t => {
