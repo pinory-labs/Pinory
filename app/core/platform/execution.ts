@@ -5,6 +5,7 @@ import { readProjectSecuritySettings } from '../project-store.ts';
 import { runtimeDir } from '../paths.ts';
 import { coreProfile } from '../../shared/core-profile.ts';
 import { resolveRuntimeInstallation, resolveSystemChromium } from '../../../resources/extension-runtime/runtime-environment.mjs';
+import { runtimeComponent, runtimeComponentSupports } from '../../../resources/extension-runtime/runtime-catalog.mjs';
 
 const browserImageLabel = 'io.pinory.runtime.browser';
 type ImageFacts = { architecture?: string; browser: boolean };
@@ -15,22 +16,35 @@ export function installedVersionError(requirements?: ExecutionRequirements) {
   return result.status === 'compatible' ? undefined : result.reasons.join('；');
 }
 
-export function projectExecutionTarget(projectDir: string): ExecutionTarget {
+/** Only programs the extension runner can provision count. No downloads or approvals during discovery. */
+export function languageRuntimeAvailability(platform: string, arch: string, requested: Iterable<string>, root = runtimeDir) {
+  const runtimes = ['node'], preparableRuntimes: string[] = [];
+  for (const name of requested) {
+    if (name === 'node') continue;
+    const component = runtimeComponent(name);
+    if (component?.category !== 'runtime' && component?.category !== 'compiler') continue;
+    if (resolveRuntimeInstallation(root, component.directory, platform, arch)) runtimes.push(name);
+    else if (runtimeComponentSupports(name, platform, arch)) preparableRuntimes.push(name);
+  }
+  return { runtimes, preparableRuntimes };
+}
+
+export function projectExecutionTarget(projectDir: string, requested: Iterable<string> = ['python']): ExecutionTarget {
   const mode = readProjectSecuritySettings(projectDir).executionMode;
   return { mode, platform: mode === 'project-isolated' ? 'linux' : process.platform,
     pinoryVersion: coreProfile.pinoryVersion, hostApiVersion: coreProfile.hostApiVersion,
     architecture: mode === 'host-unrestricted' ? process.arch : undefined,
-    capabilities: mode === 'host-unrestricted' ? ['host-filesystem'] : [], runtimes: ['node',
-      ...(mode === 'host-unrestricted' && resolveRuntimeInstallation(runtimeDir, 'python', process.platform, process.arch) ? ['python'] : [])], known: true };
+    capabilities: mode === 'host-unrestricted' ? ['host-filesystem'] : [], known: true,
+    ...(mode === 'host-unrestricted' ? languageRuntimeAvailability(process.platform, process.arch, requested) : { runtimes: ['node'] }) };
 }
 /** Optional native constraints use one coalesced image inspection, never the browser or host architecture. */
 export async function resolveProjectExecutionTarget(projectDir: string, requirements?: ExecutionRequirements, requireArchitecture = false): Promise<ExecutionTarget> {
-  const target = projectExecutionTarget(projectDir);
   const requested = new Set(requirements?.environments.flatMap(env => env.runtimes) ?? []);
-  const runtimes = new Set(target.runtimes);
+  const target = projectExecutionTarget(projectDir, requested);
   const addRuntimes = (systemBrowser = false) => {
     if (!target.architecture) return;
-    if (requested.has('python') && !runtimes.has('python') && resolveRuntimeInstallation(runtimeDir, 'python', target.platform, target.architecture)) runtimes.add('python');
+    if (target.mode === 'project-isolated') Object.assign(target, languageRuntimeAvailability(target.platform, target.architecture, requested));
+    const runtimes = new Set(target.runtimes);
     if (requested.has('browser') && systemBrowser) runtimes.add('browser');
     for (const name of ['chromium', 'fingerprint-chromium']) {
       if (!requested.has(name) && (!requested.has('browser') || runtimes.has('browser'))) continue;

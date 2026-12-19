@@ -10,6 +10,7 @@
       "main/store.installed": "查看已安装扩展",
       "main/store.listings": "查看我的商品",
       "main/store.releases": "查询审核进度",
+      "main/store.update_preview": "已有商品更新预检",
       "main/store.publish_preview": "发布预检",
       "main/store.publish": "提交扩展审核",
       "main/store.install": "安装商城扩展"

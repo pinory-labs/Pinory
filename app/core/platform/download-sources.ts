@@ -36,9 +36,11 @@ export function saveLocalSources(configured: unknown) {
 }
 export function sourceSettings() {
   const current = binding();
-  const managed = Boolean(current);
+  const managed = Boolean(current) || controlPlane().identity.managed;
   const stored = managed ? read(hostKey) : undefined;
   const pending = managed && (!current || current.releasing || stored?.binding !== identity(current));
   const configured = managed ? (pending ? null : stored.configured) : read(localKey) ?? null;
-  return { managed, pending: !!pending, configured, effective: pending ? null : downloadPolicy(configured ?? {}) };
+  // The binding scopes overrides, not the ability to install. An unsynced host
+  // must never inherit local overrides or another host's confirmed policy.
+  return { managed, pending: !!pending, configured, effective: downloadPolicy(configured ?? {}) };
 }

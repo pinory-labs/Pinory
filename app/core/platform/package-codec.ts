@@ -9,7 +9,7 @@ import { dependencyArchive, releaseInputs, validateReleaseDependencies, type Dep
 import { packageInstallDirectory } from '../../../resources/extension-runtime/dependency-layout.mjs';
 import yauzl from 'yauzl';
 import { ZipFile } from 'yazl';
-import { distributionManifest, safeArchivePath, validateDistributionEntry, type DistributionManifest } from '../../../resources/extension-runtime/package-contract.ts';
+import { distributionManifest, executionRequirements, safeArchivePath, validateDistributionEntry, type DistributionManifest } from '../../../resources/extension-runtime/package-contract.ts';
 
 // The extension's own runtime/ contains program entries. Host interpreters
 // live outside the registered package root and are never enumerated here.
@@ -58,8 +58,8 @@ export async function inspectPackageFiles(root: string, signal?: AbortSignal, co
       if (stat.isDirectory()) await walk(path);
       else {
         if (dependencyArchive(local)) {
-          dependencyBytes += stat.size;
           if (contents === 'light') continue;
+          dependencyBytes += stat.size;
         }
         bytes += stat.size;
         if (++files > (purpose === 'store' ? 19999 : 100000)) throw new Error('Too many files in the package directory');
@@ -74,16 +74,35 @@ export async function inspectPackageFiles(root: string, signal?: AbortSignal, co
 
 type Inventory = Awaited<ReturnType<typeof inspectPackageFiles>>;
 export async function releaseEnvironment(root: string, inventory: Inventory, manifest: Pick<DependencyManifest, 'kind' | 'entry'>,
-  target: { mode: string; platform: string; architecture?: string }, signal?: AbortSignal) {
+  fallback?: () => Promise<{ mode: string; platform: string; architecture?: string }>, signal?: AbortSignal) {
   const source = await directorySource(root, new Set(inventory.entries.map(e => e.name)), signal);
   const { envs } = await releaseInputs(manifest, source);
   const runtimes = [...new Set(envs.map(env => env.language))];
-  const locks = envs.map(env => env.dependencies?.lockFiles).filter(table => table && !table.default);
-  const candidates = locks.length ? Object.keys(locks[0]).filter(key => key.startsWith(target.platform + '-')
-    && locks.every(table => table[key] && source.names.has(table[key].replace(/^\.\//, '')))) : [];
-  const architecture = target.architecture ?? (candidates.length === 1 ? candidates[0].slice(target.platform.length + 1) : undefined);
-  if (!architecture) throw new Error('Cannot determine target architecture. Specify verified requirements including architectures.');
-  return { version: 1, environments: [{ modes: [target.mode], platforms: [target.platform], architectures: [architecture], runtimes }] };
+  const locks = envs.flatMap(env => env.dependencies?.lockFiles ? [env.dependencies.lockFiles as Record<string, string>] : []);
+  // A default lock can satisfy another service's target, but cannot invent a platform.
+  const keys = new Set(locks.flatMap(table => Object.keys(table).filter(key => /^(win32|linux|darwin)-(x64|arm64|ia32|arm|riscv64)$/.test(key))));
+  if (keys.size && envs.every(env => !env.executable && !env.distribution && !env.probeArgs)) {
+    const byPlatform = new Map<string, string[]>();
+    for (const key of keys) {
+      if (!locks.every(table => {
+        const lock = table[key] ?? table.default;
+        return typeof lock === 'string' && source.names.has(lock.replace(/^\.\//, ''));
+      })) continue;
+      const [platform, architecture] = key.split('-') as [string, string];
+      if (platform === 'darwin' && architecture !== 'arm64') continue;
+      byPlatform.set(platform, [...(byPlatform.get(platform) ?? []), architecture]);
+    }
+    const environments = Array.from(byPlatform, ([platform, architectures]) => ({
+      modes: platform === 'linux' ? ['host-unrestricted', 'project-isolated'] : ['host-unrestricted'],
+      platforms: [platform], architectures, runtimes,
+    }));
+    if (!environments.length) throw new Error('No target has all required dependency lock files. Check the package and its lockFiles declarations.');
+    return executionRequirements.parse({ version: 1, environments });
+  }
+  if (!fallback) return;
+  const target = await fallback();
+  if (!target.architecture) throw new Error('Cannot determine target architecture. Specify verified requirements including architectures.');
+  return executionRequirements.parse({ version: 1, environments: [{ modes: [target.mode], platforms: [target.platform], architectures: [target.architecture], runtimes }] });
 }
 
 function inventoryDigest(inventory: Inventory) {

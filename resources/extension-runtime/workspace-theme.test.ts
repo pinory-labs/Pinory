@@ -253,9 +253,14 @@ test("composed chat and window recipes preserve live host controls and reject un
       { node: "slot", name: "composer-input" }, { node: "slot", name: "composer-tools" },
     ] };
   }, /composer-submit/);
-  edit(t => t.wide.ui.panels.window.children.shift(), /入口：close/);
+  edit(t => t.wide.ui.panels.window.children.pop(), /入口：close/);
   edit(t => t.wide.ui.panels.window.children.splice(t.wide.ui.panels.window.children.findIndex((node: any) => node.filter?.is === "dock"), 1), /键盘操作的停靠/);
-  edit(t => t.wide.ui.panels.window.children[2].filter = undefined, /入口：maximize/);
+  edit(t => {
+    const nodes = t.wide.ui.panels.window.children;
+    const command = nodes.find((node: any) => node.filter?.is === "dock");
+    nodes.pop();
+    for (const is of ["close", "minimize"]) nodes.push({ ...command, filter: { field: "type", is } });
+  }, /入口：maximize/);
   edit(t => t.wide.ui.panels.window.children.find((node: any) => node.node === "handle").when = { field: "active" },
     /窗口移动把手/);
   edit(t => t.wide.ui.panels["bot-chat"].children.shift(), /入口：directory/);

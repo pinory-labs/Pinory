@@ -38,13 +38,13 @@ test('store tools use scoped services through the MCP HTTP adapter, including re
   const requests: string[] = [];
   const local = { id: 'demo', kind: 'app', name: 'Demo', scope: 'project', version: '1.0.0' };
   const compatibility = { status: 'compatible', reasons: [] };
-  let interrupted = false, owned = true, multiple = false, pending = false;
+  let interrupted = false, owned = true, multiple = false, pending = false, unique = false;
   const store = { id: sourceId, name: 'Store', accountName: 'Author', canPublish: true };
   const services = {
     list: async () => ({ connected: true, items: [store, { ...store, id: 'other:store', canPublish: multiple }] }),
     packages: async input => {
       switch (input.action) {
-        case 'installed': return { items: [local, { ...local, scope: 'global' }], target: { platform: 'win32' } };
+        case 'installed': return { items: unique ? [local] : [local, { ...local, scope: 'global' }], target: { platform: 'win32' } };
         case 'preparePublish':
           checks.push(input);
           return { planId: releaseId, measurement: { measuredBytes: 56 } };
@@ -102,6 +102,9 @@ test('store tools use scoped services through the MCP HTTP adapter, including re
   assert.deepEqual(detail.releases[0].compatibility, compatibility);
   assert.equal((await call('listings', { sourceId, extensionId: 'demo' })).items[0].packageId, packageId);
   assert.equal((await call('publish_preview', { extensionId: 'demo' })).reason, 'choose_installation');
+  assert.equal((await call('update_preview', { extensionId: 'demo' })).reason, 'choose_installation');
+  assert.equal((await invoke('update_preview', { extensionId: 'demo', listing: { licenseMode: 'free' } })).isError, true);
+  assert.equal((await call('publish_preview', { extensionId: 'demo', workspaceThemeKey: '0'.repeat(64) })).reason, 'choose_installation');
   for (const bad of ['pedit', '.pi/apps/pedit', 'F:/Pinory/userdata/pedit'])
     assert.equal((await call('publish_preview', { ...source, sourceId: bad })).reason, 'invalid_source');
   multiple = true;
@@ -124,6 +127,24 @@ test('store tools use scoped services through the MCP HTTP adapter, including re
   const offline = await call('publish_preview', { ...source, contents: 'bundled', requirements, listing });
   assert.equal(offline.contents, 'bundled');
   assert.deepEqual(checks[1].listing, listing);
+  unique = true;
+  assert.equal((await call('update_preview', { extensionId: 'demo' })).reason, 'no_existing_listing');
+  owned = true;
+  const automatic = await call('update_preview', { extensionId: 'demo' });
+  assert.equal(automatic.ready, true);
+  assert.equal(checks[2].packageId, packageId);
+  assert.equal(checks[2].contents, 'light');
+  assert.equal(checks[2].requirements, undefined);
+  assert.equal(checks[2].listing, undefined);
+  const update = await call('publish_preview', { ...source, packageId, workspaceThemeKey: '0'.repeat(64),
+    listing: { licenseMode: 'licensed' }, requirements: { ...requirements, minHostApiVersion: '', minPinoryVersion: '' } });
+  assert.equal(update.ready, true);
+  assert.equal(update.licenseMode, 'free');
+  assert.deepEqual(update.ignoredFields, ['listing']);
+  assert.equal(checks[3].packageId, packageId);
+  assert.equal(checks[3].releaseLicenseMode, 'free');
+  assert.equal(checks[3].listing, undefined);
+  assert.deepEqual(checks[3].requirements, requirements);
   const publish = { planId: preview.planId, redistributionConfirmed: true };
   for (const args of [{ ...source, sourceId, requirements, listing }, { ...publish, packageId }, { ...publish, redistributionConfirmed: false },
     { ...publish, path: '/other' }]) assert.equal((await invoke('publish', args)).isError, true);

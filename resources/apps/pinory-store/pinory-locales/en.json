@@ -10,6 +10,7 @@
       "main/store.installed": "List installed extensions",
       "main/store.listings": "Find my listings",
       "main/store.releases": "Check review status",
+      "main/store.update_preview": "Preview a version update",
       "main/store.publish_preview": "Preview a store submission",
       "main/store.publish": "Submit an extension for review",
       "main/store.install": "Install a store release"

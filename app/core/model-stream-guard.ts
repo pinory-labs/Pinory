@@ -63,7 +63,9 @@ export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
         timeline.payload();
         liveness.progress();
         const body = transformed === undefined ? payload : transformed;
-        return isResponsesApi(model.api) ? stripResponsesReasoningStatus(body) : body;
+        if (!isResponsesApi(model.api)) return body;
+        const cleaned = stripResponsesReasoningStatus(body);
+        return model.api === 'openai-responses' ? preserveOptionalToolFields(cleaned) : cleaned;
       },
       onResponse: async (response: Parameters<typeof timeline.response>[0], responseModel: Model<string>) => {
         liveness.controller.signal.throwIfAborted();
@@ -94,6 +96,27 @@ export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
     void forwardModelEvents(upstream, guarded, model, options, () => cacheReported, timeline, liveness);
     return guarded;
   };
+}
+
+// Responses can default an omitted strict flag to true, including on deferred functions.
+// Only opt out for schemas with optional arguments. Never change an explicit choice.
+function preserveOptionalToolFields(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  function adjust(record: Record<string, unknown>) {
+    if (!Array.isArray(record.tools)) return record;
+    let changed = false;
+    const tools = record.tools.map(tool => {
+      if (!isRecord(tool) || tool.type !== 'function' || tool.strict !== undefined || !isRecord(tool.parameters)) return tool;
+      const { properties, required } = tool.parameters;
+      if (!isRecord(properties) || (Array.isArray(required) && required.length === Object.keys(properties).length)) return tool;
+      changed = true;
+      return { ...tool, strict: false };
+    });
+    return changed ? { ...record, tools } : record;
+  }
+  const result = adjust(payload);
+  if (!Array.isArray(result.input) || !result.input.some(item => isRecord(item) && item.type === 'tool_search_output')) return result;
+  return { ...result, input: result.input.map(item => isRecord(item) && item.type === 'tool_search_output' ? adjust(item) : item) };
 }
 
 export function stripResponsesReasoningStatus(payload: unknown): unknown {

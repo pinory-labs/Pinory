@@ -1,3 +1,4 @@
+import { botWorkerBuild } from "./scripts/bot-worker-build.mjs";
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
@@ -71,5 +72,6 @@ for (const arch of ["x64", "arm64"]) {
 
 await build({
   entryPoints: ["app/core/bots/workspace-worker.ts"], outfile: join(buildDir, "bot/worker.mjs"),
+  ...botWorkerBuild,
   bundle: true, platform: "node", target: "node22", format: "esm", packages: "external",
 });

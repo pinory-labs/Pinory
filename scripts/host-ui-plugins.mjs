@@ -29,7 +29,10 @@ const builtinUiData = {
 
 /** Production, preview and real-component fixtures must compile the same UI. */
 export function hostUiPlugins() {
-  return [react(), tailwindcss(), builtinUiData];
+  return [react(), tailwindcss(), builtinUiData, {
+    name: "pinory-react-singleton",
+    config: () => ({ resolve: { dedupe: ["react", "react-dom"] } }),
+  }];
 }
 
 export function hostUiBuildOptions(root) {

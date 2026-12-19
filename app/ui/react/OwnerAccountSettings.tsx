@@ -247,7 +247,7 @@ function DownloadSources({ projectId, managed }: { projectId: string; managed: b
     {busy && <p role="status">{zh ? "处理中…" : "Working…"}</p>}
     {error && <p role="alert">{error}</p>}
     {saved && <p role="status">{zh ? "已保存" : "Saved"}</p>}
-    {data && (managed || data.managed ? <p>{data.pending ? (zh ? "等待账号系统同步" : "Waiting for account system")
+    {data && (managed || data.managed ? <p>{data.pending ? (zh ? "正在使用内置源，等待账号系统同步" : "Using built-in sources until account settings sync")
       : data.custom ? (zh ? "由账号系统指定" : "Managed by the account system")
       : (zh ? "账号系统使用内置源" : "Built-in sources selected by the account system")}</p> : <>
       <label>{zh ? "运行时和项目依赖 (JSON)" : "Runtimes and project dependencies (JSON)"}

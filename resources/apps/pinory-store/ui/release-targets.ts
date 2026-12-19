@@ -18,14 +18,21 @@ export function editRequirements({ environments, ...versions }: ExecutionRequire
     ({ ...constraints, targets: targetsFor({ modes, platforms, ...constraints }) })) };
 }
 
-/** Keep native Linux separate from isolated Linux, even when both have the same CPU. */
+/** Both Linux modes can share one target. Isolation alone must never add native Linux. */
+export function environmentCount(targets: PublishTarget[]) {
+  if (!targets.length) return 0;
+  return targets.includes('isolated-linux') && !targets.includes('linux') && targets.length > 1 ? 2 : 1;
+}
+
 export function releaseRequirements({ groups, ...versions }: PublishDraft): ExecutionRequirements | undefined {
   const environments: Environment[] = [];
   for (const { targets, ...constraints } of groups) {
     if (!targets.length) return;
     const platforms = targets.filter((p): p is LocalPlatform => p !== 'isolated-linux');
-    if (platforms.length) environments.push({ ...constraints, modes: ['host-unrestricted'], platforms });
-    if (targets.includes('isolated-linux')) environments.push({ ...constraints, modes: ['project-isolated'], platforms: ['linux'] });
+    const isolated = targets.includes('isolated-linux');
+    if (platforms.length) environments.push({ ...constraints, modes: isolated && platforms.includes('linux')
+      ? ['host-unrestricted', 'project-isolated'] : ['host-unrestricted'], platforms });
+    if (isolated && !platforms.includes('linux')) environments.push({ ...constraints, modes: ['project-isolated'], platforms: ['linux'] });
   }
   if (environments.length && environments.length <= 16) return { ...versions, environments };
 }

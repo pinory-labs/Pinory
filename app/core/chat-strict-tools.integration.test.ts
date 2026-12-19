@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import test from 'node:test';
 import { normalizeContext, type Api, type Model } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
+import { createModelStreamGuard } from './model-stream-guard.ts';
 import { streamSimple as gemini } from '@earendil-works/pi-ai/api/google-generative-ai';
 import { streamSimple as vertex } from '@earendil-works/pi-ai/api/google-vertex';
 import { streamSimple as completions } from '@earendil-works/pi-ai/api/openai-completions';
@@ -57,6 +58,18 @@ for (const [api, stream] of Object.entries(adapters)) test(`${api}: strict param
     if (isGoogle) {
       await request('gateway-model-alias', true, 'prefer');
       assert.equal(bodies.at(-1)!.toolConfig.functionCallingConfig.mode, 'VALIDATED');
+    }
+    if (api === 'openai-responses') {
+      const guarded = createModelStreamGuard((m, ctx, opts) => responses(m as never, normalizeContext(ctx), opts));
+      const model: Model<Api> = { id, name: id, provider: 'fixture', api, baseUrl, reasoning: false, input: ['text'], contextWindow: 128000,
+        maxTokens: 16384, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, compat: { supportsStrictMode: false } };
+      const response = await guarded(model, normalizeContext({ messages: [{ role: 'user', content: 'Preview an update.', timestamp: 1 }],
+        tools: [{ name: 'preview', description: 'Preview an update', parameters: Type.Object({ extensionId: Type.String(),
+          listing: Type.Optional(Type.Object({ licenseMode: Type.String() })) }) }] }), { apiKey: 'fixture', maxRetries: 0 });
+      await response.result();
+      const preview = bodies.at(-1)!.tools[0];
+      assert.equal(preview.strict, false);
+      assert.deepEqual(preview.parameters.required, ['extensionId']);
     }
     const before = bodies.length;
     const required = await request(id, false, 'require');

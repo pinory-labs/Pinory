@@ -98,7 +98,6 @@ async function runInstallJob(job: RuntimeInstallJob, key: string) {
   const component = runtimeComponent(job.component);
   if (!component) throw new Error("Unknown managed runtime component");
   const policy = sourceSettings().effective;
-  if (!policy) throw new Error("Host download policy not synced");
   const group = job.component.startsWith("dotnet") ? "dotnet" : job.component;
   const rule = policy.runtime[group];
   const sources = rule ? rule.mode === "auto" ? rule.sources : [rule.source] : [];

@@ -211,7 +211,6 @@ async function prepareContainerWorkerRuntime(): Promise<void> {
   if (!existsSync(selected.executable)) {
     const { sourceSettings } = await import("../platform/download-sources.ts");
     const policy = sourceSettings().effective;
-    if (!policy) throw new Error("Host download policy not synced. Reconnect and retry.");
     await installRuntimeDistribution({ language: "node", version: runtimeVersions.node, platform: "linux", arch, layout, policy });
     selected = containerNodeRuntime();
   }

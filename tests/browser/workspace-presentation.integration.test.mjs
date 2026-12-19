@@ -328,7 +328,8 @@ async function verifyPackOnlyInteraction(browser, api, origin) {
       else await editor.fill("保留跨主题草稿");
       if (changed) {
         const close = await chat.getByRole("button", { name: "关闭对话窗口", exact: true }).boundingBox();
-        assert.ok(close && close.x > input.x);
+        const handle = await chat.locator('[data-gesture="move"]').boundingBox();
+        assert.ok(close && handle && close.x + close.width <= handle.x + 1, "the custom theme can place its controls on the left");
       }
       await chat.getByRole("button", { name: "分支", exact: true }).click();
       await chat.locator(".topbar-popover").waitFor();
@@ -611,6 +612,23 @@ async function verifyDesktop(browser, api, origin) {
     } }));
     await page.goto(origin + homePath);
     await useWorkspaceTheme(page, "使用元栖桌面");
+    async function checkCaption(window, maximized = false) {
+      const caption = window.locator(".workspace-window-chrome");
+      const buttons = caption.locator(".workspace-window-controls > button");
+      const bounds = await caption.boundingBox();
+      const layout = await buttons.evaluateAll(nodes => nodes.map(node => {
+        const { left, right, height } = node.getBoundingClientRect();
+        return { left, right, height, label: node.getAttribute("aria-label") };
+      }));
+      assert.equal(layout.length, 3);
+      const [min, max, close] = layout;
+      assert.equal(min.label, "最小化窗口");
+      assert.equal(max.label, maximized ? "还原窗口" : "最大化窗口");
+      assert.match(close.label, /^关闭/);
+      assert.ok(min.right <= max.left + 1 && max.right <= close.left + 1 &&
+        Math.abs(close.right - bounds.x - bounds.width) <= 2 && layout.every(b => b.height >= bounds.height - 2),
+        JSON.stringify({ layout, bounds }));
+    }
     const work = page.locator('main[data-workspace-layout="desktop"]');
     await work.waitFor();
     const shortcuts = page.getByRole("group", { name: "桌面快捷方式" });
@@ -735,7 +753,8 @@ async function verifyDesktop(browser, api, origin) {
     await desktopSettings.getByRole("heading", { name: "账户", exact: true, level: 1 }).waitFor();
     await dock.waitFor();
     const controls = desktopSettings.locator('[data-workspace-view="window"]');
-    assert.equal(await controls.getByRole("button").first().getAttribute("aria-label"), "关闭设置");
+    await checkCaption(desktopSettings);
+    assert.equal(await controls.getByRole("button").last().getAttribute("aria-label"), "关闭设置");
     await desktopSettings.getByRole("button", { name: "主题", exact: true }).click();
     await desktopSettings.getByRole("region", { name: "可用主题", exact: true }).waitFor();
     assert.equal(await desktopSettings.getByText("固定当前会话").count(), 0);
@@ -945,6 +964,7 @@ async function verifyDesktop(browser, api, origin) {
     await chat.waitFor();
     await aux.getByRole("button", { name: "弹出为窗口" }).click();
     await aux.waitFor({ state: "hidden" });
+    await checkCaption(chat);
     assert.deepEqual(await chat.boundingBox(), floatBeforeDock);
     assert.match(await composer.evaluate(node => node.value ?? node.textContent), /停靠和弹出不应重建对话/);
     const auxiliaryToggle = dock.getByRole("button", { name: /^(?:打开|隐藏)辅助栏$/ });
@@ -1039,11 +1059,13 @@ async function verifyDesktop(browser, api, origin) {
     assert.ok(Math.abs(bottom.y + bottom.height - canvas.y - canvas.height) <= 1, JSON.stringify({ bottom, canvas }));
     await draft.click();
     await until(async () => await tasks.getAttribute("data-window-front") === "true", "interacting with an App frame must raise its window");
+    await checkCaption(tasks);
     await tasks.getByRole("button", { name: "最大化窗口" }).click();
     assert.equal(await tasks.getAttribute("data-window-maximized"), "true");
     assert.deepEqual(await tasks.boundingBox(), canvas);
     await dock.waitFor({ state: "hidden" });
     await people.waitFor({ state: "hidden" });
+    await checkCaption(tasks, true);
     await capture("pinory-desktop-maximized.png");
     await tasks.getByRole("button", { name: "还原窗口" }).click();
     await dock.waitFor();
@@ -1054,7 +1076,8 @@ async function verifyDesktop(browser, api, origin) {
     await page.mouse.move(grip.x - 85, grip.y - 55, { steps: 6 });
     await page.mouse.up();
     assert.ok((await tasks.boundingBox()).width < initialSize.width - 40);
-    await dock.getByRole("button", { name: "最小化任务" }).click();
+    await checkCaption(tasks);
+    await tasks.getByRole("button", { name: "最小化窗口", exact: true }).click();
     await tasks.waitFor({ state: "hidden" });
     await dock.getByRole("button", { name: "恢复任务" }).click();
     assert.equal(await draft.inputValue(), "任务 App 的草稿");
@@ -1709,7 +1732,7 @@ test("workspace activation and independent recovery preserve the running Pinory 
     }
   });
   try {
-    await until(() => fetch(backend + "/api/auth/status").then(r => r.ok).catch(() => false), "server did not start");
+    await until(() => fetch(backend + "/api/auth/status").then(r => r.ok).catch(() => false), "server did not start", 60_000);
     const api = await ownerClient(backend);
     const modelSetup = async (path, body, method = "POST") => {
       const response = await api(backend + path, { method, headers: { "Content-Type": "application/json" },
@@ -1717,7 +1740,7 @@ test("workspace activation and independent recovery preserve the running Pinory 
       assert.equal(response.status, 200, await response.text());
     };
     await modelSetup("/api/project-runtime-settings", { approvalMode: "trusted" }, "PATCH");
-    await modelSetup("/api/models-config/provider", { scope: "project", name: "fixture", displayName: "本地验收模型",
+    await modelSetup("/api/models-config/provider", { scope: "project", switchScope: true, name: "fixture", displayName: "本地验收模型",
       baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, api: "openai-completions", apiKey: "test-fixture",
       models: [{ id: "fixture-theme", name: "本地验收模型", api: "openai-completions", input: ["text"], contextWindow: 20000, maxTokens: 2048 }] });
     await modelSetup("/api/models-config/capabilities", { scope: "project", defaultChatModel: { provider: "fixture", modelId: "fixture-theme" },

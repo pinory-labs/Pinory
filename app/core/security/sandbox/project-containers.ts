@@ -519,7 +519,7 @@ export class ProjectContainerPool {
     if (pending) return pending;
     const preparation = (async () => {
       const inspect = () => this.run(runtime, ["network", "inspect", "--format",
-        '{{index .Labels "com.pinory.installation"}} {{index .Options "com.docker.network.bridge.enable_icc"}}', projectContainerNetworkName], 5000);
+        '{{index .Labels "com.pinory.installation"}} {{index .Options "com.docker.network.bridge.enable_icc"}}', projectContainerNetworkName], projectContainerInspectTimeout(runtime));
       const existing = await inspect();
       if (existing.code === 0) {
         if (existing.stdout?.trim() !== `${installation} false`)
@@ -552,7 +552,7 @@ export class ProjectContainerPool {
   private async ensureProjectNetwork(entry: Entry, projectHash: string): Promise<void> {
     const name = entry.network!;
     const inspected = await this.run(entry.runtime, ["network", "inspect", "--format",
-      '{{index .Labels "com.pinory.installation"}} {{index .Labels "com.pinory.project"}}', name], 5000);
+      '{{index .Labels "com.pinory.installation"}} {{index .Labels "com.pinory.project"}}', name], projectContainerInspectTimeout(entry.runtime));
     if (inspected.code === 0) {
       if (inspected.stdout?.trim() !== `${installation} ${projectHash}`)
         throw new RunnerUnavailableError("container", "项目网络身份不匹配");
@@ -570,7 +570,7 @@ export class ProjectContainerPool {
     const labels = projectExtensionDataLabels(project);
     const name = projectContainerName(project) + "-net";
     const inspected = await this.run(runtime, ["network", "inspect", "--format",
-      '{{index .Labels "com.pinory.installation"}} {{index .Labels "com.pinory.project"}}', name], 5000);
+      '{{index .Labels "com.pinory.installation"}} {{index .Labels "com.pinory.project"}}', name], projectContainerInspectTimeout(runtime));
     if (inspected.code !== 0 && !isMissingContainerResource(inspected.stderr))
       throw new RunnerUnavailableError("container", "无法确认项目网络身份：" + (inspected.timedOut ? "引擎超时" : inspected.stderr));
     if (inspected.code === 0 && inspected.stdout?.trim() !== `${labels.installation} ${labels.project}`)

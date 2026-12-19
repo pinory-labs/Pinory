@@ -40,7 +40,9 @@ test('download policy belongs to a host binding, survives disconnection and cann
   assert.throws(() => saveLocalSources({ packages: { npm: { mode:'fixed',source:'node-origin' } } }));
   assert.deepEqual(sourceSettings().configured, local);
   bind(binding);
-  assert.equal(sourceSettings().effective, null);
+  const { downloadPolicy } = await import('../../../resources/extension-runtime/download-sources.mjs');
+  assert.equal(sourceSettings().pending, true);
+  assert.deepEqual(sourceSettings().effective, downloadPolicy());
   assert.throws(() => saveLocalSources(null), /read-only/);
   receiveHostSources(binding, host);
   receiveHostSources(binding, undefined);
@@ -50,6 +52,7 @@ test('download policy belongs to a host binding, survives disconnection and cann
   bind(other);
   receiveHostSources(binding, host);
   assert.equal(sourceSettings().pending, true);
+  assert.deepEqual(sourceSettings().effective, downloadPolicy());
   receiveHostSources(other, null);
   assert.equal(sourceSettings().pending, false);
   assert.equal(sourceSettings().effective?.packages.pypi?.mode, 'auto');
@@ -380,7 +383,7 @@ test('publisher targets survive pack and unpack without expanding local permissi
   await packExtension(dir, zip, local);
   const installed = await unpackExtension(zip, join(home, 'local-only-install'), local);
   const matches = (record: typeof local, platform: string, mode: 'host-unrestricted' | 'project-isolated') =>
-    assessExecution(record.requirements, { platform, mode, known: true, capabilities: [], runtimes: [] }).status;
+    assessExecution(record.requirements, { platform, architecture: platform === 'darwin' ? 'arm64' : 'x64', mode, known: true, capabilities: [], runtimes: [] }).status;
   for (const platform of ['win32', 'darwin']) assert.equal(matches(installed, platform, 'host-unrestricted'), 'compatible');
   assert.equal(matches(installed, 'linux', 'project-isolated'), 'incompatible');
   group.targets.push('isolated-linux');

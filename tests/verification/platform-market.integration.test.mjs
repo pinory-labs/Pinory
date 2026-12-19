@@ -440,6 +440,7 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
   const localIdentity = core.identity.ownerIdentity();
   const authorWorkspace = workspacePresentationFor({ userId: localIdentity.userId, deviceId: 'test-author' });
   const workspaceReleases = [];
+  const approveTheme = async release => req(store, '/api/admin/releases/' + release.id + '/review', { action: 'publish', note: 'Workspace theme verified' }, 'pns_session=' + cookie);
   // The same native package path used by the Marketplace App publishes a pinned
   // library version. Neither a project directory nor project data is packaged.
   for (const version of ['1.0.0', '1.1.0']) {
@@ -461,11 +462,11 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
       const preview = await manageServicePackage(project, { action: 'preview', ...input });
       assert.deepEqual(preview.files.map(file => file.name), ['theme.json', 'assets/wide.png', 'styles/wide.css']);
       return manageServicePackage(project, { action: 'publish', ...input, sourceId, version,
-        packageId: workspaceReleases[0]?.release.packageId, listing: { licenseMode: 'free' },
+        ...(workspaceReleases.length ? { packageId: workspaceReleases[0].release.packageId } : { listing: { licenseMode: 'free' } }),
         notes: 'Workspace theme', requirements, redistributionConfirmed: true });
     }).catch(error => { console.error('[platform] workspace publication failed:', error.message); throw error; });
     assert.equal(release.status, 'review');
-    await req(store, '/api/admin/releases/' + release.id + '/review', { action: 'publish', note: 'Workspace theme verified' }, 'pns_session=' + cookie);
+    if (!workspaceReleases.length) await approveTheme(release);
     workspaceReleases.push({ release, key, version, asset, styles, definition });
   }
   assert.deepEqual(authorWorkspace.boot(), { kind: 'default', revision: null });
@@ -503,7 +504,7 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
       catch (error) { if (attempt >= 12 || !String(error).includes('授权商品登记尚未完成')) throw error; await delay(250); }
     }
     assert.equal(released.status, 'review');
-    await assert.rejects(manageServicePackage(project, submission), /此版本已提交/);
+    await assert.rejects(manageServicePackage(project, submission), /此版本号已被使用/);
     assert.equal((await market('/publisher/packages')).items.filter(item => item.extension_id === id).length, 1);
     const item = await market('/publisher/packages/' + released.packageId);
     if (verifyPaidPeers && kind === 'app') {
@@ -515,13 +516,15 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
       assert.equal(item.summary, 'Acceptance fixture');
       assert.deepEqual((await market('/publisher/packages/' + item.id + '/media')).items, []);
     }
-    if (kind === 'app') {
-      for (let attempt = 0; attempt < 30; attempt++) {
-        if ((await store.pool.query('SELECT commercial_registered FROM s_releases WHERE id=$1', [released.id])).rows[0].commercial_registered) break;
-        await delay(250);
-      }
-    }
     await req(store, '/api/admin/releases/' + released.id + '/review', { action: 'publish', note: 'Acceptance reviewed' }, 'pns_session=' + cookie);
+    // Commercial registration only begins after approval. Wait for publication, not a timer before review.
+    for (let attempt = 0; ; attempt++) {
+      const { rows: [result] } = await store.pool.query('SELECT status FROM s_releases WHERE id=$1', [released.id]);
+      if (result.status === 'published') break;
+      assert.equal(result.status, 'approved');
+      assert.ok(attempt < 100, `Registration did not publish ${kind}`);
+      await delay(100);
+    }
     if (kind === 'app') {
       const { items } = await market('/publisher/packages/' + item.id + '/media');
       assert.equal(items[0].kind, 'logo');
@@ -559,7 +562,6 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
   await writeFile(join(updateSource, 'plugin.json'), JSON.stringify({ id: update.extensionId, name: 'Updated fixture', version: '1.1.0', lifecycle: 'lazy', runtimeEntries: [] }));
   await writeFile(join(updateSource, 'main.js'), 'export const version = 2;');
   const nextRelease = await manageServicePackage(project, { action: 'publish', sourceId, packageId: update.id, kind: 'plugin', extensionId: update.extensionId, scope: 'project', version: '1.1.0', notes: 'Updated release', requirements, redistributionConfirmed: true });
-  await req(store, '/api/admin/releases/' + nextRelease.id + '/review', { action: 'publish', note: 'Acceptance reviewed' }, 'pns_session=' + cookie);
   if (process.env.PINORY_PLATFORM_UI_ACCEPTANCE === 'true') {
     const appSource = join(project, '.pi/apps/ui-native-publication');
     await mkdir(appSource, { recursive: true });
@@ -591,10 +593,12 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
   await link(buyer);
   const installedProcess = await manageServicePackage(project, { action: 'install', sourceId,
     packageId: processRelease.packageId, releaseId: processRelease.id });
-  assert.equal(installedProcess.id, processId);
-  assert.deepEqual(await readFile(join(processInstall, 'backend.py')), processBody);
-  assert.deepEqual(await readFile(join(processInstall, 'client.mjs')), processUi);
-  assert.equal(existsSync(join(processInstall, 'node_modules')), false);
+  assert.match(installedProcess.id, /^pny-market-[a-f0-9]{32}$/);
+  const installedProcessRoot = join(project, '.pi/apps', installedProcess.id);
+  assert.equal(existsSync(processInstall), false, 'the publisher directory must not be recreated');
+  assert.deepEqual(await readFile(join(installedProcessRoot, 'backend.py')), processBody);
+  assert.deepEqual(await readFile(join(installedProcessRoot, 'client.mjs')), processUi);
+  assert.equal(existsSync(join(installedProcessRoot, 'node_modules')), false);
   t.diagnostic('The Python HTTP example published and installed under different accounts with intact backend and UI bytes.');
   const buyerMedia = await accounts.request({ sourceId, scope: 'market:read', path: '/packages/' + update.id + '/media/' + image.id }, project);
   assert.equal(buyerMedia.dataUrl, 'data:image/png;base64,' + picture);
@@ -602,7 +606,7 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
   assert.equal(catalogAsBuyer.items.find(item => item.id === update.id).publisher, author.name);
   assert.equal(catalogAsBuyer.items.find(item => item.id === update.id).logo_id, image.id);
   await assert.rejects(accounts.request({ sourceId, scope: 'market:publish', path: '/publisher/packages/' + update.id + '/media', method: 'POST', body: { kind: 'logo', contentBase64: picture } }, project), /无权|不存在|自己|归属/);
-  const software = published.find(item => item.kind === 'app'), softwareRoot = join(project, '.pi/apps', software.extensionId);
+  const software = published.find(item => item.kind === 'app');
   const productId = software.product_id;
   const community = (id, suffix, method, body, scope = method === 'GET' ? 'market:read' : 'market:community') =>
     accounts.request({sourceId, scope, path: `/packages/${id}/${suffix}`, method, body}, project);
@@ -669,21 +673,34 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
     `SELECT version_range, starts_at, expires_at, revoked_at, clock_timestamp() AS checked_at
        FROM p_license_grants WHERE benefit_grant_id=$1 AND user_id=$2`, [purchase.grantId, buyer.id],
   )).rows));
+  const installedCopies = new Map();
   for (const item of published) {
     const installed = await manageServicePackage(project, { action: 'install', sourceId, packageId: item.id, releaseId: item.releaseId });
-    assert.equal(installed.installed, true); assert.equal(installed.id, item.extensionId);
-    const folder = join(project, '.pi', { app: 'apps', plugin: 'extensions', skill: 'skills' }[item.kind], item.extensionId);
+    assert.equal(installed.installed, true);
+    if (item.kind === 'skill') assert.equal(installed.id, item.extensionId);
+    else assert.match(installed.id, /^pny-market-[a-f0-9]{32}$/);
+    const folder = join(project, '.pi', { app: 'apps', plugin: 'extensions', skill: 'skills' }[item.kind], installed.id);
+    installedCopies.set(item.id, { id: installed.id, folder });
+    const manifest = JSON.parse(await readFile(join(folder, 'pinory-package.json'), 'utf8'));
+    assert.equal(manifest.extensionId, item.extensionId);
     assert.equal(await readFile(join(folder, 'main.js'), 'utf8'), 'export const version = 1;');
     await assert.rejects(readFile(join(folder, '.env')), /ENOENT/);
     const cancelled = new AbortController(); cancelled.abort();
     await assert.rejects(manageServicePackage(project, { action: 'install', sourceId, packageId: item.id, releaseId: item.releaseId, overwrite: true, signal: cancelled.signal }));
     assert.equal(await readFile(join(folder, 'main.js'), 'utf8'), 'export const version = 1;');
   }
+  const { id: softwareId, folder: softwareRoot } = installedCopies.get(software.id);
+  const installedUpdate = installedCopies.get(update.id).folder;
+  // Start with an installed copy: the previous release must no longer be downloadable after review.
+  await req(store, '/api/admin/releases/' + nextRelease.id + '/review', { action: 'publish', note: 'Acceptance reviewed' }, 'pns_session=' + cookie);
+  const oldTicket = await store.app.inject({ method: 'POST', url: '/api/packages/' + update.id + '/download-ticket',
+    headers: { origin: store.cfg.PUBLIC_URL, cookie: 'pns_session=' + cookie }, payload: { releaseId: update.releaseId } });
+  assert.equal(oldTicket.statusCode, 404, oldTicket.body);
   failRefresh = true;
   await assert.rejects(manageServicePackage(project, { action: 'install', sourceId, packageId: update.id, releaseId: nextRelease.id, overwrite: true }), /refresh failure/);
-  assert.equal(await readFile(join(updateSource, 'main.js'), 'utf8'), 'export const version = 1;');
+  assert.equal(await readFile(join(installedUpdate, 'main.js'), 'utf8'), 'export const version = 1;');
   await manageServicePackage(project, { action: 'install', sourceId, packageId: update.id, releaseId: nextRelease.id, overwrite: true });
-  assert.equal(await readFile(join(updateSource, 'main.js'), 'utf8'), 'export const version = 2;');
+  assert.equal(await readFile(join(installedUpdate, 'main.js'), 'utf8'), 'export const version = 2;');
   const { authorizeProduct } = await import('../../app/core/platform/authorization.ts');
   assert.equal((await authorizeProduct(project, softwareRoot, { action: 'inspect', sourceId })).allowed, true);
   const lease = await authorizeProduct(project, softwareRoot, { action: 'acquire', sourceId });
@@ -716,10 +733,10 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
     await assert.rejects(authorizeProduct(project,softwareRoot,{action:'acquire',delivery:'online',sourceId}));
   } finally { globalThis.fetch = request; }
   const { appUiCatalog } = await import('../../app/core/apps/ui-navigation.ts');
-  assert.ok(appUiCatalog(project).some(item => item.packageId === software.extensionId));
+  assert.ok(appUiCatalog(project).some(item => item.packageId === softwareId));
   await accounts.disconnect(accounts.list()[0].id);
   assert.deepEqual(await accounts.sources(), []);
-  assert.ok(appUiCatalog(project).some(item => item.packageId === software.extensionId), 'installed App stays visible after account disconnect');
+  assert.ok(appUiCatalog(project).some(item => item.packageId === softwareId), 'installed App stays visible after account disconnect');
   assert.equal(await readFile(join(softwareRoot, 'main.js'), 'utf8'), 'export const version = 1;');
   await assert.rejects(authorizeProduct(project, softwareRoot, { action: 'acquire', sourceId }), /断开|不存在/);
   // Use the production host client for enrollment, private-key authentication,
@@ -864,6 +881,7 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
     const active = library.activate(null, 'standard', firstKey);
     const firstData = library.activeThemeData(firstKey);
     const data = firstData.store.save(project, firstData.id, null, { 'shortcut-positions': { 'chain-app:main': [130, 70] } });
+    await approveTheme(next.release);
     await assert.rejects(installTheme(next), /确认覆盖/);
     assert.equal(library.boot().installed?.key, firstKey);
     await installTheme(next, true);
@@ -1051,7 +1069,9 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
 
   await req(user, '/api/v1/admin/systems/' + assigned.id + '/access', { userId: buyer.id, role: null }, admin.cookie, 'PUT');
   core.database.sql.prepare('UPDATE external_sessions SET checked_at=0 WHERE id=?').run(hosted.session.sessionId);
-  await assert.rejects(host.validate(hosted.session), /访问权已撤销/);
+  // Removing the last assignment may also invalidate the access token at the issuer.
+  // Both explicit revocation and an invalid token must terminate this local session.
+  await assert.rejects(host.validate(hosted.session), /系统访问权已撤销|无法确认系统访问权，请重新登录/);
   assert.equal(core.identity.authenticate(hosted.token), undefined);
   const originalFetch = globalThis.fetch;
   let lostReleaseAcknowledgement = false;

@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { setTimeout as delay } from 'node:timers/promises';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { z } from 'zod';
 import { distributionManifest, executionRequirements, packageEntries, type PackageKind } from '../../../resources/extension-runtime/package-contract.ts';
@@ -130,7 +129,8 @@ async function preparePublication(project: string, input: Extract<PackageOperati
   if (kind === 'app') await publicationIcon(source);
   if (Boolean(packageId) === Boolean(input.listing)) throw new Error('Choose an existing package or supply a new listing.');
   if (!packageId && !input.listing?.licenseMode) throw new Error('Choose a license mode for the new listing.');
-  const destination = packageId ? { packageId: z.uuid().parse(packageId) } : { listing: listingInput.parse(input.listing) };
+  const destination = packageId ? { packageId: z.uuid().parse(packageId),
+    releaseLicenseMode: z.enum(['free','identity','licensed']).optional().parse(input.releaseLicenseMode) } : { listing: listingInput.parse(input.listing) };
   const notes = z.string().max(10000).parse(input.notes);
   const review = z.object({ id: z.uuid(), status: z.enum(['draft', 'rejected']) }).optional().parse(input.review);
   const entry = packageEntries[kind];
@@ -138,7 +138,7 @@ async function preparePublication(project: string, input: Extract<PackageOperati
   const prior = inventory && previousPublication(source.path);
   const inferred = input.requirements === undefined && !prior;
   const requirements = executionRequirements.parse(input.requirements ?? prior?.requirements ?? (inventory
-    ? await releaseEnvironment(source.path, inventory, { kind, entry }, await resolveProjectExecutionTarget(project, undefined, true), signal)
+    ? await releaseEnvironment(source.path, inventory, { kind, entry }, () => resolveProjectExecutionTarget(project, undefined, true), signal)
     : { version: 1, environments: [{ modes: ['host-unrestricted', 'project-isolated'], platforms: ['win32', 'darwin', 'linux'] }] }));
   const manifest = distributionManifest.parse({ schemaVersion: 2, id: 'publisher/package', extensionId: source.id, kind, version, entry, name, requirements });
   let digest: string, measuredBytes = 0, delivery, files: number;
@@ -177,6 +177,9 @@ export async function manageServicePackage(projectDir: string, operation: Packag
     plan = takePublication(projectDir, access.caller, operation.planId);
     await access.authorizePublish(plan.publication.sourceId);
     input = { ...plan.publication, redistributionConfirmed: true, signal: operation.signal } as Extract<PackageOperation, { action: 'publish' }>;
+  } else if (operation.action === 'preview' || operation.action === 'measure' || operation.action === 'publish') {
+    // Keep direct storefront calls and Agent plans on the same default. Local exports have their own policy.
+    input = { ...operation, contents: operation.contents ?? 'light' };
   } else input = operation;
   if (input.action === 'installed') return { items: installed(projectDir).map(({ id, name, kind, scope, version, workspaceThemeKey, path }) => {
     const origin = workspaceThemeKey ? workspaceLibrary()?.themeOrigin(workspaceThemeKey)
@@ -201,9 +204,10 @@ export async function manageServicePackage(projectDir: string, operation: Packag
     const source = publicationSource(projectDir, input);
     const themeFiles = source.workspaceThemeKey ? workspaceLibrary()?.themeFiles(source.workspaceThemeKey) : undefined;
     if (source.workspaceThemeKey && !themeFiles) throw new Error('主题已移除，请重新选择');
+    const inventory = themeFiles ? undefined : await inspectPackageFiles(source.path, input.signal, input.contents);
     const preview = themeFiles ? { entries: themeFiles, files: themeFiles.length,
       bytes: themeFiles.reduce((total, file) => total + file.size, 0), omitted: [] }
-      : await inspectPackageFiles(source.path, input.signal, input.contents);
+      : inventory!;
     const previous = source.workspaceThemeKey ? undefined : previousPublication(source.path);
     const target = projectExecutionTarget(projectDir);
     const metadata = publicationDisplay(source), iconBase64 = await publicationIcon(source);
@@ -211,7 +215,8 @@ export async function manageServicePackage(projectDir: string, operation: Packag
       summary: publicationSummary(metadata.description) || undefined, iconBase64 },
       files: preview.entries.slice(0, 200).map(item => ({ name: item.name, size: item.size })), totalFiles: preview.files,
       totalBytes: preview.bytes, dependencyBytes: 'dependencyBytes' in preview ? preview.dependencyBytes : 0,
-      excluded: preview.omitted, requirements: previous?.requirements,
+      excluded: preview.omitted, requirements: previous?.requirements ?? (inventory && await releaseEnvironment(source.path, inventory,
+        { kind: source.kind, entry: packageEntries[source.kind] }, undefined, input.signal)),
       versions: { pinory: target.pinoryVersion, hostApi: target.hostApiVersion }, previousPublisher: previous?.id.split('/')[0] } satisfies PackagePreview;
   }
   if (input.action !== 'publish' && input.action !== 'install') throw new Error('不支持的扩展操作');
@@ -366,18 +371,14 @@ export async function manageServicePackage(projectDir: string, operation: Packag
     if (source.kind !== 'app' && icon && !previous.hasManifest) {
       await json('/publisher/packages/' + item.id + '/media', 'market:publish', { kind: 'logo', contentBase64: icon, ifMissing: true });
     }
+    const mode = z.enum(['free','identity','licensed']).parse(input.packageId ? input.releaseLicenseMode ?? item.license_mode : item.license_mode);
     if (!release) {
       const path = '/publisher/packages/' + item.id + '/releases';
-      // Paid/identity packages register asynchronously. Wait briefly without repeatedly attempting a write.
-      for (let attempt = 0; item.license_mode !== 'free' && !item.product_registered && attempt < 4; attempt++) {
-        await delay(400 * (attempt + 1), undefined, { signal });
-        item = await json('/publisher/packages/' + item.id, 'market:publish');
-      }
-      release = await json(path, 'market:publish', { version: manifest.version, notes });
+      release = await json(path, 'market:publish', { version: manifest.version, notes, licenseMode: mode });
     }
     const boundary = 'pinory-' + createHash('sha256').update(temporary).digest('hex');
     const submitted = await uploadRelease(archive, size, boundary, input.locale, signal, init =>
-      open('/publisher/releases/' + release.id + '/archive', 'market:publish', init));
+      open('/publisher/releases/' + release.id + '/archive', 'market:publish', { ...init, headers: { ...init.headers, 'x-pinory-license-mode': mode } }));
     return { ...submitted, sourceId: input.sourceId, version: input.version, contents: input.contents, packageId: item.id, archiveBytes: size, maxUploadBytes: limit,
       files: packaged.files, expandedBytes: packaged.expandedBytes };
   } catch (error) {

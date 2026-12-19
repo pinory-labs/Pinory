@@ -243,10 +243,8 @@
         "chat-head": {"flow":"row","align":"center","gap":5,"minHeight":39,"padInline":8,"ink":"textMuted","fill":"surfaceSoft"},
         "chat-command": {"flow":"row","align":"center","justify":"center","width":32,"minHeight":32,"radius":9,"hover":"hover","selected":"accentSoft"},
         "chat-stat": {"grow":true,"flow":"row","justify":"end","align":"center"},
-        "window-head": {"flow":"row","align":"stretch","gap":2,"padInline":8},
+        "window-head": {"flow":"row","align":"stretch","gap":2},
         "window-command": {"flow":"row","align":"center","justify":"center","width":28,"minHeight":28,"radius":8,"ink":"textMuted","hover":"hover"},
-        "window-close": {"flow":"row","align":"center","justify":"center","width":28,"minHeight":28,"radius":8,"ink":"textMuted","hover":"accentSoft"},
-        "window-icon": {"iconSize":13},
         "rail": {"flow":"column","gap":8,"align":"stretch","pad":9,"fill":"sidebarSurface","ink":"sidebarText","stroke":"border","radius":20,"blur":20,"shadow":"small"},
         "rail-heading": {"flow":"row","gap":8,"align":"center","padInline":7,"justify":"space-between"},
         "eyebrow": {"size":10,"weight":"strong","ink":"sidebarTextMuted","lines":1},
@@ -363,13 +361,11 @@
           "label": {"$text":"title-bar"},
           "look": "window-head",
           "children": [
-            {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"window-close","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"window-icon"}]}],"filter":{"field":"type","is":"close"}},
-            {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"window-command","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"window-icon"}]}],"filter":{"field":"type","is":"minimize"}},
-            {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"window-command","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"window-icon"}]}],"filter":{"field":"type","is":"maximize"}},
             {"node":"list","source":"commands","look":"view-row","limit":1,"children":[{"node":"button","action":"open","look":"window-command","label":{"field":"label"},"children":[{"node":"icon","value":{"field":"icon"},"look":"view-icon"}]}],"filter":{"field":"type","is":"dock"}},
             {"node":"handle","gesture":"move","look":"window-caption","children":[{"node":"text","value":{"field":"name"},"look":"window-name"},{"node":"text","value":"／","look":"window-context","when":{"field":"description"}},{"node":"text","value":{"field":"description"},"look":"window-context","when":{"field":"description"}},{"node":"text","value":{"$text":"unsaved-note"},"look":"window-context","when":{"field":"dirty"}}]},
             {"node":"slot","name":"window-app-controls"},
-            {"node":"slot","name":"window-menu"}
+            {"node":"slot","name":"window-menu"},
+            {"node":"slot","name":"window-controls"}
           ]
         },
         "settings": {"label":{"$text":"settings-navigation"},"children":[{"node":"list","source":"settings","look":"settings-navigation","children":[{"node":"button","look":"settings-tab","action":"open","state":"active","children":[{"node":"text","value":{"field":"name"}},{"node":"text","value":"*","look":"full-role","when":{"field":"dirty"}},{"node":"text","value":{"field":"count"},"look":"full-role","when":{"field":"pending"}}]}]}]},

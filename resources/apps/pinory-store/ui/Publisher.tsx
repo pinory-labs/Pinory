@@ -7,10 +7,10 @@ import { ProductIcon, ProductMedia, type ProductImage } from './Media.tsx';
 import { useStoreText } from './store-language.tsx';
 
 export type MarketRequest = (body: Record<string, unknown>, signal?: AbortSignal) => Promise<any>;
-type Listing = { id: string; extension_id?: string; kind: string; name: string; summary: string; description: string; status: string; product_id: string; license_mode: string };
+type Listing = { id: string; extension_id?: string; kind: string; name: string; summary: string; description: string; status: string; product_id: string; license_mode: NonNullable<PackageListing['licenseMode']> };
 const releaseLabels = {
   draft: 'releaseDraft', validating: 'releaseValidating', review: 'releaseReview',
-  approved: 'releaseApproved', published: 'releasePublished', revoked: 'releaseRevoked',
+  approved: 'releaseApproved', published: 'releasePublished', superseded: 'releaseSuperseded', revoked: 'releaseRevoked',
 } as const;
 type ReleaseRecord = { id: string; version: string; status: keyof typeof releaseLabels | 'rejected'; review_note?: string };
 const key = (item: PackageSource) => item.scope + ':' + item.kind + ':' + item.id + (item.workspaceThemeKey ? ':' + item.workspaceThemeKey : '');
@@ -62,13 +62,18 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
       }
     } finally {reloadMedia(v=>v+1);}
   };
+  const [includeArchives, setIncludeArchives] = useState(false);
+  const initializedSource = useRef('');
+  const contents = includeArchives ? 'bundled' : 'light';
   const [submitting, setSubmitting] = useState(false);
   const [maxUploadBytes, setMaxUploadBytes] = useState<number>();
   const [receipt, setReceipt] = useState<{ source: string; version: string; archiveBytes: number; delivery?: Delivery }>();
   const [estimate, setEstimate] = useState<{ key: string; measuredBytes: number; delivery: Delivery }>();
-  const estimateKey = JSON.stringify([source, version, requirements]);
+  const estimateKey = JSON.stringify([source, version, requirements, contents]);
   const operation = useRef<AbortController | undefined>(undefined);
   const item = items.find(p => p.id === selected);
+  const [override, setOverride] = useState<PackageListing['licenseMode']>();
+  const targetMode = override ?? item?.license_mode ?? license;
   const resource = installed.find(i => key(i) === source);
   const sourcePreview = preview && key(preview.source) === source ? preview : undefined;
   const lockedVersion = resource?.kind === 'app' || resource?.kind === 'plugin';
@@ -79,8 +84,8 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
     setSelected(list.some(p => p.id === id) ? id : '');
   };
   const chooseSource = (value: string) => {
-    setPending([]);
-    setSource(value); setPreview(undefined); setConfirmed(false); setMessage(''); setNotice(undefined); setNotes(''); setListingSummary(undefined); setListingDescription(''); setSourceLocale(''); setLicense('free');
+    setPending([]); setOverride(undefined);
+    setIncludeArchives(false); setSource(value); setPreview(undefined); setConfirmed(false); setMessage(''); setNotice(undefined); setNotes(''); setListingSummary(undefined); setListingDescription(''); setSourceLocale(''); setLicense('free');
     const candidate = installed.find(i => key(i) === value);
     if (candidate && !item) {
       const existing = listingFor(candidate);
@@ -121,29 +126,36 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [selected,version,statusRevision]);
   useEffect(() => {
-    setPreview(undefined); setConfirmed(false); if (!source) return;
+    setPreview(undefined); setConfirmed(false); setEstimate(undefined);
+    if (!source) { initializedSource.current = ''; return; }
     if (!resource) return;
-    const controller = new AbortController(); setVersion(resource.version ?? (lockedVersion ? '' : selected ? '' : '1.0.0'));
-    request({ action: 'preview', extensionId: resource.id, kind: resource.kind, scope: resource.scope, workspaceThemeKey: resource.workspaceThemeKey }, controller.signal).then(r => {
-      if (!controller.signal.aborted) { setPreview(r); setDraft(r.requirements ? editRequirements(r.requirements) : { version: 1,
-        groups: [{ ...emptyGroup(), targets: resource.kind === 'theme' ? allTargets : [] }] }); }
+    const controller = new AbortController();
+    if (initializedSource.current !== source) setVersion(resource.version ?? (lockedVersion ? '' : selected ? '' : '1.0.0'));
+    request({ action: 'preview', contents, extensionId: resource.id, kind: resource.kind, scope: resource.scope, workspaceThemeKey: resource.workspaceThemeKey }, controller.signal).then(r => {
+      if (controller.signal.aborted) return;
+      setPreview(r);
+      if (initializedSource.current !== source) {
+        initializedSource.current = source;
+        setDraft(r.requirements ? editRequirements(r.requirements) : { version: 1,
+          groups: [{ ...emptyGroup(), targets: resource.kind === 'theme' ? allTargets : [] }] });
+      }
     }).catch(e => { if (!controller.signal.aborted) setMessage(e.message); });
     return () => controller.abort();
-  }, [source, installed]);
+  }, [contents, source, installed]);
   const choosePackage = (id: string) => {
-    setPending([]);
-    fillListing(id); setNotes(''); setMessage(''); setNotice(undefined); setPreview(undefined); setConfirmed(false);
+    setPending([]); setOverride(undefined);
+    setIncludeArchives(false); fillListing(id); setNotes(''); setMessage(''); setNotice(undefined); setPreview(undefined); setConfirmed(false);
     setListingSummary(undefined); setListingDescription(''); setSourceLocale(''); setLicense('free');
     const found = items.find(p => p.id === id);
     const candidate = found?.extension_id ? installed.find(i => i.id === found.extension_id && i.kind === found.kind) : undefined;
-    if (candidate && key(candidate) === source) { setConfirmed(false); setPreview(preview); }
+    if (candidate && key(candidate) === source && !includeArchives) setPreview(preview);
     setSource(candidate ? key(candidate) : '');
   };
   const publish = async (signal: AbortSignal) => {
     if (!resource || !sourcePreview || !requirements) throw new Error(text('pickInstalled'));
     setSubmitting(true);
     try {
-      const result = await request({ action: 'publish', ...(item ? { packageId: item.id } : { listing: { summary: listingSummary ?? summaryFromSource, description: listingDescription, sourceLocale:sourceLocale.trim()||undefined, licenseMode: license } }),
+      const result = await request({ action: 'publish', contents, ...(item ? { packageId: item.id, releaseLicenseMode: targetMode } : { listing: { summary: listingSummary ?? summaryFromSource, description: listingDescription, sourceLocale:sourceLocale.trim()||undefined, licenseMode: license } }),
         kind: resource.kind, extensionId: resource.id, scope: resource.scope, workspaceThemeKey: resource.workspaceThemeKey, version, notes, requirements, redistributionConfirmed: confirmed, locale }, signal);
       if (signal.aborted) return;
       setConfirmed(false); setNotice(result.status === 'review' ? 'submitted' : undefined);
@@ -211,6 +223,7 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
       <form className="publish-form" onSubmit={e => { e.preventDefault(); void run(publish); }}>
         <label>{text('installedExtensions')}<select aria-label={text('installedExtensions')} disabled={busy} required value={source} onChange={e => chooseSource(e.target.value)}><option value="">{text('pickExtension')}</option>{installed.filter(i => !item || (item.kind === i.kind && (!item.extension_id || item.extension_id === i.id))).map(i => <option key={key(i)} value={key(i)}>{i.name} · {text(scopes[i.scope])}{i.workspaceThemeKey ? ` · ${i.version ?? i.workspaceThemeKey.slice(0, 8)}` : ''}</option>)}</select></label>
         {!source && installed.length === 0 && <p className="identity">{text('installBeforePublish')}</p>}
+        {resource && !submitted && resource.kind !== 'theme' && <label className="check"><input type="checkbox" disabled={busy || submitting} checked={includeArchives} onChange={e => { setConfirmed(false); setIncludeArchives(e.target.checked); }} />{text('includeDependencyArchives')}</label>}
         {source && !sourcePreview && !message && <p role="status">{text('loadingExtensionInfo')}</p>}
         {sourcePreview && <><div className="listing-heading">
           <ProductIcon name={sourcePreview.source.name} dataUrl={sourcePreview.source.iconBase64 && 'data:image/png;base64,' + sourcePreview.source.iconBase64} />
@@ -225,7 +238,11 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
         {!submitted && rejected && <p role="status">{text('resubmission')} {rejected.review_note}</p>}
         {!item && <label>{text('summary')}<input disabled={busy} maxLength={200} placeholder={text('summaryHint')} value={listingSummary ?? summaryFromSource} onChange={e => setListingSummary(e.target.value)} /></label>}
         <Requirements value={draft} onChange={setDraft} disabled={busy} theme={resource?.kind === 'theme'} />
+        {item && !submitted && targetMode !== item.license_mode && <p role="status">{text(targetMode === 'licensed' ? 'changeToPaid' : 'changeToFree')}</p>}
         <details className="publish-options"><summary>{text('moreOptions')} <span>{text(item ? 'releaseOptions' : 'listingOptions')}</span></summary>
+          {item && !submitted && <label>{text('releaseMode')}<select value={targetMode} disabled={busy} onChange={e => {
+            setOverride(e.target.value as typeof license); setConfirmed(false);
+          }}><option value="free">{text('freeToUse')}</option><option value="identity">{text('verifyOnly')}</option><option value="licensed">{text('licenseRequired')}</option></select></label>}
           {!item && <><label>{text('licenseMode')}<select value={license === 'licensed' ? 'licensed' : 'free'} disabled={busy} onChange={e => setLicense(e.target.value as typeof license)}><option value="free">{text('freeToUse')}</option><option value="licensed">{text('licenseRequired')}</option></select></label>
           {license !== 'licensed' && <label><input type="checkbox" disabled={busy} checked={license === 'identity'} onChange={e => setLicense(e.target.checked ? 'identity' : 'free')}/>{text('verifyOnly')}</label>}
           <label>{text('sourceLanguage')}<input disabled={busy} maxLength={35} value={sourceLocale} placeholder={text('autoLanguage')} onChange={e=>setSourceLocale(e.target.value)}/></label>
@@ -235,7 +252,7 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
         {maxUploadBytes && resource?.kind !== 'theme' && <small>{text('uploadCap', { size: (Math.min(maxUploadBytes, 256 * 1048576) / 1048576).toFixed(2) })}</small>}
         {resource && resource.kind !== 'theme' && !submitted && <>
           <button type="button" disabled={busy || !requirements || !version} onClick={() => void run(async signal => {
-            const result = await request({ action: 'measure', kind: resource.kind, extensionId: resource.id,
+            const result = await request({ action: 'measure', contents, kind: resource.kind, extensionId: resource.id,
               scope: resource.scope, version, requirements }, signal);
             if (!signal.aborted) setEstimate({ ...result, key: estimateKey });
           })}>{text('measurePackage')}</button>
@@ -248,7 +265,7 @@ export function Publisher({ request, close, selection, accountUrl, marketId }: {
           <small>{text('archiveSize', { size: (receipt.archiveBytes / 1048576).toFixed(2) })}</small>
           {receipt.delivery && <DeliveryDetails delivery={receipt.delivery}/>}
         </>}
-        {resource?.kind !== 'theme' && <small>{sourcePreview.dependencyBytes
+        {resource?.kind !== 'theme' && <small>{includeArchives && sourcePreview.dependencyBytes
           ? text('bundledGuidance', {size: (sourcePreview.dependencyBytes / 1048576).toFixed(2)})
           : text('packageGuidance')}</small>}
         <details className="package-preview"><summary>{text('packageContents')} <span>{text('fileCount', { count: sourcePreview.totalFiles })} · {(sourcePreview.totalBytes / 1024).toFixed(1)} KB</span></summary><ul>{sourcePreview.files.map(f => <li key={f.name}><code>{f.name}</code><small>{Math.ceil(f.size / 1024)} KB</small></li>)}</ul>{sourcePreview.totalFiles > sourcePreview.files.length && <small>{text('showingFiles', { count: sourcePreview.files.length })}</small>}{sourcePreview.excluded.length > 0 && <p className="identity">{text('excluded', { entries: sourcePreview.excluded.join(', ') })}</p>}</details>

@@ -11,7 +11,7 @@ type Listing = {
   latest?: string; recommended?: string; compatibility?: Compatibility;
 };
 type Release = {
-  id: string; status?: string; version: string; review_note?: string; can_resubmit?: boolean;
+  id: string; status?: string; version: string; license_mode?: string; review_note?: string; can_resubmit?: boolean;
   size_bytes?: number; published_at?: string; compatibility?: Compatibility;
 };
 type Page<T> = { items: T[]; nextOffset?: number | null; maxUploadBytes?: number };
@@ -24,7 +24,7 @@ function listing(item: Listing) {
 }
 
 function release(item: Release) {
-  return { releaseId: item.id, version: item.version, status: item.status, reviewNote: item.review_note?.slice(0, 500),
+  return { releaseId: item.id, version: item.version, status: item.status, licenseMode: item.license_mode, reviewNote: item.review_note?.slice(0, 500),
     canResubmit: item.can_resubmit, sizeBytes: item.size_bytes, publishedAt: item.published_at, compatibility: item.compatibility };
 }
 
@@ -74,18 +74,23 @@ export async function handleStoreTool(request: ExtensionServerApiRequest) {
         const result = await call<Page<Release>>('releases', input);
         return { packageId, items: result.items.map(release), nextOffset: result.nextOffset };
       }
+      case '/update-preview':
       case '/publish-preview': {
+        const updateOnly = path === '/update-preview';
+        if (updateOnly && Object.keys(input).some(key => key !== 'extensionId')) throw new Error('Only extensionId is accepted for automatic updates.');
         const directory = await call<MarketSources>('sources', { awaitDelegations: true });
         const stores = directory.items.filter(item => item.canPublish);
         const store = sourceId ? stores.find(item => item.id === sourceId) : stores.length === 1 ? stores[0] : undefined;
         if (!store) return { ready: false, reason: !directory.connected ? 'connect_account' : !stores.length ? 'no_publish_access'
           : sourceId ? 'invalid_source' : 'choose_store', choices: stores.map(({ id, name, accountName, url }) => ({ sourceId: id, name, accountName, url })) };
         const installed = await call<Page<Installed>>('installed');
-        const candidates = installed.items.filter(i => i.id === extensionId && (!kind || i.kind === kind) && (!scope || i.scope === scope)
-          && (!workspaceThemeKey || i.workspaceThemeKey === workspaceThemeKey));
-        if (candidates.length !== 1) return { ready: false, reason: candidates.length ? 'choose_installation' : 'not_installed',
+        const candidates = installed.items.filter(i => i.id === extensionId && (!kind || i.kind === kind) && (!scope || i.scope === scope));
+        // A theme key identifies a workspace theme, never an app, plugin or skill.
+        const byKey = workspaceThemeKey && candidates.some(i => i.kind === 'theme');
+        const local = byKey ? candidates.find(i => i.kind === 'theme' && i.workspaceThemeKey === workspaceThemeKey)
+          : candidates.length === 1 ? candidates[0] : undefined;
+        if (!local) return { ready: false, reason: candidates.length ? 'choose_installation' : 'not_installed',
           choices: candidates.map(({ kind, scope, workspaceThemeKey, origin }) => ({ kind, scope, workspaceThemeKey, origin })) };
-        const local = candidates[0];
         const selected = { sourceId: store.id, extensionId: local.id, kind: local.kind, scope: local.scope,
           workspaceThemeKey: local.workspaceThemeKey, contents, version: version ?? local.version };
         const summary = { ...selected, store: store.name, account: store.accountName, origin: local.origin, name: local.name };
@@ -96,21 +101,28 @@ export async function handleStoreTool(request: ExtensionServerApiRequest) {
         const matches = own.items.filter(i => i.kind === local.kind && i.extension_id === local.id);
         const item = packageId ? matches.find(i => i.id === packageId) : matches.length === 1 ? matches[0] : undefined;
         if (!item && (packageId || matches.length)) return { ...summary, ready: false, reason: 'choose_own_listing', choices: matches.map(listing) };
-        if (item && input.listing) return { ...summary, ready: false, reason: 'existing_listing', packageId: item.id };
+        // Updates use the existing product's identity and license. Never forward creation fields.
+        if (!item && updateOnly) return { ...summary, ready: false, reason: 'no_existing_listing',
+          hint: 'No matching product in this publisher account. Check the account before creating a new listing.' };
         if (!item && !input.listing) return { ...summary, ready: false, reason: 'provide_new_listing', required: ['listing.licenseMode'] };
         const history = item && await call<Page<Release>>('releases', { sourceId: store.id, packageId: item.id, version: selected.version });
         const current = history?.items.find(r => r.version === selected.version);
         const review = current && release(current);
         if (review && review.status === 'rejected') review.canResubmit ??= true;
-        const destination = item ? { packageId: item.id } : { listing: input.listing as PackageListing };
+        const destination = item ? { packageId: item.id, releaseLicenseMode: item.license_mode } : { listing: input.listing as PackageListing };
         const details = { ...summary, ...destination, review, notes: input.notes ?? '', licenseMode: item?.license_mode ?? destination.listing?.licenseMode };
         if (review && review.status !== 'draft' && !(review.status === 'rejected' && review.canResubmit))
           return { ...details, ready: false, reason: 'version_reserved' };
         const maxUploadBytes = history?.maxUploadBytes ?? own.maxUploadBytes;
+        const targets = requirements && typeof requirements === 'object' && !Array.isArray(requirements)
+          ? Object.fromEntries(Object.entries(requirements).filter(([k, v]) => !((k === 'minPinoryVersion' || k === 'minHostApiVersion') && v === '')))
+          : requirements;
         const plan = await request.context.pinory.services.packages({ action: 'preparePublish', ...selected, ...destination,
-          requirements, notes: input.notes ?? '', review: current && { id: current.id, status: current.status }, maxUploadBytes,
+          requirements: targets, notes: input.notes ?? '', review: current && { id: current.id, status: current.status }, maxUploadBytes,
           signal: request.signal } as PackageOperation) as Record<string, unknown>;
-        return { ...details, ...plan, maxUploadBytes, ready: true };
+        return { ...details, ...plan, maxUploadBytes, ready: true,
+          ...(item && Boolean(input.listing) && { ignoredFields: ['listing'] }),
+          ...(item && Boolean(requirements) && { targetSelection: 'Explicit requirements override automatic detection. Use store.update_preview with extensionId only for automatic targets.' }) };
       }
       case '/publish': {
         if (input.redistributionConfirmed !== true) throw new Error('Confirm distribution rights and submission with the user first.');

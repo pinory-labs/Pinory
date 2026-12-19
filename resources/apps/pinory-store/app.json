@@ -73,10 +73,19 @@
               } }
             },
             {
+              "name": "store.update_preview",
+              "path": "/update-preview",
+              "title": "Preview an existing product update",
+              "description": "Update an existing store product (更新已有商品 发布新版本 上架 送审). Use this first for a new version. Only extensionId. Reads installed version, checks ownership and review, and previews a light ZIP with automatic targets. No upload. If ambiguous, use store.publish_preview with returned choices.",
+              "annotations": { "readOnlyHint": true },
+              "inputSchema": { "type": "object", "additionalProperties": false, "required": ["extensionId"],
+                "properties": { "extensionId": { "type": "string", "minLength": 1 } } }
+            },
+            {
               "name": "store.publish_preview",
               "path": "/publish-preview",
               "title": "Preview a store submission",
-              "description": "Prepare a store submission without uploading (发布 预检 打包 上架). Start with extensionId only. Checks installed source, own listing, review and ZIP. Supply listing only when requested for a new product. Light by default; bundle only on explicit request. Check review notes, inferred targets and distribution rights before submitting. Only ready:true returns a planId.",
+              "description": "Preview a new listing or custom submission (首次上架 自定义发布). For routine updates use store.update_preview. Omit unused fields and placeholders. Omit requirements to infer targets from packaged locks. Checks installed source, own listing, review and ZIP. Supply listing only when requested for a new product. Light by default; bundle only on explicit request. Check review notes, inferred targets and distribution rights before submitting. Only ready:true returns a planId.",
               "annotations": {
                 "readOnlyHint": true
               },
@@ -115,6 +124,7 @@
                     ]
                   },
                   "workspaceThemeKey": {
+                    "description": "Workspace themes only. Copy the exact key from a returned theme choice. Omit for apps, plugins and skills.",
                     "type": "string",
                     "pattern": "^[a-f0-9]{64}$"
                   },
@@ -201,7 +211,7 @@
                             "modes",
                             "platforms"
                           ],
-                          "description": "Only declare supported targets. Use a separate Linux environment for isolation.",
+                          "description": "Only declare supported targets. Both Linux modes can share the same target when their constraints match.",
                           "properties": {
                             "modes": {
                               "type": "array",
@@ -253,7 +263,7 @@
                         }
                       }
                     },
-                    "description": "Optional verified targets. Omit to use the existing contract or current project target. Omitting architectures in an explicit environment means ALL architectures."
+                    "description": "Optional verified restrictions. Omit to use the existing contract, packaged locks or current project target. Omitting architectures in an explicit environment means ALL architectures."
                   }
                 }
               }
@@ -262,7 +272,7 @@
               "name": "store.publish",
               "path": "/publish",
               "title": "Submit an extension for review",
-              "description": "Submit the exact store.publish_preview plan for review (发布 上架 提交审核). Only with explicit submission approval and distribution rights. One use. On interruption check store.listings and store.releases, never repeat automatically.",
+              "description": "Submit the exact store.update_preview or store.publish_preview plan for review (发布 上架 提交审核). Only with explicit submission approval and distribution rights. One use. On interruption check store.listings and store.releases, never repeat automatically.",
               "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,

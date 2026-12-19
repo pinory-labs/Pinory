@@ -16,14 +16,16 @@ export const executionRequirements = z.object({ version: z.literal(1),
     platforms: z.array(z.enum(['win32', 'darwin', 'linux'])).min(1).max(3),
     architectures: z.array(z.enum(['x64', 'arm64', 'ia32', 'arm', 'riscv64'])).min(1).optional(),
     capabilities: z.array(token).max(32).default([]), runtimes: z.array(token).max(32).default([]),
-  }).strict().refine(env => !env.modes.includes('project-isolated') ||
+  }).strict().refine(env => !env.platforms.includes('darwin') || !env.architectures?.some(arch => arch !== 'arm64'),
+    'Marketplace macOS releases require Apple Silicon (arm64). Use separate environments for other architectures.')
+    .refine(env => !env.modes.includes('project-isolated') ||
     (env.platforms.includes('linux') && (env.modes.includes('host-unrestricted') || env.platforms.every(p => p === 'linux'))),
     '隔离模式的执行系统必须是 Linux；Windows 和 macOS 只能用于本机模式')).min(1).max(16),
 }).strict();
 export type ExecutionRequirements = z.infer<typeof executionRequirements>;
 export type ExecutionTarget = { mode: 'host-unrestricted' | 'project-isolated'; platform: string;
   architecture?: string; pinoryVersion?: string; hostApiVersion?: string;
-  capabilities: readonly string[]; runtimes: readonly string[]; known: boolean };
+  capabilities: readonly string[]; runtimes: readonly string[]; preparableRuntimes?: readonly string[]; known: boolean };
 export type Compatibility = { status: 'compatible' | 'incompatible' | 'check-required'; reasons: string[]; archivePreflight?: boolean; deviceChecks?: string[] };
 
 export function runtimeRequirementCategory(runtime: string): string {
@@ -56,6 +58,10 @@ export function assessHostVersions(requirements: Pick<ExecutionRequirements, 'mi
 export function assessExecution(requirements: ExecutionRequirements, target: ExecutionTarget): Compatibility {
   if (!target.known) return { status: 'check-required', reasons: ['尚未取得实际执行环境信息'] };
   if (target.mode === 'project-isolated' && target.platform !== 'linux') return { status: 'incompatible', reasons: ['隔离模式的执行系统必须是 Linux'] };
+  // An architecture-neutral archive still runs only on supported marketplace hosts.
+  if (target.platform === 'darwin' && target.architecture !== 'arm64') return target.architecture
+    ? { status: 'incompatible', reasons: ['macOS 仅支持 Apple Silicon (arm64)'] }
+    : { status: 'check-required', reasons: ['需要检查实际 CPU 架构'] };
   const host = assessHostVersions(requirements, target);
   if (host.status !== 'compatible') return host;
   const candidates = requirements.environments.map(env => {
@@ -67,8 +73,10 @@ export function assessExecution(requirements: ExecutionRequirements, target: Exe
     for (const capability of env.capabilities) if (!target.capabilities.includes(capability)) reasons.push('缺少系统能力：' + capability);
     for (const runtime of env.runtimes) {
       if (target.runtimes.includes(runtime) || (runtime === 'browser' && target.runtimes.some(name => runtimeRequirementCategory(name) === 'browser'))) continue;
+      // An available installer is a capability, not an installed interpreter.
+      if (target.preparableRuntimes?.includes(runtime)) continue;
       const label = runtimeRequirementLabel(runtime);
-      const reason = runtimeRequirementCategory(runtime) === 'browser' && target.mode === 'project-isolated' && !target.architecture
+      const reason = target.mode === 'project-isolated' && !target.architecture && (runtimeRequirementCategory(runtime) === 'browser' || runtime === 'python')
         ? '需要检查隔离环境是否提供' + label
         : '需要准备运行环境：' + label;
       if (!reasons.includes(reason)) reasons.push(reason);

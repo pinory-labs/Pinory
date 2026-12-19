@@ -76,8 +76,11 @@ test("an isolated project prepares missing Python privately and reuses it withou
     assert.equal(result.code, 0, result.stderr);
     const output = JSON.parse(result.stdout);
     assert.match(output.version, /^Python 3\.12\./);
-    assert.match(output.basePrefix, /\/dependencies\/linux-[^/]+\/python@3\.12\.[0-9]+$/);
-    assert.match(output.python, /\/dependencies\/linux-[^/]+\/python\/venv\/bin\/python$/);
+    const dependencies = plan.env.PINORY_PYTHON.slice(0, -'/python/venv/bin/python'.length);
+    assert.match(dependencies, /\/linux-[^/]+$/);
+    assert.equal(output.python, `${dependencies}/python/venv/bin/python`);
+    assert.ok(output.basePrefix.startsWith(`${dependencies}/`), 'the interpreter belongs to the same project and platform as the venv');
+    assert.match(output.basePrefix.slice(dependencies.length), /^\/python@3\.12\.[0-9]+$/);
     assert.ok(["EACCES", "EROFS"].includes(output.writeCode), "business execution cannot rewrite a prepared interpreter");
     assert.equal(existsSync(join(runtime, "python")), false, "the shared runtime remains untouched after a real download");
     attempts.length = 0;

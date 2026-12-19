@@ -6,7 +6,7 @@ Use the managed `runtime/` for interpreters and toolchains. Install dependencies
 
 ### Download sources
 
-On an independent host open **Settings → Account → Download sources** from a native project. Linking a personal account does not change ownership. On a managed host the administrator edits the host's settings in the account system. The host keeps its last confirmed configuration while disconnected. A new binding must sync before downloading.
+On an independent host open **Settings → Account → Download sources** from a native project. Linking a personal account does not change ownership. On a managed host the administrator edits the host's settings in the account system. The host keeps its last confirmed configuration while disconnected. Before the first sync, or when the account system has no override for this host, runtime and package downloads use the built-in sources. A new binding never inherits another host’s overrides.
 
 Only override groups you need. For example, `{"packages":{"npm":{"mode":"fixed","source":"npm-origin"}}}` selects the official npm source. A custom source needs an ID, matching protocol and an HTTPS directory without credentials. `auto` ranks candidates when files are missing. `fixed` uses one source and stops on failure. Restore defaults to remove overrides. Changing sources does not reinstall ready dependencies.
 

@@ -1,3 +1,4 @@
+import { botWorkerBuild } from "./bot-worker-build.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -9,7 +10,7 @@ process.chdir(root);
 const outputDir = resolve(root, "build/server");
 const manifestPath = resolve(outputDir, ".security-worker-build.json");
 const buildVersion = 3;
-const fixedInputs = ["scripts/build-security-worker.mjs", "package.json", "pnpm-lock.yaml"];
+const fixedInputs = ["scripts/build-security-worker.mjs", "scripts/bot-worker-build.mjs", "package.json", "pnpm-lock.yaml"];
 
 const fileHash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 const readManifest = () => {
@@ -49,6 +50,7 @@ const result = await build({
 const bot = await build({
   entryPoints: { worker: "app/core/bots/workspace-worker.ts", "credential-browser": "app/builtin-apps/browser/credential-browser-worker.ts" },
   outdir: "build/bot", outExtension: { ".js": ".mjs" },
+  ...botWorkerBuild,
   bundle: true, platform: "node", target: "node22", format: "esm", packages: "external", metafile: true,
 });
 // Remove only obsolete chunks owned by this build, and only after success.

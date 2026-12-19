@@ -2,11 +2,17 @@
 
 **English** · [简体中文](marketplace-offline-dependencies.zh-CN.md)
 
-Apps, plugins and skills can declare four independent targets: **Windows**, **macOS**, **Linux** (all native), and **Isolated system**. A Windows disk utility can publish for Windows only. Checking native Linux does not imply isolation support, and checking isolation does not imply native Linux support. An extension that supports macOS and isolated Linux can select exactly those two. Use separate environment entries when CPU architectures or runtime requirements differ. Themes have their own packaging rules.
+Apps, plugins and skills can declare four independent targets: **Windows**, **macOS (Apple Silicon only)**, **Linux** (all native), and **Isolated system**. A Windows disk utility can publish for Windows only. Checking native Linux does not imply isolation support, and checking isolation does not imply native Linux support. An extension that supports macOS and isolated Linux can select exactly those two. On macOS, omitting the architecture still means arm64. For Windows x64 and macOS arm64, declare separate environments. Use separate environment entries when CPU architectures or runtime requirements differ. Themes have their own packaging rules.
 
 **Agents: prepare a light package for the marketplace unless the user explicitly asks otherwise.** Include the working app, built UI, assets, notices and required locks. Omit only archives that Pinory can fetch and verify from the locks. Keep essential files that cannot be restored. Do not include a development environment, caches, credentials or business data. Preparing or testing a package does not authorize submission.
 
+The Extension Store defaults to a light package. Select **Include local dependency archives** to ship the archives on disk. Check the size and missing dependencies for each target before submitting.
+
 Both native and isolated projects accept light packages. Pinory reuses ready project dependencies, verifies any included archives and downloads only missing files when authorized. An isolated project on Windows uses Linux dependencies. No third-party dependencies means no empty lock or archive is needed. A bundled package is also accepted under the same upload limit.
+
+Native and isolated Linux use the same lock for the same CPU and runtime. A Linux target defaults to both modes. Restrict the mode if the extension needs access to host devices or files unavailable in isolation.
+
+A supported Python runtime does not need to be installed before an online installation. Pinory reuses a compatible shared runtime or, with permission, prepares it on demand. If shared installation is unavailable, Pinory can prepare Python in the extension’s dependency directory. Browsing the store does not start a download.
 
 For offline delivery, confirm the target OS, CPU and runtime, collect all direct and transitive archives for that target, and preinstall the runtime separately. Use a fresh project with the network disabled to verify the local import, launch and an actual operation. Report the target tested. An existing install or a bundle for another target is not proof of offline readiness.
 
@@ -17,8 +23,8 @@ For a standalone Skill with a `pinory-package.json` manifest, the minimum Pinory
 With the Extension Store enabled, ask your Agent to “check my app for publication without uploading it” or “check the review status of version 1.2.0”. The store window can stay closed. Search for `publish` or the local tool names below with `pinory_search_tools`, then call the full name it returns.
 
 1. Use `store.sources` to identify the account and store. Use `store.search` and `store.detail` to check available versions and compatibility. `store.install` takes the exact package and release IDs. Only request `overwrite` when the user wants to replace an installation.
-2. Start with `store.publish_preview` and the installed extension ID. It selects a single publishing account, checks your listings and review history, then validates the ZIP. Resolve ambiguous stores or installations using the returned choices. Only new products need `listing` with the licensing mode and optional original language and description. Apps and plugins use the manifest version.
-3. Prefer a light package. Check the review notes, package origin and targets. Without `requirements`, Pinory uses the previous package contract or proposes the current project target. An explicit environment without architectures covers every architecture. Only `ready: true` is a submission plan. After the user approves submission and confirms distribution rights, call `store.publish` with only `planId` and `redistributionConfirmed: true`. A plan expires after ten minutes or one use. Prepare a new plan after changes.
+2. To update an existing product, call `store.update_preview` with just `extensionId`. It checks your listing and previews a light package with automatic targets. It cannot create a product. For a new product, custom targets, or an ambiguous selection, use `store.publish_preview`. Existing products retain their listing and license even if `listing` is supplied. Use the returned `workspaceThemeKey` only to select a workspace theme. Omit it for other extensions. It selects a single publishing account, checks your listings and review history, then validates the ZIP. Resolve ambiguous stores or installations using the returned choices. Only new products need `listing` with the licensing mode and optional original language and description. Apps and plugins use the manifest version.
+3. Prefer a light package. Check the review notes, package origin and targets. Without `requirements`, a previous package contract takes priority. Otherwise Pinory suggests the OS and CPU combinations covered by all declared lock files for managed runtimes. A `default` lock alone does not imply platform support. Without target-specific locks, the Agent uses the current project. Review the suggested modes and narrow them if needed. An explicit environment without architectures covers every architecture. Only `ready: true` is a submission plan. After the user approves submission and confirms distribution rights, call `store.publish` with only `planId` and `redistributionConfirmed: true`. A plan expires after ten minutes or one use. Prepare a new plan after changes.
 4. `review` means pending review. Check `store.releases` with the package ID and version for the outcome or rejection notes. After an interrupted submission, look up the listing and status before retrying.
 
 ## Upload size and status
@@ -33,7 +39,11 @@ Screenshots are optional. Each listing can have up to six PNG, JPEG or WebP imag
 
 ## Resubmitting a rejected package
 
-A rejection closes that submission, not the version number. Correct the package and submit the same version again. Published versions remain reserved even after revocation. The store retains the review history and digest. Rejected archives expire after seven days unless an administrator places them on hold. Licensed versions register with the account service after approval and are published only once registration succeeds.
+A rejection closes that submission, not the version number. Correct the package and submit the same version again. Published versions remain reserved even after revocation. The store retains the review history and digest. Rejected archives expire after seven days or on the next publication, whichever comes first, unless an administrator places them on hold. Licensed versions register with the account service after approval and are published only once registration succeeds.
+
+The store distributes one release per product. Use a version higher than the last published one. Pending review, rejection and pending registration leave the current download available. Publication retires old links and queues unreferenced archives for deletion. Revoking the new release never restores an older one. Installed copies are not removed.
+
+Updates inherit the current license mode. To change it, choose **My releases → More options → License for this update** before submitting. Licensed downloads require an entitlement covering the new version. Configure paid offers separately in the account system. Switching to free preserves existing orders and licenses and does not issue refunds.
 
 Browse older submissions and releases using the history pages. If an administrator cancels publication after approval but before distribution, the version stays reserved. Submit a new version instead.
 

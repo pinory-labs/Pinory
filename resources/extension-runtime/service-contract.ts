@@ -25,7 +25,7 @@ export type PackagePreview = {
 export type PackageListing = { summary?: string; description?: string; sourceLocale?: string; licenseMode?: 'free' | 'identity' | 'licensed' };
 export type PackagePublication = { sourceId: string; kind: PackageKind; extensionId: string; contents?: 'light' | 'bundled';
   scope: PackageSourceScope; workspaceThemeKey?: string; version: string; notes: string; locale?: string; signal?: AbortSignal }
-  & ({ packageId: string; listing?: never } | { packageId?: never; listing: PackageListing });
+  & ({ packageId: string; listing?: never; releaseLicenseMode?: PackageListing['licenseMode'] } | { packageId?: never; listing: PackageListing });
 export type PackageOperation =
   | { action: 'installed' }
   | { action: 'compatibility'; requirements: unknown }

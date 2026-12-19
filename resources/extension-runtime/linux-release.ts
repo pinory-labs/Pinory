@@ -98,7 +98,7 @@ export async function validateReleaseDependencies(manifest: DependencyManifest, 
       throw new Error('请移除已安装环境和缓存：' + name);
   }
   const targets = new Map<string, DependencyCoverage>();
-  for (const env of manifest.requirements.environments) for (const os of env.platforms) for (const arch of env.architectures ?? arches) {
+  for (const env of manifest.requirements.environments) for (const os of env.platforms) for (const arch of env.architectures ?? (os === 'darwin' ? ['arm64'] : arches)) {
     const target = os + '-' + arch;
     if (!onlyTarget || onlyTarget === target) targets.set(target, { target, missing: [], bundled: [], runtimes: [], locks: [] });
   }
