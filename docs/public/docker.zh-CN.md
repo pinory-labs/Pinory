@@ -31,7 +31,7 @@ $env:PINORY_DOCKER_NODE_IMAGE = "node:22-bookworm-slim"
 docker compose up --build
 ```
 
-镜像的 Debian 软件包默认使用清华镜像，apt 下载设置有限重试和超时。镜像不安装 Python，也不在构建时运行 pip；可选语言环境和扩展私有依赖按[运行环境规则](runtime-environments.zh-CN.md)准备。覆盖 Debian 镜像源：
+镜像的 Debian 软件包默认使用清华镜像，apt 下载设置有限重试和超时。镜像的系统 Python 用于 Linux 项目配额，不是扩展的 Python。扩展语言环境和私有依赖按[运行环境规则](runtime-environments.zh-CN.md)准备。覆盖 Debian 镜像源：
 
 ```powershell
 $env:PINORY_DOCKER_DEBIAN_MIRROR = "http://deb.debian.org/debian"
@@ -144,9 +144,9 @@ PI_OFFLINE
 PI_SKIP_VERSION_CHECK
 ```
 
-Pinory 主服务镜像包含 Node.js 来启动 Core；启动时不会把该 Node 注册到共享 `runtime`。Docker/Podman Runner 镜像只提供系统库、浏览器和 Pinory 自身依赖，隔离 Worker 与扩展所用的 Node、Python 等环境从共享 `runtime` 挂载。检测会准备并验证 Linux Worker Node。Runner 同时挂载 `runtime/commands`，并以非登录 Shell 启动 Agent 命令，确保受管 `PATH` 和 runtime 版本选择器在容器内生效。扩展依赖仍按扩展隔离，规则见 [多语言运行环境](runtime-environments.zh-CN.md)。同级的 `runtime` 和 `userdata` 分别保存运行组件与用户数据，更新镜像保留两者。
+Pinory 主服务镜像包含 Node.js 来启动 Core。启动时如果共享 `runtime` 里没有同一版本，会注册镜像里的 Node 和 npm，供内置应用和隔离 Worker 离线复用。主服务镜像只带 Docker 客户端和 Buildx，通过宿主机的 Docker 服务构建和运行隔离环境。Docker/Podman Runner 不另带 Node，隔离 Worker 与扩展所用的 Node、Python 等环境从共享 `runtime` 挂载，`rg` 和 `fd` 也按需准备。Runner 同时挂载 `runtime/commands`，并以非登录 Shell 启动 Agent 命令，确保受管 `PATH` 生效。扩展依赖仍按扩展隔离，规则见 [多语言运行环境](runtime-environments.zh-CN.md)。更新镜像时保留运行组件和用户数据的挂载。
 
-远程桌面只提取 Debian 包中的 `xfsettingsd` 守护进程及默认配置，保留许可证并检查动态库，不安装会间接引入系统 Python 的邮件辅助工具。构建会检查镜像中没有 `/usr/bin/python3`。
+项目 Git 审查继续使用镜像中的 Git。远程桌面保留显示库和字体，并从 Debian 包提取 `xfsettingsd` 及默认配置，不安装无关的邮件辅助工具。
 
 内置浏览器在 Linux x64/Docker 中使用 fingerprint-chromium 时，首次确认安装会将校验后的固定版本写入 `/app/runtime/browsers/fingerprint-chromium/150.0.7871.186/linux-x64`。严格 Runner 只读挂载安装级运行组件，Profile 使用可写的扩展数据层，不在项目中另建 runtime。没有显示服务时省略 `headed` 保持无头；显式 `headed=true` 按 Pinory Browser Display 启动会话独立的 TigerVNC/Xfce，无需物理屏幕。容器内受 Runner 管理的 Chromium 使用 `--no-sandbox`，执行边界由外层容器提供；不能由此宣称 Chromium 自身 sandbox 已启用。
 

@@ -25,6 +25,7 @@ await build({
     "server/background-store": "app/core/extension-background-store-worker.ts",
     "server/bot-maintenance-worker": "app/core/bots/maintenance-worker.ts",
     "server/native-filesystem-worker": "app/core/security/native-filesystem-worker.ts",
+    "server/transcript-worker": "app/server/transcript-worker.ts",
     "server/readiness-check": "scripts/wait-pinory-server.mjs",
     "pi-extensions/directory-guard/index": "app/core/pi-extensions/directory-guard/index.ts",
     "pi-extensions/mcp-bridge/index": "app/core/pi-extensions/mcp-bridge/index.ts",

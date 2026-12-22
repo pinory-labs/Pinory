@@ -14,9 +14,41 @@ export type EntryPointer = {
 type Revision = { id: number; bytes: number; revision: string; boundary: string };
 type Classify = (entry: SessionEntry) => Pick<EntryPointer, "tag" | "visible" | "reads">;
 type Transcript = {
-  header: SessionHeader; entries: EntryPointer[];
+  header: SessionHeader; entries: readonly EntryPointer[];
   read: (pointers: EntryPointer[]) => SessionEntry[];
 };
+
+type PointerSnapshot = { revision: string; header: EntryPointer; entries: readonly EntryPointer[]; weight: number };
+export class TranscriptPointerCache {
+  private readonly snapshots = new Map<string, PointerSnapshot>();
+  private weight = 0;
+  private readonly maxWeight: number;
+  constructor(maxWeight = 8 * 1024 * 1024) { this.maxWeight = maxWeight; }
+
+  get(file: string, revision: string): PointerSnapshot | undefined {
+    const snapshot = this.snapshots.get(file);
+    if (snapshot?.revision !== revision) { this.delete(file); return; }
+    this.snapshots.delete(file);
+    this.snapshots.set(file, snapshot);
+    return snapshot;
+  }
+
+  delete(file: string): void {
+    const snapshot = this.snapshots.get(file);
+    if (snapshot) this.weight -= snapshot.weight;
+    this.snapshots.delete(file);
+  }
+
+  store(file: string, revision: string, header: EntryPointer, entries: readonly EntryPointer[]): void {
+    this.delete(file);
+    const weight = entries.reduce((sum, row) => sum + 224 + 2 * (row.id.length + (row.parentId?.length ?? 0) + row.tag.length)
+      + (row.reads?.reduce((bytes, id) => bytes + 32 + 2 * id.length, 32) ?? 0), 256);
+    if (weight > this.maxWeight) return;
+    this.snapshots.set(file, { revision, header, entries, weight });
+    this.weight += weight;
+    while (this.weight > this.maxWeight) this.delete(this.snapshots.keys().next().value!);
+  }
+}
 
 function existingState(project: string) {
   return existsSync(join(project, ".pi", "pinory", "agent-state.sqlite")) ? projectAgentState(project) : undefined;
@@ -123,7 +155,7 @@ function stamp(stat: ReturnType<typeof fstatSync>) {
 }
 
 /** Derived data only. Neither the transcript nor the database connection crosses an await. */
-export function withTranscript<T>(file: string, classify: Classify, project: (source: Transcript) => T): T | undefined {
+export function withTranscript<T>(file: string, classify: Classify, project: (source: Transcript) => T, cache?: TranscriptPointerCache): T | undefined {
   const owner = sessionLocation(file);
   if (!owner) return;
   const fd = openSync(file, "r");
@@ -134,27 +166,38 @@ export function withTranscript<T>(file: string, classify: Classify, project: (so
     const name = basename(file), agent = owner.agentId, revision = stamp(stat);
     const old = db.prepare("SELECT * FROM transcript_files WHERE agent=? AND file=?").get(agent, name) as Revision | undefined;
     const unchanged = old?.revision === revision;
+    const snapshot = old ? cache?.get(file, old.revision) : undefined;
     const append = old && old.bytes < stat.size && old.revision.startsWith(`${stat.dev}:${stat.ino}:${stat.birthtimeMs}:`)
       && old.boundary === boundary(fd, old.bytes);
     const keep = old && (unchanged || append) ? old : undefined;
-    const records: EntryPointer[] = [];
-    if (keep) {
+    let headerRow = keep ? snapshot?.header : undefined;
+    let records: readonly EntryPointer[] | undefined = keep && snapshot ? snapshot.entries : undefined;
+    if (keep && !snapshot) {
+      const loaded: EntryPointer[] = [];
       for (const block of db.prepare("SELECT records FROM transcript_blocks WHERE file_id=? ORDER BY position").iterate(keep.id)) {
-        for (const row of JSON.parse(String(block.records))) records.push(row);
+        for (const row of JSON.parse(String(block.records))) loaded.push(row);
       }
+      headerRow = loaded.shift();
+      records = loaded;
     }
     const start = keep?.bytes ?? 0;
-    const added = scan(fd, start, stat.size, classify);
-    for (const row of added) records.push(row);
-    const headerRow = records.shift();
-    if (headerRow?.tag !== "header" || !records.length) throw new Error("Incomplete transcript index");
+    const added = start === stat.size ? [] : scan(fd, start, stat.size, classify);
+    if (!keep) { headerRow = added[0]; records = added.slice(1); }
+    else if (added.length) records = [...(records ?? []), ...added];
+    if (headerRow?.tag !== "header" || !records?.length) throw new Error("Incomplete transcript index");
     const read = (pointers: EntryPointer[]) => readEntries(fd, stat.size, pointers);
     const header = read([headerRow])[0] as unknown as SessionHeader;
     const result = project({ header, entries: records, read });
-    if (stamp(statSync(file)) !== revision) return;
+    // The page already uses a bounded snapshot of this open file. If another
+    // writer appends during the read, return that page but never publish its index.
+    if (stamp(statSync(file)) !== revision) return result;
     if (!unchanged) {
       const edge = boundary(fd, stat.size);
-      transaction(db, () => {
+      // Check the source while holding the database write lock, so an archive
+      // cannot remove the index and then have an in-flight reader recreate it.
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        if (stamp(statSync(file)) !== revision) { db.exec("ROLLBACK"); return result; }
         if (old && !keep) db.prepare("DELETE FROM transcript_files WHERE id=?").run(old.id);
         const id = db.prepare(`INSERT INTO transcript_files(agent,file,revision,bytes,boundary) VALUES(?,?,?,?,?)
           ON CONFLICT(agent,file) DO UPDATE SET revision=excluded.revision, bytes=excluded.bytes, boundary=excluded.boundary RETURNING id`)
@@ -163,12 +206,15 @@ export function withTranscript<T>(file: string, classify: Classify, project: (so
         for (let i = 0; i < added.length; i += 128) {
           insert.run(id, added[i]!.start, JSON.stringify(added.slice(i, i + 128)));
         }
-      });
+        db.exec("COMMIT");
+      } catch (error) { db.exec("ROLLBACK"); throw error; }
     }
+    if (!snapshot || !unchanged) cache?.store(file, revision, headerRow, records);
     return result;
   } catch {
     // Damaged or obsolete indexes are disposable. Let Pi recover invalid JSONL or legacy formats.
-    try { forgetTranscript(file); } catch { /* The state store may be read-only. */ }
+    cache?.delete(file);
+    try { if (existsSync(file)) forgetTranscript(file); } catch { /* The state store may be read-only. */ }
     return;
   } finally { closeSync(fd); }
 }

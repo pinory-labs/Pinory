@@ -9,14 +9,15 @@ import "./delivery.css";
 
 type Choice={key:string;projectId:string;agent:boolean;icon?:string;label:string;until?:number;error?:string};
 type Active={item:Choice;connection:AppConnection};
-type Turn={question:string;answer:string};
+type Turn={question:string;answer:string;settled?:boolean};
+type PendingTurn={id?:string;instanceId:string;sequence:number;controller:AbortController};
 async function request(path:string,body?:unknown,token?:string,signal?:AbortSignal){
   const response=await fetch("/api/"+path,{method:body===undefined?"GET":"POST",cache:"no-store",signal,
     headers:{...(token&&{"X-Pinory-App-Connection":token}),...(body!==undefined&&{"Content-Type":"application/json"})},
     body:body===undefined?undefined:JSON.stringify(body)});
   if(response.status===401)location.replace("/");
   const value=await response.json();
-  if(!response.ok)throw new Error(value.error??`HTTP ${response.status}`);
+  if(!response.ok)throw Object.assign(new Error(value.error??`HTTP ${response.status}`),{status:response.status});
   return value;
 }
 const dispose=(connection:AppConnection)=>void request("apps/close",{},connection.token).catch(()=>{});
@@ -27,7 +28,8 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
   const [busy,setBusy]=useState(false),[error,fail]=useState(""),[menu,setMenu]=useState(false);
   const [chat,showChat]=useState(false),[details,showDetails]=useState(false),[draft,compose]=useState("");
   const [history,turns]=useState<Turn[]>([]),[pending,setPending]=useState(false),[dirty,setDirty]=useState(false);
-  const work=useRef<string|undefined>(undefined),current=useRef<Active|undefined>(undefined);
+  const [readError,setReadError]=useState("");
+  const work=useRef<PendingTurn|undefined>(undefined),current=useRef<Active|undefined>(undefined);
   const opening=useRef(0);
   const errors:Record<string,string>={
     missing:tr("deliveryNotInstalled"),disabled:tr("deliveryDisabled"),
@@ -37,7 +39,7 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
   function leave(){
     opening.current++;setBusy(false);
     if(current.current)dispose(current.current.connection);
-    current.current=undefined;work.current=undefined;
+    current.current=undefined;work.current?.controller.abort();work.current=undefined;setReadError("");
     setActive(undefined);showChat(false);setPending(false);turns([]);compose("");showDetails(false);setMenu(false);setDirty(false);
   }
   const canLeave=()=>!dirty||confirm(tr("deliveryDiscardChanges"));
@@ -64,7 +66,7 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
       setChoices(apps);
       if(apps.length===1&&!apps[0]!.error)void open(apps[0]!,signal);
     }).catch(e=>{if(!signal.aborted)fail(String(e));});
-    return ()=>{controller.abort();opening.current++;if(current.current)dispose(current.current.connection);current.current=undefined;};
+    return ()=>{controller.abort();opening.current++;work.current?.controller.abort();work.current=undefined;if(current.current)dispose(current.current.connection);current.current=undefined;};
   },[]);
   useEffect(()=>{
     const until=Math.min(status.managedAccess?.validUntil??Infinity,active?.item.until??Infinity);
@@ -76,24 +78,45 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
     check();return ()=>clearTimeout(timer);
   },[active?.item.until,status.managedAccess?.validUntil]);
   function progress(event:Record<string,unknown>){
-    if(!work.current||event.id!==work.current)return;
-    if(["failed","completed","cancelled"].includes(String(event.status))){work.current=undefined;setPending(false);}
-    const answer=String(event.error||event.text||"");
-    if(answer)turns(rows=>rows.map((row,i)=>i===rows.length-1?{...row,answer}:row));
+    const waiting=work.current;
+    if(!waiting?.id||event.id!==waiting.id||typeof event.sequence!=="number"||event.sequence<=waiting.sequence)return;
+    waiting.sequence=event.sequence;
+    setReadError("");
+    const settled=["failed","completed","cancelled"].includes(String(event.status));
+    if(settled){work.current=undefined;waiting.controller.abort();setPending(false);}
+    const answer=String(event.error||event.text||(event.status==="cancelled"?tr("cancelled"):""));
+    if(answer||settled)turns(rows=>rows.map((row,i)=>i===rows.length-1?{...row,answer:answer||row.answer,settled}:row));
+  }
+  async function syncWork(connection:AppConnection,channel?:AbortSignal){
+    const waiting=work.current;
+    if(!waiting?.id||waiting.instanceId!==connection.instanceId||current.current?.connection.token!==connection.token)return;
+    const signal=AbortSignal.any([waiting.controller.signal,AbortSignal.timeout(15_000),...(channel?[channel]:[])]);
+    const sequence=waiting.sequence;
+    try{
+      const event=await request("apps/agent",{requestId:waiting.id},connection.token,signal);
+      if(!signal.aborted&&current.current?.connection.token===connection.token)progress(event);
+    }catch(e){
+      if(channel?.aborted||work.current!==waiting||waiting.sequence!==sequence||current.current?.connection.token!==connection.token)return;
+      if((e as {status?:number})?.status===404)progress({id:waiting.id,sequence:sequence+1,status:"failed",error:String(e)});
+      else setReadError(String(e));
+    }
   }
   async function send(){
-    if(!draft.trim()||pending||!active?.item.agent)return;
-    const token=active.connection.token;
+    const started=current.current;
+    if(!draft.trim()||work.current||!started?.item.agent)return;
+    const {token,instanceId}=started.connection;
+    const waiting:PendingTurn={instanceId,sequence:-1,controller:new AbortController()};
+    work.current=waiting;setReadError("");
     const text=draft.trim();compose("");fail("");setPending(true);turns(rows=>[...rows,{question:text,answer:""}]);
     try{
-      const {id}=await request("delivery/chat",{text},token);
-      if(current.current?.connection.token!==token)return;
-      work.current=id;
-      progress(await request("apps/agent",{requestId:id},token));
+      const {id}=await request("delivery/chat",{text},token,AbortSignal.any([waiting.controller.signal,AbortSignal.timeout(15_000)]));
+      if(work.current!==waiting||current.current?.connection.instanceId!==instanceId)return;
+      waiting.id=id;
+      void syncWork(current.current.connection);
     }catch(e){
-      if(current.current?.connection.token!==token)return;
+      if(work.current!==waiting)return;
       work.current=undefined;setPending(false);
-      turns(rows=>rows.map((row,i)=>i===rows.length-1?{...row,answer:String(e)}:row));
+      turns(rows=>rows.map((row,i)=>i===rows.length-1?{...row,answer:String(e),settled:true}:row));
     }
   }
   if(!active)return <main className="delivery-directory">
@@ -122,7 +145,8 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
         runtime={connection.definition.runtime} presentation={connection.definition.presentation} menuOpen={menu}
         delivery={{switchText:tr("deliverySwitchApps"),signOutText:tr("signOut"),signOut:()=>void logout(),
           switchApps:choices&&choices.length>1?()=>{if(canLeave()){leave();fail("");}}:undefined}}
-        onConnectionRecovered={(_,next)=>{current.current={item,connection:next};setActive(current.current);}}
+        onConnectionRecovered={(previous,next)=>{if(current.current?.connection.token===previous.token){current.current={item,connection:next};setActive(current.current);}}}
+        onEventChannelReady={(ready,signal)=>void syncWork(ready,signal)}
         onInvalidated={reason=>{leave();fail(reason);}} onMenuOpen={setMenu} onAgentWork={progress}
         onChat={()=>showChat(item.agent)} onCompose={text=>{if(item.agent){compose(text);showChat(true);}}}
         onDetails={()=>showDetails(true)} onRefresh={refresh} onReload={refresh} onDirty={setDirty} dirty={dirty}
@@ -130,8 +154,9 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
     </section>
     {chat&&item.agent&&<aside className="delivery-chat">
       <header><strong>{tr("agent")}</strong><button onClick={()=>showChat(false)} title={tr("closeAction")}><X size={18}/></button></header>
-      <div aria-live="polite">{history.map((row,i)=><section key={i}><strong>{row.question}</strong><p>{row.answer||"…"}</p></section>)}
-        {error&&<p role="alert">{error}</p>}</div>
+      <div aria-live="polite">{history.map((row,i)=><section key={i}><strong>{row.question}</strong>{(row.answer||!row.settled)&&<p>{row.answer||"…"}</p>}</section>)}
+        {error&&<p role="alert">{error}</p>}
+        {readError&&<p role="alert">{readError} <button onClick={()=>void syncWork(connection)}>{tr("retryLabel")}</button></p>}</div>
       <form onSubmit={e=>{e.preventDefault();void send();}}><textarea value={draft} onChange={e=>compose(e.target.value)}
         aria-label={tr("message")} maxLength={32000}/><button disabled={pending||!draft.trim()} title={tr("send")}><ArrowUp size={18}/></button></form>
     </aside>}

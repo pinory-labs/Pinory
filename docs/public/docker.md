@@ -36,6 +36,8 @@ PINORY_DOCKER_NODE_IMAGE=node:22-bookworm-slim docker compose up --build
 
 The host image and the isolated project runner are separate. A running web service does not prove that the runner image exists or that a project task can start. Prepare and test the runner from host settings, and verify an actual operation in the target project. The project container enforces the configured CPU and memory budget; adding an Agent does not reserve another container. On Windows, Pinory uses the configured WSL Linux distribution's Docker engine. The Docker daemon must be reachable by the account doing the work.
 
+The host image includes the Docker client and Buildx, not a local Docker daemon. On startup it registers the image's Node and npm in `/app/runtime` if that version is absent, so built-in apps and Workers can work without a separate Node download. Extension Python and search tools `rg` and `fd` are managed runtime components. The system Python is for Linux project storage quotas, not for extensions. The image retains Git for project review, and the Linux display libraries and fonts for interactive browser sessions.
+
 ## Project storage and mounts
 
 Use the project storage settings to read usage and inspect package bodies, private data and dependencies. Clearing a selected package's project data is distinct from uninstalling it. Built-in and global installation bodies do not count as copies inside every project. A usage snapshot by itself does not enforce a limit.

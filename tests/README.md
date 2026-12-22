@@ -13,6 +13,8 @@
 
 聊天流式回归使用本地模拟模型，不消耗额度。`node tests/verification/verify-chat-streaming.mjs` 覆盖普通生成和断线恢复；加 `--responses` 验证长会话里的密集思考、正文和刷新恢复，加 `--switch-session` 验证生成中切走再返回。
 
+加 `--large-history` 会在成品服务上创建约 90 MiB 的临时会话，验证按页读取、分支、外部追加和删除索引，同时记录首次和后续读取的耗时。
+
 成品App的反复重载与资源采样可独立执行：
 
     node tests/verification/verify-production-apps.mjs --runtime-root <独立成品目录> --reloads 32 --resource-report <输出JSON>

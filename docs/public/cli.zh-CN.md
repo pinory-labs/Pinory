@@ -11,7 +11,7 @@ pinory logs --follow
 pinory --remote ops@nas --remote-root /srv/pinory doctor
 ```
 
-发行包使用 `runtime/node` 里的 Node。从源码目录也可以用 Node.js 22.21.1 或更高版本运行 `node scripts/pinory-cli.mjs`。镜像内可用 `pinory status`、`pinory doctor`。启停和读取容器日志请在 Docker 宿主机执行，容器停止后仍然能维护。
+原生发行包使用 `runtime/node` 里的 Node。Docker 包不附带宿主机 Node，只有需要用 `pinory` 命令时，宿主机才需要 Node.js 22.21.1 或更新版本；直接使用 Compose 不需要。从源码目录可以运行 `node scripts/pinory-cli.mjs`。镜像内可用 `pinory status`、`pinory doctor`。启停和读取容器日志请在 Docker 宿主机执行，容器停止后仍然能维护。
 
 | 命令 | 行为 |
 | --- | --- |

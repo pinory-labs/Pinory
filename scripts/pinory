@@ -9,9 +9,13 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$script")/.." && pwd)
 if [ -z "${PINORY_NODE:-}" ]; then
   case $(uname -s) in Darwin) os=darwin ;; Linux) os=linux ;; *) os=unknown ;; esac
   case $(uname -m) in x86_64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; *) arch=unknown ;; esac
-  # Release archives carry one matching Node distribution for each CLI host.
+  # Native releases carry a matching Node distribution; Docker uses host Node.
   for candidate in "$ROOT"/runtime/node/*/"$os-$arch"/bin/node; do
     if [ -x "$candidate" ]; then PINORY_NODE=$candidate; export PINORY_NODE; break; fi
   done
+fi
+if [ -z "${PINORY_NODE:-}" ] && ! command -v node >/dev/null 2>&1; then
+  echo 'The Pinory CLI requires Node.js 22.21.1 or later. To start the Docker package without it, use docker load and docker compose.' >&2
+  exit 127
 fi
 exec "${PINORY_NODE:-node}" "$ROOT/scripts/pinory-cli.mjs" "$@"

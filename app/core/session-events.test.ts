@@ -77,6 +77,22 @@ test("idle replay expires and session identifiers have a global cap", context =>
   assert.equal(sessionReplayCacheStatus().bytes, 0);
 });
 
+test("a rebuilt replay window signals the gap to a previously connected client", () => {
+  const sessionId = "rebuilt-replay";
+  const record = (id: string) => notifySessionRuntimeEvent({ sessionId: id, event: { type: "message_end" } });
+  record(sessionId);
+  const clientCursor = sessionEventCursor(sessionId).latestEventSeq;
+  record(sessionId);
+  clearSessionReplayEvents(sessionId);
+  record("unrelated-replay");
+  record(sessionId);
+  const cursor = sessionEventCursor(sessionId);
+  assert.ok(clientCursor < cursor.discardedThroughSeq);
+  assert.ok(cursor.discardedThroughSeq < cursor.latestEventSeq);
+  clearSessionReplayEvents(sessionId);
+  clearSessionReplayEvents("unrelated-replay");
+});
+
 test("initial replay retains external file changes after settlement", () => {
   const sessionId = "file-change-replay";
   notifySessionRuntimeEvent({ sessionId, event: { type: "agent_settled" } });

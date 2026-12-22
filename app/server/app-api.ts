@@ -10,7 +10,7 @@ import { appIconPng } from "../core/apps/launch-icon.ts";
 import { resolveExtensionPanelEntry, resolveExtensionRuntimeEntry } from "../core/extension-assets.ts";
 import { runExtensionConfigPanelProcess } from "../core/extension-config-panel.ts";
 import { isSettingsRecord } from "../core/extension-settings.ts";
-import { AppConnectionBusy, AppUnavailable, appMcp, notifyApp, appView, closeAppConnection, disconnectAppUi, getAppAssetCapability, getAppConnection, getAppConnectionById, getViewLease, invalidateAppConnections, openAppConnection, subscribeApp, runAppOperation } from "../core/apps/service.ts";
+import { AppConnectionBusy, AppUnavailable, appMcp, notifyApp, notifyAppWork, appView, closeAppConnection, disconnectAppUi, getAppAssetCapability, getAppConnection, getAppConnectionById, getViewLease, invalidateAppConnections, openAppConnection, subscribeApp, runAppOperation } from "../core/apps/service.ts";
 import { startExtensionWork, readExtensionWork, cancelExtensionWork, captureExtensionOrigin, releaseExtensionOrigin, ExtensionAgentRequestError } from "../core/extension-ai.ts";
 import { callExtensionServerApi, callExtensionHttpApi } from "./extension-server-api.ts";
 import { appVisibleMcpTool } from "../shared/mcp-policy.ts";
@@ -52,8 +52,7 @@ export async function handleAppApi(options: {
       ...(compressed ? { "Content-Encoding": "gzip", "Content-Length": compressed.length } : { "Content-Length": body.length }) });
     response.end(compressed ?? body);
   };
-  const sendAsset = (filePath: string, contentType: string, headers: Record<string, string>) => {
-    const body = readFileSync(filePath);
+  const sendAsset = (body: Buffer, contentType: string, headers: Record<string, string>) => {
     const compressible = /^(text\/|application\/(?:javascript|json|xml))/.test(contentType);
     const compressed = compressible && acceptsGzip && body.length >= 1024 ? gzipSync(body, { level: 6 }) : undefined;
     response.writeHead(200, { ...headers, "Content-Type": contentType, "Vary": "Accept-Encoding",
@@ -119,14 +118,18 @@ export async function handleAppApi(options: {
       const capability = getAppAssetCapability(cachedAsset[1]!);
       const asset = decodeURIComponent(cachedAsset[2]!);
       if (asset && (asset.split(/[\\/]/).includes("..") || asset.startsWith("/") || asset.includes("\\"))) throw new HttpError(400, "Invalid App asset path");
-      const { entryPath } = resolveExtensionPanelEntry(capability.installedPath, capability.entry);
-      const file = asset ? resolveExtensionPanelAsset(capability.installedPath, capability.entry, asset)
-        : { filePath: entryPath, contentType: "text/html; charset=utf-8" };
+      const { body, contentType } = (() => {
+        try {
+          const file = asset ? resolveExtensionPanelAsset(capability.installedPath, capability.entry, asset)
+            : { filePath: resolveExtensionPanelEntry(capability.installedPath, capability.entry).entryPath, contentType: "text/html; charset=utf-8" };
+          return { body: capability.version.read(file.filePath), contentType: file.contentType };
+        } catch { throw new AppUnavailable("App asset changed or unavailable"); }
+      })();
       const cacheControl = asset && !/\.html?$/i.test(asset) ? "public, max-age=31536000, immutable" : "no-store";
       const commonHeaders = { "Cache-Control": cacheControl, "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
         "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src ${connectSources}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads` };
-      sendAsset(file.filePath, file.contentType, commonHeaders); return true;
+      sendAsset(body, contentType, commonHeaders); return true;
     }
     const view = url.pathname.match(/^\/api\/apps\/view\/([a-zA-Z0-9-]+)\/(.*)$/);
     if (view && request.method === "GET") {
@@ -139,7 +142,7 @@ export async function handleAppApi(options: {
       const commonHeaders = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
         "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src ${connectSources}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads` };
-      sendAsset(file.filePath, file.contentType, commonHeaders); return true;
+      sendAsset(readFileSync(file.filePath), file.contentType, commonHeaders); return true;
     }
     if (url.pathname === "/api/apps/icon" && request.method === "GET") {
       const project = options.findProject(url.searchParams.get("projectId") ?? "");
@@ -431,7 +434,7 @@ export async function handleAppApi(options: {
         if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 100_000 || body.sessionId !== undefined && typeof body.sessionId !== "string") throw new HttpError(400, "Invalid Agent message");
         if (body.originId !== undefined && body.context !== undefined) throw new HttpError(400, "A captured Agent origin cannot be retargeted");
         json(202, startExtensionWork({ ...owner, ...agentOptions, originId: body.originId as string | undefined, sessionId: body.sessionId as string | undefined,
-          createSession: body.createSession as boolean | undefined, text: body.text, context: body.originId === undefined ? (body.context === undefined ? connection.context : body.context) : undefined }, work => notifyApp(connection, {type: "agent-work", work})));
+          createSession: body.createSession as boolean | undefined, text: body.text, context: body.originId === undefined ? (body.context === undefined ? connection.context : body.context) : undefined }, work => notifyAppWork(connection, work)));
       }
     } else json(404, { error: "Unknown App route" });
 

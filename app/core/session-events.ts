@@ -149,7 +149,8 @@ function recordSequencedSessionEvent(sessionId: string, event: Record<string, un
   const transportEvent = assistantUpdates.project(event);
   const json = JSON.stringify(transportEvent), bytes = Buffer.byteLength(json);
   const sequenced: SequencedSessionEvent = { sessionId, seq, event: transportEvent, serializedEvent: json };
-  const replay: Replay = replayBySession.get(key) ?? { events: [], bytes: 0, latestSeq: 0, discardedThroughSeq: 0, touched: 0 };
+  // A nonzero cursor before this window can refer to a previous, evicted replay.
+  const replay: Replay = replayBySession.get(key) ?? { events: [], bytes: 0, latestSeq: 0, discardedThroughSeq: seq - 1, touched: 0 };
   if (event.type === "message_start" || event.type === "message_end" || event.type === "agent_settled") {
     if (replay.checkpoint) { replay.bytes -= replay.checkpoint.bytes; totalBytes -= replay.checkpoint.bytes; }
     replay.checkpoint = undefined; replay.checkpointOverflow = false;

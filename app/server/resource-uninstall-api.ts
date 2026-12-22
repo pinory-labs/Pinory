@@ -20,7 +20,6 @@ export async function handleResourceUninstallApi(options: {
   readBody: (request: IncomingMessage) => Promise<Record<string, unknown>>;
   findProject: (id: string) => { path: string } | undefined;
   listProjects: () => { path: string; name?: string }[];
-  onChanged: (projectDir: string) => Promise<void>;
 }): Promise<boolean> {
   const { request, response, url } = options;
   if (!["/api/resources/uninstall-plan", "/api/resources/uninstall"].includes(url.pathname)) return false;
@@ -39,13 +38,7 @@ export async function handleResourceUninstallApi(options: {
       if (typeof body.resourceId !== "string" || typeof body.scope !== "string" || !["global", "project"].includes(body.scope) || body.deleteDataPaths !== undefined &&
         (!Array.isArray(body.deleteDataPaths) || body.deleteDataPaths.some(path => typeof path !== "string"))) throw new HttpError(400, "Invalid extension uninstall selection");
       const result = await uninstallExtension({ ...context, resourceId: body.resourceId, scope: body.scope as "global" | "project", deleteDataPaths: body.deleteDataPaths as string[] | undefined });
-      // The mutation is already committed. A catalog refresh failure must not look like an uninstall failure.
-      let warning: string | undefined;
-      try { await options.onChanged(project.path); } catch (error) {
-        console.error("[Pinory] Extension catalog refresh failed after uninstall", error);
-        warning = "扩展已卸载，但列表刷新失败；请刷新工作台。";
-      }
-      json(200, { success: true, transaction: transactionSummary(result.transaction), warning });
+      json(200, { success: true, transaction: transactionSummary(result.transaction) });
     }
   } catch (error) {
     if (error instanceof HttpError && error.statusCode < 500) {

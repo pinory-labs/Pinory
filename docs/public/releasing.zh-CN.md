@@ -10,16 +10,16 @@
 
 ## 从下载的发行包安装
 
-把整个包解压到一个可以写入、打算长期保留的目录。各包均带 Node 运行时。
+把整个包解压到一个可以写入、打算长期保留的目录。原生包自带宿主机所用的 Node；Docker 包的 Node 只在 Linux 镜像里。
 
 | 安装包 | 首次使用 |
 | --- | --- |
 | Windows x64 ZIP | 双击 `Pinory.exe`，服务在后台启动，就绪后打开浏览器。要在任意目录使用 `pinory` 命令，在解压目录执行一次 `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`，再打开新终端。 |
 | Linux x64 / ARM64 tar.gz | 用 `tar -xzf` 解压，进入目录运行 `./install.sh`。 |
 | macOS ARM64 tar.gz | 仅支持 Apple 芯片。解压后在该目录运行 `./install.sh`。 |
-| Docker x64 tar.gz | 宿主机需要安装 Docker 和 Compose。解压后，Windows 运行包内的 `install.ps1`，Linux 或 macOS 运行 `./install.sh`。首次 `pinory start` 会导入包内的 `linux/amd64` 镜像。 |
+| Docker x64 tar.gz | 宿主机需要 Docker 和 Compose。进入解压目录，执行 `docker load -i pinory-image.tar.gz`，再执行 `docker compose up -d`。宿主机无需安装 Node。 |
 
-运行 `pinory start` 后打开 `http://127.0.0.1:30143`。用 `pinory status` 查看是否就绪，`pinory logs --follow` 实时查看输出，`pinory restart` 重启，`pinory stop` 停止。Docker 的这些命令在容器外执行。Linux 和 macOS 默认把命令安装到 `~/.local/bin`。如果该目录不在 PATH 中，执行 `export PATH="$HOME/.local/bin:$PATH"`，并把这行加入 shell 配置。也可以直接从解压目录执行 `./scripts/pinory` 或 `.\scripts\pinory.cmd`。详见 [CLI 手册](cli.zh-CN.md)。
+原生安装运行 `pinory start`，然后打开 `http://127.0.0.1:30143`。用 `pinory status` 查看是否就绪，`pinory logs --follow` 实时查看输出，`pinory restart` 重启，`pinory stop` 停止。Docker 可直接用 Compose 管理；如需在容器外使用 `pinory` 命令，宿主机须有 Node.js 22.21.1 或更新版本。运行包内安装脚本注册命令，也可在解压目录直接运行 `./scripts/pinory` 或 `.\scripts\pinory.cmd`。Linux 和 macOS 默认安装到 `~/.local/bin`，该目录须在 PATH 中。详见 [CLI 手册](cli.zh-CN.md)。
 
 ## 更新
 

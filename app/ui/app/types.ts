@@ -503,6 +503,7 @@ export type AgentState = {
   followUpMode: "all" | "one-at-a-time";
   sessionFile?: string;
   sessionId: string;
+  leafId?: string | null;
   sessionName?: string;
   systemPrompt?: string | null;
   autoCompactionEnabled: boolean;

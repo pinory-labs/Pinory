@@ -23,7 +23,6 @@ export async function archiveSessionFile(sessionId:string,file:string,destroy?:(
   if(!projectDir||!pathInside(projectSessionDir(projectDir),path)||!path.toLowerCase().endsWith('.jsonl')||!existsSync(path))throw new Error('会话文件无效');
   const archive = async () => {
   await forgetSessionMetadata(path);
-  forgetTranscript(path);
   invalidateSessionFile(path);
   // Other sessions may still be appending. Never rewrite their history to
   // repair a parent link; the session list already treats missing parents as roots.
@@ -32,6 +31,7 @@ export async function archiveSessionFile(sessionId:string,file:string,destroy?:(
   const name=basename(path),ext=extname(name);
   let target=join(trashDir,name);if(existsSync(target))target=join(trashDir,`${name.slice(0,-ext.length)}-${randomUUID()}${ext}`);
   const now=new Date();utimesSync(path,now,now);renameSync(path,target);
+  forgetTranscript(path);
   clearSessionReplayEvents(sessionId);invalidateSessionPathCache(sessionId,projectDir);invalidateSessionPathCache(basename(path,'.jsonl'),projectDir);
   setTimeout(()=>{try{pruneSessionTrash(trashDir);}catch(error){console.warn('Could not prune session trash:',error);}},0).unref();return target;
   };

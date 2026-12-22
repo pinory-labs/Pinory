@@ -11,7 +11,7 @@ pinory logs --follow
 pinory --remote ops@nas --remote-root /srv/pinory doctor
 ```
 
-Releases use the Node installation under `runtime/node`. From a source checkout with Node.js 22.21.1+, `node scripts/pinory-cli.mjs` runs the same CLI. Inside a Pinory image, use `pinory status` or `pinory doctor`. Run lifecycle and log commands on the Docker host so they also work when the container is stopped.
+Native releases use the Node installation under `runtime/node`. The Docker release does not bundle a host Node: you only need Node.js 22.21.1+ on the host to use the optional Pinory CLI. Compose can manage the service without it. From source, run `node scripts/pinory-cli.mjs`. Inside a Pinory image, use `pinory status` or `pinory doctor`. Run lifecycle and log commands on the Docker host so they also work when the container is stopped.
 
 | Command | What it tells you or changes |
 | --- | --- |

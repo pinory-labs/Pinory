@@ -1991,13 +1991,18 @@ async function loadMessages(session?: Session, options: {
       }
       const requestProjectId = session?.projectId ?? workspace.activeProjectId;
       const requestModelSelectionRevision = composerModelSelectionRevision;
-      const tree = workspace.activeTopPanel === "branches" ? "1" : "0";
-      const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat&limit=${messagePageLimit()}&tree=${tree}`, requestProjectId);
+      const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat&limit=${messagePageLimit()}&tree=0`, requestProjectId);
       const response = await fetch(url, { signal: options.signal });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        if (!options.deferApply && !options.signal?.aborted && (!options.guard || options.guard())
+          && isCurrentRuntimeView(sessionId, requestViewRevision) && workspace.activeProjectId === requestProjectId) {
+          const text = currentInterfaceText();
+          workspace.notice = response.status === 503 ? text("chatHistoryBusy") : text("chatMessagesFailed", { detail: `HTTP ${response.status}` });
+        }
+        return null;
+      }
       const data = (await response.json()) as {
         leafId?: string | null;
-        tree?: SessionTreeNode[];
         context?: SessionComposerContext & { systemPrompt?: string | null };
         messagePage?: MessagePage;
       };
@@ -2009,8 +2014,8 @@ async function loadMessages(session?: Session, options: {
       ) return null;
       if (data.leafId !== undefined) conversation.activeLeafId = data.leafId;
       conversation.systemPrompt = data.context?.systemPrompt ?? null;
-      if (data.tree) conversation.sessionTree = data.tree;
-      else if (workspace.activeTopPanel !== "branches") conversation.sessionTree = [];
+      if (workspace.activeTopPanel === "branches") void loadSessionTree(sessionId, requestViewRevision);
+      else conversation.sessionTree = [];
       if (composerModelSelectionRevision === requestModelSelectionRevision) {
         pendingSessionComposerContext = { sessionId, context: data.context ?? {}, selectionRevision: requestModelSelectionRevision };
         syncModelSelectionFromSessionContext(data.context);
@@ -3133,6 +3138,7 @@ async function loadRuntimeState(options: {
       }
       const data = agent.state;
       conversation.agentState = data;
+      if (data.leafId !== undefined) conversation.activeLeafId = data.leafId;
       workspace.contextPruningStats = workspace.compressOldToolResults ? readContextPruningStats(data.contextPruning) : null;
       conversation.sessionStats = data.sessionStats ?? null;
       const preserveSendModel = conversation.isStreaming || data.isStreaming;
@@ -3207,34 +3213,23 @@ function isCurrentRuntimeView(sessionId: string, viewRevision: number): boolean 
 function isCurrentProjectView(projectId: string, viewRevision: number): boolean {
       return runtimeViewRevision === viewRevision && workspace.activeProjectId === projectId;
     }
+let pendingTree: { key: string; load: Promise<void> } | undefined;
 async function loadSessionTree(sessionId = conversation.activeSessionId, viewRevision = runtimeViewRevision) {
-      if (conversation.isBlankSession) {
-        conversation.sessionTree = [];
-        conversation.activeLeafId = null;
-        conversation.systemPrompt = null;
-        return;
-      }
-
-      const sid = sessionId;
-      if (!sid) {
-        conversation.sessionTree = [];
-        conversation.activeLeafId = null;
-        conversation.systemPrompt = null;
-        return;
-      }
-
-      try {
-        const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sid)}?view=tree`, projectIdForSession(sid)));
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = (await response.json()) as { tree?: SessionTreeNode[]; leafId?: string | null };
-        if (!isCurrentRuntimeView(sid, viewRevision)) return;
-        conversation.sessionTree = data.tree ?? [];
-        conversation.activeLeafId = typeof data.leafId === "string" ? data.leafId : null;
-      } catch {
-        if (!isCurrentRuntimeView(sid, viewRevision)) return;
-        conversation.sessionTree = [];
-        conversation.activeLeafId = null;
-      }
+      if (!sessionId || !isCurrentRuntimeView(sessionId, viewRevision) || workspace.activeTopPanel !== "branches") return;
+      const key = `${viewRevision}:${sessionId}`;
+      if (pendingTree?.key === key) return pendingTree.load;
+      const load = (async () => {
+        const current = () => isCurrentRuntimeView(sessionId, viewRevision) && workspace.activeTopPanel === "branches";
+        try {
+          const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}?view=tree`, projectIdForSession(sessionId)),
+            { signal: AbortSignal.timeout(30_000) });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = (await response.json()) as { tree?: SessionTreeNode[] };
+          if (current()) conversation.sessionTree = data.tree ?? [];
+        } catch { if (current()) conversation.sessionTree = []; }
+      })().finally(() => { if (pendingTree?.load === load) pendingTree = undefined; });
+      pendingTree = { key, load };
+      return load;
     }
 function connectEvents(sessionId = conversation.activeSessionId, force = false) { conversationEvents.connect(sessionId, force); }
 async function reconcileChatEvents(sessionId = conversation.activeSessionId, viewRevision = runtimeViewRevision, force = false) {
@@ -3684,7 +3679,6 @@ async function selectProject(projectId: string) {
           loadConfigSummary(),
           loadPromptFiles(),
           loadRuntimeState(),
-          loadSessionTree(),
           filesPromise,
           targetSession && !conversation.isBlankSession ? loadMessages(targetSession) : Promise.resolve()
         ]);
@@ -4096,11 +4090,11 @@ async function selectSession(sessionId: string) {
       conversation.isLoadingMessages = true;
       connectEvents(sessionId);
       try {
-        await loadMessages(session, { viewRevision, restoreView: true });
+        const page = await loadMessages(session, { viewRevision, restoreView: true });
         if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
         await loadRuntimeState({ sessionId, viewRevision });
         if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
-        workspace.notice = currentInterfaceText()("chatSwitched");
+        if (page) workspace.notice = currentInterfaceText()("chatSwitched");
       } finally {
         if (isCurrentRuntimeView(sessionId, viewRevision)) conversation.isLoadingMessages = false;
       }

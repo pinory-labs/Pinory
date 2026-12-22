@@ -162,8 +162,9 @@ import { BotRepository } from "../core/bots/repository.ts";
 import { localBots } from "../core/bots/service.ts";
 import { createRequestLifetime } from "./request-lifecycle.ts";
 import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
-import { createMessagePage,indexedChatProjection,prepareSessionPathMessageProjection,projectSessionPathMessagePage,type SessionPathMessageProjection } from "./session-message-projection.ts";
+import { createMessagePage,prepareSessionPathMessageProjection,projectSessionPathMessagePage,type SessionPathMessageProjection } from "./session-message-projection.ts";
 import { transcriptThreshold } from "../core/transcript-index.ts";
+import { TranscriptReader } from "./transcript-reader.ts";
 import { SessionReadCache } from "./session-read-cache.ts";
 import { recordedSystemPrompt } from "../core/recorded-system-prompt.ts";
 import { handleSpeechApi } from "./speech-api.ts";
@@ -181,6 +182,7 @@ const uiPanelSessionOwnershipCache = new Map<string, { projectPath: string; expi
 const defaultMessageLimit = 200;
 const maxMessageLimit = 1000;
 const sessionReadCache = new SessionReadCache<SessionReadCacheValue>(8, 64 * 1024 * 1024);
+const transcriptReader = new TranscriptReader();
 const piPackageVersion = readPiPackageVersion();
 const runtimePreloadDelayMs = 1200;
 const projectPluginStartupDelayMs = 5000;
@@ -862,8 +864,8 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
     const body = await readJsonBody(request);
     assertProjectManagementAllowed(readOptionalString(body, "permissionProjectId"));
     const projectId = readString(body, "projectId");
-    const projects = renameProject(projectId, readString(body, "name"));
-    await invalidateRpcSessions();
+    const { projects, changed } = renameProject(projectId, readString(body, "name"));
+    if (changed) await invalidateRpcSessionsForProject(changed.path);
     sendJson(response, 200, { projects });
     return;
   }
@@ -888,9 +890,8 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
       // Quiescing alone is not the end of the project's teardown boundary.
       await quiesceProjectExecutionServices(target.path, { closing: true });
       await removeProjectExecutionEnvironments(target.path);
-      await destroyAllRpcSessions();
       await flushSecurityAuditLogs();
-      const projects = deleteProject(projectId, mode);
+      const projects = await transcriptReader.removeProject(target.path, () => deleteProject(projectId, mode));
       localBots.onSourceProjectRemoved();
       scheduleProjectPluginServicesReconcile(projects, "reload");
       sendJson(response, 200, { projects });
@@ -1451,9 +1452,7 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
     return;
   }
 
-  if (await handleResourceUninstallApi({ request, response, url, readBody: readJsonBody, findProject, listProjects,
-    onChanged: async () => { await invalidateRpcSessions(); }
-  })) return;
+  if (await handleResourceUninstallApi({ request, response, url, readBody: readJsonBody, findProject, listProjects })) return;
 
   if (pathname === "/api/mcp-workers" && request.method === "GET") {
     const project = findProjectOrDefault(url.searchParams.get("projectId"));
@@ -2441,12 +2440,15 @@ async function handleSessionContextRequest(request: IncomingMessage, url: URL, r
 }
 
 async function readSessionData(sessionId: string, filePath: string, includeState: boolean, view?: string | null, limit = defaultMessageLimit, includeTree = true): Promise<Record<string, JsonValue>> {
+  const runningSession = await getLoadedRpcSession(sessionId);
+  const liveLeaf = runningSession?.getSelectedHistoryLeaf(filePath);
   if (view === "tree") {
     const treeSnapshot = await readSessionTreeSnapshot(filePath);
-    return { sessionId, tree: treeSnapshot.tree, leafId: treeSnapshot.leafId };
+    return { sessionId, tree: treeSnapshot.tree, leafId: liveLeaf === undefined ? treeSnapshot.leafId : liveLeaf };
   }
-  const lazyTree = view === "chat" && !includeTree;
-  const projection = lazyTree ? await readChatProjection(filePath, undefined, undefined, limit) : await readSessionProjection(filePath);
+  const chatView = view === "chat";
+  const lazyTree = chatView && !includeTree;
+  const projection = chatView ? await readChatProjection(filePath, liveLeaf, undefined, limit) : await readSessionProjection(filePath, liveLeaf);
   const leafId = projection.leafId;
   const contextData = projectSessionContextData(projection, undefined, limit, view !== "chat");
   const context: Record<string, JsonValue> = contextData.context;
@@ -2468,7 +2470,6 @@ async function readSessionData(sessionId: string, filePath: string, includeState
         firstMessage: firstMessage || "(no messages)"
       }
     : null;
-  const runningSession = await getLoadedRpcSession(sessionId);
   const agentState = includeState
     ? runningSession?.isAlive()
       ? { running: true, state: await runningSession.send({ type: "get_state" }) ?? null }
@@ -2479,7 +2480,7 @@ async function readSessionData(sessionId: string, filePath: string, includeState
     sessionId,
     filePath,
     info: info as JsonValue,
-    ...(lazyTree ? {} : { tree: projection.tree }),
+    ...(lazyTree ? {} : { tree: chatView && projection.tree === null ? (await readSessionTreeSnapshot(filePath)).tree : projection.tree }),
     leafId,
     context,
     messagePage: contextData.messagePage,
@@ -2515,16 +2516,15 @@ function projectSessionContextData(projection: Extract<SessionReadCacheValue, { 
 
 async function readChatProjection(file: string, leaf: string | null | undefined, cursor: string | undefined, limit: number | undefined) {
   if (statSync(file).size >= transcriptThreshold) {
-    const { buildSessionContext } = await loadPiCodingAgent();
-    const indexed = indexedChatProjection(file, leaf, cursor, limit, maxMessageLimit, buildSessionContext);
+    const indexed = await transcriptReader.read({ file, leaf, cursor, limit, max: maxMessageLimit });
     if (indexed) return indexed;
   }
-  return readSessionProjection(file, leaf);
+  return readSessionProjection(file, leaf, false);
 }
 
-async function readSessionProjection(filePath: string, leafId?: string | null): Promise<Extract<SessionReadCacheValue, { kind: "messages" }>> {
-  const variant = leafId === undefined ? "messages:default" : `messages:${leafId ?? "null"}`;
-  const value = await sessionReadCache.get(filePath, variant, () => createSessionProjection(filePath, leafId), (fileSize) => fileSize * 2);
+async function readSessionProjection(filePath: string, leafId?: string | null, includeTree = true): Promise<Extract<SessionReadCacheValue, { kind: "messages" }>> {
+  const variant = `${includeTree ? "full" : "messages"}:${leafId === undefined ? "default" : JSON.stringify(leafId)}`;
+  const value = await sessionReadCache.get(filePath, variant, () => createSessionProjection(filePath, leafId, includeTree), (fileSize) => fileSize * 2);
   if (value.kind !== "messages") throw new Error("Session message projection cache mismatch");
   return value;
 }
@@ -2539,14 +2539,32 @@ async function readSessionTreeSnapshot(filePath: string): Promise<Extract<Sessio
       leafId: manager.getLeafId() ?? entries[entries.length - 1]?.id ?? null,
       tree: projectSessionTreeForTransport(manager.getTree()) as JsonValue
     };
-  }, 64 * 1024);
+  }, (_size, snapshot) => snapshot.kind === "tree" ? retainedJsonWeight(snapshot.tree) : Infinity);
   if (value.kind !== "tree") throw new Error("Session tree cache mismatch");
   return value;
 }
 
+function retainedJsonWeight(value: JsonValue): number {
+  const pending = [value];
+  let bytes = 0;
+  while (pending.length && bytes <= 64 * 1024 * 1024) {
+    const next = pending.pop();
+    if (typeof next === "string") bytes += 24 + next.length * 2;
+    else if (Array.isArray(next)) {
+      bytes += 32 + next.length * 8;
+      for (const child of next) pending.push(child);
+    } else if (next && typeof next === "object") {
+      bytes += 64;
+      for (const [key, child] of Object.entries(next)) { bytes += 24 + key.length * 2; pending.push(child); }
+    } else bytes += 8;
+  }
+  return bytes;
+}
+
 async function createSessionProjection(
   filePath: string,
-  requestedLeafId?: string | null
+  requestedLeafId: string | null | undefined,
+  includeTree: boolean
 ): Promise<Extract<SessionReadCacheValue, { kind: "messages" }>> {
   const { SessionManager } = await loadPiCodingAgent();
   const activeManager = SessionManager.open(filePath, dirname(filePath));
@@ -2560,7 +2578,7 @@ async function createSessionProjection(
   return {
     kind: "messages",
     leafId,
-    tree: projectSessionTreeForTransport(activeManager.getTree()) as JsonValue,
+    tree: includeTree ? projectSessionTreeForTransport(activeManager.getTree()) as JsonValue : null,
     header: header ? { id: header.id, cwd: header.cwd ?? "", timestamp: header.timestamp } : null,
     sessionName: activeManager.getSessionName() ?? "",
     contextSettings: {
@@ -3908,6 +3926,7 @@ async function performShutdown(): Promise<void> {
   };
   await stop("pending user input", () => { secretUnlocks().cancelProvider(); userInputs.cancelWhere(() => true); });
   await stop("project temporary results", stopProjectResultCleanup);
+  void transcriptReader.close().catch(error => console.warn("[Pinory] Session history reader shutdown failed", error));
   await stop("host account connection", () => hostConnection().close());
   // A startup already in progress must settle before stopping its scheduler.
   await stop("background startup", () => ownerServicesStart);

@@ -250,7 +250,7 @@ test("deferred search preserves the initial tool table, history and dormant work
     const search = requireTool(extension.tools, "pinory_search_tools");
     const oldName = "mcp__previous__worker__quick";
     const found = await search.execute("search-history", { query: oldName, limit: 1 });
-    assert.deepEqual((found.details as { matches: string[] }).matches, ["mcp__demo__worker__quick"]);
+    assert.deepEqual((found.details as { matches: string[] }).matches, []);
     assert.equal(extension.tools.some(tool => tool.name === oldName), false);
     const missing = { role: "toolResult", toolName: oldName, isError: true, content: [{ type: "text", text: `Tool ${oldName} not found` }] };
     const original = JSON.stringify(missing);
@@ -260,7 +260,8 @@ test("deferred search preserves the initial tool table, history and dormant work
     const promptEvent = { prompt: "next task", systemPromptOptions: { sections: {} as Record<string, string> } };
     await emit(extension.handlers, "before_agent_start", promptEvent, root);
     assert.equal(promptEvent.systemPromptOptions.sections.pinory_mcp?.includes("undefined"), false);
-    await search.execute("search", { query: "quick", limit: 1 });
+    const shortName = await search.execute("search", { query: "quick", limit: 1 });
+    assert.deepEqual((shortName.details as { matches: string[] }).matches, ["mcp__demo__worker__quick"]);
     await search.execute("search-secure", { query: "secure", limit: 1 });
     assert.deepEqual(extension.activeTools(), ["pinory_search_tools", "pinory_call_tool"]);
     assert.equal(listMcpRuntimes({ cwd: root }).length, 0);

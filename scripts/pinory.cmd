@@ -8,7 +8,7 @@ if not defined PINORY_NODE (
   for /f "delims=" %%N in ('where.exe node 2^>nul') do if not defined PINORY_NODE set "PINORY_NODE=%%N"
 )
 if not defined PINORY_NODE (
-  echo Pinory CLI requires Node.js 22.21.1 or newer. Run start.cmd once to prepare Pinory's bundled runtime, or set PINORY_NODE.
+  echo Pinory CLI requires Node.js 22.21.1 or later. To start the Docker package without it, use docker load and docker compose.
   exit /b 1
 )
 "%PINORY_NODE%" "%PINORY_ROOT%\scripts\pinory-cli.mjs" %*

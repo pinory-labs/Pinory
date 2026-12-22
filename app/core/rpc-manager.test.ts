@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
@@ -10,6 +10,7 @@ import { AgentSessionWrapper, destroyAllRpcSessions, estimateToolSchemaTokens, i
 import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
 import { extensionDataSegments } from "../../resources/extension-runtime/extension-data.ts";
 import { currentSecurityContext } from "./security/context.ts";
+import { pathKey } from "./path-utils.ts";
 
 test("source abort reaches asynchronous settlement work through the host operation signal", { timeout: 5000 }, async () => {
   let entered!: () => void, observed: AbortSignal | undefined;
@@ -339,13 +340,17 @@ test("session context-pruning choice updates the model-request projection withou
   }
 });
 
-test("returns the actual leaf selected by user-message navigation", async () => {
+test("keeps the selected leaf until the transcript is changed by another writer", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pinory-history-selection-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "history.jsonl");
+  writeFileSync(file, "fixture\n");
   let leafId: string | null = "assistant-leaf";
   let navigationOptions: unknown;
   const inner = {
     sessionId: "edit-session",
     isIdle: true,
-    sessionFile: "",
+    sessionFile: file,
     isStreaming: false,
     isCompacting: false,
     autoCompactionEnabled: true,
@@ -378,6 +383,9 @@ test("returns the actual leaf selected by user-message navigation", async () => 
     };
     assert.deepEqual(result, { cancelled: false, editorText: "first prompt", leafId: null });
     assert.deepEqual(navigationOptions, { summarize: true, customInstructions: "Keep the failed approach" });
+    assert.equal(session.getSelectedHistoryLeaf(file), null);
+    appendFileSync(file, "append\n");
+    assert.equal(session.getSelectedHistoryLeaf(file), undefined);
     Object.assign(inner, { isIdle: false });
     await assert.rejects(session.send({ type: "navigate_tree", targetId: "user-entry" }), /等待/);
   } finally {
@@ -894,11 +902,16 @@ test("project resource refresh invalidates only sessions from the affected proje
   } as unknown as AgentSessionLike);
   const first = create("first", "F:/projects/first", () => { firstDisposed += 1; });
   const second = create("second", "F:/projects/second", () => { secondDisposed += 1; });
-  globalThis.__piSessions = new Map([[first.sessionId, first], [second.sessionId, second]]);
-  globalThis.__piStartLocks = new Map();
+  const starting = create("starting", first.owner.projectDir, () => { firstDisposed += 1; });
+  const key = (session: AgentSessionWrapper) => `${pathKey(session.owner.projectDir)}\0${session.owner.agentId}\0${session.sessionId}`;
+  globalThis.__piSessions = new Map([[key(first), first], [key(second), second]]);
+  globalThis.__piStartLocks = new Map([
+    [key(starting), Promise.resolve({ session: starting, realSessionId: starting.sessionId })],
+    [`${pathKey(second.owner.projectDir)}\0default\0other-start`, new Promise(() => {})]
+  ]);
   try {
-    await invalidateRpcSessionsForCwd("f:\\projects\\first");
-    assert.equal(firstDisposed, 1);
+    await invalidateRpcSessionsForCwd(first.owner.projectDir);
+    assert.equal(firstDisposed, 2);
     assert.equal(secondDisposed, 0);
   } finally {
     await second.destroy();
@@ -970,6 +983,7 @@ test("returns canonical Pi session stats with context aliases", async () => {
     pendingMessageCount: 0,
     model: undefined,
     sessionManager: {
+      getLeafId() { return "selected-leaf"; },
       getEntries() {
         return [{ type: "usage", usage: { input: 100, output: 20, cacheRead: 80, cacheWrite: 0, cacheStatus: "reported" } }];
       }
@@ -1001,6 +1015,7 @@ test("returns canonical Pi session stats with context aliases", async () => {
 
   try {
     const state = await session.send({ type: "get_state" }) as Record<string, unknown>;
+    assert.equal(state.leafId, "selected-leaf");
     assert.equal(state.messageCount, 4);
     assert.equal(state.internalMessageCount, 2);
     assert.equal(inner.messages.length, 4);

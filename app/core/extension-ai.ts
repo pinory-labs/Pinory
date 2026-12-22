@@ -128,7 +128,7 @@ export function releaseExtensionViewOrigins(instanceId: string): void {
 }
 export function readExtensionWork(projectDir: string, id: string): ExtensionWork {
   for (const [key, work] of works) if (work.expiresAt && work.expiresAt <= Date.now() && !active(work)) works.delete(key);
-  const work = works.get(id); if (!work || pathKey(work.projectDir) !== pathKey(projectDir)) throw new Error("Agent work unavailable");
+  const work = works.get(id); if (!work || pathKey(work.projectDir) !== pathKey(projectDir)) throw new ExtensionAgentRequestError("Agent work unavailable", 404);
   const { controller: _, abort: __, emit: ___, ...value } = work; return structuredClone(value);
 }
 export async function cancelExtensionWork(projectDir: string, id: string) {

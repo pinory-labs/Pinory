@@ -2,7 +2,7 @@ import type { IncomingMessage,ServerResponse } from "node:http";
 import { currentRequestIdentity } from "../core/request-identity.ts";
 import { HttpError,readJsonBody,sendJson } from "./http.ts";
 import { currentGrant,deliveredItem } from "../core/apps/delivery.ts";
-import { getAppConnection,notifyApp } from "../core/apps/service.ts";
+import { getAppConnection,notifyAppWork } from "../core/apps/service.ts";
 import { startExtensionWork } from "../core/extension-ai.ts";
 import { readServiceJson } from "../core/platform/http.ts";
 
@@ -29,7 +29,7 @@ export async function handleDelivery(req:IncomingMessage,res:ServerResponse,url:
     if(typeof body.text!=="string"||!body.text.trim()||body.text.length>32000)throw new HttpError(400,"消息无效");
     const work=startExtensionWork({projectDir:c.projectDir,extensionKind:"app",extensionId:c.packageId,instanceId:c.id,
       installation:c.installedPath,session:{mode:"app",key:`sidebar:${caller.userId}:${c.view.definition.id}`},
-      tools:false,output:"text",text:body.text},event=>notifyApp(c,{type:"agent-work",work:event}));
+      tools:false,output:"text",text:body.text},event=>notifyAppWork(c,event));
     sendJson(res,202,{id:work.id});return;
   }
   throw new HttpError(404,"入口不存在");

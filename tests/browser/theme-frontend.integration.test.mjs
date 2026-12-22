@@ -318,7 +318,9 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     const {agent:planner}=await created.json();
     mkdirSync(join(project,"preview-fixture"),{recursive:true});
     writeFileSync(join(project,"preview-fixture","index.html"),"<h1>Desktop preview fixture</h1>");
-    for (const [id,title] of [[agentId,"讨论设计细节"],[agentId,"整理下周的任务"],[planner.id,"整理项目进度"]]) {
+    const sidebarTitle="Default theme conversation";
+    for (const [id,title] of [[agentId,"讨论设计细节"],[agentId,"整理下周的任务"],
+      [planner.id,"整理项目进度"],[agentId,sidebarTitle]]) {
       const session=SessionManager.create(project,join(project,".pi/agents",id,"sessions"));
       session.appendMessage({role:"user",content:title,timestamp:Date.now()});
       const text="已记录。"+(title==="整理下周的任务"?"\n\n[桌面预览](<pinory-site:preview-fixture?entry=index.html>)":"");
@@ -332,6 +334,25 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     const editor=page.locator(".composer-shell textarea").first();
     const sidebar=page.locator('[data-surface="directory"][data-placed]');
     await sidebar.waitFor({timeout:35000});
+    const wideTitle=sidebar.locator(".session-title-line strong").filter({hasText:sidebarTitle});
+    await wideTitle.waitFor();
+    const row=wideTitle.locator("xpath=ancestor::div[contains(@class, 'session-item')]");
+    await wideTitle.scrollIntoViewIfNeeded();
+    await page.mouse.move(800,120);
+    await shot("standard-session-layout");
+    const fits=()=>wideTitle.evaluate(title=>title.scrollWidth<=title.clientWidth);
+    assert.ok(await fits(),"hidden session controls should leave room for the title");
+    const idleHeight=await row.evaluate(node=>node.offsetHeight);
+    await row.hover({position:{x:15,y:15}});
+    assert.equal(await row.locator(".session-hover-actions").evaluate(node=>getComputedStyle(node).opacity),"1");
+    assert.equal(await row.evaluate(node=>node.offsetHeight),idleHeight);
+    assert.equal(await wideTitle.evaluate(node=>getComputedStyle(node).textOverflow),"ellipsis");
+    await page.mouse.move(800,120);
+    assert.ok(await fits());
+    await row.locator(".session-main").focus();
+    await page.keyboard.press("Tab");
+    assert.ok(await row.locator(".session-hover-actions").evaluate(node=>
+      node.contains(document.activeElement) && getComputedStyle(node).opacity==="1"));
     const empty=await page.context().newPage();
     await empty.route("**/api/bootstrap*",async route=>{
       const response=await route.fetch();

@@ -18,9 +18,9 @@ for (const platform of ["win32", "linux", "darwin"] as const) {
       samples++;
       if (platform === "win32") {
         assert.equal(command, "powershell.exe"); assert.ok(args.includes("-NonInteractive"));
-        assert.ok(args.at(-1)!.includes("ProcessId -eq 42"));
+        assert.ok(args.at(-1)!.includes("Get-CimInstance Win32_Process"));
         assert.ok(!args.at(-1)!.includes("CommandLine"));
-        return JSON.stringify({ state: "running", scope: "task-tree", rssBytes: 4096, cpuTimeMs: 1200 });
+        return JSON.stringify([{ pid: 42, parentPid: 1, created: "2026-01-01", name: "node", rssBytes: 4096, cpuTimeMs: 1200 }]);
       }
       assert.equal(command, "ps"); assert.deepEqual(args, ["-axo", "pid=,ppid=,rss=,time=,comm="]);
       return platform === "darwin" ? "42 1 4 0:01.20 /usr/local/bin/node\n99 1 900 8:00.00 unrelated\n"
@@ -110,4 +110,28 @@ test("POSIX accounting handles BSD fractional minutes, Linux days and bounded ch
   assert.equal(usage.rssBytes, (4 + 205 * 2) * 1024); assert.equal(usage.cpuTimeMs, 93_784_000 + 205 * 250);
   assert.deepEqual(parsePosixProcessTable("", 42), { state: "exited", scope: "task-tree" });
   assert.throws(() => parsePosixProcessTable("unreadable process data", 42), /无法解析/);
+});
+
+test("Windows shares a concurrent snapshot across owned trees and rejects PID reuse", async () => {
+  let samples = 0, complete!: (value: string) => void;
+  const manager = new ProcessManager(new SystemProcessAdapters("win32", async () => {
+    samples++; return new Promise(resolve => { complete = resolve; });
+  }));
+  const first = manager.register(registration()), second = manager.register(registration({ target: { kind: "native", pid: 51 } }));
+  const row = (pid: number, parentPid: number, created: string) => ({ pid, parentPid, created, name: `pid-${pid}`, rssBytes: 1, cpuTimeMs: 2 });
+  const one = manager.inspect(projectDir, first.id), two = manager.inspect(projectDir, second.id);
+  await Promise.resolve();
+  assert.equal(samples, 1);
+  complete(JSON.stringify([row(42, 1, "02"), row(43, 42, "03"), row(44, 42, "01"), row(51, 1, "01"), row(55, 1, "01")]));
+  assert.deepEqual((await one).usage?.processes?.map(p => p.pid), [42, 43]);
+  assert.deepEqual((await two).usage?.processes?.map(p => p.pid), [51]);
+  const reused = manager.inspect(projectDir, first.id);
+  await Promise.resolve();
+  assert.equal(samples, 2);
+  complete(JSON.stringify([row(42, 1, "04")]));
+  assert.equal((await reused).usage?.state, "exited");
+  const failed = manager.inspect(projectDir, second.id);
+  await Promise.resolve();
+  complete("invalid sample");
+  await assert.rejects(failed, SyntaxError);
 });

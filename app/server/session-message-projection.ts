@@ -5,7 +5,7 @@ import { resolveSessionEntryPath } from "../core/session-path.ts";
 import { isAbortMessage } from "../shared/abort-message.ts";
 import type { JsonValue, UiMessage, UiMessagePage } from "../core/types.ts";
 import { compactSkillInvocationContent } from "../shared/skill-invocation.ts";
-import { withTranscript, type EntryPointer } from "../core/transcript-index.ts";
+import { withTranscript, type EntryPointer, type TranscriptPointerCache } from "../core/transcript-index.ts";
 import { recordedSystemPrompt } from "../core/recorded-system-prompt.ts";
 
 export function normalizeSessionPathMessages(entries: SessionEntry[], leafId: string | null | undefined, contextMessages: unknown[]): UiMessage[] {
@@ -139,7 +139,8 @@ function pageRange(total: number, cursor: string | undefined, requested: number 
 
 /** Only the chat view needs a page. Export, editing and agent execution still use Pi's full transcript. */
 export function indexedChatProjection(file: string, leaf: string | null | undefined, cursor: string | undefined,
-  limit: number | undefined, max: number, buildContext: typeof import("@earendil-works/pi-coding-agent").buildSessionContext) {
+  limit: number | undefined, max: number, buildContext: typeof import("@earendil-works/pi-coding-agent").buildSessionContext,
+  cache?: TranscriptPointerCache) {
   return withTranscript(file, describeEntry, ({ header, entries, read }) => {
     const leafId = leaf === undefined ? entries.at(-1)!.id : leaf;
     const { path, recovered } = resolveSessionEntryPath(entries, leafId);
@@ -179,7 +180,7 @@ export function indexedChatProjection(file: string, leaf: string | null | undefi
       }
     }
     // The read call can be on the previous page. Fetch only its record, never the image payload twice.
-    const extras = path.filter(row => !required.has(row) && row.reads?.some(id => media.has(id)));
+    const extras = media.size ? path.filter(row => !required.has(row) && row.reads?.some(id => media.has(id))) : [];
     read(extras).forEach((value, i) => loaded.set(extras[i]!, value));
     const subset: SessionEntry[] = [];
     for (const row of path) {
@@ -199,7 +200,7 @@ export function indexedChatProjection(file: string, leaf: string | null | undefi
       contextSettings: { systemPrompt: recordedSystemPrompt(context.messages), thinkingLevel: context.thinkingLevel,
         model: context.model ? { ...context.model } : null }
     };
-  });
+  }, cache);
 }
 
 export function prepareSessionPathMessageProjection(

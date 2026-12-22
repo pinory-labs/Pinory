@@ -3,10 +3,11 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
+import { chromium } from "playwright";
 import { packageTheme } from "../scripts/package-theme.mjs";
 import { themeAuthorFiles } from "../scripts/theme-author-kit.mjs";
 import { readWorkspaceThemeArchive } from "../resources/extension-runtime/workspace-theme-archive.ts";
-import { verificationTemp } from "./verification/context.mjs";
+import { verificationBrowserLaunchOptions, verificationTemp } from "./verification/context.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -85,4 +86,47 @@ test("the author kit builds standalone workspace controls without host sources o
   assert.ok(bundled[`${ui}WorkspaceTabs.tsx`].bytesInOutput > 0);
   for (const control of controls.filter(name => name !== "WorkspaceTabs"))
     assert.equal(bundled[`${ui}${control}.tsx`]?.bytesInOutput ?? 0, 0, control);
+});
+
+test("the shared conversation list truncates long titles and descriptions", async t => {
+  const css = await readFile(join(root, "sdk/theme/@pinory/theme-ui/components.css"), "utf8");
+  const browser = await chromium.launch(verificationBrowserLaunchOptions({ width: 320, height: 200 }));
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 320, height: 200 } });
+  await page.setContent(`<style>${css} *{box-sizing:border-box} body{margin:0}</style>
+    <div class="sidebar" style="width:220px;height:180px"><div class="sessions-list">
+      <div class="session-item" id="root-session">
+        <button class="session-main" type="button">
+          <span class="session-title-line">
+            <strong id="root-title">A very long conversation title that must be truncated</strong>
+          </span>
+          <span id="description">A very long description that must be truncated too</span>
+        </button>
+        <span class="session-hover-actions"><button class="session-icon-action" type="button">x</button></span>
+      </div>
+      <div class="session-item" id="branch-session">
+        <button class="session-main" type="button">
+          <span class="session-title-line"><span class="tree-mark">↳</span>
+            <strong id="branch-title">A very long branch conversation title that must be truncated</strong>
+          </span>
+          <span>Branch description</span>
+        </button>
+      </div>
+    </div></div>`);
+  const metrics = await page.locator("#root-session").evaluate(row => {
+    const main = row.querySelector(".session-main");
+    const title = row.querySelector("#root-title");
+    const description = row.querySelector("#description");
+    return {
+      rowOverflow: row.scrollWidth > row.clientWidth,
+      mainOverflow: main.scrollWidth > main.clientWidth,
+      titleTruncated: title.scrollWidth > title.clientWidth,
+      descriptionTruncated: description.scrollWidth > description.clientWidth,
+    };
+  });
+  assert.equal(metrics.rowOverflow, false);
+  assert.equal(metrics.mainOverflow, false);
+  assert.equal(metrics.titleTruncated, true);
+  assert.equal(metrics.descriptionTruncated, true);
+  assert.equal(await page.locator("#branch-title").evaluate(title => title.scrollWidth > title.clientWidth), true);
 });

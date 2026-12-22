@@ -4,7 +4,7 @@ import { activeModelScope, modelRuntimeOptions } from "./model-config.ts";
 import { recordedSystemPrompt } from "./recorded-system-prompt.ts";
 import { sessionCacheCoverage, coverageStatus } from "../shared/cache-usage.ts";
 ﻿import { basename, dirname, extname, join } from "node:path";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -142,6 +142,14 @@ export class AgentSessionWrapper {
 
   get sessionFile(): string {
     return this.inner.sessionFile ?? "";
+  }
+
+  private historySelection?: { revision: string; leafId: string | null };
+
+  /** A manually selected branch remains selected until the transcript changes. */
+  getSelectedHistoryLeaf(file: string): string | null | undefined {
+    if (!this.historySelection || !this.isAlive() || pathKey(file) !== pathKey(this.sessionFile)) return;
+    return this.historySelection.revision === sessionFileRevision(file) ? this.historySelection.leafId : undefined;
   }
 
   isAlive(): boolean {
@@ -489,7 +497,11 @@ export class AgentSessionWrapper {
       case "navigate_tree": {
         if (!this.inner.isIdle) throw new Error("请等待当前操作结束后再切换分支");
         const result = await this.inner.navigateTree(typedCommand.targetId, { summarize: typedCommand.summarize === true, customInstructions: typedCommand.customInstructions });
-        if (!result.cancelled) this.reportContextPruning(null);
+        if (!result.cancelled) {
+          this.reportContextPruning(null);
+          const revision = this.sessionFile && sessionFileRevision(this.sessionFile);
+          this.historySelection = revision ? { revision, leafId: this.inner.sessionManager.getLeafId() } : undefined;
+        }
         return cloneToJsonValue({
           ...result,
           leafId: this.inner.sessionManager.getLeafId()
@@ -673,8 +685,7 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
 function runtimeKey(sessionId: string, owner: ProjectAgentContext): string { return `${pathKey(owner.projectDir)}\0${owner.agentId}\0${sessionId}`; }
 
 export async function invalidateRpcSessionsForAgent(projectDir: string, agentId: string): Promise<void> {
-  await Promise.all([...getRegistry().values()].filter(session => pathKey(session.owner.projectDir) === pathKey(projectDir) && session.owner.agentId === agentId)
-    .map(session => session.invalidateForReload()));
+  await invalidateMatchingRpcSessions(`${pathKey(projectDir)}\0${agentId}\0`);
 }
 export async function retireAgentSessions(projectDir: string, agentId: string): Promise<void> {
   const sessions = [...getRegistry().values()].filter(session => pathKey(session.owner.projectDir) === pathKey(projectDir) && session.owner.agentId === agentId);
@@ -703,9 +714,12 @@ export async function destroyAllRpcSessions(): Promise<void> {
 }
 
 export async function invalidateRpcSessions(): Promise<void> {
-  const registry = getRegistry();
-  const pendingStarts = await Promise.allSettled([...getLocks().values()]);
-  const sessions = new Set(registry.values());
+  await invalidateMatchingRpcSessions();
+}
+
+async function invalidateMatchingRpcSessions(prefix = ""): Promise<void> {
+  const pendingStarts = await Promise.allSettled([...getLocks()].filter(([key]) => key.startsWith(prefix)).map(([, start]) => start));
+  const sessions = new Set([...getRegistry()].filter(([key]) => key.startsWith(prefix)).map(([, session]) => session));
   for (const pending of pendingStarts) {
     if (pending.status === "fulfilled") sessions.add(pending.value.session);
   }
@@ -713,9 +727,7 @@ export async function invalidateRpcSessions(): Promise<void> {
 }
 
 export async function invalidateRpcSessionsForCwd(cwd: string): Promise<void> {
-  const target = pathKey(cwd);
-  const sessions = [...getRegistry().values()].filter((session) => pathKey(session.inner.sessionManager.getCwd()) === target);
-  await Promise.allSettled(sessions.map((session) => session.invalidateForReload()));
+  await invalidateMatchingRpcSessions(`${pathKey(cwd)}\0`);
 }
 
 export async function applyRpcModelConfigChange(change: ModelConfigChange, projectDir?: string): Promise<void> {
@@ -889,6 +901,10 @@ async function startScopedRpcSession(sessionId: string, sessionFile: string, cwd
 function preparePinoryEnvironment(cwd: string): void {
   applyPinoryEnvironment(cwd);
 }
+function sessionFileRevision(file: string): string | undefined {
+  try { const s = statSync(file); return `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`; }
+  catch { return undefined; }
+}
 function getSessionState(session: AgentSession, contextPruning: HistoricalToolResultPruneStats | null = null): JsonValue {
   const sessionStats = session.getSessionStats();
   const contextUsage = sessionStats.contextUsage;
@@ -906,6 +922,7 @@ function getSessionState(session: AgentSession, contextPruning: HistoricalToolRe
     sessionFile: session.sessionFile ?? "",
     sessionId: session.sessionId,
     sessionName: session.sessionName ?? "",
+    leafId: session.sessionManager.getLeafId(),
     systemPrompt: recordedSystemPrompt(session.messages),
     autoCompactionEnabled: session.autoCompactionEnabled,
     compaction: {

@@ -2,6 +2,7 @@
   "conversationCleared": "Conversation cleared.",
   "messageWindowCount": "Showing {shown} of {total} messages",
   "chatMessagesFailed": "Could not load messages: {detail}",
+  "chatHistoryBusy": "Conversation history is busy. Reopen this conversation in a moment.",
   "messageSendFailed": "Send failed",
   "agentSwitchFailed": "Could not switch Agents: {detail}",
   "assistantAdded": "Agent added and selected ({mode}).",

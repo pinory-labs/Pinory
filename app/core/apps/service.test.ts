@@ -15,7 +15,7 @@ const { readAppManifest } = await import("./manifest.ts");
 const { parseExtensionManifest } = await import("../plugin-manifest.ts");
 const { createMcpConnection } = await import("../mcp-client.ts");
 const { modelVisibleMcpTool } = await import("../../shared/mcp-policy.ts");
-const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, runAppOperation, appDiagnostics, setAppMcpOperation, invalidateAppConnections, revokeSessionAppConnections } = await import("./service.ts");
+const { appMcp, openAppConnection, closeAppConnection, getAppConnection, listAppViews, callAppUi, subscribeApp, disconnectAppUi, beginAppOperation, runAppOperation, appDiagnostics, setAppMcpOperation, invalidateAppConnections, revokeSessionAppConnections, notifyAppWork } = await import("./service.ts");
 after(() => { invalidateAppConnections(); rmSync(directory, { recursive: true, force: true }); });
 function install(id: string, patch: Record<string, unknown> = {}) {
   const path = join(directory, ".pi/apps", id); mkdirSync(path, { recursive: true }); writeFileSync(join(path, "ui.html"), "<html></html>");
@@ -23,6 +23,25 @@ function install(id: string, patch: Record<string, unknown> = {}) {
     mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost:1234/mcp" } } }, ...patch };
   writeFileSync(join(path, "app.json"), JSON.stringify(raw)); return { path, raw };
 }
+
+test("accepted Agent work follows its resumed view and never another open view", () => {
+  install("work-resume");
+  const first = openAppConnection(directory, "p", "work-resume:main");
+  const original = getAppConnection(first.token);
+  const resumed = openAppConnection(directory, "p", "work-resume:main", first.resumeToken);
+  const peer = openAppConnection(directory, "p", "work-resume:main");
+  const received: unknown[] = [], other: unknown[] = [];
+  const stop = subscribeApp(resumed.token, event => received.push(event));
+  const stopOther = subscribeApp(peer.token, event => other.push(event));
+  try {
+    const work = { id: "work", status: "completed", sequence: 3 };
+    notifyAppWork(original, work);
+    assert.notEqual(resumed.token, first.token);
+    assert.equal(resumed.instanceId, first.instanceId);
+    assert.deepEqual(received, [{ type: "agent-work", work }]);
+    assert.deepEqual(other, []);
+  } finally { stop(); stopOther(); closeAppConnection(resumed.token); closeAppConnection(peer.token); }
+});
 
 test("App discovery and connection preserve a 1.0 view without rewriting its files", () => {
   const runtime = { contractVersion: "1.0", requiredCapabilities: ["viewport", "pauseResume"] };

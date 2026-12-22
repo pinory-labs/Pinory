@@ -16,15 +16,16 @@ const { closeControlPlane } = await import("../../app/core/control-plane/index.t
 after(() => { invalidateAppConnections(); closeControlPlane(); rmSync(root, { recursive: true, force: true }); });
 
 test("uninstall HTTP contract supports all extension categories, data selection and lifecycle errors", async () => {
-  let failRefresh = false, failUiRefresh = false;
+  let failRefresh = false;
+  const catalogChanges: unknown[] = [];
   setExtensionLifecycleCoordinator({ stop: async item => {
     if (item.extensionKind === "app") invalidateAppConnections(item.extensionId, item.scope === "global" ? undefined : item.projectDir);
-  }, refresh: async () => { if (failRefresh) throw new Error("runtime refresh failed"); }, restore: async () => {} });
+  }, refresh: async () => { if (failRefresh) throw new Error("runtime refresh failed"); }, restore: async () => {},
+  refreshResourceCatalog: async ({ projectDir, scope }) => { catalogChanges.push({ projectDir, scope }); } });
   const projects = [{ path: project, name: "First" }, { path: other, name: "Second" }];
   const server = createServer((request, response) => { void handleResourceUninstallApi({ request, response,
     url: new URL(request.url!, "http://localhost"), findProject: id => id === "p" ? { path: project } : undefined, listProjects: () => projects,
     readBody: async req => { const chunks = []; for await (const chunk of req) chunks.push(chunk); return JSON.parse(Buffer.concat(chunks).toString() || "{}"); },
-    onChanged: async () => { if (failUiRefresh) throw new Error("UI refresh failed"); }
   }).then(handled => { if (!handled) { response.writeHead(404); response.end(); } }); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -62,17 +63,13 @@ test("uninstall HTTP contract supports all extension categories, data selection 
         assert.ok(failure.transaction.phases.every((phase: { name?: string; status?: string; error?: string }) => !("error" in phase)));
         assert.ok(existsSync(targetPath)); assert.ok(existsSync(dataPath)); failRefresh = false;
       }
-      failUiRefresh = kind === "skill";
       const removed = await post("uninstall", { ...removeBody, ...(kind === "app" ? {} : { deleteDataPaths: [dataPath] }) });
       assert.equal(removed.status, 200);
       const result = await removed.json(); assert.equal(result.success, true);
-      if (kind === "skill") {
-        assert.equal(result.warning, "扩展已卸载，但列表刷新失败；请刷新工作台。");
-        assert.equal(JSON.stringify(result).includes("UI refresh failed"), false);
-      }
       assert.equal(existsSync(targetPath), false); assert.equal(existsSync(dataPath), kind === "app");
       if (connection) assert.throws(() => getAppConnection(connection.token));
     }
+    assert.deepEqual(catalogChanges, [{ projectDir: project, scope: "project" }]);
     assert.equal((await post("uninstall-plan", { projectId: "missing", kind: "plugin", targetPath: root })).status, 404);
     assert.equal((await post("uninstall-plan", { projectId: "p", kind: "app", packageId: "pinory-files" })).status, 400);
     const extensionRoot = join(project, ".pi", "extensions"), linkedTarget = join(extensionRoot, "linked");

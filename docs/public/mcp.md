@@ -6,9 +6,11 @@ Apps and plugins share the `mcp.servers` declaration, discovery and permission m
 
 ## Tool schemas load on demand
 
-Use `pinory_search_tools` with an empty `query` to list services. Set `server` to browse one service, `offset` to continue, or search by task or exact name. Use `names` to look up up to six exact names. A unique match includes its input schema within the response budget. If a name matches tools from multiple services, the result marks the ambiguity and names each service. Large schemas are marked as truncated with a bounded parameter summary.
+Use `pinory_search_tools` with a task description, a short name such as `browser_launch`, or a full registered name. If a task search misses in another language, try English keywords for tools whose descriptions are in English. Use `names` with an empty `query` to look up up to six exact short or full names, including names from different services. A unique exact match includes its input schema within the response budget. Short-name collisions list the matching services. A full name never falls back to another service's tool. Large schemas are marked as truncated with a bounded parameter summary.
 
-For a deferred tool, pass the returned full `name` and an `arguments` object to `pinory_call_tool`. Pi validates and executes the actual tool with its normal permission checks. Searching known metadata does not start workers or install dependencies. A service without metadata is discovered only when targeted. Neither search nor execution adds schemas to the request prefix.
+An empty `query` without `names` lists services. Set `server` to browse or narrow to one service and `offset` to continue a result page. Searching known metadata does not start workers or install dependencies. Pinory only reads a missing catalog when a query identifies its service by name or full tool identifier. A broader search may suggest a service marked `catalog: "pending"`; set `server` to read that catalog instead of assuming the tool is missing.
+
+For a deferred tool, pass the returned full `name` and an `arguments` object to `pinory_call_tool`. Pi validates and executes the actual tool with its normal permission checks. Neither search nor execution adds schemas to the request prefix.
 
 Pinory checks static `tools` and `adapter.tools` input schemas on import, packaging and store upload, without running the extension. For example, if `additionalProperties` is `false` and there are no matching patterns, each `required` field must be allowed by `properties`. When removing schema annotations, keep actual fields such as `properties.title`.
 

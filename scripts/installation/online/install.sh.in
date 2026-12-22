@@ -11,7 +11,6 @@ pinory_install() (
         Darwin/arm64) platform=macos-arm64 ;;
         *) fail "No release for $(uname -s) $(uname -m)." ;;
     esac
-    host_platform=$platform
     case ${PINORY_INSTALL_MODE:-native} in
         native) ;;
         docker) platform=docker-x64; docker compose version >/dev/null || fail "Install Docker with Compose first." ;;
@@ -49,16 +48,14 @@ pinory_install() (
             actual=$(shasum -a 256 < "$work/package.tar.gz")
         fi
         [ "${actual%% *}" = "$hash" ] || fail 'Download failed SHA-256 verification.'
-        set --
-        if [ "$platform" = docker-x64 ]; then
-            for runtime in linux-x64 linux-arm64 darwin-arm64 win32-x64; do
-                case "$host_platform/$runtime" in linux-x64/linux-x64|linux-arm64/linux-arm64|macos-arm64/darwin-arm64) continue ;; esac
-                set -- "$@" --exclude "$name/runtime/node/*/$runtime"
-            done
-        fi
-        tar "$@" -xzf "$work/package.tar.gz" -C "$work"
+        tar -xzf "$work/package.tar.gz" -C "$work"
         [ -x "$work/$name/scripts/pinory" ] && [ -f "$work/$name/install.sh" ] || fail 'Incomplete release archive.'
-        "$work/$name/scripts/pinory" version
+        if [ "$platform" = docker-x64 ]; then
+            docker compose -f "$work/$name/docker-compose.yml" config --quiet
+            [ -s "$work/$name/pinory-image.tar.gz" ] || fail 'Docker image archive is missing.'
+        else
+            "$work/$name/scripts/pinory" version
+        fi
         printf '%s\n' "$name" > "$work/$name/.pinory-remote-install"
         # Serialize the final rename. Two installers may download at the same time.
         mkdir "$root.install-lock" || fail "Another installation holds $root.install-lock."
@@ -87,6 +84,6 @@ pinory_install() (
             line='fish_add_path "$HOME/.local/bin"'; add_path "$config/pinory.fish" ;;
         *) add_path "$HOME/.profile" ;;
     esac
-    printf 'Open a new terminal and run: pinory start\n'
+    [ "$platform" = docker-x64 ] || printf 'Open a new terminal and run: pinory start\n'
 )
 pinory_install

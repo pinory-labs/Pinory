@@ -111,11 +111,13 @@ export function findProjectNameByPath(projectPath: string): string | undefined {
   return controlPlane().projects.findByPath(projectPath)?.name;
 }
 
-export function renameProject(projectId: string, name: string): UiProject[] {
+export function renameProject(projectId: string, name: string): { projects: UiProject[]; changed?: UiProject } {
   assertProjectOwner();
   const projectName = normalizeAssistantName(name);
-  if (projectName) controlPlane().projects.update(projectId, { name: projectName });
-  return listProjects();
+  const repository = controlPlane().projects;
+  const existing = projectName ? repository.find(projectId) : undefined;
+  const changed = projectName && projectName !== existing?.name ? repository.update(projectId, { name: projectName }) : undefined;
+  return { projects: listProjects(), changed };
 }
 
 export function deleteProject(projectId: string, mode: DeleteProjectMode): UiProject[] {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -146,6 +146,111 @@ test("cancelling the first or a later search does not cancel shared service disc
   release();
   assert.match(JSON.stringify(await cancelled[1]), /test_tool/);
   assert.equal(loads, 1);
+});
+
+function searchFixture() {
+  type Provision = Parameters<McpToolCatalog["add"]>[0];
+  type SearchRow = { name: string; inputSchema?: unknown; server?: string; catalog?: string; ambiguous?: boolean };
+  const registered = new Map<string, Parameters<ExtensionAPI["registerTool"]>[0]>();
+  let active = ["read"];
+  const catalog = new McpToolCatalog({
+    on() {}, registerTool(tool: Parameters<ExtensionAPI["registerTool"]>[0]) { registered.set(tool.name, tool); },
+    getAllTools: () => [...registered.values()], getActiveTools: () => active, setActiveTools: (names: string[]) => { active = names; }
+  } as unknown as ExtensionAPI);
+  const reads: string[] = [];
+  return {
+    reads, active: () => [...active], activate: () => catalog.activate(),
+    add(id: string, pluginName: string, tools: NonNullable<Provision["tools"]>, options: { cold?: boolean; failOnce?: boolean } = {}) {
+      const toolPrefix = `mcp__app__${id}__${id === "pinory_browser" ? "browser" : "main"}__`;
+      catalog.add({ plan: { pluginId: id, pluginName, serverName: toolPrefix.split("__")[3]!, toolPrefix },
+        tools: options.cold ? undefined : tools,
+        discover: async () => { reads.push(id); if (options.failOnce) { options.failOnce = false; throw new Error("offline"); } return tools; },
+        execute: () => async () => assert.fail("search must not execute a tool") });
+      return toolPrefix;
+    },
+    async search(params: Record<string, unknown>) {
+      const result = await registered.get("pinory_search_tools")!.execute("search", params, undefined, undefined, {} as never);
+      const content = result.content[0]!;
+      assert.equal(content.type, "text");
+      return JSON.parse(content.text) as { tools?: SearchRow[]; services?: SearchRow[]; message?: string };
+    },
+    call(name: string) {
+      return registered.get("pinory_call_tool")!.execute("call", { name, arguments: {} }, undefined, undefined, {} as never);
+    }
+  };
+}
+
+const simpleTool = (name: string, description = name) => ({ name, description, inputSchema: { type: "object" } });
+
+test("the browser's three qualified names load one cold catalog and return all schemas without running tools", async () => {
+  const fixture = searchFixture();
+  const browser = JSON.parse(readFileSync(new URL("../../../../resources/apps/pinory-browser/tools.json", import.meta.url), "utf8"));
+  const prefix = fixture.add("pinory_browser", "Pinory Browser", browser, { cold: true });
+  fixture.add("unrelated", "Unrelated", [simpleTool("browser_launch")], { cold: true });
+  fixture.activate();
+  const active = fixture.active();
+  const names = ["browser_launch", "workflow_replay", "browser_open"].map(name => prefix + name);
+  await assert.rejects(fixture.call(names[0]!), /Tool catalog not loaded/);
+  assert.deepEqual(fixture.reads, []);
+  const search = await fixture.search({ query: "", names });
+  assert.deepEqual(search.tools?.map(tool => tool.name), names);
+  for (const tool of search.tools!) assert.ok(tool.inputSchema, tool.name);
+  assert.deepEqual(fixture.reads, ["pinory_browser"]);
+  assert.deepEqual(fixture.active(), active);
+  await assert.rejects(fixture.call(prefix + "missing"), /Tool unavailable/);
+  assert.deepEqual((await fixture.search({ query: prefix + "missing" })).tools, []);
+});
+
+test("short names and task text use known catalogs or suggest a cold service without starting it", async () => {
+  const fixture = searchFixture();
+  const warm = fixture.add("documents", "Documents", [simpleTool("open_document", "Open a text document 打开文档")]);
+  const cold = fixture.add("browser", "Pinory Browser", [simpleTool("browser_launch", "Open browser 启动浏览器")], { cold: true });
+  fixture.activate();
+  for (const input of [{ query: "open_document" }, { query: "", names: ["open_document"] }, { query: "打开文档" }, { query: "open text document" }])
+    assert.equal((await fixture.search(input)).tools?.[0]?.name, warm + "open_document");
+  const directory = await fixture.search({ query: "" });
+  assert.equal(directory.services?.find(service => service.server === cold.slice(0, -2))?.catalog, "pending");
+  for (const input of [{ query: "launch browser" }, { query: "browser_launch" }, { query: "", names: ["browser_launch"] }]) {
+    const suggested = await fixture.search(input);
+    assert.deepEqual(suggested.services?.map(service => service.server), [cold.slice(0, -2)]);
+    assert.match(suggested.message ?? "", /unread catalogs/);
+  }
+  const partial = await fixture.search({ query: "open browser" });
+  assert.equal(partial.tools?.[0]?.name, warm + "open_document");
+  assert.deepEqual(partial.services?.map(service => [service.server, service.catalog]), [[cold.slice(0, -2), "pending"]]);
+  assert.deepEqual((await fixture.search({ query: "mcp__app__other__main__open_document" })).tools, []);
+  assert.deepEqual(fixture.reads, []);
+  assert.equal((await fixture.search({ server: cold.slice(0, -2), query: "browser_launch" })).tools?.[0]?.name, cold + "browser_launch");
+  assert.equal((await fixture.search({ query: "启动浏览器" })).tools?.[0]?.name, cold + "browser_launch");
+  assert.deepEqual(fixture.reads, ["browser"]);
+});
+
+test("qualified batch search is scoped and permission-filtered, with successful results retained on discovery failure", async () => {
+  const fixture = searchFixture();
+  const alpha = fixture.add("alpha", "Alpha", [simpleTool("lookup"), simpleTool("private")], { cold: true });
+  const beta = fixture.add("beta", "Beta", [simpleTool("lookup")], { cold: true, failOnce: true });
+  const gamma = fixture.add("gamma", "Gamma", [simpleTool("lookup")], { cold: true });
+  fixture.activate();
+  const names = [alpha + "lookup", alpha + "lookup", alpha + "private", beta + "lookup", gamma + "lookup"];
+  await withSecurityContext({ projectDir: "fixture", sessionId: "fixture", agentToolNames: [alpha + "lookup", beta + "lookup"] }, async () => {
+    await assert.rejects(fixture.call(alpha + "private"), /Tool unavailable/);
+    await assert.rejects(fixture.call(gamma + "lookup"), /Tool unavailable/);
+    assert.deepEqual((await fixture.search({ query: "", names: [alpha + "private", gamma + "lookup"] })).tools, []);
+    assert.deepEqual(fixture.reads, []);
+    const partial = await fixture.search({ query: "", names });
+    assert.deepEqual(partial.tools?.map(tool => tool.name), [alpha + "lookup"]);
+    assert.match(partial.message ?? "", /could not be read/);
+    assert.deepEqual(fixture.reads, ["alpha", "beta"]);
+    const complete = await fixture.search({ query: "", names });
+    assert.deepEqual(complete.tools?.map(tool => tool.name), [alpha + "lookup", beta + "lookup"]);
+    assert.deepEqual(fixture.reads, ["alpha", "beta", "beta"]);
+    const scoped = await fixture.search({ query: "", names, server: "Alpha" });
+    assert.deepEqual(scoped.tools?.map(tool => tool.name), [alpha + "lookup"]);
+    const collision = await fixture.search({ query: "lookup" });
+    assert.deepEqual(collision.tools?.map(tool => [tool.server, tool.ambiguous]), [[alpha.slice(0, -2), true], [beta.slice(0, -2), true]]);
+    assert.equal((await fixture.search({ query: alpha + "private" })).tools?.length, 0);
+    assert.deepEqual(fixture.reads, ["alpha", "beta", "beta"]);
+  });
 });
 
 test("deferred tool search is lexical, deterministic, and bounded", () => {

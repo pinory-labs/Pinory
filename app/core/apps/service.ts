@@ -22,6 +22,7 @@ import { runProjectTask, waitForProjectPreparation } from "../project-execution-
 import { platformCapabilities } from "../platform-capabilities.ts";
 import { currentRequestIdentity } from "../request-identity.ts";
 import { currentGrant } from "./delivery.ts";
+import { AppAssetVersion } from "./asset-version.ts";
 export class AppUnavailable extends Error {}
 export class AppConnectionBusy extends Error {}
 type Connection = {
@@ -42,11 +43,13 @@ type Connection = {
 };
 export type AppAssetCapability = {
   token: string; projectDir: string; projectId: string; key: string; packageId: string;
-  installedPath: string; entry: string; definitionHash: string; revision: string; lastUsedAt: number;
+  installedPath: string; entry: string; definitionHash: string; revision: string; lastUsedAt: number; version: AppAssetVersion;
 };
 const connections = new Map<string, Connection>();
+const views = new Map<string, Connection>();
 const assetCapabilities = new Map<string, AppAssetCapability>();
-const assetRevisionCache = new Map<string, { revision: string; checkedAt: number }>();
+const assetManifestBudget = 24 * 1024 * 1024;
+let assetManifestBytes = 0;
 type AppMcpRuntimeDiagnostic = { stage: string; status: "starting" | "ready" | "failed"; startedAt: number; updatedAt: number; errorName?: string; errorCode?: string; exitCode?: number; signal?: string; backend?: string; workerFailure?: ReturnType<typeof extensionModuleStatus>["lastFailure"] };
 type AppMcpOperationDiagnostic = { method: string; status: "pending" | "succeeded" | "failed" | "cancelled"; startedAt: number; durationMs?: number; errorName?: string };
 type AppRuntime = { projectDir: string; installedPath: string; closing?: Promise<void>; owners: Set<string>; controller: AbortController; start: Promise<HostMcpConnection>; stops: (() => void)[]; listen?: () => Promise<void>; subscription?: Promise<void>; checkedAt: number; probe?: Promise<void>;
@@ -87,12 +90,6 @@ function resumeView(receipt: string, identity: string): string {
   if (typeof id !== "string" || original !== identity) throw new AppUnavailable("应用已更新，请重载后继续");
   return id;
 }
-function rememberAssetRevision(key: string, revision: string): void {
-  assetRevisionCache.delete(key);
-  assetRevisionCache.set(key, { revision, checkedAt: Date.now() });
-  while (assetRevisionCache.size > 512) assetRevisionCache.delete(assetRevisionCache.keys().next().value!);
-}
-const assetRevisionCacheMs = 250;
 // An attached event stream or running request owns the view. Timer delays must
 // not invalidate live views; the grace period applies only after detachment.
 const expired = (view: Connection) => !view.listeners.size && ((!view.activeRequests && view.expiresAt <= Date.now())
@@ -108,14 +105,14 @@ function createViewLease(projectDir: string, projectId: string, key: string, res
   try { currentGrant(projectId,key,resource); }
   catch { throw new AppUnavailable("此应用未获授权或已到期"); }
   const token = randomBytes(32).toString("base64url");
-  const revision = extensionRevision(resource.path);
-  rememberAssetRevision(pathKey(resource.path), revision);
+  const version = preview ? undefined : new AppAssetVersion(resource.path);
+  const revision = version?.revision ?? "";
   const definitionHash = binding(definition);
   const ownerSessionId = currentRequestIdentity()?.ownerSessionId;
   const identity = createHash("sha256").update(JSON.stringify([projectDir, projectId, key, resource.path, revision, definitionHash, ownerSessionId])).digest("hex");
   const id = resumeToken ? resumeView(resumeToken, identity) : randomUUID();
   // Recovery rotates only an idle/invalid view, never an operation in progress.
-  const previous = [...connections.values()].find(view => view.id === id);
+  const previous = views.get(id);
   if (previous?.activeRequests || previous?.listeners.size) throw new AppConnectionBusy("应用连接仍在使用，请稍后重试");
   if (previous) closeAppConnection(previous.token, { keepWarm: true });
   const lease:Connection={ view, id, token, instanceId: id, projectDir, projectId, key, packageId: definition.packageId,
@@ -123,6 +120,7 @@ function createViewLease(projectDir: string, projectId: string, key: string, res
     installedPath: resource.path, definitionHash, controller: new AbortController(), expiresAt: Date.now() + idleGraceMs,
     listeners: new Set(), uiTools: [], context: {}, calls: new Map(), activeRequests: 0, revision, ownerSessionId, preview };
   connections.set(token,lease);
+  views.set(id, lease);
   const runtimeKey = appMcpRuntimeKey(lease);
   if (runtimeKey) retainAppRuntime(runtimeKey, runtimes.get(runtimeKey), token);
   if (!expiryTimer) { expiryTimer = setInterval(() => {
@@ -134,7 +132,7 @@ function createViewLease(projectDir: string, projectId: string, key: string, res
       .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
     for (const [id, runtime] of idle.slice(0, Math.max(0, idle.length - maxIdleAppRuntimes))) releaseAppRuntime(id, runtime);
   }, 30_000); expiryTimer.unref(); }
-  return {lease,identity};
+  return {lease,identity,version};
 }
 
 /** Read-only previews share revocation and orphan cleanup, not MCP, main UI
@@ -143,12 +141,12 @@ export function openPreviewLease(projectDir:string,projectId:string,key:string) 
   return createViewLease(projectDir,projectId,key,undefined,true).lease;
 }
 export function openAppConnection(projectDir: string, projectId: string, key: string, resumeToken?: string, options: { includeStartup?: boolean } = {}): AppConnection {
-  const {lease,identity}=createViewLease(projectDir,projectId,key,resumeToken);
+  const {lease,identity,version}=createViewLease(projectDir,projectId,key,resumeToken);
   const {view,id,token,revision,definitionHash}=lease,{definition,resource}=view;
   const payload = Buffer.from(JSON.stringify([id, identity])).toString("base64url");
   const receipt = `${payload}.${signResume(payload).toString("base64url")}`;
   const asset = getOrCreateAssetCapability({ projectDir, projectId, key, packageId: definition.packageId, entry: definition.entry,
-    installedPath: resource.path, definitionHash, revision });
+    installedPath: resource.path, definitionHash, revision, version: version! });
   const result: AppConnection = { token, instanceId: id, revision, resumeToken: receipt, definition,
     sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}`, assetUrl: `/api/apps/assets/${asset.token}/` };
   if (options.includeStartup) {
@@ -167,33 +165,27 @@ function getOrCreateAssetCapability(input: Omit<AppAssetCapability, "token" | "l
       return capability;
     }
   }
-  if (assetCapabilities.size >= 512) {
+  while (assetCapabilities.size && (assetCapabilities.size >= 512 || assetManifestBytes + input.version.weight > assetManifestBudget)) {
     const oldest = [...assetCapabilities.values()].sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
-    if (oldest) assetCapabilities.delete(oldest.token);
+    if (oldest) deleteAssetCapability(oldest.token);
   }
   const capability = { ...input, token: randomBytes(32).toString("base64url"), lastUsedAt: Date.now() };
   assetCapabilities.set(capability.token, capability);
+  assetManifestBytes += capability.version.weight;
   return capability;
+}
+
+function deleteAssetCapability(token: string): void {
+  const capability = assetCapabilities.get(token);
+  if (capability) assetManifestBytes -= capability.version.weight;
+  assetCapabilities.delete(token);
 }
 
 export function getAppAssetCapability(token: string): AppAssetCapability {
   const capability = assetCapabilities.get(token);
   if (!capability) throw new AppUnavailable("App asset capability unavailable");
   capability.lastUsedAt = Date.now();
-  try {
-    const cacheKey = pathKey(capability.installedPath), cached = assetRevisionCache.get(cacheKey), now = Date.now();
-    const revision = cached && now - cached.checkedAt < assetRevisionCacheMs ? cached.revision : extensionRevision(capability.installedPath);
-    // Cache reads must not extend the validation window: a steady stream of
-    // asset requests still needs to notice package changes.
-    if (!cached || now - cached.checkedAt >= assetRevisionCacheMs)
-      rememberAssetRevision(cacheKey, revision);
-    if (revision === capability.revision) return capability;
-  } catch {
-    assetCapabilities.delete(token);
-    throw new AppUnavailable("App assets changed or unavailable");
-  }
-  assetCapabilities.delete(token);
-  throw new AppUnavailable("App assets changed or unavailable");
+  return capability;
 }
 /** Notification, resource and lifecycle operations share this lease. Only a
  * main App connection may be used for business APIs or Agent operations. */
@@ -218,14 +210,20 @@ export function getAppConnection(token: string): Connection {
   return view;
 }
 export function getAppConnectionById(id: string): Connection {
-  const connection = [...connections.values()].find(item => item.id === id);
+  const connection = views.get(id);
   if (!connection) throw new AppUnavailable("App view unavailable");
   return getAppConnection(connection.token);
 }
 export function appView(id: string) { return getAppConnectionById(id).view; }
 export function notifyApp(connection: Connection, event: AppHostEvent) { for (const listener of connection.listeners) listener(event); }
+/** Work outlives a transport token, but only the original logical view can receive its updates. */
+export function notifyAppWork(connection: Connection, work: Extract<AppHostEvent, { type: "agent-work" }>["work"]) {
+  const active = views.get(connection.id);
+  if (active && active.ownerSessionId === connection.ownerSessionId) notifyApp(active, { type: "agent-work", work });
+}
 export function closeAppConnection(token: string, options: { keepWarm?: boolean } = {}): void {
   const connection = connections.get(token); if (!connection) return;
+  views.delete(connection.id);
   connections.delete(token); connection.controller.abort();
   connection.preparation?.close();
   releaseExtensionViewOrigins(connection.id);
@@ -290,8 +288,7 @@ export function invalidateAppConnections(packageId?: string, projectDir?: string
   for (const connection of connections.values()) if ((!packageId || packageId === connection.packageId) && (!projectDir || projectDir === connection.projectDir) && (!appKey || appKey === connection.key)) closeAppConnection(connection.token);
   for (const [token, capability] of assetCapabilities) if ((!packageId || packageId === capability.packageId)
     && (!projectDir || projectDir === capability.projectDir) && (!appKey || appKey === capability.key)) {
-    assetCapabilities.delete(token);
-    assetRevisionCache.delete(pathKey(capability.installedPath));
+    deleteAssetCapability(token);
   }
 }
 export function revokeSessionAppConnections(sessionId?: string, projects?: ReadonlySet<string>) {
@@ -304,18 +301,17 @@ export function revokeSessionAppConnections(sessionId?: string, projects?: Reado
 
 /** Restart business transports without revoking unchanged pages on other devices. */
 export async function reloadAppConnections(packagePath: string): Promise<void> {
-  const path = pathKey(packagePath), revision = extensionRevision(packagePath);
+  const path = pathKey(packagePath), revision = new AppAssetVersion(packagePath).revision;
   const closing: Promise<void>[] = [];
   for (const runtime of closingRuntimes.values()) if (pathKey(runtime.installedPath) === path) closing.push(runtime.closing!);
   for (const [id, runtime] of runtimes) if (pathKey(runtime.installedPath) === path) closing.push(releaseAppRuntime(id, runtime));
   for (const view of connections.values()) if (pathKey(view.installedPath) === path) {
     try {
       getViewLease(view.token);
-      if (view.revision !== revision) closeAppConnection(view.token);
+      if (!view.preview && view.revision !== revision) closeAppConnection(view.token);
     } catch { closeAppConnection(view.token); }
   }
-  for (const [token, asset] of assetCapabilities) if (pathKey(asset.installedPath) === path && asset.revision !== revision) assetCapabilities.delete(token);
-  rememberAssetRevision(path, revision);
+  for (const [token, asset] of assetCapabilities) if (pathKey(asset.installedPath) === path && asset.revision !== revision) deleteAssetCapability(token);
   await Promise.all(closing);
 }
 /** Container replacement closes idle transports while retaining pages and drafts.

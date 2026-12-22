@@ -1,4 +1,5 @@
 ARG NODE_IMAGE=docker.m.daocloud.io/library/node:22-bookworm-slim
+ARG DOCKER_CLI_IMAGE=docker.m.daocloud.io/library/docker:28-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
 ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org
@@ -20,6 +21,8 @@ RUN bash -o pipefail -c 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeri
 FROM deps AS production-deps
 RUN node scripts/pnpm.mjs prune --prod --ignore-scripts
 
+FROM ${DOCKER_CLI_IMAGE} AS docker-cli
+
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
 
@@ -32,7 +35,7 @@ RUN sed -i \
       -e "s#http://deb.debian.org/debian#${DEBIAN_MIRROR}#g" \
       /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update \
-    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates docker.io btrfs-progs util-linux python3 xz-utils git ripgrep fd-find tigervnc-standalone-server tigervnc-common xfwm4 xfdesktop4 xfce4-panel xfconf libxklavier16 libupower-glib3 dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk libnss3 libatk-bridge2.0-0 libgbm1 libasound2 \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates btrfs-progs util-linux python3 xz-utils git tigervnc-standalone-server tigervnc-common xfwm4 xfdesktop4 xfce4-panel xfconf libxklavier16 libupower-glib3 dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk libnss3 libatk-bridge2.0-0 libgbm1 libasound2 \
     # Only xfsettingsd is used. The full settings package pulls a Python mail helper.
     && mkdir -p /tmp/pinory-xfsettingsd /usr/share/doc/pinory-xfsettingsd /etc/xdg/xfce4 \
     && cd /tmp/pinory-xfsettingsd \
@@ -43,9 +46,12 @@ RUN sed -i \
     && cp -a extracted/etc/xdg/xfce4/xfconf /etc/xdg/xfce4/ \
     && ldd /usr/local/bin/xfsettingsd > libraries.txt \
     && ! grep -q 'not found' libraries.txt \
-    && ln -sf /usr/bin/fdfind /usr/local/bin/fd \
     && apt-get clean \
     && cd /app && rm -rf /tmp/pinory-xfsettingsd /var/lib/apt/lists/*
+
+# Isolated projects use the host daemon, including when building their Runner.
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 
 ENV NODE_ENV=production \
     PINORY_HOME=/data \
@@ -80,6 +86,8 @@ COPY docker/entrypoint.sh /usr/local/bin/pinory-entrypoint
 RUN --mount=type=bind,from=build,source=/app/tests/verification,target=/app/tests/verification \
     test ! -e /app/development && test ! -e /app/docs/commercial && test ! -e /app/docs/planning \
     && test -z "$(find /app/resources -type d -name node_modules -print -quit)" \
+    && ! command -v dockerd && ! command -v containerd && ! command -v runc \
+    && docker --version && docker buildx version \
     && /usr/bin/python3 -ISB /app/resources/project-storage/linux-quota.py --check-runtime \
     && node /app/tests/verification/verify-production-apps.mjs --runtime-root /app
 
@@ -88,7 +96,13 @@ RUN chmod +x /usr/local/bin/pinory-entrypoint \
     && chmod +x /usr/local/bin/pinory \
     && pinory version --json \
     && groupadd --gid 65532 pinory \
-    && useradd --uid 65532 --gid 65532 --home-dir /tmp --no-create-home pinory
+    && useradd --uid 65532 --gid 65532 --home-dir /tmp --no-create-home pinory \
+    && runtime_check=$(mktemp -d) \
+    && node /app/scripts/seed-node-runtime.mjs "$runtime_check" \
+    && chmod 755 "$runtime_check" \
+    && runtime_node="$runtime_check/node/$(node -p process.versions.node)/linux-$(node -p process.arch)/bin/node" \
+    && runuser -u pinory -- "$runtime_node" --version \
+    && rm -rf "$runtime_check"
 
 VOLUME ["/data"]
 EXPOSE 30143

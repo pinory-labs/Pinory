@@ -57,6 +57,7 @@ type ReactAppHostProps = {
   onCompose?: (text: string) => void;
   onInvalidated?: (message: string) => void;
   onConnectionRecovered?: (previous: AppConnection, replacement: AppConnection) => void;
+  onEventChannelReady?: (connection: AppConnection, signal: AbortSignal) => void;
   onAgentWork?: (work: Record<string, unknown>) => void;
   onDirty?: (dirty: boolean) => void;
   onReload?: () => void;
@@ -529,13 +530,13 @@ export function ReactAppHost(props: ReactAppHostProps) {
         setPreparation(event.preparation);
         return;
       }
+      if (event.type === "agent-work") latest.current.onAgentWork?.({ ...event.work, projectId: latest.current.projectId });
       if (!bridge.current) return;
       if (event.type === "invalidated") {
         if (!latest.current.transition) void recoverAppConnection(currentInterfaceText()("reconnectingApp"));
       } else if (event.type === "notification") {
         await bridge.current.notification(event.notification as never);
       } else if (event.type === "agent-work") {
-        latest.current.onAgentWork?.({ ...event.work, projectId: latest.current.projectId });
         await bridge.current.notification({ method: "pinory/notifications/agent-work", params: event.work } as never);
       } else if (event.type === "ui-call") {
         try {
@@ -576,6 +577,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
             connected: async connectedSignal => {
               // The host replays the current preparation before the ready frame.
               if (!receivedPreparation) setPreparation(undefined);
+              latest.current.onEventChannelReady?.(connection.current, connectedSignal);
               await uiReady;
               if (startupFailed || connectedSignal.aborted) return;
               await publishTools(connectedSignal);

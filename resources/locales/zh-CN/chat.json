@@ -2,6 +2,7 @@
   "conversationCleared": "已清空当前会话。",
   "messageWindowCount": "已显示 {shown} / {total} 条",
   "chatMessagesFailed": "加载消息失败：{detail}",
+  "chatHistoryBusy": "历史记录暂时无法读取，请稍后重新打开会话。",
   "messageSendFailed": "发送失败",
   "agentSwitchFailed": "切换 Agent 失败：{detail}",
   "assistantAdded": "已添加并切换助手（{mode}）。",

@@ -44,9 +44,13 @@ export function resolveExtensionPanelAsset(extensionPath: string, panelEntry: st
   const rootPath = extensionRootPath(extensionPath);
   const entryPath = resolveExistingFileInside(rootPath, panelEntry);
   const filePath = resolveExistingFileInside(rootPath, join(relative(rootPath, dirname(entryPath)), assetPath));
-  const contentType = assetTypes.get(extname(filePath).toLowerCase());
+  const contentType = extensionAssetContentType(filePath);
   if (!contentType) throw new Error("Unsupported extension UI panel asset type");
   return { filePath, contentType };
+}
+
+export function extensionAssetContentType(filePath: string): string | undefined {
+  return assetTypes.get(extname(filePath).toLowerCase());
 }
 
 function resolveExistingFileInside(rootPath: string, relativePath: string): string {

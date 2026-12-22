@@ -101,14 +101,20 @@ export async function removeManagedResource(options: {
 }): Promise<PluginTransactionResult> {
   const lifecycleOptions: ExtensionMutation = { projectDir: options.projectDir, scope: options.scope,
     extensionId: options.resourceId, extensionKind: options.kind === "app" ? "app" : "plugin", extensionPath: options.targetPath };
-  const lifecycle = options.kind === "skill" ? undefined : requireCoordinator();
+  const lifecycle = requireCoordinator();
+  if (options.kind === "skill") {
+    const refresh = lifecycle.refreshResourceCatalog;
+    if (!refresh) throw new Error("Skill resource refresh is unavailable");
+    return removePathTransaction({ targetPath: options.targetPath, additionalPaths: options.dataPaths, validate: options.validate,
+      reserveRemoval: options.reserveRemoval, beforeCommit: options.beforeCommit,
+      refresh: () => refresh(options), restoreAfterRollback: () => refresh(options) });
+  }
   const remove = () => removePathTransaction({ targetPath: options.targetPath, additionalPaths: options.dataPaths, validate: options.validate,
       reserveRemoval: options.reserveRemoval, beforeCommit: options.beforeCommit,
-      stopResources: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
-      refresh: lifecycle ? async () => { await lifecycle.refresh(lifecycleOptions); } : undefined,
-      stopBeforeRollback: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
-      restoreAfterRollback: lifecycle ? () => lifecycle.restore(lifecycleOptions) : undefined });
-  if (!lifecycle) return remove();
+      stopResources: () => lifecycle.stop(lifecycleOptions),
+      refresh: async () => { await lifecycle.refresh(lifecycleOptions); },
+      stopBeforeRollback: () => lifecycle.stop(lifecycleOptions),
+      restoreAfterRollback: () => lifecycle.restore(lifecycleOptions) });
   const { withExtensionReloadLock } = await import("./extension-module-host.ts");
   return withExtensionReloadLock(options.targetPath, remove);
 }

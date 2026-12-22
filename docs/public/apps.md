@@ -94,6 +94,8 @@ Here is a package manifest from the developer reference. Entry paths are package
 
 Build the UI before packaging. Keep the built UI, entries, assets and production lockfiles. Declare the tested native or isolated targets. See the [extension contract](extension-contract.md), [runtime requirements](runtime-environments.md) and [light packages and offline delivery](marketplace-offline-dependencies.md).
 
+Keep browser assets in the package's built UI output, not in `node_modules` or an installed runtime directory. Pinory reuses asset URLs for an unchanged package revision. A URL issued for an older revision never serves replacement bytes. After changing an installed UI, reload the app to get the new URLs.
+
 From the Pinory checkout, run `node scripts/package-app.mjs <source> <new-output>` for an app or plugin. Distribute the output, not the development tree. The store does not compile uploaded source. Build custom UIs and plugin panels first. The packager can build `ui/vite.config.ts` itself; use `--skip-ui-build` only with finished UI files.
 
 Keep UI-only libraries in `devDependencies`. Declare Node runtime imports in the package's own `dependencies`. With an npm v3 lock and matching local installation, the packager can embed self-contained ESM libraries and retain their notices. It keeps the remaining runtime dependency graph and lock, including nested dependencies. Native modules, dynamic loading, shared dependencies and external processes can require a separate install. List templates, Python code, locks and binaries in `files` and locate them through `packageDir`.

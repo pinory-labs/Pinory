@@ -78,3 +78,17 @@ test("an append that races with projection loading is retried before caching", a
   assert.equal(await cache.get(file, "default", load), "first\nsecond\n");
   assert.equal(reads, 2);
 });
+
+test("cache admission uses the retained projection weight", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "pinory-session-read-weight-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, "session.jsonl");
+  writeFileSync(file, "metadata is small");
+  const cache = new SessionReadCache<string>(8, 8);
+  let reads = 0;
+  const load = async () => { reads++; return "large projection"; };
+  const weight = (_fileSize: number, value: string) => value.length;
+  await cache.get(file, "tree", load, weight);
+  await cache.get(file, "tree", load, weight);
+  assert.equal(reads, 2);
+});

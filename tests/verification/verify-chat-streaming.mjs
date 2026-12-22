@@ -4,7 +4,7 @@ let fetch = globalThis.fetch;
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, readdirSync, statSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve, relative, isAbsolute } from "node:path";
 import { chromium } from "playwright";
@@ -101,7 +101,7 @@ const upstream = createServer(async (request, response) => {
       chunk(`Paragraph ${index}: streaming text should stay attached without an extra blank row.`); await pause(40);
     }
   }
-  if (process.argv.includes("--message-actions")) chunk("\n\n![test image](<Attachments/picture.png>)\n\n[test video](<Attachments/video.mp4>)");
+  if (process.argv.includes("--message-actions")) chunk("\n\n![test image](<Attachments/picture.png>)\n\n![test video](<Attachments/video.mp4>)\n\n");
   await gate(); chunk(`-last${layout ? "\n\n" : ""}`); chunk(null, "stop"); round.finished = true; response.end("data: [DONE]\n\n");
 });
 const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -655,7 +655,8 @@ try {
   }
   assert.deepEqual(errors, [], JSON.stringify({ failedResponses }));
   assert.deepEqual(failedResponses.filter(response => !response.injected), [], "Only deliberately injected recovery failures are allowed");
-  const report = { baseline, rounds: observations, capabilities, localModelRequests: rounds.length, paidRequests: 0 };
+  const history = process.argv.includes("--large-history") ? await verifyLargeHistory(origin, registered.project.id) : undefined;
+  const report = { baseline, rounds: observations, capabilities, localModelRequests: rounds.length, paidRequests: 0, history };
   const reportPath = process.argv.find(arg => arg.endsWith(".json"));
   if (reportPath) writeFileSync(resolve(reportPath), JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify(report, null, 2));
@@ -666,4 +667,65 @@ try {
   const target = relative(base, home);
   if (!target || target.startsWith("..") || isAbsolute(target) || !target.startsWith("pinory-chat-stream-")) throw new Error("Unexpected cleanup path");
   rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+async function verifyLargeHistory(origin, projectId) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const query = `projectId=${encodeURIComponent(projectId)}`;
+  const { agents } = await (await fetch(`${origin}/api/agents?${query}`)).json();
+  const directory = join(project, ".pi", "agents", agents[0].id, "sessions");
+  mkdirSync(directory, { recursive: true });
+  const id = "verification-large-history", filename = `${id}.jsonl`, file = join(directory, filename);
+  const timestamp = new Date().toISOString(), total = 20_000;
+  const encode = row => JSON.stringify(row) + "\n";
+  const message = (id, parentId, content) => encode({ type: "message", id, parentId, timestamp,
+    message: { role: "user", timestamp: Date.parse(timestamp), content } });
+  writeFileSync(file, encode({ type: "session", version: 3, id, cwd: project, timestamp }));
+  const text = "0123456789".repeat(455);
+  for (let first = 0; first < total; first += 200) {
+    const batch = Array.from({ length: Math.min(200, total - first) }, (_, offset) => {
+      const i = first + offset;
+      return message(`entry-${i}`, i ? `entry-${i - 1}` : null, `${i} ${text}`);
+    });
+    appendFileSync(file, batch.join(""));
+  }
+  const endpoint = `${origin}/api/sessions/${id}`;
+  const timings = {};
+  const get = async (label, url) => {
+    const start = performance.now();
+    const response = await fetch(url, { signal: AbortSignal.timeout(45_000) });
+    if (response.status !== 200) assert.fail(`HTTP ${response.status}: ${(await response.text()).slice(0, 1000)}`);
+    const body = await response.json();
+    timings[label] = Math.round(performance.now() - start);
+    return body;
+  };
+  const url = `${endpoint}?${query}&view=chat&tree=0&limit=20`;
+  const cold = await get("firstPageMs", url);
+  assert.equal(cold.tree, undefined);
+  assert.equal(cold.messagePage.total, total);
+  assert.equal(cold.messagePage.messages.length, 20);
+  assert.equal(cold.leafId, `entry-${total - 1}`);
+  const indexedFiles = () => {
+    const db = new DatabaseSync(join(project, ".pi", "pinory", "agent-state.sqlite"), { readOnly: true });
+    try { return db.prepare("SELECT bytes FROM transcript_files WHERE file=?").get(filename)?.bytes; }
+    finally { db.close(); }
+  };
+  assert.equal(indexedFiles(), statSync(file).size, "the compiled Worker indexed the source rather than falling back to Pi's full loader");
+  const warm = await get("warmPageMs", url);
+  assert.deepEqual(warm.messagePage, cold.messagePage);
+  const branch = await get("branchPageMs", `${endpoint}/context?${query}&view=chat&limit=20&leafId=entry-9999`);
+  assert.equal(branch.messagePage.total, 10000);
+  assert.equal(branch.messagePage.messages.at(-1).entryId, "entry-9999");
+  const older = await get("olderPageMs", `${endpoint}/context?${query}&view=chat&limit=20&leafId=${cold.leafId}&cursor=${cold.messagePage.nextCursor}`);
+  assert.equal(older.messagePage.messages.at(-1).entryId, `entry-${total - 21}`);
+  appendFileSync(file, message("appended-branch", "entry-4999", "external append"));
+  const appended = await get("appendPageMs", url);
+  assert.equal(appended.leafId, "appended-branch");
+  assert.equal(appended.messagePage.total, 5001);
+  const bytes = statSync(file).size;
+  assert.equal(indexedFiles(), bytes);
+  const removed = await fetch(`${endpoint}?${query}`, { method: "DELETE" });
+  assert.equal(removed.status, 200, await removed.text());
+  assert.equal(indexedFiles(), undefined);
+  return { entries: total, bytes, ...timings };
 }

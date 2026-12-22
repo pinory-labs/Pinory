@@ -12,6 +12,7 @@ type CacheEntry<T> = {
   value: T;
   weight: number;
 };
+type Weight<T> = number | ((fileSize: number, value: T) => number);
 
 export class SessionReadCache<T> {
   private readonly entries = new Map<string, CacheEntry<T>>();
@@ -25,7 +26,7 @@ export class SessionReadCache<T> {
     this.maxBytes = maxBytes;
   }
 
-  async get(path: string, variant: string, load: () => Promise<T>, weight?: number | ((fileSize: number) => number)): Promise<T> {
+  async get(path: string, variant: string, load: () => Promise<T>, weight?: Weight<T>): Promise<T> {
     const filePath = resolve(path);
     const key = `${filePath}\0${variant}`;
     const revision = readRevision(filePath);
@@ -68,7 +69,7 @@ export class SessionReadCache<T> {
     key: string,
     initialRevision: FileRevision,
     load: () => Promise<T>,
-    weight?: number | ((fileSize: number) => number)
+    weight?: Weight<T>
   ): Promise<T> {
     let revision = initialRevision;
     let value!: T;
@@ -76,7 +77,7 @@ export class SessionReadCache<T> {
       value = await load();
       const afterLoad = readRevision(path);
       if (afterLoad.key === revision.key) {
-        const cacheWeight = typeof weight === "function" ? weight(afterLoad.size) : weight ?? afterLoad.size;
+        const cacheWeight = typeof weight === "function" ? weight(afterLoad.size, value) : weight ?? afterLoad.size;
         this.store(key, path, afterLoad, value, cacheWeight);
         return value;
       }

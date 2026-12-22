@@ -20,6 +20,7 @@ export async function verificationRelease(directory) {
     ["server/server", "app/server/server.ts"], ["server/control-plane", "app/core/control-plane/index.ts"],
     ["server/background-store", "app/core/extension-background-store-worker.ts"],
     ["server/native-filesystem-worker", "app/core/security/native-filesystem-worker.ts"],
+    ["server/transcript-worker", "app/server/transcript-worker.ts"],
     ["server/project-extension-worker", "app/core/extension-project-worker-entry.ts"],
     ["server/readiness-check", "scripts/wait-pinory-server.mjs"],
     ...["directory-guard", "mcp-bridge", "app-interaction", "resource-management", "collaboration", "media-references", "model-capabilities", "turn-plan"].map(name => [`pi-extensions/${name}/index`, `app/core/pi-extensions/${name}/index.ts`])

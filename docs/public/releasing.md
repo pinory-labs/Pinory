@@ -10,16 +10,16 @@ Compare the archive's SHA-256 with its entry in `SHA256SUMS` before extracting i
 
 ## Install from a downloaded archive
 
-Extract the whole archive into a writable directory you intend to keep. Each package includes Node.
+Extract the whole archive into a writable directory you intend to keep. Native packages include Node for the host. The Docker package includes Node only inside the Linux image.
 
 | Package | First use |
 | --- | --- |
 | Windows x64 ZIP | Double-click `Pinory.exe`. It starts Pinory in the background and opens your browser when ready. To register the `pinory` command, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1` once in the extracted directory and open a new terminal. |
 | Linux x64 / ARM64 tar.gz | Extract with `tar -xzf`, enter the extracted directory and run `./install.sh`. |
 | macOS ARM64 tar.gz | Apple silicon only. Extract and run `./install.sh` from that directory. |
-| Docker x64 tar.gz | Install Docker with Compose on the machine running the containers. Extract and run the bundled `install.ps1` on Windows or `./install.sh` on Linux or macOS. The first `pinory start` imports the bundled `linux/amd64` image. |
+| Docker x64 tar.gz | Install Docker with Compose. In the extracted directory, run `docker load -i pinory-image.tar.gz`, then `docker compose up -d`. No host Node is required. |
 
-Run `pinory start` and open `http://127.0.0.1:30143`. Use `pinory status` to check readiness, `pinory logs --follow` to watch output, `pinory restart` to restart and `pinory stop` to stop. For Docker, run these on the Docker host. On Linux and macOS the installer links the command into `~/.local/bin`. If it is outside your PATH, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to your shell profile. You can also run `./scripts/pinory` or `.\scripts\pinory.cmd` from the extracted package. See the [CLI guide](cli.md).
+For native installations, run `pinory start`. Then open `http://127.0.0.1:30143`. Use `pinory status` to check readiness, `pinory logs --follow` to watch output, `pinory restart` to restart and `pinory stop` to stop. With Docker, you can use Compose directly; using the optional `pinory` command on the host requires Node.js 22.21.1 or later. Run the package installer to register the command, or run `./scripts/pinory` or `.\scripts\pinory.cmd` from the extracted directory. On Linux and macOS the installer links the command into `~/.local/bin`, which must be on your PATH. See the [CLI guide](cli.md).
 
 ## Update
 
