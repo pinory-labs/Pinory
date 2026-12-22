@@ -8,7 +8,7 @@ import { posix } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { isolatedEnvironment,verificationReport,verificationBrowserLaunchOptions } from "./context.mjs";
-import { provisionProjects,ownerClient } from "./control-plane.mjs";
+import { provisionProjects,ownerClient,saveVerificationLanguage } from "./control-plane.mjs";
 import { startVerificationServer } from "./local-server.mjs";
 import { openControlPlane } from "../../build/server/control-plane.js";
 import { ReviewUndoStore } from "../../app/core/review-undo.ts";
@@ -64,6 +64,7 @@ const {origin,close}=await startVerificationServer(env,host?JSON.parse(host)[0].
 try{
   const setup=wslClient?readFileSync(join(env.PINORY_HOME,'.pi','pinory','owner-setup-code'),'utf8').trim():undefined;
   const api=await ownerClient(origin,fetch,setup), post=(path,body,method="POST",headers={})=>api(origin+path,{method,headers:{"Content-Type":"application/json",...headers},body:JSON.stringify(body)});
+  await saveVerificationLanguage(origin,api,"en");
   assert.ok((await post("/api/project-runtime-settings",{projectId:id,approvalMode:"trusted"},"PATCH")).ok);
   assert.ok((await post("/api/file-associations",{projectId:id,patch:{".html":"pinory-files:files"}},"PATCH")).ok);
   if(wslClient){
@@ -78,7 +79,7 @@ try{
     const r=await post("/api/workspace-presentation",{action:"activate",preset:"desktop",revision:null},"POST",{"X-Pinory-Workspace-Device":device,"X-Pinory-Session":status.session.id});
     assert.ok(r.ok,await r.text());
   }
-  await ctx.addInitScript(({id,device})=>{if(window===top){localStorage.setItem("pinory.interface-language","en");localStorage.setItem("pinory.activeProjectId",id);localStorage.setItem("pinory.workspace.device",device);}}, {id,device});
+  await ctx.addInitScript(({id,device})=>{if(window===top){localStorage.setItem("pinory.activeProjectId",id);localStorage.setItem("pinory.workspace.device",device);}}, {id,device});
   page=await ctx.newPage();page.setDefaultTimeout(12000);
   const errors=[],opens=[];page.on("pageerror",e=>errors.push(String(e)));
   page.on("request",r=>{if(new URL(r.url()).pathname==="/api/apps/open")opens.push(r.postDataJSON()?.key);});
@@ -114,9 +115,22 @@ try{
   if(workbench){
     await draft.fill("Unsent companion draft");
     await draft.evaluate(el=>{el.dataset.continuity="original";});
-    await page.locator('.chat-panel .right-panel-toggle').click();
+    const toolbar=page.locator('.chat-panel:visible .chat-topbar');
+    const chatInspector=toolbar.locator(".right-panel-toggle");
+    const checkToolbar=async()=>{
+      const row=await toolbar.boundingBox();
+      const sidebar=await page.locator(".sidebar:visible").boundingBox();
+      assert.equal(row.y,sidebar.y);
+      assert.equal(row.x,sidebar.x+sidebar.width);
+      assert.equal(row.height,36);
+      assert.equal(await toolbar.locator(".chat-shell-navigation:visible").count(),2);
+      assert.equal(await draft.inputValue(),"Unsent companion draft");
+    };
+    await checkToolbar();
+    await chatInspector.click();
     const inspector=page.locator('.right-panel:visible');
     await inspector.getByText('No content',{exact:true}).waitFor();
+    await checkToolbar();
     assert.equal(await inspector.locator('.right-panel-empty button').count(),0);
     const sessions=page.locator('.sessions-section:visible');
     await sessions.getByText(changedTitle,{exact:true}).click();
@@ -124,7 +138,7 @@ try{
     await changedFile.waitFor();
     await inspector.getByRole('button',{name:"Close · Review",exact:true}).click();
     assert.equal(await review.count(),0);
-    if(!await inspector.isVisible())await page.locator('.chat-panel .right-panel-toggle').click();
+    if(!await inspector.isVisible())await chatInspector.click();
     await inspector.getByText('No content',{exact:true}).waitFor();
     await page.locator('.composer-review-chip:visible').click();
     await changedFile.waitFor();
@@ -179,6 +193,18 @@ try{
   await contents.getByRole("heading",{name:"Report"}).waitFor();
   await renderer.getByRole("button",{name:"Forward",exact:true}).click();
   await contents.getByRole("heading",{name:"Second page"}).waitFor();
+  const setLanguage=async preference=>{
+    const saved=await api(origin+"/api/interface-preference",{method:"PUT",headers:{"content-type":"application/json"},
+      body:JSON.stringify({scope:"global",preference})});
+    assert.equal(saved.status,200,await saved.clone().text());
+    await page.evaluate(()=>window.dispatchEvent(new StorageEvent("storage",{key:"pinory.interface-language-updated"})));
+  };
+  await contents.locator("body").evaluate(body=>{body.dataset.localeContinuity="original";});
+  await setLanguage("zh-CN");
+  await renderer.getByRole("button",{name:"返回",exact:true}).waitFor();
+  assert.equal(await contents.locator("body").getAttribute("data-locale-continuity"),"original");
+  await setLanguage("en");
+  await renderer.getByRole("button",{name:"Back",exact:true}).waitFor();
   await closePreview();await viewer.waitFor({state:"detached"});
   for(let n=0;n<40&&(await api(assetUrl)).ok;n++)await new Promise(r=>setTimeout(r,25));
   assert.ok(!(await api(assetUrl)).ok);

@@ -9,7 +9,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire, registerHooks, stripTypeScriptTypes } from 'node:module';
 import { readWorkspaceThemeArchive } from '../../resources/extension-runtime/workspace-theme-archive.ts';
-import { themeZip, wallpaperPng } from '../fixtures/workspace-theme.ts';
+import { pageZip as themeZip, testFrontend, wallpaperPng } from '../fixtures/workspace-theme.ts';
+import { builtinWorkspaceThemes } from '../../app/shared/workspace-presentation.ts';
 
 import { exportWorkspaceThemeContract } from '../../scripts/export-workspace-theme-contract.mjs';
 
@@ -408,7 +409,7 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
   assert.deepEqual((await market('/publisher/packages')).items, []);
   const { manageServicePackage } = await import('../../app/core/platform/packages.ts');
   const { withRequestIdentity } = await import('../../app/core/request-identity.ts');
-  const { workspacePresentationFor } = await import('../../app/core/control-plane/workspace-presentation.ts');
+  const { resolveWorkspaceThemeAccess, workspacePresentationForProject } = await import('../../app/core/control-plane/workspace-presentation.ts');
   const { setExtensionLifecycleCoordinator } = await import('../../app/core/extension-lifecycle-coordinator.ts');
   const { indexedExtensionResources } = await import('../../app/core/extension-index.ts');
   const { agentDir } = await import('../../app/core/paths.ts');
@@ -423,22 +424,19 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
   await store.pool.query('INSERT INTO s_users(id,issuer,subject,name) VALUES($1,$2,$3,$4)', [reviewerId, cfg.issuer, admin.id, 'Reviewer']);
   await store.pool.query("INSERT INTO s_sessions(id_hash,user_id,access_cipher,token_expires_at,expires_at) VALUES($1,$2,$3,now()+interval '1 hour',now()+interval '1 day')", [crypto.hash(cookie), reviewerId, crypto.encrypt('review-session', marketCfg.ENCRYPTION_KEY)]);
   const requirements = { version: 1, environments: [{ modes: ['host-unrestricted', 'project-isolated'], platforms: ['win32', 'darwin', 'linux'], capabilities: [], runtimes: [] }] };
-  const { wide: { layout: canvasLayout, ui: canvasUi }, localization } = JSON.parse(
-    await readFile(new URL('../../resources/workspace-themes/desktop/theme.json', import.meta.url), 'utf8'));
-  canvasLayout.canvas = { columns: [{ weight: 1 }, { weight: 1 }], rows: [{ pixels: 120 }, { weight: 1 }],
-    cells: [{ row: 1, column: 1, title: '项目一览', content: [{ block: 'projects', display: 'list' }] }] };
+  const { localization } = structuredClone(builtinWorkspaceThemes.desktop);
   const workspaceDefinition = {
-    format: 'pinory-workspace-theme', schemaVersion: 3, id: 'chain-workspace', name: { $text: 'market-title' },
+    format: 'pinory-workspace-theme', schemaVersion: 4, id: 'chain-workspace', name: { $text: 'market-title' },
     localization: { ...localization, catalogs: {
       'zh-CN': { ...localization.catalogs['zh-CN'], 'market-title': '工作区商城主题' },
       en: { ...localization.catalogs.en, 'market-title': 'Marketplace workspace' },
     } },
-    wide: { layout: canvasLayout, ui: canvasUi, density: 'compact', wallpaper: 'assets/wide.png', stylesheet: 'styles/wide.css', regions: {
-      top: [{ container: 'row', children: [{ block: 'sessions', display: 'inline' }, { block: 'project' }] }],
-      bottom: [{ block: 'apps', display: 'menu' }] } },
+    frontend: {...testFrontend,style:'styles/wide.css',state:['shortcut-positions']},
+    wide: { density: 'compact', wallpaper: 'assets/wide.png' },
   };
   const localIdentity = core.identity.ownerIdentity();
-  const authorWorkspace = workspacePresentationFor({ userId: localIdentity.userId, deviceId: 'test-author' });
+  const authorWorkspace = workspacePresentationForProject({ userId: localIdentity.userId, deviceId: 'test-author' }, project,
+    resolveWorkspaceThemeAccess(false, localIdentity, core.projects.findByPath(project).executionMode));
   const workspaceReleases = [];
   const approveTheme = async release => req(store, '/api/admin/releases/' + release.id + '/review', { action: 'publish', note: 'Workspace theme verified' }, 'pns_session=' + cookie);
   // The same native package path used by the Marketplace App publishes a pinned
@@ -446,21 +444,15 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
   for (const version of ['1.0.0', '1.1.0']) {
     console.log('[platform] publish workspace theme ' + version);
     const definition = structuredClone(workspaceDefinition);
-    if (version === '1.1.0') {
-      const layout = definition.wide.layout;
-      layout.chrome.find(item => item.view === 'agents').panel = 'inline';
-      layout.interactions = layout.interactions.filter(rule => rule.event !== 'task.activate' || !rule.when);
-      layout.canvas.cells[0].column = 2;
-      definition.wide.ui.panels.tasks.children.reverse();
-    }
+    if (version === '1.1.0') definition.wide.density='standard';
     const asset = wallpaperPng(version === '1.0.0' ? [64, 56, 162] : [36, 99, 128]);
     const styles = Buffer.from(`window { background-color: ${version === '1.0.0' ? '#163722' : '#173473'}; }`);
     const { key } = authorWorkspace.installTheme(await readWorkspaceThemeArchive(await themeZip(definition,
-      [[definition.wide.wallpaper, asset], [definition.wide.stylesheet, styles]])), undefined, undefined, workspaceReleases[0]?.key);
+      [[definition.wide.wallpaper, asset], [definition.frontend.style, styles]])), undefined, undefined, workspaceReleases[0]?.key);
     const input = { kind: 'theme', scope: 'workspace', extensionId: definition.id, workspaceThemeKey: key };
     const release = await withRequestIdentity(localIdentity, async () => {
       const preview = await manageServicePackage(project, { action: 'preview', ...input });
-      assert.deepEqual(preview.files.map(file => file.name), ['theme.json', 'assets/wide.png', 'styles/wide.css']);
+      assert.deepEqual(preview.files.map(file => file.name), ['theme.json', 'locales/en.json', 'locales/zh-CN.json', 'assets/wide.png', 'index.html','main.js','styles/wide.css']);
       return manageServicePackage(project, { action: 'publish', ...input, sourceId, version,
         ...(workspaceReleases.length ? { packageId: workspaceReleases[0].release.packageId } : { listing: { licenseMode: 'free' } }),
         notes: 'Workspace theme', requirements, redistributionConfirmed: true });
@@ -469,7 +461,10 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
     if (!workspaceReleases.length) await approveTheme(release);
     workspaceReleases.push({ release, key, version, asset, styles, definition });
   }
-  assert.deepEqual(authorWorkspace.boot(), { kind: 'default', revision: null });
+  assert.equal(authorWorkspace.boot().kind, 'default');
+  // Publisher and buyer use the same disposable project. A project theme is a file,
+  // not an account row. Simulate a fresh installation before the buyer signs in.
+  assert.ok(authorWorkspace.removeTheme(workspaceReleases[0].key));
   const published = [];
   for (const kind of ['app', 'plugin', 'skill']) {
     console.log('[platform] publish ' + kind);
@@ -861,7 +856,8 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
     const sources = await accounts.sources();
     assert.equal(sources.length, 1, 'hosted login discovers this user system marketplace');
     assert.equal(sources[0].accountName, buyer.name, 'the internal store identifies the signed-in employee');
-    const library = workspacePresentationFor({ userId: identity.userId, deviceId: 'test-buyer' });
+    const library = workspacePresentationForProject({ userId: identity.userId, deviceId: 'test-buyer' }, project,
+      resolveWorkspaceThemeAccess(true, identity, core.projects.find(projectId).executionMode));
     assert.deepEqual(library.listThemes(), []);
     await assert.rejects(manageServicePackage(project, {
       action: 'preview', kind: 'theme', scope: 'workspace', extensionId: workspaceDefinition.id,
@@ -873,12 +869,13 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
     }), { installed: true, id: workspaceDefinition.id, version, workspaceTheme: true });
     await installTheme(first);
     const firstKey = library.listThemes().find(item => item.version === first.version).key;
-    assert.notEqual(firstKey, first.key, 'an unsigned local ZIP cannot claim the marketplace installation identity');
+    assert.equal(library.themeOrigin(firstKey)?.packageId,first.release.packageId);
     assert.equal(library.exportTheme(firstKey).theme.narrow, undefined, 'a desktop-only release does not synthesize a phone variant');
     assert.deepEqual(Buffer.from(library.readThemeAsset(firstKey, workspaceDefinition.wide.wallpaper)), first.asset);
-    assert.deepEqual(Buffer.from(library.readThemeAsset(firstKey, workspaceDefinition.wide.stylesheet)), first.styles);
-    assert.deepEqual(library.boot(), { kind: 'default', revision: null });
-    const active = library.activate(null, 'standard', firstKey);
+    assert.deepEqual(Buffer.from(library.readThemeAsset(firstKey, workspaceDefinition.frontend.style)), first.styles);
+    assert.equal(library.boot().kind, 'default');
+    const active = library.activate(null, 'standard', firstKey, undefined, 'project');
+    library.finish(active.revision, active.token, true);
     const firstData = library.activeThemeData(firstKey);
     const data = firstData.store.save(project, firstData.id, null, { 'shortcut-positions': { 'chain-app:main': [130, 70] } });
     await approveTheme(next.release);
@@ -887,8 +884,8 @@ test(verifyPaidPeers ? 'paid archive: marketplace purchase, authenticated peer d
     await installTheme(next, true);
     const nextKey = library.listThemes().find(item => item.version === next.version).key;
     assert.deepEqual(Buffer.from(library.exportTheme(nextKey).assets.get(workspaceDefinition.wide.wallpaper)), next.asset);
-    assert.deepEqual(Buffer.from(library.exportTheme(nextKey).assets.get(workspaceDefinition.wide.stylesheet)), next.styles);
-    assert.equal(library.exportTheme(firstKey), undefined);
+    assert.deepEqual(Buffer.from(library.exportTheme(nextKey).assets.get(workspaceDefinition.frontend.style)), next.styles);
+    assert.equal(firstKey, nextKey, 'a signed update replaces the package at the same layer and id');
     assert.deepEqual(library.exportTheme(nextKey).theme, next.definition);
     const updated = library.boot();
     assert.equal(updated.installed?.key, nextKey);

@@ -1,4 +1,4 @@
-import type { InterfaceNotice } from "./interface-messages.ts";
+import { currentInterfaceText, type InterfaceNotice } from "./interface-messages.ts";
 import { observable } from "mobx";
 import type { ExtensionUninstallRequest } from "../../shared/extension-uninstall.ts";
 import type { ProjectServiceStatus } from "../../shared/extension-runtime.ts";
@@ -101,11 +101,17 @@ export class ExtensionSettingsController {
       await afterSaved(request.current);
       if (!request.current()) return;
       const failed = (data.mcpToolCache ?? []).filter(item => !item.success);
+      const text = currentInterfaceText();
       if (failed.length) {
-        const detail = failed.map(item => item.pluginId + "/" + item.serverName + ": " + (item.error ?? "刷新失败") + (item.stale ? "（仍保留旧缓存）" : "")).join("；");
-        state.extensionError = "插件设置已保存，但 MCP 工具清单刷新失败：" + detail; state.extensionSaveStatus = { key: "savedMcpRefreshFailed", tone: "error" }; return state.extensionError;
+        const details = failed.map(item => {
+          const detail = `${item.pluginId}/${item.serverName}: ${item.error || text("mcpRefreshError")}`;
+          return item.stale ? text("mcpStaleDetail", { detail }) : detail;
+        });
+        state.extensionError = [text("savedMcpRefreshFailed"), ...details].join("\n");
+        state.extensionSaveStatus = { key: "savedMcpRefreshFailed", tone: "error" };
+        return state.extensionError;
       }
-      state.extensionSaveStatus = { key: "savedAndReloaded", tone: "success" }; return "插件设置已保存并重载。";
+      state.extensionSaveStatus = { key: "savedAndReloaded", tone: "success" }; return text("savedAndReloaded");
     } catch (error) {
       if (request.current()) { state.extensionError = error instanceof Error ? error.message : String(error); state.extensionSaveStatus = { key: "saveFailed", tone: "error" }; }
     } finally { if (request.current()) state.isSavingExtensions = false; }

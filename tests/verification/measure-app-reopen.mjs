@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
 import { isolatedEnvironment, verificationBrowserLaunchOptions, verificationReport } from "./context.mjs";
-import { ownerClient, provisionProjects } from "./control-plane.mjs";
+import { ownerClient, provisionProjects, saveVerificationLanguage } from "./control-plane.mjs";
 
 const root = verificationReport("app-reopen"), project = join(root, "project");
 const env = isolatedEnvironment(root), projectId = "reopen-test";
@@ -32,6 +32,7 @@ try {
     assert.ok(Date.now() < deadline && child.exitCode === null, log); await delay(70);
   }
   const api = await ownerClient(origin);
+  await saveVerificationLanguage(origin, api, "en");
   const policy = await api(origin + "/api/project-runtime-settings", { method: "PATCH", headers: { "content-type": "application/json" },
     body: JSON.stringify({ projectId, approvalMode: "trusted" }) });
   assert.ok(policy.ok);
@@ -42,7 +43,6 @@ try {
   await context.addInitScript(id => {
     if (window === window.top) {
       localStorage.setItem("pinory.activeProjectId", id);
-      localStorage.setItem("pinory.interface-language", "en");
     }
   }, projectId);
   const page = await context.newPage();

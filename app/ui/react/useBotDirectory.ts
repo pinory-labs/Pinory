@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotCard, BotProfilePatch } from "../../shared/bots.ts";
 import { botApi, botTargetPath } from "../app/bot-client.ts";
+import { currentInterfaceText } from "../app/interface-messages.ts";
 
 type ExternalEntry = { id: string; name: string; summary: string; service_state: BotCard["state"];
   base_url?: string | null;
@@ -37,10 +38,10 @@ export function useBotDirectory(project: string, user: string | undefined, ownEn
     const apply = (action: (value: Directory) => Directory) => { if (!controller.signal.aborted) update(action); };
     if (ownEnabled) void botApi<{ bots: BotCard[]; sourceProjectIssue?: string }>(project, "", "GET", undefined, controller.signal)
       .then(value => apply(items => ({ ...items, own: value.bots, sourceProjectIssue: value.sourceProjectIssue, ownLoaded: true })))
-      .catch(() => apply(items => ({ ...items, errors: [...items.errors, "暂时无法读取自用 Bot"] })));
+      .catch(() => apply(items => ({ ...items, errors: [...items.errors, currentInterfaceText()("botPersonalUnavailable")] })));
     if (externalEnabled) void botApi<{ bots: ExternalEntry[] }>(project, "/external", "GET", undefined, controller.signal)
       .then(value => apply(items => ({ ...items, externalLoaded: true, external: value.bots.map(externalCard) })))
-      .catch(() => apply(items => ({ ...items, errors: [...items.errors, "暂时无法读取外部 Bot"] })));
+      .catch(() => apply(items => ({ ...items, errors: [...items.errors, currentInterfaceText()("botExternalUnavailable")] })));
     return () => controller.abort();
   }, [scope, reload]);
   useEffect(() => {
@@ -96,6 +97,7 @@ export function useBotDirectory(project: string, user: string | undefined, ownEn
       else if (archived) save({ ...bot, shortcut: false });
       else update(value => ({ ...value, own: value.own.filter(item => item.id !== bot.id) }));
       setReload(value => value + 1);
+      return { deleted: bot.kind === "external" ? bot.state === "retired" : !archived };
     },
     restore: async (bot: BotCard) => {
       const path = botTargetPath(bot);

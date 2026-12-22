@@ -148,7 +148,7 @@ export function createExtensionModuleRuntime(rpc: WorkerRpc, base: { projectDir:
       // cause before an MCP client reduces a failed probe to a generic HTTP 500.
       const handler = await withWorkerHostApi(scopedApi, () => withSecurityContext({ ...normalizedOperation.context, extensionCallId: id, signal }, async () => {
         if (operation.backend) {
-          await (await ensureBackends()).prepare(operation.apiId!); return () => {};
+          await (await ensureBackends()).prepare(operation.apiId!, signal); return () => {};
         }
         return (await load(normalizedOperation.entry))[operation.handler];
       }));

@@ -9,7 +9,7 @@ export async function prepareSupervisorInstallerCaches(
   mounts: Array<{ source: string; target: string; access: "read" | "write"; installerCache?: { key: string } }>,
   filesystem: Pick<typeof import("node:fs"), "existsSync" | "readFileSync" | "mkdirSync" | "writeFileSync" | "cpSync" | "renameSync" | "rmSync">,
   withLock: <T>(target: string, action: () => Promise<T>) => Promise<T>,
-  root = "/pinory/extension-data/.installers"
+  root = "/tmp/pinory-installers"
 ): Promise<void> {
   for (const mount of mounts) {
     const cache = mount.installerCache;

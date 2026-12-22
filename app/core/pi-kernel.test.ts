@@ -61,8 +61,9 @@ test("chat resource preparation reloads settings once before composing extension
   let reloadCount = 0;
   settingsManager.reload = async () => { reloadCount++; await reload(); };
   try {
-    await createPinoryResourceOptions({ cwd, agentDir, settingsManager });
+    const options = await createPinoryResourceOptions({ cwd, agentDir, settingsManager });
     assert.equal(reloadCount, 1);
+    assert.deepEqual(options.additionalThemePaths, [], "workspace palettes are not Pi terminal themes");
   } finally { await flushSecurityAuditLogs(); rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -76,7 +77,7 @@ test("Skill catalog keeps enabled plugin Skills without initializing MCP or exec
     mkdirSync(skillDir, { recursive: true }); mkdirSync(agentDir);
     writeFileSync(join(plugin, "index.ts"), 'throw new Error("catalog must not execute extension code");');
     writeFileSync(join(plugin, "plugin.json"), JSON.stringify({ id: "catalog-fixture", skills: ["./skills"],
-      mcp: { servers: { main: { transport: "stdio", command: "catalog-must-not-spawn", toolLoading: "eager" } } } }));
+      mcp: { servers: { main: { transport: "stdio", command: "catalog-must-not-spawn" } } } }));
     writeFileSync(join(skillDir, "SKILL.md"), "---\nname: catalog-fixture\ndescription: Catalog fixture\n---\n");
     writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ plugins: { entries: { "catalog-fixture": { enabled: true } } } }));
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });

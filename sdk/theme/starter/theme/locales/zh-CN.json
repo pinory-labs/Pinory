@@ -1,0 +1,15 @@
+{
+  "name": "我的工作台",
+  "applications": "应用",
+  "auxiliary": "工具",
+  "close": "关闭",
+  "conversations": "对话",
+  "directory": "项目",
+  "hide-right-panel": "隐藏辅助栏",
+  "open-settings-nav": "打开设置导航",
+  "project-conversations": "项目和会话",
+  "scrollable-pins": "常用和运行中的应用",
+  "settings": "设置",
+  "show-right-panel": "显示辅助栏",
+  "web-app-navigation": "工作台"
+}

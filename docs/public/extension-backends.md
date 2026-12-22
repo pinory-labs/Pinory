@@ -87,7 +87,36 @@ Bind to `127.0.0.1` with `PINORY_PORT=0`. Let the OS allocate the port, then pri
 
 Append the API name and route to the view's `context.pinory.httpBaseUrl`. For example, `fetch(context.pinory.httpBaseUrl + "business/calculate", options)` sends `/calculate` to the business server. Use `fetch` for raw HTTP, including binary data and streams; `client.request()` expects its own result/NDJSON contract. A process must handle HTTP/1.1 chunked bodies, including requests without `Content-Length`. Host login cookies and bearer credentials are not forwarded to the business process.
 
-A process may accept WebSocket upgrades on the same port. Construct a URL under `httpBaseUrl` and change its protocol from `https:` to `wss:` or `http:` to `ws:`. A Node module instead declares its upgrade export with `websocket`. On reconnect, read current business state before attempting further writes.
+### Hosted UI address and transport rules
+
+The UI bridge supplies `context.pinory.httpBaseUrl` for the current App view. Treat it as the only authority for the business route's host, path and public transport. A view is commonly rendered in a sandboxed `srcdoc`; its `location`, `location.host` and `location.protocol` do not describe the public Pinory address. Do not derive a business URL from them, and do not hard-code a public host, port or scheme.
+
+Build every business URL from that base:
+
+```js
+const businessUrl = new URL("business/calculate", context.pinory.httpBaseUrl);
+const response = await fetch(businessUrl, options);
+
+function businessWebSocketUrl(httpBaseUrl, path) {
+  const url = new URL(path, httpBaseUrl);
+  if (url.protocol === "https:") url.protocol = "wss:";
+  else if (url.protocol === "http:") url.protocol = "ws:";
+  else throw new Error("The business base must use HTTP or HTTPS");
+  return url;
+}
+
+const socket = new WebSocket(
+  businessWebSocketUrl(context.pinory.httpBaseUrl, "business/events/ws")
+);
+```
+
+This rule applies to WebSocket, Server-Sent Events, streaming fetches and any other browser connection to an App backend. The backend still listens on the host-assigned local port; the browser uses the host route under `httpBaseUrl`, never the process port directly. If a live connection is optional, its failure must leave the page usable and must not prevent the initial render. Reconnect by reading authoritative business state first; do not replay a write whose result is unknown.
+
+When testing an App, exercise the same built page in an HTTPS hosted view and an HTTP local view. A page that only works when opened as a standalone file or by reading `location.protocol` is not Pinory-compatible.
+
+A standalone `connection: "page"` view that deliberately has no UI bridge has no business backend contract. It must either remain self-contained or change to a connected App view before using `httpBaseUrl`.
+
+A process may accept WebSocket upgrades on the same port. Construct the URL under `httpBaseUrl` as above. A Node module instead declares its upgrade export with `websocket`. On reconnect, read current business state before attempting further writes.
 
 ## Transfer project files
 

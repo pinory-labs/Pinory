@@ -163,7 +163,7 @@ test("failed saves retain drafts and switching projects discards stale responses
   await assert.rejects(settings.save("current-project"), /已修改/);
   assert.equal(settings.dirty, true);
   assert.equal(settings.state.files.find(file => file.kind === "agents" && file.scope === "project")?.content, "keep draft");
-  await assert.rejects(settings.save("wrong-project"), /读取/);
+  await assert.rejects(settings.save("wrong-project"), /Wait for the rules/);
 });
 
 test("duplicate saves share one request while edits made during saving remain unsaved", async () => {

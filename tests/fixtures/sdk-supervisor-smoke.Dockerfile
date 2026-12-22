@@ -1,6 +1,6 @@
 FROM docker.m.daocloud.io/library/node:22-bookworm-slim
 
-LABEL io.pinory.supervisor="5"
+LABEL io.pinory.supervisor="6"
 WORKDIR /pinory
 
 # The SDK's own MCP server dependency belongs to the Runner image; the test

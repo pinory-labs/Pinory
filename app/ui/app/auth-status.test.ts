@@ -56,7 +56,7 @@ test("a stalled first request is aborted before a successful retry", async t => 
 
 test("persistent timeouts stop after two attempts without granting access", async t => {
   const request = t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => pendingUntilAborted(init));
-  await assert.rejects(readAuthStatus({ timeoutMs: 5 }), /连接服务器超时/);
+  await assert.rejects(readAuthStatus({ timeoutMs: 5 }), /timed out/);
   assert.equal(request.mock.callCount(), 2);
 });
 
@@ -76,11 +76,11 @@ test("a forbidden response is not retried or treated as a login", async t => {
 
 test("an incomplete status cannot authorize the workspace", async t => {
   const request = t.mock.method(globalThis, "fetch", async () => Response.json({ authenticated: true }));
-  await assert.rejects(readAuthStatus(), /无效的认证状态/);
+  await assert.rejects(readAuthStatus(), /invalid sign-in status/);
   assert.equal(request.mock.callCount(), 1);
 });
 
 test("a signed-in flag alone cannot authorize recovery for a user or session", async t => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ ...authenticated, session: undefined }));
-  await assert.rejects(readAuthStatus(), /无效的认证状态/);
+  await assert.rejects(readAuthStatus(), /invalid sign-in status/);
 });

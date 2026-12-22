@@ -10,15 +10,15 @@ test("Linux native filesystems use the extension's own data directory", () => {
 
 test("mapped and network filesystems use private Linux storage", () => {
   for (const filesystemType of [0x01021997, 0x6969, 0xff534d42, 0xfe534d42, 0x65735546, 0x786f4256, 0x53464846]) {
-    assert.equal(extensionDependencyStorage("/work/project", { platform: "linux", statfs: () => filesystemType }), "private-linux-volume");
+    assert.equal(extensionDependencyStorage("/work/project", { platform: "linux", statfs: () => filesystemType }), "linux-image");
   }
 });
 
 test("non-Linux hosts use Linux storage for container package installation", () => {
   for (const platform of ["win32", "darwin"] as const)
-    assert.equal(extensionDependencyStorage("F:\\work\\project", { platform }), "private-linux-volume");
+    assert.equal(extensionDependencyStorage("F:\\work\\project", { platform }), "linux-image");
 });
 
 test("an uninspectable Linux project filesystem is treated conservatively", () => {
-  assert.equal(extensionDependencyStorage("/work/project", { platform: "linux", statfs: () => { throw new Error("statfs failed"); } }), "private-linux-volume");
+  assert.equal(extensionDependencyStorage("/work/project", { platform: "linux", statfs: () => { throw new Error("statfs failed"); } }), "linux-image");
 });

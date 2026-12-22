@@ -12,7 +12,9 @@ import type { PackageOperation, PackagePreview } from '../../../resources/extens
 import { agentDir, resourceSkillsDir } from '../paths.ts';
 import { workspaceThemeName, workspaceThemeZipLimit } from '../../../resources/extension-runtime/workspace-theme.ts';
 import { readWorkspaceThemeArchive } from '../../../resources/extension-runtime/workspace-theme-archive.ts';
-import { workspacePresentationFor } from '../control-plane/workspace-presentation.ts';
+import { resolveWorkspaceThemeAccess, workspacePresentationForProject } from '../control-plane/workspace-presentation.ts';
+import { controlPlane } from '../control-plane/index.ts';
+import { readProjectSecuritySettings } from '../project-store.ts';
 import { extensionInstallations } from '../extension-installations.ts';
 import { readAppManifest } from '../apps/manifest.ts';
 import { compileDisplayCatalog } from '../extension-display-catalog.ts';
@@ -35,14 +37,16 @@ import { uploadRelease } from './release-upload.ts';
 import { deliverySummary } from '../../../resources/extension-runtime/linux-release.ts';
 
 type SourceRef = Pick<PublishableSource, 'kind' | 'scope' | 'workspaceThemeKey'> & { extensionId: string };
-function workspaceLibrary() {
-  const userId = currentRequestIdentity()?.userId;
-  return userId ? workspacePresentationFor({ userId, deviceId: '' }) : undefined;
+function workspaceLibrary(projectDir: string) {
+  const identity = currentRequestIdentity();
+  if (!identity?.userId) return;
+  const access = resolveWorkspaceThemeAccess(controlPlane().identity.managed, identity, readProjectSecuritySettings(projectDir).executionMode);
+  return workspacePresentationForProject({ userId: identity.userId, deviceId: `publish:${projectDir}` }, projectDir, access);
 }
 function installed(projectDir: string, ref?: SourceRef): PublishableSource[] {
   if (ref?.kind === 'theme') {
-    if (ref.scope !== 'workspace' || !/^[a-f0-9]{64}$/.test(ref.workspaceThemeKey ?? '')) return [];
-    const entry = workspaceLibrary()?.readTheme(ref.workspaceThemeKey!);
+    if (ref.scope !== 'workspace' || !/^(?:global|project)\/[a-z][a-z0-9-]{0,47}$/.test(ref.workspaceThemeKey ?? '')) return [];
+    const entry = workspaceLibrary(projectDir)?.readTheme(ref.workspaceThemeKey!);
     return entry?.theme.id === ref.extensionId ? [workspaceSource(entry)] : [];
   }
   const items: PublishableSource[] = [];
@@ -81,7 +85,7 @@ function installed(projectDir: string, ref?: SourceRef): PublishableSource[] {
       items.push({ kind: 'skill', id: item.name, name: metadata.name ?? item.name, scope, path, description: metadata.description });
     }
   }
-  return ref ? items : [...items, ...workspaceSources()];
+  return ref ? items : [...items, ...workspaceSources(projectDir)];
 }
 function workspaceSource({ theme, key, version }: InstalledWorkspaceTheme): PublishableSource {
   return {
@@ -89,8 +93,8 @@ function workspaceSource({ theme, key, version }: InstalledWorkspaceTheme): Publ
     workspaceThemeKey: key, version,
   };
 }
-function workspaceSources(): PublishableSource[] {
-  return (workspaceLibrary()?.listThemes() ?? []).flatMap(entry => entry.theme ? [workspaceSource(entry)] : []);
+function workspaceSources(projectDir: string): PublishableSource[] {
+  return (workspaceLibrary(projectDir)?.listThemes() ?? []).flatMap(entry => entry.theme ? [workspaceSource(entry)] : []);
 }
 function previousPublication(path: string) {
   const file = join(path, 'pinory-package.json');
@@ -149,7 +153,7 @@ async function preparePublication(project: string, input: Extract<PackageOperati
     delivery = deliverySummary(packed.coverage, packed.expandedBytes, packed.dependencyBytes);
     files = packed.files;
   } else {
-    const theme = workspaceThemeKey && workspaceLibrary()?.exportTheme(workspaceThemeKey);
+    const theme = workspaceThemeKey && workspaceLibrary(project)?.exportTheme(workspaceThemeKey);
     if (!theme) throw new Error('主题已移除或资源已损坏，请重新安装');
     const zip = writeWorkspaceThemeZip(theme, manifest);
     digest = themeDigest(theme);
@@ -182,7 +186,7 @@ export async function manageServicePackage(projectDir: string, operation: Packag
     input = { ...operation, contents: operation.contents ?? 'light' };
   } else input = operation;
   if (input.action === 'installed') return { items: installed(projectDir).map(({ id, name, kind, scope, version, workspaceThemeKey, path }) => {
-    const origin = workspaceThemeKey ? workspaceLibrary()?.themeOrigin(workspaceThemeKey)
+    const origin = workspaceThemeKey ? workspaceLibrary(projectDir)?.themeOrigin(workspaceThemeKey)
       : scope === 'project' ? readResourceOrigin(path) : undefined;
     return { id, name, kind, scope, version, workspaceThemeKey,
       origin: origin && { marketUrl: origin.marketUrl, packageId: origin.packageId } };
@@ -202,7 +206,7 @@ export async function manageServicePackage(projectDir: string, operation: Packag
   }
   if (input.action === 'preview') {
     const source = publicationSource(projectDir, input);
-    const themeFiles = source.workspaceThemeKey ? workspaceLibrary()?.themeFiles(source.workspaceThemeKey) : undefined;
+    const themeFiles = source.workspaceThemeKey ? workspaceLibrary(projectDir)?.themeFiles(source.workspaceThemeKey) : undefined;
     if (source.workspaceThemeKey && !themeFiles) throw new Error('主题已移除，请重新选择');
     const inventory = themeFiles ? undefined : await inspectPackageFiles(source.path, input.signal, input.contents);
     const preview = themeFiles ? { entries: themeFiles, files: themeFiles.length,
@@ -281,7 +285,7 @@ export async function manageServicePackage(projectDir: string, operation: Packag
       if (manifest.kind === 'theme') {
         const theme = await readWorkspaceThemeArchive(archive, manifest, signal);
         if (JSON.stringify(theme.manifest) !== JSON.stringify(manifest)) throw new Error('安装包清单与商城签名不一致');
-        const library = workspaceLibrary();
+        const library = workspaceLibrary(projectDir);
         if (!library) throw new Error('请登录 Pinory 后安装工作区主题');
         const installed = library.installTheme(theme, manifest.version, {
           marketId: market.id, marketUrl: market.url, packageId: input.packageId, publisherId: detail.publisher_slug,
@@ -314,7 +318,7 @@ export async function manageServicePackage(projectDir: string, operation: Packag
     if ((source.kind === 'app' || source.kind === 'plugin') && source.version !== input.version) throw new Error('发布版本必须与扩展清单版本一致，请先更新成品版本');
     const icon = await publicationIcon(source);
     const inventory = plan && !source.workspaceThemeKey ? await inspectPackageFiles(source.path, signal, input.contents) : undefined;
-    const theme = source.workspaceThemeKey ? workspaceLibrary()?.exportTheme(source.workspaceThemeKey) : undefined;
+    const theme = source.workspaceThemeKey ? workspaceLibrary(projectDir)?.exportTheme(source.workspaceThemeKey) : undefined;
     if (source.workspaceThemeKey && !theme) throw new Error('主题已移除或资源已损坏，请重新安装');
     const checkDigest = (actual: string | undefined) => {
       if (plan && plan.digest !== actual) throw new Error('Package contents changed. Run store.publish_preview again.');

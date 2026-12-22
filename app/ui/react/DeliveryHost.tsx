@@ -2,7 +2,7 @@ import { useEffect,useRef,useState } from "react";
 import { ArrowUp, LayoutGrid, LogOut, RefreshCw, X } from "lucide-react";
 import type { AppConnection } from "../../shared/apps";
 import type { AuthStatus } from "../../shared/identity";
-import { useInterfaceLanguage } from "../app/interface-language";
+import { useUiText } from "../app/interface-messages";
 import { ReactAppHost } from "./ReactAppHost";
 import { useManagedBrand } from "./managed-brand";
 import "./delivery.css";
@@ -21,8 +21,7 @@ async function request(path:string,body?:unknown,token?:string,signal?:AbortSign
 }
 const dispose=(connection:AppConnection)=>void request("apps/close",{},connection.token).catch(()=>{});
 export default function DeliveryHost({status}:{status:AuthStatus}){
-  const zh=useInterfaceLanguage().startsWith("zh");
-  const tr=(en:string,cn:string)=>zh?cn:en;
+  const tr=useUiText();
   const brand=useManagedBrand(status);
   const [choices,setChoices]=useState<Choice[]>(),[active,setActive]=useState<Active>();
   const [busy,setBusy]=useState(false),[error,fail]=useState(""),[menu,setMenu]=useState(false);
@@ -31,9 +30,9 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
   const work=useRef<string|undefined>(undefined),current=useRef<Active|undefined>(undefined);
   const opening=useRef(0);
   const errors:Record<string,string>={
-    missing:tr("App not installed","应用未安装"),disabled:tr("App disabled","应用已停用"),
-    source:tr("Installation source changed","安装来源已变更"),project:tr("Project unavailable","项目不可用"),
-    expired:tr("Access expired","应用或项目授权已到期"),incompatible:tr("App unavailable or incompatible","应用不可用或版本不兼容"),
+    missing:tr("deliveryNotInstalled"),disabled:tr("deliveryDisabled"),
+    source:tr("deliverySourceChanged"),project:tr("deliveryProjectUnavailable"),
+    expired:tr("deliveryExpired"),incompatible:tr("deliveryUnavailable"),
   };
   function leave(){
     opening.current++;setBusy(false);
@@ -41,7 +40,7 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
     current.current=undefined;work.current=undefined;
     setActive(undefined);showChat(false);setPending(false);turns([]);compose("");showDetails(false);setMenu(false);setDirty(false);
   }
-  const canLeave=()=>!dirty||confirm(tr("Discard unsaved changes?","放弃未保存的修改？"));
+  const canLeave=()=>!dirty||confirm(tr("deliveryDiscardChanges"));
   async function logout(){
     if(!canLeave())return;
     leave();
@@ -99,19 +98,19 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
   }
   if(!active)return <main className="delivery-directory">
     <header><div>{brand?.logo&&<img src={brand.logo} alt=""/>}<strong>{brand?.name??"Pinory"}</strong></div>
-      <button onClick={()=>void logout()}><LogOut size={16}/>{tr("Sign out","退出登录")}</button></header>
+      <button onClick={()=>void logout()}><LogOut size={16}/>{tr("signOut")}</button></header>
     <section>
-      <h1>{busy||(!choices&&!error)?tr("Opening…","正在打开…"):choices?.length===1?choices[0]!.label:tr("Choose an app","选择应用")}</h1>
-      {choices?.length===0&&<p role="alert">{tr("No apps available. Contact your administrator.","暂无可用应用，请联系管理员。")}</p>}
+      <h1>{busy||(!choices&&!error)?tr("openingApp"):choices?.length===1?choices[0]!.label:tr("chooseApp")}</h1>
+      {choices?.length===0&&<p role="alert">{tr("deliveryEmpty")}</p>}
       {error&&<p role="alert">{error}</p>}
       <div className="delivery-choices">{choices?.map(item=><button key={item.projectId+":"+item.key}
         disabled={busy||!!item.error} onClick={()=>void open(item)}>
         {item.icon?<img alt="" width="56" height="56" src={item.icon}/>:<LayoutGrid size={36}/>}
         <strong>{item.label}</strong>
-        {item.error&&<span>{errors[item.error]}</span>}
+        {item.error&&<span>{errors[item.error]??tr("deliveryUnavailable")}</span>}
       </button>)}</div>
-      {(error||choices?.some(item=>item.error)||choices?.length===0)&&<button onClick={()=>location.reload()}><RefreshCw size={16}/>{tr("Retry","重试")}</button>}
-      {brand?.help&&<a href={brand.help} rel="noreferrer" target="_blank">{tr("Help","帮助")}</a>}
+      {(error||choices?.some(item=>item.error)||choices?.length===0)&&<button onClick={()=>location.reload()}><RefreshCw size={16}/>{tr("retryLabel")}</button>}
+      {brand?.help&&<a href={brand.help} rel="noreferrer" target="_blank">{tr("deliveryHelp")}</a>}
     </section>
   </main>;
   const {item,connection}=active;
@@ -121,7 +120,7 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
       <ReactAppHost connection={connection} projectId={item.projectId} projectPath="" displayName={item.label}
         exclusive active mobileImmersive agentPanel={item.agent} platform={matchMedia("(max-width: 760px)").matches?"mobile":"desktop"}
         runtime={connection.definition.runtime} presentation={connection.definition.presentation} menuOpen={menu}
-        delivery={{switchText:tr("Switch apps","切换应用"),signOutText:tr("Sign out","退出登录"),signOut:()=>void logout(),
+        delivery={{switchText:tr("deliverySwitchApps"),signOutText:tr("signOut"),signOut:()=>void logout(),
           switchApps:choices&&choices.length>1?()=>{if(canLeave()){leave();fail("");}}:undefined}}
         onConnectionRecovered={(_,next)=>{current.current={item,connection:next};setActive(current.current);}}
         onInvalidated={reason=>{leave();fail(reason);}} onMenuOpen={setMenu} onAgentWork={progress}
@@ -130,14 +129,14 @@ export default function DeliveryHost({status}:{status:AuthStatus}){
         onRequestDisplayMode={async()=>"fullscreen"}/>
     </section>
     {chat&&item.agent&&<aside className="delivery-chat">
-      <header><strong>Agent</strong><button onClick={()=>showChat(false)} title={tr("Close","关闭")}><X size={18}/></button></header>
+      <header><strong>{tr("agent")}</strong><button onClick={()=>showChat(false)} title={tr("closeAction")}><X size={18}/></button></header>
       <div aria-live="polite">{history.map((row,i)=><section key={i}><strong>{row.question}</strong><p>{row.answer||"…"}</p></section>)}
         {error&&<p role="alert">{error}</p>}</div>
       <form onSubmit={e=>{e.preventDefault();void send();}}><textarea value={draft} onChange={e=>compose(e.target.value)}
-        aria-label={tr("Message","消息")} maxLength={32000}/><button disabled={pending||!draft.trim()} title={tr("Send","发送")}><ArrowUp size={18}/></button></form>
+        aria-label={tr("message")} maxLength={32000}/><button disabled={pending||!draft.trim()} title={tr("send")}><ArrowUp size={18}/></button></form>
     </aside>}
     {details&&<div className="dialog-backdrop"><section className="dialog" role="dialog" aria-modal="true"><header className="dialog-header">
-      <strong>{item.label} · {connection.definition.packageVersion}</strong><button onClick={()=>showDetails(false)} title={tr("Close","关闭")}><X size={18}/></button>
+      <strong>{item.label} · {connection.definition.packageVersion}</strong><button onClick={()=>showDetails(false)} title={tr("closeAction")}><X size={18}/></button>
     </header></section></div>}
   </main>;
 }

@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { dirname, join, resolve, relative, isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright";
-import { ownerClient, provisionProjects } from "./control-plane.mjs";
+import { ownerClient, provisionProjects, saveVerificationLanguage } from "./control-plane.mjs";
 import { verificationTemp, verificationBrowserExecutable } from "./context.mjs";
 import { verificationRelease } from "./release.mjs";
 
@@ -58,7 +58,9 @@ const upstream = createServer(async (request, response) => {
     }
   } else if (number === 1) {
     chunk({ role: "assistant", content: "PROCESS-BEFORE" });
-    chunk({ reasoning_content: "PROCESS-PLANNING" });
+    chunk({ reasoning_content: "PROCESS-PLAN" });
+    await new Promise(done => gates.push(done));
+    chunk({ reasoning_content: "NING" });
     await new Promise(done => gates.push(done));
     chunk({ tool_calls: [{ index: 0, id: "read-check", type: "function", function: { name: "read", arguments: JSON.stringify({ path: "check.txt" }) } }] });
     chunk({}, "tool_calls");
@@ -89,17 +91,21 @@ try {
   const deadline = Date.now() + 30000;
   for (;;) { try { if ((await (await fetch(origin + "/api/auth/status")).json()).required) break; } catch {} assert.ok(Date.now() < deadline && child.exitCode === null, logs); await delay(50); }
   const request = await ownerClient(origin);
+  await saveVerificationLanguage(origin, request, "zh-CN");
   for (const [path, body] of [
-    ["/api/models-config/provider", { projectId: "process-project", scope: "project", name: "fixture", displayName: "Fixture", api: "openai-completions", baseUrl: `http://127.0.0.1:${upstream.address().port}/v1`, apiKey: "fixture", models: [{ id: "fixture", api: "openai-completions", reasoning: true, input: ["text"], contextWindow: 64000, maxTokens: 4000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] }],
+    ["/api/models-config/provider", { projectId: "process-project", scope: "project", switchScope: true, name: "fixture", displayName: "Fixture", api: "openai-completions", baseUrl: `http://127.0.0.1:${upstream.address().port}/v1`, apiKey: "fixture", models: [{ id: "fixture", api: "openai-completions", reasoning: true, input: ["text"], contextWindow: 64000, maxTokens: 4000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] }],
     ["/api/models-config/capabilities", { projectId: "process-project", scope: "project", defaultChatModel: { provider: "fixture", modelId: "fixture" }, capabilityModels: {} }]
   ]) { const response = await request(origin + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); assert.equal(response.status, 200, await response.text()); }
   browser = await chromium.launch({ headless: true, executablePath: verificationBrowserExecutable() });
   page = await browser.newPage({ viewport: { width: 1200, height: 900 } }); await request.addBrowserSession(page.context());
   page.on("pageerror", error => errors.push(error.message));
-  await page.addInitScript(() => localStorage.setItem("pinory.activeProjectId", "process-project"));
+  await page.addInitScript(() => {
+    localStorage.setItem("pinory.activeProjectId", "process-project");
+  });
   await page.goto(origin); await page.locator(".new-button").click();
   await page.locator(".composer-footer").filter({ hasText: "fixture" }).waitFor();
-  await page.locator("textarea").fill("Read check.txt, then confirm completion."); await page.locator("textarea").press("Enter");
+  const draft = page.locator(".composer-body textarea");
+  await draft.fill("Read check.txt, then confirm completion."); await draft.press("Enter");
   if (cooperation) {
     const row = page.locator('.collaboration-activity .tool-activity-row');
     await row.waitFor();
@@ -195,17 +201,24 @@ try {
   } else {
   await page.locator(".streaming-message").filter({ hasText: "PROCESS-BEFORE" }).waitFor();
   const process = page.locator(".assistant-process-row");
-  await page.getByText("PROCESS-PLANNING", { exact: false }).waitFor();
+  const liveThought = page.locator(".thinking-block.active .thinking-content pre");
+  await liveThought.getByText("PROCESS-PLAN", { exact: true }).waitFor();
+  assert.equal(await liveThought.innerText(), "PROCESS-PLAN", "the first reasoning fragment is visible while the model request is still open");
   if (manualProcess) {
     await process.click(); await process.click();
     assert.equal(await process.getAttribute("aria-expanded"), "true");
   }
   gates.shift()();
+  await liveThought.getByText("PROCESS-PLANNING", { exact: true }).waitFor();
+  assert.equal(await process.getAttribute("aria-expanded"), "true", "reasoning stays visible while the model is still producing it");
+  const toolDeadline = Date.now() + 10000;
+  while (!gates.length) { assert.ok(Date.now() < toolDeadline, "read completes and the next model request starts"); await delay(10); }
+  gates.shift()();
   await page.waitForFunction(expected => document.querySelector(".assistant-process-row")?.getAttribute("aria-expanded") === String(expected), manualProcess);
   if (manualProcess) await page.getByText("读取文件", { exact: true }).waitFor();
   assert.equal(await process.getAttribute("aria-expanded"), String(manualProcess), "new tool entries respect the manual choice; automatic previews still collapse");
-  const toolDeadline = Date.now() + 10000;
-  while (!gates.length) { assert.ok(Date.now() < toolDeadline, "read completes and the next model request starts"); await delay(10); }
+  const checkDeadline = Date.now() + 10000;
+  while (!gates.length) { assert.ok(Date.now() < checkDeadline, "the next model request starts"); await delay(10); }
   gates.shift()();
   await page.locator(".streaming-message").filter({ hasText: "PROCESS-CHECKING" }).waitFor();
   const capture = async name => {

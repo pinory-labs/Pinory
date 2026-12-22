@@ -32,3 +32,11 @@ export async function ownerClient(origin, rawFetch = globalThis.fetch, setupCode
   };
   return authenticated;
 }
+
+export async function saveVerificationLanguage(origin, authenticatedFetch, preference = "zh-CN") {
+  const response = await authenticatedFetch(origin + "/api/interface-preference", {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ scope: "global", preference }),
+  });
+  if (!response.ok) throw new Error(`Setting verification language failed: ${response.status} ${await response.text()}`);
+}

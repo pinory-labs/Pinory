@@ -2,6 +2,31 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ConversationEventsController } from "./conversation-events-controller.ts";
 
+test("only a reconnect with the original partial resumes from its cursor", () => {
+  const view = { key: "p:a:s", sessionId: "s", revision: 1, blank: false, streaming: true };
+  const requests: unknown[] = [];
+  const controller = new ConversationEventsController({
+    view: () => view, url: (_, seq, id) => { requests.push([seq, id]); return ""; },
+    message() {}, disconnected() {}, received() {}, opened() {}, sourceChanged() {},
+    createSource: () => ({ readyState: 1, close() {}, addEventListener() {} }) as unknown as EventSource
+  });
+  controller.connect("s");
+  controller.accept(view.key, { type: "connected", eventStreamId: "host" });
+  controller.accept(view.key, { eventSeq: 12 });
+  controller.beginTurn(view.key, "live");
+  const unchanged = controller.checkpoint(view.key);
+  controller.connect("s", true);
+  assert.equal(unchanged(), true);
+  controller.disconnect();
+  view.revision++;
+  assert.equal(unchanged(), false);
+  controller.connect("s");
+  assert.deepEqual(requests, [[0, undefined], [12, "host"], [0, undefined]]);
+  assert.equal(controller.lifecycle(view.key), undefined);
+  assert.equal(controller.accept(view.key, { eventSeq: 12 }), true, "the snapshot can repeat the last seen sequence");
+  controller.dispose();
+});
+
 test("connections deduplicate and old project/Agent/session events cannot publish after a switch", () => {
   let view = { key: "project:a:first", sessionId: "first", revision: 1, blank: false, streaming: true };
   const sources: Array<{ onopen?: () => void; onmessage?: (event: MessageEvent) => void; error?: () => void; closed: number }> = [];

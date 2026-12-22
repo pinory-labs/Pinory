@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { agentDir } from "./paths.ts";
 import { pathKey } from "./path-utils.ts";
+import { AppPreparationView } from "./extension-preparation-events.ts";
 import { createExtensionServiceWorker, type ExtensionServiceWorker } from "./extension-worker-host.ts";
 import { beginExtensionDiagnostic, extensionRevision } from "./extension-diagnostics.ts";
 import { captureSecurityContext, type SecurityExecutionContext } from "./security/context.ts";
@@ -355,6 +356,8 @@ async function prepare(operation: ModuleOperation, url: string, streaming: boole
     await waitForExtensionReload(operation.packagePath, operation.context.signal);
   await waitForPolicyTransition(operation.projectDir, operation.packagePath, operation.context.signal);
   operation.context.signal?.throwIfAborted();
+  if (operation.extensionKind === "app" && operation.context.appConnectionId)
+    AppPreparationView.assertCanPrepare(operation.projectDir, operation.extensionId, operation.context.appConnectionId, operation.backend ? operation.apiId : undefined);
   const slot = runtime(operation, passive);
   const resource = findExtensionResource({cwd:operation.projectDir,agentDir,kind:operation.extensionKind,id:operation.extensionId});
   const constraints = resolveExecutionContext({projectDir:operation.projectDir,extensionId:operation.extensionId,extensionKind:operation.extensionKind,

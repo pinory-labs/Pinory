@@ -91,12 +91,13 @@ except (OSError, ValueError, IndexError):
 
 export const workspaceCheckpointMethod = "bot.checkpointFiles";
 
-/** Only the small checkpoint frame is inspected. All other input, including
+/** Only small host control frames are inspected. All other input, including
  * large attachments, streams through without being buffered or parsed. */
-export function overlayCheckpointInput(task: string, python: string, script: string, method: string, trees: readonly string[]) {
+export function overlayCheckpointInput(task: string, python: string, script: string, method: string, trees: readonly string[],
+  activation?: { task: string; load: (grant: { root: string; nodeUpdating: boolean; pythonUpdating: boolean }) => unknown }) {
   const { Transform } = require("node:stream") as typeof import("node:stream");
   const { execFile } = require("node:child_process") as typeof import("node:child_process");
-  const limit = 128;
+  const limit = activation ? 512 : 128;
   let prefix = Buffer.alloc(0), passthrough = false;
   const probe = (tree: string) => new Promise<WorkspaceChanges | undefined>(resolve => {
     execFile(python, ["-I", "-c", script, task, tree], { timeout: 2500, maxBuffer: 512 * 1024 }, (error, stdout) => {
@@ -126,9 +127,19 @@ export function overlayCheckpointInput(task: string, python: string, script: str
           prefix = Buffer.alloc(0);
           const text = line.toString("utf8");
           let request;
-          if (text.includes(method)) {
+          if (text.includes(method) || activation && text.includes("botDependency")) {
             try { request = JSON.parse(text); }
             catch { /* The worker retains responsibility for its protocol. */ }
+          }
+          // The host issues this task-scoped response only after retaining the package.
+          if (activation && request?.kind === "response" && request.value?.botDependency === activation.task) {
+            try { request.value = activation.load(request.value); }
+            catch (error) {
+              process.stderr.write(String(error) + "\n");
+              request = { kind: "response", id: request.id, error: { message: "Bot dependency unavailable" } };
+            }
+            transform.push(JSON.stringify(request) + "\n");
+            continue;
           }
           const tree = request?.params?.tree;
           if (request?.kind !== "request" || request.method !== method || !trees.includes(tree) ||

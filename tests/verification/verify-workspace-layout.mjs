@@ -183,7 +183,7 @@ try {
       const dialog = page.locator(selector);
       await dialog.waitFor();
       await page.screenshot({ path: resolve(reportDir, `dialog-${name}-${width}-${theme}.png`) });
-      assert.ok(!await dialog.locator('.settings-page-header').innerText().then(text => text.includes('??')), 'Dialog titles must be readable');
+      assert.equal(await dialog.getAttribute('aria-label'), name, 'Settings regions identify their category');
       const layout = await box(dialog); fits(layout, width, height);
       const footer = await box(dialog.locator('.settings-page-footer')); fits(footer, width, height);
       if (name !== '权限') {

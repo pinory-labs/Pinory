@@ -1,0 +1,136 @@
+{
+  "format": "pinory-workspace-theme",
+  "schemaVersion": 4,
+  "id": "standard",
+  "name": {
+    "$text": "theme-standard"
+  },
+  "localization": {
+    "defaultLanguage": "en"
+  },
+  "palettes": [
+    {
+      "id": "porcelain",
+      "name": {
+        "$text": "palette-porcelain"
+      },
+      "mode": "light",
+      "colors": {
+        "surface": "#fbf8fe",
+        "surfaceSoft": "#f2ebfa",
+        "canvas": "#f6f0fb",
+        "hover": "#ece2f6",
+        "border": "#e1d5eb",
+        "text": "#2a2038",
+        "textMuted": "#665772",
+        "accent": "#6856d9",
+        "accentStrong": "#4b39a6",
+        "accentSoft": "#eee9ff",
+        "accentText": "#4b39a6",
+        "sidebarSurface": "#eee5f6",
+        "sidebarText": "#342544",
+        "sidebarTextMuted": "#665673",
+        "sidebarHover": "#e8dcf3",
+        "sidebarActive": "#e5d5f5",
+        "sidebarActiveText": "#4c2f7a"
+      }
+    },
+    {
+      "id": "graphite",
+      "name": {
+        "$text": "palette-graphite"
+      },
+      "mode": "dark",
+      "colors": {
+        "surface": "#231c2d",
+        "surfaceSoft": "#2f253b",
+        "canvas": "#271f33",
+        "hover": "#3b2e48",
+        "border": "#4e405c",
+        "text": "#f5eef9",
+        "textMuted": "#bcacc9",
+        "accent": "#bcb0ff",
+        "accentStrong": "#d6cdff",
+        "accentSoft": "#403461",
+        "accentText": "#e3d9ff",
+        "sidebarSurface": "#2c2238",
+        "sidebarText": "#f0e6f8",
+        "sidebarTextMuted": "#bba9c9",
+        "sidebarHover": "#392b46",
+        "sidebarActive": "#47335d",
+        "sidebarActiveText": "#e6d1ff"
+      }
+    },
+    {
+      "id": "morning",
+      "name": {
+        "$text": "palette-morning"
+      },
+      "mode": "light",
+      "colors": {
+        "surface": "#f7faff",
+        "surfaceSoft": "#edf3fc",
+        "canvas": "#eff4fc",
+        "hover": "#e4edfa",
+        "border": "#d8e3f2",
+        "text": "#202b43",
+        "textMuted": "#566782",
+        "accent": "#524ed1",
+        "accentStrong": "#3f3bb1",
+        "accentSoft": "#e8e9ff",
+        "accentText": "#37358f",
+        "sidebarSurface": "#e8effa",
+        "sidebarText": "#28354e",
+        "sidebarTextMuted": "#57708c",
+        "sidebarHover": "#dce9f9",
+        "sidebarActive": "#dbe2fd",
+        "sidebarActiveText": "#37358f"
+      }
+    },
+    {
+      "id": "berry",
+      "name": {
+        "$text": "palette-berry"
+      },
+      "mode": "dark",
+      "colors": {
+        "surface": "#2b1e33",
+        "surfaceSoft": "#392842",
+        "canvas": "#271a2f",
+        "hover": "#462e50",
+        "border": "#543d60",
+        "text": "#faedf7",
+        "textMuted": "#c9adc7",
+        "accent": "#e5a9ef",
+        "accentStrong": "#f3c6f9",
+        "accentSoft": "#51345a",
+        "accentText": "#f8d4ff",
+        "sidebarSurface": "#34243b",
+        "sidebarText": "#f6eaf5",
+        "sidebarTextMuted": "#cfb1ca",
+        "sidebarHover": "#422c4a",
+        "sidebarActive": "#503252",
+        "sidebarActiveText": "#f8d7f7"
+      }
+    }
+  ],
+  "customization": {
+    "backgroundColor": true
+  },
+  "wide": {
+    "density": "standard"
+  },
+  "narrow": {},
+  "previews": {
+    "wide": "assets/preview-wide.png",
+    "narrow": "assets/preview-narrow.png"
+  },
+  "frontend": {
+    "sdk": 1,
+    "navigation": ["apps"],
+    "state": ["panel-widths"],
+    "html": "index.html",
+    "script": "main.js",
+    "style": "main.css"
+  }
+}

@@ -46,6 +46,32 @@ test("Apps reject old and unspecified MCP versions and obsolete UI fields; plugi
   assert.throws(() => readAppManifest(path), /obsolete field/);
 });
 
+test("installed business adapters exclude broken tools from both the model and the MCP server", async () => {
+  const id = "adapter-inputs";
+  const tools = [
+    { name: "report_issue", path: "/report", inputSchema: { type: "object", required: ["title"], additionalProperties: false } },
+    { name: "missing", path: "/missing" },
+    { name: "lookup", path: "/lookup", inputSchema: { type: "object", properties: {} } }
+  ];
+  const { path } = install(id, {
+    serverApis: { business: { transport: "http", entry: "./api.mjs", handler: "handle" } },
+    mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", adapter: { api: "business", tools } } } }
+  });
+  writeFileSync(join(path, "api.mjs"), "throw new Error('listing tools must not execute business code')");
+  writeProjectRuntimeSettings(directory, { executionMode: "host-unrestricted", approvalMode: "off" });
+  const config = readAppManifest(path).mcp!.servers.main!;
+  assert.deepEqual(config.tools?.map(tool => tool.name), ["lookup"]);
+  assert.equal(config.tools, config.adapter!.tools);
+  const connection = await createMcpConnection(config, {}, { extensionKind: "app", extensionId: id, projectDir: directory });
+  try {
+    await connection.connect();
+    assert.deepEqual((await connection.listTools()).map(tool => tool.name), ["lookup"]);
+    const [view] = (await connection.readResource!({ uri: `ui://${id}/main.html` })).contents;
+    assert.ok(view && "text" in view);
+    assert.equal(view.text, "<html></html>");
+  } finally { await connection.close(); }
+});
+
 test("project revocation closes only that login's App view and active requests", () => {
   install("revoke-view");
   const open = (project: string, session: string) => withRequestIdentity({

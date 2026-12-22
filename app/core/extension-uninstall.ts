@@ -6,11 +6,8 @@ import { pathKey } from "./path-utils.ts";
 import { extensionInstallations } from "./extension-installations.ts";
 import { extensionDataPath } from "../../resources/extension-runtime/extension-data.ts";
 import { removeManagedResource } from "./extension-lifecycle-coordinator.ts";
-import { extensionDependencySlot, reserveExtensionDependencyChanges } from "./extension-dependency-lifecycle.ts";
-import { extensionDependencyStorage } from "./security/sandbox/filesystem-capabilities.ts";
-import { extensionDataStorageSource, extensionDependencyPath } from "./security/sandbox/extension-data-storage.ts";
-import { projectContainers } from "./security/sandbox/project-containers.ts";
-import { resolveContainerImage } from "./security/sandbox/docker.ts";
+import { reserveExtensionDependencyChanges } from "./extension-dependency-lifecycle.ts";
+import { dependencyStorage } from "./security/sandbox/dependency-storage.ts";
 import type { ExtensionUninstallPlan, UninstallResourceKind } from "../shared/extension-uninstall.ts";
 
 type UninstallContext = {
@@ -115,27 +112,17 @@ export async function uninstallExtension(options: UninstallContext & {
     : [options.projectDir];
   const exclusiveProjects = () => projects.filter(project => !hasOtherInstallation(options, project, plan.resourceId, false));
   const owningProjects = exclusiveProjects();
-  const dependencyPaths = owningProjects.map(project => extensionDependencyPath(project, plan.resourceId, plan.kind));
+  const stores = owningProjects.map(project => dependencyStorage(project, "container").extension(plan.resourceId, plan.kind));
+  const dependencyPaths = stores.map(store => store.path);
   const validateDependencies = () => {
     if (exclusiveProjects().length !== owningProjects.length ||
         owningProjects.some(project => hasOtherInstallation(options, project, plan.resourceId, false)))
       throw new ExtensionUninstallConflictError("扩展的依赖归属已变更，请重新卸载");
     for (let i = 0; i < owningProjects.length; i++) assertOwnedPath(owningProjects[i]!, dependencyPaths[i]!, true);
   };
-  const volumeProjects = owningProjects.filter(project => extensionDependencyStorage(project) === "private-linux-volume");
-  const volumeStore = extensionDataStorageSource(plan.resourceId, plan.kind);
-  const stores = [...dependencyPaths.map(path => extensionDependencySlot(path)),
-    ...volumeProjects.map(project => extensionDependencySlot(volumeStore, project))];
-  const cleanup = volumeProjects.length ? async () => {
-    const image = resolveContainerImage({});
-    if (!image) throw new Error("扩展已卸载；当前未配置隔离镜像，无法回收 Linux 依赖");
-    const results = await Promise.allSettled(volumeProjects.map(project => projectContainers.removeExtensionDependencies(project, plan.resourceId, plan.kind, image)));
-    const errors = results.flatMap(result => result.status === "rejected" ? [String(result.reason)] : []);
-    if (errors.length) throw new Error(errors.join("；"));
-  } : undefined;
+  const reserve = () => reserveExtensionDependencyChanges(stores.flatMap(store => store.removalSlots()));
   const transaction = await removeManagedResource({ projectDir: options.projectDir, kind: plan.kind, scope: plan.scope,
     resourceId: plan.resourceId, targetPath: plan.targetPath, dataPaths: [...dataPaths, ...dependencyPaths],
-    validate: () => { validate(); validateDependencies(); }, cleanup,
-    reserveRemoval: () => reserveExtensionDependencyChanges(stores) });
+    validate: () => { validate(); validateDependencies(); }, reserveRemoval: reserve });
   return { plan, transaction };
 }

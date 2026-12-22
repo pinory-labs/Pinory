@@ -183,7 +183,7 @@ test(`${reuseShared ? "Preinstalled" : "Authorized cold"} .NET SDK build and run
       const mcpId = "dotnet-stdio";
       const mcpPackage = installRuntimeProbe(project, mcpId, {
         transport: "stdio", protocolVersion: "2024-11-05", command: "dotnet", args: ["./Probe.dll", "--mcp"],
-        environment: { language: "dotnet", version: "10.0" }, toolLoading: "deferred",
+        environment: { language: "dotnet", version: "10.0" },
       });
       for (const name of ["Probe.dll", "Probe.runtimeconfig.json", "Probe.deps.json"])
         copyFileSync(join(probePackage, name), join(mcpPackage, name));

@@ -9,10 +9,11 @@ export { DEFAULT_SUPERVISOR_IMAGE } from "../runner-config.ts";
 import { RunnerUnavailableError, type SandboxAdapter, type SandboxStartContext } from "./types.ts";
 import { startManagedProcess, createProcessGroupControl, combineControls } from "./process.ts";
 import { containerInvocation, isContainerEngineUnavailable, resolveContainerEngine, pathInWsl, type ContainerEngine } from "./container-engine.ts";
-import { projectContainers, projectExtensionDataVolumeName, PROJECT_CONTAINER_READY_FILE } from "./project-containers.ts";
+import { projectContainers, PROJECT_CONTAINER_READY_FILE } from "./project-containers.ts";
 import { containerTaskSupervisor, containerTaskCleanup, supervisorControlRoot, supervisorSharedMemoryRoot } from "./task-supervisor.ts";
-import { extensionDataVolumeRoot, extensionDependencyTargetRoot } from "./extension-data-storage.ts";
-import { extensionDependencyStorage } from "./filesystem-capabilities.ts";
+import { dependencyImageSourceRoot, extensionDependencyTargetRoot } from "./extension-data-storage.ts";
+import { dependencyBuildRoot, imageInit } from "./dependency-images.ts";
+import { dependencyStorage } from "./dependency-storage.ts";
 import { ExecutionPathMapper } from "../../../../resources/extension-runtime/execution-paths.mjs";
 import { runtimeExecutableTarget, runtimeExecutablePath, runtimeVersions } from "../../../../resources/extension-runtime/runtime-manager.mjs";
 import { resolveRuntimeInstallation } from "../../../../resources/extension-runtime/runtime-environment.mjs";
@@ -23,13 +24,13 @@ import { createSupervisorPolicy, encodeSupervisorInput } from "./supervisor-poli
 import { invalidateWslEngine } from "./wsl-engine.ts";
 import { DockerNativeSources } from '../../system/docker-native-sources.ts';
 import { nativeSourceOwnerPath } from '../../system/native-source-view.ts';
-import { assertDetachedWorkspace, botContainerCpuCores, botContainerSourcePath, botSourceDependencyVolumeRoot, botWorkspaceRoot, botWorkspaceStagingTarget } from './task-workspace.ts';
+import { assertDetachedWorkspace, botContainerCpuCores, botContainerSourcePath, botWorkspaceRoot, botWorkspaceStagingTarget } from './task-workspace.ts';
 import { botRetainedFilesTarget } from '../../bots/storage-paths.ts';
 
 export const resolveContainerRuntime = resolveContainerEngine;
 /** Image contract required by the in-container Supervisor architecture. */
 export const SUPERVISOR_IMAGE_LABEL = "io.pinory.supervisor";
-export const SUPERVISOR_IMAGE_VERSION = "5";
+export const SUPERVISOR_IMAGE_VERSION = "6";
 // Chromium and other browser workloads use shared memory for renderer
 // processes. Docker's 64 MiB default can exhaust independently of the
 // container's overall memory budget. Increase the demand-allocated limit as a
@@ -203,14 +204,9 @@ export const dockerAdapter: SandboxAdapter = {
       policy.traceStartup = true;
       policy.env.PINORY_TRACE_BOT_STARTUP = "1";
     }
-    const sourceVolume = context.workspace
-      ? extensionDependencyStorage(context.workspace.sourceProject) === "private-linux-volume"
-        ? { project: context.workspace.sourceProject, target: botSourceDependencyVolumeRoot, readOnly: true }
-        : null
-      : undefined;
     const lease = await projectContainers.acquire(command.project, command.runtime, command.specification, context.signal,
       context.persistentService ? "service" : "task",
-      { dependencyVolume: sourceVolume, fixedResourceLimits: Boolean(context.workspace),sourceProject:context.workspace?.sourceProject });
+      { fixedResourceLimits: Boolean(context.workspace),sourceProject:context.workspace?.sourceProject });
     const task = randomUUID();
     const nativeSources = context.persistentService ? new DockerNativeSources({ engine: command.runtime, container: lease.name,
       node: containerNodeRuntime().target, image: image!, owner: task, hostPath: hostDockerSourceMapper(),
@@ -283,10 +279,11 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
   // assemble the work overlay. The Bot still runs as the ordinary task uid.
   const supervisorUser = request.workspace ? "0:0" : user;
   const rootSupervisor = supervisorUser.split(":", 1)[0] === "0";
-  // CHOWN lets the trusted init own the private volume parent before chmod;
-  // root without FOWNER cannot chmod a directory owned by another UID.
-  const args = ["--init", "--pull=never", "--read-only", "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=SYS_ADMIN", "--device=/dev/fuse",
-    ...(rootSupervisor ? ["--cap-add=NET_ADMIN", "--cap-add=SETPCAP"] : []),
+  const images = dependencyStorage(request.workspace?.sourceProject ?? workspaceRoot, "container").images;
+  const staging = images && !request.workspace;
+  const args = ["--init", "--pull=never", ...(staging ? [] : ["--read-only"]), "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=SYS_ADMIN", "--device=/dev/fuse",
+    ...(staging && !rootSupervisor ? ["--cap-add=DAC_OVERRIDE"] : []),
+    ...(images || rootSupervisor ? ["--cap-add=SETPCAP"] : []), ...(rootSupervisor ? ["--cap-add=NET_ADMIN"] : []),
     ...(rootSupervisor && request.workspace ? ["--cap-add=DAC_OVERRIDE", "--cap-add=FOWNER"] : []),
     ...(rootSupervisor && supervisorUser !== user ? ["--cap-add=SETUID", "--cap-add=SETGID"] : []),
     "--security-opt=no-new-privileges",
@@ -365,19 +362,31 @@ export function prepareContainerCommand(request: SandboxStartContext, cwd: strin
       && resolve(source.source, target.slice(parent.length + 1)) === resolve(mount.source));
     if (!redundant) args.push("--mount", "type=bind,source=" + dockerSource + ",target=" + target + (mount.readonly ? ",readonly" : ""));
   }
-  const privateDependencyVolume = !request.workspace && (extensionDependencyStorage(workspaceRoot) === "private-linux-volume"
-    || existsSync(runtimeDir) && extensionDependencyStorage(runtimeDir) === "private-linux-volume");
-  if (privateDependencyVolume)
-    args.push("--mount", `type=volume,source=${projectExtensionDataVolumeName(projectDir ?? workspaceRoot)},target=${extensionDataVolumeRoot}`);
-  // Init owns permissions once per start, before publishing readiness. Only
-  // the parent changes; extension subtrees and their files are never scanned.
-  // Every task still sees only its authorized subtree, with no init capability.
-  args.push("--entrypoint", "/bin/sh", image, "-ec", (privateDependencyVolume ? `chown 0:0 ${extensionDataVolumeRoot}; chmod 1777 ${extensionDataVolumeRoot}; ` : '')
-    // Root and non-root Supervisors can coexist, without either taking over
-    // the directory that holds their records and their private memory mounts.
-    + `mkdir -m 1777 ${supervisorControlRoot} ${supervisorSharedMemoryRoot}; `
-    + "mkdir -m 1777 /tmp/pinory-native-owners; mount --bind /tmp/pinory-native-owners /tmp/pinory-native-owners; mount --make-rshared /tmp/pinory-native-owners; "
-    + `touch ${PROJECT_CONTAINER_READY_FILE}; trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done`);
+  // Only the temporary installer tree needs disk-backed Linux semantics. Seal
+  // the root before signalling readiness, including on a retained restart.
+  const init = [
+    ...(staging ? [
+      `mkdir -p ${dependencyBuildRoot}`,
+      `mount --bind ${dependencyBuildRoot} ${dependencyBuildRoot}`,
+      "mount -o remount,bind,ro /",
+      `chmod 1777 ${dependencyBuildRoot}`,
+      // Startup has no concurrent tasks. Discard interrupted installations only.
+      `find ${dependencyBuildRoot} -mindepth 1 -maxdepth 1 -type d -name '????????-????-????-????-????????????' -exec rm -rf --one-file-system -- {} +`,
+    ] : []),
+    `mkdir -m 1777 ${supervisorControlRoot} ${supervisorSharedMemoryRoot}`,
+    ...(request.workspace ? [
+      "mkdir -m 700 /tmp/pinory-bot-views",
+      "mount --bind /tmp/pinory-bot-views /tmp/pinory-bot-views",
+      "mount --make-rshared /tmp/pinory-bot-views",
+    ] : []),
+    "mkdir -m 1777 /tmp/pinory-native-owners",
+    "mount --bind /tmp/pinory-native-owners /tmp/pinory-native-owners",
+    "mount --make-rshared /tmp/pinory-native-owners",
+    `ready=${PROJECT_CONTAINER_READY_FILE}`,
+    images ? `project=${request.workspace ? "/pinory/bot-source-project" : "/workspace"}\n${imageInit}`
+      : `touch "$ready"; trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done`
+  ];
+  args.push("--entrypoint", "/bin/bash", image, "-ec", init.join("\n"));
   const task = request.shell ? ["/bin/sh", "-c", [request.executable, ...(request.arguments ?? []).map(shellQuote)].join(" ")] : [request.executable, ...(request.arguments ?? [])];
   return { runtime, project: projectDir ?? workspaceRoot, specification: args, workdir, user, supervisorUser, task };
 }
@@ -412,7 +421,7 @@ function fixedProjectMounts(project: string): Array<{ source: string; target: st
 
 /** Convert an approved host path to the equivalent path in the project pool. */
 export function containerSourcePath(source: string, project: string): string {
-  if (source === extensionDataVolumeRoot || source.startsWith(extensionDataVolumeRoot + "/")) {
+  if (source === dependencyImageSourceRoot || source.startsWith(dependencyImageSourceRoot + "/")) {
     if (source.split("/").some(part => part === "." || part === "..")) throw new RunnerUnavailableError("container", "无效的项目扩展缓存路径");
     return source;
   }

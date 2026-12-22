@@ -9,6 +9,7 @@ Pinory 将安装文件、便携运行环境和用户状态分开。这里的“�
 ```text
 <installation>/
   resources/                   内置扩展、提示词、主题与共享运行组件
+  sdk/                         面向扩展作者的公开 SDK 总入口
   docs/                        Agent 和用户使用的正式文档
   scripts/                     安装包的启动与维护入口
   node_modules/                宿主运行依赖
@@ -52,9 +53,14 @@ Pinory 将安装文件、便携运行环境和用户状态分开。这里的“�
 
 | 路径 | 内容与保留要求 |
 | --- | --- |
+| `sdk/` | 面向扩展作者的公开 SDK 工作区；按 `theme`、`app`、`plugin` 和 `shared` 分域，不是运行时用户数据 |
+| `sdk/theme/` | 工作区主题合同、可选 React 组件和主题 starter |
+| `sdk/app/` | App 作者入口；版本化的公开 App 合同以后放在这里 |
+| `sdk/plugin/` | 插件和 Skill 作者入口；版本化的公开 Node 合同以后放在这里 |
+| `sdk/shared/` | 扩展种类之间明确共用的框架无关合同 |
 | `.pi/settings.json`、`models.json`、`auth.json` | 持久用户级资产，应备份 |
 | `.pi/data` | 扩展数据库、账号/Profile、附件等业务数据；按扩展卸载选项清理 |
-| 项目 `.pi/dependencies` | Pinory 为 App、插件和 Skill 安装的依赖；按扩展与平台分开存放。隔离项目在文件系统不适合存放 Linux 依赖时使用项目专属 Docker 卷 |
+| 项目 `.pi/dependencies` | Pinory 为 App、插件和 Skill 安装的依赖；按扩展与平台分开存放。隔离项目在文件系统不适合存放 Linux 依赖时使用项目内的 `linux.squashfs` 文件 |
 | `.pi/cache/mcp-tools` | MCP 工具 schema 缓存 |
 | `.pi/cache/model-catalog-cache.json` | 供应商目录缓存，不是模型配置 |
 | `.pi/cache/{npm-cache,pnpm-store,pip-cache,corepack,xdg}` | 下载与第三方缓存 |
@@ -98,7 +104,7 @@ Pinory 将安装文件、便携运行环境和用户状态分开。这里的“�
 
 项目 `.pi` 是受管命名空间。不要在其中发明顶层目录、向 `pinory/` 写普通业务文件，或自行创建 `data/` 下的包目录。扩展在宿主分配的私有目录内可以自行命名业务文件。通过 Pinory 文件接口创建、上传或移入未定义位置会被拒绝；直接有磁盘写权的程序（包括有相应写权限的 Shell）不经过这个接口。已有的这类内容会在「设置 → 项目存储」单列，不会被宿主擅自删除。容量与清理范围见[项目存储](docker.zh-CN.md)。
 
-App、插件和 Skill 的代码、依赖锁及随包交付的归档属于安装包。安装后的依赖位于各项目的 `.pi/dependencies/<扩展标识>/<平台>/` 或项目专属卷，与 `.pi/data` 分开。扩展标识由类型和 ID 生成。详见[依赖位置、权限和回收](runtime-environments.zh-CN.md#私有依赖)。
+App、插件和 Skill 的代码、依赖锁及随包交付的归档属于安装包。安装后的依赖位于各项目的 `.pi/dependencies/<扩展标识>/<平台>/` 或同一扩展目录下的 `linux.squashfs`，与 `.pi/data` 分开。扩展标识由类型和 ID 生成。详见[依赖位置、权限和回收](runtime-environments.zh-CN.md#私有依赖)。
 
 普通业务文档与生成结果放在用户项目目录。聊天上传默认放 `<project>/Attachments`。会话引用已有项目图片，不另存缩放后的图片；没有文件来源的临时图只留在会话内存。大 MCP 文本结果等临时文件保存在 `.pi/tmp`。项目规则写在 `.pi/AGENTS.md`，Pinory 忽略项目根目录同名文件。
 
@@ -120,7 +126,7 @@ resources/extensions          内置系统插件
 resources/apps                内置系统 App
 resources/extension-runtime   App/插件共用的可构建 SDK 与运行组件
 resources/.pi/data            随包分发的扩展只读系统数据（本机不限范围 Agent 可按审批设置修改）
-resources/workspace-themes    内置工作区主题包
+resources/themes/<id>/        内置主题包，每个主题一个目录
 runtime/tools/<工具>/<版本>/<系统>-<架构>  版本化随包工具（fd、rg）
 ```
 

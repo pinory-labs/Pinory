@@ -6,7 +6,7 @@ import test from "node:test";
 import { CapabilityBroker, createSystemPrincipal } from "../broker.ts";
 import { createDefaultSecurityPolicy } from "../policy.ts";
 import { ExecutionRunner, getRunnerCapabilities, resolveBackend } from "../runner.ts";
-import { projectContainers, ProjectContainerPool, projectExtensionDataLabels, projectExtensionDataVolumeName } from "./project-containers.ts";
+import { projectContainers, ProjectContainerPool } from "./project-containers.ts";
 import { containerSourcePath, DEFAULT_CONTAINER_SHARED_MEMORY_BYTES, prepareContainerCommand } from "./docker.ts";
 import type { ProjectResourceBudget } from "./project-resource-budget.ts";
 import { prepareExtensionCommand, extensionExecutionRequest } from "../../extension-environment.ts";
@@ -15,7 +15,6 @@ import { agentResourceMount } from "../../agent-resources.ts";
 import { docsReadmeFile, globalSettingsFile, resourcesDir } from "../../paths.ts";
 import { resolveContainerEngineAsync } from "./container-engine.ts";
 import { runContainerCommand } from "./container-command.ts";
-import { extensionDataStorageIdentity } from "./extension-data-storage.ts";
 
 const available = getRunnerCapabilities().some(item => item.backend === "container" && item.available);
 const testImage = process.env.PINORY_TEST_SUPERVISOR_IMAGE?.trim();
@@ -34,7 +33,7 @@ test("quota changes update an existing container even before the new server acqu
   const specification = ["--network", "none", "--entrypoint", "/bin/sh", testImage!, "-ec",
     "touch /tmp/pinory-project-ready; exec sleep 120"];
   try {
-    const lease = await first.acquire(root, runtime, specification, undefined, "task", { dependencyVolume: null });
+    const lease = await first.acquire(root, runtime, specification, undefined, "task");
     lease.release();
     const inspect = async () => {
       const result = await runContainerCommand(runtime, ["inspect", "--format",
@@ -67,7 +66,7 @@ test("a fixed pool keeps its actual engine limits when a new host adopts it", {
   const specification = ["--network", "none", "--memory", "768m", "--memory-swap", "768m", "--cpus", "2",
     "--pids-limit", "1024", "--entrypoint", "/bin/sh", testImage!, "-ec",
     "touch /tmp/pinory-project-ready; exec sleep 120"];
-  const policy = { dependencyVolume: null, fixedResourceLimits: true };
+  const policy = { fixedResourceLimits: true };
   const check = async (name: string) => {
     const result = await runContainerCommand(runtime, ["inspect", "--format",
       "{{.Id}} {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.PidsLimit}}", name], 15_000);
@@ -105,7 +104,7 @@ test("reopening a stopped Docker project keeps matching limits and applies chang
   }, { resourceBudgetProvider: () => budget });
   const specification = ["--network", "none", "--entrypoint", "/bin/sh", testImage!, "-ec",
     "touch /tmp/pinory-project-ready; exec sleep 120"];
-  const acquire = () => pool.acquire(root, engine, specification, undefined, "task", { dependencyVolume: null });
+  const acquire = () => pool.acquire(root, engine, specification, undefined, "task");
   try {
     (await acquire()).release();
     await pool.stopProject(root, engine);
@@ -127,77 +126,28 @@ test("reopening a stopped Docker project keeps matching limits and applies chang
   }
 });
 
-test("real project init reuses a retained non-root-owned data volume without changing extension files", {
-  skip: !available ? "No container runtime configured" : !testImage ? "Set PINORY_TEST_SUPERVISOR_IMAGE to an isolated test image" : false,
+test("project container restarts without any dependency volume and keeps its system root read-only", {
+  skip: !available || !testImage ? "Set PINORY_TEST_SUPERVISOR_IMAGE and configure a container runtime" : false,
   timeout: 90000
 }, async () => {
-  const root = mkdtempSync(join(tmpdir(), "pinory-retained-volume-"));
+  const root = mkdtempSync(join(tmpdir(), "pinory-project-store-"));
   const runtime = await resolveContainerEngineAsync(); assert.ok(runtime);
-  const volume = projectExtensionDataVolumeName(root), labels = projectExtensionDataLabels(root);
-  const command = async (args: string[]) => {
-    const result = await runContainerCommand(runtime, args, 15000);
-    assert.equal(result.code, 0, result.stderr); return result;
-  };
-  const pool = new ProjectContainerPool(runContainerCommand, { requiresPrivateDependencyStorage: () => true });
+  const pool = new ProjectContainerPool(runContainerCommand);
   const constraints = { containerImage: testImage!, network: "deny" as const };
-  const plan = prepareContainerCommand({ executable: "node", cwd: root, projectDir: root, env: {}, requestId: "retained-volume", constraints }, root, constraints, runtime);
+  const plan = prepareContainerCommand({ executable: "node", cwd: root, projectDir: root, env: {}, requestId: "storage", constraints }, root, constraints, runtime);
   try {
-    await command(["volume", "create", "--label", "com.pinory.installation=" + labels.installation,
-      "--label", "com.pinory.project=" + labels.project, volume]);
-    await command(["run", "--rm", "--user", "0:0", "--mount", `type=volume,source=${volume},target=/data`,
-      "--entrypoint", "/bin/sh", testImage!, "-ec", "mkdir /data/retained; echo preserved > /data/retained/proof.txt; chown 65532:65532 /data/retained; chown 65532:65532 /data; chmod 755 /data"]);
-    const verify = async (name: string) => {
-      const proof = await command(["exec", name, "/bin/sh", "-ec", 'stat -c "%u:%g %a" /pinory/extension-data /pinory/extension-data/retained; cat /pinory/extension-data/retained/proof.txt']);
-      assert.match(proof.stdout!, /0:0 1777\n65532:65532 755\npreserved/);
-    };
-    const first = await pool.acquire(root, runtime, plan.specification);
-    const name = first.name;
-    await verify(name); first.release();
-    await pool.stopProject(root, runtime);
-    const resumed = await pool.acquire(root, runtime, plan.specification);
-    assert.equal(resumed.name, name);
-    await verify(name); resumed.release();
+    assert.equal(plan.specification.some(arg => arg.startsWith("type=volume,")), false);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const lease = await pool.acquire(root, runtime, plan.specification);
+      try {
+        const result = await runContainerCommand(runtime, ["exec", "--user", "0:0", lease.name, "/bin/bash", "-ec",
+          "test ! -w / && test ! -w /pinory && test -w /workspace"], 15000);
+        assert.equal(result.code, 0, result.stderr);
+      } finally { lease.release(); }
+      await pool.stopProject(root, runtime);
+    }
   } finally {
-    await pool.removeProject(root, runtime); await pool.close();
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
-});
-
-test("volume cleanup removes only the selected extension and refuses foreign project labels", {
-  skip: !available || !testImage ? "Requires a test runner image and container runtime" : false,
-  timeout: 90000,
-}, async () => {
-  const root = mkdtempSync(join(tmpdir(), "pinory-extension-volume-cleanup-"));
-  const runtime = await resolveContainerEngineAsync(); assert.ok(runtime);
-  const pool = new ProjectContainerPool();
-  const volume = projectExtensionDataVolumeName(root), labels = projectExtensionDataLabels(root);
-  const target = extensionDataStorageIdentity("remove-app", "app");
-  const retained = extensionDataStorageIdentity("keep-app", "app");
-  const command = async (args: string[]) => {
-    const result = await runContainerCommand(runtime, args, 15000);
-    assert.equal(result.code, 0, result.stderr); return result;
-  };
-  const create = (projectLabel: string) => command(["volume", "create", "--label", "com.pinory.installation=" + labels.installation,
-    "--label", "com.pinory.project=" + projectLabel, volume]);
-  const probe = (script: string) => command(["run", "--rm", "--network=none", "--user", "0:0", "--mount", `type=volume,source=${volume},target=/data`,
-    "--entrypoint", "/bin/sh", testImage!, "-ec", script, "volume-fixture", target, retained]);
-  try {
-    await create("foreign-fixture");
-    await probe('mkdir -p "/data/$1/dependencies"');
-    await assert.rejects(pool.measureExtensionDependencies(root, testImage, runtime), /身份不匹配/);
-    await assert.rejects(pool.removeExtensionDependencies(root, "remove-app", "app", testImage!, runtime), /身份不匹配/);
-    await probe('test -d "/data/$1/dependencies"');
-    await command(["volume", "rm", volume]);
-    await create(labels.project);
-    await probe('mkdir -p "/data/$1/dependencies" "/data/$2/dependencies"; echo kept > "/data/$2/dependencies/proof"; printf test > "/data/$1/dependencies/a"; ln "/data/$1/dependencies/a" "/data/$1/dependencies/b"');
-    const usage = await pool.measureExtensionDependencies(root, testImage, runtime);
-    assert.equal(usage.get(target), 4); assert.equal(usage.get(retained), 5);
-    await pool.removeExtensionDependencies(root, "remove-app", "app", testImage!, runtime);
-    assert.equal((await probe('test ! -e "/data/$1"; cat "/data/$2/dependencies/proof"')).stdout?.trim(), "kept");
-    assert.deepEqual([...await pool.measureExtensionDependencies(root,testImage,runtime)],[[retained,5]]);
-  } finally {
-    await runContainerCommand(runtime, ["volume", "rm", volume], 15000);
-    await pool.close();
+    await pool.removeProject(root, runtime);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -223,6 +173,10 @@ test("real project environment supports concurrent sessions, reuse and independe
   const command = (script: string, actor = a) => ({ executable: "node", arguments: ["-e", script], cwd: root, principal: actor, constraints });
   let long: Awaited<ReturnType<ExecutionRunner["start"]>> | undefined;
   let shmOwner: Awaited<ReturnType<ExecutionRunner["start"]>> | undefined;
+  // Exercise Docker container limits throughout. Changing to a shared cgroup mid-test
+  // changes the physical container boundary and cannot test in-place updates.
+  let desiredBudget: ProjectResourceBudget = {};
+  projectContainers.setResourceBudgetProvider(() => desiredBudget, "container");
   try {
     const [first, second] = await Promise.all([runner.run(command("console.log(require('node:os').hostname())")),
       runner.run(command("console.log(require('node:os').hostname())", b))]);
@@ -248,8 +202,6 @@ test("real project environment supports concurrent sessions, reuse and independe
     t.diagnostic("stdin forwarding check completed");
     assert.equal(stdinEcho.code, 0, stdinEcho.stderr);
     assert.equal(stdinEcho.stdout, stdinText, "Supervisor policy framing preserves the task's stdin payload");
-    let desiredBudget:ProjectResourceBudget = {};
-    projectContainers.setResourceBudgetProvider(() => desiredBudget);
     const container = projectContainers.status().find(entry => entry.project === root)!;
     assert.ok(container); assert.equal(container.active, 0);
     const third = await runner.run(command("const fs=require('node:fs');fs.writeFileSync('.pi/proof.txt','shared');console.log(require('node:os').hostname())"));
@@ -379,7 +331,7 @@ test("real project environment supports concurrent sessions, reuse and independe
     assert.equal(projectContainers.status().find(entry => entry.project === root)?.activeTasks, 1,
       "policy changes can run while a long-lived task remains connected");
   } finally {
-    projectContainers.setResourceBudgetProvider(() => undefined);
+    projectContainers.setResourceBudgetProvider(() => undefined, "container");
     await shmOwner?.terminate(); await long?.terminate(); await projectContainers.removeProject(root);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }

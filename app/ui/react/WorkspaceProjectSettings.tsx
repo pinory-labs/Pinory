@@ -3,7 +3,7 @@ import type { WorkspaceView } from "../app/workspace-controller";
 import { ConnectedSecurityApprovalPanel } from "./workspace-components";
 import { SecurityRunnerSettings, WorkspaceAccessPanel } from "./settings-components";
 import { BotHostStorageSettings } from "./BotHostStorageSettings";
-import { useUiText } from "../app/interface-messages";
+import { useTrustedUiText } from "../app/interface-messages";
 
 const executionText = {
   "project-isolated": { name: "projectIsolation", hint: "projectIsolationHint" },
@@ -17,7 +17,7 @@ const approvalText = {
 } as const;
 
 export const WorkspaceProjectSettings = observer(function WorkspaceProjectSettings({ v }: { v: WorkspaceView }) {
-  const text = useUiText();
+  const text = useTrustedUiText();
   const mode = executionText[v.executionMode];
   return <div className="manager-layout settings-manager permissions-manager">
     <section className="manager-detail settings-detail">

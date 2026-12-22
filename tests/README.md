@@ -11,6 +11,8 @@
 
 本目录用于源码验证。发行包的安装与更新见[使用手册](../docs/public/releasing.zh-CN.md)。
 
+聊天流式回归使用本地模拟模型，不消耗额度。`node tests/verification/verify-chat-streaming.mjs` 覆盖普通生成和断线恢复；加 `--responses` 验证长会话里的密集思考、正文和刷新恢复，加 `--switch-session` 验证生成中切走再返回。
+
 成品App的反复重载与资源采样可独立执行：
 
     node tests/verification/verify-production-apps.mjs --runtime-root <独立成品目录> --reloads 32 --resource-report <输出JSON>

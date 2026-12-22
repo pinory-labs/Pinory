@@ -13,7 +13,7 @@ Pinory 的发送栏能力选择器用于显式调用 Skill、插件能力组和 
 | 插件启用 | 插件的 manifest、Skill、面板和 MCP 声明进入当前项目运行范围 | 否；全局启用会被没有项目覆盖的项目继承 |
 | Skill 模型可见 | `disable-model-invocation` 不为 `true`，Skill 会进入模型可发现资源 | 否；为 `true` 时才需要显式选择或 `/skill` |
 | 本轮显式 Skill/能力 | 强制把指定指导和工具集附加到这一轮 | 只用于手动 Skill、临时强调或启用尚未启用的插件 |
-| MCP 工具 schema 激活 | 工具名和参数已进入本轮可调用集合 | eager 工具自动激活；deferred 工具按准确调用引用或本地搜索激活 |
+| 查找工具 | 查看当前授权下的工具名称和参数 | 搜索或查看服务目录，不向请求开头追加定义 |
 
 因此，已经启用且模型可见的插件 Skill 不要求用户重复选择。用户说出任务即可；工具解析和延迟搜索属于平台与模型的内部过程，不应转嫁给用户。
 
@@ -43,7 +43,7 @@ Skill 在后端紧邻 prompt 前按 Pi 的原生 Skill block 契约展开；多�
 ```text
 Disabled          当前项目未启用
 Enabled/Dormant   已启用，MCP worker 未启动
-Active            对应工具已在当前会话激活；worker 只在实际工具调用时启动
+Active            正在使用对应服务
 ```
 
 选择 Disabled 插件的 Skill，或选择尚无 MCP Schema 缓存的能力时，发送前按顺序执行：
@@ -60,47 +60,20 @@ Active            对应工具已在当前会话激活；worker 只在实际工�
 
 如果声明的 MCP 工具组尚无 Schema 缓存，目录将其标为“发送时加载”，仍允许选择。只有真正发送时才启动短生命周期的定向缓存 worker，完成 `tools/list` 后立即关闭；正常执行 worker 仍保持懒启动。加载失败会在写入用户消息前返回明确错误并恢复草稿。无法解析到声明 server 或工具的能力仍保持不可选。
 
-新建 Agent Session 时也会检查所有已启用 MCP server 的 Schema。插件版本、manifest 指纹或 MCP 配置变化使缓存键失效时，只对 Schema 缺失的 server 定向执行一次 `tools/list`，随后重新收集 server plan 并写入 runtime plan。有效缓存、manifest 静态 Schema 和明确的空工具列表 `[]` 都不会启动 worker；项目从全局设置继承启用状态时遵循同一规则。
-
-runtime plan 中省略 `config.tools` 表示元数据尚未就绪，不等同于空工具列表。MCP bridge 遇到这种 plan 会明确失败，避免注册一个无法搜索的空目录；真实 `tools/list` 返回 `[]` 时则作为有效结果保留。
+新建会话不逐个连接服务。省略 `config.tools` 表示清单尚未就绪，先列出服务，明确指定后再发现；`[]` 表示已有清单且没有工具。
 
 同一插件版本、manifest 和 MCP 配置完全一致时，可以跨项目复用经过内容哈希校验的 Schema，但不会复用项目状态或 worker。
 
 ## MCP schema 延迟加载
 
-插件 MCP server 默认仍为 `eager`。只有 manifest 显式声明下面的字段才延迟：
+扩展清单不能决定工具是否常驻。当前项目获准使用的 App、插件和 MCP 工具默认按需提供。除基础工具外，模型通过两个固定入口使用扩展：
 
-```json
-{
-  "mcp": {
-    "servers": {
-      "main": {
-        "toolLoading": "deferred"
-      }
-    }
-  }
-}
-```
+- `pinory_search_tools`：按工具名或任务描述搜索，查看服务和参数。默认返回 3 项，最多 6 项。中文搜索未命中时，可用英文标识或浏览服务目录。
+- `pinory_call_tool`：使用返回的完整名称和参数对象，通过 Pi 调用真实工具。
 
-已启用插件的 MCP 工具进入当前项目经过启用状态和策略过滤的服务端目录。eager 工具维持原有直接调用；只要存在 deferred server，初始请求只额外携带一个稳定的小工具：
+搜索已知工具不启动 MCP 服务、不安装依赖，也不额外调用模型。服务没有静态清单时，只有用户或 Agent 明确指定服务后才定向发现；已知清单的服务等到真正调用工具时才启动。
 
-- `pinory_search_tools`：按准确工具名或任务描述搜索，并按需激活少量原生工具 Schema。
-
-初始工具描述只附带每个已启用插件的一行名称和工具数量，不注入完整工具目录。搜索不使用 embedding、数据库、网络或额外模型调用。
-
-Pi 原生工具搜索器负责英文 BM25 排序和增量激活。宿主提供 `pinory_search_tools` 入口、3/6 项预算、准确名称匹配与中文召回，因为上游分词器目前只接受英文字母和数字。延迟工具使用 Pi 原生 `exposure`，无需复制工具执行器。
-
-Skill 正文或普通 prompt 中以调用表达式或结构化 `tool` 字段使用准确工具名时，Pinory 在首个模型请求前本地解析这些引用并激活真实工具 Schema。模型在运行中通过 `read` 读取独立 Skill 后，Pinory 也会在下一次模型请求前解析其中的调用表达式。两个路径都不启动 MCP worker，也不需要额外模型调用。普通文字提及不会自动激活，避免把“禁止调用”列表误当成依赖。
-
-Pinory 不使用“代理工具内部直接执行目标工具”的方式。模型最终调用的始终是真实工具，因此目标工具原有的参数校验、`tool_call/tool_result` 钩子、权限、Secret Broker、超时、取消、进度、审计和 worker 生命周期保持一致。
-
-能力组明确声明 `tools` 子集时，Pinory 仍可在 prompt 前精确追加该子集；能力组只声明整个 deferred server 时，不会激活该 server 的全部 Schema。
-
-模型只在工具名未知，或者运行中出现尚未激活的准确工具名时使用搜索器。搜索默认返回 3 项、最多 6 项，因此宽泛查询可能只返回同类工具的一部分；准确名称搜索优先于描述匹配。已经在发送前或独立 Skill 调用表达式中使用的准确工具会本地激活，不依赖有界搜索结果。
-
-按需产生的原生工具激活在会话内只追加。会话初始化时由运行时根据已加载的 Skill、插件和 App 建立基础活动集；延迟工具首次激活真实 Schema 时工具前缀会增加，后续轮次保持稳定，这是为保留完整执行生命周期而接受的有限缓存变化。
-
-不要在未经代理协议验证时手工开启模型的 `supportsToolSearch` 或 `supportsToolReferences`。Pi 的兼容回退已经保证正确性。
+Pi 负责检索排序、参数校验和执行。搜索结果和 Skill 引用留在对话中，不会把模型请求开头的工具列表越加越长。实际缓存命中取决于模型接口。工具在执行时仍要通过权限检查、审批和原有的 `tool_call/tool_result` 钩子。
 
 ## Manifest 契约
 
@@ -120,9 +93,7 @@ Pinory 从 `plugin.json` 读取 `contracts`、`toolMetadata` 和 `activation`，
 }
 ```
 
-`tools` 省略时，eager server 使用所列 server 的全部缓存工具；deferred server 保持搜索加载，不会因选择能力而一次激活全部工具。需要稳定激活固定子集时应明确填写 `tools`。core 不允许按插件 ID 写特殊分支。
-
-独立的全局或项目 Skill 不会隐式继承另一插件的全部 capability set。跨插件流程在调用示例中使用准确工具名即可，平台会在 Skill 发送或读取后本地激活真实工具；只有纯文字提及且工具尚未激活时，模型才使用通用搜索器。Skill 不需要写 `pinory_search_tools` 指令。需要发送前检查插件或固定预激活一组 Schema 时，仍可由 manifest capability set 显式声明 `tools` 子集，但该元数据不是普通 Skill 正确执行的前置条件。
+省略 `tools` 时，能力组仅引用服务。声明具体子集可以提示本轮需要哪些工具，不能授予权限。独立 Skill 不会隐式继承另一插件的能力组，跨插件调用可参考 [MCP](mcp.zh-CN.md)。
 
 ## 包管理边界
 

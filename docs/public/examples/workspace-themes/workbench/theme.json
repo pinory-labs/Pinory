@@ -1,0 +1,19 @@
+{
+  "format": "pinory-workspace-theme",
+  "schemaVersion": 4,
+  "id": "quiet-workbench",
+  "name": {
+    "$text": "name"
+  },
+  "localization": {
+    "defaultLanguage": "en"
+  },
+  "wide": {},
+  "frontend": {
+    "sdk": 1,
+    "navigation": ["projects"],
+    "html": "index.html",
+    "script": "main.js",
+    "style": "theme.css"
+  }
+}

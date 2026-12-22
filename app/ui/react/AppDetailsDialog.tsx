@@ -1,4 +1,5 @@
 import { useUiText, type UiText } from "../app/interface-messages";
+import type { AppDetails } from "../app/app-workspace-controller";
 import { Fragment } from "react";
 import { DialogFrame } from "./DialogFrame";
 import "./app-details-dialog.css";
@@ -7,7 +8,6 @@ type Startup = { backend?: unknown; totalMs?: unknown; dependencyPreparationMs?:
 type Runtime = { id?: unknown; startup?: Startup | null };
 type WorkerFailure = { code?: unknown; exitCode?: unknown; signal?: unknown; message?: unknown; pid?: unknown; threadId?: unknown };
 type McpRuntime = { stage?: unknown; status?: unknown; elapsedMs?: unknown; backend?: unknown };
-type AppDetails = Record<string, unknown>;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -36,7 +36,7 @@ export function AppDetailsDialog({ details, onClose }: { details: AppDetails; on
     {Boolean(details.description) && <p className="app-detail-description">{text(details.description, "")}</p>}
     <dl className="app-detail-facts">
       <dt>{translate("versionLabel")}</dt><dd>{text(details.packageVersion, translate("notDeclared"))}</dd>
-      <dt>{translate("statusLabel")}</dt><dd>{text(details.status, details.error ? translate("operationIncomplete") : translate("runningLabel"))}</dd>
+      <dt>{translate("statusLabel")}</dt><dd>{translate(details.statusKey ?? (details.error ? "operationIncomplete" : "runningLabel"))}</dd>
     </dl>
     {hasRuntimeDetails && <section className="app-runtime-diagnostics">
       <h3>{translate("runtimeDiagnostics")}</h3>

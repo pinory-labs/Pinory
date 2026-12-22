@@ -1,4 +1,5 @@
 import { observer } from "mobx-react-lite";
+import { useState } from "react";
 import { Globe, Mail } from "lucide-react";
 import { version as pinoryVersion } from "../../../package.json";
 import { BrandMark } from "./BrandMark";
@@ -6,22 +7,49 @@ import type { WorkspaceView } from "../app/workspace-controller";
 import { OwnerAccountSettings } from "./settings-components";
 import { AgentSettings } from "./AgentSettings";
 import { BrowserProviderSettings } from "./BrowserProviderSettings";
-import { setInterfaceLanguage, useInterfaceLanguagePreference } from "../app/interface-language";
-import { interfaceLanguages, isInterfaceLanguage } from "../app/interface-catalogs";
+import { setInterfaceLanguage, setInterfaceLanguageScope, useInterfaceLanguage, useInterfaceLanguageNames, useInterfaceLanguagePreference, useInterfaceLanguageScope, useLanguageLoadState, type InterfaceLanguagePreferenceScope } from "../app/interface-language";
+import { LanguageLoadError } from "./ResourceLanguage";
 import { useUiText } from "../app/interface-messages";
 
-export function DeviceLanguageSettings() {
+function AccountLanguageSettings({ projectId }: { projectId?: string }) {
   const preference = useInterfaceLanguagePreference();
+  const locale = useInterfaceLanguage();
+  const languages = useInterfaceLanguageNames();
+  const preferenceScope = useInterfaceLanguageScope();
+  const loadState = useLanguageLoadState();
+  const ready = loadState === "ready";
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState<{ language?: string }>();
   const text = useUiText();
   return <div className="account-language-row">
-    <div><label htmlFor="device-language">{text("language")}</label><small id="device-language-scope">{text("languageScope")}</small></div>
-    <select id="device-language" aria-describedby="device-language-scope" value={preference} onChange={event => {
+    <div>
+      <label htmlFor="account-language">{text("language")}</label>
+      <small id="account-language-scope">{text(projectId ? "languageScopeHint" : "languageScope")}</small>
+    </div>
+    <div className="account-language-controls">
+    {projectId && <select id="language-scope" aria-label={text("languageScopeSelectLabel")} value={preferenceScope} disabled={!!pending || !ready} onChange={event => {
+      const target = event.currentTarget.value as InterfaceLanguagePreferenceScope;
+      if (target !== "global" && target !== "project") return;
+      setPending({});
+      setError("");
+      void setInterfaceLanguageScope(target).catch(() => setError(text("languageSaveFailed"))).finally(() => setPending(undefined));
+    }}>
+      <option value="global">{text("languageScopeAll")}</option>
+      <option value="project">{text("languageScopeProject")}</option>
+    </select>}
+    <select id="account-language" aria-describedby="account-language-scope"
+      value={pending?.language ?? (preference === "system" || Object.hasOwn(languages, preference) ? preference : Object.hasOwn(languages, locale) ? locale : "en")} disabled={!!pending || !ready} onChange={event => {
       const value = event.currentTarget.value;
-      if (value === "system" || isInterfaceLanguage(value)) setInterfaceLanguage(value);
+      if (value !== "system" && !Object.hasOwn(languages, value)) return;
+      setPending({ language: value });
+      setError("");
+      void setInterfaceLanguage(value, preferenceScope).catch(() => setError(text("languageSaveFailed"))).finally(() => setPending(undefined));
     }}>
       <option value="system">{text("system")}</option>
-      {Object.entries(interfaceLanguages).map(([tag, { name }]) => <option key={tag} value={tag} lang={tag}>{name}</option>)}
+      {Object.entries(languages).map(([tag, name]) => <option key={tag} value={tag} lang={tag}>{name}</option>)}
     </select>
+    </div>
+    {loadState === "failed" ? <LanguageLoadError/> : error && <small role="alert">{error}</small>}
   </div>;
 }
 
@@ -46,7 +74,7 @@ export const WorkspacePreferences = observer(function WorkspacePreferences({ v }
     const accountServices = v.canEditGlobalSettings && v.activeProjectId ? v.authStatus?.accountServices : undefined;
     return <div className="general-settings-content"><OwnerAccountSettings key={`${v.activeProjectId}:${!!accountServices}`}
       projectId={v.activeProjectId} accountServices={accountServices} managedCenterUrl={v.authStatus?.externalLogin?.systemsUrl}
-      devicePreference={<DeviceLanguageSettings />} user={v.authStatus?.user}
+      languagePreference={<AccountLanguageSettings projectId={v.activeProjectId} />} user={v.authStatus?.user}
       onNameChanged={username => {
         const auth = v.authStatus;
         if (auth?.user?.provider === "local-owner") v.authStatus = { ...auth, user: { ...auth.user, username } };
@@ -63,10 +91,8 @@ export const WorkspacePreferences = observer(function WorkspacePreferences({ v }
   return <div className="general-settings-content file-open-settings">
     {v.activeProjectId && v.authStatus?.user?.provider === "local-owner" && <BrowserProviderSettings key={v.activeProjectId} projectId={v.activeProjectId} />}
     {v.fileAssociationsError && <p role="alert" className="settings-save-error">{v.fileAssociationsError}</p>}
-    <section className="file-association-settings" aria-labelledby="file-open-settings-heading">
-      <header className="settings-content-heading">
-        <div><h2 id="file-open-settings-heading">{text("defaultAppsHeading")}</h2><p>{text("defaultAppsHint")}</p></div>
-      </header>
+    <div className="file-association-settings">
+      <p>{text("defaultAppsHint")}</p>
       {!v.fileAssociationsLoaded ? <p className="settings-inline-status" role="status">{text("reading")}</p>
         : !Object.keys(v.fileAssociations).length ? <p className="settings-empty-state">{text("noDefaultApps")}</p> : <div className="file-association-list">
           <div className="file-association-header" aria-hidden="true"><span>{text("fileType")}</span><span>{text("defaultApp")}</span><span /></div>
@@ -84,6 +110,6 @@ export const WorkspacePreferences = observer(function WorkspacePreferences({ v }
             <button type="button" disabled={v.isSavingExecutionPolicy} onClick={() => v.removeFileAssociation(String(type))}>{text("removeAssociation")}</button>
           </div>)}
         </div>}
-    </section>
+    </div>
   </div>;
 });

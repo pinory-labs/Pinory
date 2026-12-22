@@ -21,6 +21,23 @@ export function selectExtensionLocale({ preference, hostLocale, browserLocale, d
     || canonicalLocale(browserLocale) || canonicalLocale(defaultLocale);
 }
 
+// Built-in catalogs are validated at build time. Keep the requested locale for
+// formatting and content negotiation even when a label falls back to English.
+export function appTranslations(catalogs) {
+  const defaults = catalogs.en;
+  let active, translate;
+  return {
+    language: hostLocale => selectExtensionLocale({ hostLocale, browserLocale: globalThis.navigator?.language, defaultLocale: defaults.language }),
+    textFor(locale) {
+      if (!translate || active !== locale) {
+        active = locale;
+        translate = createLocaleText({ locale, defaults, packaged: catalogs });
+      }
+      return translate;
+    },
+  };
+}
+
 const parameters = value => [...new Set([...value.matchAll(parameter)].map(match => match[1]))].sort().join(',');
 function plain(value) {
   return typeof value === 'string' && value.length <= 4000 && !/[\0\u0001-\u0008\u000b\u000c\u000e-\u001f]|<\/?[a-z][^>]*>|<!--/i.test(value);
@@ -124,7 +141,7 @@ export function createLocaleText({ locale, defaults, packaged = {}, supplements 
       const ownPack = own(packaged,candidate), extra = own(supplements,candidate);
       const primary = candidate === defaults.language ? defaults : ownPack;
       message = own(primary?.messages ?? {}, key)
-        ?? (extra?.sourceVersion === defaults.sourceVersion ? own(extra.messages, key) : undefined);
+        ?? (extra && extra.sourceVersion === defaults.sourceVersion ? own(extra.messages, key) : undefined);
       if (message !== undefined) { language = candidate; break; }
     }
     message ??= own(defaults.messages, key);

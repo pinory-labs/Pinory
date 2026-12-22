@@ -4,9 +4,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
 import { isolatedEnvironment, verificationBrowserLaunchOptions, verificationTemp } from "../verification/context.mjs";
-import { ownerClient } from "../verification/control-plane.mjs";
+import { ownerClient, saveVerificationLanguage } from "../verification/control-plane.mjs";
 import { startVerificationServer } from "../verification/local-server.mjs";
-import { themeZip, wallpaperPng } from "../fixtures/workspace-theme.ts";
+import { pageZip as themeZip, testFrontend, wallpaperPng } from "../fixtures/workspace-theme.ts";
 
 test("only explicit theme recovery resets settings; slow or failed startup stays at the original URL", { timeout: 150_000 }, async t => {
   const root = await mkdtemp(join(verificationTemp(), "pinory-entry-"));
@@ -14,6 +14,7 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   let browser;
   t.after(async () => { await browser?.close(); await server.close(); await rm(root, { recursive: true, force: true, maxRetries: 5 }); });
   const api = await ownerClient(origin), { user, session } = await (await api(origin + "/api/auth/status")).json();
+  await saveVerificationLanguage(origin, api);
   const project = (await (await api(origin + "/api/projects")).json()).projects[0];
   const home = `/?projectId=${encodeURIComponent(project.id)}`;
   const sentinel = join(project.path, "recovery-test.txt"); await writeFile(sentinel, "preserve");
@@ -22,8 +23,6 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   const viewport = { width: 1100, height: 760 };
   browser = await chromium.launch(verificationBrowserLaunchOptions(viewport));
   const context = await browser.newContext({ locale: "zh-CN", viewport });
-  const setLanguage = () => localStorage.setItem("pinory.interface-language", "zh-CN");
-  await context.addInitScript(setLanguage);
   await api.addBrowserSession(context);
   const page = await context.newPage(), actions = [], destinations = [];
   page.on("request", req => {
@@ -37,15 +36,17 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   };
   await page.goto(origin + home); await verifyDefault();
   const [own, peer] = [user.userId, "peer"].map(u => `pinory.workspace.personal.v1:${encodeURIComponent(u)}:${project.id}`);
+  const otherProject = `${own}-other`;
+  await page.evaluate(key => localStorage.setItem(key, "other-layout"), otherProject);
   const device = await page.evaluate(() => localStorage.getItem("pinory.workspace.device"));
   const post = async body => {
     const response = await api(origin + "/api/workspace-presentation", {method:"POST", headers:{ "Content-Type":"application/json",
-      "X-Pinory-Session": session.id, "X-Pinory-Workspace-Device": device }, body:JSON.stringify(body)});
+      "X-Pinory-Session": session.id, "X-Pinory-Workspace-Device": device, "X-Pinory-Workspace-Project": project.id }, body:JSON.stringify(body)});
     assert.equal(response.status,200); return response.json();
   };
   const desktop = async () => {
     const { revision } = await post({action:"boot"});
-    await post({action:"activate", revision, preset:"desktop"});
+    await post({action:"activate", revision, preset:"desktop", scope:"project"});
     await page.reload();
     await page.locator('main[data-workspace-preset="desktop"]').waitFor();
     await page.evaluate(([a,b]) => { localStorage.setItem(a,"{"); localStorage.setItem(b,"preserve"); }, [own,peer]);
@@ -53,6 +54,7 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   };
   const assertReset = async () => {
     assert.deepEqual(actions.filter(s => s === "reset"), ["reset"]);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), otherProject), "other-layout");
     assert.deepEqual(await page.evaluate(([a,b]) => [localStorage.getItem(a),localStorage.getItem(b)], [own,peer]), [null,"preserve"]);
   };
   await desktop();
@@ -74,7 +76,11 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   assert.deepEqual(destinations, ["/", "/"]);
   assert.deepEqual(actions.filter(a => a === "reset" || a === "reject"), []);
   await desktop();
-  const selected = await post({action:"boot"});
+  // Activate without reloading: a successful render would consume the receipt.
+  const selected = await post({action:"activate", revision:(await post({action:"boot"})).revision,
+    preset:"desktop", scope:"project"});
+  assert.equal(selected.kind, "saved");
+  assert.ok(selected.token, "project theme activation must remain pending until the frontend confirms it");
   // A second failed download must stop at manual retry, not start a reload loop.
   await page.route("**" + entry, route => route.abort(), { times: 2 });
   await page.reload({waitUntil:"commit"});
@@ -83,12 +89,14 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   assert.equal(page.url(), origin + home);
   assert.deepEqual(destinations, ["/", "/"]);
   assert.deepEqual(await page.evaluate(([a,b]) => [localStorage.getItem(a),localStorage.getItem(b)], [own,peer]), ["{","preserve"]);
-  const failedFinish = page.waitForResponse(r => r.url().endsWith("/api/workspace-presentation") && r.status() === 503);
-  await page.route("**/api/workspace-presentation", route => route.request().postDataJSON()?.action === "finish"
+  const isReceipt = req => new URL(req.url()).pathname === "/api/workspace-presentation" &&
+    req.method() === "POST" && req.postDataJSON()?.action === "finish" && req.postDataJSON().token === selected.token;
+  const failedFinish = page.waitForResponse(r => isReceipt(r.request()));
+  await page.route("**/api/workspace-presentation", route => isReceipt(route.request())
     ? route.fulfill({status:503, json:{error:"temporarily unavailable"}}) : route.continue());
   await retryEntry.click();
   await page.locator('main[data-workspace-preset="desktop"]').waitFor();
-  await failedFinish;
+  assert.equal((await failedFinish).status(), 503);
   await page.unroute("**/api/workspace-presentation");
   assert.deepEqual(actions.filter(a => a === "reset" || a === "reject"), []);
   assert.equal((await post({action:"boot"})).revision, selected.revision);
@@ -118,7 +126,6 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   await desktop();
   const expected = await post({action:"boot"});
   const anon = await browser.newContext({locale:"zh-CN"});
-  await anon.addInitScript(setLanguage);
   const guest = await anon.newPage(), attempted = [];
   guest.on("request", req => { if (new URL(req.url()).pathname === "/api/workspace-presentation") attempted.push(req.method()); });
   const slowEntry = Promise.withResolvers(), releaseEntry = Promise.withResolvers();
@@ -130,24 +137,23 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
     assert.equal(guest.url(), origin + home);
     assert.deepEqual(attempted, []);
   } finally { releaseEntry.resolve(); }
-  await guest.getByRole("button",{name:"登录",exact:true}).waitFor();
+  await guest.getByRole("button",{name:"Sign in",exact:true}).waitFor();
   assert.equal(guest.url(), origin + home);
   await guest.goto(origin + "/safe-mode");
-  await guest.getByRole("button",{name:"登录",exact:true}).waitFor();
+  await guest.getByRole("button",{name:"Sign in",exact:true}).waitFor();
   assert.deepEqual(attempted, []);
   const noLogin = await guest.request.post(origin+"/api/workspace-presentation", {data:{action:"reset"},
     headers:{"X-Pinory-Session":session.id,"X-Pinory-Workspace-Device":device}});
   assert.equal(noLogin.status(),401);
   await guest.locator('[name=username]').fill("test-owner");
   await guest.locator('[name=password]').fill("temporary test password");
-  await guest.getByRole("button",{name:"登录",exact:true}).click();
+  await guest.getByRole("button",{name:"Sign in",exact:true}).click();
   await guest.getByRole("button",{name:"恢复默认主题"}).waitFor();
   assert.deepEqual(attempted, [], "logging in later does not carry over an anonymous reset");
   await anon.close();
 
   // The page passed its status check, but its login was revoked before its reset reached the server.
   const stale = await browser.newContext({locale:"zh-CN"});
-  await stale.addInitScript(setLanguage);
   const login = await stale.request.post(origin+"/api/auth/login", {data:{username:"test-owner",password:"temporary test password"}});
   assert.equal(login.status(),200);
   const staleId = (await (await stale.request.get(origin+"/api/auth/status")).json()).session.id;
@@ -156,7 +162,7 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   await latePage.addInitScript(([d,a]) => { localStorage.setItem("pinory.workspace.device",d); localStorage.setItem(a,"preserve"); }, [device,own]);
   await latePage.route("**/api/workspace-presentation", async route => { reached.resolve(); await release.promise; await route.continue(); });
   const refused = latePage.waitForResponse(res => new URL(res.url()).pathname === "/api/workspace-presentation");
-  await latePage.goto(origin + "/safe-mode", {waitUntil:"commit"}); await reached.promise;
+  await latePage.goto(origin + "/safe-mode" + home.slice(1), {waitUntil:"commit"}); await reached.promise;
   try {
     const revoke = await api(origin+"/api/auth/sessions/revoke",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({sessionId:staleId})});
     assert.equal(revoke.status,200);
@@ -168,14 +174,15 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   await stale.close();
 
   const image = "assets/wall.png";
-  const theme = { format:"pinory-workspace-theme", schemaVersion:3, id:"recovery-fixture", name:"Recovery fixture",
-    wide:{layout:{}, wallpaper:image} };
+  const theme = { format:"pinory-workspace-theme", schemaVersion: 4, id:"recovery-fixture", name:"Recovery fixture",
+    frontend:testFrontend, wide:{wallpaper:image} };
   const pkg = await api(origin + "/api/workspace-presentation", { method:"POST", headers:{
-    "Content-Type":"application/zip", "X-Pinory-Session":session.id, "X-Pinory-Workspace-Device":device
+    "Content-Type":"application/zip", "X-Pinory-Session":session.id, "X-Pinory-Workspace-Device":device,
+    "X-Pinory-Workspace-Project":project.id
   }, body:await themeZip(theme, [[image,wallpaperPng([40,50,60])]]) });
   assert.equal(pkg.status,200,await pkg.clone().text());
-  const { key } = await pkg.json();
-  const custom = await post({action:"activate", revision:expected.revision, preset:"standard", themeKey:key});
+  const { installed:key } = await pkg.json();
+  const custom = await post({action:"activate", revision:expected.revision, preset:"standard", themeKey:key, scope:"project"});
   const asset = url => url.searchParams.get("asset") === image;
   const temporarilyUnavailable = page.waitForResponse(r => asset(new URL(r.url())) && r.status() === 503);
   await page.route(asset, route => route.fulfill({status:503, body:"offline"}), {times:1});

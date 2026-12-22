@@ -8,14 +8,11 @@ import type { Project } from "../app/types";
 import type { ExecutionMode } from "../../shared/execution-mode.ts";
 import { projectLocationLabel } from "../app/project-location.ts";
 import type { BotCard } from "../../shared/bots.ts";
-import { agentPickerEntries, agentPickerKey, botPickerKey } from "../app/agent-picker-entries.ts";
+import { agentPickerEntries, agentPickerKey, botPickerKey, type AgentPickerEntry } from "../app/agent-picker-entries.ts";
 import type { BotDirectory } from "./useBotDirectory.ts";
-import type { WorkspaceViews } from "../../../resources/extension-runtime/workspace-theme-views";
-import { WorkspaceThemeView, type ThemeViewRecord } from "./WorkspaceThemeView";
 
 export type ProjectPickerProps = {
   mobile?: boolean;
-  desktop?: WorkspaceViews;
   agentWorkspace?: AgentWorkspaceController;
   activeProject: Project;
   activeProjectId: string;
@@ -36,6 +33,7 @@ export type ProjectPickerProps = {
   botDirectory?: BotDirectory;
   onOpenBot?: (bot: BotCard) => void;
   onOpenAgent?: () => void;
+  removeEntry: (entry: AgentPickerEntry) => Promise<boolean>;
   onToggleMenu: () => void;
   onSelectProject: (id: string) => void;
   onStartRename: (project: Project) => void;
@@ -81,17 +79,6 @@ export const ProjectPicker = observer(function ProjectPicker(props: ProjectPicke
     props.onOpenBot?.(bot);
   };
   const customProjectInput = useRef<HTMLInputElement>(null);
-  const trigger = useRef<HTMLElement>(null);
-  const pick = (page: "projects" | "agents") => {
-    if (document.activeElement instanceof HTMLElement) trigger.current = document.activeElement;
-    openMenu(page);
-  };
-  const desktopEntries: ThemeViewRecord[] = props.desktop ? [
-    { key: "project", fields: { name: props.activeProject.name, label: text("switchProject"), type: "project", icon: "project",
-      expanded: props.isProjectMenuOpen && menuPage === "projects", disabled: !showProjects }, invoke: () => pick("projects") },
-    ...(props.agentWorkspace ? [{ key: "manage", fields: { label: text("manageAgentsAndBots"), type: "manage",
-      icon: "more", expanded: props.isProjectMenuOpen && menuPage === "agents" }, invoke: () => pick("agents") }] : []),
-  ] : [];
   const setProjectPicker = useCallback((element: HTMLElement | null) => props.onProjectPicker(element), [props.onProjectPicker]);
   const setCustomProjectInput = useCallback((element: HTMLInputElement | null) => {
     customProjectInput.current = element;
@@ -104,14 +91,8 @@ export const ProjectPicker = observer(function ProjectPicker(props: ProjectPicke
     customProjectInput.current.select();
   }, [props.isCustomProjectOpen]);
 
-  return <section ref={setProjectPicker} className="sidebar-section project-picker-section" onKeyDown={props.desktop ? event => {
-    if (event.key !== "Escape" || event.defaultPrevented || !props.isProjectMenuOpen) return;
-    event.preventDefault();
-    props.onToggleMenu();
-    trigger.current?.focus({ preventScroll: true });
-  } : undefined}>
-    {props.desktop ? props.desktop.panels.project && <WorkspaceThemeView views={props.desktop} panel={props.desktop.panels.project}
-      model={{ sources: { entries: desktopEntries } }} /> : props.agentWorkspace ? <AgentNavigation controller={props.agentWorkspace} mobile={props.mobile === true}
+  return <section ref={setProjectPicker} className="sidebar-section project-picker-section">
+    {props.agentWorkspace ? <AgentNavigation controller={props.agentWorkspace} mobile={props.mobile === true}
       showProjects={showProjects} projectName={props.activeProject.name}
       entries={entries} activeKey={activeKey} onOpenAgent={props.onOpenAgent} onOpenBot={openBot}
       openMenu={props.isProjectMenuOpen ? menuPage : undefined} onOpenMenu={openMenu} />
@@ -120,7 +101,7 @@ export const ProjectPicker = observer(function ProjectPicker(props: ProjectPicke
       <span>{agent ? agent.description || text("generalAssistant") : projectLocationLabel(props.activeProject, props.activeExecutionMode)}</span>
     </button>}
     {props.isProjectMenuOpen && props.agentWorkspace && menuPage === "agents" ? <AgentSwitcherMenu controller={props.agentWorkspace}
-      entries={entries} activeKey={activeKey} directory={props.botDirectory} openAgent={props.onOpenAgent}
+      entries={entries} activeKey={activeKey} directory={props.botDirectory} openAgent={props.onOpenAgent} removeEntry={props.removeEntry}
       openBot={props.onOpenBot && openBot} /> : props.isProjectMenuOpen && showProjects && <div className="project-menu" aria-label={text("switchProject")}>
       {props.projects.map(project => <div key={project.id} className="project-menu-row">
         {props.canManageProjects && props.deletingProjectId === project.id ? <span className="project-delete-confirm">

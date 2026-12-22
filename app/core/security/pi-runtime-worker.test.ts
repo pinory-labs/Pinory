@@ -2,6 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Type } from "typebox";
 import { createPiRuntimeWorker } from "./pi-runtime-worker.ts";
+import { bindPiRuntimeDeclarations } from "../pi-runtime-declarations.ts";
+import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+
+test("the Pi worker and host independently exclude inconsistent tool parameters without losing siblings", async () => {
+  const runtime = createPiRuntimeWorker(() => {});
+  const invalid = { type: "object", required: ["title"], properties: {}, additionalProperties: false };
+  const started = await runtime.register([pi => {
+    for (const [name, parameters] of Object.entries({ good: Type.Object({}), bad: invalid, missing: null })) {
+      pi.registerTool({ name, label: name, description: name, parameters: parameters as ToolDefinition["parameters"],
+        async execute() { return { content: [], details: {} }; } });
+    }
+  }]);
+  assert.deepEqual(started.tools.map(tool => tool.name), ["good"]);
+  await assert.rejects(runtime.execute({ name: "bad", callId: "1", toolCallId: "1", cwd: "/", params: {} },
+    new AbortController().signal), /Unknown isolated Pi tool/);
+  const names: string[] = [];
+  const pi = { registerTool: (tool: ToolDefinition) => names.push(tool.name) } as unknown as ExtensionAPI;
+  started.tools.unshift({ ...started.tools[0]!, name: "bad_from_worker", parameters: invalid });
+  bindPiRuntimeDeclarations(pi, started, async () => { throw new Error("unused"); });
+  assert.deepEqual(names, ["good"]);
+  assert.throws(() => bindPiRuntimeDeclarations(pi, { tools: [started.tools[0]!, started.tools[0]!] },
+    async () => { throw new Error("unused"); }), /duplicate/);
+});
 
 test("isolated Pi worker registers JSON tool metadata and executes with project cwd", async () => {
   const updates: Array<{ id: string; value: unknown }> = [];

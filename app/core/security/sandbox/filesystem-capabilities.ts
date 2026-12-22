@@ -1,6 +1,6 @@
 import { statfsSync } from "node:fs";
 
-export type ExtensionDependencyStorage = "extension-data" | "private-linux-volume";
+export type ExtensionDependencyStorage = "extension-data" | "linux-image";
 
 const filesystemsWithoutReliableLinuxPackageSemantics = new Set([
   0x01021997, // 9p
@@ -18,7 +18,7 @@ export function extensionDependencyStorage(projectDir: string, options: {
   statfs?: (path: string) => number | bigint;
 } = {}): ExtensionDependencyStorage {
   const platform = options.platform ?? process.platform;
-  if (platform !== "linux") return "private-linux-volume";
+  if (platform !== "linux") return "linux-image";
 
   let filesystemType: number | bigint;
   try {
@@ -26,9 +26,9 @@ export function extensionDependencyStorage(projectDir: string, options: {
   } catch {
     // Unknown storage is treated conservatively because a failed chmod halfway
     // through an install leaves a broken environment in the extension's data.
-    return "private-linux-volume";
+    return "linux-image";
   }
   return filesystemsWithoutReliableLinuxPackageSemantics.has(Number(filesystemType) >>> 0)
-    ? "private-linux-volume" : "extension-data";
+    ? "linux-image" : "extension-data";
 }
 

@@ -1,4 +1,5 @@
 import { type PromptKind, type PromptSettingsFile, type PromptSettingsChange, type WritablePromptScope } from "../../shared/prompt-settings.ts";
+import { currentInterfaceText, type InterfaceMessage } from "./interface-messages.ts";
 
 export interface PromptSettingsDraft extends PromptSettingsFile { savedContent: string; editing: boolean }
 export function promptDraftChanged(file: PromptSettingsDraft): boolean {
@@ -25,7 +26,7 @@ export type PromptSettingsState = {
   expanded: PromptKind | null;
   loading: boolean;
   error: string;
-  feedback: string;
+  feedback: InterfaceMessage | "";
 };
 
 function emptyState(): PromptSettingsState {
@@ -62,7 +63,7 @@ export class PromptSettingsController {
     const discarded = this.current.files.some(file => file.scope === "global" && promptDraftChanged(file));
     this.update({
       files: this.current.files.map(file => file.scope === "global" ? { ...file, content: file.savedContent, editing: false } : file),
-      feedback: discarded ? "执行模式已变更，未保存的全局规则修改已清除。" : this.current.feedback
+      feedback: discarded ? "rulesEditDiscarded" : this.current.feedback
     });
   };
   setScope = (scope: WritablePromptScope): void => {
@@ -96,7 +97,7 @@ export class PromptSettingsController {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)])
       });
       const data = await response.json() as { files: PromptSettingsFile[]; error?: string };
-      if (!response.ok) throw new Error(data.error ?? "无法读取规则文件。");
+      if (!response.ok) throw new Error(data.error ?? currentInterfaceText()("rulesReadFailed"));
       if (revision !== this.sequence) return;
       this.update({ files: data.files.map(file => ({ ...file, savedContent: file.content, editing: false })) });
     } catch (error) {
@@ -107,7 +108,7 @@ export class PromptSettingsController {
   };
   save = (projectId: string): Promise<boolean> => {
     if (projectId !== this.current.projectId || this.current.loading)
-      return Promise.reject(new Error("规则仍在读取，请稍后保存。"));
+      return Promise.reject(new Error(currentInterfaceText()("rulesWaitForLoad")));
     if (this.saving) return this.saving;
     if (!this.dirty) {
       this.update({ files: this.current.files.map(file => ({ ...file, editing: false })) });
@@ -126,7 +127,7 @@ export class PromptSettingsController {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)])
       });
       const data = await response.json() as { files: PromptSettingsFile[]; error?: string };
-      if (!response.ok) throw new Error(data.error ?? "规则保存失败。");
+      if (!response.ok) throw new Error(data.error ?? currentInterfaceText()("rulesWriteFailed"));
       if (revision === this.sequence) {
         this.update({ files: data.files.map(file => {
           const submitted = submittedFiles.find(item => item.scope === file.scope && item.kind === file.kind);
@@ -134,7 +135,7 @@ export class PromptSettingsController {
           const editedDuringSave = latest && submitted && (latest.content !== submitted.content || latest.editing !== submitted.editing);
           return { ...file, content: editedDuringSave ? latest.content : file.content,
             savedContent: file.content, editing: editedDuringSave ? latest.editing : false };
-        }), feedback: "已保存，下一轮回答生效。" });
+        }), feedback: "rulesSaved" });
       }
       return true;
     })().finally(() => {

@@ -24,7 +24,9 @@ Use this handbook to run Pinory, work in a project, or build an extension as an 
 
 Settings open within the workspace. Closing a settings page returns you to the chat or app you were using. The mobile web app also supports the bottom close control or system back action. If a form has unsaved edits, Pinory asks before closing it.
 
-## Build an app or plugin
+## Make an App, plugin, Skill or theme
+
+Start with [the author workflow](extension-contract.md#start-here) to pick the right package. For a workflow with no UI or service, [write a Skill](extension-contract.md#write-a-skill). To redesign the workspace itself, follow the [theme author guide](workspace-themes.md#author-workflow). For Apps and plugins:
 
 1. Read the [extension contract](extension-contract.md) for package identity, install scope, dependencies and lifecycle. Use an English display name in the manifest. Optional [language packs](interface-language.md#publish-a-language-pack) localize the name, description and form fields.
 2. Follow the [app](apps.md) or [plugin](plugin-management.md) guide. Read [app platform interfaces](app-platform.md), the [extension API](extension-api.md), and [configuration panels](configuration-panels.md). Use business HTTP for app data, MCP for explicit Agent tools, and the UI bridge for operations on a visible page.
@@ -43,6 +45,7 @@ Agents preparing a marketplace release should build a **light package** unless e
 | [Scheduled Agent work](examples/scheduled-agent-plugin/README.md) | Start Agent work under the project identity |
 | [Standalone web app](examples/standalone-web-app/README.md) | Package an existing web frontend |
 | [WebAssembly worker](examples/wasm-worker-app/README.md) | Run work in a browser worker |
+| [Read-only browser provider](examples/browser-provider/README.md) | Check provider routing without launching a browser |
 
 ## Host reference
 

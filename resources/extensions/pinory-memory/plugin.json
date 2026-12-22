@@ -6,7 +6,7 @@
   "contracts": { "tools": ["memory", "session_search"] },
   "projectServices": { "learning": { "entry": "./service.ts", "mode": "scheduled", "start": "startMemory", "run": "runMemory" } },
   "serverApis": { "memory": { "entry": "./service.ts", "handler": "handleMemory" } },
-  "configPanel": { "entry": "./panel/index.html", "height": 240 },
+  "configPanel": { "entry": "./panel/dist/index.html", "height": 240 },
   "uiHints": {
     "autoLearn": {},
     "everyRounds": {},

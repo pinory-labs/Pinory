@@ -13,7 +13,11 @@ import { writeProjectRuntimeSettings } from "./project-settings.ts";
 import { ExecutionRunner } from "./security/runner.ts";
 import { withSecurityContext } from "./security/context.ts";
 import { flushSecurityAuditLogs } from "./security/audit.ts";
-import { watchDependencyPreparation } from "./extension-preparation-events.ts";
+import { changeExtensionDependencies } from "./extension-dependency-lifecycle.ts";
+import { dependencyStorage } from "./security/sandbox/dependency-storage.ts";
+import { dependencyPlatformKey } from "../../resources/extension-runtime/dependency-layout.mjs";
+import { AppPreparationBlocked, AppPreparationView, appEnvironmentPrepared, dependencyPreparationFailed, watchDependencyPreparation, withDependencyPreparation } from "./extension-preparation-events.ts";
+import type { DependencyPreparation } from "../shared/extension-runtime.ts";
 
 test("cold runtime and dependency preparation keep the command receipt and return no installer privileges", async t => {
   const root = mkdtempSync(join(tmpdir(), "pinory-cold-preparation-"));
@@ -23,8 +27,8 @@ test("cold runtime and dependency preparation keep the command receipt and retur
       operation: "bash", command: "node run.mjs", constraints: { cwd: root, roots: [root] } });
     const original = structuredClone(execution.result.snapshot.effectiveConstraints);
     let attempts = 0;
-    const phases: (string | undefined)[] = [];
-    const detach = watchDependencyPreparation(root, "skill", "fixture", phase => phases.push(phase));
+    const events: Array<DependencyPreparation | undefined> = [];
+    const detach = watchDependencyPreparation(root, "skill", "fixture", state => events.push(state));
     t.after(detach);
     t.mock.method(ExecutionRunner.prototype, "run", async (request: Parameters<ExecutionRunner["run"]>[0]) => {
       attempts++;
@@ -38,18 +42,134 @@ test("cold runtime and dependency preparation keep the command receipt and retur
       assert.equal(request.authorization.result.snapshot.effectiveConstraints.network, "allow");
       if (attempts === 2) return { code: 1, stdout: "", stderr: JSON.stringify({ code: "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED", stage: "runtime-install", language: "node" }) };
       assert.equal(input.allowDependencyInstall, true);
-      return { code: 0, stderr: "", stdout: JSON.stringify({ executable: process.execPath, args: ["run.mjs"], env: {} }) };
+      assert.equal(input.reportProgress, true);
+      const stdout = [
+        JSON.stringify({ stage: "packages", total: 66, completed: 53, received: 191074714 }),
+        JSON.stringify({ stage: "runtime", received: 1, env: { private: true } }),
+        JSON.stringify({ stage: "packages", total: 1, completed: 2, received: 123 }),
+        JSON.stringify({ stage: "installing" }),
+        JSON.stringify({ executable: process.execPath, args: ["run.mjs"], env: {} }),
+      ].join("\n");
+      request.onData?.(Buffer.from(stdout.slice(0, 5)));
+      request.onData?.(Buffer.from(stdout.slice(5)));
+      return { code: 0, stderr: "", stdout };
     });
     const plan = await prepareExtensionCommand({ projectDir: root, extensionId: "fixture", extensionKind: "skill",
       packageRoot: root, command: "node", args: ["run.mjs"], environment: { language: "node" }, authorization: execution });
     assert.equal(attempts, 3);
-    assert.deepEqual(phases.filter(Boolean), ["approval", "online", "approval", "online"]);
-    assert.equal(phases.at(-1), undefined);
+    assert.deepEqual(events.filter(state => !state?.progress).map(state => state?.phase).filter(Boolean), ["approval", "online", "approval", "online"]);
+    assert.deepEqual(events.flatMap(state => state?.progress ?? []), [
+      { stage: "packages", total: 66, completed: 53, received: 191074714 }, { stage: "installing" }
+    ]);
+    assert.equal(events.at(-1), undefined);
     assert.equal(plan.authorization.request, execution.request);
     assert.deepEqual(plan.authorization.result.snapshot.effectiveConstraints, { ...original, runner: plan.backend });
     assert.deepEqual(execution.result.snapshot.effectiveConstraints, original);
     assert.equal(plan.writableMounts.some(mount => mount.target.includes("/runtime/python")), false);
   } finally { t.mock.restoreAll(); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("an authorized waiter rechecks the store and installs only when the first installer left it empty", async t => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-joined-preparation-"));
+  t.after(async () => { t.mock.restoreAll(); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); });
+  writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "trusted" });
+  const execution = await authorizeExecutionAsync({ projectDir: root, source: "pi", capability: "command-execute",
+    operation: "bash", command: "python run.py", constraints: { cwd: root, roots: [root] } });
+  for (const id of ["interrupted", "committed", "offline"]) {
+    const installed = id === "committed";
+    const slot = dependencyStorage(root, "native").extension(id, "skill").slot(dependencyPlatformKey(), "python");
+    let competing: Promise<void> | undefined;
+    const detach = watchDependencyPreparation(root, "skill", id, state => {
+      if ((state?.phase === "online" || state?.phase === "offline") && !competing)
+        competing = changeExtensionDependencies(slot, () => new Promise<void>(resolve => setImmediate(resolve)));
+    });
+    t.after(detach);
+    const writes: boolean[] = [];
+    const mock = t.mock.method(ExecutionRunner.prototype, "run", async (request: Parameters<ExecutionRunner["run"]>[0]) => {
+      const input = JSON.parse(String(request.stdin));
+      writes.push(input.allowDependencyInstall);
+      if (!input.allowDependencyInstall && (writes.length === 1 || !installed)) return { code: 1, stdout: "", stderr: JSON.stringify({
+        code: "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED", language: "python", networkRequired: id !== "offline" || writes.length > 1 }) };
+      return { code: 0, stderr: "", stdout: JSON.stringify({ executable: process.execPath, args: [], env: {} }) };
+    });
+    const plan = prepareExtensionCommand({ projectDir: root, extensionId: id, extensionKind: "skill", packageRoot: root, command: "python",
+      environment: { language: "python", dependencies: { lockFiles: { [dependencyPlatformKey()]: "requirements.lock" } } },
+      authorization: execution });
+    if (id === "offline") await assert.rejects(plan, { code: "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED" });
+    else await plan;
+    assert.ok(competing, "a competing preparation was in progress at approval");
+    await competing;
+    mock.mock.restore();
+    assert.deepEqual(writes, id === "interrupted" ? [false, false, true] : [false, false]);
+  }
+});
+
+test("an App view reconnects to live progress only within its project and preparation lifetime", async () => {
+  const states: Array<DependencyPreparation | undefined> = [];
+  const progress = { stage: "packages", completed: 4, total: 10, received: 500 } as const;
+  let detach: () => void;
+  await withDependencyPreparation("project-a", "app", "fixture", "online", async report => {
+    report(progress);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    watchDependencyPreparation("project-b", "app", "fixture", state => assert.equal(state, undefined))();
+    detach = watchDependencyPreparation("project-a", "app", "fixture", state => states.push(state));
+    await withDependencyPreparation("project-a", "app", "fixture", "approval", async () => {});
+    await dependencyPreparationFailed("project-a", "app", "fixture", "timeout");
+    assert.deepEqual(states.at(-1)?.progress, progress, "another failure cannot hide the remaining download");
+  });
+  detach!();
+  assert.ok(states[0]!.elapsedMs > 0);
+  assert.deepEqual(states.map(state => state && [state.phase, state.progress]), [["online", progress], ["approval", undefined], ["online", progress], undefined]);
+  watchDependencyPreparation("project-a", "app", "fixture", state => assert.equal(state, undefined))();
+});
+
+test("a disconnected view cannot interrupt an install or another view's progress", async t => {
+  const states: Array<DependencyPreparation | undefined> = [];
+  let failed = 0;
+  t.after(watchDependencyPreparation("project", "app", "shared", state => {
+    if (state?.progress) { failed++; throw new Error("connection closed"); }
+  }));
+  t.after(watchDependencyPreparation("project", "app", "shared", state => states.push(state)));
+  const result = await withDependencyPreparation("project", "app", "shared", "online", async report => {
+    report({ stage: "installing" });
+    report({ stage: "checking" });
+    return "ready";
+  });
+  assert.equal(result, "ready");
+  assert.equal(failed, 1);
+  assert.deepEqual(states.flatMap(state => state?.progress?.stage ?? []), ["installing", "checking"]);
+  assert.equal(states.at(-1), undefined);
+});
+
+test("install failures are scoped to the current app and never leak into a new launch", async () => {
+  const events: Array<DependencyPreparation | undefined> = [];
+  const detach = watchDependencyPreparation("project", "app", "drawing", state => events.push(state));
+  try {
+    await dependencyPreparationFailed("project", "app", "drawing", "timeout");
+    assert.equal(events.at(-1)?.failure, "timeout");
+  } finally { detach(); }
+  watchDependencyPreparation("project", "app", "drawing", state => assert.equal(state, undefined))();
+});
+
+test("failed preparation blocks only its backend and live views, not unrelated operations", async t => {
+  const project = "scoped", id = "editor", view = new AppPreparationView(project, id, "first");
+  t.after(() => view.close());
+  const states: Array<DependencyPreparation | undefined> = [];
+  t.after(watchDependencyPreparation(project, "app", id, state => states.push(state), view));
+  const check = (api: string) => AppPreparationView.assertCanPrepare(project, id, "first", api);
+  await dependencyPreparationFailed(project, "app", id, "approval", { target: "api:draw" });
+  assert.throws(() => check("draw"), AppPreparationBlocked);
+  check("read");
+  AppPreparationView.assertCanPrepare("another", id, "first", "draw");
+  AppPreparationView.assertCanPrepare(project, "other", "first", "draw");
+  await dependencyPreparationFailed(project, "app", id, "timeout", { target: "worker" });
+  assert.throws(() => check("read"), AppPreparationBlocked);
+  appEnvironmentPrepared(project, id, "worker");
+  assert.equal(states.at(-1)?.failure, "approval");
+  check("read");
+  assert.throws(() => check("draw"), AppPreparationBlocked);
+  view.close();
+  check("draw");
 });
 
 test("local callers without shared runtime write access prepare programs only in extension storage", async t => {

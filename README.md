@@ -84,11 +84,11 @@ Open `Pinory\Pinory.exe` to start. You can delete `Pinory.zip` after extraction.
 mkdir Pinory && gh release download -R pinory-labs/Pinory -p '*-linux-x64.tar.gz' -O - | tar -xz -C Pinory --strip-components=1 && ./Pinory/install.sh
 ```
 
-On **macOS**, replace `linux-x64` with `macos-arm64` for Apple silicon or `macos-x64` for Intel. Run `pinory start` (or `~/.local/bin/pinory start` if the command isn't on your PATH).
+On **Linux ARM64**, replace `linux-x64` with `linux-arm64`. On **macOS**, use `macos-arm64` on Apple silicon. Run `pinory start` (or `~/.local/bin/pinory start` if the command isn't on your PATH).
 
 ### Manual download or Docker
 
-No `gh`? [Download a release](https://github.com/pinory-labs/Pinory/releases/latest) for Windows, macOS, Linux or Docker. See [installation and updates](docs/public/releasing.md) for checksum verification and platform instructions.
+No `gh`? [Download a release](https://github.com/pinory-labs/Pinory/releases/latest) for Windows x64, Linux x64/ARM64, macOS Apple silicon or Docker x64. See [installation and updates](docs/public/releasing.md) for checksum verification and platform instructions.
 
 Or build from a checkout with Docker Compose, from the repository root:
 

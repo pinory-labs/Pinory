@@ -15,7 +15,7 @@ import { workspaceCheckpointMethod } from "../security/sandbox/overlay-work-chan
 import { prepareSkillShellCommand } from "../skill-runtime.ts";
 import { extensionDataEnvironment } from "../../../resources/extension-runtime/extension-data.ts";
 import { prepareBotExtensionData } from "./runtime-data.ts";
-import { prepareBotPackageCommand } from "./package-process.ts";
+import { loadBotPackage, prepareBotPackageCommand, setBotPackageLoader } from "./package-process.ts";
 import { botWorkspaceTools } from "./workspace-tools.ts";
 
 const traceStartup = process.env.PINORY_TRACE_BOT_STARTUP === "1";
@@ -70,6 +70,7 @@ const rpc: WorkerRpc = new WorkerRpc(process.stdin, output, async (method, { val
     process.env.PINORY_RUNNER_MANAGED = "1";
     process.env.PINORY_BROWSER_GLOBAL_ACCOUNTS = "0";
     input = value as BotWorkerInitialization;
+    setBotPackageLoader(root => rpc.call("bot.dependencies", root, { timeoutMs: 30_000 }));
     const supported: ExtensionFactory = pi => {
       // Same Pi tool definitions used by Agent; cwd, mounts and network are supplied by Supervisor.
       const localBash = createLocalBashOperations();
@@ -98,12 +99,13 @@ const rpc: WorkerRpc = new WorkerRpc(process.stdin, output, async (method, { val
       if (!extension.entries.length) continue;
       try {
         // Native factory imports can use the extension SDK at module scope.
-        const host = await packageRuntime();
+        await packageRuntime();
+        const ready = extension.package && await loadBotPackage(extension.package.directory);
         for (const entry of extension.entries) {
           let module;
           try { module = await import(pathToFileURL(entry).href); }
           catch (error) {
-            if (extension.package && !host.packageDependenciesReady(extension.package.directory) &&
+            if (ready?.missingNode &&
                 error instanceof Error && "code" in error && error.code === "ERR_MODULE_NOT_FOUND") continue;
             throw error;
           }

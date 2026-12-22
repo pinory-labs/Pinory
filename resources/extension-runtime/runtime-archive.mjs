@@ -7,7 +7,7 @@ import defaults from "./download-sources.json" with { type: "json" };
 
 // Only verified runtime archives can use mirrors. Resolver metadata and
 // checksums continue to come from the original distribution authority.
-export async function fetchRuntimeArchive(asset, archive, language, download, policy) {
+export async function fetchRuntimeArchive(asset, archive, language, download, policy, onProgress) {
   const group = language.startsWith("dotnet") ? "dotnet" : language;
   const origin = defaults.catalog[`${group}-origin`];
   if (policy === null) throw new Error("Host download policy not synced");
@@ -25,10 +25,19 @@ export async function fetchRuntimeArchive(asset, archive, language, download, po
         throw new Error(`Runtime download failed: ${response.status}`);
       }
       const hash = createHash(asset.sha512 ? "sha512" : "sha256");
+      const length = Number(response.headers.get("content-length"));
+      const total = !response.headers.has("content-encoding") && Number.isSafeInteger(length) && length > 0 ? length : undefined;
+      let received = 0;
       await pipeline(response.body, async function* (chunks) {
-        for await (const chunk of chunks) { hash.update(chunk); yield chunk; }
+        for await (const chunk of chunks) {
+          hash.update(chunk);
+          received += chunk.length;
+          onProgress?.({ received, total });
+          yield chunk;
+        }
       }, createWriteStream(archive, {flags:"wx", mode:asset.rustup ? 0o755 : 0o644}));
       if (hash.digest("hex") !== (asset.sha512 ?? asset.sha256)) throw new Error("Runtime archive checksum mismatch");
+      onProgress?.({ received, total: received, verified: true });
       return source;
     } catch (cause) {
       if (cause.code === "EEXIST") throw cause;

@@ -65,7 +65,7 @@ App、插件、Skill、浏览器和 Agent 统一遵循项目的执行模式。�
 
 解释器和浏览器优先复用共享 runtime，日常执行只读使用。本机模式具备安装权限时，运行环境优先安装到共享 runtime；隔离项目不能修改宿主共享 runtime，缺少声明组件时可准备到扩展自己的 `.pi/dependencies/<扩展标识>/<平台>/`。私有运行环境使用对应平台、组件和版本的目录，扩展 npm/Python 依赖和 venv 始终归扩展所有。自行安装到合法自有目录、再使用显式可执行路径的方式也允许。依赖安装只写入宿主分配的目录；下载仍受联网权限约束；父调用目录范围、只读上限、来源的明确拒绝和联网限制继续生效。准备进程保持原执行身份，最终业务进程不保留临时下载权限和运行组件写入挂载。运行环境检测、依赖准备及业务命令是不同环节，权限拒绝会标明实际操作、目标及有效文件范围。
 
-扩展依赖按执行系统与扩展身份隔离，逻辑位置始终是扩展自己的数据目录。Windows/WSL 权限语义不可靠时，Docker 只为 `dependencies` 子目录使用项目专属卷并挂回原路径；Linux 原生目录权限可靠时直接使用项目目录。不把 Windows 依赖当作 Linux 依赖。
+扩展依赖按项目、执行系统和扩展身份隔离，统一存放在项目的 `.pi/dependencies` 中。隔离环境在具备 Linux 文件权限的文件系统上直接使用目录，在 Windows、macOS 或不适合安装 Linux 依赖的共享目录中使用 `linux.squashfs` 文件。扩展只能使用自己的依赖，Bot 只读复用已获授权的依赖。
 
 ## 来源、目标、能力与边界
 
@@ -135,7 +135,7 @@ Windows 复用所选 WSL 发行版的 Docker Engine（docker.service，socket �
 
 不同项目不会共用容器。Docker 默认联网桥接网络由本 Pinory 安装共用一个；Docker bridge 禁止容器之间直接通信，避免每个项目永久占用一个 Docker 子网。Podman 继续使用项目独立网络。项目容器只固定项目资源挂载和外层安全边界，不把一次 App 权限或共享文件写进固定Docker bind清单。共享既可由Core受管接口访问，也可由绑定Worker按需取得独立的原生协议视图；原件发布服务只挂明确授权目录，不挂宿主盘符。任务网络权限由Supervisor落实；可信协议管理流量独立于普通任务联网能力。失效容器下次使用前重建，不重放已派发业务。正常退出停止但保留项目容器，删除项目或改变固定边界才删除。详见[沙箱接入](sandbox-adapters.zh-CN.md)及[文件来源](file-sources.zh-CN.md)。
 
-容器根文件系统只读，启用no-new-privileges，每项目最多1024个进程。Supervisor v5可信外层初始化为UID0，持有CHOWN、SYS_ADMIN与FUSE设备，用于私有数据卷初始化和每执行所有者的动态来源视图；项目任务用户为root时另保留NET_ADMIN、SETPCAP给可信Supervisor创建边界。普通任务仍按选择的UID运行，capabilities清零、继承no-new-privileges、加载生产seccomp，不能再创建namespace、挂载或切换namespace，且独立/dev不暴露FUSE。管理根由独立/tmp遮蔽；任务看不到其他所有者来源、Docker socket或宿主整盘。非root任务沿用用户namespace，root任务保留UID0以访问项目原件，但不保留管理能力。内核豁免UID0的RLIMIT_NPROC，因此root任务只保证项目级进程上限，不接受单任务进程上限要求。
+容器根文件系统只读，启用no-new-privileges，每项目最多1024个进程。Supervisor v6可信外层初始化为UID0，持有CHOWN、SYS_ADMIN与FUSE设备，用于发布只读依赖和执行者的动态来源视图；项目任务用户为root时另保留NET_ADMIN、SETPCAP给可信Supervisor创建边界。普通任务仍按选择的UID运行，capabilities清零、继承no-new-privileges、加载生产seccomp，不能再创建namespace、挂载或切换namespace，且独立/dev不暴露FUSE。管理根由独立/tmp遮蔽；任务看不到其他所有者来源、Docker socket或宿主整盘。非root任务沿用用户namespace，root任务保留UID0以访问项目原件，但不保留管理能力。内核豁免UID0的RLIMIT_NPROC，因此root任务只保证项目级进程上限，不接受单任务进程上限要求。
 
 为了让可信 Supervisor 使用 bubblewrap 创建每个任务的 namespace，Docker 外层不套默认 seccomp 过滤；实际任务启动前加载任务专属 seccomp，禁止任务再创建 user、mount、network、PID 等 namespace，也拒绝旧式及新式挂载系统调用。任务准备失败就拒绝启动，不会退回直接执行。网络须由有效约束允许，否则为 none；proxy 边界未实现时拒绝执行。Docker 默认 bridge 使用每个 Pinory 安装唯一的受管桥接网络，关闭容器间直连并使用 Docker 内置 DNS 转发宿主解析；不再为每个项目创建永久子网。启动只检查当前安装网络的身份与隔离设置，并发准备合并；不枚举、迁移或清理旧网络。Docker 项目删除不再探测废弃的每项目网络。Podman 仍为每个项目创建独立桥接网络。管理员自定义网络按原设置使用。可配置 DNS 和 hostname:port 连通测试。宿主网络不会让 Windows 解释器或平台依赖变成 Linux 可用程序。
 

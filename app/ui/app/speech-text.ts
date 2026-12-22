@@ -1,4 +1,5 @@
 import type { ChatMessageBlock } from "./types";
+import { currentInterfaceText } from "./interface-messages.ts";
 
 export function assistantSpeechText(blocks: readonly ChatMessageBlock[], fallbackText = ""): string {
   const textBlocks = blocks.filter((block): block is Extract<ChatMessageBlock, { type: "text" }> => block.type === "text");
@@ -6,12 +7,12 @@ export function assistantSpeechText(blocks: readonly ChatMessageBlock[], fallbac
   const selected = finalBlocks.length > 0 ? finalBlocks : textBlocks.filter(block => block.phase !== "commentary");
   const raw = selected.length > 0 ? selected.map(block => block.text).join("\n") : blocks.length === 0 ? fallbackText : "";
   return raw
-    .replace(/```[\s\S]*?```/g, "代码块已省略。")
+    .replace(/```[\s\S]*?```/g, () => currentInterfaceText()("speechCodeOmitted"))
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .replace(/^\s{0,3}#{1,6}\s*/gm, "")
     .replace(/^\s*[-*+]\s+/gm, "")
-    .replace(/https?:\/\/\S+/g, "链接")
+    .replace(/https?:\/\/\S+/g, () => currentInterfaceText()("speechLink"))
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -35,12 +36,12 @@ export function splitSpeechText(text: string, maximum: number): string[] {
       for (let index = 0; index < chars.length; index += maximum) chunks.push(chars.slice(index, index + maximum).join(""));
       continue;
     }
-    if (Array.from(pending + value).length > maximum) pushPending();
     const previous = Array.from(pending).at(-1) ?? "";
     const first = Array.from(value)[0] ?? "";
     const isCjk = (character: string) => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(character);
     const separator = pending && !isCjk(previous) && !isCjk(first) ? " " : "";
-    pending += `${separator}${value}`;
+    if (Array.from(pending + separator + value).length > maximum) pushPending();
+    pending += pending ? `${separator}${value}` : value;
   }
   pushPending();
   return chunks;

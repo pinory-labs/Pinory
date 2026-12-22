@@ -49,7 +49,7 @@ resources/.pi/data/<kind>.<id>          系统扩展数据，扩展只读（kind
 未声明 `dataScopes` 时默认只有项目层，全局安装不会自动共享全局数据。清单声明受安装范围封顶；合法自有数据在项目限制和隔离下仍可用，隔离执行显式挂载，失败则报错。默认写入目录先在声明中选择项目层，其次全局层；写入失败不跨层回退。扩展写入系统层仍被禁止；本机完整访问的项目 Agent 可按项目审批设置直接修改宿主文件。详见 [扩展数据规则](plugin-data-scopes.zh-CN.md)。
 
 `pinory-browser` 的 fingerprint-chromium 安装在
-`${PINORY_RUNTIME_DIR}/browsers/fingerprint-chromium/<版本>/<系统>-<架构>`（未设置时为安装目录的 `runtime` 下），整个 Pinory 安装只下载一次。当前正式支持 Windows x64 和 Linux x64；账号和 Profile 默认写入当前项目；
+`${PINORY_RUNTIME_DIR}/browsers/fingerprint-chromium/<版本>/<系统>-<架构>`（未设置时为安装目录的 `runtime` 下），整个 Pinory 安装只下载一次。Pinory 主机正式支持 Windows x64、Linux x64、Linux ARM64 和 macOS ARM64；其中固定版 `fingerprint-chromium` 当前只有 Windows x64 和 Linux x64 构建。账号和 Profile 默认写入当前项目；
 未指定作用域的账号读取按项目、全局顺序查找，并保留命中层；显式 `accountScope` 只查指定层。
 新建账号默认写项目层，只有明确选择全局才新建全局账号；同名账号不合并、不覆盖，写入失败不跨层回退。
 
@@ -139,7 +139,7 @@ $ARGUMENTS
 
 ## 工作区主题
 
-工作区主题使用独立的 ZIP 包，支持布局、配色、部件样式和静态图片。制作、安装和恢复步骤见[工作区主题](workspace-themes.zh-CN.md)。工作区配色来自当前主题，主题包不参与 Agent、会话或 App 的业务逻辑。
+每个主题在对应层的 `themes/` 下独占一个目录，包含自己的 HTML、CSS、JavaScript 和可选词表。选择和偏好可以共用，布局变动只保存在当前项目。SDK、ZIP 示例、安装和恢复步骤见[工作区主题](workspace-themes.zh-CN.md)。主题不负责 Agent、会话或 App 的业务逻辑。
 
 ## 资源启用声明
 

@@ -21,7 +21,6 @@ export const resourceSkillsDir = join(resourcesDir, "skills");
 export const resourcePromptsDir = join(resourcesDir, "prompts");
 export const resourceExtensionsDir = join(resourcesDir, "extensions");
 export const resourceAppsDir = join(resourcesDir, "apps");
-export const resourceThemesDir = join(resourcesDir, "themes");
 export const appHomeDir = layout.home;
 export const runtimeHomeDir = layout.runtimeHome;
 export const runtimeDir = layout.runtime;

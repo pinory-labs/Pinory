@@ -1,4 +1,6 @@
-import { useUiText, type InterfaceMessage } from "../app/interface-messages";
+import { useUiText } from "../app/interface-messages";
+import { capabilityWords } from "../app/model-capabilities";
+import { useInterfaceLanguage } from "../app/interface-language";
 import {observer} from 'mobx-react-lite';
 import type {WorkspaceView} from '../app/workspace-controller';
 import {Fragment, useRef} from 'react';
@@ -6,14 +8,6 @@ import {clsx as cx} from 'clsx';
 import {workspaceRef} from './workspace-bindings';
 import {CapabilityParameterSettings} from './settings-components';
 import type {ModelManagerTab} from '../app/workspace-types';
-
-const capabilityWords = {
-  imageGeneration: ["modelKindImage", "modelKindImageHint"],
-  videoGeneration: ["modelKindVideo", "modelKindVideoHint"],
-  textToSpeech: ["modelKindSpeech", "modelKindSpeechHint"],
-  speechToText: ["modelKindTranscription", "modelKindTranscriptionHint"],
-  embedding: ["modelKindEmbedding", "modelKindEmbeddingHint"],
-} as const satisfies Record<string, readonly [InterfaceMessage, InterfaceMessage]>;
 
 const ProviderCatalog = observer(function ProviderCatalog({v}: {v: WorkspaceView}) {
   const text = useUiText();
@@ -82,6 +76,7 @@ const ProviderCatalog = observer(function ProviderCatalog({v}: {v: WorkspaceView
 
 export const WorkspaceModelSettings=observer(function WorkspaceModelSettings({v}:{v:WorkspaceView}) {
   const text = useUiText();
+  const locale = useInterfaceLanguage();
 const {selectedModelDraft,selectedCapabilityModel,activeCapabilityKind,selectedCapabilityModelIndex}=v;
 const accountModel = v.selectedModelProviderSource === 'account';
 const showingChatModel = !v.showModelDefaults && v.activeModelManagerTab === 'chat' && !!selectedModelDraft;
@@ -100,12 +95,15 @@ onClick={() => { v.startNewProviderDraft(); }}
 className={cx("manager-section-action")}>{text("addNew")}
 </button>
 </div>
-<label className="model-scope-toggle"><input type="checkbox" checked={v.modelConfigScope === 'global'}
-disabled={!v.modelsConfig || v.isLoadingModelScope || v.isSavingModelProvider || v.isSavingCapabilityModels || v.isDeletingModelProvider || v.isFetchingProviderModels || !!v.testingModelKey}
+{v.modelsConfig?.scopeMode !== "managed" && <label className="model-scope-toggle"><input type="checkbox" checked={v.modelConfigScope === 'global'}
+disabled={!v.modelsConfig || v.isLoadingModelScope || v.modelAuthBusy || v.isSavingModelProvider || v.isSavingCapabilityModels || v.isDeletingModelProvider || v.isFetchingProviderModels || !!v.testingModelKey}
 onChange={event => { void v.changeModelConfigScope(event.currentTarget.checked); }} />
 <span>{text('useGlobalModels')}</span>
-{!v.canEditGlobalModels && <span className="model-scope-status">{text('globalModelsReadOnly')}</span>}
-</label>
+{v.modelConfigReadOnly && <span className="model-scope-status">{text('globalModelsReadOnly')}</span>}
+</label>}
+{v.modelsConfig?.scopeMode === "managed" && v.modelsConfig.hasProjectModels &&
+  <button type="button" className="manager-section-action" disabled={v.isLoadingModelScope || v.isSavingModelProvider || v.isSavingCapabilityModels || v.isDeletingModelProvider}
+    onClick={() => { void v.saveCapabilityModels(false, true); }}>{text("managedProjectModels")}</button>}
 <select aria-label={text("filterByModelPurpose")}
 value={typeof v.modelManagerFilter==='boolean'?String(v.modelManagerFilter):v.modelManagerFilter ?? ''}
 onChange={event => {const currentValue=v.modelManagerFilter;v.modelManagerFilter=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}}
@@ -261,6 +259,13 @@ r="3" />
 </svg>)}
 </button>
 </span>
+{!v.providerApiKey && v.modelsConfig?.providers.filter(provider => provider.name === v.selectedProviderName).map(provider => {
+  const inherited = provider.credentialSource === "global";
+  if (!inherited && !provider.connectionUnavailable) return null;
+  const sameTarget = provider.baseUrl === v.providerBaseUrl && provider.api === v.providerApiType && provider.name === v.providerNameDraft;
+  return <small key={provider.name} className="model-scope-status">{text(!inherited || !sameTarget ? "modelAuthenticationPending"
+    : provider.connectionUnavailable ? "globalConnectionUnavailable" : "usingGlobalConnection")}</small>;
+})}
 </label>
 </div>
 <div className={cx("provider-grid")}><label className={cx("field-line")}>{text("providerIdentifier")}
@@ -316,10 +321,10 @@ onChange={event => {const currentValue=v.providerDeveloperRoleMode;v.providerDev
 </div>
 <p className={cx("settings-note")}>{text("piOAuthHint")}
 </p>
-<div className={cx("model-oauth-actions")}>{(!v.selectedProviderAuth.oauthConfigured) ? (<button type="button"
+<div className={cx("model-oauth-actions")}>{(!v.selectedProviderAuth.oauthConfigured || v.selectedProviderAuth.inherited) ? (<button type="button"
 disabled={v.modelAuthBusy || v.isSavingModelProvider || !v.modelAuthProviderId || v.modelsConfig?.activeScope !== v.modelConfigScope}
 onClick={() => { void v.startModelOAuthLogin(); }}
-className={cx("manager-primary")}>{v.modelAuthBusy ? text("providerSignInPending") : (v.selectedProviderAuth.oauthLoginLabel || text("signInWithPiOAuth"))}
+className={cx("manager-primary")}>{v.modelAuthBusy ? text("providerSignInPending") : v.selectedProviderAuth.inherited ? text("projectOAuthLogin") : (v.selectedProviderAuth.oauthLoginLabel || text("signInWithPiOAuth"))}
 </button>) : (<button type="button"
 disabled={v.modelAuthBusy || v.modelsConfig?.activeScope !== v.modelConfigScope}
 onClick={() => { void v.logoutModelOAuth(); }}
@@ -413,7 +418,7 @@ className={cx("model-danger")}>{text("remove")}
 </div>) : (null)}
 <p className={cx("settings-note")}>{text("modelTestHint")}
 </p>
-<p className={cx("model-availability",{ ok: v.selectedModelAvailability?.ok, error: v.selectedModelAvailability && !v.selectedModelAvailability.ok })}>{v.selectedModelAvailability ? (v.selectedModelAvailability.ok ? text("modelPassed") : text("modelTestFailed")) + ' · ' + new Date(v.selectedModelAvailability.checkedAt).toLocaleString() : text("configurationNotTested")}
+<p className={cx("model-availability",{ ok: v.selectedModelAvailability?.ok, error: v.selectedModelAvailability && !v.selectedModelAvailability.ok })}>{v.selectedModelAvailability ? (v.selectedModelAvailability.ok ? text("modelPassed") : text("modelTestFailed")) + ' · ' + new Date(v.selectedModelAvailability.checkedAt).toLocaleString(locale) : text("configurationNotTested")}
 </p>
 <p className={cx("model-effective-connection")}>{text("useAction")}
 {v.selectedProviderDisplayName}

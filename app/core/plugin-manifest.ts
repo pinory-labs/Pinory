@@ -1,4 +1,6 @@
 import { assertAppMcpConfig } from "../shared/mcp-policy.ts";
+import { ToolInputAdmission } from "./tool-input-admission.ts";
+import { extensionRuntimeEntries } from "./extension-runtime-entries.ts";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { agentDir } from "./paths.ts";
@@ -70,22 +72,14 @@ export function parseExtensionManifest(raw: SettingsRecord, rootPath: string, ki
       manifestPath,
       skills: readStringArray(raw.skills),
       dataScopes: normalizeExtensionDataScopes(raw.dataScopes),
-      // Pi packages without an explicit list use the native package entry.
-      // Keeping this default in the shared manifest parser makes plugins and
-      // Apps enter the same resource-loader path; only the manifest file name
-      // and UI declarations distinguish them.
-      runtimeEntries: readStringArray(raw.runtimeEntries).length > 0
-        ? readStringArray(raw.runtimeEntries)
-        : existsSync(join(rootPath, "index.ts"))
-          ? ["./index.ts"]
-          : existsSync(join(rootPath, "index.js")) ? ["./index.js"] : [],
+      runtimeEntries: extensionRuntimeEntries(rootPath, raw.runtimeEntries),
       projectServices: readProjectServices(raw.projectServices, serverApis),
       serverApis,
       configPanel: readPluginConfigPanel(raw.configPanel),
       uiPanels: readPluginPanels(raw.uiPanels),
       secrets: readPluginSecrets(raw.secrets),
       secretProvider: readPluginSecretProvider(raw.secretProvider),
-      mcp: readMcpManifest(raw.mcp, kind),
+      mcp: readMcpManifest(raw.mcp, kind, id),
       channels: readPluginChannels(raw.channels),
       contracts: readStringListRecord(raw.contracts),
       toolMetadata: readPluginToolMetadata(raw.toolMetadata),
@@ -389,7 +383,7 @@ function readJsonObject(filePath: string): SettingsRecord {
   return parsed;
 }
 
-function readMcpManifest(value: unknown, kind: "app" | "plugin"): { servers: Record<string, UiMcpServerConfig> } | undefined {
+function readMcpManifest(value: unknown, kind: "app" | "plugin", id: string): { servers: Record<string, UiMcpServerConfig> } | undefined {
   if (kind === "app" && value !== undefined && (!isRecord(value) || !isRecord(value.servers))) throw new Error("Invalid App MCP servers");
   if (!isRecord(value) || !isRecord(value.servers)) return undefined;
   const servers: Record<string, UiMcpServerConfig> = {};
@@ -397,7 +391,7 @@ function readMcpManifest(value: unknown, kind: "app" | "plugin"): { servers: Rec
     const serverName = normalizeMcpServerName(name);
     if (kind === "app" && (!serverName || serverName !== name || !isRecord(rawServer))) throw new Error(`Invalid App MCP server: ${name}`);
     if (!serverName || !isRecord(rawServer)) continue;
-    const server = readMcpServerConfig(rawServer, kind);
+    const server = readMcpServerConfig(rawServer, kind, new ToolInputAdmission(`${kind}/${id}/${serverName}`));
     if (kind === "app" && !server) throw new Error(`Invalid App MCP server: ${name}`);
     if (server) servers[serverName] = server;
   }
@@ -522,7 +516,8 @@ function normalizeServiceId(value: string): string | undefined {
   return normalized.length > 0 ? normalized : undefined;
 }
 
-function readMcpServerConfig(raw: SettingsRecord, kind: "app" | "plugin"): UiMcpServerConfig | undefined {
+function readMcpServerConfig(raw: SettingsRecord, kind: "app" | "plugin", admission: ToolInputAdmission): UiMcpServerConfig | undefined {
+  if (Object.hasOwn(raw, "toolLoading")) throw new Error("MCP tool exposure is managed by Pinory; remove toolLoading");
   const command = readNonEmptyString(raw.command);
   const url = readNonEmptyString(raw.url);
   const transport = readMcpTransport(raw.transport, command, url);
@@ -536,22 +531,25 @@ function readMcpServerConfig(raw: SettingsRecord, kind: "app" | "plugin"): UiMcp
       || !readNonEmptyString(adapter.api) || !Array.isArray(adapter.tools) || adapter.tools.length > 128
       || Object.keys(adapter).some(key => !["api", "tools"].includes(key))) throw new Error("Invalid MCP business adapter");
     const names = new Set<string>();
-    const tools = adapter.tools.map((tool: unknown) => {
-      if (!isRecord(tool) || !readNonEmptyString(tool.name) || names.has(String(tool.name)) || !isRecord(tool.inputSchema)
+    const tools = adapter.tools.flatMap((tool: unknown) => {
+      const name = isRecord(tool) && readNonEmptyString(tool.name);
+      if (!isRecord(tool) || !name || names.has(name)
         || typeof tool.path !== "string" || !/^\/(?!\/)/.test(tool.path) || /[?#\\\r\n]/.test(tool.path) || tool.path.split("/").includes("..")) throw new Error("Invalid MCP adapter tool");
-      names.add(String(tool.name));
-      return { ...readMcpTools([tool])![0]!, path: tool.path };
+      names.add(name);
+      const config = readMcpTool(tool, name, tool.inputSchema, admission);
+      return config ? [{ ...config, path: tool.path }] : [];
     });
-    return { transport, protocolVersion, adapter: { api: String(adapter.api), tools }, tools, toolLoading: readMcpToolLoading(raw.toolLoading),
+    return { transport, protocolVersion, adapter: { api: String(adapter.api), tools }, tools,
       connectionTimeoutMs: readMcpTimeoutMs(raw.connectionTimeoutMs), requestTimeoutMs: readMcpTimeoutMs(raw.requestTimeoutMs) };
   }
+  const tools = readMcpTools(raw.tools, admission);
   if (raw.entry !== undefined) {
     if (transport !== "streamable-http" || protocolVersion !== "2026-07-28" || !readNonEmptyString(raw.entry) || !readNonEmptyString(raw.handler) || raw.url || raw.command) throw new Error("Package MCP handler requires 2026-07-28 Streamable HTTP, entry and handler");
     if (raw.requiresProjectHost !== undefined && typeof raw.requiresProjectHost !== "boolean") throw new Error("Invalid MCP requiresProjectHost");
     return { transport, protocolVersion: protocolVersion as UiMcpServerConfig["protocolVersion"], entry: String(raw.entry), handler: String(raw.handler),
       ...(raw.requiresProjectHost === true ? { requiresProjectHost: true } : {}),
       connectionTimeoutMs: readMcpTimeoutMs(raw.connectionTimeoutMs), requestTimeoutMs: readMcpTimeoutMs(raw.requestTimeoutMs),
-      toolTimeouts: readMcpTimeoutRecord(raw.toolTimeouts), tools: readMcpTools(raw.tools), toolLoading: readMcpToolLoading(raw.toolLoading) };
+      toolTimeouts: readMcpTimeoutRecord(raw.toolTimeouts), tools };
   }
   if (protocolVersion && !["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"].includes(protocolVersion)) {
     throw new Error(`Unsupported MCP protocolVersion: ${protocolVersion}`);
@@ -573,8 +571,7 @@ function readMcpServerConfig(raw: SettingsRecord, kind: "app" | "plugin"): UiMcp
       idleTimeoutMs: readMcpTimeoutMs(raw.idleTimeoutMs),
       restartMaxAttempts: readMcpRestartAttempts(raw.restartMaxAttempts),
       restartBackoffMs: readMcpTimeoutMs(raw.restartBackoffMs),
-      tools: readMcpTools(raw.tools),
-      toolLoading: readMcpToolLoading(raw.toolLoading)
+      tools
     };
   }
 
@@ -590,8 +587,7 @@ function readMcpServerConfig(raw: SettingsRecord, kind: "app" | "plugin"): UiMcp
     idleTimeoutMs: readMcpTimeoutMs(raw.idleTimeoutMs),
     restartMaxAttempts: readMcpRestartAttempts(raw.restartMaxAttempts),
     restartBackoffMs: readMcpTimeoutMs(raw.restartBackoffMs),
-    tools: readMcpTools(raw.tools),
-    toolLoading: readMcpToolLoading(raw.toolLoading)
+    tools
   };
 }
 
@@ -648,27 +644,27 @@ export function readRuntimeEnvironment(raw: unknown): UiMcpServerConfig["environ
     probeArgs: value.probeArgs as string[] | undefined, target: value.target as string | undefined, subprocesses };
 }
 
-function readMcpToolLoading(value: unknown): UiMcpServerConfig["toolLoading"] {
-  return value === "deferred" ? "deferred" : value === "eager" ? "eager" : undefined;
+function readMcpTool(item: SettingsRecord, name: string, schema: unknown, admission: ToolInputAdmission): UiMcpToolConfig | undefined {
+  if (!admission.accepts(name, schema)) return;
+  return {
+    name, title: readNonEmptyString(item.title), description: readNonEmptyString(item.description),
+    inputSchema: schema as JsonValue,
+    _meta: isRecord(item._meta) ? item._meta : undefined, outputSchema: isRecord(item.outputSchema) ? item.outputSchema : undefined,
+    annotations: isRecord(item.annotations) ? item.annotations : undefined
+  };
 }
 
-function readMcpTools(value: unknown): UiMcpToolConfig[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const tools = value.flatMap((item): UiMcpToolConfig[] => {
+function readMcpTools(value: unknown, admission: ToolInputAdmission): UiMcpToolConfig[] | undefined {
+  if (!Array.isArray(value) || !value.length) return undefined;
+  // A known list with no admissible tools is not an invitation to start the service for discovery.
+  return value.flatMap((item): UiMcpToolConfig[] => {
     if (!isRecord(item)) return [];
     const name = readNonEmptyString(item.name);
     if (!name) return [];
-    return [
-      {
-        name,
-        title: readNonEmptyString(item.title),
-        description: readNonEmptyString(item.description),
-        inputSchema: toJsonValue(item.inputSchema) ?? { type: "object", properties: {} },
-        _meta: isRecord(item._meta) ? item._meta : undefined, outputSchema: isRecord(item.outputSchema) ? item.outputSchema : undefined, annotations: isRecord(item.annotations) ? item.annotations : undefined
-      }
-    ];
+    const schema = item.inputSchema === undefined ? { type: "object", properties: {} } : item.inputSchema;
+    const tool = readMcpTool(item, name, schema, admission);
+    return tool ? [tool] : [];
   });
-  return tools.length > 0 ? tools : undefined;
 }
 
 function readMcpTransport(value: unknown, command: string | undefined, url: string | undefined): UiMcpServerConfig["transport"] | undefined {

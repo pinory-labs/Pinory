@@ -1,6 +1,16 @@
 import { buffer } from "node:stream/consumers";
 import { crc32, deflateSync } from "node:zlib";
 import { ZipFile } from "yazl";
+import { workspaceThemeDocuments, type WorkspaceTheme } from "../../resources/extension-runtime/workspace-theme.ts";
+
+export const testFrontend = {sdk:1 as const, html:"index.html", script:"main.js"};
+export function pageFiles():[string,Buffer][] {
+  return [["index.html",Buffer.from('<main data-pinory-view="conversation" style="height:100vh"></main>')],
+    ["main.js",Buffer.from("window.pinory.ready()")]];
+}
+export function pageZip(theme:unknown,files: [string,Buffer][] = [],manifest?:unknown){
+  return themeZip(theme,[...pageFiles(),...files],manifest);
+}
 
 export function pngChunk(kind: string, data: Buffer) {
   const chunk = Buffer.alloc(data.length + 12);
@@ -22,7 +32,9 @@ export function wallpaperPng(rgb: [number, number, number]) {
 export function themeZip(theme: unknown, files: ReadonlyArray<readonly [path: string, bytes: Buffer]> = [], manifest?: unknown) {
   const zip = new ZipFile();
   if (manifest) zip.addBuffer(Buffer.from(JSON.stringify(manifest)), "pinory-package.json");
-  zip.addBuffer(Buffer.from(JSON.stringify(theme)), "theme.json");
+  if ((theme as WorkspaceTheme)?.localization?.catalogs && !files.some(([path]) => path.startsWith("locales/"))) {
+    for (const [path, text] of workspaceThemeDocuments(theme as WorkspaceTheme)) zip.addBuffer(Buffer.from(text), path);
+  } else zip.addBuffer(Buffer.from(JSON.stringify(theme)), "theme.json");
   for (const [path, bytes] of files) zip.addBuffer(bytes, path);
   const archive = buffer(zip.outputStream);
   zip.end();

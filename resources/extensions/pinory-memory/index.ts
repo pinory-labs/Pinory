@@ -104,7 +104,7 @@ export default function memoryPlugin(pi: ExtensionAPI) {
     } catch (error) { ctx.ui.notify("记忆学习未入队：" + String(error), "warning"); }
   });
   pi.registerTool({
-    name: "memory", label: "长期记忆",
+    name: "memory", label: "长期记忆", exposure: "deferred", defaultActive: false,
     description: "Read/add/replace/remove small durable facts; batch atomically combines 1-20 edits in ONE scope, checking only final capacity. Default write scope agent; project is shared by all project Agents; global stores cross-project environment facts. Personal background/preferences and rules stay in user-managed AGENTS.md. Read before editing; replace/remove targets must match exactly. Read output is bounded: truncated files need manual compaction in memory settings. On full capacity, merge duplicates/outdated facts with the addition in one batch; never repeat failing adds. review submits background learning; status/cancel manage it. Temporary work stays in history, reusable procedures in existing skills.",
     parameters: Type.Object({
       action: Type.Union(["read", "add", "replace", "remove", "batch", "review", "status", "cancel"].map(value => Type.Literal(value))),
@@ -136,7 +136,7 @@ export default function memoryPlugin(pi: ExtensionAPI) {
     }
   });
   pi.registerTool({
-    name: "session_search", label: "会话回忆",
+    name: "session_search", label: "会话回忆", exposure: "deferred", defaultActive: false,
     description: "Search original messages in this Agent's past sessions. Returns bounded real excerpts with session IDs and source line numbers; no model/embedding call. Use only when past evidence matters.",
     parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 500 }), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })) }),
     async execute(_call, params, signal, _update, ctx) {

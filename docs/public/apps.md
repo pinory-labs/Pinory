@@ -4,6 +4,52 @@
 
 An app has its own package, one or more workspace entries and, optionally, business endpoints, Agent tools or project services. Start from the [Notes example](examples/notes-app/README.md) for a complete installable app. An app does not import the host's React instance, store, source files or router. Bundle the SDK and libraries your package actually uses.
 
+## Start with a page
+
+For an app that only needs a page, create `app.json`, `index.html` and a square `icon.svg` in a new directory. `index.html` can be an ordinary page with its own local scripts and styles. The `page` connection does not need a backend MCP server, `server`, or `resourceUri`. Add a UI bridge only when you need host context, business HTTP, or Agent tools for the open page.
+
+```json
+{
+  "id": "my-checklist",
+  "name": "Checklist",
+  "version": "1.0.0",
+  "apps": [{
+    "id": "main",
+    "entry": "./index.html",
+    "iconAsset": "icon.svg",
+    "instanceScope": "project",
+    "connection": "page",
+    "presentation": {"layout": "safe", "mobile": "workspace"}
+  }]
+}
+```
+
+`index.html`:
+
+```html
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Checklist</title>
+<h1>Checklist</h1>
+<label><input type="checkbox"> Review the first item</label>
+</html>
+```
+
+`icon.svg`:
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="80" fill="#176b57"/>
+  <path d="m122 259 86 86 182-182" fill="none" stroke="#fff" stroke-width="48"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+```
+
+No build step is needed. [Preview and install the directory](extension-contract.md#build-install-and-verify). Open Checklist and toggle the checkbox. This sample does not save it after closing.
+
+The package `id` identifies the installation; `apps[].id` identifies a view in that package. Omit `label` when the view should use the package name. For real project persistence add a business HTTP endpoint; for Agent operations that must work without an open view add a backend tool. These do not require switching away from `connection: "page"` unless the view itself needs a backend MCP connection.
+
 ## Manifest and package
 
 Keep UI framework dependencies in the App's own build manifest and lockfile. Shared UI components must use the same renderer as their consuming page. Do not rely on a copy of React installed in the host. During a cold start, the App window reports dependency approval and package or network preparation before the page is ready.
@@ -47,6 +93,14 @@ Here is a package manifest from the developer reference. Entry paths are package
 ```
 
 Build the UI before packaging. Keep the built UI, entries, assets and production lockfiles. Declare the tested native or isolated targets. See the [extension contract](extension-contract.md), [runtime requirements](runtime-environments.md) and [light packages and offline delivery](marketplace-offline-dependencies.md).
+
+From the Pinory checkout, run `node scripts/package-app.mjs <source> <new-output>` for an app or plugin. Distribute the output, not the development tree. The store does not compile uploaded source. Build custom UIs and plugin panels first. The packager can build `ui/vite.config.ts` itself; use `--skip-ui-build` only with finished UI files.
+
+Keep UI-only libraries in `devDependencies`. Declare Node runtime imports in the package's own `dependencies`. With an npm v3 lock and matching local installation, the packager can embed self-contained ESM libraries and retain their notices. It keeps the remaining runtime dependency graph and lock, including nested dependencies. Native modules, dynamic loading, shared dependencies and external processes can require a separate install. List templates, Python code, locks and binaries in `files` and locate them through `packageDir`.
+
+The packager compiles each JS/TS entry once, including `browserProvider.entry` and `secretProvider.entry`. Required peer dependencies must be locked. A v2 lock is exported as a v3 production graph, without its duplicate development tree. An empty `package-lock.json` explicitly referenced by a service is kept. Source locks stay unchanged.
+
+Use the default light package for the store. Only for offline delivery, append `--with-dependencies --target=linux-x64` (omit `--target` to use the build machine's platform and architecture). The packager verifies the remaining locked npm archives and Python wheels, reuses matching local files and fetches missing ones from Pinory's configured default sources. It ships `vendor/`, not `node_modules` or a virtual environment. Provide any native binaries yourself and prepare the required runtimes separately. Test each offline target before distribution.
 
 For a project model, use `listProjectModels()` and keep the app's choice separate from the project default and existing sidebar sessions. For unsaved content, target the current instance with `app_ui` and handle revision conflicts. For background work use a backend tool that does not depend on an open view. See [host capabilities](app-platform.md) and the [Notes example](examples/notes-app/README.md).
 

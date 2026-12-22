@@ -18,12 +18,14 @@ import { AgentAppNavigation } from "./agent-app-navigation.ts";
 import { pendingToolActivity,transitionAgentPhase,type AgentPhase } from "./agent-phase";
 import { currentInterfaceText, type InterfaceNotice } from "./interface-messages";
 import { currentInterfaceLanguage } from "./interface-language";
+import { extensionLanguage } from "./extension-language";
 import { presentApps, presentResource } from "./extension-display";
 import { mcpDisplayNames } from "./mcp-display";
 import { AgentWorkspaceController, type AgentSettingsTarget } from "./agent-workspace-controller.ts";
 import { currentLaunchId,requestAppBack,setLaunchDialog } from "./app-platform";
 import { AppWorkspaceController } from './app-workspace-controller';
 import { AssistantLiveBlocks } from "./assistant-live-blocks";
+import { AssistantDeltaDelivery } from "./assistant-delta-delivery";
 import { assistantOutputStatus } from "./assistant-output-status";
 import { uploadPreparedAttachment } from "./attachment-upload";
 import { readAuthStatus,type AuthStatus } from "./auth-status";
@@ -45,7 +47,7 @@ import { readLocalStorage } from "./local-storage";
 import { isImageMediaPath,isVideoMediaPath } from "./markdown-media";
 import { attachmentFileReference,attachmentImageUrl,chatImageUrl,mediaProjectRelativePath,resolveMediaUrl } from "./media-url";
 import { isChatFileHref } from "../../shared/chat-file-link.ts";
-import type { ClientTurnIds } from "./message-flow";
+import { restoreConversationPage, type ClientTurnIds } from "./message-flow";
 import { activeMediaTasks,appendRuntimeMessageToList,applyMessagePageToList,createClientTurnIds as createMessageFlowClientTurnIds,filterResolvedPendingMessages,hasMatchingPendingMessage as hasMatchingPendingMessageInQueue,hasMatchingRealMessageFrom as hasMatchingRealMessageFromList,mediaTaskCustomType,mergeDisplayAndPendingMessages,mergeToolResultMediaBlocks,messageKey } from "./message-flow";
 import { createMobileAppNavigation } from "./mobile-app-navigation";
 import { capabilityManagerTabs } from "./model-capabilities";
@@ -71,7 +73,7 @@ import { estimateTokenBreakdown } from "./token-breakdown";
 import { assistantConversationPartCount,assistantFinalReplyBlocks,buildAssistantTurnProcessLayout,collaborationActivity,displayToolActivityName,groupAssistantDisplayBlocks,shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems,toolActivityPreview,toolActivityStatus,type AssistantDisplayItem,type AssistantProcessViewEntry,type AssistantTurnProcessLayout,type ToolActivityItem,type ToolActivityState } from "./tool-activity";
 import { externalBotActivity, toolResultState } from "./tool-activity";
 import type { AgentHealth,AgentState,AppDefinition,Attachment,BootstrapData,CapabilityItem,ChatMessage,ChatMessageBlock,ChatMessageContent,ChatMessageUsage,ConfigSummary,DialogKey,ForkMessage,TurnReviewSummary,McpServerConfig,MessagePage,Model,PreparedCapability,Project,ProjectFile,PromptFile,ResourceImportKind,ResourceImportPreview,ResourceImportScope,ResourceItem,Session,SessionStats,SessionTreeNode,SettingsPageKey,SkillItem,ThinkingLevelId,ThinkingLevelMap,ToolEntry,TopPanelKey } from "./types";
-import { hasDraggedFiles,openAttachmentPicker,readAttachmentUploadError } from './workspace-attachments';
+import { ComposerUploadQueue, hasDraggedFiles, openAttachmentPicker, readAttachmentUploadError } from './workspace-attachments';
 import { downloadBlob,readDownloadFileName } from './workspace-downloads';
 import { createCapabilityModelPatternOptions,createModelPatternOptions,pluginConfigGroups,pluginFieldRoot,pluginModelOptionsForField,pluginSchemaFields } from './workspace-extension-fields';
 import { WorkspaceLifecycle } from './workspace-lifecycle';
@@ -153,6 +155,7 @@ const standaloneMediaQuery = typeof window.matchMedia==='function'?window.matchM
 const promptSettings = new PromptSettingsController(fetch);
 const workspace = observable({
 activeProjectId: ("") as string,
+bootstrapState: { status: "loading" } as { status: "loading" | "ready" } | { status: "failed"; message: string },
 projects: ([]) as Project[],
 sessions: ([]) as Session[],
 isChatDrawerOpen: (false) as boolean,
@@ -204,6 +207,7 @@ isSavingExecutionPolicy: (false) as boolean,
 executionPolicyDirty: (false) as boolean,
 activeDialog: (null) as DialogKey,
 activeSettingsPage: (null) as SettingsPageKey | null,
+settingsRequest: 0,
 pendingSettingsLeave: (null) as ((discard: boolean) => void) | null,
 promptSettingsState: (promptSettings.state),
 settingsNav: (null) as HTMLDetailsElement | null,
@@ -266,7 +270,7 @@ customProjectPath: ("") as string,
 customProjectError: ("") as string,
 customProjectMode: (null) as "default" | "custom" | null,
 isCreatingDefaultProject: (false) as boolean,
-notice: ("正在连接 PiAgent...") as string
+notice: (currentInterfaceText()("workspaceConnecting")) as string
 }, {appShareRequests: observableRef,failedDocument: observableRef,pendingSettingsLeave: observableRef,promptSettingsState: observableRef,settingsNav: observableRef,composerPopoverAnchor: observableRef,imageViewerViewport: observableRef,imageViewerImage: observableRef,draftInput: observableRef,voiceController: observableRef,composerForm: observableRef,composerStatusStack: observableRef,apiKeyInput: observableRef,fileInput: observableRef,customProjectInput: observableRef,projectPicker: observableRef,topPanelTriggerGroup: observableRef,topPanelPopover: observableRef,tokenDetails: observableRef});
 const agentViewState = new Map<string, { sessionId: string; draft: ComposerDraftSnapshot; modelId: string; thinking: SendThinkingLevelId; scroll: { top: number; following: boolean } }>();
 const agentWorkspace = new AgentWorkspaceController(fetch, selectProjectAgent);
@@ -310,7 +314,7 @@ isTurnPlanExpanded: (false) as boolean,
 isCompacting: (false) as boolean,
 compactError: ("") as string,
 compactErrorTimer: (null) as number | null,
-compactStatus: ("") as string,
+compactStatus: undefined as InterfaceNotice | undefined,
 compactStatusKind: ("working") as "working" | "success" | "error",
 compactStatusTimer: (null) as number | null,
 messageWindowTotal: (0),
@@ -378,10 +382,10 @@ const appWorkspace = new AppWorkspaceController({
         // An open App owns the main workspace. Keep its chat companion in the
         // right column on desktop, while mobile continues to use the App's
         // own immersive navigation.
-        workspace.isChatDrawerOpen = !workspace.isMobileLayout && (!isExclusiveApp || exclusiveAgentPanel);
         workspace.rightPanelTab = "chat";
         previews.auxiliary = "";
         workspace.isRightPanelVisible = false;
+        workspace.isChatDrawerOpen = !workspace.isMobileLayout && !isMobileAppImmersive.get() && (!isExclusiveApp || exclusiveAgentPanel);
         if (workspace.isMobileLayout) closeSidebarDrawer();
         else {
           workspace.isSidebarVisible = false;
@@ -395,7 +399,7 @@ const appWorkspace = new AppWorkspaceController({
           if(remaining)previews.focus(remaining.id);
         }
         if(!previews.workspace){
-          workspace.isChatDrawerOpen = false;
+          workspace.isChatDrawerOpen = !!workspace.activeSettingsPage && !workspace.isMobileLayout;
           if(!previews.auxiliary)workspace.isRightPanelVisible = false;
         }
         if (workspace.isMobileLayout) {
@@ -437,7 +441,7 @@ async function loadFileAssociationSettings() {
         const response = await fetch("/api/file-associations?" + new URLSearchParams({ projectId: request.projectId }), { signal: AbortSignal.timeout(20_000) });
         const data = await response.json();
         if (!request.current()) return;
-        if (!response.ok) throw new Error(data.error ?? "无法读取默认打开方式");
+        if (!response.ok) throw new Error(data.error ?? currentInterfaceText()("associationsReadFailed"));
         workspace.fileAssociations = { ...data.associations }; workspace.savedFileAssociations = { ...data.associations }; workspace.fileAssociationCandidates = data.candidates ?? {}; workspace.fileAssociationsLoaded = true;
       } catch (error) { if (request.current()) workspace.fileAssociationsError = String(error); }
     }
@@ -496,7 +500,7 @@ async function openChatFileReference(projectId: string, reference: { href: strin
     }
 async function openDocument(file: import("../../shared/apps").AppDocumentOpen, signal = AbortSignal.timeout(120_000), ownPreviewKey?:string) {
       const projectId = workspace.activeProjectId;
-      if (!projectId) throw new Error("请先选择项目");
+      if (!projectId) throw new Error(currentInterfaceText()("chooseProjectFirst"));
       if (!appWorkspaceState.snapshot.apps.length) await loadApps(projectId);
       signal.throwIfAborted();
       const preferred=ownPreviewKey ?? file.defaultKey;
@@ -508,17 +512,17 @@ async function openDocument(file: import("../../shared/apps").AppDocumentOpen, s
         const cancel = () => cancelAppShareRequest(requestId);
         signal.addEventListener("abort", cancel, { once: true });
         try {
-          key = await new Promise<string | null>(resolve => enqueueAppShare({ requestId, sourceKey: "workspace", title: "打开方式", remember: true,
+          key = await new Promise<string | null>(resolve => enqueueAppShare({ requestId, sourceKey: "workspace", title: currentInterfaceText()("chooseApp"), remember: true,
             file, targets: file.targets, onRemember: () => { remember = true; },
             ...(file.type === "file" ? { downloadUrl: "/api/attachments?" + new URLSearchParams({ operation: "download", projectId, path: file.path }) } : {}), resolve })) ?? undefined;
         } finally { signal.removeEventListener("abort", cancel); }
       }
       signal.throwIfAborted();
       if (!key) return { cancelled: true };
-      if (projectId !== workspace.activeProjectId) throw new Error("项目已切换，打开已取消");
+      if (projectId !== workspace.activeProjectId) throw new Error(currentInterfaceText()("openCancelledProjectChanged"));
       const target = appWorkspaceState.snapshot.apps.find(app => app.key === key && app.enabled && app.available);
-      if (!target) throw new Error("目标应用已不可用，请重新选择打开方式");
-      if (isExclusiveApp && target.key !== appWorkspaceState.snapshot.activeAppTab?.definition.key) throw new Error("请在普通工作区中使用其它应用打开文件。");
+      if (!target) throw new Error(currentInterfaceText()("chooseReplacementApp"));
+      if (isExclusiveApp && target.key !== appWorkspaceState.snapshot.activeAppTab?.definition.key) throw new Error(currentInterfaceText()("workspaceFileOnly"));
       try {
         if (!isExclusiveApp && file.intent==="preview" && !/^pinory-(?:data|share):\/\//i.test(file.path) && appPreviewsFile(target,file)) {
           if(inlineSettingsOpen() && !await closeSettingsPage())return {cancelled:true};
@@ -531,12 +535,14 @@ async function openDocument(file: import("../../shared/apps").AppDocumentOpen, s
         try {
           const response = await fetch("/api/file-associations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, patch: { [file.associationType]: key } }) });
           const data = await response.json();
-          if (!response.ok) throw new Error(data.error ?? "保存失败");
+          if (!response.ok) throw new Error(data.error ?? currentInterfaceText()("saveFailed"));
           if (projectId === workspace.activeProjectId) {
             applicationSettingsInitialized = false;
             if (workspace.activeSettingsPage === "applications" && !fileAssociationsDirty.get()) void loadFileAssociationSettings();
           }
-        } catch (error) { if (projectId === workspace.activeProjectId) workspace.fileOpenError = "文件已打开，但默认打开方式保存失败：" + String(error); }
+        } catch (error) {
+          if (projectId === workspace.activeProjectId) workspace.fileOpenError = currentInterfaceText()("fileAssociationSaveFailed", { detail: String(error) });
+        }
       }
       return { cancelled: false, targetKey: key };
     }
@@ -544,48 +550,47 @@ async function chooseDocumentApp() {
       const file = workspace.failedDocument; workspace.fileOpenError = ""; workspace.failedDocument = undefined;
       if (file) try { await openDocument({ ...file, chooseApp: true }); } catch { /* Shown by openDocument. */ }
     }
-const activeAppDisplayMode = computed(() => {
+const isMobileAppImmersive = computed(() => {
       const tab = appWorkspaceState.snapshot.activeAppTab;
-      if (!workspace.isMobilePlatform || !tab) return "inline" as const;
-      if (isExclusiveApp) return "fullscreen" as const;
-      if (previews.workspace || (previews.auxiliary && workspace.isRightPanelVisible)) return "inline" as const;
-      return tab.mobileDisplayMode ?? (tab.definition.presentation?.mobile === "mobile-immersive" ? "fullscreen" as const : "inline" as const);
+      if (!workspace.isMobilePlatform || !tab) return false;
+      if (isExclusiveApp) return true;
+      if (previews.workspace || (previews.auxiliary && workspace.isRightPanelVisible)) return false;
+      // The tab stores only an explicit user choice, not a copy of the manifest default.
+      return tab.definition.presentation?.mobile === "mobile-immersive" && tab.mobileDisplayMode !== "inline";
     });
-const isMobileAppImmersive = computed(() => workspace.isMobilePlatform && activeAppDisplayMode.get() === "fullscreen"
-      && (isExclusiveApp || appWorkspaceState.snapshot.activeAppTab?.definition.presentation?.mobile === "mobile-immersive"));
 async function openPlatformApp(target: AppOpenTarget, signal?: AbortSignal) {
       const locked = workspace.intendedAppLaunch;
-      if (isExclusiveApp && locked && (target.projectId && target.projectId !== locked.projectId || target.packageId !== locked.packageId || target.viewId !== locked.viewId)) throw new Error("请在普通工作区打开其它应用");
+      if (isExclusiveApp && locked && (target.projectId && target.projectId !== locked.projectId || target.packageId !== locked.packageId || target.viewId !== locked.viewId)) throw new Error(currentInterfaceText()("workspaceOtherAppOnly"));
       if (!target || typeof target.packageId !== "string" || typeof target.viewId !== "string"
         || target.data !== undefined && (!target.data || typeof target.data !== "object" || Array.isArray(target.data)
-        || new TextEncoder().encode(JSON.stringify(target.data)).length > 8192)) throw new Error("应用打开参数不正确");
+        || new TextEncoder().encode(JSON.stringify(target.data)).length > 8192)) throw new Error(currentInterfaceText()("invalidAppArguments"));
       const projectId = target.projectId ?? workspace.activeProjectId;
-      if (!workspace.projects.some(project => project.id === projectId)) throw new Error("目标项目已不存在");
+      if (!workspace.projects.some(project => project.id === projectId)) throw new Error(currentInterfaceText()("deliveryProjectUnavailable"));
       if (projectId !== workspace.activeProjectId) {
-        if (Object.values(appWorkspaceState.snapshot.appDirty).some(Boolean) && !window.confirm("切换项目会关闭当前应用，确定继续吗？")) throw new Error("已取消切换项目");
+        if (Object.values(appWorkspaceState.snapshot.appDirty).some(Boolean) && !window.confirm(currentInterfaceText()("confirmSwitchAppProject"))) throw new Error(currentInterfaceText()("projectSwitchCancelled"));
         await selectProject(projectId);
         await loadApps(projectId);
       }
       const findTarget = () => appWorkspaceState.snapshot.apps.find(item => item.packageId === target.packageId && item.id === target.viewId);
       if (!findTarget()) await loadApps(projectId);
       const app = findTarget();
-      if (!app || app.available === false) throw new Error("此应用已移除、停用或不可用");
+      if (!app || app.available === false) throw new Error(currentInterfaceText()("appUnavailable"));
       signal?.throwIfAborted();
-      if (!await (target.data ? navigateApp(app, target.data, signal) : openApp(app, signal))) throw new Error("未能打开目标应用");
+      if (!await (target.data ? navigateApp(app, target.data, signal) : openApp(app, signal))) throw new Error(currentInterfaceText()("targetOpenFailed"));
     }
 const agentAppNavigation = new AgentAppNavigation({
       open: async (target, signal) => {
-        if (target.projectId !== workspace.activeProjectId) throw new Error("App 打开请求不属于当前项目");
+        if (target.projectId !== workspace.activeProjectId) throw new Error(currentInterfaceText()("otherProjectOpen"));
         await openPlatformApp(target, signal);
         signal.throwIfAborted();
         return appWorkspace.waitForAppReady(`${target.packageId}:${target.viewId}`, signal);
       },
       close: async (target, signal) => {
-        if (target.projectId !== workspace.activeProjectId) throw new Error("App 关闭请求不属于当前项目");
-        if (isExclusiveApp) throw new Error("独占模式中不能关闭当前应用");
+        if (target.projectId !== workspace.activeProjectId) throw new Error(currentInterfaceText()("otherProjectOpen"));
+        if (isExclusiveApp) throw new Error(currentInterfaceText()("exclusiveCloseUnavailable"));
         signal.throwIfAborted();
         const key = `${target.packageId}:${target.viewId}`;
-        if (appWorkspaceState.snapshot.openingAppKey === key) throw new Error("目标应用正在打开，请等待打开完成后关闭");
+        if (appWorkspaceState.snapshot.openingAppKey === key) throw new Error(currentInterfaceText()("waitForAppOpen"));
         return closeApp(key);
       },
       reply: async (reply, event) => {
@@ -596,13 +601,13 @@ const agentAppNavigation = new AgentAppNavigation({
     });
 lifecycle.cleanup(agentAppNavigation.cancel);
 async function openPlatformAgent(sessionId?: string, agentId?: string) {
-      if (isExclusiveApp && !exclusiveAgentPanel) throw new Error("此入口未开启右栏会话，请使用应用内的 Agent 功能");
-      if (isExclusiveApp && sessionId && sessionId !== conversation.activeSessionId) throw new Error("独占模式使用此入口绑定的会话");
+      if (isExclusiveApp && !exclusiveAgentPanel) throw new Error(currentInterfaceText()("exclusiveUseAppChat"));
+      if (isExclusiveApp && sessionId && sessionId !== conversation.activeSessionId) throw new Error(currentInterfaceText()("exclusiveBoundSession"));
       if (agentId && agentWorkspace.activeId !== agentId) await selectProjectAgent(agentId);
       if (agentId && agentWorkspace.activeId !== agentId) return;
       if (sessionId) {
         await loadProjectSessions(workspace.activeProjectId, false);
-        if (!workspace.sessions.some(session => session.id === sessionId)) throw new Error("目标会话不存在或不属于此项目");
+        if (!workspace.sessions.some(session => session.id === sessionId)) throw new Error(currentInterfaceText()("targetSessionMissing"));
         await selectSession(sessionId);
       }
       openImmersiveAppChat();
@@ -613,7 +618,7 @@ async function openPlatformActivity(item: ActivityItem) {
         if (item.kind === "app") {
           await loadApps(item.projectId);
           const app = appWorkspaceState.snapshot.apps.find(app => app.packageId === item.packageId && (!item.target?.viewId || app.id === item.target.viewId));
-          if (!app) throw new Error("来源应用已不可用");
+          if (!app) throw new Error(currentInterfaceText()("sourceAppMissing"));
           await openPlatformApp({projectId:item.projectId, packageId:item.packageId, viewId:app.id, data:item.target?.data});
         }
         if (item.target?.sessionId) await openPlatformAgent(item.target.sessionId, item.target.agentId);
@@ -624,7 +629,7 @@ async function platformMenuAction(action: "refresh"|"reload"|"details"|"install"
         if (action === "details") { await showAppDetails(); return; }
         if (action === "refresh" || action === "reload") { await changeAppView(action); return; }
         const token = appWorkspaceState.snapshot.activeAppTab?.connection?.token;
-        if (!token) throw new Error("请先打开应用");
+        if (!token) throw new Error(currentInterfaceText()("openAppFirst"));
         const response = await fetch("/api/apps/platform", {method:"POST", headers:{"Content-Type":"application/json", "x-pinory-app-connection":token}, body:JSON.stringify({action:"launch", agentId:agentWorkspace.activeId, sessionId:conversation.activeSessionId || undefined, sessionPending:conversation.isBlankSession})});
         const launch = await response.json();
         if (!response.ok) throw new Error(launch.error);
@@ -655,7 +660,7 @@ async function clearAppSession() {
           connectEvents(conversation.activeSessionId);
         }
         workspace.clearAppSessionConfirm = false;
-        workspace.notice = "已清空当前会话。";
+        workspace.notice = currentInterfaceText()("conversationCleared");
       } catch (error) { workspace.notice = error instanceof Error ? error.message : String(error); }
       finally { workspace.clearingAppSession = false; }
     }
@@ -699,7 +704,7 @@ let secretConfirmationTimer: number | null = null;
 let secretConfirmationPollBusy = false;
 let secretApprovalRevision = 0;
 let secretApprovalNoticeTimer: number | null = null;
-const secretApprovalPluginLabel = computed(() => extensionResources.get().find((resource) => resource.pluginId === workspace.secretApprovalRequest?.pluginId)?.manifest?.name ?? workspace.secretApprovalRequest?.pluginId ?? "插件");
+const secretApprovalPluginLabel = computed(() => extensionResources.get().find((resource) => resource.pluginId === workspace.secretApprovalRequest?.pluginId)?.manifest?.name ?? workspace.secretApprovalRequest?.pluginId ?? currentInterfaceText()("plugin"));
 const canManageHost = computed(() => identity.authStatus?.user?.provider === "local-owner");
 const canEditGlobalSettings = computed(() => canManageHost.get() && activeProject.get().executionMode === "host-unrestricted");
 const canEditGlobalModels = computed(() => modelSettings.modelsConfig?.canEditGlobalModels ?? canEditGlobalSettings.get());
@@ -729,6 +734,7 @@ const settingsPageDirty = computed(() => workspace.activeSettingsPage === "agent
       : workspace.activeSettingsPage === "modelManager" ? isChatModelConfigDirty.get() || isCapabilityModelConfigDirty.get()
         || !!modelSettings.modelsConfig?.activeScope && modelSettings.modelsConfig.activeScope !== modelSettings.modelConfigScope
       : workspace.activeSettingsPage === "skillManager" && (hasAppDraftChanges.get() || hasExtensionDraftChanges.get()));
+const canRefreshWorkspace = computed(() => !workspace.isRefreshingAll && !settingsPageBusy.get() && !settingsPageDirty.get());
 const settingsNavigation = createSettingsPageNavigation({
       history: window.history,
       isOpen: () => Boolean(workspace.activeSettingsPage),
@@ -772,9 +778,19 @@ function handleStandaloneModeChange() {
 let activeColumnResizePointerId: number | null = null;
 let activeColumnResizeElement: HTMLElement | null = null;
 let capabilityCatalogRevision = 0;
+let catalogObservers = 0;
 let liveAssistantMessage: ChatMessage | null = null;
 const liveAssistantBlocks = new AssistantLiveBlocks();
 const liveAssistantText = new StreamingTextProjection();
+const liveDeltas = new AssistantDeltaDelivery(event => runInAction(() => {
+      const updated = applyLiveAssistantDelta(event);
+      if (!updated) return;
+      if ((event.type === "text_delta" || event.type === "thinking_delta") && typeof event.delta === "string") {
+        recordStreamDelta(event.delta);
+      }
+      updateStreamingMessage(updated);
+    }));
+lifecycle.cleanup(() => liveDeltas.reset());
 let turnPlanClearTimer: number | null = null;
 let backgroundMessageLoadToken = 0;
 let backgroundMessageLoadController: AbortController | null = null;
@@ -804,7 +820,7 @@ const conversationEvents = new ConversationEventsController({
   received: () => { lastEventReceivedAt = Date.now(); },
   opened: () => { lastEventReceivedAt = Date.now(); lastRuntimeProgressAt = Date.now(); },
   sourceChanged: source => { conversation.eventSource = source; },
-  disconnected: streaming => { agentAppNavigation.cancel(); if (!streaming) workspace.notice = "PiAgent 事件通道已断开。"; }
+  disconnected: streaming => { agentAppNavigation.cancel(); if (!streaming) workspace.notice = currentInterfaceText()("eventChannelClosed"); }
 });
 lifecycle.cleanup(() => { conversationEvents.dispose(); promptSubmissions.dispose(); });
 const conversationScroll = createConversationScroll();
@@ -817,9 +833,11 @@ const composerStatusClearance = computed(() => `${workspace.composerStatusHeight
 let stopComposerLayout: (() => void) | null = null;
 let stopComposerStatusLayout: (() => void) | null = null;
 const isUploadingAttachments = computed(() => workspace.pendingAttachmentUploadCount > 0);
-let attachmentUploadQueue: Promise<void> = Promise.resolve();
+const attachmentUploadQueue = new ComposerUploadQueue(count => { workspace.pendingAttachmentUploadCount = count; });
+lifecycle.cleanup(attachmentUploadQueue.reset);
 const sessionComposerDrafts = new Map<string,ComposerDraftSnapshot>();
 lifecycle.react(()=>sessionViewKey(conversation.activeSessionId||"draft"), (key,previous)=>{
+      attachmentUploadQueue.reset();
       if(previous) {const snapshot=captureComposerDraft(false);if(hasComposerDraft(snapshot))sessionComposerDrafts.set(previous,snapshot);else sessionComposerDrafts.delete(previous);}
       let next=sessionComposerDrafts.get(key)??{text:"",attachments:[],editTargetId:null,capabilities:[]};
       const rejected=deferredComposerDrafts.get(key);if(rejected){next=mergeRejectedComposerDraft(rejected,next);deferredComposerDrafts.delete(key);}
@@ -828,8 +846,8 @@ lifecycle.react(()=>sessionViewKey(conversation.activeSessionId||"draft"), (key,
       void lifecycle.afterRender(resizeDraftInput);
     }, false);
 const deferredComposerDrafts = new Map<string, ComposerDraftSnapshot>();
-const fallbackProject: Project = { id: "", name: "未选择项目", path: "", summary: "" };
-const fallbackModel: Model = { id: "", label: "未配置模型", provider: "", providerLabel: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {}, input: ["text"] };
+const fallbackProject: Project = { id: "", get name() { return currentInterfaceText()("noProjectSelected"); }, path: "", summary: "" };
+const fallbackModel: Model = { id: "", get label() { return currentInterfaceText()("noModelConfigured"); }, provider: "", providerLabel: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {}, input: ["text"] };
 const apiOptions = [
       { id: "openai-completions", label: "OpenAI Chat Completions" },
       { id: "openai-responses", label: "OpenAI Responses" },
@@ -837,7 +855,7 @@ const apiOptions = [
       { id: "google-generative-ai", label: "Google Generative AI" }
     ];
 const thinkingCompatOptions = [
-      { id: "", label: "自动（按接口和模型）" },
+      { id: "", get label() { return currentInterfaceText()("automaticByApiModel"); } },
       { id: "openai", label: "OpenAI" },
       { id: "deepseek", label: "DeepSeek" },
       { id: "openrouter", label: "OpenRouter" },
@@ -850,15 +868,16 @@ const thinkingCompatOptions = [
       { id: "ant-ling", label: "Ant Ling" }
     ];
 const sessionAffinityOptions = [
-      { id: "", label: "自动（按接口和模型）" },
+      { id: "", get label() { return currentInterfaceText()("automaticByApiModel"); } },
       { id: "openai", label: "OpenAI" },
-      { id: "openai-nosession", label: "OpenAI（无 session_id）" },
+      { id: "openai-nosession", get label() { return currentInterfaceText()("openAiWithoutSession"); } },
       { id: "openrouter", label: "OpenRouter" }
     ];
 const activeProject = computed(() => workspace.projects.find((project) => project.id === workspace.activeProjectId) ?? workspace.projects[0] ?? fallbackProject);
 const speechInputAvailable = computed(() => Boolean(modelSettings.modelsConfig?.capabilityModels.speechToText.models.some(model => model.id.trim())));
 const speechOutputAvailable = computed(() => Boolean(modelSettings.modelsConfig?.capabilityModels.textToSpeech.models.some(model => model.id.trim())));
 const canAutoVoiceSend = computed(() => Boolean(workspace.activeProjectId)
+      && !isUploadingAttachments.get()
       && Boolean(sendModel.get().provider && sendModel.get().modelId)
       && !conversation.draft.trim()
       && conversation.attachments.length === 0
@@ -890,8 +909,12 @@ const selectedExtensionConfig = computed(() => {
       const draft = selectedExtensionDraft.get();
       return draft?.config ?? {};
     });
-const selectedExtensionFields = computed(() => selectedExtension.get() ? pluginSchemaFields(selectedExtension.get(), selectedExtensionConfig.get(), currentInterfaceLanguage()) : []);
-const extensionConfigGroups = computed(() => selectedExtension.get() ? pluginConfigGroups(selectedExtension.get(), selectedExtensionFields.get(), currentInterfaceLanguage()) : []);
+const selectedPluginLanguage = computed(() => {
+  const manifest = selectedExtension.get()?.manifest;
+  return manifest ? extensionLanguage("plugin", manifest.id, manifest.languages) : currentInterfaceLanguage();
+});
+const selectedExtensionFields = computed(() => selectedExtension.get() ? pluginSchemaFields(selectedExtension.get(), selectedExtensionConfig.get(), selectedPluginLanguage.get()) : []);
+const extensionConfigGroups = computed(() => selectedExtension.get() ? pluginConfigGroups(selectedExtension.get(), selectedExtensionFields.get(), selectedPluginLanguage.get()) : []);
 const activeExtensionConfigGroupId = computed(() => {
       if (extensionConfigGroups.get().length < 2) return "";
       return extensionConfigGroups.get().some((group) => group.id === extensionSettings.extensionConfigGroupId)
@@ -909,15 +932,15 @@ const selectedExtensionHasConfig = computed(() => selectedExtensionFields.get().
 const authRequired = computed(() => identity.authStatus?.required === true);
 const authAuthenticated = computed(() => identity.authStatus?.authenticated === true);
 const authSetup = computed(() => identity.authStatus?.initialized === false);
-const authModeLabel = computed(() => authSetup.get() ? "设置本机所有者" : "账号密码登录");
+const authModeLabel = computed(() => currentInterfaceText()(authSetup.get() ? "setOwner" : "passwordSignIn"));
 const activeBranchPathIds = computed(() => buildActivePath(conversation.sessionTree, conversation.activeLeafId));
 const branchRows = computed(() => {
       if (!conversation.sessionTree.length) return [];
       return flattenBranchRows(conversation.sessionTree, activeBranchPathIds.get());
     });
 const branchEmptyText = computed(() => {
-      if (conversation.isBlankSession || !conversation.activeSessionId) return "没有活动会话";
-      if (branchRows.get().length === 0) return "当前会话没有分支";
+      if (conversation.isBlankSession || !conversation.activeSessionId) return currentInterfaceText()("noActiveSession");
+      if (branchRows.get().length === 0) return currentInterfaceText()("noSessionBranches");
       return "";
     });
 const projectSessionsDirectory = computed(() => workspace.sessions.filter((session) => session.projectId === workspace.activeProjectId));
@@ -1049,7 +1072,7 @@ const currentSessionContextPercent = computed(() =>
 const hasEarlierMessages = computed(() => conversation.messageWindowHasMoreBefore && Boolean(conversation.messageWindowCursor));
 const messageWindowSummary = computed(() => (
       conversation.messageWindowTotal > conversation.messages.length
-        ? `已显示 ${conversation.messages.length} / ${conversation.messageWindowTotal} 条`
+        ? currentInterfaceText()("messageWindowCount", { shown: conversation.messages.length, total: conversation.messageWindowTotal })
         : ""
     ));
 const visibleStreamingMessage = computed(() => {
@@ -1070,6 +1093,7 @@ const assistantRenderProjection = computed<AssistantRenderProjection>(() =>
 const streamingRenderMessage = computed(() => projectLiveAssistant(
       settledVisibleMessages.get(), assistantRenderProjection.get(), visibleStreamingMessage.get()
     ));
+const streamingRenderId = computed(() => streamingRenderMessage.get()?.id);
 const conversationTurnProjection = computed(() =>
       buildConversationTurnProjection(
         settledVisibleMessages.get(),
@@ -1149,17 +1173,9 @@ const conversationWindow = computed(() => selectRecentConversationTurns(
       (message) => {
         if (message.role === "tool" || message.role === "system") return 1;
         if (message.role !== "assistant") return Math.max(messageDisplayBlocks(message).length, 1);
-        return assistantConversationPartCount(assistantDisplayItems(message));
+        return assistantConversationPartCount(assistantDisplayItems(message, true));
       }
     ));
-const renderedConversationMessages = computed(() => {
-      const streaming = streamingRenderMessage.get();
-      const items = conversationWindow.get().items;
-      if (!streaming) return items;
-      return items.some(message => message.id === streaming.id)
-        ? items.map(message => message.id === streaming.id ? streaming : message)
-        : [...items, streaming];
-    });
 const hasBudgetedEarlierMessages = computed(() => conversationWindow.get().hiddenItemCount > 0);
 const hasEarlierConversationMessages = computed(() => hasBudgetedEarlierMessages.get() || hasEarlierMessages.get());
 const virtualizedMessageIds = computed(() => idsOutsideRecentTurns(
@@ -1269,24 +1285,28 @@ const availableSendThinkingLevels = computed<SendThinkingLevelOption[]>(() => {
 
 
 
-const visibleCapabilities = computed(() => {
+const availableCapabilities = computed(() => {
       const skillPlugins = new Set(workspace.capabilities.filter((item) => item.kind === "skill" && item.pluginId).map((item) => item.pluginId));
       const skillToolSets = new Set(workspace.capabilities.filter((item) => item.kind === "skill").flatMap((item) => item.toolSets));
       const setPlugins = new Set(workspace.capabilities.filter((item) => item.kind === "tool-set").map((item) => item.pluginId).filter(Boolean));
-      const query = modelSettings.capabilitySearch.trim().toLocaleLowerCase();
       return workspace.capabilities.filter((item) => {
         if (!agentAllowsCapability(agentWorkspace.active?.extensions, item)) return false;
         if (item.kind === "plugin" && (skillPlugins.has(item.pluginId) || setPlugins.has(item.pluginId))) return false;
         if (item.kind === "tool-set" && item.toolSets.some((set) => skillToolSets.has(set))) return false;
-        if (!query) return true;
-        return `${item.label} ${item.description} ${item.pluginId ?? ""}`.toLocaleLowerCase().includes(query);
+        return true;
       });
+    });
+const visibleCapabilities = computed(() => {
+      const query = modelSettings.capabilitySearch.trim().toLocaleLowerCase();
+      const items = availableCapabilities.get();
+      return query ? items.filter(item =>
+        `${item.label} ${item.description} ${item.pluginId ?? ""}`.toLocaleLowerCase().includes(query)) : items;
     });
 const selectedCapabilityIds = computed(() => new Set(conversation.selectedCapabilities.map((item) => item.id)));
 const selectedCapabilityButtonLabel = computed(() => {
       if (conversation.selectedCapabilities.length === 0) return "Skill";
       if (conversation.selectedCapabilities.length === 1) return conversation.selectedCapabilities[0]?.label ?? "Skill";
-      return `${conversation.selectedCapabilities.length} 个能力`;
+      return currentInterfaceText()("selectedCapabilityCount", { count: conversation.selectedCapabilities.length });
     });
 const rightExtensionPanels = computed(() => {
       return collectRightExtensionPanels(extensionResources.get(), appWorkspaceState.snapshot.apps);
@@ -1379,7 +1399,7 @@ const thinkingLabel = computed(
         ?? currentInterfaceText()("thinkingMedium")
     );
 const sidebarToggleLabelKey = computed(() => isSidebarOpen.get() ? "hideSidebar" : "showSidebar");
-const rightPanelToggleLabelKey = computed(() => (workspace.isRightPanelVisible || (hasWorkspaceContent.get() && workspace.isChatDrawerOpen)) ? "hideRightPanel" : "showRightPanel");
+const rightPanelToggleLabelKey = computed(() => (workspace.isRightPanelVisible || (hasWorkspacePage.get() && workspace.isChatDrawerOpen)) ? "hideRightPanel" : "showRightPanel");
 const isAppDrawerMode = computed(() => workspace.isMobileLayout || (workspace.isMobilePlatform && isMobileAppImmersive.get())
       || workspace.workspaceWidth - (workspace.isSidebarVisible ? workspace.sidebarWidth + 6 : 0) - workspace.rightPanelWidth - 6 < 400);
 const selectedApp = computed(() => appWorkspaceState.snapshot.apps.find(item => item.key === extensionSettings.selectedAppKey) ?? appWorkspaceState.snapshot.apps[0] ?? null);
@@ -1388,7 +1408,10 @@ const selectedAppConfig = computed(() => {
       if (!app) return {};
       return appDraft(app).config;
     });
-const selectedAppFields = computed(() => selectedApp.get() ? pluginSchemaFields({ manifest: selectedApp.get() }, selectedAppConfig.get(), currentInterfaceLanguage()) : []);
+const selectedAppFields = computed(() => {
+  const app = selectedApp.get();
+  return app ? pluginSchemaFields({ manifest: app }, selectedAppConfig.get(), extensionLanguage("app", app.packageId, app.languages)) : [];
+});
 const visibleAppFields = computed(() => selectedAppFields.get().filter(field => extensionSettings.appAdvancedOpen || !field.advanced));
 const hiddenAppFieldCount = computed(() => selectedAppFields.get().filter(field => field.advanced).length);
 const hasAppDraftChanges = computed(() => extensionSettings.appPanelNeedsReload || appWorkspaceState.snapshot.apps.some(app => appDraftChanged(app)));
@@ -1634,7 +1657,7 @@ async function loadAuthStatus() {
         identity.authStatus = data;
         return data.authenticated;
       } catch (error) {
-        identity.authError = `认证状态读取失败：${error instanceof Error ? error.message : String(error)}`;
+        identity.authError = currentInterfaceText()("authReadFailed") + (error instanceof Error ? error.message : String(error));
         return false;
       } finally {
         identity.isAuthChecking = false;
@@ -1672,40 +1695,49 @@ async function refreshHealth() {
         const data = (await response.json()) as AgentHealth;
         conversation.agentHealth = data;
         workspace.notice = data.ok
-          ? `已连接 PiAgent ${data.piVersion ?? ""}，数据目录：${data.agentDir}`
-          : `PiAgent 状态：${data.status}`;
+          ? currentInterfaceText()("workspaceConnected", { version: data.piVersion ?? "", directory: data.agentDir })
+          : currentInterfaceText()("workspaceStatus", { status: data.status });
       } catch (error) {
-        workspace.notice = `PiAgent 后端未连接：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("workspaceDisconnected", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 async function refreshAll() {
-      if (workspace.isRefreshingAll) return;
+      if (!canRefreshWorkspace.get()) return;
+      const request = projectRequests.begin("refreshAll");
+      const { projectId } = request;
       clearRefreshFeedback();
       workspace.isRefreshingAll = true;
-      workspace.notice = "正在刷新...";
+      workspace.notice = currentInterfaceText()("workspaceRefreshing");
       try {
-        const previousProjectId = workspace.activeProjectId;
         const projectsResponse = await fetch("/api/projects");
+        if (!request.current()) return;
         if (projectsResponse.ok) {
           const data = (await projectsResponse.json()) as { projects: Project[] };
+          if (!request.current()) return;
           workspace.projects = data.projects;
-          workspace.activeProjectId = workspace.projects.some((project) => project.id === previousProjectId)
-            ? previousProjectId
-            : workspace.projects[0]?.id ?? "";
-          storeActiveProjectId(workspace.activeProjectId);
+          if (!workspace.projects.some(project => project.id === projectId)) {
+            const fallback = workspace.projects[0]?.id;
+            if (fallback) await selectProject(fallback);
+            else await loadBootstrap();
+            return;
+          }
         }
-        if (workspace.activeProjectId) {
+        if (projectId) {
           await fetch("/api/active-project", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ projectId: workspace.activeProjectId })
+            body: JSON.stringify({ projectId })
           });
         }
         // Project IDs can remain unchanged during a manual refresh, so the
         // project watcher is not guaranteed to reload the App catalog.
-        await loadApps(workspace.activeProjectId);
+        if (!request.current()) return;
+        await loadApps(projectId);
+        if (!request.current()) return;
         await refreshHealth();
-        await loadProjectDetails(workspace.activeProjectId);
+        if (!request.current()) return;
+        await loadProjectDetails(projectId);
+        if (!request.current() || settingsPageDirty.get() || settingsPageBusy.get()) return;
         await Promise.all([
           loadModels(),
           loadModelsConfig(),
@@ -1717,24 +1749,26 @@ async function refreshAll() {
           loadRuntimeState(),
           loadSessionTree()
         ]);
-        workspace.notice = "已刷新。";
+        if (!request.current()) return;
+        workspace.notice = currentInterfaceText()("workspaceRefreshed");
         markRefreshDone("all");
       } catch (error) {
-        workspace.notice = `刷新失败：${error instanceof Error ? error.message : String(error)}`;
+        if (request.current()) workspace.notice = currentInterfaceText()("workspaceRefreshFailed", { detail: error instanceof Error ? error.message : String(error) });
       } finally {
         workspace.isRefreshingAll = false;
       }
     }
 async function loadBootstrap() {
+      workspace.bootstrapState = { status: "loading" };
       workspace.appLaunchError = "";
       workspace.appLaunchLoading = Boolean(currentLaunchId());
       try {
         let intendedLaunch: AppLaunch | undefined;
         const launchId = currentLaunchId();
         if (launchId) {
-          const target = await fetch(`/api/apps/launch-resolve?id=${encodeURIComponent(launchId)}`);
+          const target = await fetch(`/api/apps/launch-resolve?id=${encodeURIComponent(launchId)}`, { signal: AbortSignal.timeout(30_000) });
           const value = await target.json();
-          if (!target.ok) throw new Error(value.error ?? "此应用已移除或停用");
+          if (!target.ok) throw new Error(value.error ?? currentInterfaceText()("appUnavailable"));
           intendedLaunch = value;
           workspace.intendedAppLaunch = value;
         }
@@ -1762,6 +1796,8 @@ async function loadBootstrap() {
         const bootstrapMatchesProject = Boolean(initialProjectId && initialProjectId === data.projectId);
         workspace.sessions = bootstrapMatchesProject ? data.sessions : [];
         workspace.projectFiles = bootstrapMatchesProject ? data.files : [];
+        workspace.bootstrapState = { status: "ready" };
+        if (!initialProjectId) return;
         conversation.activeSessionId = intendedLaunch?.sessionId ?? (bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "");
         applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
         const catalog = loadApps(initialProjectId);
@@ -1772,11 +1808,11 @@ async function loadBootstrap() {
         if (intendedLaunch) {
           if (!bootstrapMatchesProject) {
             const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(initialProjectId)}`);
-            const value = await response.json(); if (!response.ok) throw new Error(value.error ?? "无法读取应用会话");
+            const value = await response.json(); if (!response.ok) throw new Error(value.error ?? currentInterfaceText()("appSessionLoadFailed"));
             workspace.sessions = value.sessions;
           }
           const selected = workspace.sessions.find(session => session.id === intendedLaunch!.sessionId);
-          if (!selected && !intendedLaunch.sessionPending) throw new Error("此入口绑定的会话已不存在，请重新生成应用入口");
+          if (!selected && !intendedLaunch.sessionPending) throw new Error(currentInterfaceText()("appSessionMissing"));
           conversation.isBlankSession = !selected;
           conversation.blankSessionId = selected ? "" : intendedLaunch.sessionId;
           if (selected) { loadMessagesInBackground(selected); connectEvents(selected.id); }
@@ -1785,13 +1821,14 @@ async function loadBootstrap() {
         if (workspace.activeProjectId !== initialProjectId) return;
         enterBlankSessionIfEmptyProject();
         workspace.notice = data.health.ok
-          ? `已连接 PiAgent ${data.health.piVersion ?? ""}，数据目录：${data.health.agentDir}`
-          : `PiAgent 状态：${data.health.status}`;
+          ? currentInterfaceText()("workspaceConnected", { version: data.health.piVersion ?? "", directory: data.health.agentDir })
+          : currentInterfaceText()("workspaceStatus", { status: data.health.status });
         void menus;
         void composer;
         void loadRuntimeState().then(() => loadTools()).catch(() => {});
       } catch (error) {
-        workspace.notice = `初始化失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("workspaceStartupFailed", { detail: error instanceof Error ? error.message : String(error) });
+        workspace.bootstrapState = { status: "failed", message: workspace.notice };
         if (currentLaunchId()) workspace.appLaunchError = workspace.notice;
       } finally { workspace.appLaunchLoading = false; }
     }
@@ -1871,13 +1908,13 @@ async function loadProjectFiles(projectId: string, announce = false) {
         if (workspace.activeProjectId === projectId) {
           workspace.projectFiles = data.files;
           if (announce) {
-            workspace.notice = "工作目录已刷新。";
+            workspace.notice = currentInterfaceText()("directoryRefreshed");
             markRefreshDone("files");
           }
         }
       } catch (error) {
         if (workspace.activeProjectId === projectId) {
-          workspace.notice = `刷新工作目录失败：${error instanceof Error ? error.message : String(error)}`;
+          workspace.notice = currentInterfaceText()("directoryRefreshFailed", { detail: error instanceof Error ? error.message : String(error) });
         }
       } finally {
         if (workspace.activeProjectId === projectId) {
@@ -1938,6 +1975,7 @@ async function loadProjectSessions(projectId: string, loadMessagesAfter = true, 
     }
 async function loadMessages(session?: Session, options: {
       guard?: () => boolean;
+      restoreView?: boolean;
       preserveDisplayIds?: boolean;
       deferApply?: boolean;
       viewRevision?: number;
@@ -1977,9 +2015,11 @@ async function loadMessages(session?: Session, options: {
         pendingSessionComposerContext = { sessionId, context: data.context ?? {}, selectionRevision: requestModelSelectionRevision };
         syncModelSelectionFromSessionContext(data.context);
       }
-      const page = data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false };
+      const history = data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false };
+      const restoring = options.restoreView && conversation.isStreaming;
+      const page = restoring ? restoreConversationPage(history, conversation.messages) : history;
       if (!options.deferApply) {
-        applyMessagePage(page, "replace", options.preserveDisplayIds === true);
+        applyMessagePage(page, "replace", restoring || options.preserveDisplayIds === true);
         clearResolvedPendingMessages();
       }
       return page;
@@ -2013,16 +2053,15 @@ function loadMessagesInBackground(session?: Session) {
       conversation.isLoadingMessages = true;
       void loadMessages(session, {
         signal: controller.signal,
+        restoreView: true,
         guard: () =>
           backgroundMessageLoadToken === loadToken &&
-          conversation.messages.length === 0 &&
           conversation.pendingMessages.length === 0 &&
-          !conversation.isStreaming &&
-          !conversation.streamState.streamingMessage
+          (conversation.messages.length === 0 || conversation.isStreaming)
       })
         .catch((error: unknown) => {
           if (!controller.signal.aborted && backgroundMessageLoadToken === loadToken && conversation.activeSessionId === sessionId) {
-            workspace.notice = `加载消息失败：${error instanceof Error ? error.message : String(error)}`;
+            workspace.notice = currentInterfaceText()("chatMessagesFailed", { detail: error instanceof Error ? error.message : String(error) });
           }
         })
         .finally(() => {
@@ -2089,7 +2128,7 @@ async function loadEarlierMessages() {
       } catch (error) {
         if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return;
         conversation.isPreservingMessageScroll = false;
-        workspace.notice = `加载更早消息失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("earlierMessagesFailed", { detail: error instanceof Error ? error.message : String(error) });
       } finally {
         if (runtimeViewRevision === requestViewRevision) conversation.isLoadingEarlierMessages = false;
       }
@@ -2203,7 +2242,7 @@ function createPendingMessage(text: string, anchorKey?: string, clientIds?: Clie
         text: displayText,
         blocks: displayBlocks,
         displayBlocks,
-        time: "发送中",
+        time: currentInterfaceText()("sending"),
         status: "pending",
         pendingAnchorKey: anchorKey,
         ...clientIds
@@ -2270,14 +2309,14 @@ function enterBlankSession() {
 function failPendingMessage(id: string, error: string) {
       conversation.pendingMessages = conversation.pendingMessages.map((message) => (
         message.id === id
-          ? { ...message, time: "发送失败", status: "failed", error }
+          ? { ...message, time: currentInterfaceText()("messageSendFailed"), status: "failed", error }
           : message
       ));
     }
 function failLocalMessage(id: string, error: string) {
       conversation.messages = conversation.messages.map((message) => (
         message.id === id
-          ? { ...message, time: "发送失败", status: "failed", error }
+          ? { ...message, time: currentInterfaceText()("messageSendFailed"), status: "failed", error }
           : message
       ));
     }
@@ -2302,8 +2341,8 @@ function shouldShowMessage(message: ChatMessage, pairedToolCallIds = new Set<str
       if (message.role === "tool" && message.toolCallId && pairedToolCallIds.has(message.toolCallId)) return false;
       if (message.role !== "assistant") return true;
       if (!isAssistantAbortMessage(message) && (message.errorMessage || message.stopReason === "error")) return true;
-      if (messageDisplayBlocks(message).some((block) => block.type === "thinking" || block.type === "toolCall" || block.type === "image" || block.type === "video")) return true;
-      return message.text.trim().length > 0;
+      return message.text.trim().length > 0 || messageDisplayBlocks(message).some((block) =>
+        block.type === "thinking" || block.type === "toolCall" || block.type === "image" || block.type === "video");
     }
 type AssistantBlocksProjection = {
       toolResults: Map<string, ChatMessage>;
@@ -2323,7 +2362,7 @@ function assistantOrderedBlocks(message: ChatMessage): ChatMessageBlock[] {
       return assistantBlockProjection(message).orderedBlocks;
     }
 function startStreamingDisplay() {
-      if (conversation.isStreaming) return;
+      if (conversation.isStreaming && conversation.streamStartedAt !== null) return;
       conversation.isStreaming = true;
       conversation.expandedUserMessageId = null;
       resetStreamMetrics();
@@ -2412,6 +2451,7 @@ function endStreamingDisplay() {
       conversation.streamStatsUpdatedAt = Date.now();
     }
 function clearStreamingMessage() {
+      liveDeltas.reset();
       liveAssistantMessage = null;
       liveAssistantBlocks.reset([]);
       liveAssistantText.reset("", null, false);
@@ -2739,7 +2779,7 @@ function toolActivityItems(message: ChatMessage, blocks: ToolCallMessageBlock[])
           status: toolCallStatus(block),
           state: toolCallActivityState(block),
           input: toolCallInputText(block),
-          result: result ? limitToolPanelText(toolResultText(result)) : "",
+          result: result ? limitToolPanelText(toolResultText(result), result.originalToolChars) : "",
           hasResult: result !== null,
           resultEmpty: result ? isToolResultEmpty(result) : false,
           expanded: isToolCallBlockExpanded(message, block),
@@ -2767,7 +2807,23 @@ function conversationBlockView(message: ChatMessage, block: ChatMessageBlock, in
         copied: block.type === "code" && conversation.copiedCodeBlockId === codeBlockId(message, index)
       };
     }
-const conversationMessageViews = computed<ConversationMessageView[]>(() => renderedConversationMessages.get().map(message => {
+// Bound row projections to the visible window. Only the live bubble and rows
+// whose own state changes (e.g. a disclosure) need a new presentation snapshot.
+const windowRows = computed(() => conversationWindow.get().items.map(message => ({
+      id: message.id, view: computed(() => conversationMessageView(message))
+    })));
+const conversationMessageViews = computed<ConversationMessageView[]>(() => {
+      const streaming = streamingRenderMessage.get();
+      let replaced = false;
+      const rows = windowRows.get().map(row => {
+        if (!streaming || streaming.id !== row.id) return row.view.get();
+        replaced = true;
+        return conversationMessageView(streaming);
+      });
+      if (streaming && !replaced) rows.push(conversationMessageView(streaming));
+      return rows;
+    });
+function conversationMessageView(message: ChatMessage): ConversationMessageView {
       const items = message.role === "assistant" ? assistantDisplayItems(message) : [];
       const completed = shouldShowCompletedAssistantProcess(message);
       const assistantItems: ConversationItemView[] = items.map((item, index) => {
@@ -2800,19 +2856,20 @@ const conversationMessageViews = computed<ConversationMessageView[]>(() => rende
         "user-message-collapsible": isCollapsibleUserMessage(message),
         "user-message-expanded": isUserMessageExpanded(message)
       };
+      const timestamp = message.status !== "pending" && message.timestamp ? Date.parse(message.timestamp) : NaN;
       return {
-        message: { ...message },
+        message: { ...message, time: Number.isFinite(timestamp) ? formatEventTime(timestamp) : message.time },
         className: ["message", ...Object.entries(flags).filter(([, enabled]) => enabled).map(([name]) => name)].join(" "),
         blocks: message.role === "user"
           ? userMessageBlockViews(messageDisplayBlocks(message).map((block, index) => conversationBlockView(message, block, index)))
           : [],
         items: assistantItems,
         compact: isCompactMarker(message), compactText: isCompactMarker(message) ? compactMarkerText(message) : "",
-        header: message.role === "tool" ? isToolMessageError(message) ? "工具失败" : "工具结果"
+        header: message.role === "tool" ? currentInterfaceText()(isToolMessageError(message) ? "chatToolFailed" : "chatToolResult")
           : message.role === "system" ? systemMetaLabel(message) : shouldShowAssistantHeader(message) ? assistantTurnMetaLabel(message) : null,
         toolItems: message.role === "tool" ? toolMessageActivityItems(message) : [],
         completedProcess: completed ? { expanded: isCompletedAssistantProcessExpanded(message), label: completedAssistantProcessLabel(message) } : null,
-        error: isAssistantMessageError(message) ? { title: assistantErrorTitle(message), detail: displayModelError(message.errorMessage || "PiAgent 返回了错误，但没有提供错误详情。") } : null,
+        error: isAssistantMessageError(message) ? { title: assistantErrorTitle(message), detail: displayModelError(message.errorMessage || currentInterfaceText()("chatErrorMissingDetail")) } : null,
         footer: message.role === "system" || shouldShowAssistantFooter(message) ? {
           label: message.role === "system" ? systemMetaLabel(message) : assistantTurnUsageLabel(message),
           speech: message.role === "assistant" && speechOutputAvailable.get() && Boolean(assistantSpeechText(message)),
@@ -2823,7 +2880,7 @@ const conversationMessageViews = computed<ConversationMessageView[]>(() => rende
         forkable: message.role === "user" && canForkFromMessage(message),
         collapsible: isCollapsibleUserMessage(message), expanded: isUserMessageExpanded(message)
       };
-    }));
+    }
 function toolMessageActivityItems(message: ChatMessage): ToolActivityItem[] {
       const status = toolMessageStatus(message);
       const state = toolResultState(message.text, isToolMessageError(message));
@@ -2882,9 +2939,11 @@ function formatToolCallInput(block: ToolCallMessageBlock) {
         return "{}";
       }
     }
-function limitToolPanelText(value: string) {
-      if (value.length <= maxToolPanelTextLength) return value;
-      return `${value.slice(0, maxToolPanelTextLength)}\n\n... 界面展示已截断，原始结果仍保存在会话记录中（共 ${value.length.toLocaleString()} 字符）。`;
+function limitToolPanelText(value: string, originalLength?: number) {
+      if (originalLength === undefined && value.length <= maxToolPanelTextLength) return value;
+      return `${value.slice(0, maxToolPanelTextLength)}\n\n... ${currentInterfaceText()("toolResultTruncated", {
+        count: (originalLength ?? value.length).toLocaleString(currentInterfaceLanguage())
+      })}`;
     }
 async function loadModels() {
       const projectId = workspace.activeProjectId;
@@ -3106,7 +3165,7 @@ function resetRuntimeView(): void {
       agentAppNavigation.cancel();
       compactionOperation = null;
       clearCompactError();
-      setCompactStatus("", "success");
+      setCompactStatus(undefined, "success");
       workspace.contextPruningStats = null;
       runtimeViewRevision += 1;
       stopGenerationRevision += 1;
@@ -3258,6 +3317,7 @@ function handlePiAgentEvent(event: Event, sessionId = conversation.activeSession
       if (!processEvent) return;
       lastRuntimeProgressAt = Date.now();
       nextRuntimeReconcileAt = 0;
+      if (data.type !== "message_update" || !data.assistantDelta) liveDeltas.boundary();
       conversation.agentPhase = transitionAgentPhase(conversation.agentPhase, data, Date.now(), turnPlanToolName);
 
       switch (data.type) {
@@ -3318,17 +3378,13 @@ function handlePiAgentEvent(event: Event, sessionId = conversation.activeSession
             ? assistantEvent.partial
             : null;
           if (data.assistantDelta && isRecord(assistantEvent)) {
-            const updated = applyLiveAssistantDelta(assistantEvent);
-            if (updated) {
-              if ((assistantEvent.type === "text_delta" || assistantEvent.type === "thinking_delta") && typeof assistantEvent.delta === "string") {
-                recordStreamDelta(assistantEvent.delta);
-              }
-              updateStreamingMessage(updated);
-            }
+            liveDeltas.push(assistantEvent);
             break;
           }
           const msg = partial ?? data.message;
           if (isRecord(msg) && msg.role === "assistant") {
+            // A fresh replay can start at a checkpoint after agent_start aged out.
+            if (data.replayed) startStreamingDisplay();
             resetStreamMessageSample();
             const updated = resetLiveAssistantMessage(msg);
             if (updated) updateStreamingMessage(updated);
@@ -3367,22 +3423,20 @@ function handlePiAgentEvent(event: Event, sessionId = conversation.activeSession
         case "auto_compaction_start":
           conversation.isCompacting = true;
           clearCompactError();
-          setCompactStatus("正在总结...", "working");
-          workspace.notice = "正在总结会话...";
+          setCompactStatus("summarizing", "working");
           break;
         case "summarization_retry_scheduled": {
           if (!conversation.isCompacting) break;
           const attempt = typeof data.attempt === "number" ? data.attempt : undefined;
           const maxAttempts = typeof data.maxAttempts === "number" ? data.maxAttempts : undefined;
-          const progress = attempt !== undefined && maxAttempts !== undefined ? `（${attempt}/${maxAttempts}）` : "";
-          setCompactStatus(`总结请求暂时失败，等待重试${progress}`, "working");
-          workspace.notice = `总结请求暂时失败，正在等待重试${progress}。`;
+          if (attempt !== undefined && maxAttempts !== undefined)
+            setCompactStatus("summaryRetryCount", "working", false, { attempt, maximum: maxAttempts });
+          else setCompactStatus("summaryRetryPending", "working");
           break;
         }
         case "summarization_retry_attempt_start":
           if (data.source !== "compaction" || !conversation.isCompacting) break;
-          setCompactStatus("正在重试总结...", "working");
-          workspace.notice = "正在重试总结会话...";
+          setCompactStatus("summaryRetrying", "working");
           break;
         case "summarization_retry_finished":
           break;
@@ -3391,15 +3445,12 @@ function handlePiAgentEvent(event: Event, sessionId = conversation.activeSession
           conversation.isCompacting = false;
           if (typeof data.errorMessage === "string" && data.errorMessage.trim()) {
             showCompactError(data.errorMessage);
-            setCompactStatus("总结失败", "error");
-            workspace.notice = `总结失败：${data.errorMessage}`;
+            setCompactStatus("summaryFailed", "error");
           } else if (data.aborted) {
-            setCompactStatus("已停止总结", "success", true);
-            workspace.notice = "已停止总结。";
+            setCompactStatus("summaryStopped", "success", true);
           } else {
             clearCompactError();
-            setCompactStatus("已总结", "success", true);
-            workspace.notice = "已总结会话。";
+            setCompactStatus("contextSummarized", "success", true);
             void refreshActiveRuntime({
               mergeMessages: true,
               forceReloadMessages: conversation.pendingMessages.length > 0
@@ -3601,7 +3652,7 @@ async function selectProject(projectId: string) {
       workspace.isProjectMenuOpen = false;
       workspace.isCustomProjectOpen = false;
       workspace.editingProjectId = null;
-      workspace.notice = "正在切换项目...";
+      workspace.notice = currentInterfaceText()("workspaceSwitchingProject");
       const viewRevision = runtimeViewRevision;
       try {
         const response = await fetch("/api/active-project", {
@@ -3638,9 +3689,9 @@ async function selectProject(projectId: string) {
           targetSession && !conversation.isBlankSession ? loadMessages(targetSession) : Promise.resolve()
         ]);
         if (workspace.activeProjectId !== projectId) return;
-        workspace.notice = "已切换项目。";
+        workspace.notice = currentInterfaceText()("workspaceProjectChanged");
       } catch (error) {
-        workspace.notice = `切换项目失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("workspaceSwitchFailed", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 async function selectProjectAgent(id: string, session?: string | null): Promise<void> {
@@ -3675,7 +3726,7 @@ async function selectProjectAgent(id: string, session?: string | null): Promise<
           });
         }
         if (restore && (preferred === previous || !target)) { workspace.sendModelId = restore.modelId; workspace.sendThinkingLevel = restore.thinking; }
-      } catch (error) { if (agentWorkspace.activeId === id) workspace.notice = `切换 Agent 失败：${error instanceof Error ? error.message : String(error)}`; }
+      } catch (error) { if (agentWorkspace.activeId === id) workspace.notice = currentInterfaceText()("agentSwitchFailed", { detail: error instanceof Error ? error.message : String(error) }); }
     }
 function toggleProjectMenu() {
       workspace.isProjectMenuOpen = !workspace.isProjectMenuOpen;
@@ -3691,6 +3742,15 @@ function closeProjectMenu() {
       workspace.customProjectMode = null;
       workspace.customProjectError = "";
     }
+async function prepareProjectDirectory(permissionProjectId:string) {
+      const response = await fetch("/api/default-cwd", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ permissionProjectId })
+      });
+      const data = (await response.json()) as { cwd?: string; error?: string };
+      if (!response.ok || !data.cwd) throw new Error(data.error ?? `HTTP ${response.status}`);
+      return data.cwd;
+    }
 async function openDefaultProject() {
       workspace.isCustomProjectOpen = true;
       workspace.customProjectMode = "default";
@@ -3700,21 +3760,15 @@ async function openDefaultProject() {
       workspace.customProjectPath = "";
       workspace.customProjectError = "";
       workspace.isCreatingDefaultProject = true;
-      workspace.notice = "正在生成默认工作目录...";
+      workspace.notice = currentInterfaceText()("preparingDirectory");
       try {
-        const response = await fetch("/api/default-cwd", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ permissionProjectId: workspace.activeProjectId })
-        });
-        const data = (await response.json()) as { cwd?: string; error?: string };
-        if (!response.ok || !data.cwd) {
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        workspace.customProjectPath = data.cwd;
-        workspace.notice = "已生成默认工作目录，填写助手名称后添加。";
+        const owner=workspace.activeProjectId;
+        const path=await prepareProjectDirectory(owner);
+        if (owner!==workspace.activeProjectId || workspace.customProjectMode!=="default") return;
+        workspace.customProjectPath = path;
+        workspace.notice = currentInterfaceText()("directoryReady");
       } catch (error) {
-        workspace.customProjectError = `生成默认目录失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.customProjectError = currentInterfaceText()("prepareDirectoryFailed", { detail: error instanceof Error ? error.message : String(error) });
         workspace.notice = workspace.customProjectError;
       } finally {
         workspace.isCreatingDefaultProject = false;
@@ -3759,16 +3813,28 @@ async function applyCustomProject() {
       const path = workspace.customProjectPath.trim();
       workspace.customProjectError = "";
       if (!name) {
-        workspace.customProjectError = "先填写助手名称。";
+        workspace.customProjectError = currentInterfaceText()("enterAssistantName");
         workspace.notice = workspace.customProjectError;
         return;
       }
       if (!path) {
-        workspace.customProjectError = "先填写工作目录。";
+        workspace.customProjectError = currentInterfaceText()("enterWorkingDirectory");
         workspace.notice = workspace.customProjectError;
         return;
       }
 
+      try {
+        if (await createProject(name,path)) cancelCustomProject();
+      } catch (error) {
+        workspace.customProjectError=error instanceof Error ? error.message : String(error);
+        workspace.notice=workspace.customProjectError;
+      }
+    }
+async function createProject(name:string, folder?:string) {
+      if (!canManageProjects.get() || !name.trim()) return false;
+      const permissionProjectId=workspace.activeProjectId;
+      const path=folder ?? await prepareProjectDirectory(permissionProjectId);
+      if (!path || workspace.activeProjectId!==permissionProjectId) return false;
       const validateResponse = await fetch("/api/cwd/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3776,36 +3842,23 @@ async function applyCustomProject() {
       });
       const validateData = (await validateResponse.json()) as { cwd?: string; error?: string };
       if (!validateResponse.ok || !validateData.cwd) {
-        workspace.customProjectError = validateData.error ?? "目录校验失败。";
-        workspace.notice = workspace.customProjectError;
-        return;
+        throw new Error(validateData.error ?? currentInterfaceText()("checkDirectoryFailed"));
       }
-
+      if (!canManageProjects.get() || workspace.activeProjectId!==permissionProjectId) return false;
       const response = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: validateData.cwd, name, permissionProjectId: workspace.activeProjectId })
+        body: JSON.stringify({ path: validateData.cwd, name, permissionProjectId })
       });
       const projectData = (await response.json().catch(() => ({}))) as { project?: Project; error?: string };
-      if (!response.ok) {
-        workspace.customProjectError = projectData.error ?? "添加助手失败。";
-        workspace.notice = workspace.customProjectError;
-        return;
-      }
-      if (!projectData.project) {
-        workspace.customProjectError = "添加助手失败。";
-        workspace.notice = workspace.customProjectError;
-        return;
-      }
+      if (!response.ok || !projectData.project) throw new Error(projectData.error ?? currentInterfaceText()("createAssistantFailed"));
+      if (workspace.activeProjectId!==permissionProjectId) return false;
       const project = projectData.project;
       workspace.projects = [project, ...workspace.projects.filter((item) => item.id !== project.id)];
       workspace.isProjectMenuOpen = false;
-      workspace.isCustomProjectOpen = false;
-      workspace.customProjectMode = null;
-      workspace.newProjectName = "";
-      workspace.customProjectPath = "";
       await selectProject(project.id);
-      workspace.notice = `已添加并切换助手（${project.executionMode === "project-isolated" ? "项目隔离" : "本机完整访问"}）。`;
+      workspace.notice = currentInterfaceText()("assistantAdded", { mode: project.executionMode === "project-isolated" ? currentInterfaceText()("projectIsolation") : currentInterfaceText()("fullLocalAccess") });
+      return true;
     }
 function startRenameProject(project: Project) {
       if (!canManageProjects.get()) return;
@@ -3832,7 +3885,6 @@ function cancelDeleteProject() {
       workspace.deletingProjectId = null;
     }
 async function confirmDeleteProject(projectId: string, mode: ProjectDeleteMode) {
-      const wasActiveProject = projectId === workspace.activeProjectId;
       workspace.deletingProjectId = null;
       try {
         const response = await fetch("/api/project-delete", {
@@ -3848,7 +3900,7 @@ async function confirmDeleteProject(projectId: string, mode: ProjectDeleteMode) 
         workspace.isProjectMenuOpen = false;
 
         const activeProjectStillExists = workspace.projects.some((project) => project.id === workspace.activeProjectId);
-        if (wasActiveProject || !activeProjectStillExists) {
+        if (!activeProjectStillExists) {
           const nextProjectId = workspace.projects[0]?.id ?? "";
           if (nextProjectId) {
             await selectProject(nextProjectId);
@@ -3864,9 +3916,9 @@ async function confirmDeleteProject(projectId: string, mode: ProjectDeleteMode) 
           }
         }
 
-        workspace.notice = mode === "deleteData" ? "已完全删除项目。" : "已删除项目，数据已保留。";
+        workspace.notice = mode === "deleteData" ? currentInterfaceText()("projectDataRemoved") : currentInterfaceText()("projectDataRetained");
       } catch (error) {
-        workspace.notice = `删除项目失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("workspaceDeleteFailed", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 function handlePointerDown(event: PointerEvent) {
@@ -3954,23 +4006,30 @@ async function applyRenameProject() {
 
       workspace.editingProjectId = null;
       workspace.projectNameDraft = "";
+      await renameProject(projectId,name);
+    }
+async function renameProject(projectId:string,name:string) {
+      if (!canManageProjects.get() || !name.trim() || !workspace.projects.some(item=>item.id===projectId)) return false;
+      const permissionProjectId=workspace.activeProjectId;
       const response = await fetch("/api/project-name", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, name, permissionProjectId: workspace.activeProjectId })
+        body: JSON.stringify({ projectId, name, permissionProjectId })
       });
       if (response.ok) {
         const data = (await response.json()) as { projects: Project[] };
+        if (workspace.activeProjectId!==permissionProjectId) return false;
         workspace.projects = data.projects;
         if (projectId === workspace.activeProjectId) {
           await loadPromptFiles();
           await loadConfigSummary();
           await loadRuntimeState();
         }
-        workspace.notice = "已改名项目助手。";
-        return;
+        workspace.notice = currentInterfaceText()("assistantRenamed");
+        return true;
       }
-      workspace.notice = "改名失败。";
+      workspace.notice = currentInterfaceText()("assistantRenameFailed");
+      return false;
     }
 
 
@@ -4016,7 +4075,7 @@ function wait(ms: number) {
     }
 async function selectSession(sessionId: string) {
       if (inlineSettingsOpen() && !await closeSettingsPage()) return;
-      if (isExclusiveApp && workspace.intendedAppLaunch && sessionId !== workspace.intendedAppLaunch.sessionId) { workspace.notice = "独占模式使用此入口绑定的会话。"; return; }
+      if (isExclusiveApp && workspace.intendedAppLaunch && sessionId !== workspace.intendedAppLaunch.sessionId) { workspace.notice = currentInterfaceText()("exclusiveBoundSession"); return; }
       closeMobileDrawers();
       cancelBackgroundMessageLoad();
       resetRuntimeView();
@@ -4037,11 +4096,11 @@ async function selectSession(sessionId: string) {
       conversation.isLoadingMessages = true;
       connectEvents(sessionId);
       try {
-        await loadMessages(session, { viewRevision });
+        await loadMessages(session, { viewRevision, restoreView: true });
         if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
         await loadRuntimeState({ sessionId, viewRevision });
         if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
-        workspace.notice = "已切换会话。";
+        workspace.notice = currentInterfaceText()("chatSwitched");
       } finally {
         if (isCurrentRuntimeView(sessionId, viewRevision)) conversation.isLoadingMessages = false;
       }
@@ -4055,6 +4114,12 @@ function cancelRenameSession() {
       workspace.renamingSessionId = null;
       workspace.sessionNameDraft = "";
     }
+async function renameSession(session: Session, name: string) {
+      await mutateAgentSession(session, { name });
+      if (workspace.activeProjectId !== session.projectId || session.agentId && session.agentId !== agentWorkspace.activeId) return;
+      workspace.sessions = workspace.sessions.map((item) => (item.id === session.id ? { ...item, title: name } : item));
+      workspace.notice = currentInterfaceText()("chatRenamed");
+    }
 async function applyRenameSession() {
       const sessionId = workspace.renamingSessionId;
       const name = workspace.sessionNameDraft.trim();
@@ -4067,15 +4132,12 @@ async function applyRenameSession() {
       workspace.sessionNameDraft = "";
       const session = workspace.sessions.find((item) => item.id === sessionId);
       try {
-        if (!session) throw new Error("会话不存在");
-        await mutateAgentSession(session, { name });
-
-        workspace.sessions = workspace.sessions.map((item) => (item.id === sessionId ? { ...item, title: name } : item));
-        workspace.notice = "已改名会话。";
+        if (!session) throw new Error(currentInterfaceText()("chatMissing"));
+        await renameSession(session, name);
       } catch (error) {
         workspace.renamingSessionId = sessionId;
         workspace.sessionNameDraft = name;
-        workspace.notice = `会话改名失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("chatRenameFailed", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 function startDeleteSession(sessionId: string) {
@@ -4088,13 +4150,14 @@ function cancelDeleteSession() {
 async function confirmDeleteSession(sessionId: string) {
       const session = workspace.sessions.find((item) => item.id === sessionId);
       if (!session) {
-        workspace.notice = "会话不存在。";
+        workspace.notice = currentInterfaceText()("chatMissing");
         workspace.deletingSessionId = null;
-        return;
+        return false;
       }
       const projectId = session.projectId;
-      const previousSessions = [...workspace.sessions];
-      const previousActiveSessionId = conversation.activeSessionId;
+      const owner = agentWorkspace.activeId;
+      const position = workspace.sessions.indexOf(session);
+      const wasActive = conversation.activeSessionId === sessionId;
       const nextSessions = workspace.sessions.filter((item) => item.id !== sessionId);
 
       // Remove it from the visible list before waiting on disk cleanup. This
@@ -4102,35 +4165,41 @@ async function confirmDeleteSession(sessionId: string) {
       // directory contains many old archives.
       workspace.sessions = nextSessions;
       workspace.deletingSessionId = null;
-      if (conversation.activeSessionId === sessionId) {
+      if (wasActive) {
         conversation.activeSessionId = nextSessions[0]?.id ?? "";
         const nextSession = workspace.sessions.find((item) => item.id === conversation.activeSessionId);
         if (nextSession) {
           conversation.messages = [];
           resetMessageWindow();
           void loadMessages(nextSession).catch((error) => {
-            if (conversation.activeSessionId === nextSession.id) workspace.notice = `加载会话失败：${error instanceof Error ? error.message : String(error)}`;
+            if (conversation.activeSessionId === nextSession.id) workspace.notice = currentInterfaceText()("chatLoadFailed", { detail: error instanceof Error ? error.message : String(error) });
           });
         } else {
           conversation.messages = [];
           resetMessageWindow();
         }
       }
-      workspace.notice = "正在删除会话…";
+      workspace.notice = currentInterfaceText()("chatDeleting");
 
       try {
         await mutateAgentSession(session, { delete: true });
-        workspace.notice = "会话已删除。";
+        if (workspace.activeProjectId === projectId && agentWorkspace.activeId === owner) workspace.notice = currentInterfaceText()("chatDeleted");
+        return true;
       } catch (error) {
-        if (workspace.activeProjectId === projectId) {
-          workspace.sessions = previousSessions;
-          if (previousActiveSessionId && conversation.activeSessionId !== previousActiveSessionId) {
-            conversation.activeSessionId = previousActiveSessionId;
-            const previousSession = previousSessions.find((item) => item.id === previousActiveSessionId);
-            if (previousSession) void loadMessages(previousSession).catch(() => undefined);
+        if (workspace.activeProjectId === projectId && agentWorkspace.activeId === owner) {
+          // Only undo this removal. The user may have renamed or opened another conversation meanwhile.
+          if (!workspace.sessions.some(item => item.id === sessionId)) {
+            const restored = [...workspace.sessions];
+            restored.splice(position, 0, session);
+            workspace.sessions = restored;
           }
+          if (wasActive && conversation.activeSessionId === (nextSessions[0]?.id ?? "") && !conversation.isBlankSession) {
+            conversation.activeSessionId = sessionId;
+            void loadMessages(session).catch(() => undefined);
+          }
+          workspace.notice = currentInterfaceText()("chatDeleteFailed", { detail: error instanceof Error ? error.message : String(error) });
         }
-        workspace.notice = `删除会话失败：${error instanceof Error ? error.message : String(error)}`;
+        return false;
       }
     }
 function toggleSidebar() {
@@ -4141,11 +4210,11 @@ function toggleSidebar() {
           workspace.isRightPanelVisible = false;
           workspace.isChatDrawerOpen = false;
         }
-        workspace.notice = workspace.isSidebarDrawerOpen ? "已显示侧边栏。" : "已隐藏侧边栏。";
+        workspace.notice = workspace.isSidebarDrawerOpen ? currentInterfaceText()("sidebarShown") : currentInterfaceText()("sidebarHidden");
         return;
       }
       workspace.isSidebarVisible = !workspace.isSidebarVisible;
-      workspace.notice = workspace.isSidebarVisible ? "已显示侧边栏。" : "已隐藏侧边栏。";
+      workspace.notice = workspace.isSidebarVisible ? currentInterfaceText()("sidebarShown") : currentInterfaceText()("sidebarHidden");
     }
 function closeSidebarDrawer() {
       if (workspace.isSidebarDrawerOpen) {
@@ -4180,7 +4249,7 @@ function handleMobileLayoutChange(event: MediaQueryListEvent) {
       }
     }
 function toggleRightPanel() {
-      if (hasWorkspaceContent.get()) {
+      if (hasWorkspacePage.get()) {
         if (workspace.isRightPanelVisible || workspace.isChatDrawerOpen) closeRightPanel();
         else if(previews.auxiliary)selectRightPanelTab("");
         else selectRightPanelTab(workspace.rightPanelTab || "chat");
@@ -4193,7 +4262,7 @@ function toggleRightPanel() {
       workspace.isRightPanelVisible = !workspace.isRightPanelVisible;
       if (workspace.isRightPanelVisible && workspace.rightPanelTab === "chat") workspace.rightPanelTab = "";
       if (workspace.isRightPanelVisible && workspace.rightPanelTab === "review") void refreshGitReview();
-      workspace.notice = workspace.isRightPanelVisible ? "已显示右侧栏。" : "已隐藏右侧栏。";
+      workspace.notice = workspace.isRightPanelVisible ? currentInterfaceText()("rightPanelShown") : currentInterfaceText()("rightPanelHidden");
     }
 function applyRightPanelTab(tab: string) {
       workspace.rightPanelTab = activeRightPanelTab(tab, rightExtensionPanels.get());
@@ -4217,7 +4286,7 @@ function selectInspectorTool(tab: string) {
 function selectRightPanelTab(tab: string) {
       applyRightPanelTab(tab);
       if (workspace.isMobileLayout || (hasWorkspaceContent.get() && isAppDrawerMode.get())) closeSidebarDrawer();
-      workspace.isChatDrawerOpen = workspace.rightPanelTab === "chat" && hasWorkspaceContent.get();
+      workspace.isChatDrawerOpen = workspace.rightPanelTab === "chat" && hasWorkspacePage.get();
       workspace.isRightPanelVisible = workspace.rightPanelTab !== "chat";
     }
 function setPresentationMode(mode: "light" | "dark") {
@@ -4227,9 +4296,9 @@ function toggleTopPanel(panel: TopPanelKey) {
       workspace.activeTopPanel = workspace.activeTopPanel === panel ? null : panel;
       if (workspace.activeTopPanel === "branches") {
         void loadSessionTree();
-        workspace.notice = "已打开分支面板。";
+        workspace.notice = currentInterfaceText()("branchesOpened");
       } else if (workspace.activeTopPanel === "system") {
-        workspace.notice = "已打开提示词面板。";
+        workspace.notice = currentInterfaceText()("promptsOpened");
       }
     }
 function closeTopPanelIfOutside(target: EventTarget | null) {
@@ -4255,10 +4324,10 @@ function handleTopPanelFocusIn(event: FocusEvent) {
 async function exportHtml(format: "html" | "jsonl" = "html") {
       workspace.activeTopPanel = null;
       if (conversation.isBlankSession) {
-        workspace.notice = "空白草稿还没有可导出的会话。";
+        workspace.notice = currentInterfaceText()("emptyChatExport");
         return;
       }
-      workspace.notice = `正在导出 ${format.toUpperCase()}...`;
+      workspace.notice = currentInterfaceText()("chatExporting", { format: format.toUpperCase() });
       try {
         const response = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(conversation.activeSessionId)}/export?format=${format}`, projectIdForSession(conversation.activeSessionId)));
         if (!response.ok) {
@@ -4267,13 +4336,12 @@ async function exportHtml(format: "html" | "jsonl" = "html") {
         }
         const blob = await response.blob();
         downloadBlob(blob, readDownloadFileName(response.headers.get("Content-Disposition")));
-        workspace.notice = `已导出 ${format.toUpperCase()}。`;
+        workspace.notice = currentInterfaceText()("chatExported", { format: format.toUpperCase() });
       } catch (error) {
-        workspace.notice = `导出失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("chatExportFailed", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 async function openSettings(page: SettingsPageKey = "account") {
-      if (workspace.settingsNav) workspace.settingsNav.open = false;
       await openSettingsPage(page);
     }
 function handleSettingsTabsKeydown(event: KeyboardEvent) {
@@ -4315,12 +4383,14 @@ function resetSettingsPage() {
 async function closeSettingsPage() {
       if (workspace.activeSettingsPage && !await canLeaveSettingsPage()) return false;
       resetSettingsPage();
+      if (!hasWorkspaceContent.get()) workspace.isChatDrawerOpen = false;
       settingsNavigation.close();
       closeSidebarDrawer();
       return true;
     }
 async function openSettingsPage(page: SettingsPageKey, agentTarget?: AgentSettingsTarget) {
       if (isExclusiveApp) return false;
+      if (workspace.settingsNav) workspace.settingsNav.open = false;
       closeSidebarDrawer();
       if (workspace.activeSettingsPage === page) {
         if (page === "agent" && agentTarget) {
@@ -4328,15 +4398,22 @@ async function openSettingsPage(page: SettingsPageKey, agentTarget?: AgentSettin
           agentWorkspace.settingsTab = agentTarget.tab;
           if (agentWorkspace.draft?.id !== agentTarget.id) void agentWorkspace.edit(agentTarget.id);
         }
+        workspace.settingsRequest++;
         return true;
       }
       if (settingsPageBusy.get() || workspace.pendingSettingsLeave || extensionSettings.uninstallRequest || modelSettings.pendingModelNavigation) return false;
+      const entering = !hasWorkspacePage.get();
       // These pages keep independent drafts while the user moves between them.
       if (!(isPreferencesPage(workspace.activeSettingsPage) && isPreferencesPage(page))) {
         if (workspace.activeSettingsPage && !await canLeaveSettingsPage()) return false;
         resetSettingsPage();
       }
       workspace.activeSettingsPage = page;
+      if (entering && !workspace.isMobileLayout && !workspace.isRightPanelVisible) {
+        workspace.isChatDrawerOpen = true;
+        workspace.rightPanelTab = "chat";
+      }
+      workspace.settingsRequest++;
       settingsNavigation.open(page);
       if (page === "skillManager") {
         extensionSettings.extensionDetailTab = "settings";
@@ -4387,7 +4464,7 @@ async function navigateApp(...args: Parameters<typeof navigateWorkspaceApp>) {
       return navigateWorkspaceApp(...args);
     }
 async function deliverFile(...args: Parameters<typeof deliverWorkspaceFile>) {
-      if (inlineSettingsOpen() && !await closeSettingsPage()) throw new Error("已取消离开设置");
+      if (inlineSettingsOpen() && !await closeSettingsPage()) throw new Error(currentInterfaceText()("stayInSettings"));
       return deliverWorkspaceFile(...args);
     }
 function closeStandalonePage() {
@@ -4402,7 +4479,7 @@ async function handleAppAgentWork(work: Record<string, unknown>) {
         conversation.isBlankSession = false;
         conversation.blankSessionId = "";
         if (!workspace.sessions.some(session => session.id === sessionId)) {
-          workspace.sessions = [{ id: sessionId, projectId: workspace.activeProjectId, title: "App 会话", time: formatEventTime(Date.now()), branch: "主线", depth: 0 }, ...workspace.sessions];
+          workspace.sessions = [{ id: sessionId, projectId: workspace.activeProjectId, title: currentInterfaceText()("newAppSession"), time: new Date().toISOString(), branch: "main", depth: 0 }, ...workspace.sessions];
         }
         connectEvents(sessionId);
       }
@@ -4420,7 +4497,7 @@ async function handleAppAgentWork(work: Record<string, unknown>) {
         // Refresh only the view that still displays this request's original session.
         if (isCurrentRuntimeView(sessionId, viewRevision) && !conversation.isBlankSession) await refreshActiveRuntime({ mergeMessages: true, forceReloadMessages: true, sessionId, viewRevision });
       } catch (error) {
-        if (isCurrentRuntimeView(sessionId, viewRevision)) workspace.notice = `刷新 App 会话失败：${error instanceof Error ? error.message : String(error)}`;
+        if (isCurrentRuntimeView(sessionId, viewRevision)) workspace.notice = currentInterfaceText()("appConversationRefreshFailed", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 async function createNewSession() {
@@ -4428,7 +4505,7 @@ async function createNewSession() {
       closeMobileDrawers();
       enterBlankSession();
       closeDialog();
-      workspace.notice = "已准备空白会话，发送第一条消息后创建。";
+      workspace.notice = currentInterfaceText()("chatBlankReady");
       void focusDraftInput();
     }
 async function loadForkMessages() {
@@ -4443,7 +4520,7 @@ async function loadForkMessages() {
 async function forkFromMessage(messageOrEntryId: ChatMessage | string) {
       const entryId = typeof messageOrEntryId === "string" ? messageOrEntryId : messageOrEntryId.entryId ?? messageOrEntryId.id;
       if (!entryId) return;
-      workspace.notice = "正在创建子会话...";
+      workspace.notice = currentInterfaceText()("childCreating");
       try {
         const sid = conversation.activeSessionId;
         if (!sid) throw new Error("No active session");
@@ -4454,16 +4531,16 @@ async function forkFromMessage(messageOrEntryId: ChatMessage | string) {
           sessionFile?: string;
         }>(sid, { type: "fork", entryId });
         if (data.cancelled) {
-          workspace.notice = "子会话已取消。";
+          workspace.notice = currentInterfaceText()("childCancelled");
           return;
         }
         const newSessionId = data.newSessionId ?? data.sessionId;
-        if (!newSessionId) throw new Error("PiAgent 没有返回子会话 ID");
+        if (!newSessionId) throw new Error(currentInterfaceText()("childMissingId"));
         closeDialog();
         await selectRuntimeSession(newSessionId, data.sessionFile);
-        workspace.notice = "已从这里创建子会话。";
+        workspace.notice = currentInterfaceText()("childCreated");
       } catch (error) {
-        workspace.notice = `创建子会话失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("childCreateFailed", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 function formatStat(value: number) {
@@ -4477,13 +4554,13 @@ function formatContextPercent(value: number | undefined) {
       return `${Math.round(value)}%`;
     }
 async function cloneSession() {
-      workspace.notice = "正在克隆当前会话...";
+      workspace.notice = currentInterfaceText()("chatCopying");
       try {
         const sid = conversation.activeSessionId;
         if (!sid) throw new Error("No active session");
         const data = await sendAgentCommand<{ cancelled?: boolean; newSessionId?: string; sessionId?: string; sessionFile?: string }>(sid, { type: "clone" });
         if (data.cancelled) {
-          workspace.notice = "克隆已取消。";
+          workspace.notice = currentInterfaceText()("chatCopyCancelled");
           return;
         }
         const newSessionId = data.newSessionId ?? data.sessionId;
@@ -4493,9 +4570,9 @@ async function cloneSession() {
           await refreshActiveRuntime();
         }
         closeDialog();
-        workspace.notice = "已克隆当前会话。";
+        workspace.notice = currentInterfaceText()("chatDuplicated");
       } catch (error) {
-        workspace.notice = `克隆失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("chatCopyFailed", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 async function compactSession() {
@@ -4510,27 +4587,23 @@ async function compactSession() {
       const current = () => compactionOperation === operation && isCurrentRuntimeView(sid, operation.viewRevision);
       conversation.isCompacting = true;
       clearCompactError();
-      setCompactStatus("正在总结...", "working");
-      workspace.notice = "正在总结会话...";
+      setCompactStatus("summarizing", "working");
       try {
         await sendAgentCommand(sid, { type: "compact" });
         if (!current() || operation.cancelled) return;
         closeDialog();
         await refreshActiveRuntime();
         if (!current() || operation.cancelled) return;
-        setCompactStatus("已总结", "success", true);
-        workspace.notice = "已总结会话。";
+        setCompactStatus("contextSummarized", "success", true);
       } catch (error) {
         if (!current() || operation.cancelled) return;
         const message = error instanceof Error ? error.message : String(error);
         if (/Compaction cancel|cancelled|AbortError/i.test(message)) {
-          setCompactStatus("已停止总结", "success", true);
-          workspace.notice = "已停止总结。";
+          setCompactStatus("summaryStopped", "success", true);
           return;
         }
         showCompactError(message);
-        setCompactStatus("总结失败", "error");
-        workspace.notice = `总结失败：${message}`;
+        setCompactStatus("summaryFailed", "error");
       } finally {
         if (current()) {
           conversation.isCompacting = false;
@@ -4548,27 +4621,27 @@ async function abortCompaction() {
         await sendAgentCommand(sid, { type: "abort_compaction" });
         if (!isCurrentRuntimeView(sid, viewRevision) || compactionOperation && compactionOperation !== operation) return;
         conversation.isCompacting = false;
-        setCompactStatus("已停止总结", "success", true);
-        workspace.notice = "已停止总结。";
+        setCompactStatus("summaryStopped", "success", true);
       } catch (error) {
         if (!isCurrentRuntimeView(sid, viewRevision)) return;
         if (operation && compactionOperation === operation) operation.cancelled = false;
         const message = error instanceof Error ? error.message : String(error);
         showCompactError(message);
-        setCompactStatus("停止总结失败", "error");
-        workspace.notice = `停止总结失败：${message}`;
+        setCompactStatus("summaryStopFailed", "error");
       }
     }
-function setCompactStatus(text: string, kind: "working" | "success" | "error", autoClear = false) {
+function setCompactStatus(key: InterfaceNotice["key"] | undefined, kind: "working" | "success" | "error",
+  autoClear = false, args?: InterfaceNotice["args"]) {
       if (conversation.compactStatusTimer !== null) {
         window.clearTimeout(conversation.compactStatusTimer);
         conversation.compactStatusTimer = null;
       }
-      conversation.compactStatus = text;
+      conversation.compactStatus = key ? { key, args } : undefined;
+      if (key) workspace.notice = currentInterfaceText()(key, args);
       conversation.compactStatusKind = kind;
       if (autoClear) {
         conversation.compactStatusTimer = window.setTimeout(() => {
-          conversation.compactStatus = "";
+          conversation.compactStatus = undefined;
           conversation.compactStatusTimer = null;
         }, 3000);
       }
@@ -4591,53 +4664,53 @@ async function applyModelInline() {
       const model = sendModel.get();
       const selectionRevision = ++composerModelSelectionRevision;
       if (!model.provider || !model.modelId) {
-        workspace.notice = "当前没有可切换的模型。";
+        workspace.notice = currentInterfaceText()("noOtherModel");
         return;
       }
-      workspace.notice = `正在切换模型：${model.label}`;
+      workspace.notice = currentInterfaceText()("changingChatModel", { model: model.label });
       const sid = conversation.activeSessionId;
       if (!sid) {
-        workspace.notice = "当前没有活动会话。";
+        workspace.notice = currentInterfaceText()("noActiveSession");
         return;
       }
       if (conversation.isBlankSession) {
-        workspace.notice = `模型已切换为 ${model.label}。`;
+        workspace.notice = currentInterfaceText()("chatModelChanged", { model: model.label });
         return;
       }
       try {
         await sendAgentCommand(sid, { type: "set_model", provider: model.provider, modelId: model.modelId });
       } catch (error) {
         if (selectionRevision !== composerModelSelectionRevision || workspace.sendModelId !== model.id) return;
-        workspace.notice = `模型切换失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("chatModelChangeFailed", { detail: error instanceof Error ? error.message : String(error) });
         return;
       }
       if (selectionRevision !== composerModelSelectionRevision || workspace.sendModelId !== model.id) return;
       workspace.activeModelId = model.id;
-      workspace.notice = `模型已切换为 ${model.label}。`;
+      workspace.notice = currentInterfaceText()("chatModelChanged", { model: model.label });
     }
 async function applyThinkingInline(level: SendThinkingLevelId = workspace.sendThinkingLevel) {
       ++composerModelSelectionRevision;
       workspace.sendThinkingLevel = level;
       if (level === "auto") {
         workspace.isThinkingDropdownOpen = false;
-        workspace.notice = "推理等级将沿用 PiAgent 当前设置。";
+        workspace.notice = currentInterfaceText()("inheritedThinking");
         return;
       }
       workspace.activeThinkingLevel = level;
-      workspace.notice = `正在切换思考等级：${thinkingLabel.get()}`;
+      workspace.notice = currentInterfaceText()("thinkingChanging", { level: thinkingLabel.get() });
       const sid = conversation.activeSessionId;
       if (!sid) {
-        workspace.notice = "当前没有活动会话。";
+        workspace.notice = currentInterfaceText()("noActiveSession");
         return;
       }
       try {
         await sendAgentCommand(sid, { type: "set_thinking_level", level });
       } catch (error) {
-        workspace.notice = `思考等级切换失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("thinkingChangeFailed", { detail: error instanceof Error ? error.message : String(error) });
         return;
       }
       workspace.isThinkingDropdownOpen = false;
-      workspace.notice = `思考等级已切到“${thinkingLabel.get()}”。`;
+      workspace.notice = currentInterfaceText()("thinkingChanged", { level: thinkingLabel.get() });
     }
 async function copyMessage(message: ChatMessage) {
       try {
@@ -4662,9 +4735,9 @@ async function copyMessage(message: ChatMessage) {
           if (conversation.copiedMessageId === message.id) conversation.copiedMessageId = "";
           conversation.copyFeedbackTimer = null;
         }, 1500);
-        workspace.notice = "已复制消息。";
+        workspace.notice = currentInterfaceText()("chatMessageCopied");
       } catch (error) {
-        workspace.notice = `复制失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("chatCopyMessageFailed", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 async function copyCodeBlock(message: ChatMessage, block: Extract<ChatMessageBlock, { type: "code" }>, index: number) {
@@ -4680,7 +4753,7 @@ async function copyCodeBlock(message: ChatMessage, block: Extract<ChatMessageBlo
           conversation.codeCopyFeedbackTimer = null;
         }, 1500);
       } catch (error) {
-        workspace.notice = `复制代码失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("chatCopyCodeFailed", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 async function editFromMessage(message: ChatMessage) {
@@ -4689,17 +4762,17 @@ async function editFromMessage(message: ChatMessage) {
       const targetId = persistedUserEntryId(message);
       if (!targetId) {
         conversation.draft = editableText;
-        workspace.notice = "这条消息尚未写入会话，已放回输入框。";
+        workspace.notice = currentInterfaceText()("chatDraftRestored");
         await focusDraftInput();
         return;
       }
-      workspace.notice = "正在回到这条消息...";
+      workspace.notice = currentInterfaceText()("chatEditing");
       try {
         const sid = conversation.activeSessionId;
         if (!sid) throw new Error("No active session");
         const data = await sendAgentCommand<{ cancelled?: boolean; editorText?: string; leafId: string | null }>(sid, { type: "navigate_tree", targetId });
         if (data.cancelled) {
-          workspace.notice = "编辑已取消。";
+          workspace.notice = currentInterfaceText()("chatEditCancelled");
           return;
         }
         conversation.activeLeafId = data.leafId;
@@ -4709,11 +4782,11 @@ async function editFromMessage(message: ChatMessage) {
         await loadContext(sid, data.leafId);
         await loadSessionTree();
         await focusDraftInput();
-        workspace.notice = "已回到这条消息之前，内容已放回输入框。";
+        workspace.notice = currentInterfaceText()("chatEditReady");
       } catch (error) {
         conversation.draft = editableText;
         await focusDraftInput();
-        workspace.notice = `从这里编辑失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("chatEditFailed", { detail: error instanceof Error ? error.message : String(error) });
       }
     }
 async function focusDraftInput() {
@@ -4730,14 +4803,14 @@ async function selectBranchLeaf(leafId: string) {
         workspace.activeTopPanel = null;
         return;
       }
-      workspace.notice = "正在切换分支...";
+      workspace.notice = currentInterfaceText()("chatBranchSwitching");
       conversation.navigatingBranch = true;
       try {
         const sid = conversation.activeSessionId;
         if (!sid) throw new Error("No active session");
         const data = await sendAgentCommand<{ cancelled?: boolean; leafId?: string | null; editorText?: string }>(sid, { type: "navigate_tree", targetId: leafId, summarize: conversation.carryBranchSummary });
         if (data.cancelled) {
-          workspace.notice = "分支切换已取消。";
+          workspace.notice = currentInterfaceText()("chatBranchCancelled");
           return;
         }
         workspace.activeTopPanel = null;
@@ -4747,9 +4820,9 @@ async function selectBranchLeaf(leafId: string) {
         if (data.editorText !== undefined) conversation.draft = stripPromptMetadataBlocks(data.editorText);
         await loadContext(sid, conversation.activeLeafId);
         await loadSessionTree();
-        workspace.notice = "已切换分支。";
+        workspace.notice = currentInterfaceText()("chatBranchChanged");
       } catch (error) {
-        workspace.notice = `切换分支失败：${error instanceof Error ? error.message : String(error)}`;
+        workspace.notice = currentInterfaceText()("chatBranchFailed", { detail: error instanceof Error ? error.message : String(error) });
       } finally {
         conversation.navigatingBranch = false;
       }
@@ -4758,17 +4831,17 @@ async function abortBranchSummary() {
       if (conversation.activeSessionId) await sendAgentCommand(conversation.activeSessionId, { type: "abort_branch_summary" });
     }
 async function importSession(file: File) {
-      if (file.size > 8 * 1024 * 1024) { workspace.notice = "会话文件最多 8 MB。"; return; }
+      if (file.size > 8 * 1024 * 1024) { workspace.notice = currentInterfaceText()("chatImportLimit"); return; }
       try {
         const response = await fetch(apiUrl("/api/sessions/import", workspace.activeProjectId), { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ projectId: workspace.activeProjectId, content: await file.text() }) });
         const data = await response.json() as { sessionId?: string; error?: string };
-        if (!response.ok || !data.sessionId) throw new Error(data.error ?? "导入失败");
+        if (!response.ok || !data.sessionId) throw new Error(data.error ?? currentInterfaceText()("chatImportFailed"));
         const listed = await fetch(apiUrl(`/api/sessions?projectId=${encodeURIComponent(workspace.activeProjectId)}`));
-        if (!listed.ok) throw new Error("会话已导入，刷新列表后可见");
+        if (!listed.ok) throw new Error(currentInterfaceText()("chatListRefreshNeeded"));
         workspace.sessions = ((await listed.json()) as { sessions: Session[] }).sessions;
         await selectSession(data.sessionId);
-        workspace.notice = "已导入为新会话。";
+        workspace.notice = currentInterfaceText()("chatImported");
       } catch (error) { workspace.notice = error instanceof Error ? error.message : String(error); }
     }
 function canForkFromMessage(message: ChatMessage) {
@@ -4788,7 +4861,7 @@ function toggleSessionCollapsed(sessionId: string) {
       };
     }
 function isStreamingConversationMessage(message: ChatMessage) {
-      return message.role === "assistant" && message.id === streamingRenderMessage.get()?.id;
+      return message.role === "assistant" && message.id === streamingRenderId.get();
     }
 function conversationTurnMeta(message: ChatMessage): ConversationTurnMeta | null {
       if (isStreamingConversationMessage(message)) return activeSettledTurnMeta.get();
@@ -4828,19 +4901,19 @@ function shouldShowAssistantFooter(message: ChatMessage) {
       if (!meta || meta.lastAssistantId !== message.id) return false;
       if (conversation.isStreaming && activeSettledTurnMeta.get()?.key === meta.key) return false;
       if (assistantTurnHasActiveMediaTask(meta)) return false;
-      return Boolean(meta.usage || message.time || message.text.trim() || message.errorMessage);
+      return Boolean(meta.usage || message.timestamp || message.time || message.text.trim() || message.errorMessage);
     }
 function assistantTurnHasActiveMediaTask(meta: ConversationTurnMeta | null): boolean {
       return Boolean(meta?.mediaTaskIds.some((taskId) => activeBackgroundMediaTaskIds.get().has(taskId)));
     }
 function assistantTurnUsageLabel(message: ChatMessage) {
       const usage = conversationTurnMeta(message)?.usage;
-      return usage ? `本轮累计 ${formatUsage(usage)}` : "";
+      return usage ? currentInterfaceText()("turnTotalUsage", { usage: formatUsage(usage) }) : "";
     }
 async function openAppFileHandoff(value: { targetKey: string; handoffId: string }, signal: AbortSignal) {
       const target = appWorkspaceState.snapshot.apps.find(app => app.key === value.targetKey);
-      if (!target?.enabled || !target.available) throw new Error("目标应用不可用，请选择其它应用");
-      if (isExclusiveApp && target.key !== appWorkspaceState.snapshot.activeAppTab?.definition.key) throw new Error("请在普通工作区中向其它应用分享文件。");
+      if (!target?.enabled || !target.available) throw new Error(currentInterfaceText()("chooseReplacementApp"));
+      if (isExclusiveApp && target.key !== appWorkspaceState.snapshot.activeAppTab?.definition.key) throw new Error(currentInterfaceText()("workspaceShareOnly"));
       await deliverFile(target, value.handoffId, signal);
     }
 function assistantSpeechText(message: ChatMessage): string {
@@ -4865,7 +4938,7 @@ function handleVoiceTranscript(text: string, mode: "draft" | "send") {
         const current = conversation.draft.trim();
         conversation.draft = current ? `${current}\n${text}` : text;
         handleDraftInput();
-        workspace.notice = "语音识别结果已放入输入框；请检查后手动发送。";
+        workspace.notice = currentInterfaceText()("voiceDraftReady");
         return;
       }
       conversation.draft = text;
@@ -4895,11 +4968,11 @@ function isToolMessageError(message: ChatMessage) {
     }
 function toolMessagePreview(message: ChatMessage) {
       const firstLine = message.text.split(/\r?\n/).find((line) => line.trim());
-      if (!firstLine) return "无输出";
+      if (!firstLine) return currentInterfaceText()("toolNoOutput");
       return firstLine.length > 180 ? `${firstLine.slice(0, 180)}...` : firstLine;
     }
 function toolMessageOutput(message: ChatMessage) {
-      return limitToolPanelText(message.text || "无输出");
+      return limitToolPanelText(message.text || currentInterfaceText()("noToolResult"), message.originalToolChars);
     }
 function toolMessageStatus(message: ChatMessage) {
       return toolActivityStatus(message.text, isToolMessageError(message), currentInterfaceText());
@@ -4913,18 +4986,14 @@ function assistantMetaLabel(message: ChatMessage) {
       return activeModel.get().label;
     }
 function systemMetaLabel(message: ChatMessage) {
-      if (isCompactMarker(message)) return "总结";
-      return "提示词";
+      return currentInterfaceText()(isCompactMarker(message) ? "contextSummarized" : "systemPrompt");
     }
 function isCompactMarker(message: ChatMessage) {
-      return message.role === "system" && message.id.startsWith("compaction-");
+      return message.role === "system" && Boolean(message.compaction);
     }
 function compactMarkerText(message: ChatMessage) {
-      const text = message.text
-        .replace(/^已在这里(?:自动)?总结上下文，?/, "")
-        .replace(/。$/, "")
-        .trim();
-      return text || "上下文已压缩";
+      const count = message.compaction?.tokensBefore;
+      return count === undefined ? "" : currentInterfaceText()("summaryTokensBefore", { count: count.toLocaleString(currentInterfaceLanguage()) });
     }
 function formatUsage(usage: ChatMessageUsage) {
       const total = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
@@ -4939,8 +5008,7 @@ function formatUsage(usage: ChatMessageUsage) {
       return parts.join(" · ");
     }
 function assistantErrorTitle(message: ChatMessage) {
-      if (message.errorMessage?.toLowerCase().includes("upstream")) return "上游错误";
-      return "模型错误";
+      return currentInterfaceText()(message.errorMessage?.toLowerCase().includes("upstream") ? "chatUpstreamError" : "chatModelError");
     }
 function messageDisplayText(message: ChatMessage) {
       const text = blocksToMessageText(messageDisplayBlocks(message));
@@ -4990,6 +5058,14 @@ function toggleCapabilityPickerAt(anchor: HTMLElement) {
       workspace.isCapabilityPickerOpen = nextOpen;
       if (nextOpen) void loadCapabilityCatalog();
     }
+function observeCapabilityCatalog() {
+      catalogObservers++;
+      void loadCapabilityCatalog();
+      return () => { catalogObservers--; };
+    }
+function capabilityCatalogInUse() {
+      return workspace.isCapabilityPickerOpen || catalogObservers > 0;
+    }
 async function loadCapabilityCatalog(force = false) {
       const projectId = workspace.activeProjectId;
       if (!projectId || workspace.isCapabilitiesLoading) return;
@@ -5010,17 +5086,17 @@ async function loadCapabilityCatalog(force = false) {
           .map((item) => ({ ...item, toolSets: [...item.toolSets] }));
       } catch (error) {
         if (revision === capabilityCatalogRevision && projectId === workspace.activeProjectId) {
-          workspace.notice = `能力目录加载失败：${error instanceof Error ? error.message : String(error)}`;
+          workspace.notice = currentInterfaceText()("capabilitiesLoadFailed", { detail: error instanceof Error ? error.message : String(error) });
         }
       } finally {
         workspace.isCapabilitiesLoading = false;
-        if (revision !== capabilityCatalogRevision && workspace.isCapabilityPickerOpen) void loadCapabilityCatalog(true);
+        if (revision !== capabilityCatalogRevision && capabilityCatalogInUse()) void loadCapabilityCatalog(true);
       }
     }
 function invalidateCapabilityCatalogCache() {
       capabilityCatalogRevision += 1;
       modelSettings.capabilityCatalogProjectId = "";
-      if (workspace.isCapabilityPickerOpen && !workspace.isCapabilitiesLoading) void loadCapabilityCatalog(true);
+      if (capabilityCatalogInUse() && !workspace.isCapabilitiesLoading) void loadCapabilityCatalog(true);
     }
 function selectCapability(item: CapabilityItem) {
       if (item.availability === "unavailable") return;
@@ -5029,7 +5105,7 @@ function selectCapability(item: CapabilityItem) {
         return;
       }
       if (conversation.selectedCapabilities.length >= maxComposerCapabilities) {
-        workspace.notice = `每次最多选择 ${maxComposerCapabilities} 个 Skill 或能力。`;
+        workspace.notice = currentInterfaceText()("capabilitiesLimit", { count: maxComposerCapabilities });
         return;
       }
       conversation.selectedCapabilities = [...conversation.selectedCapabilities, { ...item, toolSets: [...item.toolSets] }];
@@ -5076,33 +5152,26 @@ function enqueueAttachmentFiles(files: File[]): Promise<void> {
       if (files.length === 0) return Promise.resolve();
       const projectId = workspace.activeProjectId;
       if (!projectId) {
-        workspace.notice = "请先选择项目，再添加附件。";
+        workspace.notice = currentInterfaceText()("chooseProjectFirst");
         return Promise.resolve();
       }
-      workspace.pendingAttachmentUploadCount += files.length;
-      attachmentUploadQueue = attachmentUploadQueue
-        .catch(() => undefined)
-        .then(() => processAttachmentFiles(files, projectId))
-        .finally(() => {
-          workspace.pendingAttachmentUploadCount = Math.max(0, workspace.pendingAttachmentUploadCount - files.length);
-        });
-      return attachmentUploadQueue;
+      return attachmentUploadQueue.enqueue(files.length, signal => processAttachmentFiles(files, projectId, signal));
     }
-async function processAttachmentFiles(files: File[], projectId: string) {
-      workspace.notice = `正在上传 ${files.length} 个附件...`;
+async function processAttachmentFiles(files: File[], projectId: string, signal: AbortSignal) {
       let uploadedCount = 0;
       const failures: string[] = [];
       for (const file of files) {
         try {
           const response = await uploadPreparedAttachment("/api/attachments?operation=upload", {
             name: file.name, mimeType: file.type || "application/octet-stream", content: file
-          }, projectId);
+          }, projectId, signal);
           if (!response.ok) throw new Error(await readAttachmentUploadError(response));
           const data = (await response.json()) as { name?: string; relativePath?: string; mimeType?: string };
-          if (!data.name || !data.relativePath || !data.mimeType) throw new Error("上传接口返回的数据不完整");
-          uploadedCount += 1;
-          if (workspace.activeProjectId !== projectId) continue;
+          if (!data.name || !data.relativePath || !data.mimeType) throw new Error(currentInterfaceText()("invalidUploadReply"));
+          if (signal.aborted) return;
           const inlineText = await readInlineAttachmentTextSnippet(file, data.name, data.mimeType).catch(() => null);
+          if (signal.aborted) return;
+          uploadedCount += 1;
           conversation.attachments = [
             ...conversation.attachments,
             {
@@ -5114,20 +5183,20 @@ async function processAttachmentFiles(files: File[], projectId: string) {
             }
           ];
         } catch (error) {
-          failures.push(`${file.name || "未命名文件"}：${error instanceof Error ? error.message : String(error)}`);
+          if (signal.aborted) return;
+          failures.push(currentInterfaceText()("uploadFileError", { name: file.name || currentInterfaceText()("unnamedUpload"), detail: error instanceof Error ? error.message : String(error) }));
         }
       }
-      if (uploadedCount > 0 && workspace.activeProjectId === projectId) void refreshProjectFiles();
-      if (workspace.activeProjectId !== projectId) return;
+      if (uploadedCount > 0) void refreshProjectFiles();
       if (failures.length > 0) {
-        const detail = failures.slice(0, 3).join("；");
-        const remaining = failures.length > 3 ? `；另有 ${failures.length - 3} 个失败` : "";
+        const detail = new Intl.ListFormat(currentInterfaceLanguage()).format(failures.slice(0, 3));
+        const remaining = failures.length > 3 ? currentInterfaceText()("uploadMoreErrors", { count: failures.length - 3 }) : "";
         workspace.notice = uploadedCount > 0
-          ? `已添加 ${uploadedCount} 个附件，${failures.length} 个失败：${detail}${remaining}`
-          : `附件上传失败：${detail}${remaining}`;
+          ? currentInterfaceText()("uploadPartial", { added: uploadedCount, failed: failures.length, detail, remaining })
+          : currentInterfaceText()("uploadFailure", { detail, remaining });
         return;
       }
-      workspace.notice = `已添加 ${uploadedCount} 个附件。`;
+      workspace.notice = currentInterfaceText()("filesAttached", { count: uploadedCount });
     }
 function handleAttachmentPaste(event: ClipboardEvent) {
       const items = Array.from(event.clipboardData?.items ?? []);
@@ -5340,7 +5409,7 @@ function appendRecentMediaReferences(message: string, refs: RecentMediaReference
       return `${message}${message.trim() ? "\n\n" : ""}${manifest}`;
     }
 function formatPreparedPromptNotice(preparedMessage: PreparedPromptMessage, base: string): string {
-      return preparedMessage.recentMediaCount > 0 ? `已附带最近 ${preparedMessage.recentMediaCount} 个媒体路径，${base}` : base;
+      return preparedMessage.recentMediaCount > 0 ? currentInterfaceText()("recentMediaIncluded", { count: preparedMessage.recentMediaCount, base }) : base;
     }
 function attachPreparedImages<T extends Record<string, unknown>>(
       command: T,
@@ -5358,7 +5427,7 @@ function canReferenceMediaBlock(block: ChatMessageBlock): boolean {
 function referenceMediaBlock(block: ChatMessageBlock) {
       const path = mediaReferencePathForBlock(block, activeProject.get().path);
       if (!path) return;
-      appendProjectReference(path, `已引用 ${basenameForDisplay(path)}。`);
+      appendProjectReference(path, currentInterfaceText()("fileReferenced", { name: basenameForDisplay(path) }));
     }
 function appendProjectReference(path: string, message: string) {
       const prefix = conversation.draft.trimEnd() ? "\n" : "";
@@ -5488,7 +5557,7 @@ async function saveExecutionPolicySettings() {
             conversation.systemPrompt = null;
             void loadPromptFiles();
           }
-          workspace.notice = promptsChanged ? "设置已保存，规则将在下一轮回答生效。" : "设置已保存。";
+          workspace.notice = promptsChanged ? currentInterfaceText()("rulesSaved") : currentInterfaceText()("workspaceSaved");
           return;
         }
         if (workspace.activeSettingsPage === "applications") {
@@ -5499,10 +5568,10 @@ async function saveExecutionPolicySettings() {
           }
           const saved = await fetch("/api/file-associations", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectId, patch }) });
           const result = await saved.json();
-          if (!saved.ok) throw new Error(result.error ?? "默认打开方式保存失败");
+          if (!saved.ok) throw new Error(result.error ?? currentInterfaceText()("associationsSaveFailed"));
           if (projectId !== workspace.activeProjectId) return;
           workspace.savedFileAssociations = { ...result.associations }; workspace.fileAssociations = { ...result.associations };
-          workspace.notice = "设置已保存。";
+          workspace.notice = currentInterfaceText()("workspaceSaved");
           return;
         }
         if (workspace.activeSettingsPage !== "permissions" || !workspace.executionPolicyDirty) return;
@@ -5528,10 +5597,10 @@ async function saveExecutionPolicySettings() {
           if (workspace.configSummary) Object.assign(workspace.configSummary, policy);
           applyExecutionPolicy(policy);
         });
-        workspace.notice = "当前项目的设置已保存。";
+        workspace.notice = currentInterfaceText()("projectSettingsSaved");
       } catch (error) {
         if (projectId === workspace.activeProjectId) {
-          const message = `设置保存失败：${error instanceof Error ? error.message : String(error)}`;
+          const message = currentInterfaceText()("saveFailedDetails", { detail: error instanceof Error ? error.message : String(error) });
           if (workspace.activeSettingsPage === "applications") workspace.fileAssociationsError = message;
           else workspace.settingsSaveError = message;
         }
@@ -5552,7 +5621,7 @@ function toggleSessionContextPruning() {
     }
 async function toggleSkillModelInvocation(skill: SkillItem) {
       if (!skillCanToggleModelInvocation(skill)) {
-        extensionSettings.skillError = "系统内置 Skill 不能在这里直接修改；如需调整，请复制到全局或项目 Skill 后再改。";
+        extensionSettings.skillError = currentInterfaceText()("copyBuiltinSkill");
         return;
       }
       extensionSettings.skillTogglePath = skill.filePath;
@@ -5571,7 +5640,7 @@ async function toggleSkillModelInvocation(skill: SkillItem) {
         extensionSettings.skills = extensionSettings.skills.map((item) =>
           item.filePath === skill.filePath ? { ...item, disableModelInvocation: nextDisabled } : item
         );
-        workspace.notice = nextDisabled ? "已从模型提示词隐藏该 Skill。" : "已允许模型自动看到该 Skill。";
+        workspace.notice = nextDisabled ? currentInterfaceText()("skillHiddenFromModel") : currentInterfaceText()("skillShownToModel");
       } catch (error) {
         extensionSettings.skillError = error instanceof Error ? error.message : String(error);
       } finally {
@@ -5596,7 +5665,7 @@ async function searchSkills() {
         }
         const data = (await response.json()) as { results?: Array<{ package: string; installs: string; url: string }> };
         extensionSettings.skillSearchResults = data.results ?? [];
-        if (extensionSettings.skillSearchResults.length === 0) extensionSettings.skillSearchError = "没有搜到匹配的 Skill。";
+        if (extensionSettings.skillSearchResults.length === 0) extensionSettings.skillSearchError = currentInterfaceText()("noSkillsFound");
       } catch (error) {
         extensionSettings.skillSearchError = error instanceof Error ? error.message : String(error);
       } finally {
@@ -5619,7 +5688,7 @@ async function installSkillPackage(result: { package: string }) {
         extensionSettings.skillAddMode = false;
         extensionSettings.skillPluginMode = false;
         await loadSkills();
-        workspace.notice = `已安装 Skill：${result.package}`;
+        workspace.notice = currentInterfaceText()("skillInstalled", { name: result.package });
       } catch (error) {
         extensionSettings.skillSearchError = error instanceof Error ? error.message : String(error);
       } finally {
@@ -5643,7 +5712,7 @@ async function previewResourceImport() {
       if (!workspace.activeProjectId) return;
       const sourcePath = extensionSettings.resourceImportPath.trim();
       if (!sourcePath) {
-        extensionSettings.resourceImportError = "先填写本地来源路径。";
+        extensionSettings.resourceImportError = currentInterfaceText()("enterLocalPath");
         return;
       }
       extensionSettings.isPreviewingResourceImport = true;
@@ -5676,7 +5745,7 @@ async function previewResourceImport() {
 async function applyResourceImport() {
       if (!workspace.activeProjectId || !extensionSettings.resourceImportPreview) return;
       if (extensionSettings.resourceImportPreview.exists && !extensionSettings.resourceImportOverwrite) {
-        extensionSettings.resourceImportError = "目标已存在，勾选覆盖后再导入。";
+        extensionSettings.resourceImportError = currentInterfaceText()("confirmImportOverwrite");
         return;
       }
       extensionSettings.isApplyingResourceImport = true;
@@ -5725,7 +5794,7 @@ async function applyResourceImport() {
         extensionSettings.resourceImportPath = "";
         extensionSettings.resourceImportOverwrite = false;
         await Promise.all([loadSkills(), loadResources(), loadTools(), loadRuntimeState()]);
-        workspace.notice = `已导入${data.preview.kind === "app" ? "应用" : data.preview.kind === "plugin" ? "插件" : "Skill"}：${data.preview.name}`;
+        workspace.notice = currentInterfaceText()("resourceImported", { kind: data.preview.kind === "app" ? currentInterfaceText()("app") : data.preview.kind === "plugin" ? currentInterfaceText()("plugin") : "Skill", name: data.preview.name });
       } catch (error) {
         extensionSettings.resourceImportError = error instanceof Error ? error.message : String(error);
       } finally {
@@ -5866,22 +5935,22 @@ async function saveExtensionChanges() {
   if (notice) workspace.notice = notice;
 }
 function skillSourceLabel(skill: SkillItem) {
-      if (skill.sourceInfo.scope === "project") return "项目";
-      if (skill.sourceInfo.scope === "user") return "全局";
-      if (skill.sourceInfo.scope === "builtin") return "内置";
-      return "路径";
+      if (skill.sourceInfo.scope === "project") return currentInterfaceText()("projectLabel");
+      if (skill.sourceInfo.scope === "user") return currentInterfaceText()("globalThemeLayer");
+      if (skill.sourceInfo.scope === "builtin") return currentInterfaceText()("builtinSource");
+      return currentInterfaceText()("pathSource");
     }
 function skillCanToggleModelInvocation(skill: SkillItem) {
       return skill.sourceInfo.scope !== "builtin";
     }
 function skillToggleTitle(skill: SkillItem) {
-      if (!skillCanToggleModelInvocation(skill)) return "系统内置 Skill 只读，不能直接修改";
-      return skill.disableModelInvocation ? "允许模型自动看到该 Skill" : "从模型提示词隐藏该 Skill";
+      if (!skillCanToggleModelInvocation(skill)) return currentInterfaceText()("builtinSkillReadOnly");
+      return skill.disableModelInvocation ? currentInterfaceText()("showSkillToModel") : currentInterfaceText()("hideSkillFromModel");
     }
 function extensionLevelLabel(resource: ResourceItem) {
-      if (resource.extensionLevel === "project") return "项目插件";
-      if (resource.extensionLevel === "global") return "全局插件";
-      return "系统插件";
+      if (resource.extensionLevel === "project") return currentInterfaceText()("projectPlugin");
+      if (resource.extensionLevel === "global") return currentInterfaceText()("globalPlugin");
+      return currentInterfaceText()("systemPlugin");
     }
 function shortPath(path: string) {
       const normalized = path.replace(/\\/g, "/");
@@ -5911,7 +5980,7 @@ function isSameDisplayPath(left: string, right: string) {
     }
 async function handleUninstallCompleted(request: ExtensionUninstallRequest, warning: string) {
       extensionSettings.uninstallRequest = null;
-      workspace.notice = warning || `已卸载${{ app: "应用", plugin: "插件", skill: "Skill" }[request.kind]}：${request.name}`;
+      workspace.notice = warning || currentInterfaceText()("resourceRemoved", { kind: { app: currentInterfaceText()("app"), plugin: currentInterfaceText()("plugin"), skill: "Skill" }[request.kind], name: request.name });
       if (request.projectId !== workspace.activeProjectId) return;
       await Promise.all([loadResources(), loadApps(request.projectId), loadSkills(), loadTools(), loadRuntimeState()]);
       resetExtensionDrafts();
@@ -6019,9 +6088,12 @@ function handleDraftKeydown(event: KeyboardEvent) {
       }
       void submitPrompt();
     }
-async function sendSteer() {
+function sendSteer() { return sendPendingPrompt("steer"); }
+function sendFollowUp() { return sendPendingPrompt("followUp"); }
+async function sendPendingPrompt(mode: "steer" | "followUp") {
+      if (isUploadingAttachments.get()) return;
       if (conversation.selectedCapabilities.length > 0) {
-        workspace.notice = "当前回复完成后再使用所选 Skill 或能力。";
+        workspace.notice = currentInterfaceText()("waitForCapabilities");
         return;
       }
       const rawMessage = buildPromptMessage();
@@ -6029,72 +6101,45 @@ async function sendSteer() {
       const submittedDraft = captureComposerDraft();
       cancelBackgroundMessageLoad();
       closeComposerPopovers();
-      const sid = conversation.activeSessionId;
+      const { sessionId: sid, projectId, agentId, revision } = submissionView();
       if (!sid) return;
+      const owner = sessionViewKey(sid, projectId, agentId);
+      const current = () => isCurrentConversationView(sid, revision) && sessionViewKey(conversation.activeSessionId) === owner;
+      const steer = mode === "steer";
       const wasStreaming = conversation.isStreaming;
       if (!wasStreaming && !ensureModelReady()) return;
       const promptModel = snapshotPromptModelSelection(wasStreaming ? activeModel.get() : sendModel.get());
       const promptThinkingLevel = workspace.sendThinkingLevel;
-      const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
-      const message = preparedMessage.message;
-      const clientIds = createClientTurnIds();
-      const pendingMessage = createPendingMessage(rawMessage, pendingAnchorKeyForCurrentTurn(), clientIds);
-      pendingMessage.time = "引导中";
-      conversation.pendingMessages = [...conversation.pendingMessages, pendingMessage];
-      clearSubmittedComposerDraft(submittedDraft);
-      workspace.notice = formatPreparedPromptNotice(preparedMessage, "正在发送引导...");
+      let preparedMessage: PreparedPromptMessage;
       try {
-        connectEvents(sid);
-        const command = wasStreaming
-          ? attachPreparedImages({ type: "steer", message, ...clientIds }, preparedMessage)
-          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "steer", ...clientIds }, preparedMessage), promptModel, promptThinkingLevel);
-        await sendAgentCommand(sid, { ...command, compressOldToolResults: workspace.compressOldToolResults });
-        markPendingMessageSent(pendingMessage.id, "已发送引导");
-        workspace.notice = formatPreparedPromptNotice(preparedMessage, "已发送引导。");
+        preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        failPendingMessage(pendingMessage.id, errorMessage);
-        restoreRejectedDraft(sid, submittedDraft);
-        workspace.notice = `引导失败：${errorMessage}`;
-      }
-    }
-async function sendFollowUp() {
-      if (conversation.selectedCapabilities.length > 0) {
-        workspace.notice = "当前回复完成后再使用所选 Skill 或能力。";
+        if (current()) workspace.notice = currentInterfaceText()("prepareMessageFailed", { detail: error instanceof Error ? error.message : String(error) });
         return;
       }
-      const rawMessage = buildPromptMessage();
-      if (!rawMessage) return;
-      const submittedDraft = captureComposerDraft();
-      cancelBackgroundMessageLoad();
-      closeComposerPopovers();
-      const sid = conversation.activeSessionId;
-      if (!sid) return;
-      const wasStreaming = conversation.isStreaming;
-      if (!wasStreaming && !ensureModelReady()) return;
-      const promptModel = snapshotPromptModelSelection(wasStreaming ? activeModel.get() : sendModel.get());
-      const promptThinkingLevel = workspace.sendThinkingLevel;
-      const preparedMessage = await preparePromptMessageForSend(rawMessage, promptModel);
+      if (!current()) return;
       const message = preparedMessage.message;
       const clientIds = createClientTurnIds();
       const pendingMessage = createPendingMessage(rawMessage, pendingAnchorKeyForCurrentTurn(), clientIds);
-      pendingMessage.time = "跟进排队";
+      pendingMessage.time = currentInterfaceText()(steer ? "guidingReply" : "followUpQueued");
       conversation.pendingMessages = [...conversation.pendingMessages, pendingMessage];
       clearSubmittedComposerDraft(submittedDraft);
-      workspace.notice = formatPreparedPromptNotice(preparedMessage, "正在发送跟进...");
+      workspace.notice = formatPreparedPromptNotice(preparedMessage, currentInterfaceText()(steer ? "sendingSteering" : "sendingFollowUp"));
       try {
         connectEvents(sid);
         const command = wasStreaming
-          ? attachPreparedImages({ type: "follow_up", message, ...clientIds }, preparedMessage)
-          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: "followUp", ...clientIds }, preparedMessage), promptModel, promptThinkingLevel);
-        await sendAgentCommand(sid, { ...command, compressOldToolResults: workspace.compressOldToolResults });
-        markPendingMessageSent(pendingMessage.id, "已排队");
-        workspace.notice = formatPreparedPromptNotice(preparedMessage, "已发送跟进。");
+          ? attachPreparedImages({ type: steer ? "steer" : "follow_up", message, ...clientIds }, preparedMessage)
+          : attachPromptModelSelection(attachPreparedImages({ type: "prompt", message, streamingBehavior: mode, ...clientIds }, preparedMessage), promptModel, promptThinkingLevel);
+        await sendAgentCommand(sid, { ...command, compressOldToolResults: workspace.compressOldToolResults }, projectId, agentId);
+        if (!current()) return;
+        markPendingMessageSent(pendingMessage.id, currentInterfaceText()(steer ? "steeringSent" : "followUpQueued"));
+        workspace.notice = formatPreparedPromptNotice(preparedMessage, currentInterfaceText()(steer ? "steeringSent" : "followUpSent"));
       } catch (error) {
+        restoreRejectedDraft(sid, submittedDraft, owner);
+        if (!current()) return;
         const errorMessage = error instanceof Error ? error.message : String(error);
         failPendingMessage(pendingMessage.id, errorMessage);
-        restoreRejectedDraft(sid, submittedDraft);
-        workspace.notice = `跟进失败：${errorMessage}`;
+        workspace.notice = currentInterfaceText()(steer ? "steeringFailed" : "followUpFailed", { detail: errorMessage });
       }
     }
 function clearStopGenerationTimer() {
@@ -6130,7 +6175,7 @@ function scheduleStopGenerationReconciliation(sessionId: string, revision: numbe
           endStreamingDisplay();
           conversation.agentPhase = null;
           settleGenerationStop();
-          workspace.notice = "已停止生成。";
+          workspace.notice = currentInterfaceText()("generationStopped");
         });
       }, 1500);
     }
@@ -6140,7 +6185,7 @@ async function stopGeneration() {
       const viewRevision = runtimeViewRevision;
       const submission = promptSubmissions.pending(viewRevision);
       conversation.isStoppingGeneration = true;
-      workspace.notice = "正在停止生成...";
+      workspace.notice = currentInterfaceText()("generationStopping");
       try {
         // The stop button is shown while a new session or prompt is still being
         // submitted. Abort only after that prompt has reached the session.
@@ -6162,10 +6207,11 @@ async function stopGeneration() {
         if (revision !== stopGenerationRevision) return;
         settleGenerationStop();
         const message = error instanceof Error ? error.message : String(error);
-        workspace.notice = `停止生成失败：${message}`;
+        workspace.notice = currentInterfaceText()("generationStopFailed", { detail: message });
       }
     }
 async function submitPrompt() {
+  if (isUploadingAttachments.get()) return;
   if (conversation.isStreaming) { await sendSteer(); return; }
   if (conversation.isSubmittingPrompt) return;
   const rawMessage = buildPromptMessage();
@@ -6201,21 +6247,25 @@ async function submitPrompt() {
       }, request.view.projectId, request.view.agentId)
     },
     display: {
-      preparing() { cancelBackgroundMessageLoad(); conversation.isSubmittingPrompt = true; workspace.notice = "正在准备发送…"; closeComposerPopovers(); },
-      preparationFailed(stage, error) { conversation.isSubmittingPrompt = false; workspace.notice = `${stage}失败：${error instanceof Error ? error.message : String(error)}`; },
+      preparing() { cancelBackgroundMessageLoad(); conversation.isSubmittingPrompt = true; workspace.notice = currentInterfaceText()("preparingMessage"); closeComposerPopovers(); },
+      preparationFailed(stage, error) {
+        conversation.isSubmittingPrompt = false;
+        const keys = { message: "prepareMessageFailed", capabilities: "prepareCapabilitiesFailed", context: "prepareContextFailed" } as const;
+        workspace.notice = currentInterfaceText()(keys[stage], { detail: error instanceof Error ? error.message : String(error) });
+      },
       optimistic(request, prepared) {
         const display = request.draft.capabilities.length
           ? request.draft.capabilities.map(item => `${capabilityDisplayPrefix(item.kind)} · ${item.label}`).join(" + ") + (rawMessage ? "\n\n" + rawMessage : "") : rawMessage;
         const local = createLocalUserMessage(display, clientIds);
         appendRuntimeMessage(local); clearSubmittedComposerDraft(request.draft); startStreamingDisplay();
         conversation.agentPhase = { kind: "waiting_model" };
-        workspace.notice = formatPreparedPromptNotice(prepared, `正在发送，模型：${model.label || "未配置"}`);
+        workspace.notice = formatPreparedPromptNotice(prepared, currentInterfaceText()("sendingViaModel", { name: model.label || currentInterfaceText()("notConfigured") }));
         scheduleMessagesBottomScroll("instant"); return local.id;
       },
       created(request, created, prepared, current) {
         persistSessionContextPruningPreference(view.projectId, created.sessionId, request.compressOldToolResults);
         const local: Session = { id: created.sessionId, projectId: view.projectId, agentId: view.agentId,
-          title: trimSessionTitle(prepared.message), time: formatEventTime(Date.now()), branch: "主线", depth: 0,
+          title: trimSessionTitle(prepared.message), time: new Date().toISOString(), branch: "main", depth: 0,
           ...(created.sessionPath ? { path: created.sessionPath } : {}) };
         if (workspace.activeProjectId === view.projectId && agentWorkspace.activeId === view.agentId) {
           workspace.sessions = workspace.sessions.some(item => item.id === local.id)
@@ -6226,20 +6276,20 @@ async function submitPrompt() {
       connect: connectEvents,
       sent(prepared) {
         conversation.pendingEditTargetId = null; conversation.isSubmittingPrompt = false;
-        if (!conversation.isStoppingGeneration) workspace.notice = formatPreparedPromptNotice(prepared, `已发送，模型：${model.label || "未配置"}`);
+        if (!conversation.isStoppingGeneration) workspace.notice = formatPreparedPromptNotice(prepared, currentInterfaceText()("sentViaModel", { name: model.label || currentInterfaceText()("notConfigured") }));
       },
       failed(request, sessionId, optimisticId, error, current) {
         if (!current) { restoreRejectedDraft(sessionId, request.draft, sessionViewKey(sessionId, view.projectId, view.agentId)); return; }
         conversation.isSubmittingPrompt = false; endStreamingDisplay(); conversation.agentPhase = null; finishStreamingMessage(null);
         const message = error instanceof Error ? error.message : String(error);
-        failLocalMessage(optimisticId, message); restoreRejectedDraft(sessionId, request.draft); workspace.notice = `发送失败：${message}`;
+        failLocalMessage(optimisticId, message); restoreRejectedDraft(sessionId, request.draft); workspace.notice = currentInterfaceText()("sendingError", { detail: message });
       }
     }
   });
 }
 function ensureModelReady() {
       if (sendModel.get().provider && sendModel.get().modelId) return true;
-      workspace.notice = modelSetupHint.get() || "当前没有可用模型，先在“模型”里保存可用配置。";
+      workspace.notice = modelSetupHint.get() || currentInterfaceText()("configureModelFirst");
       openDialog("modelManager");
       return false;
     }
@@ -6330,7 +6380,7 @@ function scheduleSecretConfirmationPolling(delayMs = 2500) {
       secretConfirmationTimer = window.setTimeout(() => void pollSecretConfirmations(), delayMs);
     }
 function showSecretApprovalExpiryNotice() {
-      workspace.secretApprovalNotice = "审批已过期，操作未执行。请重新发起。";
+      workspace.secretApprovalNotice = currentInterfaceText()("approvalRequestExpired");
       if (secretApprovalNoticeTimer !== null) window.clearTimeout(secretApprovalNoticeTimer);
       secretApprovalNoticeTimer = window.setTimeout(() => {
         workspace.secretApprovalNotice = "";
@@ -6373,11 +6423,11 @@ async function submitSecretApproval(approved: boolean, password = "", scope = "o
         else if (response.status === 410) clearSecretApproval(isSecretApprovalExpired(pending));
         else {
           const payload = await response.json() as { error?: string };
-          workspace.secretApprovalError = payload.error || "授权失败，请重试。";
+          workspace.secretApprovalError = payload.error || currentInterfaceText()("approvalRequestFailed");
           if (response.status === 401) clearSecretApproval();
         }
       } catch {
-        if (workspace.secretApprovalRequest?.id === pending.id) workspace.secretApprovalError = "暂时无法连接服务器，请重试。";
+        if (workspace.secretApprovalRequest?.id === pending.id) workspace.secretApprovalError = currentInterfaceText()("serverRetry");
       } finally {
         password = "";
         workspace.secretApprovalBusy = false;
@@ -6509,12 +6559,12 @@ lifecycle.cleanup(() => {
     });
 const view = composeView(
 { agentWorkspace, previews, dismissReviewTab, get reviewTabOpen(){return !workspace.reviewTabDismissed && gitReviewChangeCount.get()>0;}, get hasWorkspaceContent(){return hasWorkspaceContent.get();} },
-computedFields({ canEditGlobalSettings, canManageHost, projectDefaultModel, projectSessionsDirectory }),
+computedFields({ canEditGlobalSettings, canManageHost, projectDefaultModel, projectSessionsDirectory, availableCapabilities, turnPlanCompletedCount, canRefreshWorkspace }),
 stateFields(conversation, ["turnPlan", "isTurnPlanExpanded", "attachments", "collapsedSessionIds", "compactError", "compactStatus", "compactStatusKind", "selectedCapabilities", "activeSessionId", "draft", "isBlankSession", "isCompacting", "copiedMessageId", "isLoadingMessages", "isStreaming", "isSubmittingPrompt", "isStoppingGeneration", "messages", "isLoadingEarlierMessages", "messageList", "messageContent", "carryBranchSummary", "navigatingBranch", "systemPrompt", "copiedCodeBlockId"]),
 stateFields(extensionSettings, ["appAdvancedOpen", "appSaveStatus", "extensionTab", "extensionDetailTab", "appAvailabilityBusy", "isLoadingSkills", "skills", "selectedSkillPath", "skillPluginMode", "skillError", "skillTogglePath", "skillAddMode", "skillAddSource", "skillInstallScope", "skillSearchQuery", "skillSearchResults", "skillSearchError", "resourceImportKind", "resourceImportScope", "resourceImportPath", "resourceImportPreview", "resourceImportOverwrite", "resourceImportError", "isPreviewingResourceImport", "isApplyingResourceImport", "isSearchingSkills", "installingSkillPackage", "isSavingExtensions", "extensionError", "extensionSaveStatus", "selectedExtensionPath", "extensionAdvancedOpen", "uninstallRequest", "projectServiceStatus"]),
 readFields(() => appWorkspaceState.snapshot, ["appDirty", "appConfirmAction", "appBusy", "openingAppKey", "apps", "appTabs", "activeAppTab", "appListView", "availableApps", "pinnedApps", "pinnedAppKeys", "appError", "appCatalogError", "appPreferencesError"]),
 stateFields(workspace, ["appLaunchLoading", "appLaunchError", "clearAppSessionConfirm", "clearingAppSession", "isImmersiveAppMenuOpen", "secretApprovalRequest", "secretApprovalStatus", "secretApprovalBusy", "secretApprovalError", "secretApprovalNotice", "activeDialog", "activeSettingsPage", "pendingSettingsLeave", "apiKeyInput", "topPanelTriggerGroup", "topPanelPopover", "tokenDetails", "activeProjectId", "isChatDrawerOpen", "fileAssociations", "fileAssociationsLoaded", "fileAssociationsError", "promptSettingsState", "fileOpenError", "failedDocument", "activeTopPanel", "isAttachmentDragActive", "pendingAttachmentUploadCount", "customProjectError", "customProjectMode", "customProjectPath", "customProjectInput", "projectPicker", "deletingSessionId", "voiceController", "draftInput", "composerForm", "composerStatusStack", "isComposerExpanded", "fileInput", "editingProjectId", "fileTreeRefreshKey", "isCustomProjectOpen", "isDarkMode", "isCreatingDefaultProject", "isProjectMenuOpen", "isModelDropdownOpen", "isCapabilityQuickOpen", "isCapabilityPickerOpen", "isCapabilitiesLoading", "isRefreshingAll", "refreshAllDone", "gitReviewSummary", "gitReviewError", "isGitReviewLoading", "isRightPanelVisible", "rightPanelTab", "isMobileLayout", "isMobilePlatform", "composerPopoverAnchor", "isSidebarVisible", "isThinkingDropdownOpen", "imageViewer", "imageViewerViewport", "imageViewerImage", "deletingProjectId", "projectNameDraft", "projects", "renamingSessionId", "sendModelId", "sendThinkingLevel", "sessionNameDraft", "executionMode", "approvalMode", "approvalTimeoutMs", "compressOldToolResults", "isSavingExecutionPolicy", "executionPolicyDirty", "tools", "forkMessages", "settingsNav", "newProjectName"]),
-stateFields(workspace, ["settingsSaveError"]),
+stateFields(workspace, ["settingsSaveError", "bootstrapState"]),
 stateFields(identity, ["authStatus", "isAuthChecking", "isLoggingIn", "authSetupCode", "authUsername", "authPassword", "authError"]),
 stateFields(modelSettings, ["modelsConfig", "isLoadingModelScope", "capabilitySearch", "providerCatalogError", "hasFetchedProviderModels", "isFetchingProviderModels", "isSavingModelProvider", "isDeletingModelProvider", "isSavingCapabilityModels", "models", "activeModelManagerTab", "showModelDefaults", "modelManagerFilter", "modelConfigScope", "defaultChatModelDraft", "providerModelSearch", "providerCatalogStatus", "capabilityModelSearch", "capabilityCatalogStatus", "modelTestKind", "capabilityModelDrafts", "selectedCapabilityModelIndex", "providerProfileDraft", "capabilityFetchingKey", "activeCapabilityPickerKey", "modelDrafts", "modelSaveStatus", "pendingModelNavigation", "modelAuthOperation", "modelAuthPromptValue", "modelAuthBusy", "modelAuthError", "modelTestResult", "providerApiKey", "providerApiType", "providerAuthHeader", "providerBaseUrl", "providerDeveloperRoleMode", "providerDisplayNameDraft", "providerNameDraft", "selectedModelIndex", "selectedProviderName", "showApiKey", "testingModelKey"]),
 computedFields({visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, selectedApp, isAppDrawerMode, isMobileAppImmersive, isImmersiveAppOverlayOpen, secretApprovalPluginLabel, securityApprovalNotice, hasWorkspacePage, settingsReturnLabel, settingsPageBusy, authRequired, authAuthenticated, authSetup, authModeLabel, turnPlanProgressLabel, turnPlanCurrentLabel, activeProject, activeAppSharePrompt, fileAssociationsDirty, promptSettingsDirty, isUploadingAttachments, availableSendThinkingLevels, visibleCapabilities, selectedCapabilityIds, selectedCapabilityButtonLabel, speechInputAvailable, speechOutputAvailable, canAutoVoiceSend, latestAssistantSpeech, activeSpeechKey, composerStatusClearance, hasEarlierConversationMessages, isBlankSessionStart, isChatModelConfigDirty, isCapabilityModelConfigDirty, gitReviewChangeCount, gitReviewAdditions, gitReviewDeletions, rightExtensionPanels, activeRightExtensionPanel, extensionPanelSourceUrl, isRightPanelBackdropVisible, isSidebarBackdropVisible, isStandaloneNavigationVisible, isComposerPopoverOpen, routedModelLabel, isSidebarOpen, messageWindowSummary, visibleProviderTreeItems, canEditGlobalModels, canManageProjects, modelConfigReadOnly, selectedModelProviderSource, standaloneCapabilityNodes, defaultChatModelOptions, fetchedProviderModelIds, filteredFetchedProviderModels, selectedModelConnection, selectedModelCapabilityState, selectedModelAvailability, activeChatProviderKey, activeCapabilityGroup, activeCapabilityKind, activeCapabilityLabel, activeCapabilityDescription, selectedCapabilityModel, providerSupportsChat, capabilityProviderOptions, capabilityQuickItems, modelSetupHint, modelSaveFeedback, selectedProviderAuth, modelAuthProviderId, modelAuthEvents, extensionResources, branchRows, branchEmptyText, imageViewerStyle, imageViewerZoomLabel, imageViewerMeta, rightPanelToggleLabelKey, sendModel, selectedModelDraft, selectedModelInputCounting, selectedModelUsesOpenAICompat, selectedModelUsesOpenAICompletions, selectedModelThinkingSummary, selectedFetchedModelCount, editingModelTypes, selectedProviderDisplayName, sidebarToggleLabelKey, selectedSkill, thinkingLabel, contextPruningTooltip, topbarStats, tokenBreakdownRows, conversationMessageViews, visibleStreamingMessage, visibleMessages, visibleSessions, workspaceStyle, securityPendingCount, securityPlugins, hasExtensionDraftChanges, selectedExtension, visibleExtensionFields, hiddenExtensionFieldCount, selectedExtensionHasConfig, selectedSkillUninstallResource, streamElapsedSeconds, liveStreamStatusLabel, streamingTokenStats, activeBackgroundMediaTask, activeBackgroundMediaTaskLabel}),
@@ -6557,6 +6607,8 @@ closeStandalonePage,
 settleSettingsLeave,
 ownerPasswordMinLength,
 get activeAppKey(){return appWorkspaceState.snapshot.activeAppKey;},
+get settingsRequest(){return workspace.settingsRequest;},
+get settingsDirty(){return settingsPageDirty.get();},
 set activeAppKey(value: typeof appWorkspaceState.snapshot.activeAppKey) {previews.workspace="";appWorkspace.setActiveAppKey(value);},
 toggleAppListView:appWorkspace.toggleAppListView,
 reorderApps:appWorkspace.reorderApps,
@@ -6614,6 +6666,8 @@ showEarlierConversationMessages,
 handleFileWorkspaceChanged,
 openImageViewer,
 get showJumpToBottom(){return !scrollState.following;},
+get capabilityCatalogReady(){return !!workspace.activeProjectId && modelSettings.capabilityCatalogProjectId===workspace.activeProjectId;},
+observeCapabilityCatalog,
 changeModelConfigScope,
 providerCapabilityNodes,
 matchesModelFilter,
@@ -6662,7 +6716,9 @@ executionModes,
 handleSettingsTabsKeydown,
 applyModelInline,
 applyRenameProject,
-applyRenameSession,
+renameProject,
+createProject,
+applyRenameSession, renameSession,
 applyThinkingInline,
 applyCustomProject,
 cancelDeleteProject,

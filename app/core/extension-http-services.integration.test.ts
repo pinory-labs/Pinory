@@ -17,7 +17,7 @@ const { reconcileProjectPluginServices, stopAllProjectPluginServices } = await i
 const { callExtensionHttpApi } = await import("../server/extension-server-api.ts");
 const { createRequestLifetime, extensionHttpTimeoutMs, extensionPreparationTimeoutMs } = await import("../server/request-lifecycle.ts");
 const { upgradeExtensionBusiness } = await import("../server/extension-websocket-bridge.ts");
-const { openAppConnection, closeAppConnection, invalidateAppConnections } = await import("./apps/service.ts");
+const { openAppConnection, closeAppConnection, invalidateAppConnections, subscribeApp } = await import("./apps/service.ts");
 const projects: { id: string; path: string }[] = [];
 after(async () => {
   invalidateAppConnections(); await stopAllProjectPluginServices(projects as any, "shutdown");
@@ -31,6 +31,78 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeout = 15_000
   const until = Date.now() + timeout;
   while (!await check()) { assert.ok(Date.now() < until, "lifecycle did not settle"); await delay(25); }
 }
+
+test("HTTP and WebSocket reconnects cannot restart a failed App install; a fresh view can retry", { timeout: 40_000 }, async t => {
+  const { ExecutionRunner } = await import("./security/runner.ts");
+  const id = "prepare-once", projectDir = join(root, id), packagePath = join(projectDir, ".pi/apps", id);
+  mkdirSync(packagePath, { recursive: true });
+  writeProjectRuntimeSettings(projectDir, { approvalMode: "trusted", executionMode: "host-unrestricted" });
+  writeFileSync(join(packagePath, "index.html"), "<main>Fixture</main>");
+  writeFileSync(join(packagePath, "app.json"), JSON.stringify({ id,
+    apps: [{ id: "main", label: id, entry: "index.html", connection: "page", instanceScope: "project" }],
+    serverApis: { business: { transport: "http", process: { command: "python", entry: "./backend.mjs",
+      environment: { language: "python", dependencies: { lockFiles: { default: "requirements.lock" } } } } } } }));
+  writeFileSync(join(packagePath, "requirements.lock"), "");
+  const script = join(packagePath, "backend.mjs");
+  writeFileSync(script, `import {createServer} from 'node:http';
+    const server=createServer((req,res)=>res.end('ready'));
+    server.listen(0,'127.0.0.1',()=>console.log('PINORY_READY '+JSON.stringify({port:server.address().port})));`);
+  let installs = 0, probes = 0;
+  const original = ExecutionRunner.prototype.run;
+  t.mock.method(ExecutionRunner.prototype, "run", async function (this: InstanceType<typeof ExecutionRunner>, request: Parameters<typeof original>[0]) {
+    if (!request.arguments?.some(arg => arg.endsWith("runtime-worker.mjs"))) return original.call(this, request);
+    const input = JSON.parse(String(request.stdin));
+    if (!input.allowDependencyInstall) {
+      probes++;
+      return { code: 75, stdout: "", stderr: JSON.stringify({ code: "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED", language: "python", networkRequired: true }) };
+    }
+    installs++;
+    if (installs === 1) return { code: 1, stdout: "", stderr: JSON.stringify({
+      code: "EXTENSION_DEPENDENCY_INSTALL_FAILED", missingBytes: 123456, message: "internal installer details" }) };
+    return { code: 0, stderr: "", stdout: JSON.stringify({ executable: process.execPath, args: [script], env: {} }) };
+  });
+  const open = (receipt?: string) => openAppConnection(projectDir, id, id + ":main", receipt);
+  let view = open();
+  const server = createServer((request, response) => {
+    void callExtensionHttpApi({ projectDir, extensionId: id, extensionKind: "app", apiId: "business",
+      appConnectionId: view.instanceId, request, response, url: new URL(request.url!, "http://localhost") })
+      .catch(() => response.writeHead(503).end());
+  });
+  server.on("upgrade", (request, socket, head) => {
+    if (!upgradeExtensionBusiness(request, socket, head, { findProject: () => ({ path: projectDir }), authenticated: () => false })) socket.destroy();
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const http = async () => { const response = await fetch(origin); await response.text(); return response.status; };
+  const socket = async () => {
+    const ws = new WebSocket(origin.replace("http:", "ws:") + `/api/apps/view/${view.instanceId}/_api/business/ws`, { origin: "null", handshakeTimeout: 5000 });
+    try { await assert.rejects(once(ws, "open"), /hang up|ECONNRESET/); } finally { ws.terminate(); }
+  };
+  try {
+    // No notification subscriber when the installer fails.
+    await socket();
+    assert.equal(installs, 1);
+    view = open(view.resumeToken);
+    const states: Array<import("../shared/extension-runtime.ts").DependencyPreparation | undefined> = [];
+    const detach = subscribeApp(view.token, event => { if (event.type === "dependency-preparation") states.push(event.preparation); });
+    assert.deepEqual(states.at(-1), { phase: "online", elapsedMs: 0, failure: "storage", missingBytes: 123456, progress: undefined });
+    await socket();
+    assert.equal(await http(), 503);
+    assert.deepEqual([probes, installs], [1, 1]);
+    const previous = view;
+    view = open();
+    try {
+      assert.equal(await http(), 200);
+      assert.deepEqual([probes, installs], [2, 2]);
+      assert.equal(states.at(-1), undefined, "a successful explicit retry releases all views of the backend");
+    } finally { detach(); closeAppConnection(previous.token); }
+  } finally {
+    closeAppConnection(view.token);
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await modules.disposeExtensionModules(packagePath);
+  }
+});
 
 test("process HTTP waits for readiness before dispatch; cancellation and business timeout use the same lifetime", { timeout: 40_000 }, async () => {
   const serve = async (name: string) => {

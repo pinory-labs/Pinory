@@ -1,6 +1,6 @@
-import { defaultUiTheme, uiThemeColorKeys, uiThemeCssVariables, type UiThemeColors, type UiThemeMode } from "../../shared/ui-theme.ts";
+import { fallbackUiColors, uiThemeColorKeys, uiThemeCssVariables, type UiThemeColors, type UiThemeMode } from "../../shared/ui-theme.ts";
 
-export function applyDocumentTheme(mode: UiThemeMode, colors: UiThemeColors[UiThemeMode] = defaultUiTheme.colors[mode]): void {
+export function applyDocumentTheme(mode: UiThemeMode, colors: UiThemeColors[UiThemeMode] = fallbackUiColors[mode]): void {
   const root = document.documentElement;
   root.dataset.theme = mode;
   root.style.colorScheme = mode;

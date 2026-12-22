@@ -59,7 +59,7 @@ html, body, #app { width: 100%; height: 100%; margin: 0; }
 
 `viewport.keyboard.visible` 表示宿主检测到的系统键盘状态，与 iframe 是否已经缩高无关；`keyboard.height` 只表示键盘继续遮挡当前 iframe 的高度。因此键盘打开但 iframe 已避开键盘时，会返回 `{ visible: true, height: 0 }`。`visibleRect` 是 iframe 内实际可见区域，`usableRect` 已计入安全区、胶囊和可见区域限制，页面不能再从中扣除键盘高度。宿主自动收集输入焦点和顶层视口变化；支持原生键盘几何事件的浏览器优先使用该事件，其他移动浏览器根据视口收缩判断，输入聚焦本身不会被当作键盘打开。
 
-App 是否进入手机沉浸视图由清单的 `presentation.mobile` 决定：`workspace` 保留工作区，`mobile-immersive` 隐藏工作区导航并显示宿主胶囊。它不决定 iframe 是否铺满；铺满与安全布局仍由 `presentation.layout` 单独控制。生命周期事件可用于在页面被遮挡或切到后台时暂停动画和计时器，恢复时重新读取最新布局。
+清单中的 `presentation.mobile` 为 `workspace` 时保留工作区。声明 `mobile-immersive` 后，无论从手机浏览器还是已安装的 Pinory Web App 打开，应用都会隐藏工作区导航并显示宿主胶囊。将 `presentation.layout` 设为 `immersive` 可让背景铺满屏幕，控件按视口测量值避开刘海和胶囊。点击胶囊菜单中的「返回工作区」可以恢复导航，不会重启应用。专用应用模式仍使用独立视图。生命周期事件可用于在页面被遮挡或切到后台时暂停动画和计时器，恢复时重新读取最新布局。
 
 ### 滚动与触摸
 

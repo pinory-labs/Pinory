@@ -29,7 +29,7 @@ const { provisionProjects } = await import("../fixtures/control-plane.ts");
 const report = { driver: direct ? "direct" : "model", provider, model: modelId, url, modes: [], success: false };
 let agent;
 try {
-  runnerConfigStore.save({ runtime: "docker", image: "pinory-security-runner:supervisor-v5", wslDistribution: "Ubuntu" });
+  runnerConfigStore.save({ runtime: "docker", image: "pinory-security-runner:supervisor-v6", wslDistribution: "Ubuntu" });
   provisionProjects(env.PINORY_HOME, [{ id: "browser-open", name: "Browser fixture", path: project, summary: "", executionMode: "host-unrestricted" }]);
   let runtime, model;
   if (!direct) {

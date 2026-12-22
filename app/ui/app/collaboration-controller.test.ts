@@ -53,7 +53,7 @@ test("record ownership is checked before presenting a detail", async () => {
     ? { task: { ...task, sourceSessionId: "other" } } : { tasks: [] })) as typeof fetch);
   try {
     controller.start(); controller.setContext(context()); await controller.openActivity({ ...activity, taskId: "task" });
-    assert.equal(controller.getSnapshot().details.call.task, null); assert.match(controller.getSnapshot().details.call.error, /不属于当前会话/);
+    assert.equal(controller.getSnapshot().details.call.task, null); assert.match(controller.getSnapshot().details.call.error, /does not belong to the current conversation/);
   } finally { controller.stop(); }
 });
 

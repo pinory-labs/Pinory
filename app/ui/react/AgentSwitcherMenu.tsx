@@ -11,13 +11,14 @@ import "./agent-settings.css";
 
 type MenuEditor = { kind: "new" | "rename" | "remove" | "bot" | "rename-bot" | "remove-bot"; id?: string; bot?: BotCard };
 
-export const AgentSwitcherMenu = observer(function AgentSwitcherMenu({ controller, entries, directory, openBot, openAgent, activeKey }: {
+export const AgentSwitcherMenu = observer(function AgentSwitcherMenu({ controller, entries, directory, openBot, openAgent, activeKey, removeEntry }: {
   controller: AgentWorkspaceController;
   entries: readonly AgentPickerEntry[];
   directory?: BotDirectory;
   openBot?: (bot: BotCard) => void;
   openAgent?: () => void;
   activeKey: string;
+  removeEntry: (entry: AgentPickerEntry) => Promise<boolean>;
 }) {
   const text = useUiText();
   const [editing, setEditing] = useState<MenuEditor | null>(null);
@@ -52,10 +53,10 @@ export const AgentSwitcherMenu = observer(function AgentSwitcherMenu({ controlle
       if (editing.kind === "new") await controller.create(name.trim(), description.trim());
       else if (editing.kind === "rename") await controller.rename(editing.id!, name.trim());
       else if (editing.kind === "rename-bot" && editing.bot) await directory?.rename(editing.bot, name.trim());
-      else if (editing.kind === "remove-bot" && editing.bot) {
-        await directory?.remove(editing.bot);
-        if (activeKey === botPickerKey(editing.bot)) openAgent?.();
-      } else if (editing.kind === "remove") await controller.remove(editing.id!);
+      else if (editing.kind === "remove-bot" || editing.kind === "remove") {
+        const target = entries.find(item => editing.bot ? item.key === botPickerKey(editing.bot) : item.agent?.id === editing.id);
+        if (target && target.bot?.hosted === editing.bot?.hosted && target.bot?.state === editing.bot?.state) await removeEntry(target);
+      }
       setEditing(null);
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }

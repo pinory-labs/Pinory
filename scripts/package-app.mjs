@@ -1,31 +1,60 @@
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { builtinModules, createRequire } from "node:module";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build as bundle } from "esbuild";
-import { build as buildUi, resolveConfig } from "vite";
+import { ExtensionRuntimeBundle } from "./extension-runtime-bundle.mjs";
+import { extensionRuntimeEntries } from "../app/core/extension-runtime-entries.ts";
+import { buildAppUi } from "./build-app-ui.mjs";
 import { ensureRuntimeLayout, resolveRuntimeLayout } from "../resources/extension-runtime/runtime-environment.mjs";
 import { extensionPackageLockIssues } from "./check-bundled-extension-locks.mjs";
 import { prepareDisplayCatalog } from "../app/core/extension-display-catalog.ts";
-
-const builtins = new Set(builtinModules.flatMap(name => [name, `node:${name}`]));
+import { assertManifestToolInputs } from "../resources/extension-runtime/tool-input-contract.ts";
+import { dependencyArchive } from "../resources/extension-runtime/linux-release.ts";
+import { isPrivatePackagePath } from "../app/core/platform/package-codec.ts";
+import { DeliveryTarget } from "../app/core/platform/delivery-target.ts";
 
 const inside = (parent, path) => {
   const rel = relative(parent, path);
   return rel === "" || !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
 };
 
-/** Build a movable App, without teaching Core where its source dependencies live. */
-export async function packageApp(sourceDirectory, outputDirectory, { withDependencies = false, skipUiBuild = false } = {}) {
+/** Build to a sibling, so a failed build or download never publishes a partial package. */
+export async function packageApp(sourceDirectory, outputDirectory, { withDependencies = false, installLocal = false, skipUiBuild = false, target } = {}) {
+  if (installLocal && withDependencies || target !== undefined && !withDependencies)
+    throw new Error("Use a delivery target only with --with-dependencies, not for a local installation");
   const source = realpathSync(resolve(sourceDirectory));
   const output = resolve(outputDirectory);
   // Resolve the nearest existing ancestor as well, so symlinked output parents cannot overlap source.
   let ancestor = output;
-  while (!existsSync(ancestor)) ancestor = dirname(ancestor);
+  while (!existsSync(ancestor)) {
+    if (dirname(ancestor) === ancestor) throw new Error("App output drive does not exist");
+    ancestor = dirname(ancestor);
+  }
   const physicalOutput = resolve(realpathSync(ancestor), relative(ancestor, output));
   if (inside(source, physicalOutput) || inside(physicalOutput, source)) throw new Error("App source and output must not overlap");
   if (existsSync(output) && (lstatSync(output).isSymbolicLink() || !lstatSync(output).isDirectory() || readdirSync(output).length)) throw new Error("App output must be a new or empty directory");
-  const manifest = JSON.parse(readFileSync(join(source, "app.json"), "utf8"));
+  const manifests = ["app.json", "plugin.json"].filter(file => existsSync(join(source, file)));
+  if (manifests.length !== 1) throw new Error("Expected one app.json or plugin.json");
+  const entry = manifests[0];
+  const delivery = withDependencies ? new DeliveryTarget(entry.split(".")[0], entry, target ?? `${process.platform}-${process.arch}`) : undefined;
+  mkdirSync(dirname(output), { recursive: true });
+  const stage = mkdtempSync(join(dirname(output), ".pinory-build-"));
+  try {
+    await buildPackage(source, stage, entry, { delivery, installLocal, skipUiBuild });
+    // Only remove a pre-existing empty directory; never replace its contents.
+    if (existsSync(output)) {
+      if (lstatSync(output).isSymbolicLink()) throw new Error("Invalid App output directory");
+      rmdirSync(output);
+    }
+    renameSync(stage, output);
+    return output;
+  } finally {
+    if (existsSync(stage)) rmSync(stage, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+async function buildPackage(source, output, manifestFile, { delivery, installLocal, skipUiBuild }) {
+  const manifest = JSON.parse(readFileSync(join(source, manifestFile), "utf8"));
+  assertManifestToolInputs(manifest);
   const packageJson = existsSync(join(source, "package.json")) ? JSON.parse(readFileSync(join(source, "package.json"), "utf8")) : {};
   const lockIssues = extensionPackageLockIssues(source, "App package");
   if (lockIssues.length) throw new Error("App dependency lock is invalid: " + lockIssues.join("; "));
@@ -47,20 +76,9 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
     if (!inside(source, path)) throw new Error("App entry escapes its package: " + entry);
     return path;
   };
-  const configFile = join(source, "ui/vite.config.ts");
-  if (!skipUiBuild && existsSync(configFile)) {
-    const nodeEnv = process.env.NODE_ENV;
-    try {
-      const resolved = await resolveConfig({ configFile }, "build");
-      uiOutput = { source: resolve(resolved.root, resolved.build.outDir), built: uiStage };
-      await buildUi({ configFile, build: { outDir: uiStage, emptyOutDir: true } });
-    }
-    finally {
-      if (nodeEnv === undefined) delete process.env.NODE_ENV;
-      else process.env.NODE_ENV = nodeEnv;
-    }
-  }
-  mkdirSync(output, { recursive: true });
+  if (!skipUiBuild) await buildAppUi(source, {
+    outDir: uiStage, onOutput: directory => { uiOutput = { source: directory, built: uiStage }; },
+  });
   if (existsSync(join(source, "pinory-locales"))) cpSync(join(source, "pinory-locales"), join(output, "pinory-locales"), { recursive: true });
 
   const entries = new Map();
@@ -70,24 +88,17 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
     if (!entries.has(path)) entries.set(path, `entry-${entries.size}`);
     return `./runtime-dist/${entries.get(path)}.mjs`;
   };
-  manifest.runtimeEntries = (manifest.runtimeEntries ?? []).map(rewriteRuntime);
+  const runtimeEntries = extensionRuntimeEntries(source, manifest.runtimeEntries);
+  if (runtimeEntries.length) manifest.runtimeEntries = runtimeEntries.map(rewriteRuntime);
   for (const item of [...Object.values(manifest.serverApis ?? {}), ...Object.values(manifest.projectServices ?? {})]) if (!item.process && !item.api) item.entry = rewriteRuntime(item.entry);
   for (const server of Object.values(manifest.mcp?.servers ?? {})) if (server.entry) server.entry = rewriteRuntime(server.entry);
   if (manifest.configPanel?.rpcEntry) manifest.configPanel.rpcEntry = rewriteRuntime(manifest.configPanel.rpcEntry);
+  if (manifest.secretProvider?.entry) manifest.secretProvider.entry = rewriteRuntime(manifest.secretProvider.entry);
+  if (manifest.browserProvider?.entry) manifest.browserProvider.entry = rewriteRuntime(manifest.browserProvider.entry);
+  const runtime = new ExtensionRuntimeBundle(source, output, manifest, packageJson);
   if (entries.size) {
-    const result = await bundle({
-      entryPoints: Object.fromEntries([...entries].map(([path, name]) => [name, path])),
-      outdir: join(output, "runtime-dist"), outExtension: { ".js": ".mjs" },
-      bundle: true, splitting: true, format: "esm", platform: "node", target: "node22",
-      packages: "external", metafile: true,
-    });
-    const undeclared = new Set();
-    for (const file of Object.values(result.metafile.outputs)) for (const dependency of file.imports) {
-      if (!dependency.external || builtins.has(dependency.path) || dependency.path.startsWith(".")) continue;
-      const name = dependency.path.startsWith("@") ? dependency.path.split("/").slice(0, 2).join("/") : dependency.path.split("/")[0];
-      if (![packageJson.dependencies, packageJson.optionalDependencies, packageJson.peerDependencies].some(group => Object.hasOwn(group ?? {}, name))) undeclared.add(name);
-    }
-    if (undeclared.size) throw new Error("Declare App runtime dependencies in package.json: " + [...undeclared].join(", "));
+    mkdirSync(join(output, "runtime-dist"));
+    await runtime.emit(entries);
   }
   // Copy each declared HTML asset directory, preserving local scripts, styles and media.
   const assetRoots = new Map();
@@ -97,10 +108,15 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
     assetRoots.set(directory, relative(source, dirname(resolve(source, item.entry))));
   }
   for (const entry of manifest.skills ?? []) assetRoots.set(localPath(entry), relative(source, resolve(source, entry)));
+  const distributable = local => {
+    const name = local.replaceAll("\\", "/");
+    return !isPrivatePackagePath(name) && !dependencyArchive(name) && !["package-lock.json", "package.json", "THIRD-PARTY-NOTICES.txt"].includes(name);
+  };
   for (const [directory, destination] of assetRoots) cpSync(directory, join(output, destination), { recursive: true, dereference: true,
     filter: path => {
+      if (!distributable(join(destination, relative(directory, path)))) return false;
       if (!inside(directory, realpathSync(path))) throw new Error("App asset escapes its declared directory: " + path);
-      return !["node_modules", ".git", ".pi", "runtime-dist"].includes(basename(path));
+      return basename(path) !== "runtime-dist";
     } });
   // Non-JavaScript servers, native platform binaries, locks and dynamic assets are explicit.
   // This is distribution metadata only; Core does not interpret backend languages or file globs.
@@ -108,93 +124,43 @@ export async function packageApp(sourceDirectory, outputDirectory, { withDepende
   for (const entry of manifest.files ?? []) {
     const path = localPath(entry);
     const destination = relative(source, resolve(source, entry));
-    if (!destination || destination.split(sep).some(part => [".git", ".pi", "node_modules"].includes(part))) throw new Error("Invalid distributed App file: " + entry);
+    if (!destination || isPrivatePackagePath(destination.replaceAll("\\", "/"))) throw new Error("Invalid distributed App file: " + entry);
     cpSync(path, join(output, destination), { recursive: true, dereference: true, filter: candidate => {
+      if (!distributable(join(destination, relative(path, candidate)))) return false;
       const physical = realpathSync(candidate);
       if (!inside(source, physical)) throw new Error("Distributed App file escapes package: " + candidate);
-      return ![".git", ".pi", "__pycache__"].includes(basename(candidate)) && !/\.py[co]$/.test(candidate);
+      return !/\.py[co]$/.test(candidate);
     } });
   }
+  writeFileSync(join(output, manifestFile), JSON.stringify(manifest, null, 2) + "\n");
+  prepareDisplayCatalog(output, manifest);
+  if (entries.size || Object.keys(packageJson).length) writeFileSync(join(output, "package.json"), JSON.stringify({ ...runtime.metadata,
+    ...(entries.size ? { type: "module" } : {}) }, null, 2) + "\n");
+  if (runtime.lock) writeFileSync(join(output, "package-lock.json"), JSON.stringify(runtime.lock, null, 2) + "\n");
+  runtime.writeNotices();
   for (const server of [...Object.values(manifest.mcp?.servers ?? {}).filter(item => item.transport === "stdio"),
     ...Object.values(manifest.serverApis ?? {}).filter(item => item.process).map(item => item.process)]) {
     const required = [server.entry, server.command?.startsWith(".") ? server.command : undefined, ...Object.values(server.environment?.dependencies?.lockFiles ?? {}),
       ...(["node", "node.exe", "python", "python3", "python.exe"].includes(server.command) ? (server.args ?? []).filter(arg => arg.startsWith(".") && !arg.startsWith("..")) : [])].filter(Boolean);
     for (const entry of required) if (!entry.includes("{platform}") && !entry.includes("{arch}") && !entry.includes("{exe}") && !existsSync(resolve(output, entry))) throw new Error("App backend resource is missing from output; include it in files: " + entry);
   }
-  writeFileSync(join(output, "app.json"), JSON.stringify(manifest, null, 2) + "\n");
-  prepareDisplayCatalog(output, manifest);
-  if (entries.size || Object.keys(packageJson).length) writeFileSync(join(output, "package.json"), JSON.stringify({ ...packageJson,
-    ...(entries.size ? { type: "module" } : {}) }, null, 2) + "\n");
-  if (existsSync(join(source, "package-lock.json"))) copyFileSync(join(source, "package-lock.json"), join(output, "package-lock.json"));
-  if (withDependencies) copyDependencies(source, output, packageJson);
-  return output;
+  if (installLocal) runtime.copyDependencies();
+  if (delivery) {
+    const { coverage } = await delivery.inspect(output);
+    if (coverage.missing.length) {
+      await runtime.seedArchives(coverage);
+      await delivery.complete(output, coverage);
+      await delivery.inspect(output, true);
+    }
+  }
   } finally { rmSync(uiStage, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
-}
-
-function findPackage(owner, name) {
-  const require = createRequire(join(owner, "package.json"));
-  // Package lookup must also work for import-only exports, without evaluating code.
-  for (const modules of require.resolve.paths(name) ?? []) {
-    const candidate = join(modules, name, "package.json");
-    if (existsSync(candidate)) {
-      const directory = realpathSync(dirname(candidate));
-      return { directory, manifest: JSON.parse(readFileSync(candidate, "utf8")) };
-    }
-  }
-  let file;
-  try { file = require.resolve(name + "/package.json"); }
-  catch { file = require.resolve(name); }
-  let directory = dirname(realpathSync(file));
-  for (;;) {
-    const candidate = join(directory, "package.json");
-    if (existsSync(candidate)) {
-      const manifest = JSON.parse(readFileSync(candidate, "utf8"));
-      if (manifest.name === name) return { directory, manifest };
-    }
-    const parent = dirname(directory);
-    if (parent === directory) throw new Error("Cannot resolve dependency " + name);
-    directory = parent;
-  }
-}
-
-function copyDependencies(source, output, manifest) {
-  const rootPackages = new Map();
-  const copied = new Set();
-  function visit(ownerSource, ownerOutput, metadata, ancestors = new Map()) {
-    const names = new Set([...Object.keys(metadata.dependencies ?? {}), ...Object.keys(metadata.optionalDependencies ?? {}), ...Object.keys(metadata.peerDependencies ?? {})]);
-    const children = [];
-    const visible = new Map(ancestors);
-    for (const name of names) {
-      let dependency;
-      try { dependency = findPackage(ownerSource, name); }
-      catch (error) {
-        if (Object.hasOwn(metadata.optionalDependencies ?? {}, name) || metadata.peerDependenciesMeta?.[name]?.optional) continue;
-        throw error;
-      }
-      const { directory } = dependency;
-      if (ancestors.get(name)?.source === directory) continue;
-      const hoisted = rootPackages.get(name);
-      if (!ancestors.has(name) && hoisted?.source === directory) continue;
-      const destination = !hoisted ? join(output, "node_modules", name) : join(ownerOutput, "node_modules", name);
-      const placement = { source: directory, destination };
-      if (!hoisted) rootPackages.set(name, placement);
-      // Plan all siblings before descending so nearest-version shadowing is preserved.
-      if (destination.startsWith(join(ownerOutput, "node_modules") + sep)) visible.set(name, placement);
-      children.push({ ...dependency, destination });
-    }
-    for (const { directory, manifest: child, destination } of children) {
-      if (copied.has(destination)) continue;
-      cpSync(directory, destination, { recursive: true, dereference: true,
-        filter: path => !["node_modules", ".git"].includes(basename(path)) });
-      copied.add(destination);
-      visit(directory, destination, child, visible);
-    }
-  }
-  visit(source, output, manifest);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [source, output, ...flags] = process.argv.slice(2);
-  if (!source || !output || flags.some(flag => !["--with-dependencies", "--skip-ui-build"].includes(flag))) throw new Error("Usage: node scripts/package-app.mjs <source> <new-output> [--with-dependencies] [--skip-ui-build]");
-  console.log(await packageApp(source, output, { withDependencies: flags.includes("--with-dependencies"), skipUiBuild: flags.includes("--skip-ui-build") }));
+  const targets = flags.filter(flag => flag.startsWith("--target="));
+  if (!source || !output || targets.length > 1 || flags.some(flag => !["--with-dependencies", "--skip-ui-build", ...targets].includes(flag)))
+    throw new Error("Usage: node scripts/package-app.mjs <source> <new-output> [--with-dependencies [--target=linux-x64]] [--skip-ui-build]");
+  console.log(await packageApp(source, output, { withDependencies: flags.includes("--with-dependencies"),
+    target: targets[0]?.slice("--target=".length), skipUiBuild: flags.includes("--skip-ui-build") }));
 }

@@ -90,7 +90,7 @@ async function containerImageFacts() {
       if (os !== 'linux') return undefined;
       const labels = JSON.parse(labelParts.join(' ') || 'null');
       return { architecture: ({ amd64: 'x64', arm64: 'arm64', arm: 'arm', '386': 'ia32', riscv64: 'riscv64' } as Record<string, string>)[architecture!],
-        browser: labels?.[browserImageLabel] === 'true' || (labels?.[browserImageLabel] === undefined && config.image === DEFAULT_SUPERVISOR_IMAGE && labels?.['io.pinory.supervisor'] === '5') };
+        browser: labels?.[browserImageLabel] === 'true' || (labels?.[browserImageLabel] === undefined && config.image === DEFAULT_SUPERVISOR_IMAGE && labels?.['io.pinory.supervisor'] === '6') };
     } catch { return undefined; }
   })();
   const facts = await entry.task;

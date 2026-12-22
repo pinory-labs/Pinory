@@ -1,3 +1,4 @@
+import { currentInterfaceText } from "./interface-messages.ts";
 import { botSourceModelRequired, type BotCard } from "../../shared/bots.ts";
 
 export class BotApiError extends Error {
@@ -25,7 +26,7 @@ export async function botApi<T>(projectId: string, path = "", method = "GET", da
     }),
   });
   const result = await response.json();
-  if (!response.ok) throw new BotApiError(result.error ?? "连接 Bot 失败", result.code);
+  if (!response.ok) throw new BotApiError(result.error ?? currentInterfaceText()("botConnectionFailed"), result.code);
   return result as T;
 }
 export const botTargetPath = (bot: BotCard) => bot.kind === "external"

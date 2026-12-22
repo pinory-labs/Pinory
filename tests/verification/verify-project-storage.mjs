@@ -82,8 +82,7 @@ try {
   await row.getByRole("button",{name:"清除数据",exact:true}).click(); await row.getByRole("button",{name:"取消",exact:true}).click();
   await stat(join(data,"data"));
   await row.getByRole("button",{name:"清理依赖",exact:true}).click(); await row.getByRole("button",{name:"确认清理",exact:true}).click();
-  await panel.getByText(saved.breakdown.volumeUnavailable
-    ? /storage-demo · 已清理本机目录中的依赖/ : "storage-demo · 已完成清理").waitFor();
+  await panel.getByText("storage-demo · 已完成清理").waitFor();
   await assert.rejects(stat(deps),{code:"ENOENT"}); await stat(join(data,"data"));
   await row.getByRole("button",{name:"清除数据",exact:true}).click(); await row.getByRole("button",{name:"确认清理",exact:true}).click();
   await row.getByRole("button",{name:"清除数据",exact:true}).waitFor({state:"detached"});
@@ -114,20 +113,20 @@ try {
   await nav.getByRole("button", { name: "项目存储", exact: true }).click();
   await panel.locator(".storage-unknown").waitFor();
   const body = page.locator(".storage-settings-dialog > .settings-page-body");
-  const header = page.locator(".storage-settings-dialog .settings-page-header");
+  const settings = page.locator(".storage-settings-dialog");
   const screenshots = process.env.PINORY_STORAGE_SCREENSHOTS;
   if (screenshots) await mkdir(screenshots, { recursive: true });
   for (const view of [viewport, { width: 1024, height: 650 }]) {
     await page.setViewportSize(view);
     await body.evaluate(el => el.scrollTop = 0);
-    const before = await header.boundingBox();
+    const before = await settings.boundingBox();
     const metrics = await body.evaluate(el => [el.clientHeight, el.scrollHeight, el.clientWidth, el.scrollWidth, getComputedStyle(el).overflowY]);
     assert.equal(metrics[4], "auto"); assert.ok(metrics[0] > 0 && metrics[1] > metrics[0]);
     assert.equal(metrics[2], metrics[3], "no horizontal overflow");
     if (screenshots) await page.screenshot({path: resolve(screenshots, `project-storage-${view.width}.png`)});
     await body.hover(); await page.mouse.wheel(0, 4000);
     await page.waitForFunction(el => el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 2, await body.elementHandle());
-    assert.ok(Math.abs((await header.boundingBox()).y - before.y) < 1);
+    assert.ok(Math.abs((await settings.boundingBox()).y - before.y) < 1);
     const last = panel.locator(".storage-unknown summary");
     await last.focus(); await last.press("Enter");
     await panel.getByText(".pi/undefined.json", {exact:true}).waitFor();

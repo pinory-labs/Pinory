@@ -1,0 +1,15 @@
+{
+  "name": "My Desk",
+  "applications": "Apps",
+  "auxiliary": "Tools",
+  "close": "Close",
+  "conversations": "Chat",
+  "directory": "Projects",
+  "hide-right-panel": "Hide tools",
+  "open-settings-nav": "Open settings navigation",
+  "project-conversations": "Projects and conversations",
+  "scrollable-pins": "Pinned and running apps",
+  "settings": "Settings",
+  "show-right-panel": "Show tools",
+  "web-app-navigation": "Workspace"
+}

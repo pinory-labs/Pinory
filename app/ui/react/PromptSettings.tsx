@@ -50,7 +50,7 @@ export function PromptSettings({ controller, busy, canEditGlobal, onReload }: {
             <p className="prompt-file-info">{text("fileLocationPrefix")}<code>{activeFile.path}</code></p>
           </div>}
         </div>)}</div>
-        {state.feedback && !controller.dirty && <p className="prompt-feedback" role="status">{state.feedback}</p>}
+        {state.feedback && !controller.dirty && <p className="prompt-feedback" role="status">{text(state.feedback)}</p>}
       </>}
   </section>;
 }

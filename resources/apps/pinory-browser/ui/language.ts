@@ -1,6 +1,5 @@
 import { createAppLanguage } from "../../../extension-runtime/react-localization";
-import source from "../pinory-locales/zh-CN.json";
-import english from "../pinory-locales/en.json";
+import { catalogs } from "./locale-index.ts";
 
-export const language = createAppLanguage(source, [english]);
+export const language = createAppLanguage(catalogs);
 export const { text } = language;

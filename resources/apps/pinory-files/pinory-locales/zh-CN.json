@@ -1,6 +1,6 @@
 {
   "language": "zh-CN",
-  "sourceVersion": "1",
+  "sourceVersion": "2",
   "display": {
     "name": "文件",
     "description": "浏览、预览、编辑和管理项目文件。",
@@ -16,6 +16,13 @@
     }
   },
   "messages": {
+    "previewDocxTooLarge": "文档超过 10 MB 预览上限。",
+    "previewFailed": "无法预览此文件，请重新打开。",
+    "previewForward": "前进",
+    "previewPageFailed": "无法打开此页。",
+    "previewToggleActualSize": "切换原始大小",
+    "previewTruncated": "仅显示文件前 256 KB。",
+    "previewUnsupportedType": "此文件类型无法在此预览。",
     "absolutePathCopied": "已复制绝对路径。",
     "accept": "接收",
     "accepted": "已接收",

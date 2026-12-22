@@ -11,10 +11,13 @@ function SettingsUnavailable({ close }: { close: () => void }) {
   </section>;
 }
 
-export class SettingsErrorBoundary extends Component<{ children: ReactNode; close: () => void }, { failed: boolean }> {
+export class SettingsErrorBoundary extends Component<{ children: ReactNode; close: () => void; resetKey?: string | null }, { failed: boolean; resetKey?: string | null }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   componentDidCatch(cause: unknown) { console.error("设置页打开失败", cause); }
+  componentDidUpdate(previous: Readonly<SettingsErrorBoundary["props"]>) {
+    if (previous.resetKey !== this.props.resetKey && this.state.failed) this.setState({ failed: false, resetKey: this.props.resetKey });
+  }
   render() {
     if (!this.state.failed) return this.props.children;
     return <SettingsUnavailable close={this.props.close} />;

@@ -81,7 +81,7 @@ try {
       await Promise.all([
         writeFile(join(directory, "plugin.json"), JSON.stringify({
           id, mcp: { servers: { probe: { transport: "streamable-http", protocolVersion: "2026-07-28",
-            entry: "./server.mjs", handler: "serve", toolLoading: "deferred" } } },
+            entry: "./server.mjs", handler: "serve" } } },
         })),
         writeFile(join(directory, "server.mjs"), "throw new Error('unused MCP must not start');"),
         ...Array.from({ length: modules }, (_, index) => writeFile(join(directory, "lib", `module-${index}.mjs`), "export default 42;\n")),

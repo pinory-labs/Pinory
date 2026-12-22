@@ -32,16 +32,16 @@ test("installer planning uses the selected runtime identity and skips native Lin
   const npm = join(directory, "lib/node_modules/npm");
   fs.writeFileSync(join(npm, "package.json"), '{"version":"10.9.4"}');
   fs.writeFileSync(join(npm, "bin/npm-cli.js"), "original");
-  const first = planNodeInstallerCacheMounts(runtimeRoot, environment, "private-linux-volume");
+  const first = planNodeInstallerCacheMounts(runtimeRoot, environment, "linux-image");
   assert.equal(first.length, 1); assert.equal(first[0].target, target);
-  assert.deepEqual(planNodeInstallerCacheMounts(runtimeRoot, environment, "private-linux-volume"), first);
+  assert.deepEqual(planNodeInstallerCacheMounts(runtimeRoot, environment, "linux-image"), first);
   assert.deepEqual(planNodeInstallerCacheMounts(runtimeRoot, environment, "extension-data"), []);
-  assert.deepEqual(planNodeInstallerCacheMounts(runtimeRoot, { language: "node" }, "private-linux-volume"), []);
-  assert.deepEqual(planNodeInstallerCacheMounts(runtimeRoot, { ...environment, executable: "custom/node" }, "private-linux-volume"), []);
+  assert.deepEqual(planNodeInstallerCacheMounts(runtimeRoot, { language: "node" }, "linux-image"), []);
+  assert.deepEqual(planNodeInstallerCacheMounts(runtimeRoot, { ...environment, executable: "custom/node" }, "linux-image"), []);
   fs.writeFileSync(join(npm, "bin/npm-cli.js"), "updated trusted npm");
-  assert.notEqual(planNodeInstallerCacheMounts(runtimeRoot, environment, "private-linux-volume")[0].installerCache!.key, first[0].installerCache!.key);
-  assert.deepEqual(planNodeInstallerCacheMounts(runtimeRoot, { language: "python", subprocesses: { node: environment } }, "private-linux-volume"),
-    planNodeInstallerCacheMounts(runtimeRoot, environment, "private-linux-volume"));
+  assert.notEqual(planNodeInstallerCacheMounts(runtimeRoot, environment, "linux-image")[0].installerCache!.key, first[0].installerCache!.key);
+  assert.deepEqual(planNodeInstallerCacheMounts(runtimeRoot, { language: "python", subprocesses: { node: environment } }, "linux-image"),
+    planNodeInstallerCacheMounts(runtimeRoot, environment, "linux-image"));
 });
 
 test("extensions reuse one persistent installer without rescanning or rewriting the source", async t => {

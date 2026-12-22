@@ -8,7 +8,8 @@ import type { BotRetainedTree } from '../../bots/workspace-contract.ts';
 import { botDiskKey, validBotRetainedKeys, botOutputRoot, botOutputMountBytes, botRetainedTreeNames, botRetainedTrees,
   botWorkspaceStagingTarget } from '../../bots/storage-paths.ts';
 import { ExecutionPathMapper } from '../../../../resources/extension-runtime/execution-paths.mjs';
-import { extensionDataVolumeRoot, extensionDependencyTargetRoot } from './extension-data-storage.ts';
+import { extensionDependencyTargetRoot } from './extension-data-storage.ts';
+import { dependencyStorage, dependencyImageRelativePath } from './dependency-storage.ts';
 import { ExtensionProgramViews, programViewRevision } from '../../extension-program-views.ts';
 import { managedStorageId, managedStorageLocation, managedStorageRoot } from '../../project-storage-location.ts';
 
@@ -17,7 +18,7 @@ export const botWorkspaceRoot = resolve(hostStateDir, 'bot-execution');
 export { botWorkspaceStagingTarget };
 const programViewsFolder = 'extension-programs';
 export const botProgramViews = new ExtensionProgramViews(join(botWorkspaceRoot, programViewsFolder));
-export const botSourceDependencyVolumeRoot = '/pinory/bot-source-dependencies';
+export const botSourceImageRoot = '/pinory/bot-source-dependencies';
 export const botWorkspaceWorker = '/workspace/.pinory-worker/worker.mjs';
 export const botContainerCpuCores = 2;
 const botReadOnlyTargets = ['/workspace/package/', '/workspace/source/', '/workspace/extension-data/'];
@@ -30,21 +31,15 @@ export type BotWorkspaceSourceMount = {
   readonly botDependencyStore?: BotDependencyStore;
 };
 export type BotRetainedStorage = Readonly<{ root: string; keys: Readonly<Partial<Record<BotRetainedTree, string>>> }>;
-export function isBotVolumeDependencySource(source: string): boolean {
-  return source.startsWith(extensionDataVolumeRoot + '/') &&
-    /^[a-f0-9]{32}\/dependencies(?:\/linux-[a-z0-9]+\/node\/package\/node_modules)?$/.test(source.slice(extensionDataVolumeRoot.length + 1));
-}
 const botPackageTarget = /^\/workspace\/package\/(?:extensions\/extension-\d+|skill-\d+)$/;
-const dependencyIdentity = /^[a-f0-9]{32}$/;
-function botDependencySourceIdentity(source: string, sourceProject: string, node: boolean): string | undefined {
-  const normalized = source.replaceAll("\\", "/");
-  const suffix = `/linux-${process.arch}/node/package/node_modules`;
-  if (node && !normalized.endsWith(suffix)) return;
-  const root = node ? normalized.slice(0, -suffix.length) : normalized;
-  if (isBotVolumeDependencySource(root)) return root.split("/").at(-2);
-  const identity = root.split("/").at(-1)!;
-  const base = resolve(sourceProject, ".pi", "dependencies", identity);
-  if (dependencyIdentity.test(identity) && pathKey(root) === pathKey(base)) return identity;
+export const botDependencyPlatform = `linux-${process.arch}`;
+export function botDependencyResolver(project: string) {
+  let storage: ReturnType<typeof dependencyStorage> | undefined;
+  return (mount: BotWorkspaceSourceMount) => {
+    if (!mount.botDependencyStore && !mount.botNodeDependency) return;
+    storage ??= dependencyStorage(project, 'container');
+    return storage.resolveMount(mount.source, !!mount.botNodeDependency, botDependencyPlatform);
+  };
 }
 export type TaskWorkspace = {
   readonly kind: 'bot';
@@ -71,7 +66,8 @@ export function retainBotProgramViews(mounts: readonly BotWorkspaceSourceMount[]
   return botProgramViews.retain(mounts.flatMap(mount => programViewSource(mount.source)?.revision ?? []));
 }
 export function botContainerSourcePath(source: string, sourceProject: string): string {
-  if (isBotVolumeDependencySource(source)) return botSourceDependencyVolumeRoot + source.slice(extensionDataVolumeRoot.length);
+  const dependency = dependencyImageRelativePath(source);
+  if (dependency) return `${botSourceImageRoot}/${dependency}`;
   const prepared = programViewSource(source);
   if (prepared) return `${botWorkspaceStagingTarget}/${programViewsFolder}/${prepared.entry}`;
   const mapper = new ExecutionPathMapper('mapped', [
@@ -98,8 +94,16 @@ export function assertDetachedWorkspace(context: SandboxStartContext) {
   const id = z.uuid().parse(context.workspace.taskId);
   const sourceProject = resolve(context.workspace.sourceProject);
   const sources = new Map(context.workspace.sourceMounts.map(mount => [mount.target, resolve(mount.source)]));
-  const stores = new Map(context.workspace.sourceMounts.flatMap(mount => mount.botDependencyStore
-    ? [[mount.botDependencyStore.packageRoot, botDependencySourceIdentity(mount.source, sourceProject, false)] as const] : []));
+  const dependency = botDependencyResolver(sourceProject);
+  const stores = new Map<string, string>();
+  for (const mount of context.workspace.sourceMounts) {
+    if (!mount.botDependencyStore) continue;
+    const store = dependency(mount);
+    if (!store || mount.botNodeDependency || mount.target !== `${extensionDependencyTargetRoot}/${store.identity}` ||
+      !botPackageTarget.test(mount.botDependencyStore.packageRoot) || mount.botDependencyStore.platform !== botDependencyPlatform)
+      throw new Error('Bot 依赖来源无效');
+    stores.set(mount.botDependencyStore.packageRoot, store.identity);
+  }
   const storage = context.workspace.retainedStorage;
   const managedId = managedStorageId(sourceProject);
   const storageMatchesProject = !storage || (managedId
@@ -111,19 +115,15 @@ export function assertDetachedWorkspace(context: SandboxStartContext) {
       (storage && (!isAbsolute(storage.root) || /[,\r\n\0]/.test(storage.root)
         || !storageMatchesProject || !validBotRetainedKeys(storage.keys, botRetainedTreeNames, botDiskKey))) ||
       sources.size !== context.workspace.sourceMounts.length ||
-      context.workspace.sourceMounts.some(mount => !(mount.botDependencyStore
-        ? mount.target === `${extensionDependencyTargetRoot}/${botDependencySourceIdentity(mount.source, sourceProject, false)}`
-          && dependencyIdentity.test(mount.target.split("/").at(-1)!)
-          && botPackageTarget.test(mount.botDependencyStore.packageRoot)
-          && mount.botDependencyStore.platform === `linux-${process.arch}` && !mount.botNodeDependency
-        : botReadOnlyTargets.some(root => mount.target.startsWith(root)))
+      context.workspace.sourceMounts.some(mount => !mount.botDependencyStore && !botReadOnlyTargets.some(root => mount.target.startsWith(root))
         || mount.target.split('/').some(part => part === '.' || part === '..' || part.includes('\0'))
         || mount.target.endsWith('/')
         || /[\r\n\0]/.test(mount.target)
-        || isBotVolumeDependencySource(mount.source) && !mount.botNodeDependency && !mount.botDependencyStore
-        || mount.botNodeDependency && (!botDependencySourceIdentity(mount.source, sourceProject, true) ||
+        || dependencyImageRelativePath(mount.source) && !mount.botNodeDependency && !mount.botDependencyStore
+        || mount.botNodeDependency && (
           !mount.target.endsWith("/node_modules") || !botPackageTarget.test(mount.target.slice(0, -"/node_modules".length))
-          || stores.get(mount.target.slice(0, -"/node_modules".length)) !== botDependencySourceIdentity(mount.source, sourceProject, true)
+          || !stores.has(mount.target.slice(0, -"/node_modules".length))
+          || stores.get(mount.target.slice(0, -"/node_modules".length)) !== dependency(mount)?.identity
           || !mount.botNodeDependency.locks.length || mount.botNodeDependency.locks.length > 16
           || mount.botNodeDependency.locks.some(lock => !/^[a-f0-9]{24}$/.test(lock.hash)
             || !lock.name || lock.name.length > 512 || lock.name.split("/").some(part => !part || part === "." || part === ".." || /[\\\0\r\n]/.test(part)))

@@ -4,6 +4,7 @@ export type ModelConfigChange = { runtimeProviders: string[]; metadataProviders:
 const fingerprint = (value: unknown) => JSON.stringify(value);
 function runtimeFields(provider: UiModelConfigProvider) {
   return { profile: provider.profile, baseUrl: provider.baseUrl, api: provider.api, apiKey: provider.apiKey, authHeader: provider.authHeader,
+    credentialSource: provider.credentialSource, connectionUnavailable: provider.connectionUnavailable,
     developerRoleMode: provider.developerRoleMode, modelOverrides: provider.modelOverrides, models: provider.models.map(model => ({
       id: model.id, api: model.api, baseUrl: model.baseUrl, reasoning: model.reasoning, reasoningMode: model.reasoningMode, visionMode: model.visionMode,
       input: model.input, contextWindow: model.contextWindow ?? model.catalog?.contextWindow, maxTokens: model.maxTokens ?? model.catalog?.maxTokens,

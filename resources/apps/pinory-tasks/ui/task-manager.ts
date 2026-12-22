@@ -1,5 +1,5 @@
 import { language, text } from "./language.ts";
-import { observable } from "mobx";
+import { observable, runInAction } from "mobx";
 import { defaultBotTaskMaximum } from "../../../extension-runtime/bot-task-contract.ts";
 import type { createTaskTargets } from "./task-targets";
 import type {
@@ -618,38 +618,32 @@ export function createTaskManager(options: {
       ui.loopRunMutationId
     )
       return;
-    ui.isLoadingPlan = true;
-    if (!loadOptions.silent) ui.planError = "";
     const operation = beginOperation("load");
+    runInAction(() => {
+      ui.isLoadingPlan = true;
+      if (!loadOptions.silent) ui.planError = "";
+    });
     try {
       const data = await options.callApi<TasksConfig>({
         action: "read-config",
       });
       if (!operation.current()) return;
-      ui.tasksConfig = data;
-      ui.projectLoadError = "";
-      if (
-        !loadOptions.silent ||
-        !ui.savedForm ||
-        JSON.stringify(ui.planForm) === ui.savedForm
-      ) {
-        ui.planForm = createPlanForm(data);
-        ui.savedForm = JSON.stringify(ui.planForm);
-      }
-      if (
-        ui.selectedPlanTaskId === "heartbeat" &&
-        !data.tasks.some((task) => task.id === ui.selectedPlanTaskId)
-      ) {
-        ui.selectedPlanTaskId = "heartbeat";
-      }
+      runInAction(() => {
+        ui.tasksConfig = data;
+        ui.projectLoadError = "";
+        if (!loadOptions.silent || !ui.savedForm || JSON.stringify(ui.planForm) === ui.savedForm) {
+          ui.planForm = createPlanForm(data);
+          ui.savedForm = JSON.stringify(ui.planForm);
+        }
+        ui.isLoadingPlan = false;
+      });
     } catch (error) {
       if (!operation.current()) return;
-      if (!loadOptions.silent) ui.tasksConfig = null;
-      ui.projectLoadError = text("projectTasksNotLoaded") + (error instanceof Error ? error.message : String(error));
-    } finally {
-      if (operation.current()) {
+      runInAction(() => {
+        if (!loadOptions.silent) ui.tasksConfig = null;
+        ui.projectLoadError = text("projectTasksNotLoaded") + (error instanceof Error ? error.message : String(error));
         ui.isLoadingPlan = false;
-      }
+      });
     }
   }
   function canMutate() {

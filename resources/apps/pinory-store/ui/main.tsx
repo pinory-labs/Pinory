@@ -44,7 +44,7 @@ function StoreDocument() {
 }
 function Catalog({ context }: { context: AppHostContext }) {
   const { locale, text } = useStoreText();
-  const reasonSeparator = locale === 'zh-CN' ? '；' : '; ';
+  const reasonSeparator = text('reasonSeparator');
   const storageKey = 'market:' + context.project.id + ':' + context.instanceId;
   const [saved] = useState(() => viewPreferences.get(storageKey) ?? {});
   const [discovery, setDiscovery] = useState<MarketSources & { revision: number; updating?: boolean; error?: string }>({ revision: -1, items: [] }), [source, setSource] = useState('');

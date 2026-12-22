@@ -6,7 +6,7 @@ export const supportedApis = new Set([
   "google-generative-ai"
 ]);
 
-export function resolveTemplateConfigValue(value: string): string | undefined {
+export function resolveTemplateConfigValue(value: string, env?: Record<string, string>): string | undefined {
   if (!value) return undefined;
   if (value.startsWith("!")) {
     throw new Error("拉取模型暂不执行命令型 API Key，请填写真实 key 或 $ENV 环境变量。");
@@ -38,7 +38,7 @@ export function resolveTemplateConfigValue(value: string): string | undefined {
       }
       const name = value.slice(dollarIndex + 2, endIndex);
       if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
-        const envValue = process.env[name];
+        const envValue = env?.[name] ?? process.env[name];
         if (!envValue) throw new Error(`环境变量 ${name} 未设置`);
         resolved += envValue;
       } else {
@@ -50,7 +50,7 @@ export function resolveTemplateConfigValue(value: string): string | undefined {
 
     const match = value.slice(dollarIndex + 1).match(/^[A-Za-z_][A-Za-z0-9_]*/);
     if (match) {
-      const envValue = process.env[match[0]];
+      const envValue = env?.[match[0]] ?? process.env[match[0]];
       if (!envValue) throw new Error(`环境变量 ${match[0]} 未设置`);
       resolved += envValue;
       index = dollarIndex + 1 + match[0].length;

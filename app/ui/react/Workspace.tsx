@@ -4,116 +4,99 @@ import {createPortal} from 'react-dom';
 import {HostApprovalDialog, ApprovalReminder} from './HostApprovalDialog';
 import {clsx as cx} from 'clsx';
 import {workspaceRef} from './workspace-bindings';
-import {ConnectedSecurityApprovalPanel,ConnectedUserInputDialog,ConnectedPlatformCenter,SecretApprovalDialog,RightPanelTabs,StandaloneBottomBar,DialogFrame,AppDetailsDialog,AppShareSheet,ExtensionUninstallDialog,ComposerPopover} from './workspace-components';
+import {ConnectedSecurityApprovalPanel,ConnectedUserInputDialog,ConnectedPlatformCenter,SecretApprovalDialog,RightPanelTabs,DialogFrame,AppDetailsDialog,AppShareSheet,ExtensionUninstallDialog,ComposerPopover} from './workspace-components';
 import {WorkspaceSidebar,type WorkspaceSidebarProps} from './WorkspaceSidebar';
-import {ProjectPicker,type ProjectPickerProps} from './ProjectPicker';
+import type {ProjectPickerProps} from './ProjectPicker';
 import {WorkspaceChat} from './WorkspaceChat';
 import {AuthBrand} from './AuthBrand';
 import {workspaceChatVisible} from '../app/workspace-view';
-import {lazy,Suspense,useCallback,useEffect,useEffectEvent,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {lazy,Suspense,useEffect,useEffectEvent,useLayoutEffect,useMemo,useRef,useState} from 'react';
 const WorkspaceSettings=lazy(()=>import('./WorkspaceSettings').then(module=>({default:module.WorkspaceSettings})));
-import {WorkspaceApps} from './WorkspaceApps';
+import {WorkspaceApps,WorkspaceTabs} from './WorkspaceApps';
+import {WorkspaceFrontend,hasTrustedChrome} from './WorkspaceFrontend';
 import {PreviewFrame,PreviewSlot,PreviewSlots,PreviewSlotContext} from './DocumentPreview';
 import {projectLocationLabel} from '../app/project-location.ts';
-import {defaultExecutionMode} from '../../shared/execution-mode.ts';
+import {defaultExecutionMode,type ExecutionMode} from '../../shared/execution-mode.ts';
 import type {BotCard} from '../../shared/bots';
 import {BotConversation,type BotComposerHandle} from './BotConversation';
 import {useBotDirectory} from './useBotDirectory';
 import {useBotSessions} from './useBotSessions';
 import {builtinWorkspaceThemes,resolveWorkspaceThemeVariant,type WorkspacePreset} from '../../shared/workspace-presentation';
-import {workspaceInteractionActions,workspaceRegionHasBlock,type WorkspaceTheme,type WorkspaceThemePreferences} from '../../../resources/extension-runtime/workspace-theme';
-import {defaultUiTheme} from '../../shared/ui-theme';
+import {type WorkspaceTheme,type WorkspaceThemePreferences} from '../../../resources/extension-runtime/workspace-theme';
+import {fallbackUiColors} from '../../shared/ui-theme';
 import {applyDocumentTheme} from '../app/theme-preference';
 import {SettingsErrorBoundary} from './SettingsErrorBoundary';
-import {readable,resolveWorkspaceAppearance,WorkspaceAppAppearance} from './workspace-appearance';
-import {WorkspaceLayoutNavigation,type WorkspaceNavigationModel,type WorkspaceSelectionRoute} from './WorkspaceLayoutNavigation';
-import {useWorkspaceGrid,WorkspaceCanvasContent,WorkspaceGridContent,WorkspaceGridHeading,WorkspaceSurfaceSlot} from './WorkspaceGrid';
-import {WorkspaceDesktopWindow} from './WorkspaceDesktopWindow';
-import {WorkspaceDesktopStatus,WorkspaceDesktopHome,WorkspaceDesktopDock} from './WorkspaceDesktop';
-import {WorkspaceDesktopAgentRail} from './WorkspaceDesktopAgentRail';
-import {WorkspaceDesktopAuxiliary} from './WorkspaceDesktopAuxiliary';
+import {resolveWorkspaceAppearance,WorkspaceAppAppearance} from './workspace-appearance';
+import type {WorkspaceNavigationModel} from './WorkspaceFrontend';
 import {WorkspaceInspectorLayout} from './WorkspacePanelNavigation';
 import {WorkspaceInspectorContent} from './WorkspaceInspectorContent';
-import {useWorkspaceAuxiliary} from './useWorkspaceAuxiliary';
-import {agentWindowId,auxiliarySurfaceId,settingsWindowId,useWorkspaceSurfaces} from './useWorkspaceSurfaces';
-import {useWorkspaceThemeResources,type LoadWorkspaceResource} from './useWorkspaceThemeResources';
+import {useWorkspaceThemeImage,type LoadWorkspaceResource,type WorkspaceResourceError} from './useWorkspaceThemeResources';
 import {WorkspaceThemeDataProvider} from './useWorkspaceThemeData';
 import {WorkspaceThemeTextProvider} from './workspace-theme-text';
 import {AppArtworkProvider} from './WorkspaceIcon';
 import type {WorkspaceThemeDataTransport} from '../app/workspace-presentation';
-import {agentPickerEntries,agentPickerKey,botPickerKey,type AgentPickerEntry} from '../app/agent-picker-entries';
+import {BootScreen,StartupError} from './BootScreen';
+import {agentPickerEntries,agentPickerKey,botPickerKey} from '../app/agent-picker-entries';
 import {createClientId} from '../app/client-id';
-import {usePinnedWorkspaceSessions,useWorkspacePersonalLayout,WorkspacePersonalMenu} from './WorkspacePersonalMenu';
-import {changePin} from '../app/workspace-personal-layout';
+import {usePinnedWorkspaceSessions,useWorkspacePersonalLayout} from './WorkspacePersonalMenu';
 import {useUiText} from '../app/interface-messages';
-import './workspace-desktop.css';
-import './workspace-grid.css';
+import {settingsContentView, themeSurfaceOwner} from './workspace-theme-surfaces';
 
-export const Workspace=observer(function Workspace({v,preset='standard',theme=builtinWorkspaceThemes[preset],preferences,loadResource,themeData,onResourceError,onPresented}:
+export const Workspace=observer(function Workspace({v,preset='standard',theme=builtinWorkspaceThemes[preset],preferences,presentationProject,loadResource,themeData,onResourceError,onPresented,onActiveProjectChange}:
   {v:WorkspaceView;preset?:WorkspacePreset;theme?:WorkspaceTheme;preferences?:WorkspaceThemePreferences;loadResource?:LoadWorkspaceResource;
-    themeData?:WorkspaceThemeDataTransport;onResourceError?:(kind:'wallpaper'|'stylesheet'|'program'|'worker')=>void;onPresented?:()=>void}) {
+    themeData?:WorkspaceThemeDataTransport;presentationProject?:string;onResourceError?:(kind:WorkspaceResourceError)=>void;onPresented?:()=>void;
+    onActiveProjectChange?:(projectId:string,mode:ExecutionMode)=>void}) {
 const text=useUiText();
 const surface=useRef<HTMLElement>(null);
-const stage=useRef<HTMLDivElement>(null);
 const isNarrow=v.isMobileLayout;
-const layoutTheme=(isNarrow ? theme.narrow : theme.wide) ? theme : builtinWorkspaceThemes.standard;
+const requestView=useRef<((id:string,action?:"show"|"dismiss")=>void) | undefined>(undefined);
 const variant=useMemo(()=>resolveWorkspaceThemeVariant(theme,isNarrow,preferences),[theme,isNarrow,preferences]);
 const {mode,colors:overrides}=variant;
-const baseColors=defaultUiTheme.colors[mode];
+const baseColors=fallbackUiColors[mode];
 const appearance=useMemo(()=>resolveWorkspaceAppearance(mode,baseColors,overrides),[mode,baseColors,overrides]);
-const desktop=!v.isExclusiveApp&&variant.layout==='desktop';
-const chrome=desktop?variant.composition.chrome:undefined;
-const canvas=desktop?variant.composition.canvas:undefined;
-const agentRail=chrome?.find(node=>node.view==='agents');
-const desktopAgentRail=agentRail?.edge;
-const shortcuts=chrome?.find(node=>node.view==='shortcuts');
-const tasks=chrome?.find(node=>node.view==='tasks');
-const dock=chrome?.find(node=>node.view==='dock');
-const rules=desktop?variant.composition.interactions:undefined;
 const userId=v.authStatus?.user?.userId;
+const presentationReady=v.isExclusiveApp || presentationProject===v.activeProjectId;
+const activeMode=v.activeProject.executionMode ?? defaultExecutionMode;
+useEffect(()=>{
+  if(!v.isExclusiveApp && (v.activeProjectId || v.bootstrapState.status==="ready"))onActiveProjectChange?.(v.activeProjectId,activeMode);
+},[v.activeProjectId,activeMode,v.bootstrapState.status,v.isExclusiveApp,onActiveProjectChange]);
 const workspaceScope=JSON.stringify([userId,v.activeProjectId]);
-const auxiliary=useWorkspaceAuxiliary(`${workspaceScope}:${variant.themeId}:${dock?.edge}`,Boolean(dock));
-const gridState=useWorkspaceGrid(v.isExclusiveApp?undefined:variant.grid,v.authStatus?.user?.userId??'local');
-const grid=!v.isExclusiveApp&&variant.grid?gridState:undefined;
-const showGridSurface=grid?.show;
-const dismissGridSurface=grid?.dismiss;
+const frontendScope=useMemo(()=>({workspaceScope,loadResource}),[workspaceScope,loadResource]);
+const [readyFrontend,setReadyFrontend]=useState<typeof frontendScope>();
+const [failedFrontend,setFailedFrontend]=useState<typeof frontendScope>();
+const [visible,setVisible]=useState<ReadonlySet<string>>(()=>new Set());
+const web=Boolean(!v.isExclusiveApp&&loadResource&&failedFrontend!==frontendScope);
 useLayoutEffect(()=>{
   v.setPresentationMode(mode);
   applyDocumentTheme(mode,appearance.colors);
 },[v,mode,appearance.colors]);
-const {windows,agentOpen,showAgent:raiseAgentWindow,closeAgent:closeAgentWindow,openApp:launchApp,openSettings:launchSettings}=useWorkspaceSurfaces(v,desktop,workspaceScope,auxiliary.docked);
 const previewSlots=useMemo(()=>new PreviewSlots(),[workspaceScope]);
 const previewSelection=v.previews.selection;
 const workspacePreviews=v.previews.tabs.filter(t=>t.placement==="workspace");
 const auxPreview=v.previews.tabs.find(t=>t.id===v.previews.auxiliary);
 const inspectorTabs=[...v.rightExtensionPanels,...v.previews.tabs.filter(t=>t.placement==="auxiliary").map(t=>({key:t.id,label:t.file.name,extensionName:v.apps.find(a=>a.key===t.key)?.label??"",kind:"preview" as const,icon:t.icon}))];
-const companion=!desktop&&!grid&&v.hasWorkspaceContent;
-const openReviewTab=()=>{
-  if(dock){v.selectInspectorTool("review");auxiliary.showTools(true);windows.raise(auxiliarySurfaceId);}
-  else {v.selectRightPanelTab("review");showGridSurface?.("inspector");}
-};
+const tabbed=web&&visible.has("tabs");
+const companion=web?tabbed:v.hasWorkspaceContent;
+const openReviewTab=()=>{v.selectRightPanelTab("review");requestView.current?.("inspector");};
 const closeInspectorTab=(tab:string)=>{
   if(v.previews.tabs.some(item=>item.id===tab)){
     const wasSelected=v.previews.auxiliary===tab;
     v.previews.close(tab);
     if(!wasSelected||v.previews.auxiliary)return;
   }else if(tab==="review"){
-    const wasSelected=inspectorTab==="review"&&!auxPreview&&(!dock||!chatInAuxiliary);
+    const wasSelected=inspectorTab==="review"&&!auxPreview;
     v.dismissReviewTab();
     if(!wasSelected)return;
   }else return;
-  if(dock&&auxiliary.docked&&agentOpen){auxiliary.revealChat();windows.raise(auxiliarySurfaceId);return;}
   if(companion){v.selectRightPanelTab("chat");return;}
   const nextPreview=v.previews.tabs.find(item=>item.placement==="auxiliary");
   if(nextPreview){v.previews.focus(nextPreview.id);return;}
   if(tab!=="review"&&reviewOpened){openReviewTab();return;}
   const nextExtension=v.rightExtensionPanels[0]?.key;
   if(nextExtension){
-    if(dock){v.selectInspectorTool(nextExtension);auxiliary.showTools(true);windows.raise(auxiliarySurfaceId);}
-    else v.selectRightPanelTab(nextExtension);
+    v.selectRightPanelTab(nextExtension);
     return;
   }
-  if(dock){auxiliary.hide();return;}
   v.closeRightPanel();
 };
 const selectInspectorTab=(tab:string)=>{
@@ -121,128 +104,64 @@ const selectInspectorTab=(tab:string)=>{
   if(v.previews.tabs.some(t=>t.id===tab)){v.previews.focus(tab);return;}
   v.previews.auxiliary="";v.selectRightPanelTab(tab);
 };
-const presentPreview=useEffectEvent(({id,placement}:NonNullable<typeof previewSelection>)=>{
-  if(placement==="auxiliary"){
-    if(desktop&&!dock){v.previews.move(id,"workspace");return;}
-    if(dock){auxiliary.showTools(true);windows.raise(auxiliarySurfaceId);}
-    else {v.selectRightPanelTab("");showGridSurface?.("inspector");}
-  }else{
-    if(desktop){
-      const mayDock=workspaceInteractionActions(rules,"window.drop").includes("view.dock");
-      if(dock&&mayDock&&agentOpen&&!auxiliary.docked){
-        const chat=windows.frame(agentWindowId);
-        if(chat.maximized)chat.maximize();
-        auxiliary.dock();windows.raise(agentWindowId);windows.raise(auxiliarySurfaceId);
-      }
-      windows.raise(id);
-    }
-    else if(grid)showGridSurface?.("applications");
-    else {
-      v.selectRightPanelTab("chat");
-      if(v.isMobileLayout)v.closeRightPanel();
-    }
+const presentPreview=useEffectEvent(({placement}:NonNullable<typeof previewSelection>)=>{
+  if(placement==="auxiliary")v.selectRightPanelTab("");
+  else {
+    // The first workspace preview creates the tab strip. Its old visibility
+    // cannot determine which panel should replace the auxiliary preview.
+    v.selectRightPanelTab("chat");
+    if(v.isMobileLayout)v.closeRightPanel();
   }
+  requestView.current?.(placement==="auxiliary"?"inspector":"applications");
 });
 useLayoutEffect(()=>{
   if(previewSelection && v.previews[previewSelection.placement]===previewSelection.id)presentPreview(previewSelection);
-},[previewSelection,desktop,dock?.edge,showGridSurface]);
-const raiseAuxiliary=()=>windows.raise(auxiliarySurfaceId);
-const auxiliaryLayer=windows.frame(auxiliarySurfaceId).layer;
-const explicitAppLaunch=useRef<{key:string}>(undefined);
-const showAgentWindow=(page?:WorkspaceSelectionRoute,sessionOpened=false)=>{
-  raiseAgentWindow();
-  if(dock&&sessionOpened&&workspaceInteractionActions(rules,'session.opened').includes('view.dock')){
-    if(windows.frame(agentWindowId).maximized)windows.frame(agentWindowId).maximize();
-    auxiliary.dock();raiseAuxiliary();
-  }else if(auxiliary.docked){auxiliary.revealChat();raiseAuxiliary();}
-  if(page!==false)showGridSurface?.('conversation',page);
-};
-const openApp:WorkspaceNavigationModel['openApp']=(app,page)=>{
-  const launch={key:app.key};
-  explicitAppLaunch.current=launch;
-  void launchApp(app).then(opened=>{
-    if(explicitAppLaunch.current!==launch)return;
-    explicitAppLaunch.current=undefined;
-    if(opened&&v.activeAppKey===app.key&&page!==false)showGridSurface?.('applications',page);
-  });
-};
-const openSettings=(page?:Parameters<typeof launchSettings>[0])=>{
-  if(grid&&v.activeSettingsPage&&(!page||v.activeSettingsPage===page)){grid.show('settings');return;}
-  void launchSettings(page);
-};
-const [desktopSidebar,setDesktopSidebar]=useState(true);
-const sidebarOpen=grid?true:desktop?desktopSidebar:v.isSidebarOpen;
-const toggleSidebar=grid?()=>grid.show('directory'):desktop?()=>setDesktopSidebar(open=>!open):v.toggleSidebar;
-const showAgentDirectory=()=>{setDesktopSidebar(true);showAgentWindow();};
-const showInspector=()=>{
-  if(!v.isRightPanelVisible)v.selectRightPanelTab(auxPreview||v.rightPanelTab==="chat"?"":v.rightPanelTab);
-  showGridSurface?.("inspector");
-};
-const inspectorCellVisible=Boolean(grid?.cells.has("inspector"));
-useLayoutEffect(()=>{
-  if(inspectorCellVisible&&!v.isRightPanelVisible)
-    v.selectRightPanelTab(v.previews.auxiliary||v.rightPanelTab==="chat"?"":v.rightPanelTab);
-},[inspectorCellVisible,v]);
-const chatFrame=windows.frame(agentWindowId);
-const settingsFrame=windows.frame(settingsWindowId);
-const chatDockable=desktop&&agentOpen&&!chatFrame.minimized;
-const chatInAuxiliary=auxiliary.docked&&chatDockable&&!auxiliary.toolsSelected;
-const auxiliaryOpen=auxiliary.manual||(auxiliary.docked&&chatDockable);
-const hideAuxiliary=()=>{if(auxiliary.docked)chatFrame.minimize();auxiliary.hide();};
-const toggleAuxiliary=()=>{
-  if(auxiliaryOpen){hideAuxiliary();return;}
-  auxiliary.showTools(true);
-  raiseAuxiliary();
-};
-const dockChat=()=>{
-  if(!dock||!workspaceInteractionActions(rules,'window.drop').includes('view.dock'))return;
-  if(chatFrame.maximized)chatFrame.maximize();
-  auxiliary.dock();raiseAgentWindow();raiseAuxiliary();
-};
-const popChat=()=>{
-  const actions=workspaceInteractionActions(rules,'dock.release',{'manually-opened':auxiliary.manual});
-  if(!actions.includes('view.undock'))return;
-  auxiliary.pop(actions.includes('dock.keep')?'keep':actions.includes('dock.hide')?'hide':'preserve');
-  raiseAgentWindow();
-};
-const closeChat=()=>{if(auxiliary.docked)auxiliary.pop();closeAgentWindow();};
-const immersive=v.isMobileAppImmersive&&!v.activeSettingsPage;
-const chatVisible=desktop?chatDockable&&(!auxiliary.docked||chatInAuxiliary)&&(!windows.frontMaximized||(!auxiliary.docked&&chatFrame.front))
-  :grid?grid.cells.has('conversation')&&!immersive:workspaceChatVisible(v);
-const settingsActive=Boolean(v.activeSettingsPage);
-const settingsPage=v.activeSettingsPage;
-const previousSettingsPage=useRef(settingsPage);
-const activeAppKey=v.activeAppKey;
-const lastAppKey=useRef('');
-useLayoutEffect(()=>{
-  if(settingsPage)showGridSurface?.('settings');
-  else if(previousSettingsPage.current)dismissGridSurface?.('settings');
-  previousSettingsPage.current=settingsPage;
-},[settingsPage,showGridSurface,dismissGridSurface]);
-useLayoutEffect(()=>{
-  if(activeAppKey&&activeAppKey!==lastAppKey.current&&activeAppKey!==explicitAppLaunch.current?.key&&!settingsActive)
-    showGridSurface?.('applications');
-  lastAppKey.current=activeAppKey;
-},[activeAppKey,settingsActive,showGridSurface]);
-const hasSignedInWorkspace=!v.isAuthChecking&&!!v.authStatus&&(!v.authRequired||v.authAuthenticated);
-const useThemeResources=hasSignedInWorkspace&&!v.isExclusiveApp;
-const resources=useWorkspaceThemeResources(useThemeResources?variant.wallpaper:undefined,useThemeResources?variant.stylesheet:undefined,loadResource);
-const wallpaperUrl=resources.wallpaper;
-const styles=useMemo(()=>{
-  if(!resources.styles)return;
-  const vars:Record<`--${string}`,string>={...resources.styles};
-  for(const part of ['titlebar','dock','launcher','navigation','shortcut','agent-rail','cell','card','list','directory','conversation','inspector']) {
-    const background=vars[`--workspace-skin-${part}-background-color`];
-    const ink=`--workspace-skin-${part}-ink` as const;
-    const defaultInk=part==='dock'||part==='shortcut'||part==='agent-rail'?'#ffffff':overrides?.text??baseColors.text;
-    if(background)vars[ink]=readable(vars[ink]??defaultInk,background);
+},[previewSelection]);
+const showAgentWindow=()=>{
+  if(v.isMobileLayout)v.closeSidebarDrawer();
+  if(v.isMobileAppImmersive)v.openImmersiveAppChat();
+  else {
+    if(companion || v.isMobileLayout && v.hasWorkspaceContent)v.selectRightPanelTab("chat");
+    requestView.current?.("conversation");
   }
-  return vars;
-},[baseColors.text,overrides?.text,resources.styles]);
-useEffect(()=>{ if(resources.failed) onResourceError?.(resources.failed); },[resources.failed,onResourceError]);
+};
+const openApp:WorkspaceNavigationModel['openApp']=async app=>{
+  const project=v.activeProjectId;
+  if(!await v.openApp(app)||v.activeProjectId!==project||v.activeAppKey!==app.key)return false;
+  requestView.current?.("applications");
+  return true;
+};
+const openSettings=(page?:Parameters<typeof v.openSettingsPage>[0])=>{void (page?v.openSettingsPage(page):v.openSettings());};
+const sidebarOpen=web?visible.has("directory"):v.isSidebarOpen;
+const toggleSidebar=()=>{v.toggleSidebar();requestView.current?.("directory");};
+const openInspector=()=>{
+  if(auxPreview){v.selectRightPanelTab("");return;}
+  const tool=v.rightExtensionPanels.find(panel=>panel.key===v.rightPanelTab);
+  if(tool){v.selectRightPanelTab(tool.key);return;}
+  if(v.reviewTabOpen){v.selectRightPanelTab("review");return;}
+  const preview=v.previews.tabs.find(tab=>tab.placement==="auxiliary");
+  if(preview){v.previews.focus(preview.id);v.selectRightPanelTab("");return;}
+  v.selectRightPanelTab(v.rightExtensionPanels[0]?.key??"");
+};
+const showInspector=()=>{
+  if(v.isRightPanelVisible)v.closeRightPanel();
+  else openInspector();
+};
+const immersive=v.isMobileAppImmersive&&!v.activeSettingsPage;
+const chatVisible=web?[...visible].some(id=>themeSurfaceOwner(id)==="conversation"):workspaceChatVisible(v);
+const drawerOpen=web&&(visible.has("directory-backdrop")||visible.has("inspector-backdrop"));
+const themedSettings=web&&visible.has(settingsContentView);
+const settingsVisible=web?themedSettings||visible.has("settings"):Boolean(v.activeSettingsPage);
+const hasSignedInWorkspace=!v.isAuthChecking&&!!v.authStatus&&(!v.authRequired||v.authAuthenticated);
+const useThemeResources=presentationReady&&hasSignedInWorkspace&&!v.isExclusiveApp;
+const resources=useWorkspaceThemeImage(useThemeResources?variant.wallpaper:undefined,loadResource);
+const wallpaperUrl=resources.value;
+useEffect(()=>{
+  if(resources.failed!==undefined)onResourceError?.(resources.failed?"wallpaper":"temporary");
+},[resources.failed,onResourceError]);
 useLayoutEffect(()=>{
   const node=surface.current;
-  if(!node||!onPresented||!resources.ready)return;
+  if(!presentationReady||!node||!onPresented||!resources.ready||failedFrontend===frontendScope||web&&readyFrontend!==frontendScope)return;
   let observer: ResizeObserver | undefined;
   const check=()=>{
     const {width,height}=node.getBoundingClientRect();
@@ -253,7 +172,7 @@ useLayoutEffect(()=>{
   };
   if(!check()){ observer=new ResizeObserver(check); observer.observe(node); }
   return ()=>observer?.disconnect();
-},[hasSignedInWorkspace,theme,v.isMobileLayout,onPresented,resources.ready]);
+},[hasSignedInWorkspace,frontendScope,failedFrontend,preferences,presentationReady,v.isMobileLayout,onPresented,resources.ready,web,readyFrontend]);
 const {imageViewer}=v;
 const [botSelection,setBotSelection]=useState<{projectId:string;userId?:string;bot:BotCard;initialSession?:string}>();
 const authenticated=Boolean(!v.isAuthChecking && v.authAuthenticated);
@@ -282,30 +201,33 @@ const pending=v.securitySnapshot.approvals;
 const foreground=pending.filter(({deferred,request})=>!deferred&&request.interactive!==false&&
   (!request.principal.sessionId||request.principal.sessionId===v.activeSessionId)).map(item=>item.id);
 const [review,setReview]=useState<{scope:string;ids:string[];origin:HTMLElement|null}>();
-const [approvalEntry,setApprovalEntry]=useState<HTMLButtonElement|null>(null);
+
 const openApprovals=(origin:HTMLElement|null)=>setReview({scope:workspaceScope,ids:pending.map(item=>item.id),origin});
 const reviewing=review?.scope===workspaceScope&&pending.some(item=>review.ids.includes(item.id));
 const reviewIds=foreground.length?foreground:reviewing?review!.ids:[];
 const showApproval=mayReview&&reviewIds.length>0&&!v.secretApprovalRequest;
-const botSessions=useBotSessions(v.activeProjectId,userId,bot,bot?botSelection?.initialSession:undefined);
+const personal=useWorkspacePersonalLayout(authenticated&&!v.isExclusiveApp?userId:undefined,v.activeProjectId);
+const ownerKey=bot?botPickerKey(bot):agentPickerKey(v.agentWorkspace.activeId);
+const botSessions=useBotSessions(v.activeProjectId,userId,bot,bot?botSelection?.initialSession:undefined,"",
+  (id,title)=>{if(title===undefined)personal.pin(ownerKey,id,false);});
 const focusBotSession=useRef<string>(undefined);
 const botComposer=useRef<BotComposerHandle>(null);
 const composeFromApp=(text:string)=>{
   showAgentWindow();
   if (!bot) { v.composeFromApp(text); return; }
-  if (companion) v.selectRightPanelTab('chat');
   botComposer.current?.append(text);
 };
 const agentSelection=useRef(0);
 const showAgent=()=>{agentSelection.current++;setBotSelection(undefined);};
-const openBot=async (target:BotCard,page?:WorkspaceSelectionRoute,initialSession?:string,sessionOpened=false)=>{
+const openBot=async (target:BotCard, session?:string|null)=>{
   const request=++agentSelection.current, projectId=v.activeProjectId;
-  if (!desktop && !grid && v.activeSettingsPage && !await v.closeSettingsPage()) return false;
+  if (v.activeSettingsPage && !await v.closeSettingsPage()) return false;
   if(request!==agentSelection.current||v.activeProjectId!==projectId||v.authStatus?.user?.userId!==userId)return false;
+  const initialSession=session===null?createClientId():session;
+  if(session===null)focusBotSession.current=initialSession;
   setBotSelection({projectId,userId,bot:target,initialSession});
-  if(!desktop)v.closeSidebarDrawer();
-  showAgentWindow(page,sessionOpened);
-  if(companion)v.selectRightPanelTab('chat');
+  v.closeSidebarDrawer();
+  showAgentWindow();
   return true;
 };
 const [botLinkError, setBotLinkError] = useState("");
@@ -334,139 +256,88 @@ useEffect(() => {
   })();
   return () => controller.abort();
 }, [authenticated, userId, v.activeProjectId, v.agentWorkspace.loading, v.agentWorkspace.activeId, policy.externalBots]);
-const openBotSession=async (id?:string,page?:WorkspaceSelectionRoute)=>{
-  if (!bot || (!desktop && !grid && v.activeSettingsPage && !await v.closeSettingsPage())) return false;
-  if(!desktop)v.closeSidebarDrawer();
-  showAgentWindow(page,true);
-  if(companion)v.selectRightPanelTab('chat');
+const openBotSession=async (id?:string)=>{
+  if (!bot || (v.activeSettingsPage && !await v.closeSettingsPage())) return false;
+  v.closeSidebarDrawer();
+  showAgentWindow();
   if(id) botSessions.select(id);
   else focusBotSession.current=botSessions.create();
   return true;
 };
-const selectDirectorySession=async (entry:AgentPickerEntry, id?:string)=>{
-  if(entry.bot){
-    if(bot&&botPickerKey(entry.bot)===botPickerKey(bot)) return openBotSession(id);
-    const session=entry.bot.invitationPending?undefined:id??createClientId();
-    if(!id)focusBotSession.current=session;
-    return openBot(entry.bot,undefined,session,true);
-  }
-  const request=++agentSelection.current, project=v.activeProjectId, agent=entry.agent.id;
-  const stillSelected=()=>request===agentSelection.current&&v.activeProjectId===project&&
-    v.authStatus?.user?.userId===userId&&v.agentWorkspace.activeId===agent;
-  if(agent!==v.agentWorkspace.activeId) await v.agentWorkspace.select(agent,id??null);
-  else {
-    if(id&&v.activeSessionId!==id) await v.selectSession(id);
-    if(!id) await v.createNewSession();
-  }
-  if(stillSelected()){
-    setBotSelection(undefined);
-    if(id&&v.activeSessionId!==id)return false;
-    showAgentWindow(undefined,true);
-    return true;
-  }
-  return false;
-};
-const personal=useWorkspacePersonalLayout(authenticated&&!v.isExclusiveApp?userId:undefined,v.activeProjectId);
-const screen=v.isMobileLayout?'narrow':'wide';
-const requestedRegions=(v.isExclusiveApp||(!desktop&&!grid&&v.activeSettingsPage)||immersive) ? undefined
-  : variant.regions;
-const hidden=personal.value.hidden[screen];
-const regions=requestedRegions&&{
-  top:hidden.includes('top')?undefined:requestedRegions.top,
-  bottom:hidden.includes('bottom')?undefined:requestedRegions.bottom,
-};
-const ownerKey=bot?botPickerKey(bot):agentPickerKey(v.agentWorkspace.activeId);
 const scopeSessions=bot?botSessions.sessions:v.projectSessionsDirectory;
 const pinnedSessions=usePinnedWorkspaceSessions(personal.value.pins,ownerKey,scopeSessions);
 const currentSession=bot?botSessions.active:v.activeSessionId;
 const sessionPins={pinnedSessions,pinError:personal.error,onTogglePin:personal.available?(id:string,pinned:boolean)=>{
-  personal.update(value=>{
-    const complete=bot?!botSessions.loading&&!botSessions.error&&!botSessions.loadMore
-      : v.agentWorkspace.projectId===v.activeProjectId&&!v.agentWorkspace.loading;
-    if(complete&&value.pins.some(pin=>pin.owner===ownerKey&&pin.session!==id)){
-      const ids=new Set(scopeSessions.map(session=>session.id));
-      value={...value,pins:value.pins.filter(pin=>pin.owner!==ownerKey||ids.has(pin.session))};
-    }
-    return changePin(value,{owner:ownerKey,session:id},pinned);
-  });
+  const complete=bot?!botSessions.loading&&!botSessions.error&&!botSessions.loadMore
+    : v.agentWorkspace.projectId===v.activeProjectId&&!v.agentWorkspace.loading;
+  personal.pin(ownerKey,id,pinned,complete?scopeSessions:undefined);
 }:undefined};
-const bottomNavigation=variant.ui?.panels.bottom;
-const separateNarrowNavigation=v.isMobileLayout&&Boolean(regions?.bottom||grid);
-// An installed Web App needs just one navigation surface. Composed pages
-// and floating workspaces already provide their own navigation entry points.
-const themeOwnsNavigation=Boolean(grid||tasks||separateNarrowNavigation);
-const standaloneNavigation=Boolean(variant.ui&&bottomNavigation&&!themeOwnsNavigation&&
-  hasSignedInWorkspace&&
-  (v.isStandaloneNavigationVisible||bottomNavigation.visibility==='always'&&v.isMobileLayout&&!v.isExclusiveApp));
-const directory=grid?.cells.get('directory');
-const directorySections=v.isExclusiveApp?undefined:directory?.surface==='directory'?directory.sections:variant.composition.directory;
-const showsAgents=desktopAgentRail||workspaceRegionHasBlock(regions?.top,'agents')||workspaceRegionHasBlock(regions?.bottom,'agents')||
-  canvas?.cells.some(cell=>workspaceRegionHasBlock(cell.content,'agents'))||
-  grid?.page?.cells.some(cell=>'content' in cell&&workspaceRegionHasBlock(cell.content,'agents'))||
-  directorySections?.some(section=>'content' in section&&workspaceRegionHasBlock(section.content,'agents'));
-const navigationAgents=showsAgents ? agentPickerEntries(v.agentWorkspace.agents,botDirectory.own,botDirectory.external) : [];
-const selectChatSession=(id:string,page?:WorkspaceSelectionRoute)=>{
-  if(bot) void openBotSession(id,page);
-  else {
-    if(v.activeSessionId===id) { showAgentWindow(page,true);if(companion)v.selectRightPanelTab('chat');return; }
-    const project=v.activeProjectId;
-    void v.selectSession(id).then(()=>{
-      if(v.activeProjectId!==project||v.activeSessionId!==id)return;
-      showAgentWindow(page,true);
-      if(companion)v.selectRightPanelTab('chat');
-    });
+const navigationAgents=web ? agentPickerEntries(v.agentWorkspace.agents,botDirectory.own,botDirectory.external) : [];
+const removeEntry:WorkspaceNavigationModel["removeEntry"]=async entry=>{
+  const projectId=v.activeProjectId;
+  if (entry.bot) {
+    const result=await botDirectory.remove(entry.bot);
+    // A shortcut can be restored with its pins. Only a permanent removal forgets them.
+    if (result.deleted) personal.forget(entry.key);
+    setBotSelection(current=>current && current.projectId===projectId && current.userId===userId &&
+      botPickerKey(current.bot)===entry.key ? undefined : current);
+  } else {
+    const controller=v.agentWorkspace;
+    if (controller.agents.length<=1 || !controller.agents.some(item=>item.id===entry.agent.id)) return false;
+    await controller.remove(entry.agent.id);
+    personal.forget(entry.key);
   }
+  return true;
 };
-const sessionTitle=scopeSessions.find(session=>session.id===currentSession)?.title || text("newConversation");
-const chatName=bot?.name??v.agentWorkspace.active?.name??'Agent';
-const chatTitle=`${chatName} · ${sessionTitle}`;
-const projectId=v.activeProjectId;
-const activity=v.activity;
-const readActivity=useCallback(async ()=>(await activity.read()).filter(row=>row.projectId===projectId),[activity,projectId]);
+const refreshWorkspace=async ()=>{
+  if (!v.canRefreshWorkspace) return false;
+  botDirectory.refresh();
+  if (bot) botSessions.refresh();
+  await v.refreshAll();
+  return true;
+};
 const navigationModel:WorkspaceNavigationModel={
-  projects:v.projects,activeProject:projectId,applications:{pinned:v.pinnedApps,available:v.availableApps,active:v.activeAppKey},readActivity,
-  directoryLabel:desktop?'Agent':text("projectsAndConversations"),sidebarOpen:desktop||grid?undefined:sidebarOpen,
-  toggleSidebar:desktop?showAgentDirectory:toggleSidebar,openApp,
-  showChat:()=>{showAgentWindow();if(companion)v.selectRightPanelTab('chat');},
-  showSettings:()=>openSettings(),showChanges:openReviewTab,goToPage:id=>grid?.go(id),
-  activePage:grid?.page?.id,goBack:grid?.canBack?grid.back:undefined,
+  inspectorAvailable:inspectorTabs.length>0||reviewOpened,openInspector,
+  inspectorTabs,inspectorTab:auxPreview?.id??inspectorTab,reviewOpened,selectInspectorTab,closeInspectorTab,
+  openApprovals:()=>openApprovals(null),openReviewTab,showApproval,
+  personal,botDirectory,botSessions,openBot,showAgent,removeEntry,refreshWorkspace,
+  projects:v.projects,activeProject:v.activeProjectId,applications:{available:v.availableApps},openApp,
+  showChat:showAgentWindow,
+  showSettings:()=>openSettings(),
   agents:navigationAgents,activeAgent:bot?botPickerKey(bot):agentPickerKey(v.agentWorkspace.activeId),
-  openAgent:(entry,page)=>{
-    if(entry.bot) void openBot(entry.bot,page);
+  openAgent:async (entry,session)=>{
+    if(entry.bot) return entry.key===ownerKey && session!==undefined ? openBotSession(session??undefined) : openBot(entry.bot,session);
     else {
       const request=++agentSelection.current,project=v.activeProjectId;
-      void v.agentWorkspace.select(entry.agent.id).then(()=>{
-        if(request===agentSelection.current&&v.activeProjectId===project&&v.authStatus?.user?.userId===userId&&
-          v.agentWorkspace.activeId===entry.agent.id){showAgent();showAgentWindow(page);}
-      });
+      if(v.activeSettingsPage && !await v.closeSettingsPage())return false;
+      if(request!==agentSelection.current||v.activeProjectId!==project||v.authStatus?.user?.userId!==userId)return false;
+      if(entry.agent.id!==v.agentWorkspace.activeId)await v.agentWorkspace.select(entry.agent.id,session);
+      else if(session===null)await v.createNewSession();
+      else if(session && session!==v.activeSessionId && v.projectSessionsDirectory.some(item=>item.id===session))await v.selectSession(session);
+      if(request!==agentSelection.current||v.activeProjectId!==project||v.authStatus?.user?.userId!==userId||
+         v.agentWorkspace.activeId!==entry.agent.id || session && v.activeSessionId!==session)return false;
+      showAgent();showAgentWindow();
+      return true;
     }
   },
-  openProject:(id,page)=>{
-    if(id===v.activeProjectId){if(page!==false)showGridSurface?.('directory',page);return;}
-    void v.selectProject(id).then(()=>{if(v.activeProjectId===id){showAgent();if(page!==false)showGridSurface?.('directory',page);}});
+  openProject:async id=>{
+    if(id===v.activeProjectId)return true;
+    await v.selectProject(id);
+    if(v.activeProjectId!==id)return false;
+    showAgent();
+    return true;
   },
-  openActivity:item=>{void v.openPlatformActivity(item).then(()=>{if(item.target?.sessionId)showAgentWindow();});},
-  sessions:bot?botSessions.sessions:v.visibleSessions,activeSession:currentSession,openSession:selectChatSession,views:variant.ui,
-};
-const navigation=(position:'top'|'bottom')=>{
-  const views=regions?.[position];
-  if(!views)return null;
-  return <WorkspaceLayoutNavigation key={`${variant.themeId}:${v.isMobileLayout}:${position}`}
-    model={navigationModel} position={position} views={views} returnToChat={!desktop&&!grid&&position===(regions?.bottom?'bottom':'top')}/>;
+  sessions:bot?botSessions.sessions:v.visibleSessions,activeSession:currentSession,
 };
 const projectPicker={
-  agentWorkspace:v.agentWorkspace,activeProject:v.activeProject,activeProjectId:v.activeProjectId,activeExecutionMode:v.activeProject.executionMode ?? defaultExecutionMode,
+  agentWorkspace:v.agentWorkspace,activeProject:v.activeProject,activeProjectId:v.activeProjectId,activeExecutionMode:activeMode,
   projects:v.projects,canManageProjects:v.canManageProjects,isProjectMenuOpen:v.isProjectMenuOpen,isCustomProjectOpen:v.isCustomProjectOpen,
   editingProjectId:v.editingProjectId,deletingProjectId:v.deletingProjectId,projectNameDraft:v.projectNameDraft,newProjectName:v.newProjectName,
   customProjectPath:v.customProjectPath,customProjectMode:v.customProjectMode,customProjectError:v.customProjectError,
   isCreatingDefaultProject:v.isCreatingDefaultProject,activeBot:bot,botDirectory,onOpenBot:target=>void openBot(target),onOpenAgent:showAgent,
+  removeEntry,
   onProjectPicker:workspaceRef(v,"projectPicker"),onCustomProjectInput:workspaceRef(v,"customProjectInput"),onToggleMenu:v.toggleProjectMenu,
-  onSelectProject:id=>{
-    if(desktop) {
-      if(id===v.activeProjectId) { if(v.isProjectMenuOpen)v.toggleProjectMenu(); }
-      else void v.selectProject(id).then(()=>{if(v.activeProjectId===id)showAgent();});
-    } else {showAgent();void v.selectProject(id);}
-  },
+  onSelectProject:id=>{showAgent();void v.selectProject(id);},
   onStartRename:v.startRenameProject,onProjectNameDraftChange:value=>{v.projectNameDraft=value;},
   onApplyRename:()=>{void v.applyRenameProject();},onCancelRename:v.cancelRenameProject,
   onStartDelete:v.startDeleteProject,onConfirmDelete:v.confirmDeleteProject,onCancelDelete:v.cancelDeleteProject,
@@ -475,12 +346,11 @@ const projectPicker={
   onApplyCustomProject:()=>{void v.applyCustomProject();},
 } satisfies ProjectPickerProps;
 const sidebarProps={
-open:sidebarOpen, placement:desktop?'agent-window':grid?'embedded':undefined,
-directorySections, views:variant.ui,
-renderNavigation:(views)=><WorkspaceLayoutNavigation model={navigationModel} position="cell" views={views}/>,
-backdropVisible:!desktop&&!grid&&v.isSidebarBackdropVisible,
-mobile:v.isMobileLayout&&!grid,
+open:sidebarOpen,
+backdropVisible:!web&&v.isSidebarBackdropVisible,
+mobile:v.isMobileLayout,
 refreshing:v.isRefreshingAll,
+canRefresh:v.canRefreshWorkspace,
 refreshDone:v.refreshAllDone,
 securityPendingCount:v.securityPendingCount,
 project:projectPicker,
@@ -489,17 +359,22 @@ sessions:bot ? {
   loadMore: botSessions.loadMore, moreLoading: botSessions.moreLoading, onSelect: id=>void openBotSession(id), editing: botSessions.editing,
 } : {
   sessions: v.visibleSessions, ...sessionPins, activeSessionId: v.activeSessionId, collapsedSessionIds: v.collapsedSessionIds,
-  hasSessionChildren: v.hasSessionChildren, onSelect: id=>{if(desktop||grid)selectChatSession(id);else void v.selectSession(id);}, onToggleCollapsed: v.toggleSessionCollapsed,
+  hasSessionChildren: v.hasSessionChildren, onSelect: id=>{
+    const entry=navigationAgents.find(item=>item.key===ownerKey);
+    if(entry)void navigationModel.openAgent(entry,id);
+    else void v.selectSession(id);
+  }, onToggleCollapsed: v.toggleSessionCollapsed,
   editing: { deletingSessionId: v.deletingSessionId, renamingSessionId: v.renamingSessionId, sessionNameDraft: v.sessionNameDraft,
-    onStartRename: v.startRenameSession, onStartDelete: v.startDeleteSession, onConfirmDelete: v.confirmDeleteSession,
+    onStartRename: v.startRenameSession, onStartDelete: v.startDeleteSession,
+    onConfirmDelete: async id=>{if(await v.confirmDeleteSession(id))personal.pin(ownerKey,id,false);},
     onCancelDelete: v.cancelDeleteSession, onSessionNameDraftChange: value=>{v.sessionNameDraft=value;},
     onApplyRename: ()=>void v.applyRenameSession(), onCancelRename: v.cancelRenameSession },
 },
-apps:{ apps: v.isAllAppsOpen ? v.availableApps : v.pinnedApps, pinnedKeys: v.pinnedAppKeys, activeKey: v.activeSettingsPage ? '' : v.activeAppKey, openingKey: v.openingAppKey, view: v.appListView, expanded: v.isAppsExpanded, all: v.isAllAppsOpen, error: v.appCatalogError || v.appPreferencesError || v.appError, catalogError: Boolean(v.appCatalogError), preferencesError: Boolean(v.appPreferencesError) },
+apps:{ apps: v.isAllAppsOpen ? v.availableApps : v.pinnedApps, pinnedKeys: v.pinnedAppKeys, activeKey: settingsVisible ? '' : v.activeAppKey, openingKey: v.openingAppKey, view: v.appListView, expanded: v.isAppsExpanded, all: v.isAllAppsOpen, error: v.appCatalogError || v.appPreferencesError || v.appError, catalogError: Boolean(v.appCatalogError), preferencesError: Boolean(v.appPreferencesError) },
 onBrandSettings:()=>openSettings(),
 onCreateSession:()=>{showAgentWindow();if(bot) void openBotSession();else void v.createNewSession();},
-onRefresh:()=>{if(bot) botSessions.refresh();void v.refreshAll();},
-onCloseSidebar:v.closeSidebarDrawer,
+onRefresh:()=>void refreshWorkspace(),
+onCloseSidebar:()=>{v.closeSidebarDrawer();requestView.current?.("directory","dismiss");},
 onOpenSettings:openSettings,
 onOpenModelManager:()=>{v.openDialog('modelManager');},
 onOpenExtensionManager:()=>{v.openDialog('skillManager');},
@@ -513,8 +388,15 @@ onToggleAppsView:v.toggleAppListView,
 onToggleAllApps:()=>{v.isAllAppsOpen=!v.isAllAppsOpen;v.isAppsExpanded=true;},
 onAppErrorDetails:v.showAppErrorDetails,
 } satisfies WorkspaceSidebarProps;
-return <AppArtworkProvider projectId={v.activeProjectId} apps={v.availableApps}><WorkspaceThemeTextProvider theme={layoutTheme}><div onPointerDownCapture={event => { v.handlePointerDown((event as unknown as PointerEvent)); }}
-className={cx("app-shell",{ dark: v.isDarkMode, 'web-app-mode': standaloneNavigation, 'mobile-app-immersive': !v.activeSettingsPage && v.isMobileAppImmersive, 'exclusive-app-mode': v.isExclusiveApp })}><ConnectedUserInputDialog projectId={v.activeProjectId}
+if(hasSignedInWorkspace && !v.activeProjectId) {
+  if(v.bootstrapState.status==="failed")return <StartupError message={v.bootstrapState.message} retry={()=>void v.loadBootstrap()}
+    returnToWorkspace={!v.isExclusiveApp&&new URLSearchParams(location.search).has("projectId")}/>;
+  if(v.bootstrapState.status==="loading")return <BootScreen />;
+  if(!v.canManageProjects)return <StartupError message={text("noProjects")} retry={()=>void v.loadBootstrap()}/>;
+}
+if(!presentationReady && hasSignedInWorkspace)return <BootScreen />;
+return <AppArtworkProvider projectId={v.activeProjectId} apps={v.availableApps}><WorkspaceThemeTextProvider theme={theme} language={preferences?.language}><div onPointerDownCapture={event => { v.handlePointerDown((event as unknown as PointerEvent)); }}
+className={cx("app-shell",{ dark: v.isDarkMode, 'theme-web-app':web&&isNarrow&&v.isStandaloneNavigationVisible&&!immersive, 'mobile-app-immersive': !v.activeSettingsPage && v.isMobileAppImmersive, 'exclusive-app-mode': v.isExclusiveApp })}><ConnectedUserInputDialog projectId={v.activeProjectId}
 enabled={!v.isAuthChecking && (!v.authRequired || v.authAuthenticated)}
 blocked={Boolean(v.secretApprovalRequest)||showApproval} />
 {botLinkError && <div className="workspace-approval-overlay" role="alert">
@@ -526,7 +408,7 @@ blocked={Boolean(v.secretApprovalRequest)||showApproval} />
     sessions={v.securitySessions} plugins={v.securityPlugins} controller={v.securityQueue} />
   {!foreground.length && <button type="button" className="security-text-button" onClick={()=>setReview(undefined)}>{text("reviewLater")}</button>}</HostApprovalDialog>}
 {mayReview && !showApproval && !v.secretApprovalRequest && v.securityPendingCount>0 &&
-  <ApprovalReminder label={text("pendingApprovalsCount",{count:v.securityPendingCount})} entry={approvalEntry} onOpen={openApprovals} />}
+  <ApprovalReminder label={text("pendingApprovalsCount",{count:v.securityPendingCount})} entry={null} onOpen={openApprovals} />}
 {mayReview && !showApproval && !v.secretApprovalRequest && !v.securityPendingCount && v.securityApprovalNotice &&
   <div className="workspace-approval-overlay"><ConnectedSecurityApprovalPanel pendingOnly controller={v.securityQueue}/></div>}
 {(!v.isAuthChecking && (!v.authRequired || v.authAuthenticated)) ? (<ConnectedPlatformCenter dark={v.isDarkMode} activity={v.activity} />) : (null)}
@@ -585,91 +467,51 @@ className={cx("primary")}>{v.isLoggingIn ? text("processingLabel") : v.authSetup
 </button>
 {!v.authSetup && !managedLogin && <OwnerRecoveryHelp/>}
 </form>
-</section>) : (<WorkspaceThemeDataProvider projectId={v.activeProjectId} transport={!v.isExclusiveApp&&variant.ui?.state?.length ? themeData : undefined}
-  programScope={theme} onProgramError={onResourceError}>
-<PreviewSlotContext.Provider value={previewSlots}><main ref={surface} data-workspace-preset={preset} data-workspace-layout={grid?'grid':desktop?'desktop':'workbench'}
+</section>) : (<WorkspaceThemeDataProvider projectId={v.activeProjectId} themeId={theme.id} transport={web&&theme.frontend.state?.length ? themeData : undefined}>
+<PreviewSlotContext.Provider value={previewSlots}><main ref={surface} data-workspace-preset={preset} data-workspace-layout={web?'frontend':'workbench'}
 data-workspace-density={variant.density} data-workspace-wallpaper={Boolean(wallpaperUrl)||undefined} data-custom-background={Boolean(variant.backgroundColor)||undefined}
-data-workspace-narrow={separateNarrowNavigation?'bottom':'menu'} data-workspace-regions={Boolean(regions?.top||regions?.bottom)||undefined}
-className={cx("workspace",{ 'sidebar-hidden': !grid && !sidebarOpen, 'right-panel-hidden': !grid && !v.isRightPanelVisible, 'app-open': !desktop && !grid && v.hasWorkspacePage, 'app-drawer-mode': companion && !v.activeSettingsPage && v.isAppDrawerMode, 'chat-drawer-open': companion && !v.activeSettingsPage && v.isChatDrawerOpen, 'mobile-app-immersive': immersive })}
-style={{...(!desktop&&!grid ? v.workspaceStyle : {}),...appearance.styles,...styles,
+className={cx("workspace",{ 'sidebar-hidden': !web && !sidebarOpen, 'right-panel-hidden': !web && !v.isRightPanelVisible, 'app-open': !web && v.hasWorkspacePage, 'app-drawer-mode': companion && !v.activeSettingsPage && v.isAppDrawerMode, 'chat-drawer-open': companion && v.isChatDrawerOpen, 'mobile-app-immersive': immersive })}
+style={{...(!web ? v.workspaceStyle : {}),...appearance.styles,
   ...(variant.backgroundColor ? {'--workspace-skin-desktop-background-color':variant.backgroundColor} : {}),
   ...(wallpaperUrl ? {'--workspace-wallpaper':`url("${wallpaperUrl}")`} : variant.hideWallpaper || variant.backgroundColor ? {'--workspace-wallpaper':'none'} : {})}}>
-{variant.ui&&chrome?.some(node=>node.view==='status')&&<WorkspaceDesktopStatus views={variant.ui} project={v.activeProject.name}/>}
-{navigation('top')}
-<div className="workspace-desktop-stage" ref={stage} style={grid?.style} data-theme-layout-scope data-agent-rail={desktopAgentRail} data-dock-edge={dock?.edge}
-  data-front-maximized={desktop&&windows.frontMaximized||undefined}>
-{grid?.page&&!immersive&&<WorkspaceGridHeading page={grid.page}/>}
-{grid?.page&&!immersive&&<WorkspaceGridContent cells={grid.page.cells} scope={grid.page.id} render={cell=>
-  <WorkspaceLayoutNavigation model={navigationModel} position="cell" views={cell.content}/>}/>}
-{shortcuts && variant.ui && <WorkspaceDesktopHome views={variant.ui} shortcuts={shortcuts.items}
-  shortcutLayout={shortcuts.display} avoid={shortcuts.avoid} pinnedApps={v.pinnedApps} openApp={openApp} togglePin={v.togglePinnedApp}
-  openChat={showAgentWindow} openAgent={showAgentDirectory} openSettings={openSettings} />}
-{canvas&&<WorkspaceCanvasContent canvas={canvas} hidden={windows.frontMaximized} render={cell=>
-  <WorkspaceLayoutNavigation model={navigationModel} position="cell" views={cell.content}/>}/>}
-{agentRail&&variant.ui&&<WorkspaceDesktopAgentRail views={variant.ui} key={workspaceScope} side={agentRail.edge} panel={agentRail.panel} rules={rules} entries={navigationModel.agents}
-  project={v.activeProjectId} user={userId} controller={v.agentWorkspace} live={sidebarProps.sessions}
-  active={navigationModel.activeAgent} choose={selectDirectorySession} open={navigationModel.openAgent}
-  picker={<ProjectPicker desktop={variant.ui} {...projectPicker}/>} pickerOpen={v.isProjectMenuOpen} syncBotEdit={botSessions.syncEdit}/>}
-<WorkspaceSurfaceSlot grid={grid} name="directory">{!desktop && <WorkspaceSidebar {...sidebarProps}/>}</WorkspaceSurfaceSlot>
-{(!desktop && !grid && v.isSidebarVisible && !v.isMobileLayout) ? (<div role="separator"
-aria-label={text("resizeLeftSidebar")}
-onPointerDown={event => { event.stopPropagation();v.startColumnResize('sidebar', (event as unknown as PointerEvent)); }}
-className={cx("column-resizer sidebar-resizer")} />) : (null)}
-{dock && <WorkspaceDesktopAuxiliary stage={stage} views={variant.ui} edge={dock.edge} resizable={dock.resizable}
-  visible={auxiliaryOpen} layer={auxiliaryLayer} title={auxiliary.docked&&chatDockable?chatTitle:text("auxiliary")}
-  docked={auxiliary.docked&&chatDockable} activeTab={chatInAuxiliary?'chat':auxPreview?.id??inspectorTab}
-  panels={inspectorTabs} showReview={reviewOpened} closeTab={closeInspectorTab}
-  raise={raiseAuxiliary} hide={hideAuxiliary} pop={popChat} select={tab=>{
-    if(v.previews.tabs.some(t=>t.id===tab)){v.previews.focus(tab);return;}
-    v.previews.auxiliary="";
-    if(tab==='chat'){auxiliary.revealChat();showAgentWindow();return;}
-    if(tab==='review'){openReviewTab();return;}
-    v.selectInspectorTool(tab);auxiliary.showTools();
-  }}>
-  {auxiliaryOpen&&!chatInAuxiliary&&(auxPreview?<PreviewSlot model={v.previews} tab={auxPreview} showClose={false}/>:<WorkspaceInspectorContent v={v} visible activeTab={inspectorTab}/>)}
-</WorkspaceDesktopAuxiliary>}
-<WorkspaceSurfaceSlot grid={grid} name="conversation">
-<WorkspaceDesktopWindow stage={stage} frame={desktop?chatFrame:undefined} hidden={!agentOpen||(auxiliary.docked&&!chatInAuxiliary)}
-  views={variant.ui} title={text("chat")} subtitle={chatTitle} kind="agent" focus={showAgentWindow} close={closeChat}
-  dockLayer={auxiliary.docked?auxiliaryLayer+1:undefined} dockEdge={dock?.edge} onDock={dock?dockChat:undefined}>
-<div className="workspace-agent-surface" data-session-rail={desktop&&!desktopAgentRail&&!auxiliary.docked&&sidebarOpen||undefined}>
-{desktop && !desktopAgentRail && !auxiliary.docked && agentOpen && <WorkspaceSidebar {...sidebarProps}/>}
-<div className="workspace-agent-conversation">
-<WorkspaceChat v={v} views={variant.ui} companionTabs={companionTabs} covered={Boolean(bot)} desktop={desktop?{sidebarOpen,
-  toggleSidebar:desktopAgentRail||auxiliary.docked?undefined:toggleSidebar}:undefined} onOpenReview={openReviewTab}
-  composed={grid?{directoryVisible:grid.cells.has('directory'),showDirectory:toggleSidebar,showInspector}:undefined}/>
-{bot && <BotConversation key={`${v.activeProjectId}:${userId}:${bot.kind}:${bot.id}`} ref={botComposer} projectId={v.activeProjectId} bot={bot} userId={userId} views={variant.ui}
+<div className="workspace-desktop-stage">
+{web&&presentationReady&&loadResource&&<WorkspaceFrontend key={JSON.stringify([workspaceScope,theme.id])} dispatch={requestView} v={v} navigation={navigationModel}
+  load={loadResource} theme={theme} preferences={preferences} colors={appearance.colors}
+  visible={setVisible} ready={()=>setReadyFrontend(frontendScope)} fail={transient=>{setFailedFrontend(frontendScope);onResourceError?.(transient?"temporary":"program");}}/>}
+<div className="workspace-surface-slot" data-surface="directory"><WorkspaceSidebar {...sidebarProps}/></div>
+{web&&<><button type="button" data-surface="directory-backdrop" className="workspace-surface-slot workspace-drawer-backdrop"
+  aria-label={text("hideSidebar")} onClick={()=>{if(v.isSidebarOpen)v.toggleSidebar();}}/>
+<button type="button" data-surface="inspector-backdrop" className="workspace-surface-slot workspace-drawer-backdrop"
+  aria-label={text("hideRightSidebar")} onClick={v.closeRightPanel}/></>}
+<div className="workspace-surface-slot" data-surface="conversation" inert={drawerOpen && !v.isChatDrawerOpen}>
+<WorkspaceChat v={v} companionTabs={companionTabs} covered={Boolean(bot)} onOpenReview={openReviewTab}
+  composed={web?{directoryVisible:v.isSidebarOpen,showDirectory:toggleSidebar,showInspector,customTools:visible.has("conversation-editor")}:undefined}/>
+{bot && <BotConversation key={`${v.activeProjectId}:${userId}:${bot.kind}:${bot.id}`} ref={botComposer} projectId={v.activeProjectId} bot={bot} userId={userId}
   conversationId={botSessions.active} focusDraft={Boolean(botSessions.active && focusBotSession.current===botSessions.active)}
   onSent={botSessions.refresh} onSaveProfile={patch=>botDirectory.updateProfile(bot,patch)} refreshBot={botDirectory.refresh}
   editSource={target=>void v.openSettingsPage('agent',target)}
   close={showAgent} onAccept={()=>botDirectory.accepted(bot)} hosted={policy.hostedBots} hostingStatus={policy.botHostingStatus}
   visible={chatVisible}
-   drawer={companion && v.isAppDrawerMode} sidebarTitle={text(grid?"projectAndConversations":desktop?(sidebarOpen?"hideConversations":"showConversations"):v.sidebarToggleLabelKey)} toggleSidebar={desktopAgentRail||auxiliary.docked?undefined:toggleSidebar}
+  drawer={!web && companion && v.isAppDrawerMode} sidebarTitle={text(web?"projectAndConversations":v.sidebarToggleLabelKey)} toggleSidebar={toggleSidebar}
   mobile={v.isMobilePlatform} speechInputAvailable={v.speechInputAvailable} configureVoice={v.openVoiceModelSettings}
   appTabs={companionTabs}/>}
- </div>
- </div>
- </WorkspaceDesktopWindow>
- </WorkspaceSurfaceSlot>
- <WorkspaceSurfaceSlot grid={grid} name="settings">
- {v.activeSettingsPage && <WorkspaceDesktopWindow stage={stage} frame={desktop?settingsFrame:undefined}
-   views={variant.ui} title={text("settings")} subtitle={v.activeProject.name} kind="settings"
-   focus={()=>windows.raise(settingsWindowId)} close={()=>void v.closeSettingsPage()} closeLabel={text("close")} closeDisabled={Boolean(v.settingsPageBusy)}>
- <SettingsErrorBoundary key={v.activeSettingsPage} close={()=>void v.closeSettingsPage()}>
+</div>
+{web && <div className="workspace-surface-slot" data-surface="tabs">
+  {tabbed && <WorkspaceTabs v={v} selected={settingsVisible?"settings":"applications"} show={id=>requestView.current?.(id)}/>}
+</div>}
+<div className="workspace-surface-slot" data-surface="settings" inert={drawerOpen}>
+{v.activeSettingsPage &&
+ <SettingsErrorBoundary resetKey={v.activeSettingsPage} close={()=>void v.closeSettingsPage()}>
   <Suspense fallback={<section className="settings-page" role="status">{text("openingSettings")}</section>}>
-     <WorkspaceSettings v={v} inWindow={desktop} composed={Boolean(grid)} views={variant.ui} personalLayout={<WorkspacePersonalMenu model={personal} variant={screen} regions={requestedRegions}/>}/>
+     <WorkspaceSettings v={v} composed={web} customNavigation={themedSettings} inWindow={web&&!isNarrow&&hasTrustedChrome(theme)}/>
   </Suspense>
- </SettingsErrorBoundary></WorkspaceDesktopWindow>}
- {!v.activeSettingsPage && grid?.cells.has('settings') && <div className="workspace-grid-empty"><button type="button" onClick={()=>openSettings()}>{text("openSettings")}</button></div>}
- </WorkspaceSurfaceSlot>
-<WorkspaceSurfaceSlot grid={grid} name="applications">
-{(v.activeAppTab||workspacePreviews.length>0) ? (<WorkspaceAppAppearance.Provider value={appearance.app}><WorkspaceApps v={v} views={variant.ui} onCompose={composeFromApp}
-   desktop={desktop?{stage,windows,showChat:showAgentWindow,views:variant.ui}:undefined}
-   composedVisible={grid?grid.cells.has('applications'):undefined}
-   onShowChat={grid?()=>showAgentWindow():undefined} onShowDirectory={grid?toggleSidebar:undefined}
-   onShowInspector={grid?showInspector:undefined}/></WorkspaceAppAppearance.Provider>) : (null)}
-{!v.activeAppTab && !workspacePreviews.length && grid?.cells.has('applications') && <div className="workspace-grid-empty"><p>{text("noOpenApps")}</p><button type="button" onClick={toggleSidebar}>{text("openAppDirectory")}</button></div>}
-</WorkspaceSurfaceSlot>
+ </SettingsErrorBoundary>}
+</div>
+<div className="workspace-surface-slot" data-surface="applications" inert={drawerOpen}>
+{(v.activeAppTab||workspacePreviews.length>0) && <WorkspaceAppAppearance.Provider value={appearance.app}><WorkspaceApps v={v} onCompose={composeFromApp} frontend={web} visible={visible}
+   onShowChat={web?showAgentWindow:undefined} onShowDirectory={web?toggleSidebar:undefined}
+   onShowInspector={web?showInspector:undefined}/></WorkspaceAppAppearance.Provider>}
+</div>
 {(v.isExclusiveApp && !v.activeAppTab) ? (<section role="status"
 className={cx("exclusive-app-start")}><p >{v.appLaunchError || (v.appLaunchLoading ? text("openingApp") : text("appUnavailable"))}
 </p>
@@ -677,57 +519,33 @@ className={cx("exclusive-app-start")}><p >{v.appLaunchError || (v.appLaunchLoadi
 onClick={() => { void v.loadBootstrap(); }}>{text("reopenAction")}
 </button>) : (null)}
 </section>) : (null)}
-{(!desktop && !grid && !v.activeSettingsPage && !v.isMobileLayout && (companion ? !v.isAppDrawerMode && (v.isChatDrawerOpen || v.isRightPanelVisible) : v.isRightPanelVisible)) ? (<div role="separator"
+{(!web && !v.activeSettingsPage && !v.isMobileLayout && (companion ? !v.isAppDrawerMode && (v.isChatDrawerOpen || v.isRightPanelVisible) : v.isRightPanelVisible)) ? (<div role="separator"
 aria-label={text("resizeRightSidebar")}
 onPointerDown={event => { event.stopPropagation();v.startColumnResize('right', (event as unknown as PointerEvent)); }}
 className={cx("column-resizer right-panel-resizer")} />) : (null)}
-{(!desktop && !grid && v.isRightPanelBackdropVisible) ? (<button type="button"
+{(!web && v.isRightPanelBackdropVisible) ? (<button type="button"
 aria-label={text("hideRightSidebar")}
 onClick={() => { v.closeRightPanel(); }}
 className={cx("right-panel-backdrop")} />) : (null)}
-{(companion && !v.activeSettingsPage && v.isAppDrawerMode && v.isChatDrawerOpen) ? (<button type="button"
+{(!web && companion && !v.activeSettingsPage && v.isAppDrawerMode && v.isChatDrawerOpen) ? (<button type="button"
 aria-label={text("hideConversation")}
 onClick={() => { v.closeChatDrawer(); }}
 className={cx("chat-drawer-backdrop")} />) : (null)}
-{!desktop&&<WorkspaceSurfaceSlot grid={grid} name="inspector">
-{grid?.cells.has('inspector')&&!v.isRightPanelVisible&&<div className="workspace-grid-empty">{text("noContent")}</div>}
+<div className="workspace-surface-slot" data-surface="inspector">
 <aside aria-label={text("auxiliary")}
-className={cx("right-panel with-tabs",{ 'app-aux-drawer': companion && v.isAppDrawerMode })}
-style={{ display: ((grid||!v.activeSettingsPage) && v.isRightPanelVisible && (!companion || v.rightPanelTab !== 'chat')) ? undefined : 'none' }}><WorkspaceInspectorLayout views={variant.ui} activeTab={auxPreview?.id??inspectorTab}
-showChat={companion} showReview={reviewOpened}
+className={cx("right-panel",{ 'with-tabs': !web||!visible.has("inspector-content"), 'app-aux-drawer': companion && v.isAppDrawerMode })}
+style={{ display: ((web||!v.activeSettingsPage) && v.isRightPanelVisible && (!companion || v.rightPanelTab !== 'chat')) ? undefined : 'none' }}><WorkspaceInspectorLayout activeTab={auxPreview?.id??inspectorTab}
+contentOnly={web&&visible.has("inspector-content")} showChat={companion} showReview={reviewOpened}
 panels={inspectorTabs} onCloseTab={closeInspectorTab}
 onSelect={selectInspectorTab}
 onClose={v.closeRightPanel}>
 {auxPreview?<PreviewSlot model={v.previews} tab={auxPreview} showClose={false}/>:<WorkspaceInspectorContent v={v} visible={v.isRightPanelVisible} activeTab={inspectorTab}/>}
 </WorkspaceInspectorLayout>
 </aside>
-</WorkspaceSurfaceSlot>}
-{v.previews.tabs.map(tab=>tab.lease&&<PreviewFrame key={tab.lease.token} model={v.previews} tab={tab}/>)}
-{tasks && variant.ui && <WorkspaceDesktopDock views={variant.ui} windows={windows} mode={tasks.display} items={tasks.items} rules={rules} tabs={v.appTabs} apps={v.availableApps} opening={v.openingAppKey}
-  previewTasks={workspacePreviews.map(tab=>({key:tab.id,fields:{type:"action",kind:"windows",name:tab.file.name,label:tab.file.name,icon:tab.icon,active:windows.frame(tab.id).front,running:true},invoke:()=>v.previews.focus(tab.id)}))}
-  pinnedKeys={v.pinnedAppKeys} togglePin={v.togglePinnedApp} preferencesError={Boolean(v.appPreferencesError)}
-  securityPending={v.securityPendingCount} chatTitle={chatTitle} chatName={chatName} agentOpen={agentOpen} chatDocked={auxiliary.docked}
-  chatInAuxiliary={chatInAuxiliary} auxiliaryOpen={auxiliaryOpen} toggleAuxiliary={toggleAuxiliary} hasAgentRail={Boolean(desktopAgentRail)}
-  settingsOpen={Boolean(v.activeSettingsPage)} openApp={openApp}
-  openAgent={showAgentWindow} openSettings={openSettings} approvalEntryRef={setApprovalEntry} openApprovals={()=>openApprovals(approvalEntry)}/>}
 </div>
-{navigation('bottom')}
+{v.previews.tabs.map(tab=>tab.lease&&<PreviewFrame key={tab.lease.token} model={v.previews} tab={tab}/>)}
+</div>
 </main></PreviewSlotContext.Provider></WorkspaceThemeDataProvider>))}
-{standaloneNavigation && variant.ui && bottomNavigation && <StandaloneBottomBar views={variant.ui} panel={bottomNavigation} apps={v.pinnedApps} availableApps={v.availableApps}
-pinnedKeys={v.pinnedAppKeys}
-onTogglePin={v.togglePinnedApp}
-activeApp={v.activeSettingsPage ? undefined : v.activeAppTab?.definition}
-activeKey={v.activeSettingsPage ? '' : v.activeAppKey}
-sidebarOpen={v.isSidebarOpen}
-showClose={v.hasWorkspacePage}
-closeLabel={v.activeSettingsPage ? text("close") : text("closeCurrentApp")}
-showChat={!v.activeSettingsPage && v.hasWorkspaceContent}
-chatOpen={v.isChatDrawerOpen}
-onOpenSidebar={v.openStandaloneSidebar}
-onOpenSettings={openSettings}
-onOpenApp={event => { void v.openApp(event); }}
-onCloseApp={v.closeStandalonePage}
-onOpenChat={v.openStandaloneChat} />}
 {(v.closeConfirmAppKey) ? (<DialogFrame footer={<><button type="button"
 onClick={() => { v.closeConfirmAppKey = ''; }}>{text("returnToApp")}
 </button>

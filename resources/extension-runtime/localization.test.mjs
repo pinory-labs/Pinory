@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canonicalLocale, createLocaleText, parseLocaleCatalog, prepareLocaleSupplement, selectExtensionLocale } from './localization.mjs';
+import { appTranslations, canonicalLocale, createLocaleText, parseLocaleCatalog, prepareLocaleSupplement, selectExtensionLocale } from './localization.mjs';
 
 const catalog=(language,messages,sourceVersion='1')=>JSON.stringify({language,sourceVersion,messages});
 const defaults=parseLocaleCatalog(catalog('zh-CN',{title:'标题',draft:'草稿',items:{other:'{count} 项'}}));
 const parse=(language,messages,sourceVersion)=>parseLocaleCatalog(catalog(language,messages,sourceVersion),{
   language,defaults:defaults.messages,sourceVersion:defaults.sourceVersion,
+});
+
+test('built-in apps keep the host language for content and fall back per key to English', () => {
+  const app = appTranslations({
+    en: { language: 'en', sourceVersion: '1', messages: { title: 'Files', action: 'Open' } },
+    de: { language: 'de', sourceVersion: '1', messages: { title: 'Dateien' } },
+  });
+  assert.equal(app.language('de-AT'), 'de-AT');
+  assert.equal(app.textFor('de-AT')('title'), 'Dateien');
+  assert.equal(app.textFor('de-AT')('action'), 'Open');
+  assert.equal(app.textFor('fr')('title'), 'Files');
 });
 
 test('an extension can follow the host, run standalone or select its own locale',()=>{

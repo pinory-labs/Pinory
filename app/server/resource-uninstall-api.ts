@@ -54,7 +54,9 @@ export async function handleResourceUninstallApi(options: {
       json(error.statusCode, { error: error.message });
     } else if (error instanceof PluginTransactionError) {
       console.error("[Pinory] Extension uninstall transaction failed", error);
-      json(500, { error: "扩展卸载未能完成", transaction: transactionSummary(error.transaction) });
+      const retry = error.transaction.rolledBack && error.transaction.phases.some(phase => phase.name === "cleanup" && phase.status === "failed");
+      json(retry ? 409 : 500, { error: retry ? "无法清理隔离依赖，已恢复扩展。请检查容器服务后重试卸载。" : "扩展卸载未能完成",
+        ...(retry ? { code: "DEPENDENCY_CLEANUP_FAILED" } : {}), transaction: transactionSummary(error.transaction) });
     } else {
       console.error("[Pinory] Extension uninstall request failed", error);
       json(500, { error: "服务器内部错误" });

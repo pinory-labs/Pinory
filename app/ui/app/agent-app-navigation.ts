@@ -1,3 +1,4 @@
+import { currentInterfaceText } from "./interface-messages.ts";
 import type { AppUiRequestEvent, AppUiNavigationReply, AppUiCloseStatus } from "../../shared/app-ui-navigation.ts";
 import type { AppOpenTarget } from "../../../resources/extension-runtime/platform-contract.ts";
 import { defaultAppCallTimeoutMs } from "../../../resources/extension-runtime/app-operation.ts";
@@ -23,7 +24,7 @@ export class AgentAppNavigation {
     const timeout = setTimeout(() => controller.abort(), Math.max(0, Math.min(defaultAppCallTimeoutMs, event.expiresAt - Date.now())));
     let reply: AppUiNavigationReply;
     try {
-      if (event.expiresAt <= Date.now()) throw new Error("App 界面请求已过期");
+      if (event.expiresAt <= Date.now()) throw new Error(currentInterfaceText()("appRequestExpired"));
       const result = event.type === "app_ui_close"
         ? { status: await this.options.close(event.target, controller.signal) }
         : { instanceId: await this.options.open(event.target, controller.signal) };

@@ -4,11 +4,11 @@ import { botApi, botApiUrl, botTargetPath } from "../app/bot-client.ts";
 import { createClientId } from "../app/client-id.ts";
 import { uploadPreparedAttachment } from "../app/attachment-upload.ts";
 import { readAttachmentUploadError } from "../app/workspace-attachments.ts";
-import { botDraft, updateBotDraft, watchBotDraft } from "../app/bot-composer-drafts.ts";
+import { botDraft, botSubmission, updateBotDraft, watchBotDraft } from "../app/bot-composer-drafts.ts";
+import { currentInterfaceText, useUiText } from "../app/interface-messages.ts";
 
 type RunPage = BotConversationPage;
 const totalBytes = (files: readonly { size: number }[]) => files.reduce((sum, file) => sum + file.size, 0);
-const fileLimitMessage = "最多发送 16 个附件，总大小不超过 8 MB。";
 
 /** All draft attachments reference the caller's project; the host takes the copy at send time. */
 export function useBotConversation(projectId: string, userId: string | undefined, bot: BotCard, conversationId: string | undefined,
@@ -20,11 +20,11 @@ export function useBotConversation(projectId: string, userId: string | undefined
   const [older, setOlder] = useState<RunPage>();
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const scope = JSON.stringify([userId, projectId, target, conversationId]);
-  const { text, files, quote, attempt: unconfirmed } = useSyncExternalStore(useCallback(notify => watchBotDraft(scope, notify), [scope]),
+  const draft = useSyncExternalStore(useCallback(notify => watchBotDraft(scope, notify), [scope]),
     useCallback(() => botDraft(scope), [scope]));
-  const message = text.trim() || (files.length ? "请查看我发送的附件。" : "");
-  const sameAttempt = unconfirmed && unconfirmed.text === message && unconfirmed.configuredMaximum === maximum &&
-    unconfirmed.files === files && unconfirmed.quote === quote ? unconfirmed : undefined;
+  const { text, files, quote } = draft;
+  const tr = useUiText();
+  const { message, sameAttempt, attachmentOnly } = botSubmission(draft, maximum, tr("botAttachedFiles"));
   const setText = useCallback((text: string) => updateBotDraft(scope, draft => ({ ...draft, text })), [scope]);
   const setFiles = (edit: (files: BotProjectFile[]) => BotProjectFile[]) =>
     updateBotDraft(scope, draft => ({ ...draft, files: edit(draft.files) }));
@@ -89,7 +89,7 @@ export function useBotConversation(projectId: string, userId: string | undefined
         } else queuePolls = 0;
       } catch (failure) {
         if (!controller.signal.aborted && generation === readGeneration.current) {
-          setReadError(failure instanceof Error ? failure.message : "暂时无法读取消息");
+          setReadError(failure instanceof Error ? failure.message : currentInterfaceText()("botReadMessagesFailed"));
           timer = setTimeout(() => { void read(!known); }, retryDelay);
           retryDelay = Math.min(30_000, retryDelay * 2);
         }
@@ -118,15 +118,15 @@ export function useBotConversation(projectId: string, userId: string | undefined
     try {
       const page = await botApi<RunPage>(projectId, path, "GET", undefined, undefined, { conversationId, before: earlierCursor });
       setOlder(previous => ({ runs: [...page.runs, ...(previous?.runs ?? [])], before: page.before }));
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "无法读取更早消息"); }
+    } catch (failure) { setError(failure instanceof Error ? failure.message : tr("botEarlierMessagesFailed")); }
     finally { setLoadingEarlier(false); }
   };
   const uploadFiles = async (additions: File[]) => {
     if (submitting.current || pending || upload.current || !additions.length) return false;
     if (files.length + additions.length > maxBotFileCount || totalBytes(files) + totalBytes(additions) > maxBotInputBytes)
-      throw new Error(fileLimitMessage);
+      throw new Error(tr("botFileLimit", { count: maxBotFileCount, size: maxBotInputBytes / (1024 * 1024) }));
     const invalid = additions.find(file => !isBotAttachmentName(file.name));
-    if (invalid) throw new Error(`「${invalid.name}」不能作为附件，请调整文件名后重试。`);
+    if (invalid) throw new Error(tr("botInvalidAttachment", { name: invalid.name }));
     const controller = new AbortController();
     upload.current = controller;
     setUploadingCount(additions.length); setError("");
@@ -155,9 +155,9 @@ export function useBotConversation(projectId: string, userId: string | undefined
     const freeOnly = sameAttempt ? sameAttempt.freeOnly : !!bot.freeInvitation;
     const units = sameAttempt ? sameAttempt.maximum : external ? freeOnly ? 1 : maximum ? Number(maximum) : suggestedMaximum : 0;
     if (external && (!Number.isSafeInteger(units) || units < 1 || units > 1e12)) {
-      setError("请输入有效的本次额度上限，至少为 1。"); return;
+      setError(tr("botInvalidLimit")); return;
     }
-    const attempt = sameAttempt ?? { id: createClientId(), text: message, maximum: units, configuredMaximum: maximum, files, quote, freeOnly };
+    const attempt = sameAttempt ?? { id: createClientId(), text: message, attachmentOnly, maximum: units, configuredMaximum: maximum, files, quote, freeOnly };
     updateBotDraft(scope, draft => ({ ...draft, attempt }));
     const command = { requestId: attempt.id, text: message, conversationId,
       ...(files.length ? { projectFiles: files.map(file => file.path) } : {}),
@@ -175,20 +175,20 @@ export function useBotConversation(projectId: string, userId: string | undefined
         quote: draft.quote === quote ? undefined : draft.quote,
       });
       setRefresh(value => value + 1);
-    } catch (failure) { setError(failure instanceof Error ? failure : "发送失败"); }
+    } catch (failure) { setError(failure instanceof Error ? failure : tr("botSendFailed")); }
     finally { submitting.current = false; setSending(false); }
   };
   const stop = async () => {
     if (!pending || stopping) return;
     setStopping(true);
     try { await botApi(projectId, `${path}/${pending.id}`, "DELETE"); setRefresh(value => value + 1); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "停止失败"); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : tr("botStopFailed")); }
     finally { setStopping(false); }
   };
   const accept = async () => {
     setSending(true); setError("");
     try { await botApi(projectId, `${target}/accept`, "POST", {}); onAccept(); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : "接受邀请失败"); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : tr("botInviteActionFailed")); }
     finally { setSending(false); }
   };
   return {

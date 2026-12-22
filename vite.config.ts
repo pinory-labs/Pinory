@@ -5,7 +5,8 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { readWebAccessSettings } from "./app/core/web-settings.ts";
 import { rejectDisallowedWebHost, rejectDisallowedWebUpgrade } from "./app/server/web-host-policy.ts";
-import { buildAppUis } from "./scripts/build-apps.mjs";
+import { buildAppUis, isAppUiSource } from "./scripts/build-apps.mjs";
+import { buildPluginPanels } from "./scripts/build-plugin-panels.mjs";
 import { coreProfile } from "./app/shared/core-profile.ts";
 import { decorateAppLaunchHtml } from "./app/core/apps/launch.ts";
 import { closeControlPlane } from "./app/core/control-plane/index.ts";
@@ -41,9 +42,13 @@ function isRuntimeDataPath(value: string): boolean {
 }
 
 const appUiOutput = normalizeWatchPath(resolve("resources/apps"));
+const pluginRoot = normalizeWatchPath(resolve("resources/extensions"));
+const managedRuntime = normalizeWatchPath(resolve(process.env.PINORY_RUNTIME_DIR ?? "runtime"));
 function ignoredDevelopmentPath(value: string): boolean {
   const path = normalizeWatchPath(value);
-  return isRuntimeDataPath(path) || path.startsWith(appUiOutput + "/") && /\/ui\/dist(?:\/|$)/.test(path);
+  return isRuntimeDataPath(path) || path === managedRuntime || path.startsWith(managedRuntime + "/")
+    || path.startsWith(pluginRoot + "/") && /\/panel\/dist(?:\/|$)/.test(path)
+    || path.startsWith(appUiOutput + "/") && /\/ui\/dist(?:\/|$)/.test(path);
 }
 
 export default defineConfig({
@@ -70,18 +75,30 @@ export default defineConfig({
     name: "pinory-app-ui-development",
     apply: "serve",
     async configureServer(server) {
-      await buildAppUis();
+      await Promise.all([buildAppUis(), buildPluginPanels()]);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let building = Promise.resolve();
       const appsRoot = normalizeWatchPath(resolve("resources/apps"));
       const sdkRoot = normalizeWatchPath(resolve("resources/extension-runtime"));
-      server.watcher.add([resolve("resources/apps"), resolve("resources/extension-runtime")]);
-      server.watcher.on("change", path => {
+      server.watcher.add([resolve("resources/apps"), resolve("resources/extension-runtime"), resolve("resources/extensions")]);
+      let panelsDirty = false, appsDirty = false;
+      server.watcher.on("all", (event, path) => {
+        if (!["change", "add", "unlink"].includes(event)) return;
         const file = normalizeWatchPath(path);
-        if ((file.startsWith(appsRoot + "/") && file.includes("/ui/") && !file.includes("/dist/")) || file.startsWith(sdkRoot + "/")) {
+        const shared = file.startsWith(sdkRoot + "/");
+        const panel = file.startsWith(pluginRoot + "/") && /\/(?:panel\/index\.html|pinory-locales\/[^/]+\.json|plugin\.json)$/.test(file);
+        const app = file.startsWith(appsRoot + "/") && isAppUiSource(file.slice(appsRoot.length + 1));
+        if (shared || panel || app) {
+          panelsDirty ||= shared || panel;
+          appsDirty ||= shared || app;
           if (timer) clearTimeout(timer);
           timer = setTimeout(() => {
-            building = building.then(buildAppUis).then(() => { server.ws.send({ type: "full-reload" }); })
+            const panels = panelsDirty, apps = appsDirty;
+            panelsDirty = appsDirty = false;
+            building = building.then(async () => {
+              if (panels) await buildPluginPanels();
+              if (apps) await buildAppUis();
+            }).then(() => { server.ws.send({ type: "full-reload" }); })
               .catch(error => { server.config.logger.error(String(error)); });
           }, 100);
         }

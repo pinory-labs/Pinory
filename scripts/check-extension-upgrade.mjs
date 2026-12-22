@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { assessHostVersions, distributionManifest } from '../resources/extension-runtime/package-contract.ts';
+import { assertManifestToolInputs } from '../resources/extension-runtime/tool-input-contract.ts';
 import { assessViews, profileSchema, viewRequirements } from '../app/shared/extension-compatibility.ts';
 
 function json(file) {
@@ -33,10 +34,15 @@ for (const root of new Set(roots.map(path => resolve(path)))) {
           reasons.push(...assessHostVersions(pkg.requirements, profile).reasons);
         }
         if (!lstatSync(manifest).isFile()) throw new Error('Invalid entry');
+        const declaration = kind === 'skill' ? undefined : json(manifest);
         if (kind === 'app') {
-          const result = assessViews(viewRequirements.parse(json(manifest).apps), profile);
+          const result = assessViews(viewRequirements.parse(declaration.apps), profile);
           reasons.push(...result.reasons);
           if (result.deviceChecks) deviceChecks.push({ path, views: result.deviceChecks });
+        }
+        if (kind !== 'skill') {
+          try { assertManifestToolInputs(declaration); }
+          catch (error) { reasons.push(error.message); }
         }
         if (reasons.length) issues.push({ path, reasons });
       } catch (error) {

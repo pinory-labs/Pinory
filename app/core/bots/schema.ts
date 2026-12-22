@@ -491,3 +491,53 @@ export const botRuntimeRetentionSchema = String.raw`
     ON bot_retained_groups(bot_id,caller_id,conversation_id,workspace_tree,expires_at)
     WHERE kind='workspace';
 `;
+
+/** Record the last owner's departure in the same transaction, including managed host release. */
+export const botPoolRetirementSchema = String.raw`
+  CREATE TABLE bot_pool_retirements (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL
+  ) STRICT;
+  CREATE TRIGGER bot_pool_retire AFTER DELETE ON bots
+    WHEN NOT EXISTS(SELECT 1 FROM bots WHERE project_id=OLD.project_id)
+    AND EXISTS(SELECT 1 FROM projects WHERE id=OLD.project_id)
+  BEGIN
+    INSERT INTO bot_pool_retirements VALUES(OLD.project_id,lower(hex(randomblob(16))))
+      ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision;
+  END;
+  CREATE TRIGGER bot_pool_reuse AFTER INSERT ON bots BEGIN
+    DELETE FROM bot_pool_retirements WHERE project_id=NEW.project_id;
+  END;
+`;
+
+/** A pending cleanup must outlive the project, including a cascading Bot deletion. */
+export const botPoolRetirementPathSchema = String.raw`
+  DROP TRIGGER bot_pool_retire;
+  DROP TRIGGER bot_pool_reuse;
+  ALTER TABLE bot_pool_retirements RENAME TO previous_bot_pool_retirements;
+  CREATE TABLE bot_pool_retirements (
+    project_id TEXT PRIMARY KEY,
+    project_path TEXT NOT NULL,
+    revision TEXT NOT NULL
+  ) STRICT;
+  INSERT INTO bot_pool_retirements
+    SELECT r.project_id,p.path,r.revision FROM previous_bot_pool_retirements r
+      LEFT JOIN projects p ON p.id=r.project_id;
+  DROP TABLE previous_bot_pool_retirements;
+  CREATE TRIGGER bot_pool_retire_project BEFORE DELETE ON projects
+    WHEN EXISTS(SELECT 1 FROM bots WHERE project_id=OLD.id)
+  BEGIN
+    INSERT INTO bot_pool_retirements VALUES(OLD.id,OLD.path,lower(hex(randomblob(16))))
+      ON CONFLICT(project_id) DO UPDATE SET project_path=excluded.project_path,revision=excluded.revision;
+  END;
+  CREATE TRIGGER bot_pool_retire AFTER DELETE ON bots
+    WHEN NOT EXISTS(SELECT 1 FROM bots WHERE project_id=OLD.project_id)
+  BEGIN
+    INSERT INTO bot_pool_retirements
+      SELECT OLD.project_id,path,lower(hex(randomblob(16))) FROM projects WHERE id=OLD.project_id
+      ON CONFLICT(project_id) DO UPDATE SET project_path=excluded.project_path,revision=excluded.revision;
+  END;
+  CREATE TRIGGER bot_pool_reuse AFTER INSERT ON bots BEGIN
+    DELETE FROM bot_pool_retirements WHERE project_id=NEW.project_id;
+  END;
+`;

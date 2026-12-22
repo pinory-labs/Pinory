@@ -1,19 +1,46 @@
 import { z } from "zod";
+import { WorkspaceThemeValidationError } from "./workspace-theme-validation.ts";
+import { canonicalLocale as canonical, localeCandidates } from "./localization.mjs";
 
 const key = z.string().regex(/^[a-z][a-z0-9.-]{0,47}$/);
 const tag = z.string().max(35).regex(/^[a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{2,8})*$/);
+export const themeLocaleLimit = 32 * 1024;
+export const themeLocaleCount = 16;
 export const workspaceThemeTextRef = z.strictObject({ $text: key });
 const message = z.string().min(1).max(100).regex(/^(?!\s)[^\p{Cc}\p{Cf}]+(?<!\s)$/u);
 export const workspaceThemeText = z.union([message, workspaceThemeTextRef]);
+const workspaceThemeCatalogs = z.record(tag, z.record(key, message));
 export type WorkspaceThemeText = z.infer<typeof workspaceThemeText>;
-export const workspaceThemeLocalization = z.strictObject({
-  defaultLanguage: tag,
-  catalogs: z.record(tag, z.record(key, message)),
-});
+export const themeLocaleDeclaration = z.strictObject({ defaultLanguage: tag });
+export const workspaceThemeLocalization = themeLocaleDeclaration.extend({ catalogs: workspaceThemeCatalogs });
 type Localization = z.infer<typeof workspaceThemeLocalization>;
 
-function canonical(tag: string) {
-  try { return new Intl.Locale(tag).baseName; } catch { return undefined; }
+export function themeLocaleTag(path: string) {
+  const language = /^locales\/([^/]+)\.json$/.exec(path)?.[1];
+  return language && tag.safeParse(language).success && canonical(language) === language ? language : undefined;
+}
+
+/** Directory and archive readers supply bytes, never a host path chosen by the theme. */
+export class ThemeLocaleFiles {
+  private readonly catalogs = new Map<string, unknown>();
+  private readonly decoder = new TextDecoder("utf-8", { fatal: true });
+
+  add(path: string, bytes: Uint8Array) {
+    const language = themeLocaleTag(path);
+    if (!language || this.catalogs.has(language) || this.catalogs.size >= themeLocaleCount || bytes.byteLength > themeLocaleLimit)
+      throw new WorkspaceThemeValidationError(`Invalid theme locale: ${path}`);
+    try { this.catalogs.set(language, JSON.parse(this.decoder.decode(bytes))); }
+    catch { throw new WorkspaceThemeValidationError(`Invalid UTF-8 or JSON: ${path}`); }
+  }
+
+  resolve(source: unknown) {
+    if (!this.catalogs.size && !(source && typeof source === "object" && "localization" in source)) return source;
+    const declaration = z.object({ localization: themeLocaleDeclaration }).safeParse(source);
+    if (!declaration.success) throw new WorkspaceThemeValidationError("theme.json.localization: use defaultLanguage and separate locales/<language>.json files");
+    return { ...source as object, localization: {
+      defaultLanguage: declaration.data.localization.defaultLanguage, catalogs: Object.fromEntries(this.catalogs),
+    } };
+  }
 }
 
 // $text is a reserved object key accepted only by the text schemas. No
@@ -26,7 +53,7 @@ export function checkWorkspaceThemeLocalization(theme: { localization?: Localiza
     const { catalogs, defaultLanguage } = localization;
     if (!defaults || canonical(defaultLanguage) !== defaultLanguage) issue(["localization", "defaultLanguage"], "必须指定有效的默认语言包");
     const entries = Object.entries(catalogs);
-    if (entries.length > 16) issue(["localization", "catalogs"], "语言包数量超限");
+    if (entries.length > themeLocaleCount) issue(["localization", "catalogs"], "语言包数量超限");
     for (const [language, catalog] of entries) {
       if (canonical(language) !== language) issue(["localization", "catalogs", language], "需要规范的语言标签");
       if (Object.keys(catalog).length > 160) issue(["localization", "catalogs", language], "译文数量超限");
@@ -55,13 +82,8 @@ export function workspaceThemeTranslator(localization?: Localization, language?:
   const candidates: Record<string, string>[] = [];
   if (localization) {
     const { catalogs, defaultLanguage } = localization;
-    const parts = (language && canonical(language) || "").split("-").filter(Boolean);
-    while (parts.length) {
-      const tag = parts.join("-");
-      if (Object.hasOwn(catalogs, tag)) candidates.push(catalogs[tag]!);
-      parts.pop();
-    }
-    if (Object.hasOwn(catalogs, defaultLanguage)) candidates.push(catalogs[defaultLanguage]!);
+    const order = language ? [...localeCandidates(language), "en", defaultLanguage] : [defaultLanguage];
+    for (const tag of new Set(order)) if (Object.hasOwn(catalogs, tag)) candidates.push(catalogs[tag]!);
   }
   function translate(value: WorkspaceThemeText): string;
   function translate(value: WorkspaceThemeText | undefined): string | undefined;

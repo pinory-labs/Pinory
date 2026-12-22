@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync, cpSync, realpathSync, readdirSync, statSync, chmodSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync, cpSync, realpathSync, readdirSync, statSync, chmodSync, symlinkSync, readlinkSync, unlinkSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from "node:path";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -97,7 +97,9 @@ export function packagePath(root, entry) {
 
 export async function withRuntimeLock(target, action) {
   if (pending.has(target)) return pending.get(target);
-  const promise = withFilesystemLock(target, action);
+  // The transaction owns its download and extraction tree. Reclaiming a
+  // dead installer lock also reclaims that exact tree, never another target.
+  const promise = withFilesystemLock(target, () => action(join(target + ".lock", "stage")));
   pending.set(target, promise);
   try { return await promise; } finally { pending.delete(target); }
 }
@@ -127,6 +129,7 @@ function dependencyInstallFailure(language, stage, cause, networkRequired) {
   const detail = cause instanceof Error ? cause.message : String(cause);
   const error = new Error(`Extension dependency install failed (${language}, ${stage}): ${detail}`, { cause });
   error.code = "EXTENSION_DEPENDENCY_INSTALL_FAILED";
+  if (cause?.code === "ENOSPC") error.missingBytes = cause.missingBytes;
   error.stage = stage;
   error.networkRequired = networkRequired;
   return error;
@@ -153,10 +156,10 @@ function resolvePythonWheelhouse(packageRoot) {
   return undefined;
 }
 
-export async function resolveLanguageRuntime({ language, version, executable, distribution, probeArgs, target, layout, env = process.env, run = executeProcess, download = fetchDistribution, allowInstall = false, policy }) {
+export async function resolveLanguageRuntime({ language, version, executable, distribution, probeArgs, target, layout, env = process.env, run = executeProcess, download = fetchDistribution, allowInstall = false, policy, onProgress }) {
   if (!["node", "python"].includes(language) || distribution) {
     const { resolveToolchain } = await import("./toolchain-manager.mjs");
-    return resolveToolchain({ language, version, executable, distribution, probeArgs, target, layout, env, run, download, allowInstall, policy });
+    return resolveToolchain({ language, version, executable, distribution, probeArgs, target, layout, env, run, download, allowInstall, policy, onProgress });
   }
   const probeFailures = [];
   const probe = async candidate => {
@@ -196,7 +199,7 @@ export async function resolveLanguageRuntime({ language, version, executable, di
   const installationScope = layout.extensionDependencies ? language
     : relative(layout.runtime, dirname(runtimeInstallationDirectory(layout, language, installVersion))).split(sep).join("/");
   if (!allowInstall) throw new RuntimeInstallationRequiredError(installationScope);
-  await installRuntimeDistribution({ language, version: installVersion, platform: process.platform, arch: process.arch, layout, env, run, download, policy });
+  await installRuntimeDistribution({ language, version: installVersion, platform: process.platform, arch: process.arch, layout, env, run, download, policy, onProgress });
   // The installed manifest resolver canonicalizes links (Python's python3 is
   // often a link to python3.12). Return that same identity on the cold path so
   // dependency fingerprints do not change at the next warm start.
@@ -205,7 +208,7 @@ export async function resolveLanguageRuntime({ language, version, executable, di
   return { ...valid, source: "download" };
 }
 
-export async function installRuntimeDistribution({ language, version = runtimeVersions[language], platform, arch, layout, env = process.env, run = executeProcess, download = fetchDistribution, policy }) {
+export async function installRuntimeDistribution({ language, version = runtimeVersions[language], platform, arch, layout, env = process.env, run = executeProcess, download = fetchDistribution, policy, onProgress }) {
   if (version === "*" || version?.startsWith("^") || version?.startsWith("~") || version?.startsWith(">=")
     || !/^\d+\.\d+\.\d+$/.test(version ?? "")) {
     version = await resolveRuntimeDistributionVersion({ language, version, platform, arch, download });
@@ -217,35 +220,29 @@ export async function installRuntimeDistribution({ language, version = runtimeVe
   const executable = runtimeExecutablePath(layout, language, version, platform, arch);
   const parentExisted = existsSync(dirname(managed));
   try {
-    return await withRuntimeLock(managed, async () => {
+    return await withRuntimeLock(managed, async stage => {
       if (existsSync(managed)) {
         const installed = inspectRuntimeInstallation(managed, language, version, platform, arch);
         if (installed) return installed.executable;
         throw new Error("Incomplete managed runtime; repair it explicitly: " + managed);
       }
-      const runtimeParent = dirname(managed);
-      const stageParent = process.platform === "win32" && layout.home && existsSync(layout.home)
-        && statSync(layout.home).dev === statSync(runtimeParent).dev ? layout.home : runtimeParent;
-      const stage = join(stageParent, `.pinory-runtime-${randomUUID()}`);
-      mkdirSync(stage, { recursive: true });
-      try {
-        if (policy === null) throw new Error("Host download policy not synced");
-        const asset = await runtimeAsset(language, version, platform, arch, download);
-        const archive = join(stage, asset.name);
-        const { fetchRuntimeArchive } = await import("./runtime-archive.mjs");
-        await fetchRuntimeArchive(asset, archive, language, download, policy);
-        const unpack = join(stage, "unpack"); mkdirSync(unpack);
-        await extractRuntimeArchive({ archive, asset, destination: unpack, layout, env, run });
-        const root = packagePath(unpack, asset.root);
-        const relativeCandidate = language === "node" ? platform === "win32" ? "node.exe" : "bin/node"
-          : platform === "win32" ? "python.exe" : "bin/python3";
-        if (!existsSync(join(root, relativeCandidate))) throw new Error("Runtime archive is missing its executable");
-        writeFileSync(join(root, ".pinory-runtime.json"), JSON.stringify({ language, version, platform, arch,
-          executable: language === "node" ? platform === "win32" ? "node.exe" : "bin/node" : platform === "win32" ? "python.exe" : "bin/python3" }) + "\n");
-        mkdirSync(dirname(managed), { recursive: true });
-        await renameManagedDirectory(root, managed);
-        return executable;
-      } finally { rmSync(stage, { recursive: true, force: true }); }
+      mkdirSync(stage);
+      if (policy === null) throw new Error("Host download policy not synced");
+      const asset = await runtimeAsset(language, version, platform, arch, download);
+      const archive = join(stage, asset.name);
+      const { fetchRuntimeArchive } = await import("./runtime-archive.mjs");
+      await fetchRuntimeArchive(asset, archive, language, download, policy, onProgress);
+      const unpack = join(stage, "unpack"); mkdirSync(unpack);
+      await extractRuntimeArchive({ archive, asset, destination: unpack, layout, env, run });
+      const root = packagePath(unpack, asset.root);
+      const relativeCandidate = language === "node" ? platform === "win32" ? "node.exe" : "bin/node"
+        : platform === "win32" ? "python.exe" : "bin/python3";
+      if (!existsSync(join(root, relativeCandidate))) throw new Error("Runtime archive is missing its executable");
+      writeFileSync(join(root, ".pinory-runtime.json"), JSON.stringify({ language, version, platform, arch,
+        executable: language === "node" ? platform === "win32" ? "node.exe" : "bin/node" : platform === "win32" ? "python.exe" : "bin/python3" }) + "\n");
+      mkdirSync(dirname(managed), { recursive: true });
+      await renameManagedDirectory(root, managed);
+      return executable;
     });
   } finally {
     // A host-provided writable mount is not ours to remove. In particular,
@@ -431,6 +428,24 @@ sys.path[:0] = list(map(str, wheels))
 sys.argv = ["pip", "--isolated", "--no-cache-dir", "--disable-pip-version-check", "install", "--no-index", "--no-deps", *map(str, wheels)]
 runpy.run_module("pip", run_name="__main__", alter_sys=True)`;
 
+// pip resolves wheel RECORD paths such as ../../Scripts/tool against its
+// prefix. Windows verbatim paths disallow that traversal. Keep sys.executable
+// at its final location, shortening only the installer prefix when necessary.
+function windowsPipAlias(target, runtimeHome) {
+  if (process.platform !== "win32" || !runtimeHome) return;
+  const venv = toNamespacedPath(join(target, "venv"));
+  if (join(venv, "Lib", "site-packages", "__pycache__").length < 248) return;
+  const key = createHash("sha256").update(venv.toLowerCase()).digest("hex").slice(0, 24);
+  const path = join(runtimeHome, "Temp", `py-${key}`);
+  return { path, remove() {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry) return;
+    if (!entry.isSymbolicLink() || toNamespacedPath(readlinkSync(path)).toLowerCase() !== venv.toLowerCase())
+      throw new Error("Unexpected Python installer alias");
+    unlinkSync(path);
+  } };
+}
+
 function dependencyReceipt(directory, hash) {
   let ready;
   try { ready = JSON.parse(readFileSync(join(directory, ".ready"), "utf8")); }
@@ -460,7 +475,7 @@ function pythonLaunch(venv, env) {
   return { executable, env: { ...env, VIRTUAL_ENV: venv, PATH: dirname(executable) + delimiter + (env.PATH ?? "") } };
 }
 
-export async function prepareExtensionEnvironment({ environment, command, args = [], packageRoot, dataRoot, dependencyRoot, packageHash, dependencyInputsHash, nodePackageMode = "command", runtimeStorage = "shared", offline = false, policy, layout, isolated = layout.root === "/pinory", env = process.env, run = executeProcess, download: configuredDownload, runtimeDownloadProxy, allowInstall = false, allowDependencyInstall = false, allowDependencyMutation = true, reuseOnly }) {
+export async function prepareExtensionEnvironment({ environment, command, args = [], packageRoot, dataRoot, dependencyRoot, packageHash, dependencyInputsHash, nodePackageMode = "command", runtimeStorage = "shared", offline = false, policy, layout, isolated = layout.root === "/pinory", env = process.env, run = executeProcess, download: configuredDownload, runtimeDownloadProxy, allowInstall = false, allowDependencyInstall = false, allowDependencyMutation = true, reuseOnly, onProgress }) {
   if (!["command", "module"].includes(nodePackageMode)) throw new Error("Invalid Node package execution mode");
   if (!["shared", "extension"].includes(runtimeStorage)) throw new Error("Invalid runtime storage");
   if (reuseOnly && (allowInstall || allowDependencyInstall)) throw new Error("Read-only launch cannot install dependencies");
@@ -478,10 +493,11 @@ export async function prepareExtensionEnvironment({ environment, command, args =
   if (!language) return { executable: command.startsWith(".") ? packagePath(packageRoot, command) : command, args, cwd: packageRoot, env };
   const explicit = environment?.executable ?? (!inferredLanguage && command !== language ? command : undefined);
   const executable = explicit?.startsWith(".") ? packagePath(packageRoot, explicit) : explicit;
+  const runtimeProgress = onProgress && (progress => onProgress(progress.verified ? { stage: "extracting" } : { stage: "runtime", ...progress }));
   let runtime;
   try {
     runtime = await resolveLanguageRuntime({ language, ...environment, executable, layout, env, run, download, policy,
-      allowInstall: runtimeStorage === "shared" && allowInstall });
+      allowInstall: runtimeStorage === "shared" && allowInstall, onProgress: runtimeProgress });
   } catch (error) {
     if (offline || !dependencyRoot || executable || !["RUNTIME_INSTALLATION_REQUIRED", "RUNTIME_VERSION_UNAVAILABLE"].includes(error.code)) throw error;
     // Reuse shared programs when present. A genuinely missing program can be
@@ -490,7 +506,7 @@ export async function prepareExtensionEnvironment({ environment, command, args =
     const privateLayout = { ...layout, extensionDependencies: dependencyRoot };
     try {
       runtime = await resolveLanguageRuntime({ language, ...environment, layout: privateLayout, env, run, download, policy,
-        allowInstall: runtimeStorage === "extension" && allowDependencyInstall });
+        allowInstall: runtimeStorage === "extension" && allowDependencyInstall, onProgress: runtimeProgress });
     } catch (cause) {
       if (cause.code === "RUNTIME_INSTALLATION_REQUIRED") {
         // Native mode also reuses a previously prepared private environment.
@@ -520,7 +536,7 @@ export async function prepareExtensionEnvironment({ environment, command, args =
     if (!/^[a-z][a-z0-9-]{0,31}$/.test(name) || childEnvironment.language !== name || childEnvironment.subprocesses)
       throw new Error("Invalid subprocess runtime declaration: " + name);
     const child = await prepareExtensionEnvironment({ environment: childEnvironment, command: name,
-      packageRoot, dataRoot, dependencyRoot, packageHash, runtimeStorage, layout, isolated, offline, policy, env, run, download, allowInstall, allowDependencyInstall, allowDependencyMutation, reuseOnly });
+      packageRoot, dataRoot, dependencyRoot, packageHash, runtimeStorage, layout, isolated, offline, policy, env, run, download, allowInstall, allowDependencyInstall, allowDependencyMutation, reuseOnly, onProgress });
     env[`PINORY_${name.replaceAll("-", "_").toUpperCase()}`] = child.executable;
     if (reuseOnly) env.PATH = [dirname(child.executable), env.PATH].filter(Boolean).join(delimiter);
   }
@@ -597,11 +613,8 @@ export async function prepareExtensionEnvironment({ environment, command, args =
     return { directory, copy: updated };
   }
   async function prepareSlot(mutate = false) {
-    const previous = target + ".previous";
-    if (existsSync(previous) && !reuseOnly) {
-      if (!mutate) throw dependencyMutationRequired(language);
-      recoverDependencyDirectory(target);
-    }
+    if (mutate) recoverDependencyDirectory(target, layout.runtimeHome);
+    else if (!reuseOnly && interruptedInstall(target)) throw dependencyMutationRequired(language);
     if (language === "python") {
       const venv = join(target, "venv");
       if (dependencyReceipt(target, hash) && existsSync(venvExecutable(venv))) return { venv };
@@ -611,17 +624,16 @@ export async function prepareExtensionEnvironment({ environment, command, args =
     }
     if (reuseOnly) throw new DependencyInstallationRequiredError(language, false);
     if (allowDependencyInstall && !mutate) throw dependencyMutationRequired(language);
-    const { planInstall } = await import("./dependency-install.mjs");
+    const { planInstall, installPythonWheels } = await import("./dependency-install.mjs");
     const pythonWheelhouse = language === "python" ? resolvePythonWheelhouse(packageRoot) : undefined;
     const plan = await planInstall({ packageRoot, language, lockBytes, pythonWheelhouse, runtime, offline, policy, verify: allowDependencyInstall && mutate });
     if (!allowDependencyInstall) throw new DependencyInstallationRequiredError(language, plan.missing.length > 0);
-    return replaceDependencyDirectory(target, async () => {
-      const cacheRoot = join(target, ".install");
-      mkdirSync(cacheRoot);
+    const ready = await replaceDependencyDirectory(target, async cacheRoot => {
       if (plan.missing.length) {
-        try { await plan.download(cacheRoot, download); }
+        try { await plan.download(cacheRoot, download, onProgress); }
         catch (error) { throw dependencyInstallFailure(language, "dependency-install", error, true); }
       }
+      onProgress?.({ stage: "installing" });
       const installationEnv = { ...env, TEMP: cacheRoot, TMP: cacheRoot, TMPDIR: cacheRoot,
         NPM_CONFIG_CACHE: join(cacheRoot, "npm"), NPM_CONFIG_USERCONFIG: join(cacheRoot, "user.npmrc"),
         NPM_CONFIG_GLOBALCONFIG: join(cacheRoot, "global.npmrc"), PIP_DISABLE_PIP_VERSION_CHECK: "1",
@@ -638,14 +650,21 @@ export async function prepareExtensionEnvironment({ environment, command, args =
         try { bootstrapped = await run(interpreter, bootstrap, { env: installationEnv, cwd: target, timeoutMs: 120000 }); }
         catch (error) { throw dependencyInstallFailure(language, "dependency-bootstrap", error, false); }
         if (bootstrapped.code !== 0) throw dependencyInstallFailure(language, "dependency-bootstrap", bootstrapped.stderr, false);
+        const alias = windowsPipAlias(target, layout.runtimeHome);
         const pipArgs = ["-I", "-m", "pip", "--isolated", "--disable-pip-version-check", "--no-cache-dir", "install",
-          "--require-hashes", "--only-binary=:all:", "--no-deps", "--no-index",
-          ...(pythonWheelhouse ? ["--find-links", pythonWheelhouse] : []), "--find-links", cacheRoot, "-r", lock];
-        let installed;
-        try { installed = await run(interpreter, pipArgs, { env: installationEnv, cwd: target, timeoutMs: 300000 }); }
+          ...(process.platform === "win32" ? ["--prefix", alias?.path ?? relative(target, venv)] : []),
+          "--require-hashes", "--only-binary=:all:", "--no-deps", "--no-index", "--no-compile",
+          ...(pythonWheelhouse ? ["--find-links", pythonWheelhouse] : []), "--find-links", cacheRoot, "-r"];
+        if (alias) symlinkSync(venv, alias.path, "junction");
+        try {
+          const deadline = Date.now() + 300000;
+          const execute = args => run(interpreter, args, { env: installationEnv, cwd: target, timeoutMs: Math.max(1, deadline - Date.now()) });
+          await installPythonWheels({ requirements: plan.requirements, cacheRoot, lock, run: execute, install: input => execute([...pipArgs, input]) });
+        }
         catch (error) { throw dependencyInstallFailure(language, "dependency-install", error, false); }
-        if (installed.code !== 0) throw dependencyInstallFailure(language, "dependency-install", installed.stderr, false);
+        finally { alias?.remove(); }
         {
+          onProgress?.({ stage: "checking" });
           const checked = await run(interpreter, ["-I", "-m", "pip", "check"], { env: installationEnv, cwd: target, timeoutMs: 30000 });
           if (checked.code !== 0) throw dependencyInstallFailure(language, "dependency-install", checked.stdout || checked.stderr, false);
         }
@@ -687,12 +706,10 @@ export async function prepareExtensionEnvironment({ environment, command, args =
         mkdirSync(join(stage, "node_modules"), { recursive: true });
         writeFileSync(join(stage, ".pinory-package-ready"), packageFingerprint);
       }
-      const ready = { schema: 1, runtime, lockHash: hash, inventory: dependencyInventory(target, language, runtime.version),
+      return { schema: 1, runtime, lockHash: hash, inventory: dependencyInventory(target, language, runtime.version),
         ...(sourceHash ? { packageHash: sourceHash, nodeInputs } : {}) };
-      rmSync(cacheRoot, { recursive: true, force: true, maxRetries: 3 });
-      writeFileSync(join(target, ".ready"), JSON.stringify(ready));
-      return prepareAt(target, ready, mutate);
     });
+    return prepareAt(target, ready, mutate);
   }
   // A hit is a receipt/entry check only. Mutation is separately admitted by
   // the host and serialized on disk, even for concurrent standalone installers.
@@ -728,30 +745,78 @@ function dependencyMutationRequired(language) {
 // Npm may create absolute junctions and Python launchers encode their final
 // location. Build at that location while the previous tree is unavailable to
 // launchers; keep it only for rollback, then remove it on success.
-function recoverDependencyDirectory(target) {
+function removeInstallTree(path) {
+  rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+const nodeViews = ["command", "module"];
+function interruptedInstall(target) {
+  const interrupted = directory => existsSync(directory + ".previous") || existsSync(join(directory, ".install"));
+  return interrupted(target) || (basename(target) === "node" && nodeViews.some(mode => interrupted(join(target, mode))));
+}
+function recoverDependencyDirectory(target, runtimeHome) {
+  if (basename(target) === "python") windowsPipAlias(target, runtimeHome)?.remove();
   const previous = target + ".previous";
-  if (existsSync(previous)) {
-    if (!existsSync(join(target, ".ready"))) {
-      rmSync(target, { recursive: true, force: true });
+  for (const directory of [target, previous]) {
+    const entry = lstatSync(directory, { throwIfNoEntry: false });
+    if (!entry) continue;
+    if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error("Invalid dependency installation directory");
+    const cache = join(directory, ".install");
+    if (existsSync(cache)) removeInstallTree(existsSync(join(directory, ".ready")) ? cache : directory);
+  }
+  if (existsSync(join(previous, ".ready"))) {
+    if (existsSync(join(target, ".ready"))) removeInstallTree(previous);
+    else {
+      // A crash can leave the newly created, still-empty slot. Without a
+      // transaction marker we must not recursively delete unknown contents.
+      if (existsSync(target)) rmdirSync(target);
       renameSync(previous, target);
-    } else rmSync(previous, { recursive: true, force: true });
+    }
+  }
+  if (basename(target) === "node" && existsSync(join(target, ".ready"))) {
+    for (const mode of nodeViews) recoverDependencyDirectory(join(target, mode));
+  }
+}
+
+// Native recovery runs once on startup and on abnormal installer exit. Never
+// descend into packages or user data, and never wait on a live installer.
+export async function recoverInterruptedDependencies(root, { language: only, reserve, runtimeHome } = {}) {
+  const platform = platformDependencyDirectory(root);
+  for (const path of [root, platform]) {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry?.isDirectory() || entry.isSymbolicLink()) return;
+  }
+  for (const language of ["node", "python"]) {
+    if (only && language !== only) continue;
+    const target = join(platform, language);
+    if (!existsSync(target + ".lock") && !interruptedInstall(target)) continue;
+    // Check host ownership before touching a lock whose PID may belong to a container.
+    const release = reserve?.();
+    if (reserve && !release) continue;
+    try {
+      await withFilesystemLock(target, () => recoverDependencyDirectory(target, runtimeHome), undefined, platform, true);
+    } finally { release?.(); }
   }
 }
 async function replaceDependencyDirectory(target, prepare) {
-  recoverDependencyDirectory(target);
   const previous = target + ".previous";
-  if (existsSync(target)) await renameManagedDirectory(target, previous);
-  let result;
+  const stage = join(target, ".install");
+  if (existsSync(join(target, ".ready"))) await renameManagedDirectory(target, previous);
+  else if (existsSync(target)) removeInstallTree(target);
+  let receipt;
   try {
-    mkdirSync(target, { recursive: true });
-    result = await prepare();
+    mkdirSync(stage, { recursive: true });
+    receipt = await prepare(stage);
+    writeFileSync(join(stage, ".ready"), typeof receipt === "string" ? receipt : JSON.stringify(receipt));
+    renameSync(join(stage, ".ready"), join(target, ".ready"));
   } catch (error) {
-    rmSync(target, { recursive: true, force: true });
-    if (existsSync(previous)) await renameManagedDirectory(previous, target);
+    removeInstallTree(target);
+    if (existsSync(join(previous, ".ready"))) await renameManagedDirectory(previous, target);
     throw error;
   }
-  if (existsSync(previous)) rmSync(previous, { recursive: true, force: true, maxRetries: 3 });
-  return result;
+  // The receipt has committed. Cleanup must never roll this generation back.
+  removeInstallTree(stage);
+  if (existsSync(previous)) removeInstallTree(previous);
+  return receipt;
 }
 
 function copyNodePackage(root, destination) {
@@ -784,7 +849,7 @@ async function prepareNodeSourceCopy(packageRoot, target, modules, lock, nodePac
         join(copy, "node_modules"), process.platform === "win32" ? "junction" : "dir");
     }
     writeFileSync(join(copy, ".pinory-package-ready"), fingerprint);
-    writeFileSync(join(source, ".ready"), fingerprint);
+    return fingerprint;
   });
   return copy;
 }
@@ -861,7 +926,7 @@ export async function installSearchRuntime({ tool, version = "*", platform, arch
     throw new Error(`No verified ${tool} archive for ${platform}-${arch} at ${version}`);
   const destination = join(toolRoot, version, platformKey);
   const binaryPath = join(destination, filename);
-  return withRuntimeLock(destination, async () => {
+  return withRuntimeLock(destination, async stage => {
     if (existsSync(destination)) {
       const installed = listRuntimeInstallations(layout.runtime, `tools/${tool}`).find(item => item.directory === destination);
       if (installed && (!hostTarget || await probeSearch(installed.executable, run, env))) return installed.executable;
@@ -869,41 +934,39 @@ export async function installSearchRuntime({ tool, version = "*", platform, arch
     }
     const versionRelease = release.tag_name?.replace(/^v/, "");
     if (versionRelease !== version) throw new Error(`Resolved ${tool} release tag changed during installation`);
-    const stage = destination + ".partial-" + randomUUID(); mkdirSync(stage, { recursive: true });
-    try {
-      const archiveResponse = await download(asset.browser_download_url);
-      if (!archiveResponse.ok) throw new Error(`Search executable download failed (${archiveResponse.status})`);
-      if (!archiveResponse.body) throw new Error("Search executable download returned an empty body");
-      const archive = join(stage, asset.name);
-      const checksum = createHash("sha256");
-      await pipeline(archiveResponse.body, async function* (chunks) { for await (const chunk of chunks) { checksum.update(chunk); yield chunk; } },
-        createWriteStream(archive, { flags: "wx" }));
-      if (checksum.digest("hex") !== asset.digest.slice(7).toLowerCase()) throw new Error("Search executable checksum mismatch");
-      const unpacked = join(stage, "unpacked"); mkdirSync(unpacked);
-      const listing = await run("tar", ["-tf", archive], { env, timeoutMs: 120000 });
-      if (listing.code !== 0 || listing.stdout.split(/\r?\n/).some(entry => entry
-        && (/^(?:[a-z]:|[\\/])/i.test(entry) || entry.split(/[\\/]/).includes(".."))))
-        throw new Error("Unsafe search executable archive entries");
-      const extracted = await run("tar", ["-xf", archive, "-C", unpacked], { env, timeoutMs: 120000 });
-      if (extracted.code !== 0) throw new Error("Search executable extraction failed: " + extracted.stderr);
-      const locate = directory => { for (const entry of readdirSync(directory, { withFileTypes: true })) {
-        if (entry.isSymbolicLink()) continue;
-        const path = join(directory, entry.name);
-        if (entry.isFile() && entry.name === filename) return path;
-        if (entry.isDirectory()) { const found = locate(path); if (found) return found; }
-      } };
-      const binary = locate(unpacked);
-      if (!binary) throw new Error("Downloaded search executable archive has no executable");
-      if (platform !== "win32") chmodSync(binary, 0o755);
-      if (hostTarget && !await probeSearch(binary, run, env)) throw new Error("Downloaded search executable failed execution check");
-      const payload = dirname(binary);
-      writeFileSync(join(payload, ".pinory-runtime.json"), JSON.stringify({ language: tool, version, platform, arch, executable: filename }) + "\n");
-      mkdirSync(dirname(destination), { recursive: true });
-      await renameManagedDirectory(payload, destination);
-      if (!existsSync(binaryPath) || hostTarget && !await probeSearch(binaryPath, run, env))
-        throw new Error("Installed search executable failed execution check");
-      return binaryPath;
-    } finally { rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+    mkdirSync(stage);
+    const archiveResponse = await download(asset.browser_download_url);
+    if (!archiveResponse.ok) throw new Error(`Search executable download failed (${archiveResponse.status})`);
+    if (!archiveResponse.body) throw new Error("Search executable download returned an empty body");
+    const archive = join(stage, asset.name);
+    const checksum = createHash("sha256");
+    await pipeline(archiveResponse.body, async function* (chunks) { for await (const chunk of chunks) { checksum.update(chunk); yield chunk; } },
+      createWriteStream(archive, { flags: "wx" }));
+    if (checksum.digest("hex") !== asset.digest.slice(7).toLowerCase()) throw new Error("Search executable checksum mismatch");
+    const unpacked = join(stage, "unpacked"); mkdirSync(unpacked);
+    const listing = await run("tar", ["-tf", archive], { env, timeoutMs: 120000 });
+    if (listing.code !== 0 || listing.stdout.split(/\r?\n/).some(entry => entry
+      && (/^(?:[a-z]:|[\\/])/i.test(entry) || entry.split(/[\\/]/).includes(".."))))
+      throw new Error("Unsafe search executable archive entries");
+    const extracted = await run("tar", ["-xf", archive, "-C", unpacked], { env, timeoutMs: 120000 });
+    if (extracted.code !== 0) throw new Error("Search executable extraction failed: " + extracted.stderr);
+    const locate = directory => { for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const path = join(directory, entry.name);
+      if (entry.isFile() && entry.name === filename) return path;
+      if (entry.isDirectory()) { const found = locate(path); if (found) return found; }
+    } };
+    const binary = locate(unpacked);
+    if (!binary) throw new Error("Downloaded search executable archive has no executable");
+    if (platform !== "win32") chmodSync(binary, 0o755);
+    if (hostTarget && !await probeSearch(binary, run, env)) throw new Error("Downloaded search executable failed execution check");
+    const payload = dirname(binary);
+    writeFileSync(join(payload, ".pinory-runtime.json"), JSON.stringify({ language: tool, version, platform, arch, executable: filename }) + "\n");
+    mkdirSync(dirname(destination), { recursive: true });
+    await renameManagedDirectory(payload, destination);
+    if (!existsSync(binaryPath) || hostTarget && !await probeSearch(binaryPath, run, env))
+      throw new Error("Installed search executable failed execution check");
+    return binaryPath;
   });
 }
 

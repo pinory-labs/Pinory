@@ -41,7 +41,7 @@ import { installInputBudgetPolicy, getInputBudget } from "./input-budget.ts";
 import { compactionErrorMessage } from "../shared/compaction-errors.ts";
 import { installLargeToolResultPruning, type HistoricalToolResultPruneStats } from "./context-pruning.ts";
 import { archiveHistoricalToolText } from "./context-pruning-artifacts.ts";
-import { refreshConfiguredChatAdapters } from "./chat-provider-adapters.ts";
+import { refreshConfiguredChatAdapters, usesGlobalConnection } from "./chat-provider-adapters.ts";
 import { agentChatDefaults, configureProjectChatModels } from "./project-chat-models.ts";
 import type { ModelConfigChange } from './model-config-changes.ts';
 import { isCapabilityToolEnabledInProject, readProjectRuntimeSettings } from './project-settings.ts';
@@ -583,14 +583,11 @@ export class AgentSessionWrapper {
     const capabilities = command.capabilities ?? [];
     if (capabilities.length === 0) return command.message;
     const toolNames = [...new Set(capabilities.flatMap((capability) => capability.toolNames))];
-    if (toolNames.length > 0) {
-      const allNames = new Set(this.inner.getAllTools().map((tool) => tool.name));
-      const activeNames = this.inner.getActiveToolNames();
-      const requested = toolNames.filter((name) => allNames.has(name));
-      this.inner.setActiveToolsByName([...new Set([...activeNames, ...requested])]);
-    }
+    const available = new Set(this.inner.getAllTools().filter(tool => tool.exposure !== "hidden").map(tool => tool.name));
+    const requested = toolNames.filter(name => available.has(name)).slice(0, 6);
+    const hint = requested.length ? `Selected tools: ${requested.join(", ")}` : "";
     const skillNames = [...new Set(capabilities.flatMap((capability) => capability.skillName ? [capability.skillName] : []))];
-    if (skillNames.length === 0) return command.message;
+    if (skillNames.length === 0) return [hint, command.message].filter(Boolean).join("\n\n");
     const skillsByName = new Map(this.inner.resourceLoader.getSkills().skills.map((skill) => [skill.name, skill]));
     const skillBlocks = skillNames.map((skillName) => {
       if (!isValidExtensionIdentity(skillName, "skill")) throw new Error("Invalid Skill name");
@@ -604,7 +601,7 @@ export class AgentSessionWrapper {
       const baseDir = paths.displayPath(skill.baseDir);
       return `<skill name="${skill.name}" location="${location}" data-directory="${skillDataPath}">\nReferences are relative to ${baseDir}. Skill-owned persistent data, when needed, belongs in ${skillDataPath}.\n\n${body}\n</skill>`;
     });
-    return [...skillBlocks, command.message].filter(Boolean).join("\n\n");
+    return [hint, ...skillBlocks, command.message].filter(Boolean).join("\n\n");
   }
 
 
@@ -725,10 +722,13 @@ export async function applyRpcModelConfigChange(change: ModelConfigChange, proje
   const pendingStarts = await Promise.allSettled([...getLocks().values()]);
   const sessions = new Set(getRegistry().values());
   for (const pending of pendingStarts) if (pending.status === 'fulfilled') sessions.add(pending.value.session);
-  await Promise.allSettled([...sessions].filter(session => projectDir
-    ? pathKey(session.inner.sessionManager.getCwd()) === pathKey(projectDir)
-    : activeModelScope(session.inner.sessionManager.getCwd()) === 'global')
-    .map(session => session.applyModelConfigChange(change)));
+  await Promise.allSettled([...sessions].map(session => {
+    const cwd = session.inner.sessionManager.getCwd();
+    if (projectDir) return pathKey(cwd) === pathKey(projectDir) ? session.applyModelConfigChange(change) : undefined;
+    if (activeModelScope(cwd) === 'global') return session.applyModelConfigChange(change);
+    const inherited = change.runtimeProviders.filter(name => usesGlobalConnection(session.inner.modelRuntime, name));
+    if (inherited.length) return session.applyModelConfigChange({ runtimeProviders: inherited, metadataProviders: [] });
+  }));
 }
 /** Account catalogs only update transport/model registries at the next safe command boundary. */
 export function markRpcAccountModelsChanged(): void {
@@ -1023,7 +1023,9 @@ function withLoadedExtensionTools(session: AgentSessionLike, toolNames: string[]
   const names = new Set(toolNames);
   const cwd = session.sessionManager.getCwd();
   for (const tool of session.getAllTools()) {
-    if (!allCodingToolNameSet.has(tool.name) && tool.exposure !== "deferred" && tool.exposure !== "hidden" && isToolEnabledForProject(tool, cwd)) names.add(tool.name);
+    if (tool.exposure === "deferred" || tool.exposure === "hidden" || tool.exposure === "codemode" ||
+        tool.name.startsWith("mcp__") || !isToolEnabledForProject(tool, cwd)) names.delete(tool.name);
+    else if (!allCodingToolNameSet.has(tool.name)) names.add(tool.name);
   }
   return [...names];
 }

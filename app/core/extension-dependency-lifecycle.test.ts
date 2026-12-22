@@ -1,6 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureDependencyUse, changeExtensionDependencies, extensionDependencySlot, retainDependencyUses, pendingDependencyChange } from "./extension-dependency-lifecycle.ts";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { dependencyStorage } from "./security/sandbox/dependency-storage.ts";
+import { dependencyPlatformKey } from "../../resources/extension-runtime/dependency-layout.mjs";
+import { captureDependencyUse, changeExtensionDependencies, extensionDependencySlot, retainDependencyUses, pendingDependencyChange, recoverProjectDependencyInstalls, isDependencyUseCurrent } from "./extension-dependency-lifecycle.ts";
+
+test("startup recovery leaves clean plans and active stores valid, reclaiming abandoned downloads only", async t => {
+  const project = mkdtempSync(join(tmpdir(), "pinory-slot-recovery-"));
+  t.after(() => rmSync(project, { recursive: true, force: true, maxRetries: 3 }));
+  const root = join(project, ".pi", "dependencies", "a".repeat(32));
+  const slot = extensionDependencySlot(root), use = captureDependencyUse(slot);
+  const target = join(root, dependencyPlatformKey(), "python");
+  const recover = () => recoverProjectDependencyInstalls([{ path: project }]);
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, ".ready"), "ready");
+  await recover();
+  assert.ok(isDependencyUseCurrent(use));
+  const release = retainDependencyUses([use]);
+  mkdirSync(join(target, ".install"));
+  await recover();
+  assert.ok(existsSync(join(target, ".install")));
+  release();
+  await recover();
+  assert.equal(existsSync(join(target, ".install")), false);
+  assert.ok(existsSync(join(target, ".ready")));
+  assert.equal(isDependencyUseCurrent(use), false);
+});
 
 test("waiting for the same project install is cancellable and never shares another launch plan", async () => {
   const slot = extensionDependencySlot("/store/linux-x64/node", "a");
@@ -45,4 +72,38 @@ test("dependency updates cannot replace an active process's files and stale laun
   });
   assert.throws(() => retainDependencyUses([old]), { code: "PREPARED_ARTIFACT_UNAVAILABLE" });
   retainDependencyUses([next!])();
+});
+
+test("recovery discards an interrupted image write without touching the committed image or neighboring files", async t => {
+  const path = mkdtempSync(join(tmpdir(), "pinory-image-recovery-"));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const directory = join(path, ".pi", "dependencies", "a".repeat(32));
+  mkdirSync(directory, { recursive: true });
+  const image = join(directory, "linux.squashfs"), partial = image + ".f49bc520-1611-4a45-88dd-159c6a02fd21.partial";
+  for (const file of [image, partial, image + ".other.partial"]) writeFileSync(file, "fixture");
+  await recoverProjectDependencyInstalls([{ path }]);
+  assert.equal(existsSync(partial), false);
+  assert.ok(existsSync(image) && existsSync(image + ".other.partial"));
+});
+
+test("startup cleanup cannot take over an image publication or a native installer in the same directory", async t => {
+  const path = mkdtempSync(join(tmpdir(), "pinory-publishing-"));
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  const store = dependencyStorage(path, "container", { platform: "win32" }).extension("demo", "app");
+  store.ensure(true);
+  const partial = join(store.path, "linux.squashfs.f49bc520-1611-4a45-88dd-159c6a02fd21.partial");
+  const target = join(store.path, dependencyPlatformKey(), "node");
+  const previous = join(target, "module.previous");
+  mkdirSync(previous, { recursive: true });
+  writeFileSync(join(target, ".ready"), "ready");
+  writeFileSync(join(previous, ".ready"), "ready");
+  writeFileSync(partial, "publishing");
+  await store.publish(async () => {
+    await recoverProjectDependencyInstalls([{ path }]);
+    assert.ok(existsSync(partial));
+    assert.ok(existsSync(previous));
+  });
+  await recoverProjectDependencyInstalls([{ path }]);
+  assert.ok(!existsSync(partial));
+  assert.ok(existsSync(join(target, "module", ".ready")));
 });

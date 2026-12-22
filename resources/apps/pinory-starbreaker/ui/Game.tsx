@@ -1,4 +1,5 @@
 import {
+action,
 observable,
 observableRef
 } from "mobx";
@@ -120,7 +121,7 @@ function createGameController(_props: Props) {
     drawScale = 1,
     dpr = 1;
   const keys = new Set<string>();
-  function syncStats() {
+  const syncStats = action(() => {
     const s = game.state;
     ui.phase = s.phase;
     ui.score = s.score;
@@ -129,7 +130,7 @@ function createGameController(_props: Props) {
     ui.lives = s.lives;
     ui.remaining = s.bricks.filter((b) => b.alive).length;
     ui.totalBricks = s.bricks.length;
-  }
+  });
   function reportError(caught: unknown) {
     ui.error = caught instanceof Error ? caught.message : String(caught);
   }
@@ -198,15 +199,15 @@ function createGameController(_props: Props) {
   const client = createAppClient({
     name: "pinory-starbreaker",
     uiTools: false,
-    init(context) {
+    init: action((context: AppHostContext) => {
       ui.connected = true;
       hostContext(context);
       syncStats();
-    },
-    changed: hostContext,
-    lifecycle,
+    }),
+    changed: action(hostContext),
+    lifecycle: action(lifecycle),
   });
-  void client.ready.catch(reportError);
+  void client.ready.catch(action(reportError));
   function play() {
     if (!ui.connected || ui.hostPaused || ui.restartConfirm) return;
     ui.manualPaused = false;

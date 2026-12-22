@@ -20,7 +20,7 @@
     }
   },
   "configPanel": {
-    "entry": "./panel/index.html",
+    "entry": "./panel/dist/index.html",
     "rpcEntry": "./panel/rpc.ts",
     "networkMethods": [
       "wechat-login-start",

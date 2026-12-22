@@ -8,8 +8,8 @@ This independently installable app uses the official MCP Apps SDK to connect the
 
 ## Build and install
 
-1. Copy this directory outside the Pinory repository. Run `npm install` and `npm run build`. The UI output is `ui/client.js`. Do not import `resources` or `app/core` from the Pinory installation.
-2. Install the built package and its runtime dependencies under `<project>/.pi/apps/pinory-notes-example` or `userdata/.pi/apps/pinory-notes-example`. The same artifact can be bundled under `resources/apps/pinory-notes-example`. Enable it in extension management and open Notes.
+1. Copy this directory outside the Pinory repository. In the copy, run `npm ci` and `npm run build`. The UI output is `ui/client.js`. Do not import `resources` or `app/core` from the Pinory installation.
+2. From the Pinory checkout with its development dependencies installed, run `node scripts/package-app.mjs /path/to/notes-app /path/to/notes-package`. Replace both paths; the output must be separate from the source. [Preview and install](../../extension-contract.md#build-install-and-verify) the output directory, not the source tree or its `node_modules`. Enable the package and open Notes Example.
 3. Edit and save a note. Confirm that another open view receives the update without overwriting its unsaved draft. Backend reads use `packageDir` for assets and `pinory.data.project` for saved notes. Ordinary editing works even when MCP isn't connected.
 
 ## Test a visible UI tool

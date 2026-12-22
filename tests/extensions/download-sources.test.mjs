@@ -6,12 +6,57 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { artifactSources, downloadPolicy, resetSourceRankings } from "../../resources/extension-runtime/download-sources.mjs";
 import { fetchRuntimeArchive } from "../../resources/extension-runtime/runtime-archive.mjs";
-import { planInstall } from "../../resources/extension-runtime/dependency-install.mjs";
+import { installPythonWheels, planInstall, wheelBatches } from "../../resources/extension-runtime/dependency-install.mjs";
+
+test("wheel planning accounts for temporary downloads without counting bundled files as reclaimable", () => {
+  const local = { expanded: 30, reclaim: 0 }, large = { expanded: 60, reclaim: 45 }, small = { expanded: 25, reclaim: 10 };
+  const all = [local, large, small];
+  assert.deepEqual(wheelBatches(all, 1000), [all]);
+  assert.deepEqual(wheelBatches(all, 80), [[large], [small, local]]);
+  assert.throws(() => wheelBatches(all, 51), { code: "ENOSPC", missingBytes: 9 });
+  assert.throws(() => wheelBatches([local], 20), { code: "ENOSPC", missingBytes: 10 });
+});
+
+test("low-space batches keep all hashes and release only verified downloads after pip succeeds", async t => {
+  const root = await mkdtemp(join(tmpdir(), "pinory-wheel-batches-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const local = join(root, "bundled.whl"), downloaded = join(root, "downloaded.whl");
+  await writeFile(local, "local"); await writeFile(downloaded, "download");
+  const hashes = ["a".repeat(64), "b".repeat(64)];
+  const options = { cacheRoot: root, lock: join(root, "original.lock"), requirements: [
+    { name: "bundled", version: "1", hashes, files: [local] },
+    { name: "downloaded", version: "2", hashes, files: [downloaded], downloaded }
+  ] };
+  const { statfs } = await import("node:fs/promises");
+  const { bsize, bavail } = await statfs(root);
+  const size = Math.floor(bsize * bavail * 0.7);
+  const inputs = [];
+  await installPythonWheels({ ...options, run: async () => ({ code: 0, stdout: JSON.stringify([[size, 1], [size, size]]) }),
+    install: async input => {
+      inputs.push(await readFile(input, "utf8"));
+      if (inputs.length === 1) assert.equal(await readFile(downloaded, "utf8"), "download");
+      else await assert.rejects(readFile(downloaded), { code: "ENOENT" });
+      return { code: 0 };
+    } });
+  assert.deepEqual(inputs, ["downloaded==2", "bundled==1"].map(line => `${line} --hash=sha256:${hashes[0]} --hash=sha256:${hashes[1]}\n`));
+  assert.equal(await readFile(local, "utf8"), "local");
+});
 
 const mirror = { protocol:"npm", base:"https://mirror.invalid/npm/" };
 const fixed = { mode:"fixed", source:"mirror" };
 const automatic = { mode:"auto", sources:["mirror","npm-origin"] };
 const policy = downloadPolicy({catalog:{mirror},packages:{npm:fixed}});
+test("default mirrors are host-owned, protocol-specific, and keep the official source", () => {
+  const config = downloadPolicy();
+  for (const [section, group, mirror] of [["packages","pypi","pypi-tuna"],["packages","npm","npm-huawei"],
+    ["runtime","node","node-tuna"],["runtime","node","node-ustc"],["runtime","rust","rust-ustc"]]) {
+    const {mode, sources} = config[section][group];
+    assert.equal(mode, "auto");
+    assert.ok(sources.includes(`${group}-origin`) && sources.includes(mirror));
+    assert.equal(config.catalog[mirror].protocol, group);
+    assert.throws(() => downloadPolicy({catalog:{[mirror]:{protocol:group,base:"https://example.org/"}}}), /Reserved/);
+  }
+});
 async function sandbox(t) {
   const root = await mkdtemp(join(tmpdir(),"pinory-source-test-"));
   t.after(()=>rm(root,{recursive:true,force:true}));
@@ -68,7 +113,13 @@ test("offline missing files fail locally; fixed npm ignores resolved URLs and re
   }),/hash mismatch/);
   assert.equal(calls,1);
   assert.deepEqual(await readdir(packageRoot),["package.json"]);
-  await installer.download(packageRoot,async()=>new Response("ok"));
+  const events = [];
+  await installer.download(packageRoot,async()=>new Response("ok"), event => events.push(event));
+  assert.deepEqual(events, [
+    {stage:"packages",completed:0,total:1,received:0},
+    {stage:"packages",completed:0,total:1,received:2},
+    {stage:"packages",completed:1,total:1,received:2}
+  ]);
   assert.equal(await readFile(join(packageRoot,digest.toString("hex")+".tgz"),"utf8"),"ok");
 });
 
@@ -79,13 +130,42 @@ test("runtime auto mode retries the same artifact with its original checksum", a
     runtime:{node:{mode:"auto",sources:["node-origin","backup"]}} });
   const requests = [];
   const asset = { url:"https://nodejs.org/dist/v22.0.0/node.zip",sha256:createHash("sha256").update("good").digest("hex") };
+  const progress = [];
   await fetchRuntimeArchive(asset,archive,"node",async (url,options)=>{
     if (options.headers?.Range) return new Response(url===asset.url?"sample":"",{status:url===asset.url?200:416});
     requests.push(url);
-    return new Response(url===asset.url?"corrupt":"good");
-  },policy);
+    return new Response(url===asset.url?"corrupt":"good",{headers:{"content-length":url===asset.url?"7":"4"}});
+  },policy, event => progress.push(event));
+  assert.deepEqual(progress, [{received:7,total:7},{received:4,total:4},{received:4,total:4,verified:true}]);
   assert.deepEqual(requests,[asset.url,"https://backup.invalid/v22.0.0/node.zip"]);
   assert.equal(await readFile(archive,"utf8"),"good");
+});
+
+test("a locked wheel mismatch stops pending requests and reports the failing package, not the URL", {timeout:5000}, async t => {
+  const root = await sandbox(t);
+  const policy = downloadPolicy({packages:{pypi:{mode:"fixed",source:"pypi-tuna"}}});
+  const digest = createHash("sha256").update("finished").digest("hex");
+  const lockBytes = Buffer.from(["slow","late","demo"].map(name => `${name}==1 --hash=sha256:${digest}`).join("\n"));
+  const plan = await planInstall({packageRoot:root,language:"python",runtime:{version:"3.12.10"},platform:"win32",arch:"x64",lockBytes,policy});
+  const updates = [];
+  let cancelled = false, transferStarted;
+  const inFlight = new Promise(resolve => { transferStarted = resolve; });
+  await assert.rejects(plan.download(root,async (url,init) => {
+    if (url.endsWith("/slow/")) return new Promise((_,reject) => {
+      init.signal.addEventListener("abort",()=>{cancelled=true; reject(init.signal.reason);},{once:true});
+    });
+    if (url.endsWith("/late/")) return Response.json({files:[{filename:"late-1-py3-none-any.whl",url:"/late.whl",hashes:{sha256:digest}}]});
+    if (url.endsWith("/late.whl")) return new Promise(resolve => {
+      // The last chunk is already in flight when the batch fails.
+      init.signal.addEventListener("abort",()=>resolve(new Response("finished")),{once:true});
+      transferStarted();
+    });
+    await inFlight;
+    return Response.json({files:[{filename:"demo-1-cp312-cp312-win_amd64.whl",url:"/archive.whl",hashes:{sha256:"b".repeat(64)}}]});
+  }, event => updates.push(event)),/SHA-256 differs/);
+  assert.ok(cancelled);
+  assert.deepEqual(updates.at(-1),{stage:"lock-mismatch",name:"demo==1"});
+  assert.deepEqual(await readdir(root),["late-1-py3-none-any.whl"]);
 });
 
 test("export resolves Python ABI and OS from the delivery target; a pinned source cannot redirect a wheel to another host", async t => {

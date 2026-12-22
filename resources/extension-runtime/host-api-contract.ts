@@ -547,7 +547,6 @@ export type UiMcpServerConfig = {
     restartMaxAttempts?: number;
     restartBackoffMs?: number;
     tools?: UiMcpToolConfig[];
-    toolLoading?: "eager" | "deferred";
 };
 
 export type UiMcpServerTransport = "stdio" | "sse" | "streamable-http";

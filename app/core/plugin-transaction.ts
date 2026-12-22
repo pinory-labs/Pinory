@@ -34,8 +34,8 @@ export type PluginTransactionResult = {
 export class PluginTransactionError extends Error {
   readonly transaction: PluginTransactionResult;
 
-  constructor(message: string, transaction: PluginTransactionResult) {
-    super(message);
+  constructor(message: string, transaction: PluginTransactionResult, options?: ErrorOptions) {
+    super(message, options);
     this.name = "PluginTransactionError";
     this.transaction = transaction;
   }
@@ -70,7 +70,7 @@ type RemovePathTransactionOptions = {
   stopBeforeRollback?: () => void | Promise<void>;
   restoreAfterRollback?: () => void | Promise<void>;
   reserveRemoval?: () => () => void;
-  cleanup?: () => void | Promise<void>;
+  beforeCommit?: () => void | Promise<void>;
 };
 
 export function removePathTransaction(options: RemovePathTransactionOptions): Promise<PluginTransactionResult> {
@@ -123,13 +123,14 @@ async function runRemovePathTransaction(options: RemovePathTransactionOptions): 
     complete(result, "activate", "skipped");
     if (options.refresh) { refreshAttempted = true; await options.refresh(); }
     complete(result, "refresh", options.refresh ? "completed" : "skipped");
+    // External caches can be regenerated, but their ownership must not be
+    // lost if removal fails. Keep rollback possible until they are released.
+    await options.beforeCommit?.();
     const cleanupErrors: string[] = [];
     for (const { backup } of backups) {
-      try { rmSync(backup, { recursive: true, force: true }); }
+      try { rmSync(backup, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
       catch (error) { cleanupErrors.push(`${backup}: ${formatError(error)}`); }
     }
-    try { await options.cleanup?.(); }
-    catch (error) { cleanupErrors.push(formatError(error)); }
     result.retainedBackupPaths = backups.filter(item => existsSync(item.backup)).map(item => item.backup);
     if (cleanupErrors.length) result.phases.push({ name: "cleanup", status: "failed", error: cleanupErrors.join("; ") });
     else complete(result, "cleanup");
@@ -157,7 +158,7 @@ async function runRemovePathTransaction(options: RemovePathTransactionOptions): 
       complete(result, "rollback", "skipped");
     }
     result.retainedBackupPaths = backups.filter(item => existsSync(item.backup)).map(item => item.backup);
-    throw new PluginTransactionError(formatError(error), result);
+    throw new PluginTransactionError(formatError(error), result, { cause: error });
   } finally {
     releaseRemoval?.();
   }
@@ -238,7 +239,7 @@ async function runReplacePathTransaction(options: ReplacePathTransactionOptions)
     if (existsSync(backupPath) && !result.rolledBack) {
       // Keep the backup when rollback itself failed; deleting it would destroy the last good copy.
     }
-    throw new PluginTransactionError(formatError(error), result);
+    throw new PluginTransactionError(formatError(error), result, { cause: error });
   } finally {
     if (existsSync(stagePath)) rmSync(stagePath, { recursive: true, force: true });
   }
@@ -263,7 +264,7 @@ function failCurrentPhase(result: PluginTransactionResult, error: unknown): void
     "refresh"
   ];
   const completed = new Set(result.phases.map((phase) => phase.name));
-  const name = order.find((phase) => !completed.has(phase)) ?? "activate";
+  const name = order.find((phase) => !completed.has(phase)) ?? "cleanup";
   result.phases.push({ name, status: "failed", error: formatError(error) });
 }
 

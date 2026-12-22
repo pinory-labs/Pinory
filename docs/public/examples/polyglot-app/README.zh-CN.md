@@ -21,7 +21,7 @@ npm run build
 
 原生版本在开发机器执行 `node build.mjs --native`。可以用 `PINORY_GO` 指定编译器，或用 `GOOS`、`GOARCH` 交叉编译；生成的 `bin/worker-<platform>-<arch>` 随包发布。使用者不需要 Go。只在包中确实存在目标平台二进制时，将应用配置 `backend` 设置为 `native`。
 
-发布时用 Pinory 的 `scripts/package-app.mjs <本包目录> <新输出目录> --with-dependencies`，或自行打包等价的独立产物。`app.json.files` 显式携带 Python 和原生业务资产；示例源码、构建工具与编译器无需出现在安装包中。这个示例仅声明项目数据和项目业务实例，因此同一份产物可以分别安装到系统、全局或项目目录，路径均由宿主上下文提供。项目安装只在当前项目可见，也不能使用全局或系统数据层；其它包的合法安装层还取决于各自的清单声明。
+发布时用 Pinory 的 `node scripts/package-app.mjs <本包目录> <新输出目录>`，或自行打包等价的独立产物。只有明确要求[离线交付](../../marketplace-offline-dependencies.zh-CN.md)时才加 `--with-dependencies --target=linux-x64`，目标按实际运行系统和架构填写。它收集锁定的依赖归档，不下载解释器或编译原生程序。`app.json.files` 显式携带 Python 和原生业务资产；示例源码、构建工具与编译器无需出现在安装包中。这个示例仅声明项目数据和项目业务实例，因此同一份产物可以分别安装到系统、全局或项目目录，路径均由宿主上下文提供。项目安装只在当前项目可见，也不能使用全局或系统数据层；其它包的合法安装层还取决于各自的清单声明。
 
 这个示例不增加常用应用、不调用模型。计算结果保存在本应用的项目私有数据目录 `calculations.json`；UI 和 Agent 的 `calculate`、`history`、`queue_calculation` 工具复用同一业务服务。宿主数据锁串行化跨 Worker 更新，原子替换文件避免读到半份 JSON；历史最多 100 条、任务最多 100 条、等待任务最多 20 条。这是有界示例存储，复杂业务应自行采用合适的事务数据库。
 

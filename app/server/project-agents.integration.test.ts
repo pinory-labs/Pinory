@@ -6,7 +6,8 @@ import { createServer as reservePort } from "node:net";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { provisionProjects } from "../../tests/fixtures/control-plane.ts";
-import { verificationBrowserExecutable, verificationTemp } from "../../tests/verification/context.mjs";
+import { saveVerificationLanguage } from "../../tests/verification/control-plane.mjs";
+import { resizeVerificationWindow, verificationBrowserExecutable, verificationTemp } from "../../tests/verification/context.mjs";
 import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { openControlPlane } from "../core/control-plane/index.ts";
 import { BotRepository } from "../core/bots/repository.ts";
@@ -53,7 +54,7 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
       if (child.exitCode === null) { child.kill(); await once(child, "exit"); }
       // Projects deleted earlier in the UI are no longer in bootstrap. Release
       // their execution resources after the server and late work have stopped.
-      const { projectContainerName, projectExtensionDataVolumeName } = await import("../core/security/sandbox/project-containers.ts");
+      const { projectContainerName } = await import("../core/security/sandbox/project-containers.ts");
       const { resolveContainerEngineAsync } = await import("../core/security/sandbox/container-engine.ts");
       const { runContainerCommand } = await import("../core/security/sandbox/container-command.ts");
       const engine = await resolveContainerEngineAsync();
@@ -63,7 +64,7 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
         // The test owns these exact resource names. Docker can recreate an
         // unlabeled empty volume if a late startup races a UI project removal.
         // After stopping the server there can be no further startup.
-        for (const args of [["rm", "-f", projectContainerName(path)], ["volume", "rm", projectExtensionDataVolumeName(path)]]) {
+        for (const args of [["rm", "-f", projectContainerName(path)]]) {
           const result = await runContainerCommand(engine, args, 15_000);
           assert.ok(result.code === 0 || /no such|no volume with name|not found/i.test(result.stderr), result.stderr);
         }
@@ -81,6 +82,7 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
     const response = await fetch(origin + url, { method, headers: { cookie, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: response.status, value: await response.json() as any };
   };
+  await saveVerificationLanguage(origin, async (url, init) => fetch(url, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }), "zh-CN");
   cleanupProjects = async () => {
     assert.equal((await call("/api/project-runtime-settings", "PATCH", { projectId: "ui-project", executionMode: "host-unrestricted" })).status, 200);
     const projects = (await call("/api/bootstrap?projectId=ui-project")).value.projects;
@@ -150,9 +152,6 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   const browser = await chromium.launch({ executablePath: browserExecutable, headless: true });
   closeUi = async () => { await browser.close(); await web.close(); };
   const context = await browser.newContext({ locale: "zh-CN", hasTouch: true, viewport: { width: 1366, height: 900 } });
-  await context.addInitScript(() => {
-    if (window === window.top) localStorage.setItem("pinory.interface-language", "zh-CN");
-  });
   await context.addCookies([{ name: cookie.slice(0, cookie.indexOf("=")), value: cookie.slice(cookie.indexOf("=") + 1), url: webOrigin, httpOnly: true, sameSite: "Lax" }]);
   const page = await context.newPage(), errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -262,9 +261,15 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   // Exercise the production navigation, not a separate mockup component.
   const navigationShots = process.env.PINORY_SCREENSHOT_DIR;
   const shot = async (name: string) => { if (navigationShots) await page.locator(".project-picker-section").screenshot({ path: join(navigationShots, name + ".png") }); };
+  const openMobileDirectory = async () => {
+    const button = page.frameLocator("iframe.workspace-frontend").frameLocator('iframe[title="Pinory"]')
+      .getByRole("button", { name: "项目与会话", exact: true });
+    if (await button.getAttribute("aria-expanded") === "false") await button.click();
+    await page.locator('.agent-navigation[data-mobile="true"]').waitFor();
+  };
   const reloadWorkspace = async () => {
     await page.reload({ waitUntil: "commit" });
-    if (page.viewportSize()!.width < 800) await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
+    if (page.viewportSize()!.width < 800) await openMobileDirectory();
     await page.locator(".agent-navigation").waitFor();
     await page.locator(".agent-circle.selected").waitFor();
   };
@@ -362,9 +367,8 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
   await page.getByRole("button", { name: "关闭设置", exact: true }).click();
   await shot("agent-navigation-desktop-night");
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
-  await page.locator('.agent-navigation[data-mobile="true"]').waitFor();
+  await resizeVerificationWindow(page, { width: 390, height: 844 });
+  await openMobileDirectory();
   const rail = page.locator(".agent-navigation-rail");
   assert.equal(await page.locator(".agent-circle-overflow").count(), 0);
   await shot("agent-navigation-mobile-night");
@@ -399,7 +403,7 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   const targetAgent=(await call(base)).value.agents[Number(target)].id;
   try { await page.waitForFunction(({projectId,agentId})=>localStorage.getItem(`pinory.agent.${projectId}`)===agentId,{projectId:"ui-project",agentId:targetAgent}); }
   finally { await page.evaluate(stop => document.removeEventListener('click', stop, true), compatibilityClick); await compatibilityClick.dispose(); }
-  if(!await page.getByRole('button',{name:'Agent 菜单',exact:true}).isVisible())await page.getByRole("button",{name:"显示侧边栏",exact:true}).click();
+  await openMobileDirectory();
   await page.waitForFunction(index=>document.querySelector(".agent-circle.selected")?.getAttribute("data-agent-index")===index,target);
   await touch.detach();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

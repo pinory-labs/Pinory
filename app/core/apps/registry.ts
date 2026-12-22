@@ -41,7 +41,7 @@ function appDefinitions(projectDir: string, globalAgentDir: string, resources: A
         ? "Global App instance storage requires global data scope and a system or global installation" : undefined);
       return { ...declaration, key: `${manifest.id}:${declaration.id}`, packageId: manifest.id, packageName: manifest.name,
         iconRevision: declaration.iconAsset ? resource.iconRevision : undefined,
-        packageVersion: manifest.version, displayLocales: display?.apps[declaration.id], packageDisplayLocales: display?.package,
+        packageVersion: manifest.version, languages: display?.languages, displayLocales: display?.apps[declaration.id], packageDisplayLocales: display?.package,
         mcpServerNames: Object.keys(manifest.mcp?.servers ?? {}), toolDisplayLocales: display?.tools,
         description: display?.package.en?.description, displayPath: extensionPackageDisplayPath(resource.path, isolated, projectDir),
         skills: manifest.skills, configSchema: manifest.configSchema,

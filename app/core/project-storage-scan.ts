@@ -13,7 +13,6 @@ type ScanScope = {
   excluded: string[];
   retainedBytes?: number;
   installations?: readonly PackageInstallation[];
-  volumeUsage?: () => Promise<ReadonlyMap<string, number>>;
 };
 
 type Bucket = { category: StorageCategory; fixed?: boolean; record?: StoragePackage; field?: "programBytes" | "dataBytes"; dependency?: string };
@@ -39,7 +38,7 @@ export async function scanProjectStorage(scope: ScanScope): Promise<StorageBreak
     const key = JSON.stringify([owner.kind, owner.id]);
     let row = packages.get(key);
     if (!row) {
-      row = { ...owner, name: owner.id, programBytes: 0, dataBytes: 0, dependencyBytes: 0, volumeBytes: 0 };
+      row = { ...owner, name: owner.id, programBytes: 0, dataBytes: 0, dependencyBytes: 0 };
       packages.set(key, row);
       if (owner.kind !== "theme") identities.set(extensionDataStorageIdentity(owner.id, owner.kind), row);
       else row.sharedProgram = true; // Workspace theme libraries are outside the project.
@@ -74,7 +73,7 @@ export async function scanProjectStorage(scope: ScanScope): Promise<StorageBreak
         reportUnknown(path); return { category: "unrecognized", fixed: true };
       }
       if (parts[0] === "themes") {
-        const id = parts[1]!.slice(0, -5), row = record({ kind: "theme", id });
+        const row = record({ kind: "theme", id: parts[1]! });
         row.sharedProgram = false;
         return { category, fixed: true, record: row, field: "programBytes" };
       }
@@ -134,19 +133,15 @@ export async function scanProjectStorage(scope: ScanScope): Promise<StorageBreak
   }
   await scanRoot(scope.workspace, false);
   if (scope.privateFiles) await scanRoot(scope.privateFiles, true);
-  let volume: ReadonlyMap<string, number> | undefined, volumeUnavailable = false;
-  try { volume = await scope.volumeUsage?.(); } catch { volumeUnavailable = true; }
-  for (const key of new Set([...dependencies.keys(), ...volume?.keys() ?? []])) {
-    const local = dependencies.get(key) ?? 0, external = volume?.get(key) ?? 0, row = identities.get(key);
-    if (row) {
-      row.dependencyBytes += local + external; row.volumeBytes = external;
-      bytes.programs += external;
-    } else {
-      reportUnknown(dependencies.has(key) ? `.pi/dependencies/${key}` : `Docker: ${key}`);
-      bytes.programs -= local; bytes.unrecognized += local + external;
+  for (const [key, size] of dependencies) {
+    const row = identities.get(key);
+    if (row) row.dependencyBytes += size;
+    else {
+      reportUnknown(`.pi/dependencies/${key}`);
+      bytes.programs -= size; bytes.unrecognized += size;
     }
   }
   return { bytes, packages: [...packages.values()].filter(p => p.programBytes || p.dataBytes || p.dependencyBytes)
     .sort((a,b) => b.programBytes+b.dataBytes+b.dependencyBytes-a.programBytes-a.dataBytes-a.dependencyBytes || a.id.localeCompare(b.id)),
-    unknown, measuredAt: Date.now(), partial, ...(volumeUnavailable && { volumeUnavailable }) };
+    unknown, measuredAt: Date.now(), partial };
 }

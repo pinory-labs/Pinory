@@ -4,6 +4,14 @@ import { parseExtensionManifest, readRuntimeEnvironment } from "../../app/core/p
 
 const tool = { name: "read", description: "Read business data", inputSchema: { type: "object" }, path: "/read" };
 const adapter = { transport: "streamable-http", protocolVersion: "2026-07-28", adapter: { api: "business", tools: [tool] } };
+
+test("extension manifests cannot control whether MCP tools are sent to the model", () => {
+  assert.throws(() => parseExtensionManifest({
+    id: "fixture",
+    mcp: { servers: { main: { transport: "stdio", command: "node", toolLoading: "eager" } } }
+  }, "/fixture", "plugin"), /exposure is managed by Pinory/);
+});
+
 test("App and plugin share language-neutral backends and explicit MCP mappings; invalid mixed or expanding declarations fail", () => {
   for (const kind of ["app", "plugin"] as const) {
     const raw = { id: "fixture", serverApis: { business: { transport: "http", process: { entry: "./bin/backend-{platform}-{arch}{exe}" } } }, mcp: { servers: { main: adapter } } };

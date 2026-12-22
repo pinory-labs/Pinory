@@ -3,13 +3,41 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { applyResourceImport, previewResourceImport, readResourceOrigin } from "./resource-import.ts";
+import { applyResourceImport, previewResourceImport, readResourceOrigin, ResourceImportValidationError } from "./resource-import.ts";
 import { resolveAgentSkillFiles } from "./agent-skill-resources.ts";
 import { installedPackageIdentity } from "./project-storage-packages.ts";
 import { indexedExtensionResources } from "./extension-index.ts";
 import { planExtensionUninstall } from "./extension-uninstall.ts";
+import { PluginTransactionError } from "./plugin-transaction.ts";
 
 for (const kind of ["plugin", "app"] as const) {
+  test(`${kind} rejects invalid tool inputs in preview and before replacing an existing installation`, async t => {
+    const root = mkdtempSync(join(tmpdir(), "pinory-import-input-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const projectDir = join(root, "project"), sourcePath = join(root, "source");
+    mkdirSync(projectDir); mkdirSync(sourcePath);
+    const options = { projectDir, sourcePath, kind, scope: "project" as const, overwrite: true };
+    const write = (broken: boolean) => writeFileSync(join(sourcePath, `${kind}.json`), JSON.stringify({
+      id: "sample", name: "Sample", version: broken ? "2" : "1",
+      ...(kind === "app" && { apps: [{ id: "main", label: "Sample", entry: "ui.html", instanceScope: "project", connection: "page" }] }),
+      mcp: { servers: { main: { transport: "streamable-http", protocolVersion: "2026-07-28", url: "http://localhost/mcp",
+        tools: [{ name: "report_issue", inputSchema: { type: "object", additionalProperties: false,
+          properties: broken ? {} : { title: { type: "string" } }, required: ["title"] } }] } } },
+    }));
+    writeFileSync(join(sourcePath, "ui.html"), "<html></html>");
+    write(true);
+    const invalid = (err: unknown) => err instanceof ResourceImportValidationError && /report_issue.*title/.test(err.message);
+    assert.throws(() => previewResourceImport(options), invalid);
+    write(false);
+    const installed = await applyResourceImport(options);
+    let scans = 0, stopped = false;
+    await assert.rejects(applyResourceImport({ ...options, validateSource() { if (++scans === 2) write(true); },
+      stopResources() { stopped = true; } }), (err: unknown) =>
+      err instanceof PluginTransactionError && !err.transaction.replaced && invalid(err.cause));
+    assert.equal(stopped, false);
+    assert.equal(JSON.parse(readFileSync(join(installed.preview.targetPath, `${kind}.json`), "utf8")).version, "1");
+  });
+
   test(`${kind} imports retain validation, lifecycle and rollback without an installer extension`, async t => {
     const root = mkdtempSync(join(tmpdir(), "pinory-resource-import-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));

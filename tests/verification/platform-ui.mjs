@@ -177,7 +177,11 @@ export async function verifyPlatformUi({ home, projectId, packageId, extensionId
     await page.goto(origin + '/?projectId=' + projectId);
     await page.getByRole('button', { name: '设置', exact: true }).click();
     await page.getByRole('button', { name: '主题', exact: true }).click();
-    await page.getByRole('button', { name: '使用工作区商城主题（v1.0.0）', exact: true }).click();
+    const useTheme = page.getByRole('button', { name: '使用工作区商城主题', exact: true });
+    await useTheme.waitFor();
+    const preview = await useTheme.innerText() === '本项目独立';
+    await useTheme.click();
+    if (preview) await page.locator('.workspace-theme-scope').getByRole('button', { name: '保存', exact: true }).click();
     await page.locator('main[data-workspace-layout="desktop"]').waitFor();
     await page.screenshot({ path: join(report, 'theme-desktop.png') });
     await page.setViewportSize({ width: 390, height: 844 });

@@ -1,13 +1,15 @@
 import { permissionCategory } from "../../shared/permission-categories.ts";
 import type { Grant } from "./security-approvals";
 import { permissionSetting } from "../../shared/permission-settings.ts";
+import { interfaceText, defaultInterfaceLanguage, type InterfaceLanguage } from "./interface-catalogs.ts";
 
-export function groupPermissionGrants(grants: Grant[]) {
+export function groupPermissionGrants(grants: Grant[], locale: InterfaceLanguage = defaultInterfaceLanguage) {
+  const text = interfaceText(locale);
   const owners = new Map<string, { key: string; kind: string; id: string; label: string; permissions: Array<{
     key: string; category: string; grants: [Grant, ...Grant[]];
   }> }>();
   for (const grant of grants) {
-    const owner = grant.owner ?? { kind: "principal", id: grant.principalId ?? "*", label: grant.principalId === "*" ? "策略授权（全部主体）" : grant.principalId ?? "策略授权" };
+    const owner = grant.owner ?? { kind: "principal", id: grant.principalId ?? "*", label: grant.principalId === "*" ? text("policyGrantAll") : grant.principalId ?? text("policyGrant") };
     const key = `${owner.kind}:${owner.id}`;
     let group = owners.get(key);
     if (!group) {
@@ -22,5 +24,5 @@ export function groupPermissionGrants(grants: Grant[]) {
     if (permission) permission.grants.push(grant);
     else group.permissions.push({ key: permissionKey, category: setting?.id ?? category, grants: [grant] });
   }
-  return [...owners.values()].sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
+  return [...owners.values()].sort((a, b) => a.label.localeCompare(b.label, locale));
 }

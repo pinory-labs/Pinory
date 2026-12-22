@@ -8,7 +8,7 @@ From a Pinory checkout with source dependencies installed, run:
 node docs/public/examples/localized-app/build.mjs
 ```
 
-Zip the **contents** of the resulting `dist` directory so `app.json` is at the archive root. Import and enable it under **Extensions → Apps → Import package**. The client and backend are bundled; opening the app does not need the host source, an Agent or MCP.
+[Preview and install](../../extension-contract.md#build-install-and-verify) the resulting `dist` directory, then enable it. The client and backend are bundled; opening the app does not need the host source, an Agent or MCP. This example uses Chinese as its own default to demonstrate app-specific fallback; use English as the default for new examples that follow Pinory's English-first convention.
 
 Open it, enter an unsaved draft, and change Pinory's language. Then choose a language in the app itself. Labels should update without losing the draft. The example bundles English and Simplified Chinese; its **own** default is Chinese, so French initially falls back to Chinese. This choice is independent of Pinory's English default.
 

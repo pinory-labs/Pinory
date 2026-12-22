@@ -1,32 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { initialCatalogs } from "../../core/interface-source.ts";
 import { interfaceText, preferredInterfaceLanguage } from "./interface-catalogs.ts";
+import { currentInterfaceLanguage, setInterfaceLanguage } from "./interface-language.ts";
 
-test("fresh browsers start in English; saved choices survive reload and only system follows the browser", async t => {
-  const key = "pinory.interface-language", values = new Map<string, string>();
-  t.mock.method(globalThis, "navigator", () => ({ languages: ["zh-CN"] }), { getter: true });
-  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    getItem: (k: string) => values.get(k) ?? null,
-    setItem: (k: string, v: string) => values.set(k, v),
-  }});
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
-    else Reflect.deleteProperty(globalThis, "localStorage");
-  });
-  let version = 0;
-  const reload = () => import(`./interface-language.ts?reload=${++version}`) as Promise<typeof import("./interface-language.ts")>;
-  const first = await reload();
-  assert.equal(first.currentInterfaceLanguage(), "en");
-  first.setInterfaceLanguage("system");
-  assert.equal(values.get(key), "system");
-  assert.equal((await reload()).currentInterfaceLanguage(), "zh-CN");
-  first.setInterfaceLanguage("en");
-  assert.equal((await reload()).currentInterfaceLanguage(), "en");
-  first.setInterfaceLanguage("zh-CN");
-  assert.equal((await reload()).currentInterfaceLanguage(), "zh-CN");
-  values.set(key, "bogus");
-  assert.equal((await reload()).currentInterfaceLanguage(), "en");
+test("language can be saved to the account before a project is selected", async () => {
+  assert.equal(currentInterfaceLanguage(), "en");
+  const originalFetch = globalThis.fetch;
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    requests.push({ url, init });
+    if (url.startsWith("/api/interface-locales?"))
+      return new Response(JSON.stringify({ ...initialCatalogs, globalNames: initialCatalogs.names }));
+    if (url === "/api/interface-preference")
+      return Response.json({ preference: "zh-CN", source: "global", configured: true, projectConfigured: false,
+        projectId: null, scopes: { global: true, project: false } });
+    return new Response(null, { status: 404 });
+  };
+  try {
+    await setInterfaceLanguage("zh-CN");
+    assert.equal(currentInterfaceLanguage(), "zh-CN");
+    const save = requests.find(request => request.init?.method === "PUT");
+    assert.equal(save?.url, "/api/interface-preference");
+    assert.deepEqual(JSON.parse(String(save?.init?.body)), { preference: "zh-CN", scope: "global" });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   assert.equal(preferredInterfaceLanguage(["it-IT"]), "en");
   assert.equal(interfaceText("zh-CN")("opening"), "正在打开 Pinory…");
   assert.equal(interfaceText("en")("opening"), "Opening Pinory…");

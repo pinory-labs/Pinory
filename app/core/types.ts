@@ -303,7 +303,6 @@ export type UiMcpServerConfig = {
   restartMaxAttempts?: number;
   restartBackoffMs?: number;
   tools?: UiMcpToolConfig[];
-  toolLoading?: "eager" | "deferred";
 };
 
 export type UiMcpToolConfig = {
@@ -404,6 +403,8 @@ export type UiSession = {
 };
 
 export type UiMessage = {
+  compaction?: { tokensBefore?: number };
+  originalToolChars?: number;
   id: string;
   entryId?: string;
   seq?: number;

@@ -8,7 +8,7 @@
 node docs/public/examples/localized-app/build.mjs
 ```
 
-把生成的 `dist` 目录内容打包为 ZIP，保证 `app.json` 在 ZIP 根目录。在 Pinory 的 **扩展 → 应用 → 导入包** 安装并启用。成品的浏览器脚本和后端已打包，不依赖宿主源码，也不需要运行 Agent 或 MCP 才能开页面。
+[预览并安装](../../extension-contract.zh-CN.md#构建安装与验收)生成的 `dist` 目录，再启用应用。成品的浏览器脚本和后端已打包，不依赖宿主源码，也不需要运行 Agent 或 MCP 才能开页面。本例故意用中文作为应用自己的默认语言，以演示独立回退；遵循 Pinory 英语优先约定的新示例应使用英文作为默认语言。
 
 打开 App，输入一段草稿后，切换 Pinory 界面语言，或在 App 内独立选择语言。切换应更新文本，保留草稿。发布包内包含简体中文、英文；法语默认显示中文。可请 Agent 按 [扩展语言约定](../../interface-language.zh-CN.md)在项目数据目录添加 `locales/fr.json`，重开 App 后会读到补译，未翻译的键继续回退。
 

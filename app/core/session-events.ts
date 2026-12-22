@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AssistantStreamAccumulator, projectAssistantUpdate } from "../shared/assistant-stream.ts";
+import { AssistantStreamAccumulator, AssistantUpdateProjector } from "../shared/assistant-stream.ts";
 import { currentProjectAgent } from "./agent-context.ts";
 import { pathKey } from "./path-utils.ts";
 
@@ -28,6 +28,7 @@ type SequencedSessionEventListener = (event: SequencedSessionEvent) => void;
 const sessionFileChangedListeners = new Set<SessionFileChangedListener>();
 const sessionRuntimeEventListeners = new Set<SessionRuntimeEventListener>();
 const sequencedSessionEventListeners = new Set<SequencedSessionEventListener>();
+const assistantUpdates = new AssistantUpdateProjector();
 const sessionEventReplayLimit = 100;
 const replaySessionBytes = 4 * 1024 * 1024;
 const replayTotalBytes = 32 * 1024 * 1024;
@@ -145,7 +146,7 @@ function recordSequencedSessionEvent(sessionId: string, event: Record<string, un
   const owner = currentProjectAgent(), key = replayKey(sessionId);
   if (owner) event = { ...event, projectId: owner.projectId, agentId: owner.agentId };
   const seq = ++sequence;
-  const transportEvent = projectAssistantUpdate(event);
+  const transportEvent = assistantUpdates.project(event);
   const json = JSON.stringify(transportEvent), bytes = Buffer.byteLength(json);
   const sequenced: SequencedSessionEvent = { sessionId, seq, event: transportEvent, serializedEvent: json };
   const replay: Replay = replayBySession.get(key) ?? { events: [], bytes: 0, latestSeq: 0, discardedThroughSeq: 0, touched: 0 };

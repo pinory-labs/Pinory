@@ -20,9 +20,9 @@ const { accountOrigin } = await import('./addresses.ts');
 const { withRequestIdentity } = await import('../request-identity.ts');
 const { packExtension, unpackExtension } = await import('./package-codec.ts');
 const { distributionManifest, assessExecution } = await import('../../../resources/extension-runtime/package-contract.ts');
-const { defaultUiTheme } = await import('../../shared/ui-theme.ts');
+const { fallbackUiColors } = await import('../../shared/ui-theme.ts');
 const { readWorkspaceThemeArchive } = await import('../../../resources/extension-runtime/workspace-theme-archive.ts');
-const { themeZip } = await import('../../../tests/fixtures/workspace-theme.ts');
+const { pageZip,testFrontend } = await import('../../../tests/fixtures/workspace-theme.ts');
 const { closeControlPlane } = await import('../control-plane/index.ts');
 after(() => { closeControlPlane(); rmSync(home, { recursive: true, force: true }); });
 
@@ -352,6 +352,16 @@ const manifest = distributionManifest.parse({ schemaVersion: 2, id: 'author/test
   requirements: { version: 1, environments: [{ modes: ['host-unrestricted'], platforms: ['win32'], capabilities: ['host-filesystem'], runtimes: [] },
     { modes: ['project-isolated'], platforms: ['linux'], architectures: ['arm64'], capabilities: [], runtimes: [] }] } });
 
+test('publishing preflight and packing reject inconsistent tool inputs before writing a ZIP', async () => {
+  const dir = join(home, 'invalid-input'), archive = join(home, 'invalid-input.zip');
+  mkdirSync(dir);
+  const tools = [{ name: 'report_issue', inputSchema: { type: 'object', required: ['title'], additionalProperties: false } }];
+  writeFileSync(join(dir, 'app.json'), JSON.stringify({ id: manifest.extensionId, version: manifest.version,
+    mcp: { servers: { main: { adapter: { tools } } } } }));
+  for (const file of [undefined, archive]) await assert.rejects(packExtension(dir, file, manifest), /report_issue.*title/);
+  assert.equal(existsSync(archive), false);
+});
+
 test('deterministic package excludes private data; streaming unpack validates signed declaration', async () => {
   const source = join(home, 'source'); mkdirSync(join(source, 'data'), { recursive: true }); mkdirSync(join(source, '.pi'), { recursive: true });
   writeFileSync(join(source, 'app.json'), JSON.stringify({ id: 'test-app', version: '1.0.0' }));
@@ -395,19 +405,19 @@ test('publisher targets survive pack and unpack without expanding local permissi
 });
 
 test('the marketplace uses the same theme format as local installs and checks the signed identity', async () => {
-  const theme = { format: 'pinory-workspace-theme', schemaVersion: 3, id: 'custom', name: 'Custom', wide: { layout: {} } };
+  const theme = { format: 'pinory-workspace-theme', schemaVersion: 4, id: 'custom', name: 'Custom', frontend:testFrontend };
   const published = distributionManifest.parse({ ...manifest, kind: 'theme', extensionId: 'custom', entry: 'theme.json' });
   const open = async (definition: unknown, record = published) =>
-    readWorkspaceThemeArchive(await themeZip(definition, [], record), published);
+    readWorkspaceThemeArchive(await pageZip(definition, [], record), published);
   assert.deepEqual((await open(theme)).theme, theme);
   await assert.rejects(open({ ...theme, id: 'another' }), /扩展标识不一致/);
-  await assert.rejects(open({ ...defaultUiTheme, id: theme.id }), /theme\.json/);
+  await assert.rejects(open({ schemaVersion: 1, id: theme.id, name: theme.name, colors: fallbackUiColors }), /theme\.json/);
   await assert.rejects(open(theme, { ...published, version: '2.0.0' }), /版本不一致/);
 });
 
 test('the signed marketplace installer requires confirmation and preserves shared project layout on update', async t => {
   const { controlPlane } = await import('../control-plane/index.ts');
-  const { workspacePresentationFor, closeWorkspacePresentation } = await import('../control-plane/workspace-presentation.ts');
+  const { resolveWorkspaceThemeAccess, workspacePresentationForProject, closeWorkspacePresentation } = await import('../control-plane/workspace-presentation.ts');
   const { serviceAccounts, closeServiceAccounts } = await import('./index.ts');
   const { manageServicePackage } = await import('./packages.ts');
   const { closeMarketSharing } = await import('./market-delivery.ts');
@@ -417,7 +427,8 @@ test('the signed marketplace installer requires confirmation and preserves share
   const core = controlPlane();
   core.projects.create({ id: 'theme-market', name: '主题项目', path: project, summary: '', executionMode: 'host-unrestricted' });
   const owner = await core.identity.initialize('owner', 'theme-market-test-password');
-  const library = workspacePresentationFor({ userId: owner.session.userId, deviceId: 'test' });
+  const library = workspacePresentationForProject({ userId: owner.session.userId, deviceId: 'test' }, project,
+    resolveWorkspaceThemeAccess(false, core.identity.ownerIdentity()!, 'host-unrestricted'));
   const marketUrl = 'https://theme-market.example', resource = marketUrl + '/api', marketId = 'theme-market';
   const packageId = randomUUID(), competingId = randomUUID();
   const accounts = serviceAccounts();
@@ -428,14 +439,14 @@ test('the signed marketplace installer requires confirmation and preserves share
   t.mock.method(accounts, 'destinationToken', async () => 'fixture-token');
   const keys = await generateKeyPair('EdDSA');
   const publicJwk = { ...await exportJWK(keys.publicKey), alg: 'EdDSA', kid: 'fixture' };
-  const definition = { format: 'pinory-workspace-theme', schemaVersion: 3, id: 'signed-workspace',
-    name: 'Signed theme', wide: { layout: {}, ui: { looks: {}, panels: {}, state: ['layout'] } } };
+  const definition = { format: 'pinory-workspace-theme', schemaVersion: 4, id: 'signed-workspace',
+    name: 'Signed theme', frontend:{...testFrontend,state:['layout']} };
   const fixture = async (version: string, item: string, slug: string) => {
     const record = distributionManifest.parse({ ...manifest, id: 'author/' + slug, extensionId: definition.id,
       kind: 'theme', entry: 'theme.json', version, requirements: {
         version: 1, environments: [{ modes: ['host-unrestricted'], platforms: [process.platform], capabilities: [], runtimes: [] }],
       } });
-    const archive = Buffer.from(await themeZip({ ...definition, name: definition.name + ' ' + version }, [], record));
+    const archive = Buffer.from(await pageZip({ ...definition, name: definition.name + ' ' + version }, [], record));
     const sha256 = createHash('sha256').update(archive).digest('hex');
     const signature = await new SignJWT({ package_id: item, market_id: marketId, size_bytes: archive.byteLength,
       sha256, version, manifest: record }).setProtectedHeader({ alg: 'EdDSA', typ: 'pinory-artifact+jwt', kid: 'fixture' })
@@ -475,7 +486,7 @@ test('the signed marketplace installer requires confirmation and preserves share
     manageServicePackage(project, { action: 'install', sourceId: 'fixture', packageId: entry.item, releaseId: entry.release.id, overwrite }));
   await install(first);
   const initial = library.listThemes()[0]!;
-  library.activate(null, 'standard', initial.key);
+  library.activate(null, 'standard', initial.key, undefined, 'project');
   const state = library.activeThemeData(initial.key)!;
   const saved = state.store.save(project, state.id, null, { layout: [12, 36] });
   await assert.rejects(install(next), /确认覆盖/);

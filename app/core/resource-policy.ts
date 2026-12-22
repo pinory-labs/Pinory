@@ -10,8 +10,7 @@ import {
   projectRoot,
   resourcePromptsDir,
   resourceSettingsFile,
-  resourcesDir,
-  resourceThemesDir
+  resourcesDir
 } from "./paths.ts";
 import { enabledCapabilityKinds } from "./model-config.ts";
 import { collectMcpServerPlans } from "./mcp-plan.ts";
@@ -100,7 +99,8 @@ export async function createPinoryResourceOptions(options: {
     const { default: modelCapabilities } = await import("./pi-extensions/model-capabilities/index.ts");
     extensionFactories.push({ name: "pinory-model-capabilities", factory: pi => modelCapabilities(pi, enabledModelCapabilityKinds, options.cwd) });
   }
-  if (mcpServerPlans.length) {
+  const packagePiResources = extensionResources.filter(resource => resource.scope !== "system" && resource.manifest.runtimeEntries.length);
+  if (mcpServerPlans.length || packagePiResources.length || enabledExtensionPaths.length) {
     const { default: bindMcpCatalog } = await import("./pi-extensions/mcp-bridge/index.ts");
     extensionFactories.push({ name: "pinory-mcp-bridge", factory: pi => bindMcpCatalog(pi, mcpServerPlans) });
   }
@@ -111,7 +111,6 @@ export async function createPinoryResourceOptions(options: {
     name: "pinory-directory-guard", factory: pi => directoryGuard(pi, { agentDir: options.agentDir })
   });
   if (readProjectRuntimeSettings(options.cwd).codemodeEnabled) extensionFactories.push(governedCodemodeExtension);
-  const packagePiResources = extensionResources.filter(resource => resource.scope !== "system" && resource.manifest.runtimeEntries.length);
   if (packagePiResources.length) {
     const { bindPackagePiRuntime } = await import("./pi-runtime-bridge.ts");
     for (const resource of packagePiResources) {
@@ -128,7 +127,8 @@ export async function createPinoryResourceOptions(options: {
     ]),
     additionalSkillPaths,
     additionalPromptTemplatePaths: collectBuiltInResourcePaths(resourcePromptsDir, resourceSettings.prompts),
-    additionalThemePaths: collectBuiltInResourcePaths(resourceThemesDir, resourceSettings.themes),
+    // Pi terminal themes are separate from Pinory's workspace theme packages.
+    additionalThemePaths: dedupePaths(resolveConfiguredResourcePaths(resourceSettings.themes, resourcesDir)),
     ...agentSessionPrompt(resolveAgentPromptLayers(options.cwd, options.agentDir), {
       identity: buildAssistantIdentity(options.cwd),
       boundary: buildExecutionBoundaryPrompt(options.cwd),

@@ -5,6 +5,12 @@ import { ensureRuntimeLayout, resolveRuntimeLayout, runtimeEnvironment } from ".
 const installation = resolve(import.meta.dirname, "../..");
 let reportDirectory;
 
+// Component fixtures may be on a different drive from the host checkout.
+export const hostFixtureResolve = {
+  alias: Object.fromEntries(["react", "react-dom"].map(name =>
+    [name, join(installation, "node_modules", name).replaceAll("\\", "/")])),
+};
+
 export function verificationBrowserExecutable(env = process.env) {
   const configured = env.PINORY_BROWSER_TEST_EXECUTABLE
     ?? env.PINORY_BROWSER_QA_EXECUTABLE
@@ -27,6 +33,16 @@ export function verificationBrowserLaunchOptions(viewport, env = process.env) {
   // default headless window, even while layout and screenshots use the viewport.
   return { headless: true, ...(executablePath ? { executablePath } : {}),
     args: [`--window-size=${viewport.width},${viewport.height}`] };
+}
+
+export async function resizeVerificationWindow(page, viewport) {
+  // Keep Chromium's hit-test area aligned with the emulated viewport for sandboxed frames.
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { windowId } = await cdp.send("Browser.getWindowForTarget");
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: viewport });
+  } finally { await cdp.detach(); }
+  await page.setViewportSize(viewport);
 }
 
 export function verificationTemp() {

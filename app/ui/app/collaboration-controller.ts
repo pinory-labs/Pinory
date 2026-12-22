@@ -1,3 +1,4 @@
+import { currentInterfaceText, type InterfaceMessage } from "./interface-messages.ts";
 import type { CollaborationTask } from "../../shared/collaboration";
 import type { CollaborationActivity } from "./tool-activity";
 
@@ -9,8 +10,11 @@ export type CollaborationDetail = { task: CollaborationTask | null; loading: boo
 export type CollaborationState = { tasks: CollaborationTaskSummary[]; details: Record<string, CollaborationDetail>; busy: boolean; error: string };
 const initialState = (): CollaborationState => ({ tasks: [], details: {}, busy: false, error: "" });
 export const collaborationFinished = (task: { status: string }) => ["completed", "failed", "cancelled", "needs_attention"].includes(task.status);
-export const collaborationStatus = (status: string) => ({ preparing: "等待分工", queued: "排队中", running: "处理中", completed: "已完成",
-  failed: "未完成", cancelled: "已停止", needs_attention: "需要处理" } as Record<string, string>)[status] ?? status;
+const statusKeys: Record<string, InterfaceMessage> = {
+  preparing: "collabPreparing", queued: "queued", running: "activityRunning", completed: "activityCompleted",
+  failed: "collabIncomplete", cancelled: "collabStopped", needs_attention: "collabAttention"
+};
+export const collaborationStatus = (status: string) => Object.hasOwn(statusKeys, status) ? currentInterfaceText()(statusKeys[status]) : status;
 
 /** One owner for the current conversation. No project-wide list, per-row poller or model call. */
 export class CollaborationController {
@@ -55,7 +59,7 @@ export class CollaborationController {
     try {
       const response = await this.request(url, { ...init, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000), ...(init?.signal ? [init.signal] : [])]) });
       const body = await response.json();
-      if (!response.ok || body.error) throw new Error(body.error ?? "读取分工记录失败");
+      if (!response.ok || body.error) throw new Error(body.error ?? currentInterfaceText()("collabReadFailed"));
       return body;
     } finally { this.requests.delete(controller); }
   }
@@ -112,10 +116,10 @@ export class CollaborationController {
         taskId = this.state.tasks.find(task => task.messageId === activity.callId)?.id;
         if (!valid()) return;
       }
-      if (!taskId) throw new Error("分工记录尚未建立或已清理。");
+      if (!taskId) throw new Error(currentInterfaceText()("collabMissing"));
       const body = await this.json(`/api/workspace/tasks?projectId=${encodeURIComponent(context.projectId)}&id=${encodeURIComponent(taskId)}`, { signal: entry.controller.signal });
       if (!valid()) return;
-      if (body.task.sourceSessionId !== context.sessionId || body.task.sourceAgentId !== context.agentId) throw new Error("这项分工不属于当前会话。");
+      if (body.task.sourceSessionId !== context.sessionId || body.task.sourceAgentId !== context.agentId) throw new Error(currentInterfaceText()("collabWrongSession"));
       this.setDetail(activity.callId, { task: body.task, loading: false, error: "", revision: (this.state.details[activity.callId]?.revision ?? 0) + 1 });
     } catch (error) {
       if (valid()) this.setDetail(activity.callId, { ...this.state.details[activity.callId], loading: false, error: error instanceof Error ? error.message : String(error) });

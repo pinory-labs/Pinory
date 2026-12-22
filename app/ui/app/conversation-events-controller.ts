@@ -1,6 +1,6 @@
 type View = { key: string; sessionId: string; revision: number; blank: boolean; streaming: boolean };
 type ReplayEvent = { type?: string; eventStreamId?: unknown; replayReset?: unknown; latestEventSeq?: unknown; eventSeq?: unknown };
-type Cursor = { seq: number; stream?: string; lifecycle?: string; finalized?: string };
+type Cursor = { revision: number; seq: number; stream?: string; lifecycle?: string; finalized?: string };
 type Ports = {
   view(): View;
   url(view: View, seq: number, stream?: string): string;
@@ -25,8 +25,11 @@ export class ConversationEventsController {
 
   private cursor(key: string): Cursor {
     let entry = this.cursors.get(key);
-    if (!entry) {
-      entry = { seq: 0 }; this.cursors.set(key, entry);
+    const revision = this.ports.view().revision;
+    // Only a reconnect in the same mounted view still has the partial message.
+    // Returning to a discarded view needs the active snapshot before any suffix.
+    if (!entry || entry.revision !== revision) {
+      entry = { revision, seq: 0 }; this.cursors.set(key, entry);
       while (this.cursors.size > 256) this.cursors.delete(this.cursors.keys().next().value!);
     }
     return entry;
@@ -36,7 +39,8 @@ export class ConversationEventsController {
   lifecycle(key: string): string | undefined { return this.cursor(key).lifecycle; }
   checkpoint(key: string): () => boolean {
     const entry = this.cursor(key), { seq, stream } = entry;
-    return () => !this.disposed && this.cursors.get(key) === entry && entry.seq === seq && entry.stream === stream;
+    return () => !this.disposed && this.ports.view().revision === entry.revision &&
+      this.cursors.get(key) === entry && entry.seq === seq && entry.stream === stream;
   }
   messageId(key: string, eventSeq?: unknown): string {
     const sequence = typeof eventSeq === "number" && Number.isSafeInteger(eventSeq) && eventSeq >= 0

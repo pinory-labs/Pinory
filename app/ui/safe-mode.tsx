@@ -3,8 +3,10 @@ import { createRoot } from "react-dom/client";
 import { AuthRoot } from "./auth-root";
 import { readAuthStatus, type AuthStatus } from "./app/auth-status";
 import { announceWorkspaceRevision, readWorkspaceDevice, workspacePresentation, WorkspacePresentationError } from "./app/workspace-presentation";
-import { clearPersonalLayouts } from "./app/workspace-personal-layout";
+import { clearPersonalLayout } from "./app/workspace-personal-layout";
 import { reopenWorkspace } from "./app/workspace-recovery";
+import { activeProjectStorageKey } from "./app/workspace-preferences";
+import { readLocalStorage } from "./app/local-storage";
 import { useUiText } from "./app/interface-messages";
 import "./auth.css";
 import "./safe-mode.css";
@@ -31,10 +33,12 @@ function SafeWorkspace({ status, expireSession, signedInOnEntry }: {
     setPending(true);
     setError("");
     try {
-      const { revision } = await workspacePresentation<{ revision: string }>(status, device, { action: "reset" });
-      announceWorkspaceRevision(status, revision);
+      const projectId = query.get("projectId") || readLocalStorage(activeProjectStorageKey);
+      if (!projectId) throw new Error(text("recoveryStorage"));
+      const { revision } = await workspacePresentation<{ revision: string }>(status, device, projectId, { action: "reset" });
+      announceWorkspaceRevision(status, revision, projectId);
       try {
-        if (status.user) clearPersonalLayouts(localStorage, status.user.userId);
+        if (status.user) clearPersonalLayout(localStorage, status.user.userId, projectId);
       } catch {
         setError(text("recoveryLayout"));
         return;

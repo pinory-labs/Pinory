@@ -3,6 +3,7 @@ import { createMcpResultSchema, isMcpInputSchemaDeclarable, normalizeMcpInputSch
 import { Unsafe } from "typebox";
 import type { HostMcpConnection, McpCallOptions } from "./mcp-client.ts";
 import type { UiMcpToolConfig } from "./types.ts";
+import { ToolInputAdmission } from "./tool-input-admission.ts";
 import { qualifiedMcpToolName } from "../shared/mcp-tool-name.ts";
 export { mcpToolPrefix, qualifiedMcpToolName } from "../shared/mcp-tool-name.ts";
 
@@ -11,7 +12,6 @@ export type McpToolSource = {
   pluginId: string;
   pluginName: string;
   serverName: string;
-  config: { toolLoading?: "eager" | "deferred" };
 };
 
 /** The wire definition for a governed call, including header annotations from a warm catalog. */
@@ -27,7 +27,7 @@ export async function listMcpToolMetadata(connection: HostMcpConnection, options
   const raw = await connection.listTools(options);
   if (raw.length > 512 || Buffer.byteLength(JSON.stringify(raw)) > 512 * 1024)
     throw new Error("扩展工具清单超出限制");
-  return raw.map(({ name, title, description, inputSchema, _meta, outputSchema, annotations }) => ({
+  return new ToolInputAdmission("MCP tools/list").filter(raw).map(({ name, title, description, inputSchema, _meta, outputSchema, annotations }) => ({
     name,
     title: typeof title === "string" ? title : undefined,
     description: typeof description === "string" ? description : undefined,
@@ -44,7 +44,7 @@ export function describeMcpTool(plan: McpToolSource, tool: { name: string; title
     name: qualifiedMcpToolName(plan, tool.name),
     label: tool.title ?? tool.name,
     description: tool.description ?? `MCP tool ${tool.name} from ${plan.serverName}`,
-    exposure: !isMcpInputSchemaDeclarable(tool.inputSchema) ? "codemode" : plan.config.toolLoading === "deferred" ? "deferred" : "direct",
+    exposure: !isMcpInputSchemaDeclarable(tool.inputSchema) ? "codemode" : "deferred",
     namespace: { name: plan.toolPrefix.replace(/__$/, ""), aliases: [plan.pluginId, plan.serverName, plan.pluginName],
       description: `Tools from ${plan.pluginId} / ${plan.serverName}` },
     outputSchema: Unsafe(createMcpResultSchema(objectSchema(tool.outputSchema))),

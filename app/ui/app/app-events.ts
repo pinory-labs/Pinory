@@ -1,3 +1,4 @@
+import { currentInterfaceText } from "./interface-messages.ts";
 import type { AppHostEvent } from "../../shared/apps";
 
 export class AppEventUnavailable extends Error {}
@@ -19,7 +20,7 @@ export function watchAppEventChannel(options: {
       ws.close(); error ? reject(error) : resolve();
     };
     const abort = () => finish();
-    const handshake = setTimeout(() => finish(new Error("应用连接超时，正在重试")), 15_000);
+    const handshake = setTimeout(() => finish(new Error(currentInterfaceText()("appHandshakeTimeout"))), 15_000);
     options.signal.addEventListener("abort", abort, { once: true });
     ws.onopen = () => ws.send(JSON.stringify({ token: options.token }));
     ws.onmessage = event => {
@@ -27,7 +28,7 @@ export function watchAppEventChannel(options: {
       try {
         const value = JSON.parse(event.data);
         clearTimeout(heartbeat);
-        heartbeat = setTimeout(() => finish(new Error("应用连接无响应，正在重试")), 70_000);
+        heartbeat = setTimeout(() => finish(new Error(currentInterfaceText()("appHeartbeatTimeout"))), 70_000);
         if (value.type === "heartbeat") return;
         if (value.type === "unavailable") { finish(new AppEventUnavailable(value.message)); return; }
         if (value.type === "ready") {
@@ -36,7 +37,7 @@ export function watchAppEventChannel(options: {
         } else options.event(value);
       } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
     };
-    ws.onclose = event => finish(event.code === 4004 ? new AppEventUnavailable("应用已更新或停用，请重新打开") : new Error("应用连接中断，正在重试"));
-    ws.onerror = () => finish(new Error("应用暂时无法连接，正在重试"));
+    ws.onclose = event => finish(event.code === 4004 ? new AppEventUnavailable(currentInterfaceText()("appChannelUnavailable")) : new Error(currentInterfaceText()("appChannelInterrupted")));
+    ws.onerror = () => finish(new Error(currentInterfaceText()("appChannelRetry")));
   });
 }

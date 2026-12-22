@@ -17,6 +17,7 @@ import { createExtensionDataDirectories,planExtensionDataAccess } from "./extens
 import { extensionConfigState } from "./extension-discovery.ts";
 import { extensionExecutionRequest,prepareExtensionCommand,prepareExtensionPackageForWorker } from "./extension-environment.ts";
 import { retainDependencyUses } from "./extension-dependency-lifecycle.ts";
+import { AppPreparationView } from "./extension-preparation-events.ts";
 import { resolveBoundExtensionPaths } from "./extension-file-service.ts";
 import { createExtensionHostApi } from "./extension-host-api.ts";
 import { sharedHostMethod } from "./extension-host-dispatch.ts";
@@ -40,7 +41,7 @@ import { canAccessExecutionDirectory } from "./security/directory-access.ts";
 import { createProjectPrincipal } from "./security/project-principal.ts";
 import { ExecutionRunner,type AuthorizedExecution,type ManagedExecutionProcess } from "./security/runner.ts";
 import { getSecurityRuntime } from "./security/runtime.ts";
-import { ensureExtensionDependencyDirectory,extensionDependencyMount } from "./security/sandbox/extension-data-storage.ts";
+import { dependencyStorage } from "./security/sandbox/dependency-storage.ts";
 import { sandboxLayout } from "./security/sandbox/registry.ts";
 import { planRuntimeAssetMounts } from "./security/sandbox/runtime-mounts.ts";
 import { extensionSdkRoot } from "./security/sandbox/sdk-mounts.ts";
@@ -130,13 +131,13 @@ export async function createExtensionServiceWorker(options: {
       ? { default: assignedData[(effectiveDataScopes ?? ["project"]).find(scope => scope !== "system" && assignedData[scope])!] } : {})
   }) as typeof assignedData;
   const access = planExtensionDataAccess(data, plan.backend, projectDir, plan.projectDir);
-  const dependency = extensionDependencyMount(projectDir, pluginId, extensionKind, plan.backend,
+  const dependency = dependencyStorage(projectDir, plan.backend).extension(pluginId, extensionKind,
     sandboxLayout(plan.backend).filesystem === "mapped");
   // Process backends start inside this worker after its mount namespace is fixed.
   // Expose only this extension's dependency store; the installer owns writes.
   if (managedModule && sandboxLayout(plan.backend).filesystem === "mapped"
     && Object.values(pluginManifest.serverApis).some(api => api.process?.environment?.dependencies)) {
-    if (!dependency.volume) ensureExtensionDependencyDirectory(projectDir, dependency.path, true);
+    dependency.ensure(true);
     plan.mounts.push(dependency.mount);
   }
   plan.mounts.push(...access.readOnlyMounts);
@@ -153,6 +154,7 @@ export async function createExtensionServiceWorker(options: {
   const resourceOwners = new Map<string, string>();
   const receiverLeases = new Set<string>();
   const backendDependencyLeases = new Map<string, () => void>();
+  const backendPreparations = new Set<Promise<unknown>>();
   const releaseBackendDependencies = () => {
     for (const release of backendDependencyLeases.values()) release();
     backendDependencyLeases.clear();
@@ -160,6 +162,8 @@ export async function createExtensionServiceWorker(options: {
   const dataLeases = new Map<string, string | undefined>();
   const subscriptions = new Map<string, { owner: string; stop: () => Promise<void> }>();
   const controller = new AbortController();
+  const preparationController = new AbortController();
+  const preparationSignal = AbortSignal.any([controller.signal, preparationController.signal]);
   let unregister: (() => void) | undefined;
   let worker: RunnerWorker | ProjectExtensionWorker;
   let cleanupPromise: Promise<void> | undefined;
@@ -243,6 +247,7 @@ export async function createExtensionServiceWorker(options: {
     for (const lease of dataLeases.keys()) releaseExtensionLock(lease);
     dataLeases.clear();
     const pending = [...children].map(async ([id, child]) => { await child.terminate(); children.delete(id); });
+    pending.push(...[...backendPreparations].map(task => task.then(() => {}, () => {})));
     pending.push(...[...subscriptions].map(async ([id, item]) => { await item.stop(); subscriptions.delete(id); }));
     pending.push(...[...connections].map(async ([id, connection]) => { await connection.close(); connections.delete(id); }));
     const results = await withLifecycleDeadline(Promise.allSettled(pending), 5000, "Extension resource cleanup");
@@ -387,6 +392,10 @@ export async function createExtensionServiceWorker(options: {
           if (!managedModule || !authorization || typeof value?.apiId !== "string") throw new Error("Process backend requires managed execution");
           const declaration = pluginManifest.serverApis[value.apiId]?.process;
           if (!declaration) throw new Error("Undeclared process backend");
+          // A request may have entered the worker just before the previous
+          // generation failed. Check again at the actual install boundary.
+          if (extensionKind === "app" && context.appConnectionId)
+            AppPreparationView.assertCanPrepare(projectDir, pluginId, context.appConnectionId, value.apiId);
           const contextId = "backend-" + randomUUID();
           options.retainContext?.(contextId, { ...context, sessionId: undefined, taskId: undefined, extensionCallId: undefined,
             parentRequestId: undefined, background: true, signal: controller.signal }, "backend");
@@ -396,11 +405,17 @@ export async function createExtensionServiceWorker(options: {
             const entry = packagePath(options.pluginPath, declaration.entry.replaceAll("{platform}", platform)
               .replaceAll("{arch}", process.arch).replaceAll("{exe}", platform === "win32" ? ".exe" : ""));
             const command = declaration.command ?? declaration.environment?.language;
-            prepared = await prepareExtensionCommand({ projectDir, extensionId: pluginId, extensionKind,
+            // A view owns the request, not an admitted installer. Keep the
+            // caller's authorization but stop preparation with this worker.
+            preparationSignal.throwIfAborted();
+            const task = withSecurityContext({ ...context, signal: preparationSignal }, () => prepareExtensionCommand({ projectDir, extensionId: pluginId, extensionKind,
               packageRoot: options.pluginPath, command: command ?? entry,
               args: command ? [entry, ...(declaration.args ?? [])] : declaration.args,
-              env: declaration.env, environment: declaration.environment,
-              cwd: projectDir, authorization, signal: controller.signal });
+              env: declaration.env, environment: declaration.environment, preparationTarget: `api:${value.apiId}`,
+              cwd: projectDir, authorization, signal: preparationSignal }));
+            backendPreparations.add(task);
+            try { prepared = await task; preparationSignal.throwIfAborted(); }
+            finally { backendPreparations.delete(task); }
           }
           catch (error) { options.retainContext?.(contextId, undefined); throw error; }
           if (prepared.backend !== plan.backend) {
@@ -585,6 +600,7 @@ export async function createExtensionServiceWorker(options: {
       start: () => worker.rpc.call("extension.start"),
       stop(reason, options) {
         return stopping ??= (async () => {
+          preparationController.abort();
           const release = worker instanceof ProjectExtensionWorker ? worker.retain() : undefined;
           try {
             await withLifecycleDeadline(worker.rpc.call("extension.stop", { reason }, { timeoutMs: 5000, signal: options?.signal }), 5000, "Extension cooperative stop").catch(() => {});

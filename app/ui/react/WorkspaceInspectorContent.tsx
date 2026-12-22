@@ -16,6 +16,7 @@ export const WorkspaceInspectorContent = observer(function WorkspaceInspectorCon
       agentId={v.agentWorkspace.activeId} turn={v.gitReviewSummary} loading={v.isGitReviewLoading}
       error={v.gitReviewError} onRefresh={() => { void v.refreshGitReview(); }} />
       : extension ? <div className="extension-panel-host">{url ? <ExtensionPanelFrame key={url} src={url}
+        kind={extension.extensionKind} packageId={extension.extensionId} languages={extension.languages}
         title={extension.label} sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" referrerPolicy="no-referrer" />
         : <div className="right-panel-empty"><strong>{extension.label}</strong><span>{text("noPersistentConversation")}</span></div>}
       </div> : <div className="right-panel-empty">{visible && text("noContent")}</div>}

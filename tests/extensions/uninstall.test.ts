@@ -91,6 +91,24 @@ test("uninstall reclaims unused dependency directories while preserving retained
   } finally { f.close(); }
 });
 
+test("offline uninstall removes native dependencies and the isolated image but keeps business data", async () => {
+  const f = fixture();
+  try {
+    const path = f.install(f.project, "app"), data = f.data(f.project, "app");
+    const root = extensionDependencyPath(f.project, "sample", "app");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "linux.squashfs"), "private");
+    for (const rel of ["win-x64/python/.install", "win-x64/python.previous", "macos-arm64/node.lock", "runtimes"]) {
+      mkdirSync(join(root, rel), { recursive: true });
+      writeFileSync(join(root, rel, "file"), "private");
+    }
+    await f.remove("app", path);
+    assert.equal(existsSync(root), false);
+    assert.equal(existsSync(path), false);
+    assert.ok(existsSync(join(data, "record")));
+  } finally { f.close(); }
+});
+
 test("global uninstall lists every registered project's data and deletes only selected directories of its kind", async () => {
   const f = fixture();
   try {

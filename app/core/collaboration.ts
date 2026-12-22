@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { deferredTarget } from "./agent-tool-policy.ts";
 import { agentDir } from "./paths.ts";
 import { findExtensionResource } from "./extension-index.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
@@ -367,7 +368,8 @@ async function executePiBranch(task: CollaborationTask, branch: CollaborationBra
     if (!file) { session.inner.sessionManager.appendSessionInfo(`${branch.agentName} · 协作：${task.title.slice(0,50)}`); session.inner.sessionManager.appendCustomEntry("pinory.collaboration", { taskId: task.id, branchId: branch.id, sourceProjectId: task.sourceProjectId, agentId: branch.agentId }); }
     const first = session.inner.messages.length;
     unsubscribe = session.inner.subscribe(event => { if (event.type !== "message_end" || event.message.role !== "assistant") return; const u = event.message.usage; usage.input += u.input; usage.output += u.output; usage.cacheRead += u.cacheRead; usage.cacheWrite += u.cacheWrite; usage.cost += u.cost.total; usage.requests++; onUsage({ ...usage }); });
-    await withSecurityContext({ projectDir: project.path, agentId: branch.agentId, sessionId: branch.sessionId, taskId: task.id, background: true, signal, collaborationTaskId: task.id, collaborationBranchId: branch.id, agentToolNames: session.inner.getActiveToolNames(), chain: [...(task.sourceChain ?? []), { kind: "project", id: project.path }, { kind: "session", id: branch.sessionId }, ...(task.source.kind === "agent" ? [] : [{ kind: task.source.kind, id: task.source.id }])], constraints: { ...task.executionConstraints, ...task.fileConstraints, readOnly: task.executionConstraints?.readOnly } }, () => session.inner.prompt(prompt, { source: "extension", expandPromptTemplates: false }));
+    const agentToolNames = [...tools, ...session.inner.getAllTools().filter(deferredTarget).map(tool => tool.name).filter(name => name !== "collaborate")];
+    await withSecurityContext({ projectDir: project.path, agentId: branch.agentId, sessionId: branch.sessionId, taskId: task.id, background: true, signal, collaborationTaskId: task.id, collaborationBranchId: branch.id, agentToolNames, chain: [...(task.sourceChain ?? []), { kind: "project", id: project.path }, { kind: "session", id: branch.sessionId }, ...(task.source.kind === "agent" ? [] : [{ kind: task.source.kind, id: task.source.id }])], constraints: { ...task.executionConstraints, ...task.fileConstraints, readOnly: task.executionConstraints?.readOnly } }, () => session.inner.prompt(prompt, { source: "extension", expandPromptTemplates: false }));
     signal.throwIfAborted(); const result = session.inner.messages.slice(first).filter(message => message.role === "assistant").at(-1);
     if (!result || result.stopReason === "error" || result.stopReason === "aborted") throw new Error(result?.errorMessage ?? "协作未完成，请查看工作记录");
     return result.content.filter(content => content.type === "text").map(content => content.text).join("");

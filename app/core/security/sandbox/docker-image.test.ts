@@ -41,7 +41,7 @@ function fakeRunner(handler: (args: string[]) => Promise<{ code: number | null; 
 }
 
 test("a cached Supervisor image is used without building or pulling", async () => {
-  const { calls, run } = fakeRunner(args => ({ code: 0, stdout: args[2] === "--format" ? "5" : "[]", stderr: "" }));
+  const { calls, run } = fakeRunner(args => ({ code: 0, stdout: args[2] === "--format" ? "6" : "[]", stderr: "" }));
   await ensureContainerImage({ ...engine, executable: "docker-fixture-cached" }, DEFAULT_SUPERVISOR_IMAGE, run);
   assert.equal(calls.length, 1, "one targeted inspection checks both existence and the Supervisor version");
   await ensureContainerImage({ ...engine, executable: "docker-fixture-cached" }, DEFAULT_SUPERVISOR_IMAGE, run);
@@ -52,7 +52,7 @@ test("default Supervisor image is built locally and its contract is verified", a
   let built = false;
   const { calls, run } = fakeRunner(args => {
     if (args[0] === "image" && args[2] === "--format")
-      return built ? { code: 0, stdout: "5", stderr: "" } : { code: 1, stderr: `Error: No such image: ${DEFAULT_SUPERVISOR_IMAGE}` };
+      return built ? { code: 0, stdout: "6", stderr: "" } : { code: 1, stderr: `Error: No such image: ${DEFAULT_SUPERVISOR_IMAGE}` };
     if (args[0] === "build") { built = true; return { code: 0, stderr: "" }; }
     throw new Error(`Unexpected container command: ${args.join(" ")}`);
   });
@@ -82,7 +82,7 @@ test("concurrent image preparations are isolated by engine and image", async () 
     await new Promise(resolve => setTimeout(resolve, 5));
     const key = JSON.stringify([runtime, args.at(-1)]);
     if (args[0] === "image" && args[2] === "--format") return pulled.has(key)
-      ? { code: 0, stdout: "5", stderr: "" } : { code: 1, stderr: `Error: No such image: ${args.at(-1)}` };
+      ? { code: 0, stdout: "6", stderr: "" } : { code: 1, stderr: `Error: No such image: ${args.at(-1)}` };
     if (args[0] === "pull") { pulled.add(key); return { code: 0, stderr: "" }; }
     throw new Error(`Unexpected container command: ${args.join(" ")}`);
   };

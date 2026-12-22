@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, createWriteStream, existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, createWriteStream, existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { inspectRuntimeInstallation, compareRuntimeVersions, versionMatches } from "./runtime-environment.mjs";
@@ -67,32 +67,30 @@ export async function browserDistribution(id, requirement, platform, arch, downl
 
 export async function installBrowserDistribution({ id, version, platform, arch, layout, env, run, download, onProgress }) {
   const language = id.split("/")[1], destination = join(layout.runtime, id, version, `${platform}-${arch}`);
-  return withRuntimeLock(destination, async () => {
+  return withRuntimeLock(destination, async stage => {
     if (existsSync(destination)) {
       if (inspectRuntimeInstallation(destination, language, version, platform, arch)) return;
       throw new Error("Existing browser installation has an invalid manifest; it was not replaced");
     }
     const build = await browserDistribution(id, `=${version}`, platform, arch, download);
-    const stage = `${destination}.partial-${randomUUID()}`, payload = join(stage, "files");
-    try {
-      mkdirSync(payload, { recursive: true });
-      const archive = join(stage, build.name);
-      const digest = await downloadArchive(archive, build, id, download, onProgress);
-      if (process.platform === "linux" && build.name.endsWith(".zip")) {
-        await extractLinuxZip(archive, payload);
-      } else {
-        await extractRuntimeArchive({ archive, asset: build, destination: payload, layout, env, run });
-      }
-      const required = [build.executable];
-      if (language === "obscura") required.push(platform === "win32" ? "obscura-worker.exe" : "obscura-worker");
-      for (const file of required) {
-        const program = packagePath(payload, file);
-        if (!lstatSync(program).isFile()) throw new Error("Browser archive lacks a required executable");
-        if (platform !== "win32") chmodSync(program, 0o755);
-      }
-      writeFileSync(join(payload, ".pinory-runtime.json"), JSON.stringify({ language, version, platform, arch, executable: build.executable, sha256: digest }) + "\n", { flag: "wx" });
-      await renameManagedDirectory(payload, destination);
-    } finally { rmSync(stage, { recursive: true, force: true, maxRetries: 3 }); }
+    const payload = join(stage, "files");
+    mkdirSync(payload, { recursive: true });
+    const archive = join(stage, build.name);
+    const digest = await downloadArchive(archive, build, id, download, onProgress);
+    if (process.platform === "linux" && build.name.endsWith(".zip")) {
+      await extractLinuxZip(archive, payload);
+    } else {
+      await extractRuntimeArchive({ archive, asset: build, destination: payload, layout, env, run });
+    }
+    const required = [build.executable];
+    if (language === "obscura") required.push(platform === "win32" ? "obscura-worker.exe" : "obscura-worker");
+    for (const file of required) {
+      const program = packagePath(payload, file);
+      if (!lstatSync(program).isFile()) throw new Error("Browser archive lacks a required executable");
+      if (platform !== "win32") chmodSync(program, 0o755);
+    }
+    writeFileSync(join(payload, ".pinory-runtime.json"), JSON.stringify({ language, version, platform, arch, executable: build.executable, sha256: digest }) + "\n", { flag: "wx" });
+    await renameManagedDirectory(payload, destination);
   });
 }
 

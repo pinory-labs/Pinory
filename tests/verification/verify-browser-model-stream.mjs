@@ -25,7 +25,7 @@ const { provisionProjects } = await import("../fixtures/control-plane.ts");
 const report = { provider, model: modelId, modes: [], success: false };
 let agent;
 try {
-  runnerConfigStore.save({ runtime: "docker", image: "pinory-security-runner:supervisor-v5", wslDistribution: "Ubuntu" });
+  runnerConfigStore.save({ runtime: "docker", image: "pinory-security-runner:supervisor-v6", wslDistribution: "Ubuntu" });
   provisionProjects(env.PINORY_HOME, [{ id: "model-stream", name: "Stream fixture", path: project, summary: "", executionMode: "host-unrestricted" }]);
   const runtime = await ModelRuntime.create({ modelsPath: join(env.PINORY_HOME, ".pi/models.json"), authPath: join(env.PINORY_HOME, ".pi/auth.json"),
     modelsStorePath: join(root, "models-store.json"), allowModelNetwork: false });

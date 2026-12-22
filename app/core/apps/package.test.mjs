@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { packageApp } from "../../../scripts/package-app.mjs";
+import { ensureAppUiDependencies } from "../../../scripts/install-bundled-extension-dependencies.mjs";
 
 const sandbox = mkdtempSync(join(tmpdir(), "pinory-app-package-"));
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -59,7 +61,7 @@ test("generic packaging supports root HTML, Node builtins, import-only dependenc
   dependency(join(modules, "parent/node_modules/base"), "base", "2.0.0", "export default 'two';");
   dependency(join(modules, "parent/node_modules/child"), "child", "2.0.0", "import base from 'base'; export default base;", { base: "1" });
   dependency(join(modules, "parent/node_modules/child/node_modules/base"), "base", "1.0.0", "export default 'one';");
-  await packageApp(source, output, { withDependencies: true });
+  await packageApp(source, output, { installLocal: true });
   const manifest = JSON.parse(readFileSync(join(output, "app.json"), "utf8"));
   const module = await import(pathToFileURL(resolve(output, manifest.runtimeEntries[0])).href);
   assert.deepEqual(module.default, [["two", "one"], "import-only", "function"]);
@@ -84,7 +86,7 @@ test("both real App packages discover and execute independently in global and pr
   const nodeEnv = process.env.NODE_ENV;
   for (const id of ["pinory-files", "pinory-tasks"]) {
     const output = join(process.env.PINORY_HOME, ".pi", "apps", id);
-    await packageApp(join(root, "resources/apps", id), output, { withDependencies: true });
+    await packageApp(join(root, "resources/apps", id), output, { installLocal: true });
     packages.set(id, output);
   }
   assert.equal(process.env.NODE_ENV, nodeEnv);
@@ -213,10 +215,9 @@ test("the documented example packages, serves standard MCP resources and preserv
   const source = join(sandbox, "notes-source"), project = join(sandbox, "notes-project"), id = "pinory-notes-example";
   cpSync(join(root, "docs/public/examples/notes-app"), source, { recursive: true }); mkdirSync(project);
   writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
-  symlinkSync(join(root, "node_modules"), join(source, "node_modules"), "junction");
-  const { build } = await import("esbuild");
-  await build({ entryPoints: [join(root, "docs/public/examples/notes-app/ui/client.mjs")], outfile: join(source, "ui/client.js"), bundle: true, format: "esm", platform: "browser" });
-  const output = join(project, ".pi/apps", id); await packageApp(source, output, { withDependencies: true });
+  ensureAppUiDependencies(source);
+  execFileSync(process.execPath, ["build.mjs"], { cwd: source, windowsHide: true });
+  const output = join(project, ".pi/apps", id); await packageApp(source, output, { installLocal: true });
   const resource = discoverAppResources(project).find(item => item.manifest.id === id); assert.equal(resource.error, undefined);
   const { fetchExtensionModule, disposeExtensionModules } = await import("../extension-module-host.ts");
   const http = async body => {

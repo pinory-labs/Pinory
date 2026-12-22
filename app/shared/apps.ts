@@ -1,4 +1,5 @@
 import type { ExtensionDataScope, ExtensionInstallationScope } from "./extension-scope.ts";
+import type { DependencyPreparation } from "./extension-runtime.ts";
 import type { ExtensionConfigDeclaration, ExtensionConfigState } from "./extension-config.ts";
 import type { UiExtensionManifest } from "../core/types.ts";
 import type { AppRuntimeDeclaration } from "../../resources/extension-runtime/app-runtime-contract.ts";
@@ -32,6 +33,7 @@ export type AppManifest = Omit<UiExtensionManifest, "name" | "format"> & {
   browserProvider?: { version: 1; view: string; entry?: string };
 };
 export type AppDefinition = AppDeclaration & ExtensionConfigDeclaration & {
+  languages?: string[];
   iconRevision?: string;
   mcpServerNames?: string[];
   toolDisplayLocales?: Record<string, import("./extension-display.ts").DisplayLocales>;
@@ -50,7 +52,7 @@ export type AppConnection = { token: string; instanceId: string; revision?: stri
   startup?: { capabilities: import("../../resources/extension-runtime/platform-contract.ts").PlatformCapabilities; html?: string } };
 export type AppNotification = { method: string; params?: Record<string, unknown> };
 export type AppHostEvent = { type: "invalidated" } | { type: "notification"; notification: AppNotification }
-  | { type: "dependency-preparation"; phase?: "approval" | "offline" | "online" }
+  | { type: "dependency-preparation"; preparation?: DependencyPreparation }
   | { type: "ui-call"; requestId: string; name: string; arguments: Record<string, unknown> }
   | { type: "agent-work"; work: Record<string, unknown> };
 export type AppFileHandoffOpen = { targetKey: string; handoffId: string };

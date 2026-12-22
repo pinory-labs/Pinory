@@ -382,10 +382,17 @@ test("real Pi MCP entry binds each invocation even when two chats share the App 
   assert.equal(ui.readPiTasksConfig(cwd).tasks.find(item => item.title === "Direct").sessionTarget.sessionId, "direct-session");
   const absent = await withSecurityContext({ projectDir: cwd }, () => direct.callTool({ name: "tasks.manage", arguments: { action: "create-task", draft: draft("No source") } }));
   assert.equal(absent.isError, true); // An ambient request cannot inherit a stale connection's address.
-  plan.config = { ...plan.config, tools: await direct.listTools(), toolLoading: "eager" };
+  plan.config = { ...plan.config, tools: await direct.listTools() };
   const chat = sessionId => {
     const handlers = new Map(), tools = [];
-    bridge({ on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]), registerTool: tool => tools.push(tool) }, [plan]);
+    let activeTools = ["read"];
+    bridge({
+      on: (name, handler) => handlers.set(name, [...(handlers.get(name) ?? []), handler]),
+      registerTool: tool => tools.push(tool),
+      getAllTools: () => [...tools],
+      getActiveTools: () => [...activeTools],
+      setActiveTools: names => { activeTools = [...names]; },
+    }, [plan]);
     return { tools, emit: async name => { for (const handler of handlers.get(name) ?? []) await handler({}, { cwd, sessionManager: { getSessionId: () => sessionId } }); } };
   };
   const first = chat("first-chat"), second = chat("second-chat");

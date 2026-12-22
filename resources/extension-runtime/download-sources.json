@@ -1,23 +1,27 @@
 {
   "runtime": {
-    "node": { "mode": "auto", "sources": ["node-origin"] },
+    "node": { "mode": "auto", "sources": ["node-origin", "node-tuna", "node-ustc"] },
     "python": { "mode": "auto", "sources": ["python-origin"] },
     "go": { "mode": "auto", "sources": ["go-origin"] },
-    "rust": { "mode": "auto", "sources": ["rust-origin"] },
+    "rust": { "mode": "auto", "sources": ["rust-origin", "rust-ustc"] },
     "dotnet": { "mode": "auto", "sources": ["dotnet-origin"] }
   },
   "packages": {
-    "npm": { "mode": "auto", "sources": ["npm-origin", "npm-yarn"] },
+    "npm": { "mode": "auto", "sources": ["npm-origin", "npm-yarn", "npm-huawei"] },
     "pypi": { "mode": "auto", "sources": ["pypi-origin", "pypi-tuna"] }
   },
   "catalog": {
     "node-origin": { "protocol": "node", "base": "https://nodejs.org/dist/" },
+    "node-tuna": { "protocol": "node", "base": "https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/" },
+    "node-ustc": { "protocol": "node", "base": "https://mirrors.ustc.edu.cn/node/" },
     "python-origin": { "protocol": "python", "base": "https://github.com/astral-sh/python-build-standalone/releases/download/" },
     "go-origin": { "protocol": "go", "base": "https://go.dev/dl/" },
     "rust-origin": { "protocol": "rust", "base": "https://static.rust-lang.org/" },
+    "rust-ustc": { "protocol": "rust", "base": "https://mirrors.ustc.edu.cn/rust-static/" },
     "dotnet-origin": { "protocol": "dotnet", "base": "https://builds.dotnet.microsoft.com/dotnet/" },
     "npm-origin": { "protocol": "npm", "base": "https://registry.npmjs.org/" },
     "npm-yarn": { "protocol": "npm", "base": "https://registry.yarnpkg.com/" },
+    "npm-huawei": { "protocol": "npm", "base": "https://repo.huaweicloud.com/repository/npm/" },
     "pypi-tuna": { "protocol": "pypi", "base": "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple/" },
     "pypi-origin": { "protocol": "pypi", "base": "https://pypi.org/simple/" }
   }

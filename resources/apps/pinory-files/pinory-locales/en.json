@@ -1,6 +1,6 @@
 {
   "language": "en",
-  "sourceVersion": "1",
+  "sourceVersion": "2",
   "display": {
     "description": "Browse, preview, edit and manage project files.",
     "settings": {
@@ -15,6 +15,13 @@
     }
   },
   "messages": {
+    "previewDocxTooLarge": "This document is larger than the 10 MB preview limit.",
+    "previewFailed": "Unable to preview this file. Reopen the preview.",
+    "previewForward": "Forward",
+    "previewPageFailed": "Unable to open this page.",
+    "previewToggleActualSize": "Toggle actual size",
+    "previewTruncated": "Only the first 256 KB is shown.",
+    "previewUnsupportedType": "This file type cannot be previewed here.",
     "absolutePathCopied": "Absolute path copied.",
     "accept": "Accept",
     "accepted": "Accepted",

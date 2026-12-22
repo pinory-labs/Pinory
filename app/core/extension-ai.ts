@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { requestedAgentTools } from "./agent-tool-policy.ts";
 import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { agentDir } from "./paths.ts";
 import { modelRuntimeOptions } from "./model-config.ts";
@@ -214,8 +215,7 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       }
       originalTools = session.inner.getActiveToolNames();
       const requestedTools = origin.tools === false ? [] : origin.tools;
-      if (requestedTools?.some(name => !originalTools!.includes(name))) throw new Error("请求包含此会话未启用的工具");
-      const toolCeiling = requestedTools === undefined ? parent?.agentToolNames : requestedTools.filter(name => !parent?.agentToolNames || parent.agentToolNames.includes(name));
+      const toolCeiling = requestedAgentTools(originalTools, requestedTools?.length ? session.inner.getAllTools() : [], requestedTools, parent?.agentToolNames);
       if (toolCeiling) session.inner.setActiveToolsByName(originalTools.filter(name => toolCeiling.includes(name)));
       work.status = "running"; work.abort = () => session!.inner.abort();
       if (origin.binding && !session.inner.sessionManager.getEntries().some(entry => entry.type === "custom" && entry.customType === "pinory.app-session")) {

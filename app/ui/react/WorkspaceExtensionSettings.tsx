@@ -6,6 +6,7 @@ import {useState} from 'react';
 import {ArrowUpRight, PackagePlus, Store} from 'lucide-react';
 import {ExtensionSettingsSummary,ExtensionConfigForm,WorkspaceAccessPanel} from './settings-components';
 import {ExtensionPanelFrame} from './ExtensionPanelFrame';
+import {ExtensionLanguage} from './ResourceLanguage';
 
 export const WorkspaceExtensionSettings=observer(function WorkspaceExtensionSettings({v}:{v:WorkspaceView}) {
   const text = useUiText();
@@ -178,7 +179,9 @@ onClick={() => { v.appAdvancedOpen = !v.appAdvancedOpen; }}
 className={cx("manager-add compact-add extension-advanced-toggle")}>{v.appAdvancedOpen ? text("collapseAdvancedConfiguration") : text("showAdvancedConfiguration")}
 </button>) : (null)}
 </div>
+<ExtensionLanguage key={v.selectedApp.packageId} kind="app" id={v.selectedApp.packageId} languages={v.selectedApp.languages} />
 {(v.selectedApp.configPanel && v.selectedApp.available && v.selectedApp.enabled) ? (<div className={cx("extension-panel-host")}><ExtensionPanelFrame src={v.appConfigPanelUrl(v.selectedApp)}
+kind="app" packageId={v.selectedApp.packageId} languages={v.selectedApp.languages}
 title={text("appConfigPanel")}
 sandbox="allow-scripts allow-forms allow-same-origin allow-modals"
 allow="clipboard-write"
@@ -291,7 +294,9 @@ onClick={() => { v.extensionAdvancedOpen = !v.extensionAdvancedOpen; }}
 className={cx("manager-add compact-add extension-advanced-toggle")}>{v.extensionAdvancedOpen ? text("collapseAdvancedConfiguration") : text("showAdvancedConfiguration")}
 </button>) : (null)}
 </div>
+{v.selectedExtension.manifest && <ExtensionLanguage key={v.selectedExtension.manifest.id} kind="plugin" id={v.selectedExtension.manifest.id} languages={v.selectedExtension.manifest.languages} />}
 {(v.selectedExtension.manifest?.configPanel && v.selectedExtension.enabled) ? (<div className={cx("extension-panel-host")}><ExtensionPanelFrame src={v.extensionConfigPanelUrl(v.selectedExtension)}
+kind="plugin" packageId={v.selectedExtension.manifest.id} languages={v.selectedExtension.manifest.languages}
 title={text("pluginConfigPanel")}
 sandbox="allow-scripts allow-forms allow-same-origin allow-modals"
 allow="clipboard-write"

@@ -129,6 +129,7 @@ export type McpWorker = {
 };
 
 export type PluginManifest = {
+  languages?: string[];
   toolDisplayLocales?: Record<string, import("../../shared/extension-display.ts").DisplayLocales>;
   displayLocales?: import("../../shared/extension-display.ts").DisplayLocales;
   id: string;
@@ -244,7 +245,6 @@ export type McpServerConfig = {
   idleTimeoutMs?: number;
   restartMaxAttempts?: number;
   restartBackoffMs?: number;
-  toolLoading?: "eager" | "deferred";
 };
 
 export type PluginConfigUiHint = import("../../shared/extension-config").ExtensionConfigHint;
@@ -396,6 +396,8 @@ export type ModelConfigModel = {
 
 export type ModelConfigProvider = {
   source?: "system" | "global" | "project" | "account";
+  credentialSource?: "global";
+  connectionUnavailable?: boolean;
   profile?: string;
   name: string;
   displayName: string;
@@ -414,6 +416,7 @@ export type AppConnection = import("../../shared/apps.ts").AppConnection;
 
 
 export type ModelProviderAuth = {
+  inherited?: boolean;
   oauthSupported: boolean;
   oauthConfigured: boolean;
   oauthName?: string;
@@ -452,6 +455,7 @@ export type CapabilityModelConfig = import("../../shared/media-capabilities").Ca
   api: string;
   baseUrl: string;
   apiKey: string;
+  credentialSource?: "global";
   authHeader: boolean;
   input: string[];
   output: string[];
@@ -467,6 +471,7 @@ export type CapabilityModelGroup = {
 export type ModelCapabilityGroups = Record<ModelCapabilityKind, CapabilityModelGroup>;
 
 export type ModelsConfigResponse = {
+  scopeMode?: "personal" | "managed";
   activeScope?: 'global' | 'project';
   canEditGlobalModels?: boolean;
   hasProjectModels?: boolean;
@@ -562,6 +567,8 @@ export type AgentHealth = {
 };
 
 export type ChatMessage = {
+  compaction?: { tokensBefore?: number };
+  originalToolChars?: number;
   id: string;
   entryId?: string;
   seq?: number;

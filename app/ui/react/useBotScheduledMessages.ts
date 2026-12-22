@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotPushInbox } from "../../shared/bots.ts";
 import { botApi, botApiUrl } from "../app/bot-client.ts";
+import { currentInterfaceText } from "../app/interface-messages.ts";
 
 export function useBotScheduledMessages(project: string, target: string, conversation: string | undefined, refresh: () => void) {
   const scope = JSON.stringify([project, target, conversation]);
@@ -51,7 +52,7 @@ export function useBotScheduledMessages(project: string, target: string, convers
     try {
       const data = await botApi<BotPushInbox>(project, `${target}/editions`, "GET", undefined, undefined, { conversationId: conversation, before });
       setOlder({ scope, data: { ...data, items: [...(previous?.items ?? []), ...(latest?.items ?? []), ...data.items] } });
-    } catch { setError("无法读取更早的定时推送，请重试。"); }
+    } catch { setError(currentInterfaceText()("botPreviousPushesFailed")); }
     finally { setMore(false); }
   } : undefined };
 }

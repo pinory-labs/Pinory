@@ -13,7 +13,7 @@ import { BrowserWorkerRequests } from "./worker-requests.ts";
 import { browserSessionNamespace, publicBrowserResult } from "./session-routing.ts";
 import { authorizeExecutionAsync } from "../../core/execution-policy.ts";
 import { authorizeRuntimePreparation } from "../../core/runtime-installation.ts";
-import { extensionDependencyMount, ensureExtensionDependencyDirectory } from "../../core/security/sandbox/extension-data-storage.ts";
+import { dependencyStorage } from "../../core/security/sandbox/dependency-storage.ts";
 import { planExtensionCodeMounts } from "../../core/security/worker-client.ts";
 import { createExtensionAuthorizer } from "../../core/extension-authorization.ts";
 import { currentSecurityContext, withSecurityContext } from "../../core/security/context.ts";
@@ -220,9 +220,8 @@ export class BrowserWorker {
     ] : [{ directory: "browsers", access: "read" }]) : undefined;
     // The App owns its private program layout; Core only assigns/mounts the
     // existing extension dependency storage. Ordinary Workers receive it RO.
-    const assigned = extensionDependencyMount(this.projectDir, "pinory-browser", "app", backend, mapped);
-    const dependencyMount = assigned.volume || ensureExtensionDependencyDirectory(this.projectDir, assigned.path)
-      ? assigned.mount : undefined;
+    const assigned = dependencyStorage(this.projectDir, backend).extension("pinory-browser", "app", mapped);
+    const dependencyMount = assigned.ensure() ? assigned.mount : undefined;
     if (dependencyMount) env.PINORY_EXTENSION_DEPENDENCY_DIR = dependencyMount.target;
     this.managed = await new ExecutionRunner(getSecurityRuntime(this.projectDir).broker).start({
       executable: sandboxLayout(backend).nodeExecutable,

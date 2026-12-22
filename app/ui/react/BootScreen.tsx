@@ -9,12 +9,15 @@ export function BootScreen({ message }: { message?: string }) {
   );
 }
 
-function StartupError() {
+export function StartupError({ message, retry, returnToWorkspace }: {
+  message?: string; retry?: () => void; returnToWorkspace?: boolean;
+} = {}) {
   const text = useUiText();
   return <main className="boot-screen">
     <img src="/icons/pinory.svg" width="44" height="44" alt="Pinory" />
-    <p role="alert">{text("startupUnavailable")}</p>
-    <button type="button" onClick={() => location.reload()}>{text("retry")}</button>
+    <p role="alert">{message ?? text("startupUnavailable")}</p>
+    <button type="button" onClick={retry ?? (() => location.reload())}>{text("retry")}</button>
+    {returnToWorkspace && <a href={location.pathname}>{text("returnToWorkspace")}</a>}
   </main>;
 }
 

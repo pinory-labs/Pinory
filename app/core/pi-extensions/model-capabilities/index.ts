@@ -8,7 +8,7 @@ import { basename, extname, join, relative, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRastermill, readImageMetadataFromHeader, readImageProbeFromHeader } from "rastermill";
 import { Type, type TSchema } from "typebox";
-import { readModelsConfig, type UiCapabilityModelConfig, type UiModelCapabilityKind, type UiModelConfigProvider } from "../../model-config.ts";
+import { readEffectiveModelConfiguration, readModelsConfig, type UiCapabilityModelConfig, type UiModelCapabilityKind, type UiModelConfigProvider } from "../../model-config.ts";
 import {
   createMediaTaskRequestHash,
   getMediaTaskRegistry,
@@ -410,7 +410,7 @@ export default function pinoryModelCapabilities(pi: ExtensionAPI, configuredKind
 }
 
 function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: string, cwd: string, requireProjectToolEnabled = true): ResolvedCapabilityModel {
-  const config = readModelsConfig(cwd);
+  const { ui: config, config: runtime } = readEffectiveModelConfiguration(cwd);
   const group = config.capabilityModels[kind];
   const projectSettings = readProjectRuntimeSettings(cwd);
   if (requireProjectToolEnabled && !isCapabilityToolEnabledInProject(projectSettings, kind)) {
@@ -423,7 +423,14 @@ function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: strin
 
   const model = findCapabilityModel(enabledModels, group.defaultModel, requested);
   const provider = config.providers.find((item) => item.name === model.provider);
-  const connection = resolveModelConnection(provider, model, kind);
+  const owner = runtime.providers[model.provider];
+  const declaration = runtime.pinory?.capabilityModels?.[kind]?.models?.find(item =>
+    item.id === model.id && (item.provider ?? "") === model.provider);
+  if (declaration?.connectionUnavailable || !declaration?.apiKey && (owner?.connectionUnavailable ||
+    owner?.credentialSource === "global" && declaration?.credentialSource !== "global"))
+    throw new Error(`请为此模型配置可用的项目连接：${capabilityModelKey(model)}`);
+  const connection = resolveModelConnection(provider && { ...provider, apiKey: owner?.apiKey ?? "" },
+    { ...model, apiKey: declaration?.apiKey }, kind);
   const baseUrl = connection.baseUrl;
   if (!baseUrl) throw new Error(`${capabilityKindLabel(kind)} 模型缺少 API 地址：${capabilityModelKey(model)}`);
 

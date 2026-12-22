@@ -3,6 +3,9 @@ import { createHash,randomUUID } from "node:crypto";
 import { createReadStream,existsSync,mkdirSync,readdirSync,readFileSync,statSync,writeFileSync } from "node:fs";
 import { createServer,type IncomingMessage,type OutgoingHttpHeaders,type ServerResponse } from "node:http";
 import { handleServiceAccountsApi } from './service-accounts-api.ts';
+import { interfaceLocaleStore } from "../core/interface-locales.ts";
+import { InterfacePreferenceStore, validateInterfaceLanguagePreference } from "../core/interface-preferences.ts";
+import { interfaceLocaleEndpoint, interfacePreferenceEndpoint, preferredLanguage, workspaceLocaleEndpoint } from "../shared/interface-locales.ts";
 import { hostConnection } from '../core/platform/hosts.ts';
 import { handlePlatformLogin } from './platform-login.ts';
 import { OnlineOwnerLogin } from './online-owner-login.ts';
@@ -15,7 +18,8 @@ import { basename,dirname,extname,isAbsolute,join,normalize,resolve } from "node
 import { gzipSync } from "node:zlib";
 import { open, readFile as readStaticFile, rm } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
-import { activeModelScope, modelRuntimeOptions, projectModelsFile, readEffectiveModelConfiguration, selectModelScope } from "../core/model-config.ts";
+import { activeModelScope, catalogConnectionKey, modelOwnerOptions, modelRuntimeOptions, projectModelsFile, readEffectiveModelConfiguration, resetProjectModels, selectModelScope, useProjectModelLogin } from "../core/model-config.ts";
+import { modelAuthPath, modelCredentialTypes } from "../core/model-credentials.ts";
 import { installBuiltinBrowserService } from "../builtin-apps/browser/host-port.ts";
 import { browserProviderSettings, changeBrowserProvider, BrowserProviderConflict } from "../builtin-apps/browser/provider.ts";
 import { invalidateBrowserViewers } from "../builtin-apps/browser/panel.ts";
@@ -165,10 +169,11 @@ import { recordedSystemPrompt } from "../core/recorded-system-prompt.ts";
 import { handleSpeechApi } from "./speech-api.ts";
 import { SseWriter } from "./sse-writer.ts";
 import { publishWorkspacePolicy, subscribeWorkspacePolicy } from "./workspace-policy-events.ts";
-import { rejectDisallowedWebHost,rejectDisallowedWebUpgrade } from "./web-host-policy.ts";
+import { assertSameOrigin,rejectDisallowedWebHost,rejectDisallowedWebUpgrade } from "./web-host-policy.ts";
 
 const host = process.env.PINORY_HOST ?? "127.0.0.1";
 const port = Number.parseInt(process.env.PINORY_PORT ?? "30143", 10);
+const interfacePreferences = new InterfacePreferenceStore(controlPlane().database);
 const webAccess = readWebAccessSettings(globalSettingsFile);
 const uiPanelSessionOwnershipCacheTtlMs = 30_000;
 const uiPanelSessionOwnershipCacheLimit = 512;
@@ -322,12 +327,17 @@ const server = createServer(async (request, response) => {
       sendJson(response, error.status, { error: error.message }, headers);
       return;
     }
-    console.error("Unhandled request error", { method: request.method, url: request.url?.split("?", 1)[0], error });
     const transaction = error instanceof PluginTransactionError ? {
       replaced: error.transaction.replaced,
       rolledBack: error.transaction.rolledBack,
       phases: error.transaction.phases.map(({ name, status }) => ({ name, status })),
     } : undefined;
+    const validation = error instanceof PluginTransactionError ? error.cause : error;
+    if (validation instanceof ResourceImportValidationError) {
+      sendJson(response, 400, { error: `导入包校验失败：${validation.message}`, transaction }, headers);
+      return;
+    }
+    console.error("Unhandled request error", { method: request.method, url: request.url?.split("?", 1)[0], error });
     const status = error instanceof HttpError || error instanceof SecretBrokerError ? error.statusCode
       : error instanceof BotServiceError ? error.status : 500;
     sendJson(response, status, { error: "服务器内部错误", transaction }, headers);
@@ -431,7 +441,13 @@ function scheduleStartupProjectPluginServices(): void {
     if (shuttingDown) return;
     void preloadFoundationReady()
       .catch(() => {})
-      .then(() => { if (!shuttingDown) scheduleProjectPluginServicesReconcile(listProjects(), "startup"); });
+      .then(async () => {
+        if (shuttingDown) return;
+        const projects = listProjects();
+        const { recoverProjectDependencyInstalls } = await import("../core/extension-dependency-lifecycle.ts");
+        await recoverProjectDependencyInstalls(projects);
+        if (!shuttingDown) scheduleProjectPluginServicesReconcile(projects, "startup");
+      });
   }, projectPluginStartupDelayMs);
   timer.unref();
 }
@@ -473,6 +489,44 @@ async function getLoadedRpcSession(sessionId: string) {
   return readRpcSession(sessionId);
 }
 
+async function handleInterfacePreferenceRequest(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
+  const identity = currentRequestIdentity();
+  if (!identity) throw new HttpError(401, "Unauthorized");
+  assertSameOrigin(request);
+  const session = request.headers["x-pinory-session"];
+  if (session !== undefined && session !== identity.ownerSessionId) throw new HttpError(409, "Session changed");
+  const projectId = url.searchParams.get("projectId") || undefined;
+  if (projectId && !findProject(projectId)) throw new HttpError(404, "项目不存在或无访问权");
+  const { userId } = identity;
+  const send = (state: ReturnType<InterfacePreferenceStore["read"]>) =>
+    sendJson(response, 200, { ...state, projectId: projectId ?? null,
+      ...(projectId && !identity.access?.delivery && { extensions: interfacePreferences.extensions(userId, projectId) }),
+    }, noStoreHeaders());
+  if (request.method === "GET") {
+    return send(interfacePreferences.read(userId, url.searchParams.get("scope") === "global" ? undefined : projectId));
+  }
+  if (request.method === "DELETE") {
+    if (!projectId) throw new HttpError(400, "清除项目语言设置需要有效项目");
+    return send(interfacePreferences.clearProject(userId, projectId));
+  }
+  if (request.method === "PATCH") {
+    if (!projectId) throw new HttpError(400, "扩展语言设置需要有效项目");
+    const { extension, language } = await readJsonBody(request);
+    if (!interfacePreferences.saveExtension(userId, projectId, extension, language))
+      throw new HttpError(400, "扩展语言设置无效或已达上限");
+    return sendJson(response, 200, { extension, language }, noStoreHeaders());
+  }
+  if (request.method !== "PUT") throw new HttpError(405, "Method not allowed");
+  const body = await readJsonBody(request);
+  const scope = body.scope;
+  if (scope !== "global" && scope !== "project") throw new HttpError(400, "语言保存范围无效");
+  if (scope === "project" && !projectId) throw new HttpError(400, "项目语言设置需要有效项目");
+  let preference: ReturnType<typeof validateInterfaceLanguagePreference>;
+  try { preference = validateInterfaceLanguagePreference(body.preference); }
+  catch { throw new HttpError(400, "语言选择无效"); }
+  return send(interfacePreferences.save(userId, scope, preference, projectId));
+}
+
 function assertProjectManagementAllowed(permissionProjectId?: string): void {
   if (workspaceShellPolicy().projectNavigation !== "local-picker") throw new HttpError(403, "项目由部署管理端分配。");
   if (currentRequestIdentity()?.provider !== "local-owner") throw new HttpError(403, "只有本机所有者可以管理本机项目。");
@@ -496,6 +550,13 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
   }
 
   if (rejectDisallowedWebHost(request, response, webAccess)) return;
+  if (request.method === "GET" && pathname === interfaceLocaleEndpoint) {
+    const requested = url.searchParams.getAll("language").slice(0, 8);
+    const data = await interfaceLocaleStore.read(requested);
+    sendJsonNegotiated(request, response, 200, { ...data, selected: preferredLanguage(requested, data.names) },
+      { "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" });
+    return;
+  }
   // The public login shell must boot even when the managed session needs renewal.
   if (request.method === "GET" && (pathname === "/" || pathname === "/index.html" || isRecoveryEntry(pathname) || pathname.startsWith("/assets/"))) {
     await serveStatic(request, pathname, response);
@@ -541,6 +602,19 @@ async function routeWithSession(request: IncomingMessage, response: ServerRespon
 
 async function authenticatedRoute(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
   const pathname = url.pathname;
+  if (pathname === interfacePreferenceEndpoint) return handleInterfacePreferenceRequest(request, response, url);
+  if (pathname === workspaceLocaleEndpoint && request.method === "GET") {
+    assertSameOrigin(request);
+    const session = currentRequestIdentity()?.ownerSessionId;
+    if (!session) throw new HttpError(401, "Unauthorized");
+    if (request.headers["x-pinory-session"] !== session) throw new HttpError(409, "Session changed");
+    const project = findProject(url.searchParams.get("projectId") ?? "");
+    if (!project) throw new HttpError(404, "Project not found");
+    const requested = url.searchParams.getAll("language").slice(0, 8);
+    const data = await interfaceLocaleStore.read(requested, { projectDir: project.path });
+    sendJsonNegotiated(request, response, 200, data, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    return;
+  }
   if (pathname === workspacePresentationApi || pathname === workspaceThemeDataApi) {
     await (await import("./workspace-presentation-api.ts")).handleWorkspacePresentation(request, response, url);
     return;
@@ -1002,21 +1076,15 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
       sendJson(response, 404, { error: "Project not found" });
       return;
     }
-    try {
-      const preview = previewResourceImport({
-        kind: readResourceImportKind(body),
-        scope: readResourceImportScope(body),
-        sourcePath: readString(body, "sourcePath"),
-        projectDir: project.path
-      });
-      const offline = readOptionalBoolean(body, "offline")
-        ? await (await import("../core/offline-import.ts")).offlineImportReport(project.path, preview) : undefined;
-      sendJson(response, 200, { preview, offline });
-    } catch (error) {
-      if (!(error instanceof ResourceImportValidationError)) throw error;
-      if (error.cause) console.warn("Resource import preview validation failed", error.cause);
-      throw new HttpError(400, `导入包校验失败：${error.message}`);
-    }
+    const preview = previewResourceImport({
+      kind: readResourceImportKind(body),
+      scope: readResourceImportScope(body),
+      sourcePath: readString(body, "sourcePath"),
+      projectDir: project.path
+    });
+    const offline = readOptionalBoolean(body, "offline")
+      ? await (await import("../core/offline-import.ts")).offlineImportReport(project.path, preview) : undefined;
+    sendJson(response, 200, { preview, offline });
     return;
   }
 
@@ -1724,7 +1792,9 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
   }
 
   if (pathname === "/api/models-auth" && request.method === "GET") {
-    sendJson(response, 200, await readModelsAuthState());
+    const project = findProjectOrDefault(url.searchParams.get("projectId"));
+    if (!project) throw new HttpError(404, "项目不存在或无访问权");
+    sendJson(response, 200, await readModelsAuthState(project.path));
     return;
   }
 
@@ -1776,10 +1846,13 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
     const providerId = readString(body, "providerId");
     const target = resolveModelConfigTarget(body);
     if (target.switching) throw new HttpError(409, '请先保存模型配置范围');
-    const runtime = await createModelRuntime(target.project.path, target.scope);
+    if (target.preview.providers.some(provider => provider.name === providerId && provider.credentialSource === "global")
+      && !modelCredentialTypes(modelAuthPath(target.project.path)).has(providerId))
+      throw new HttpError(403, "项目不能退出全局连接");
+    const { ModelRuntime } = await loadPiCodingAgent();
+    const runtime = await ModelRuntime.create(modelOwnerOptions(target.projectDir));
     await runtime.logout(providerId);
-    if (target.projectDir) await invalidateRpcSessionsForProject(target.projectDir);
-    else await invalidateRpcSessions();
+    await notifyModelAuthenticationChange(providerId, target.projectDir);
     sendJson(response, 200, { success: true, auth: (await readModelsAuthState(target.project.path, target.scope)).providers.find(item => item.providerId === providerId) ?? null });
     return;
   }
@@ -1787,6 +1860,13 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
   if (pathname === '/api/models-config/selection' && request.method === 'POST') {
     const body = await readJsonBody(request);
     const target = resolveModelConfigTarget(body, 'selection');
+    if (body.restoreDefaults === true) {
+      if (target.preview.scopeMode !== "managed" || body.clearProjectModels !== true)
+        throw new HttpError(400, "请确认恢复默认模型设置");
+      await resetProjectModels(target.project.path);
+      invalidateHostedBotSources(target.project.path);
+      await invalidateRpcSessionsForProject(target.project.path);
+    }
     const disabled = readOptionalStringArray(body, 'disabledCapabilityTools');
     const config = await finishModelSelection(target, disabled);
     sendJson(response, 200, { config });
@@ -1858,11 +1938,16 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
 
   if (pathname === "/api/models-config/fetch" && request.method === "POST") {
     const body = await readJsonBody(request);
-    const catalog = await fetchProviderModelCatalog(
-      readString(body, "baseUrl"),
-      readOptionalString(body, "apiKey") ?? "",
-      readOptionalString(body, "api") ?? "openai-completions"
-    );
+    const baseUrl = readString(body, "baseUrl");
+    const api = readOptionalString(body, "api") ?? "openai-completions";
+    let key = readOptionalString(body, "apiKey") ?? "";
+    if (!key && body.saved === true) {
+      const project = findProjectOrDefault(readString(body, "projectId"));
+      if (!project) throw new HttpError(404, "项目不存在或无访问权");
+      key = catalogConnectionKey(project.path, readModelConfigScope(body.configScope, project.path),
+        readOptionalString(body, "provider") ?? "", baseUrl, api, readOptionalString(body, "kind"), readOptionalString(body, "modelId"));
+    }
+    const catalog = await fetchProviderModelCatalog(baseUrl, key, api);
     sendJson(response, 200, catalog);
     return;
   }
@@ -1890,10 +1975,14 @@ async function resumeApprovedProjectWork(project: UiProject): Promise<void> {
 function resolveModelConfigTarget(body: Record<string, unknown>, intent: 'models' | 'selection' | 'account' = 'models') {
   const project = findProjectOrDefault(readOptionalString(body, 'projectId'));
   if (!project) throw new HttpError(400, '修改模型配置需要有效项目');
+  const managed = controlPlane().identity.managed;
+  if (managed && body.scope === "global" && intent !== "account")
+    throw new HttpError(403, "账号托管模式只能修改当前项目的模型配置");
   const preview = readModelsConfig(project.path, body.scope == null ? undefined : readModelConfigScope(body.scope));
   const scope = preview.scope;
   const switching = scope !== preview.activeScope;
-  if (intent === 'models' && scope === 'global' && readProjectRuntimeSettings(project.path).executionMode !== 'host-unrestricted') {
+  if (intent === "models" && scope === 'global' &&
+      (managed || readProjectRuntimeSettings(project.path).executionMode !== 'host-unrestricted')) {
     throw new HttpError(403, '当前项目只能使用全局模型配置，不能修改它');
   }
   if ((switching && body.switchScope !== true) || (body.expectedScope !== undefined && body.expectedScope !== preview.activeScope))
@@ -1907,7 +1996,7 @@ function resolveModelConfigTarget(body: Record<string, unknown>, intent: 'models
 async function finishModelSelection(target: ReturnType<typeof resolveModelConfigTarget>, disabled?: string[]) {
   const { project, scope, switching } = target;
   const dir = project.path;
-  if (switching && (scope === 'global' || activeModelScope(dir) !== scope)) selectModelScope(dir, scope);
+  if (switching && (scope === 'global' || activeModelScope(dir) !== scope)) await selectModelScope(dir, scope);
   const toolsChanged = disabled && JSON.stringify([...disabled].sort()) !== JSON.stringify([...readProjectRuntimeSettings(dir).disabledCapabilityTools].sort());
   if (toolsChanged) writeProjectRuntimeSettings(dir, { disabledCapabilityTools: disabled });
   availableModelsRequests.delete(pathKey(dir));
@@ -1917,6 +2006,7 @@ async function finishModelSelection(target: ReturnType<typeof resolveModelConfig
 }
 
 function readModelConfigScope(value: unknown, projectDir?: string): ModelConfigScope {
+  if (projectDir && controlPlane().identity.managed && value === "global") return "project";
   if (value === undefined || value === null) return projectDir ? activeModelScope(projectDir) : 'global';
   if (value === 'global' || value === 'project') return value;
   if (value === 'system') throw new HttpError(400, 'System model configuration is read-only; choose global or project scope for an override');
@@ -2003,21 +2093,26 @@ function pruneModelAuthOperations(): void {
 async function readModelsAuthState(projectDir?: string, scope?: ModelConfigScope) {
   const config = readModelsConfig(projectDir, scope);
   const runtime = await createModelRuntime(projectDir, config.scope);
+  const stored = new Map((await runtime.listCredentials()).map(item => [item.providerId, item.type]));
+  const projectCredentials = projectDir && config.providers.some(provider => provider.credentialSource === "global")
+    ? modelCredentialTypes(modelAuthPath(projectDir)) : undefined;
   return {
     providers: config.providers.map((provider) => {
       const runtimeProvider = runtime.getProvider(provider.name);
       const oauth = runtimeProvider?.auth.oauth;
       const status = runtime.getProviderAuthStatus(provider.name);
-      const oauthConfigured = Boolean(oauth && runtime.isUsingOAuth(provider.name));
+      const oauthConfigured = Boolean(oauth && !provider.connectionUnavailable && stored.get(provider.name) === "oauth");
+      const configured = !provider.connectionUnavailable && (oauthConfigured || status.configured || !!stored.get(provider.name));
       return {
         providerId: provider.name,
         oauthSupported: Boolean(oauth),
         oauthConfigured,
+        inherited: provider.credentialSource === "global" && !projectCredentials?.has(provider.name),
         ...(oauth?.name ? { oauthName: oauth.name } : {}),
         ...(oauth?.loginLabel ? { oauthLoginLabel: oauth.loginLabel } : {}),
         ...(oauth?.isSubscription !== undefined ? { oauthSubscription: oauth.isSubscription } : {}),
-        authType: oauthConfigured ? "oauth" : status.configured ? "api_key" : null,
-        configured: status.configured,
+        authType: oauthConfigured ? "oauth" : configured ? "api_key" : null,
+        configured,
         ...(status.source ? { source: status.source } : {})
       };
     })
@@ -2060,10 +2155,18 @@ function normalizeAuthPrompt(prompt: Record<string, unknown>): Record<string, un
   };
 }
 
+async function notifyModelAuthenticationChange(providerId: string, projectDir?: string) {
+  if (projectDir) availableModelsRequests.delete(pathKey(projectDir));
+  else availableModelsRequests.clear();
+  invalidateHostedBotSources(projectDir);
+  const manager = loadedRpcManager();
+  if (manager) await (await manager).applyRpcModelConfigChange({ runtimeProviders: [providerId], metadataProviders: [] }, projectDir);
+}
+
 async function startModelAuthLogin(providerId: string, projectDir: string, scope: ModelConfigScope): Promise<ModelAuthOperationState> {
   pruneModelAuthOperations();
-  const runtime = await createModelRuntime(projectDir, scope);
-  const { SettingsManager } = await loadPiCodingAgent();
+  const { ModelRuntime, SettingsManager } = await loadPiCodingAgent();
+  const runtime = await ModelRuntime.create(modelOwnerOptions(scope === "project" ? projectDir : undefined));
   // Pi's OpenAI ChatGPT OAuth flow requires a stable installation UUID. Keep
   // it in Pi's global settings so every login and runtime instance uses the
   // same device identity without touching models.json.
@@ -2098,13 +2201,16 @@ async function startModelAuthLogin(providerId: string, projectDir: string, scope
     }
   };
   void runtime.login(providerId, "oauth", interaction as never, { getDeviceId: () => deviceId })
-    .then(() => {
+    .then(async () => {
+      if (scope === "project") {
+        try { useProjectModelLogin(projectDir, providerId); }
+        catch (error) { await runtime.logout(providerId); throw error; }
+      }
       operation.status = "succeeded";
       operation.prompt = undefined;
       operation.promptResolve = undefined;
       operation.promptReject = undefined;
-      if (scope === 'project') void invalidateRpcSessionsForProject(projectDir);
-      else void invalidateRpcSessions();
+      void notifyModelAuthenticationChange(providerId, scope === 'project' ? projectDir : undefined);
     })
     .catch((error) => {
       operation.status = "failed";
@@ -2167,7 +2273,7 @@ async function loadAvailableModels(projectDir: string): Promise<ModelsResponse> 
   // Runtime creation remains the fallback for a fresh install that only has
   // Pi-native models and no Pinory provider declaration yet.
   const configured = readConfiguredModels(projectDir);
-  if (configured.modelList.length > 0) return configured;
+  if (configured.modelList.length > 0 || controlPlane().identity.managed) return configured;
 
   const names = new Map<string, string>();
   const modelList: AvailableModelItem[] = [];
@@ -2221,6 +2327,7 @@ function readConfiguredModels(projectDir?: string): ModelsResponse {
   const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
 
   for (const provider of config.providers) {
+    if (provider.connectionUnavailable) continue;
     for (const model of provider.models) {
       const api = model.api || provider.api;
       if (!api) continue;
@@ -2780,7 +2887,7 @@ function withExtensionEnableState(resource: UiResourceItem, projectDir: string, 
   const discovered = discoveredPlugins.get(pathKey(resource.path));
   const baseManifest = discovered?.manifest ?? readPluginManifest(resource.path);
   const display = baseManifest.format === "plugin" ? installedDisplayCatalog(extensionRootPath(resource.path)) : undefined;
-  const manifest = { ...baseManifest, displayLocales:display?.package, toolDisplayLocales:display?.tools, description: display?.package.en?.description,
+  const manifest = { ...baseManifest, languages: display?.languages, displayLocales:display?.package, toolDisplayLocales:display?.tools, description: display?.package.en?.description,
     uiHints:directoryConfigHints(baseManifest.uiHints,display) };
   const pluginId = manifest.id || extensionPluginName(resource.path);
   const state = readPluginEnableState(projectDir, agentDir, pluginId, documents);

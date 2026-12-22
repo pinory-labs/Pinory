@@ -6,11 +6,42 @@ import type { AuthStatus } from "../../shared/identity";
 import { Button, buttonVariants } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import "./service-account-settings.css";
-import {useInterfaceLanguage} from '../app/interface-language.ts';
+import { useInterfaceLanguage } from "../app/interface-language";
 
-export function Downloads({projectId}:{projectId:string}){const request=useAccountRequest(projectId),zh=useInterfaceLanguage()==='zh-CN',path='connection/download-cache';const [data,set]=useState<{capacity:number;optOut:boolean;used:number}>(),[open,show]=useState(false),[error,fail]=useState(''),[busy,lock]=useState(false);
-  const run=async(method='GET',body?:unknown)=>{lock(true);fail('');try{set(await request(path,method,body));}catch(e){fail((e as Error).message);}finally{lock(false);}};
-  return <details open={open} onToggle={e=>{const visible=e.currentTarget.open;show(visible);if(visible&&!data&&!busy&&!error)void run();}}><summary>{zh?'下载与缓存':'Downloads and cache'}</summary>{error&&<p role="alert">{error} <button onClick={()=>void run()}>{zh?'重试':'Retry'}</button></p>}{data&&<form key={data.capacity+':'+data.optOut} onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);void run('PUT',{capacity:Number(f.get('size'))*1048576,optOut:f.has('optOut')});}}><label><input type="checkbox" name="optOut" defaultChecked={data.optOut}/> {zh?'不参与上传加速':'Do not upload to other hosts'}</label><label>{zh?'缓存上限 (MiB)':'Cache limit (MiB)'} <input name="size" type="number" min="0" max="16777216" required defaultValue={data.capacity/1048576}/></label><span>{Math.ceil(data.used/1048576)} MiB {zh?'已占用':'used'}</span><button disabled={busy}>{zh?'保存':'Save'}</button> <button type="button" disabled={busy} onClick={()=>void run('DELETE')}>{zh?'清空缓存':'Clear cache'}</button></form>}</details>;}
+const mib = 1024 * 1024;
+type DownloadCache = { capacity: number; optOut: boolean; used: number };
+export function Downloads({ projectId }: { projectId: string }) {
+  const request = useAccountRequest(projectId);
+  const text = useUiText(), language = useInterfaceLanguage();
+  const [data, setData] = useState<DownloadCache>();
+  const [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  async function run(method = "GET", body?: unknown) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try { setData(await request<DownloadCache>("connection/download-cache", method, body)); }
+    catch (cause) { setError((cause as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <details onToggle={event => {
+    if (event.currentTarget.open && !data && !error) void run();
+  }}>
+    <summary>{text("downloadsAndCache")}</summary>
+    {busy && <p role="status">{text("working")}</p>}
+    {error && <p role="alert">{error} {!data && <button type="button" onClick={() => void run()}>{text("retryAction")}</button>}</p>}
+    {data && <form key={`${data.capacity}:${data.optOut}`} onSubmit={event => {
+      event.preventDefault();
+      const fields = new FormData(event.currentTarget);
+      void run("PUT", { capacity: Number(fields.get("size")) * mib, optOut: fields.has("optOut") });
+    }}>
+      <label><input type="checkbox" name="optOut" disabled={busy} defaultChecked={data.optOut}/> {text("downloadCacheNoUpload")}</label>
+      <label>{text("downloadCacheLimit")} <input name="size" type="number" min="0" max="16777216" required disabled={busy} defaultValue={data.capacity / mib}/></label>
+      <span>{text("downloadCacheUsed", { size: Math.ceil(data.used / mib).toLocaleString(language) })}</span>
+      <button disabled={busy}>{text("saveAction")}</button>
+      <button type="button" disabled={busy} onClick={() => void run("DELETE")}>{text("downloadCacheClear")}</button>
+    </form>}
+  </details>;
+}
 
 type PendingConnection = AccountConnection & { mode: AccountConnectionMode; inSystemSettings: boolean };
 

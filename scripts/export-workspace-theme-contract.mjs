@@ -5,13 +5,16 @@ import { preProcessFile } from "typescript";
 
 export async function exportWorkspaceThemeContract(marketRoot, { check = true } = {}) {
   const files = new Set(["package-contract.ts", "linux-release.ts", "ui-theme.ts", "workspace-theme.ts",
-    "workspace-theme-archive.ts", "workspace-theme-styles.ts", "workspace-theme-views.ts", "workspace-theme-program.ts", "workspace-theme-text.ts"]);
+    "workspace-theme-archive.ts", "workspace-theme-text.ts"]);
   for (const name of files) {
     const source = new URL(`../resources/extension-runtime/${name}`, import.meta.url);
     const destination = resolve(marketRoot, "src/contracts", name);
     const contents = await readFile(source, "utf8");
     for (const {fileName} of preProcessFile(contents).importedFiles) {
-      if (/^\.\/[\w-]+\.ts$/.test(fileName)) files.add(fileName.slice(2));
+      if (/^\.\/[\w-]+\.(ts|mjs)$/.test(fileName)) {
+        files.add(fileName.slice(2));
+        if (fileName.endsWith(".mjs")) files.add(fileName.slice(2, -4) + ".d.mts");
+      }
     }
     const expected = contents.replace(/(\.\/[\w-]+)\.ts(['"])/g, "$1.js$2").replaceAll("\r\n", "\n");
     const actual = await readFile(destination, "utf8").then(content => content.replaceAll("\r\n", "\n"), error => {

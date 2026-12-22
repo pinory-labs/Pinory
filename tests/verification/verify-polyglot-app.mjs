@@ -40,9 +40,13 @@ try {
   const built = await executeProcess(process.execPath, ["build.mjs", ...(native ? ["--native"] : [])], {
     cwd: source, env: { ...env, ...(native ? { PINORY_GO: go } : {}) }, timeoutMs: 300000 });
   assert.equal(built.code, 0, built.stderr);
-  await packageApp(source, distribution, { withDependencies: true });
-  assert.deepEqual(readFileSync(join(distribution, "package-lock.json")), readFileSync(join(source, "package-lock.json")),
-    "the distributable App retains its runtime dependency lock");
+  await packageApp(source, distribution, { installLocal: true });
+  const production = JSON.parse(readFileSync(join(distribution, "package-lock.json"))).packages;
+  const original = JSON.parse(readFileSync(join(source, "package-lock.json"))).packages;
+  assert.deepEqual(production[""].dependencies, original[""].dependencies);
+  assert.equal(production[""].devDependencies, undefined);
+  for (const [key, entry] of Object.entries(production)) if (key) assert.deepEqual(entry, original[key]);
+  assert.ok(!production["node_modules/esbuild"] && !production["node_modules/@modelcontextprotocol/ext-apps"]);
   // Keep the reproducible lock in the report; source example lock is maintained separately.
   cpSync(join(source, "package-lock.json"), verificationReport("polyglot-example-package-lock.json"));
 

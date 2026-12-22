@@ -6,6 +6,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { normalizeContext, type Model } from "@earendil-works/pi-ai";
 import { streamSimple as responses } from "@earendil-works/pi-ai/api/openai-responses";
 import { streamSimple as completions } from "@earendil-works/pi-ai/api/openai-completions";
+import { streamSimple as anthropic } from "@earendil-works/pi-ai/api/anthropic-messages";
+import { AssistantStreamAccumulator, AssistantUpdateProjector } from "../shared/assistant-stream.ts";
 import { createModelStreamGuard } from "./model-stream-guard.ts";
 
 for (const api of ["openai-responses", "openai-completions"] as const) for (const keepalive of [false, true]) {
@@ -69,3 +71,53 @@ for (const api of ["openai-responses", "openai-completions"] as const) for (cons
     }
   });
 }
+
+test("Anthropic text in the first content event is available before the next event", { timeout: 5000 }, async () => {
+  let releaseRemainder!: () => void;
+  const remainder = new Promise<void>(resolve => { releaseRemainder = resolve; });
+  const server = createServer(async (request, response) => {
+    for await (const _chunk of request) { /* consume the SDK request */ }
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const emit = (event: { type: string } & Record<string, unknown>) => {
+      response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    };
+    emit({ type: "message_start", message: { id: "msg_fixture", model: "fixture", role: "assistant", type: "message",
+      content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } });
+    emit({ type: "content_block_start", index: 0, content_block: { type: "text", text: "first" } });
+    await remainder;
+    emit({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: " next" } });
+    emit({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: " last" } });
+    emit({ type: "content_block_stop", index: 0 });
+    emit({ type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 3 } });
+    emit({ type: "message_stop" });
+    response.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address(); assert.ok(address && typeof address === "object");
+  const model: Model<"anthropic-messages"> = { id: "fixture", name: "Fixture", api: "anthropic-messages", provider: "fixture",
+    baseUrl: `http://127.0.0.1:${address.port}`, reasoning: false, input: ["text"], contextWindow: 8192, maxTokens: 64,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  const projector = new AssistantUpdateProjector();
+  const display = new AssistantStreamAccumulator();
+  let sawTextStart = false;
+  try {
+    const context = normalizeContext({ messages: [{ role: "user", content: "Reply in fragments", timestamp: 1 }] });
+    const stream = anthropic(model, context, { apiKey: "fixture", maxRetries: 0, signal: AbortSignal.timeout(3000) });
+    for await (const event of stream) {
+      const update = projector.project({ type: "message_update", assistantMessageEvent: event });
+      display.applyDelta(update.assistantMessageEvent);
+      if (event.type === "text_start") {
+        sawTextStart = true;
+        assert.deepEqual(display.snapshot().content, [{ type: "text", text: "first" }]);
+        releaseRemainder();
+      }
+    }
+    assert.equal(sawTextStart, true);
+    assert.deepEqual(display.snapshot().content, [{ type: "text", text: "first next last" }]);
+    assert.equal((await stream.result()).stopReason, "stop");
+  } finally {
+    releaseRemainder();
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});

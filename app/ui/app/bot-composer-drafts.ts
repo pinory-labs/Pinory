@@ -1,9 +1,18 @@
 import type { BotProjectFile } from "../../shared/bots.ts";
 
 type Quote = { id: string; preview: string };
-type Attempt = { id: string; text: string; maximum: number; configuredMaximum: string; files: BotProjectFile[]; quote?: Quote; freeOnly: boolean };
+type Attempt = { id: string; text: string; attachmentOnly: boolean; maximum: number; configuredMaximum: string; files: BotProjectFile[]; quote?: Quote; freeOnly: boolean };
 type Draft = { text: string; files: BotProjectFile[]; attempt?: Attempt; quote?: Quote };
 const empty: Draft = { text: "", files: [] };
+
+// A retry must keep the original request ID and translated text even after a language change.
+export function botSubmission({ text, files, quote, attempt }: Draft, maximum: string, attachmentPrompt: string) {
+  const input = text.trim();
+  const attachmentOnly = !input && files.length > 0;
+  const sameAttempt = attempt && attempt.configuredMaximum === maximum && attempt.files === files && attempt.quote === quote &&
+    attempt.attachmentOnly === attachmentOnly && (attachmentOnly || attempt.text === input) ? attempt : undefined;
+  return { message: sameAttempt?.text ?? (attachmentOnly ? attachmentPrompt : input), sameAttempt, attachmentOnly };
+}
 
 // The workspace already keeps Agent drafts in memory. Keep only project
 // references and the original submit ID when a Bot conversation is switched.

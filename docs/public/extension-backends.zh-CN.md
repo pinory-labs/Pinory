@@ -157,6 +157,35 @@ url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 const socket = new WebSocket(url, "my-app-v1");
 ```
 
+### 托管页面的地址与传输规则
+
+UI 桥会为当前 App 视图提供 `context.pinory.httpBaseUrl`。它是业务路由的主机、路径和对外传输协议的唯一来源。视图通常运行在沙箱 `srcdoc` 中；此时页面的 `location`、`location.host` 和 `location.protocol` 不代表 Pinory 对外地址。不要从这些值推导业务 URL，也不要写死公网主机、端口或协议。
+
+所有业务 URL 都从这个基地址生成：
+
+```js
+const businessUrl = new URL("business/calculate", context.pinory.httpBaseUrl);
+const response = await fetch(businessUrl, options);
+
+function businessWebSocketUrl(httpBaseUrl, path) {
+  const url = new URL(path, httpBaseUrl);
+  if (url.protocol === "https:") url.protocol = "wss:";
+  else if (url.protocol === "http:") url.protocol = "ws:";
+  else throw new Error("业务基地址必须使用 HTTP 或 HTTPS");
+  return url;
+}
+
+const socket = new WebSocket(
+  businessWebSocketUrl(context.pinory.httpBaseUrl, "business/events/ws")
+);
+```
+
+这条规则也适用于 WebSocket、Server-Sent Events、流式 `fetch` 以及浏览器连接 App 后端的其它方式。后端仍监听宿主分配的本机端口；浏览器必须使用 `httpBaseUrl` 下的宿主路由，不能直接连接进程端口。实时连接属于可选能力时，连接失败必须保留可用界面，不能阻止首屏渲染。重连时先读取权威业务状态；结果未知的写操作不能自动重放。
+
+验收 App 时，要在 HTTPS 托管视图和 HTTP 本机视图中使用同一份构建页面。只能在独立网页中打开，或依赖 `location.protocol` 才能工作的页面，不符合 Pinory 规范。
+
+没有 UI 桥的独立 `connection: "page"` 视图没有业务后端合同。它只能保持自包含；需要访问业务后端时，必须改为带 UI 桥的 App 视图。
+
 Node 模块在对应 `serverApis` 中声明 `websocket:"upgradeBusiness"`，该导出接收 `{signal,context:{request,socket,head,url,pinory}}`；例如调用包内 `WebSocketServer.handleUpgrade(request,socket,head,...)`，协议和消息处理归包负责。进程后端直接实现自己的 Upgrade，不填写 Node 导出。普通 HTTP handler 保持原样。
 
 ```js

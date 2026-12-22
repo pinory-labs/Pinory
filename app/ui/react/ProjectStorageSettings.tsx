@@ -2,18 +2,20 @@ import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { storageCategories, type ProjectStorageReport, type StoragePackage, type StorageClearPart } from "../../shared/project-storage-usage";
 import { useUiText } from "../app/interface-messages";
+import { useInterfaceLanguage } from "../app/interface-language";
 import "./project-storage-settings.css";
 
 const labels = { files: "storageFiles", agents: "storageAgents",
   extensionData: "storageData", programs: "storagePrograms", bot: "storageBot", other: "storageOther", unrecognized: "storageUnknown" } as const;
-function size(bytes: number) {
+function size(bytes: number, locale: string) {
   const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
   const i = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1, bytes)) / 10));
-  return `${(bytes / 1024 ** i).toLocaleString(undefined, { maximumFractionDigits: 2 })} ${units[i]}`;
+  return `${(bytes / 1024 ** i).toLocaleString(locale, { maximumFractionDigits: 2 })} ${units[i]}`;
 }
 
 export function ProjectStorageSettings({ projectId, projectName }: { projectId: string; projectName: string }) {
   const text = useUiText();
+  const locale = useInterfaceLanguage();
   const [report, setReport] = useState<ProjectStorageReport>();
   const [attempt, retry] = useState(0), [busy, setBusy] = useState(true), [error, setError] = useState(false);
   const [cooling, setCooling] = useState(false);
@@ -28,8 +30,8 @@ export function ProjectStorageSettings({ projectId, projectName }: { projectId: 
         body: JSON.stringify({ action: "clear", confirm: true, projectId, kind: pkg.kind, id: pkg.id, part }) });
       const result = await response.json();
       if (!response.ok || !result.cleared) throw new Error(result.error || text("storageClearFailed"));
-      if (pkg.kind === "theme") window.dispatchEvent(new CustomEvent("pinory:theme-data-cleared", { detail: { projectId } }));
-      setMessage(`${pkg.name} · ${text(result.isolatedDependenciesUnchecked ? "storageClearedLocalDeps" : "storageCleared")}`);
+      if (pkg.kind === "theme") window.dispatchEvent(new CustomEvent("pinory:theme-data-cleared", { detail: { projectId, themeId: pkg.id } }));
+      setMessage(`${pkg.name} · ${text("storageCleared")}`);
       select(undefined); retry(n => n + 1);
     } catch (cause) { setMessage(cause instanceof Error ? cause.message : text("storageClearFailed")); }
     finally { setClearing(false); }
@@ -71,15 +73,14 @@ export function ProjectStorageSettings({ projectId, projectName }: { projectId: 
     <header><div><span>{projectName}</span><h2>{text("projectStorageUsage")}</h2></div>
       <button type="button" aria-label={refreshTitle} title={refreshTitle} disabled={busy || cooling && !error}
         onClick={() => retry(n => n + 1)}><RefreshCw size={16} aria-hidden="true" /></button></header>
-    {report?.usedBytes != null && <div className="storage-summary"><strong>{size(report.usedBytes)}</strong> {text("storageUsed")}
-      {report.limitBytes != null && <> · {text("storageLimit")} {size(report.limitBytes)}
+    {report?.usedBytes != null && <div className="storage-summary"><strong>{size(report.usedBytes, locale)}</strong> {text("storageUsed")}
+      {report.limitBytes != null && <> · {text("storageLimit")} {size(report.limitBytes, locale)}
         <progress aria-label={text("projectStorageUsage")} value={report.usedBytes} max={Math.max(1, report.limitBytes)} /></>}</div>}
     <div role="status">
       {busy && <p>{text("projectStorageLoading")}</p>}
       {(error || report?.failed) && <p>{text("projectStorageUnavailable")}</p>}
       {report?.nativeUnavailable && <p>{text("storageNativeUnavailable")}</p>}
       {snapshot?.partial && <p>{text("storagePartial")}</p>}
-      {snapshot?.volumeUnavailable && <p>{text("storageVolumeUnavailable")}</p>}
     </div>
     {snapshot && <div className="storage-strip" aria-hidden="true">{rows.map(k =>
       <i key={k} data-kind={k} style={{ width: `${snapshot.bytes[k] / total * 100}%` }} />)}</div>}
@@ -87,21 +88,21 @@ export function ProjectStorageSettings({ projectId, projectName }: { projectId: 
     {snapshot && <>
       <section className="storage-categories">
       <h3>{text("storageCategories")}</h3>
-      <dl>{rows.map(k => <div key={k}><dt><i data-kind={k} />{text(labels[k])}</dt><dd>{size(snapshot.bytes[k])}</dd></div>)}</dl>
+      <dl>{rows.map(k => <div key={k}><dt><i data-kind={k} />{text(labels[k])}</dt><dd>{size(snapshot.bytes[k], locale)}</dd></div>)}</dl>
       {!rows.length && <p>{text("storageEmpty")}</p>}
-      <p>{text("storageMeasured")} <time dateTime={new Date(snapshot.measuredAt).toISOString()}>{new Date(snapshot.measuredAt).toLocaleString()}</time></p>
+      <p>{text("storageMeasured")} <time dateTime={new Date(snapshot.measuredAt).toISOString()}>{new Date(snapshot.measuredAt).toLocaleString(locale)}</time></p>
       </section>
       {snapshot.packages.length > 0 && <section className="storage-packages">
         <h3>{text("storagePackages")}</h3><p>{text("storagePackageScope")}</p>
         {snapshot.packages.map(pkg => <details key={pkg.kind + ":" + pkg.id}>
           <summary><span><b>{pkg.name}</b><small>{text(({ app: "storageApp", skill: "storageSkill", plugin: "storagePlugin", theme: "storageTheme" } as const)[pkg.kind])}
             {pkg.name !== pkg.id && ` · ${pkg.id}`}</small></span>
-            <strong>{size(pkg.programBytes + pkg.dataBytes + pkg.dependencyBytes)}</strong></summary>
-          <dl><div><dt>{text("storageProgram")}</dt><dd>{pkg.sharedProgram ? text("storageShared") : size(pkg.programBytes)}</dd></div>
+            <strong>{size(pkg.programBytes + pkg.dataBytes + pkg.dependencyBytes, locale)}</strong></summary>
+          <dl><div><dt>{text("storageProgram")}</dt><dd>{pkg.sharedProgram ? text("storageShared") : size(pkg.programBytes, locale)}</dd></div>
           {(["data","dependencies"] as const).filter(part => pkg.kind !== "theme" || part !== "dependencies").map(part => {
             const n = part === "data" ? pkg.dataBytes : pkg.dependencyBytes;
             return <div key={part}><dt>{text(part === "data" ? "storagePackageData" : "storageDependencies")}</dt>
-              <dd>{size(n)} {n > 0 && report?.canClear && <button type="button" disabled={clearing || busy} onClick={() => {setMessage("");select({ pkg, part });}}>
+              <dd>{size(n, locale)} {n > 0 && report?.canClear && <button type="button" disabled={clearing || busy} onClick={() => {setMessage("");select({ pkg, part });}}>
                 {text(part === "data" ? "storageClearData" : "storageClearDeps")}</button>}</dd></div>;
           })}</dl>
           {selected?.pkg.kind === pkg.kind && selected.pkg.id === pkg.id && <div className="storage-confirm" role="group">

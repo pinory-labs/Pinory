@@ -7,26 +7,20 @@ import { inspect } from "node:util";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { extensionDataPath } from "../../../resources/extension-runtime/extension-data.ts";
 import { resolveRuntimeInstallation } from "../../../resources/extension-runtime/runtime-environment.mjs";
-import { pythonDependencyLockHash } from "../../../resources/extension-runtime/runtime-manager.mjs";
 import { defaultAgentPreferences } from "../../shared/agents.ts";
-import { authorizeExecutionAsync } from "../execution-policy.ts";
-import { prepareExtensionCommand } from "../extension-environment.ts";
 import { runtimeDir } from "../paths.ts";
 import { writeProjectRuntimeSettings } from "../project-settings.ts";
 import { flushSecurityAuditLogs } from "../security/audit.ts";
 import { createPinoryBashOperations } from "../security/pi-bash.ts";
-import { runContainerCommand } from "../security/sandbox/container-command.ts";
 import { resolveContainerEngineAsync } from "../security/sandbox/container-engine.ts";
-import { containerNodeRuntime, containerSourcePath, resolveContainerUser } from "../security/sandbox/docker.ts";
-import { projectContainerName, projectContainers } from "../security/sandbox/project-containers.ts";
+import { projectContainers } from "../security/sandbox/project-containers.ts";
 import { botContainerRoot } from "../security/sandbox/task-workspace.ts";
-import { extensionDependencyTarget } from "../security/sandbox/extension-data-storage.ts";
 import { executeBotAgent } from "./agent-execution.ts";
 import { resolveBotLoadout, type BotExecutionAssets } from "./capabilities.ts";
 import { IsolatedBotWorkspace } from "./workspace.ts";
 
 const python = resolveRuntimeInstallation(runtimeDir, "python", "linux", process.arch);
-test("Agent and Bot execute the same Skill with its Linux Node and legacy Python dependencies", {
+test("Agent and Bot execute the same Skill with its Linux Node and Python dependencies", {
   skip: (!process.env.PINORY_TEST_SUPERVISOR_IMAGE || !python) && "Requires a test Runner image and shared Linux Python",
   timeout: 200_000,
 }, async t => {
@@ -70,36 +64,15 @@ test("Agent and Bot execute the same Skill with its Linux Node and legacy Python
       writeFile(join(root, "report.mjs"), check("v1")),
       writeFile(join(root, pythonFile), lock),
       writeFile(join(root, "check.py"), [
-        "import sys, subprocess",
+        "import sys",
         "from pathlib import Path",
         "root = Path(sys.prefix)",
-        "print(subprocess.check_output([root / 'bin' / 'fixture'], text=True).strip())",
+        "assert sys.prefix != sys.base_prefix and (root / 'pyvenv.cfg').is_file()",
+        "print('managed-python-proof')",
         `print('author-data=' + str(Path('/workspace/.pi/data/skill.${id}/author.txt').exists()))`,
       ].join("\n")),
       writeFile(join(data, "author.txt"), "not shared"),
     ]);
-    const authorization = await authorizeExecutionAsync({ projectDir: project, source: "pi", capability: "command-execute",
-      operation: "bash", command: "python", constraints: { cwd: project, network: "deny" } });
-    const prepared = await prepareExtensionCommand({ projectDir: project, extensionKind: "skill", extensionId: id,
-      packageRoot: root, command: "python", environment: { language: "python", version: python!.version }, authorization });
-    const runtime = { executable: prepared.executable, version: python!.version };
-    const hash = pythonDependencyLockHash(Buffer.from(lock), runtime, "linux", process.arch);
-    const mount = prepared.readOnlyMounts.find(item => item.target === extensionDependencyTarget(id, "skill"));
-    assert.ok(mount);
-    const physical = `${containerSourcePath(mount.source, project)}/python/${hash}`;
-    const logical = `${mount.target}/python/${hash}`;
-    // Build the historical on-disk format at its backing location. A real
-    // console-script shebang must still point to the original logical venv.
-    const seed = await runContainerCommand(engine, ["exec", "--user", resolveContainerUser({}, project), projectContainerName(project),
-      containerNodeRuntime().target, "-e", `
-      const fs=require('node:fs'), cp=require('node:child_process'), path=require('node:path');
-      const [exe, physical, logical, hash, version] = process.argv.slice(1);
-      fs.mkdirSync(path.dirname(physical),{recursive:true});
-      cp.execFileSync(exe, ['-m','venv','--without-pip',physical], {stdio:'inherit'});
-      fs.writeFileSync(physical+'/.ready',JSON.stringify({lockHash:hash,runtime:{executable:exe,version}}));
-      fs.writeFileSync(physical+'/bin/fixture','#!'+logical+'/bin/python\\nprint("legacy-python-proof")\\n',{mode:0o755});
-    `, runtime.executable, physical, logical, hash, runtime.version], 30_000);
-    assert.equal(seed.code, 0, seed.stderr);
     const bash = createPinoryBashOperations({ projectDir: project, source: "pi",
       skillFiles: () => [skillFile], skillPackages: () => [{ id, filePath: skillFile }] });
     const runAgent = async (command: string) => {
@@ -111,7 +84,7 @@ test("Agent and Bot execute the same Skill with its Linux Node and legacy Python
     };
     const local = `/workspace/.pi/skills/${id}`;
     assert.match(await runAgent(`node '${local}/report.mjs'`), /skill-node-proof v1/);
-    assert.match(await runAgent(`python '${local}/check.py'`), /legacy-python-proof\s+author-data=True/);
+    assert.match(await runAgent(`python '${local}/check.py'`), /managed-python-proof\s+author-data=True/);
     const agent = { ...defaultAgentPreferences("Skill proof", ""), id: "skill-proof", projectId: "author", isDefault: true,
       instructions: "", extensions: { mode: "select" as const, extensionIds: [`skill:${id}`] } };
     const runBot = async (assets: BotExecutionAssets, command?: string) => {
@@ -138,7 +111,7 @@ test("Agent and Bot execute the same Skill with its Linux Node and legacy Python
     const assets = await resolveBotLoadout(project, agent);
     const dir = assets.skills[0]!.path.slice(0, -"/SKILL.md".length);
     assert.match(await runBot(assets, `node '${dir}/report.mjs' && python '${dir}/check.py'`),
-      /skill-node-proof v1\s+legacy-python-proof\s+author-data=False/);
+      /skill-node-proof v1\s+managed-python-proof\s+author-data=False/);
     await writeFile(join(root, "report.mjs"), check("v2"));
     const updated = await resolveBotLoadout(project, agent);
     assert.match(await runBot(updated, `node '${dir}/report.mjs'`), /skill-node-proof v2/);

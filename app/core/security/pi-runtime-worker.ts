@@ -2,6 +2,7 @@ import type { AgentToolResult, ExtensionAPI, ToolDefinition } from "@earendil-wo
 import { ISOLATED_PI_TOOL_FIELDS, isIsolatedPiEvent, piWireValue as wireValue, validatePiRuntimeDeclarations, type IsolatedPiCallbackResult, type IsolatedPiCommand,
   type IsolatedPiContext, type IsolatedPiContextOperation, type IsolatedPiEventDeclaration } from '../../../resources/extension-runtime/pi-runtime-contract.ts';
 import { readSessionStatePort } from '../../../resources/extension-runtime/pi-session-state.ts';
+import { ToolInputAdmission } from "../tool-input-admission.ts";
 
 /** Only Pi declarations that can cross the process boundary as JSON. */
 export type IsolatedPiTool = Pick<ToolDefinition, "name" | "label" | "description" | "parameters"> &
@@ -13,7 +14,8 @@ const supportedFields = new Set<string>([...ISOLATED_PI_TOOL_FIELDS, 'execute'])
 /** Code and callbacks stay in the authorized extension process. */
 export function createPiRuntimeWorker(reportUpdate: (callId: string, value: unknown) => void,
   contextOperation?: (callId: string, operation: IsolatedPiContextOperation, args: unknown[]) => Promise<unknown>) {
-  const tools = new Map<string, ToolDefinition>();
+  const tools = new Map<string, ToolDefinition | undefined>();
+  const admission = new ToolInputAdmission("Pi worker");
   const descriptors: IsolatedPiTool[] = [];
   const handlers = new Map<string, { declaration: IsolatedPiEventDeclaration; run: (event: any, ctx: any) => unknown }>();
   const commands = new Map<string, { declaration: IsolatedPiCommand; run: (args: string, ctx: any) => unknown }>();
@@ -81,9 +83,18 @@ export function createPiRuntimeWorker(reportUpdate: (callId: string, value: unkn
       }
       const { execute: _execute, ...metadata } = tool;
       const descriptor = wireValue(metadata, "Pi tool declaration") as IsolatedPiTool;
-      if (!descriptor.parameters || typeof descriptor.parameters !== "object") throw new Error("Pi tool parameters must be JSON schema");
+      if (!admission.accepts(descriptor.name, descriptor.parameters)) {
+        // Count rejected declarations towards the same limit, without retaining an executable callback.
+        tools.set(tool.name, undefined);
+        return;
+      }
+      const managedDescriptor = {
+        ...descriptor,
+        exposure: descriptor.exposure === "hidden" ? "hidden" : "deferred",
+        defaultActive: false
+      } satisfies IsolatedPiTool;
       tools.set(tool.name, tool);
-      descriptors.push(descriptor);
+      descriptors.push(managedDescriptor);
     },
     on(event: unknown, run: (event: any, ctx: any) => unknown) {
       declarationOnly();

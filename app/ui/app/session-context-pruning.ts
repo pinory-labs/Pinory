@@ -1,4 +1,6 @@
 import type { ContextPruningStats } from "../../shared/context-pruning.ts";
+import { interfaceText, type InterfaceLanguage } from "./interface-catalogs.ts";
+import { currentInterfaceLanguage } from "./interface-language.ts";
 
 type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
 
@@ -10,12 +12,13 @@ export function readContextPruningStats(value: unknown): ContextPruningStats | n
   return { changedResults: stats.changedResults, originalTextChars: stats.originalTextChars, projectedTextChars: stats.projectedTextChars };
 }
 
-export function contextPruningTitle(enabled: boolean, stats: ContextPruningStats | null): string {
-  if (!enabled) return "缩短较早的大段工具结果，减少发送量；原文保留，需要时可读取。";
-  if (!stats) return "已开启，下次请求时压缩较早的大段工具结果。最近两条和本轮结果保留。";
-  if (!stats.changedResults) return "已开启；最近一次请求没有需要压缩的旧结果。最近两条和本轮结果保留。";
-  const saved = (stats.originalTextChars - stats.projectedTextChars).toLocaleString("zh-CN");
-  return `最近一次请求已压缩 ${stats.changedResults} 条旧结果，少发约 ${saved} 个字符；原文保留，需要时可读取。`;
+export function contextPruningTitle(enabled: boolean, stats: ContextPruningStats | null, language: InterfaceLanguage = currentInterfaceLanguage()): string {
+  const text = interfaceText(language);
+  if (!enabled) return text("pruningOff");
+  if (!stats) return text("pruningEnabled");
+  if (!stats.changedResults) return text("pruningUnneeded");
+  const saved = (stats.originalTextChars - stats.projectedTextChars).toLocaleString(language);
+  return text("pruningSaved", { count: stats.changedResults, saved });
 }
 
 export function sessionContextPruningKey(projectId: string, sessionId: string): string {

@@ -3,9 +3,9 @@ import { lstat, mkdir, opendir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { getSandboxAdapter } from "../security/sandbox/registry.ts";
-import { botContainerCpuCores, botContainerRoot, botTaskPath, botWorkspaceRoot, botWorkspaceWorker, isBotVolumeDependencySource, retainBotProgramViews, taskWorkspaceFolders,
+import { botContainerCpuCores, botContainerRoot, botTaskPath, botWorkspaceRoot, botWorkspaceWorker, botDependencyPlatform, botDependencyResolver, retainBotProgramViews, taskWorkspaceFolders,
   type BotRetainedStorage, type BotWorkspaceSourceMount } from "../security/sandbox/task-workspace.ts";
-import { captureDependencyUse, extensionDependencySlot, isDependencyUseCurrent, retainDependencyUses } from "../extension-dependency-lifecycle.ts";
+import { captureDependencyUse, isDependencyUseCurrent, retainDependencyUses } from "../extension-dependency-lifecycle.ts";
 import type { SandboxExecution } from "../security/sandbox/types.ts";
 import { readOrdinarySnapshot } from "../security/snapshot-file.ts";
 import { pathKey } from "../path-utils.ts";
@@ -61,7 +61,11 @@ async function collectAbandonedWorkspaces() {
     .finally(() => { cleanup = undefined; });
 }
 
-export type StagedBotTask = { execution: SandboxExecution; close(): Promise<void> };
+export type StagedBotTask = {
+  execution: SandboxExecution;
+  activate(root: string): { botDependency: string; root: string; pythonUpdating: boolean; nodeUpdating: boolean } | undefined;
+  close(): Promise<void>;
+};
 
 /** Start one process with exactly the host-selected mounts in a fresh task namespace. */
 export async function openBotTask(options: {
@@ -74,7 +78,11 @@ export async function openBotTask(options: {
   const root = await lstat(botWorkspaceRoot);
   if (!root.isDirectory() || root.isSymbolicLink()) throw new Error("无效的 Bot 独立空间");
   running.add(id);
-  let releaseDependencies: (() => void) | undefined;
+  const retained = new Map<string, () => void>();
+  function releaseDependencies() {
+    for (const release of retained.values()) release();
+    retained.clear();
+  }
   let releasePrograms: (() => void) | undefined;
   try {
     releasePrograms = retainBotProgramViews(options.sourceMounts);
@@ -85,29 +93,25 @@ export async function openBotTask(options: {
     await options.stage?.(directory);
     options.signal.throwIfAborted();
     options.assertAllowed();
-    const dependencyUses: ReturnType<typeof captureDependencyUse>[] = [];
-    const sourceMounts = options.sourceMounts.flatMap(mount => {
-      if (mount.botDependencyStore) {
-        const volumeProject = isBotVolumeDependencySource(mount.source) ? options.sourceProject : undefined;
-        const store = captureDependencyUse(extensionDependencySlot(mount.source, volumeProject));
-        if (!isDependencyUseCurrent(store)) return [];
-        const pythonSlot = volumeProject ? `${mount.source}/${mount.botDependencyStore.platform}/python`
-          : join(mount.source, mount.botDependencyStore.platform, "python");
-        const python = captureDependencyUse(extensionDependencySlot(pythonSlot, volumeProject));
-        dependencyUses.push(store);
-        if (isDependencyUseCurrent(python)) dependencyUses.push(python);
-        else return { ...mount, botDependencyStore: { ...mount.botDependencyStore, pythonUpdating: true } };
-        return mount;
-      }
-      if (!mount.botNodeDependency) return mount;
-      const volumeProject = isBotVolumeDependencySource(mount.source) ? options.sourceProject : undefined;
-      const slotPath = dirname(dirname(mount.source));
-      const uses = [slotPath, dirname(dirname(slotPath))].map(path => captureDependencyUse(extensionDependencySlot(path, volumeProject)));
-      if (!uses.every(isDependencyUseCurrent)) return { ...mount, botNodeDependency: { ...mount.botNodeDependency, updating: true } };
-      dependencyUses.push(...uses);
-      return mount;
-    });
-    releaseDependencies = retainDependencyUses(dependencyUses);
+    const sourceMounts = options.sourceMounts;
+    const stores = new Map(sourceMounts.flatMap(mount => mount.botDependencyStore
+      ? [[mount.botDependencyStore.packageRoot, mount] as const] : []));
+    const dependency = botDependencyResolver(options.sourceProject);
+    function activate(root: string) {
+      options.signal.throwIfAborted();
+      const mount = stores.get(root);
+      if (!mount) return;
+      const storage = dependency(mount);
+      if (!storage || retained.has(root) || closing) throw new Error("Invalid Bot package activation");
+      const { location } = storage;
+      const store = captureDependencyUse(location.slot());
+      if (!isDependencyUseCurrent(store)) throw new Error("Bot extension is being updated");
+      const python = captureDependencyUse(location.slot(botDependencyPlatform, "python"));
+      const node = captureDependencyUse(location.slot(botDependencyPlatform, "node"));
+      const pythonUpdating = !isDependencyUseCurrent(python), nodeUpdating = !isDependencyUseCurrent(node);
+      retained.set(root, retainDependencyUses([store, ...(pythonUpdating ? [] : [python]), ...(nodeUpdating ? [] : [node])]));
+      return { botDependency: id, root, pythonUpdating, nodeUpdating };
+    }
     // Bubblewrap cannot create a bind target below the read-only staged
     // workspace mount. Materialize every trusted, host-derived mount point
     // before startup; the task sees the resulting tree read-only.
@@ -140,16 +144,16 @@ export async function openBotTask(options: {
     const adapter = getSandboxAdapter("container");
     const execution = await adapter.start({ requestId: id,
       workspace: { kind: "bot", taskId: id, poolRoot, sourceProject, sourceMounts, retainedStorage: options.storage },
-      cwd: directory, projectDir: poolRoot, readOnlyMounts: sourceMounts, env: {}, executable: adapter.layout.nodeExecutable,
+      cwd: directory, projectDir: poolRoot, readOnlyMounts: [...sourceMounts], env: {}, executable: adapter.layout.nodeExecutable,
       arguments: [botWorkspaceWorker], constraints: { network: "deny", globalAccess: "deny" }, signal: options.signal });
     let closing: Promise<void> | undefined;
-    return { execution, close: () => closing ??= execution.terminate().then(async () => {
-      releaseDependencies?.();
+    return { execution, activate, close: () => closing ??= execution.terminate().then(async () => {
+      releaseDependencies();
       releasePrograms?.();
       await cleanup();
     }).catch(error => { closing = undefined; throw error; }) };
   } catch (error) {
-    releaseDependencies?.();
+    releaseDependencies();
     releasePrograms?.();
     await cleanup();
     throw error;

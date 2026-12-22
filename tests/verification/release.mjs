@@ -4,6 +4,8 @@ import { basename, join, resolve } from "node:path";
 import { build } from "esbuild";
 import { build as buildUi } from "vite";
 import { compressedWorkspaceAssets, hostUiBuildOptions, hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
+import { buildAppUi } from "../../scripts/build-app-ui.mjs";
+import { buildPluginPanels } from "../../scripts/build-plugin-panels.mjs";
 
 export async function verificationRelease(directory) {
   const source = resolve(import.meta.dirname, "../..");
@@ -12,6 +14,7 @@ export async function verificationRelease(directory) {
     recursive: true, filter: file => !["vendor", "node_modules", ".pi"].includes(basename(file))
   });
   symlinkSync(join(source, "node_modules"), join(directory, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  await buildPluginPanels(join(directory, "resources/extensions"));
   const options = { bundle: true, platform: "node", target: "node22", format: "esm", packages: "external", logLevel: "warning" };
   const entries = Object.fromEntries([
     ["server/server", "app/server/server.ts"], ["server/control-plane", "app/core/control-plane/index.ts"],
@@ -29,8 +32,9 @@ export async function verificationRelease(directory) {
   for (const entry of readdirSync(join(source, 'resources/apps'), { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const ui=join(source,'resources/apps',entry.name,'ui'), config=join(ui,'vite.config.ts');
-    if (existsSync(config)) await buildUi({ configFile: config, root: ui, logLevel:'warn',
-      build:{outDir:join(directory,'resources/apps',entry.name,'ui/dist'),emptyOutDir:true} });
+    if (existsSync(config)) await buildAppUi(join(source, "resources/apps", entry.name), {
+      outDir: join(directory, "resources/apps", entry.name, "ui/dist"),
+    });
   }
   cpSync(join(source,'app/core/security/windows-job'),join(directory,'build/security/windows-job'),{recursive:true});
   return directory;

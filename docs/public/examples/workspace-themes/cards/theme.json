@@ -1,0 +1,34 @@
+{
+  "format": "pinory-workspace-theme",
+  "schemaVersion": 4,
+  "id": "field-notes",
+  "name": {
+    "$text": "name"
+  },
+  "localization": {
+    "defaultLanguage": "en"
+  },
+  "palettes": [
+    {
+      "id": "nightfall",
+      "name": {
+        "$text": "night"
+      },
+      "mode": "dark",
+      "colors": {
+        "text": "#F4F5E9",
+        "surface": "#24332D",
+        "canvas": "#101D19",
+        "accent": "#D2EE83"
+      }
+    }
+  ],
+  "wide": {},
+  "frontend": {
+    "sdk": 1,
+    "navigation": ["apps", "projects", "agents", "sessions", "models", "panels"],
+    "html": "index.html",
+    "script": "main.js",
+    "style": "theme.css"
+  }
+}

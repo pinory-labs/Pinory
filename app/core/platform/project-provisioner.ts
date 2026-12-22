@@ -72,6 +72,8 @@ export class ManagedProjectProvisioner {
         markProjectRetired(path);
         const {forgetProjectSessions}=await import("../session-store.ts");forgetProjectSessions(path);
       }
+      const {forgetWorkspaceProject}=await import("../control-plane/workspace-presentation.ts");
+      forgetWorkspaceProject(projectId,path);
       await managedProjectStorage.retire(projectId,volume);
       database.sql.prepare("UPDATE project_retirements SET done=1 WHERE project_id=?").run(projectId);
     }finally{transition.release();}

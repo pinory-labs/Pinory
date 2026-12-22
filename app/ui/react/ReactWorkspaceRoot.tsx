@@ -3,9 +3,11 @@ import { watchOwnerSession } from "../app/auth-session";
 import type { AuthStatus } from "../app/auth-status";
 import { createWorkspaceController } from "../app/workspace-controller";
 import { Workspace } from "./Workspace";
-import { resolveWorkspaceThemeVariant, type WorkspacePreset } from "../../shared/workspace-presentation";
+import { hasTrustedChrome } from "./WorkspaceFrontend";
+import type { WorkspacePreset } from "../../shared/workspace-presentation";
+import type { ExecutionMode } from "../../shared/execution-mode";
 import type { WorkspaceTheme, WorkspaceThemePreferences } from "../../../resources/extension-runtime/workspace-theme";
-import type { LoadWorkspaceResource } from "./useWorkspaceThemeResources";
+import type { LoadWorkspaceResource, WorkspaceResourceError } from "./useWorkspaceThemeResources";
 import type { WorkspaceThemeDataTransport } from "../app/workspace-presentation";
 import { BootScreen } from "./BootScreen";
 
@@ -16,9 +18,11 @@ export function ReactWorkspaceRoot(props: {
   theme: WorkspaceTheme;
   preferences?: WorkspaceThemePreferences;
   themeData?: WorkspaceThemeDataTransport;
+  presentationProject?: string;
   loadResource: LoadWorkspaceResource;
-  onResourceError?: (kind: "wallpaper" | "stylesheet" | "program" | "worker") => void;
+  onResourceError?: (kind: WorkspaceResourceError) => void;
   onPresented: () => void;
+  onActiveProjectChange: (projectId: string, mode: ExecutionMode) => void;
 }) {
   const latest = useRef(props); latest.current = props;
   const [controller, setController] = useState<ReturnType<typeof createWorkspaceController> | null>(null);
@@ -34,7 +38,7 @@ export function ReactWorkspaceRoot(props: {
       try {
         instance = createWorkspaceController({
           initialAuthStatus: latest.current.initialAuthStatus,
-          settingsShareWorkspace: narrow => resolveWorkspaceThemeVariant(latest.current.theme, narrow).layout !== "workbench",
+          settingsShareWorkspace: narrow => !narrow && hasTrustedChrome(latest.current.theme),
         });
         instance.lifecycle.connect();
         stopWatching = watchOwnerSession(latest.current.initialAuthStatus, status => latest.current.onSessionExpired(status));
@@ -48,6 +52,8 @@ export function ReactWorkspaceRoot(props: {
   }, []);
   if (startupError) throw startupError;
   return controller ? <Workspace v={controller.view} preset={props.preset} theme={props.theme} loadResource={props.loadResource}
-    themeData={props.themeData} preferences={props.preferences} onResourceError={props.onResourceError} onPresented={props.onPresented} />
+    themeData={props.themeData} preferences={props.preferences} presentationProject={props.presentationProject}
+    onResourceError={props.onResourceError} onPresented={props.onPresented}
+    onActiveProjectChange={props.onActiveProjectChange} />
     : <BootScreen />;
 }

@@ -3,6 +3,10 @@ import type { AppConnection, AppDefinition } from "./types";
 import { applyAppLauncherChanges, defaultAppLauncherPreferences, type AppLauncherChange, type AppLauncherPreferences } from "../../shared/app-launcher.ts";
 import { defaultAppCallTimeoutMs } from "../../../resources/extension-runtime/app-operation.ts";
 import type { AppUiCloseStatus } from "../../shared/app-ui-navigation.ts";
+import { currentInterfaceText, type InterfaceMessage } from "./interface-messages.ts";
+import { createClientId } from "./client-id.ts";
+
+export type AppDetails = Record<string, unknown> & { statusKey?: InterfaceMessage };
 
 export type AppWorkspaceOptions = {
   projectId: string;
@@ -31,7 +35,7 @@ export type AppWorkspaceSnapshot = {
   appConfirmAction: "close" | "refresh" | "reload";
   appBusy: boolean;
   openingAppKey: string;
-  appDetails: Record<string, unknown> | null;
+  appDetails: AppDetails | null;
   pinnedAppKeys: Set<string>;
   appOrderKeys: string[];
   availableApps: AppDefinition[];
@@ -103,7 +107,7 @@ export class AppWorkspaceController {
   /** Observe real AppHost readiness, without polling or retaining closed instances. */
   waitForAppReady = (key: string, signal: AbortSignal): Promise<string> => {
     const tab = this.current.appTabs.find(tab => tab.definition.key === key);
-    if (!tab?.connection) return Promise.reject(new Error("目标 App 未打开"));
+    if (!tab?.connection) return Promise.reject(new Error(currentInterfaceText()("appNotOpen")));
     const token = tab.connection.token, revision = tab.viewRevision ?? 0;
     return new Promise((resolve, reject) => {
       let stop = () => {};
@@ -113,9 +117,9 @@ export class AppWorkspaceController {
       };
       const check = () => {
         const current = this.current.appTabs.find(item => item.id === tab.id);
-        if (signal.aborted) finish(new Error("App 打开请求已取消"));
+        if (signal.aborted) finish(new Error(currentInterfaceText()("appStartupCancelled")));
         else if (this.disposed || !current || current.connection?.token !== token || (current.viewRevision ?? 0) !== revision || current.unavailable || current.transition)
-          finish(new Error("App 已关闭、重载或连接失效"));
+          finish(new Error(currentInterfaceText()("appViewLost")));
         else if (current.startupError) finish(new Error(current.startupError));
         else if (current.uiReady) finish(undefined, current.connection!.instanceId);
       };
@@ -180,7 +184,7 @@ export class AppWorkspaceController {
           this.showLauncher(projectId, state);
         }
       } catch (error) {
-        state.error = `常用应用设置未保存：${error instanceof Error ? error.message : String(error)}`;
+        state.error = currentInterfaceText()("appPinnedSaveFailed", { detail: error instanceof Error ? error.message : String(error) });
         this.showLauncher(projectId, state);
         if (!this.disposed && state.retries < 3) state.retry = setTimeout(() => { void this.saveLauncher(projectId, state); }, 1000 * 2 ** state.retries++);
       } finally { state.saving = undefined; }
@@ -232,7 +236,7 @@ export class AppWorkspaceController {
         }) });
         if (preference.revision === preferenceRevision && !preference.pending.length) {
           if (data.launcher) { preference.value = data.launcher; preference.error = ""; preference.revision++; }
-          else if (data.launcherError) preference.error = `常用应用设置读取失败：${data.launcherError}`;
+          else if (data.launcherError) preference.error = currentInterfaceText()("appPinnedReadFailed", { detail: data.launcherError });
           this.showLauncher(projectId, preference);
         }
         this.catalogRetries = 0;
@@ -270,7 +274,7 @@ export class AppWorkspaceController {
     const existing = this.current.appTabs.find(tab => tab.definition.key === app.key);
     if (existing) {
       if (existing.unavailable || !existing.connection || existing.transition) {
-        this.update({ appError: "应用尚未就绪，请重载后再试" }); return Promise.resolve(false);
+        this.update({ appError: currentInterfaceText()("appNotReady") }); return Promise.resolve(false);
       }
       this.setActiveAppKey(app.key); this.options.onActivate(); return Promise.resolve(true);
     }
@@ -282,8 +286,9 @@ export class AppWorkspaceController {
       try {
         const connection = await this.requestConnection(projectId, app.key, signal);
         if (signal?.aborted || this.disposed || revision !== this.revision) { await this.releaseConnection(connection); return false; }
-        this.update({ appTabs: [...this.current.appTabs, { id: connection.token, definition: connection.definition, connection, viewRevision: 0,
-          mobileDisplayMode: connection.definition.presentation?.mobile === "mobile-immersive" ? "fullscreen" : "inline" }], activeAppKey: app.key });
+        // The tab ID is public to the theme and outlives individual App connections.
+        this.update({ appTabs: [...this.current.appTabs, { id: createClientId(), definition: connection.definition, connection, viewRevision: 0 }],
+          activeAppKey: app.key });
         this.options.onActivate(); return true;
       } catch (error) {
         if (!this.disposed && revision === this.revision) {
@@ -306,7 +311,7 @@ export class AppWorkspaceController {
     this.update({ appTabs: next, appDirty: this.withoutDirty(tab.id),
       closeConfirmAppKey: this.current.closeConfirmAppKey === key ? "" : this.current.closeConfirmAppKey,
       activeAppKey: this.current.activeAppKey === key ? next[Math.min(index, next.length - 1)]?.definition.key ?? "" : this.current.activeAppKey });
-    for (const delivery of tab.fileDeliveries ?? []) delivery.complete(new Error("目标应用已关闭，文件未交付"));
+    for (const delivery of tab.fileDeliveries ?? []) delivery.complete(new Error(currentInterfaceText()("appClosedBeforeDelivery")));
     if (!next.length) this.options.onEmpty();
     if (tab.connection) await this.releaseConnection(tab.connection);
     return "closed";
@@ -319,7 +324,7 @@ export class AppWorkspaceController {
   handleAppInvalidated = (connection: AppConnection, message: string) => {
     const tab = this.current.appTabs.find(tab => tab.connection?.token === connection.token); if (!tab) return;
     this.patchTab(tab.id, { unavailable: true });
-    for (const delivery of tab.fileDeliveries ?? []) delivery.complete(new Error("目标应用连接已失效，文件接收结果尚未确认"));
+    for (const delivery of tab.fileDeliveries ?? []) delivery.complete(new Error(currentInterfaceText()("appDeliveryInterrupted")));
     if (!tab.transition) this.localErrors.set(tab.id, message);
   };
   replaceAppConnection = (previous: AppConnection, replacement: AppConnection): boolean => {
@@ -346,7 +351,7 @@ export class AppWorkspaceController {
     let temporary: AppConnection | undefined, replacement: AppConnection | undefined;
     this.update({ appBusy: true, appError: "", closeConfirmAppKey: "" });
     this.patchTab(tab.id, { operationError: undefined, transition: action });
-    for (const delivery of tab.fileDeliveries ?? []) delivery.complete(new Error("目标应用正在重载，文件接收结果尚未确认"));
+    for (const delivery of tab.fileDeliveries ?? []) delivery.complete(new Error(currentInterfaceText()("appDeliveryReloaded")));
     try {
       if (action === "reload") {
         const connection = !tab.unavailable && previous ? previous : (temporary = await this.requestConnection(projectId, tab.definition.key));
@@ -380,16 +385,16 @@ export class AppWorkspaceController {
   showAppDetails = async (message?: string, key = this.current.activeAppKey) => {
     const tab = this.current.appTabs.find(tab => tab.definition.key === key); if (!tab) return;
     if (message) this.localErrors.set(tab.id, message);
-    const details: Record<string, unknown> = { label: tab.definition.label, description: tab.definition.description,
+    const details: AppDetails = { label: tab.definition.label, description: tab.definition.description,
       packageId: tab.definition.packageId, packageVersion: tab.definition.packageVersion,
-      status: tab.transition ? tab.transition === "reload" ? "正在重新载入" : "正在刷新界面"
-        : tab.unavailable ? "需要重新连接" : tab.operationError || this.localErrors.has(tab.id) ? "操作未完成" : "运行中",
+      statusKey: tab.transition ? tab.transition === "reload" ? "reloadingApp" : "refreshingAppView"
+        : tab.unavailable ? "appReconnectRequired" : tab.operationError || this.localErrors.has(tab.id) ? "operationIncomplete" : "runningLabel",
       unavailable: tab.unavailable, error: this.localErrors.get(tab.id) };
     this.update({ appDetails: details });
     try {
-      if (!tab.connection || tab.unavailable) throw new Error("连接已失效，刷新界面后可查看运行记录");
+      if (!tab.connection || tab.unavailable) throw new Error(currentInterfaceText()("appDiagnosticsOffline"));
       const data = await this.appRequest(tab.connection, "diagnostics");
-      if (this.current.appDetails === details) this.update({ appDetails: { ...details, ...data } });
+      if (this.current.appDetails === details) this.update({ appDetails: { ...details, ...data, statusKey: details.statusKey } });
     } catch (error) {
       if (this.current.appDetails === details) this.update({ appDetails: { ...details, detailError: error instanceof Error ? error.message : String(error) } });
     }
@@ -398,10 +403,10 @@ export class AppWorkspaceController {
   deliverFile = async (app: AppDefinition, handoffId: string, signal: AbortSignal, document?: AppFileDelivery["document"]) => {
     const revision = this.revision;
     signal.throwIfAborted();
-    if (!await this.openApp(app) || revision !== this.revision) throw new Error(this.current.appError || "无法打开目标应用");
+    if (!await this.openApp(app) || revision !== this.revision) throw new Error(this.current.appError || currentInterfaceText()("appOpenFailed"));
     signal.throwIfAborted();
     const tab = this.current.appTabs.find(tab => tab.definition.key === app.key);
-    if (!tab?.connection || tab.unavailable) throw new Error("目标应用不可用");
+    if (!tab?.connection || tab.unavailable) throw new Error(currentInterfaceText()("appUnavailable"));
     await new Promise<void>((resolve, reject) => {
       const controller = new AbortController(); let settled = false;
       const delivery: AppFileDelivery = { handoffId, document, signal: controller.signal, complete: (error?: Error) => {
@@ -411,8 +416,8 @@ export class AppWorkspaceController {
         if (current) this.patchTab(tab.id, { fileDeliveries: current.fileDeliveries?.filter(item => item !== delivery) });
         if (error) { controller.abort(error); reject(error); } else resolve();
       } };
-      const abort = () => delivery.complete(new Error("文件分享已取消，接收结果尚未确认"));
-      const timer = setTimeout(() => delivery.complete(new Error("目标应用接收超时，请重试")), defaultAppCallTimeoutMs);
+      const abort = () => delivery.complete(new Error(currentInterfaceText()("appDeliveryCanceled")));
+      const timer = setTimeout(() => delivery.complete(new Error(currentInterfaceText()("appDeliveryTimeout"))), defaultAppCallTimeoutMs);
       signal.addEventListener("abort", abort, { once: true });
       this.patchTab(tab.id, { fileDeliveries: [...(tab.fileDeliveries ?? []), delivery] });
     });

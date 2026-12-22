@@ -20,7 +20,7 @@
     "factory": "createLocalSecretProvider"
   },
   "configPanel": {
-    "entry": "./panel/index.html",
+    "entry": "./panel/dist/index.html",
     "height": 620
   }
 }

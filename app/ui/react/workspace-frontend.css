@@ -1,0 +1,180 @@
+.workspace-desktop-stage, .workspace-surface-slot, [data-app-surface], div[data-conversation-part="conversation-tools"] { display: contents; }
+.theme-action { display:grid; gap:16px; padding:20px; width:min(440px,100%); color:var(--ui-text); overflow-wrap:anywhere; }
+.theme-action h2 { font-size:16px; margin:0; }
+.theme-action p { margin:0; }
+.theme-action label { display:grid; gap:6px; min-width:0; }
+.theme-action input { padding:8px; border:1px solid var(--ui-border); border-radius:6px; min-width:0; }
+.theme-action footer { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; }
+.theme-action button { padding:6px 12px; border:1px solid var(--ui-border); border-radius:6px; }
+[data-app-controls] { display: none; }
+[data-separate-apps] [data-app-controls][data-placed] {
+  display: flex;
+  align-items: center;
+  position: absolute;
+  left: var(--slot-x);
+  top: var(--slot-y);
+  width: var(--slot-w);
+  height: var(--slot-h);
+  z-index: var(--slot-z);
+  clip-path: var(--slot-clip);
+}
+.workspace[data-workspace-layout="frontend"] {
+  display: block;
+  position: relative;
+  isolation: isolate;
+  background: var(--workspace-skin-desktop-background-color,var(--ui-canvas)) var(--workspace-wallpaper,none) center / cover;
+}
+.workspace[data-workspace-layout="frontend"] > .workspace-desktop-stage {
+  display: block;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+/* The stage is always edge-to-edge. WebKit subtracts parent padding from
+   a percentage-height iframe, so pass the inset as data, never as padding. */
+.workspace.mobile-app-immersive .workspace-frontend { --ui-safe-bottom: 0px; }
+.workspace[data-workspace-layout="frontend"]:not(.mobile-app-immersive) .workspace-surface-slot:not([data-placed-view="settings"]),
+.workspace.mobile-app-immersive[data-workspace-layout="frontend"] :is(.chat-panel,.right-panel) {
+  --ui-safe-bottom: 0px;
+}
+/* Keep the immersive app edge-to-edge even while a host panel covers it. */
+.workspace.mobile-app-immersive[data-workspace-layout="frontend"] :is([data-surface="conversation"],[data-surface="inspector"])[data-placed] {
+  background: var(--ui-canvas);
+  padding: var(--ui-safe-top) var(--ui-safe-right) var(--ui-safe-bottom) max(0px, calc(var(--ui-safe-left) - var(--slot-x)));
+}
+.theme-web-app .workspace[data-workspace-layout="frontend"] [data-surface="conversation"] .chat-panel {
+  padding-block: 0 1px;
+}
+.mobile-app-immersive .workspace[data-workspace-layout="frontend"] [data-surface="conversation"] .chat-panel {
+  padding-block: 0 2px;
+}
+.theme-web-app .workspace[data-workspace-layout="frontend"] [data-surface="directory"] .sidebar {
+  padding-bottom: 4px;
+}
+.theme-web-app .workspace[data-workspace-layout="frontend"] [data-surface="conversation"] .chat-topbar {
+  margin-block-start: 0;
+}
+:is(.theme-web-app,.mobile-app-immersive) .workspace[data-workspace-layout="frontend"] .blank-session-start .composer-shell {
+  grid-row: -2;
+  align-self: end;
+  width: 100%;
+  margin: 0;
+  padding-inline: var(--composer-outer-gutter);
+}
+/* A sandbox offset from the viewport origin can receive a second offset when
+   Chromium converts a tap to a click. The stage clips the unsafe edges. */
+.workspace-frontend {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.app-shell:not(.mobile-app-immersive) .workspace-frontend {
+  top: calc(0px - var(--ui-safe-top));
+  left: calc(0px - var(--ui-safe-left));
+  width: calc(100% + var(--ui-safe-left));
+  height: calc(100% + var(--ui-safe-top));
+}
+.workspace-layout-notice {
+  position: absolute;
+  inset: 12px auto auto 50%;
+  transform: translateX(-50%);
+  z-index: 100;
+  pointer-events: none;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  color: var(--ui-text);
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  box-shadow: 0 3px 14px #0002;
+}
+.workspace[data-workspace-layout="frontend"] [data-surface="conversation"] .chat-panel {
+  container: app-chat / inline-size;
+}
+.workspace .app-workspace-panel.detached-tabs { grid-template-rows: minmax(0, 1fr); }
+.workspace .detached-tabs > [data-app-surface] > .workspace-app-view,
+.workspace .detached-tabs > .document-preview-slot { grid-row: 1; }
+.workspace [data-surface="tabs"] .app-workspace-tabs { --workspace-toolbar-height: var(--slot-h); }
+.workspace [data-placed-view="conversation-body"] .chat-panel:not(.bot-chat,.with-companion) { grid-template-rows:0 auto minmax(0,1fr) auto; }
+.workspace [data-placed-view="conversation-body"] .chat-panel.with-companion:not(.bot-chat) { grid-template-rows:0 0 auto minmax(0,1fr) auto; }
+[data-placed-view="conversation-body"] .chat-panel:not(.bot-chat) :is(.chat-topbar,.right-panel-tabs),
+.chat-panel:not(.bot-chat) [data-placed-view="conversation-details"] :is(.chat-topbar,.right-panel-tabs),
+[data-placed-view="conversation-content"] .chat-shell-navigation,
+[data-split-conversation] .chat-shell-navigation { display: none !important; }
+.workspace[data-workspace-layout="frontend"] .workspace-surface-slot,
+.workspace[data-workspace-layout="frontend"] [data-separate-apps] [data-app-surface] { display: none; }
+.workspace[data-workspace-layout="frontend"] [data-separate-apps] :is([data-surface="applications"],.app-workspace-panel) {
+  display: contents;
+}
+.workspace[data-workspace-layout="frontend"] [data-separate-apps] .app-workspace-tabs { display: none; }
+.workspace[data-workspace-layout="frontend"] .workspace-surface-slot[data-placed],
+.workspace[data-workspace-layout="frontend"] [data-separate-apps] [data-app-surface][data-placed],
+.workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-conversation-part][data-placed] {
+  display: grid;
+  grid-template: minmax(0,1fr) / minmax(0,1fr);
+  position: absolute;
+  inset: var(--slot-y) auto auto var(--slot-x);
+  width: var(--slot-w);
+  height: var(--slot-h);
+  z-index: var(--slot-z);
+  clip-path: var(--slot-clip);
+  overflow: hidden;
+  background: var(--ui-surface);
+  container-type: inline-size;
+}
+.workspace[data-workspace-layout="frontend"] .workspace-drawer-backdrop[data-placed] {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: rgb(18 20 32 / 24%);
+  cursor: pointer;
+}
+.workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-surface="conversation"],
+.workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-surface="conversation"] > .chat-panel {
+  display: contents;
+}
+.workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-conversation-part]:not([data-placed]),
+.workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-surface="conversation"] > [data-chat-hidden] {
+  display: none;
+}
+.workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-conversation-part][data-placed] { overflow: auto; }
+.workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-conversation-part="conversation-tools"][data-placed] {
+  display: block;
+}
+.workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-placed-view="conversation-history"] {
+  display: flex;
+}
+.workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-conversation-part="conversation-composer"][data-placed] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-block: 8px;
+}
+[data-split-conversation] .composer-shell[data-placed] :is(.composer-status-stack, .conversation-jump-button) {
+  position: static;
+  transform: none;
+  width: auto;
+}
+[data-split-conversation] .composer-shell[data-placed] .conversation-jump-button { width: 32px; align-self: center; }
+.workspace[data-workspace-layout="frontend"] [data-separate-apps] [data-placed] .workspace-app-view {
+  display: grid !important;
+  grid-area: 1 / 1;
+}
+.workspace[data-workspace-layout="frontend"] [data-placed] :is(.settings-page,.chat-panel,.sidebar,.right-panel,.app-workspace-panel) {
+  grid-area: 1 / 1;
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  transform: none;
+  box-shadow: none;
+  visibility: visible;
+  pointer-events: auto;
+}

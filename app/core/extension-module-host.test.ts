@@ -93,8 +93,19 @@ test("local modules share one live project process with native relative paths an
   } finally { for (const f of [a, plugin, b]) await disposeExtensionModules(f.packagePath); }
 });
 async function waitUntil(check: () => Promise<boolean>, timeoutMs = 4000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!await check()) { assert.ok(Date.now() < deadline, "Runtime state did not settle"); await delay(15); }
+  const deadline = performance.now() + timeoutMs;
+  while (!await check()) { assert.ok(performance.now() < deadline, "Runtime state did not settle"); await delay(15); }
+}
+
+// The host clock may be mocked; hold the real worker until the lease transition is observable.
+function gatedModule(f: ReturnType<typeof fixture>) {
+  const gate = join(f.projectDir, "continue");
+  writeFileSync(f.entry, `import {existsSync} from 'node:fs';
+    export async function read(){
+      while(!existsSync(${JSON.stringify(gate)})) await new Promise(r=>setTimeout(r,10));
+      return {ok:true};
+    }`);
+  return () => writeFileSync(gate, "continue");
 }
 
 test("an abandoned handler ignoring abort is terminated and the project can open a fresh runtime", { timeout: 30_000 }, async () => {
@@ -503,7 +514,7 @@ test("releasing an App MCP module lease uses the remaining shared idle window", 
 test("releasing the last module lease during business work starts the idle window after completion", { timeout: 15000 }, async context => {
   context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   const f = fixture("mcp-module-pending-idle", "app");
-  writeFileSync(f.entry, "export async function read(){await new Promise(resolve=>setTimeout(resolve,100));return {ok:true};}");
+  const resume = gatedModule(f);
   const release = retainExtensionModules(f.projectDir, f.packagePath);
   let pending: Promise<unknown> | undefined;
   try {
@@ -512,6 +523,7 @@ test("releasing the last module lease during business work starts the idle windo
     release(0);
     assert.equal(extensionModuleStatus(f.packagePath).instances.length, 1, "an active request still owns its Worker");
     context.mock.timers.setTime(Date.now() + APP_MODULE_IDLE_MS + 1000);
+    resume();
     await pending;
     await waitUntil(async () => extensionModuleStatus(f.packagePath).instances[0]?.active === 0);
     context.mock.timers.tick(APP_MODULE_IDLE_MS - 1);
@@ -519,7 +531,7 @@ test("releasing the last module lease during business work starts the idle windo
     context.mock.timers.tick(2);
     assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0);
   } finally {
-    release(); context.mock.timers.reset();
+    resume(); release(); context.mock.timers.reset();
     await pending?.catch(() => {}); await disposeExtensionModules(f.packagePath);
   }
 });
@@ -575,7 +587,7 @@ for (const method of ["GET", "DELETE"] as const) test(`MCP ${method} teardown pr
 for (const resume of ["owner", "request"] as const) test(`new ${resume} resets an expired module lease deadline`, { timeout: 15000 }, async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture("mcp-module-resume-" + resume, "app");
-  writeFileSync(f.entry, "export async function read(){await new Promise(resolve=>setTimeout(resolve,100));return {ok:true};}");
+  const finish = gatedModule(f);
   const release = retainExtensionModules(f.projectDir, f.packagePath);
   let renewed: (() => void) | undefined;
   let pending: Promise<unknown> | undefined, next: Promise<unknown> | undefined;
@@ -585,6 +597,7 @@ for (const resume of ["owner", "request"] as const) test(`new ${resume} resets a
     release(0);
     if (resume === "owner") renewed = retainExtensionModules(f.projectDir, f.packagePath);
     else next = f.call();
+    finish();
     await Promise.all([pending, next]);
     await waitUntil(async () => extensionModuleStatus(f.packagePath).instances[0]?.active === 0);
     context.mock.timers.tick(1);
@@ -593,7 +606,7 @@ for (const resume of ["owner", "request"] as const) test(`new ${resume} resets a
     context.mock.timers.tick(APP_MODULE_IDLE_MS + 1);
     assert.equal(extensionModuleStatus(f.packagePath).instances.length, 0);
   } finally {
-    release(); renewed?.(); context.mock.timers.reset();
+    finish(); release(); renewed?.(); context.mock.timers.reset();
     await Promise.allSettled([pending, next]); await disposeExtensionModules(f.packagePath);
   }
 });

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title data-text="vault">本地凭据保险库</title>
+  <title data-text="vault"></title>
   <style>
     :root {
       color-scheme: light;
@@ -78,50 +78,50 @@
 </head>
 <body>
   <header class="topbar">
-    <strong data-text="vault">本地凭据保险库</strong>
-    <select id="scope" aria-label="数据层" data-text-aria-label="layer"></select>
-    <span id="status" class="status">正在读取</span>
-    <button id="refresh" type="button" data-text="refresh">刷新</button>
+    <strong data-text="vault"></strong>
+    <select id="scope" data-text-aria-label="layer"></select>
+    <span id="status" class="status" data-text="loading"></span>
+    <button id="refresh" type="button" data-text="refresh"></button>
   </header>
 
   <div id="notice" class="notice" role="alert"></div>
 
   <section id="create-view" hidden>
-    <h2 data-text="createVault">创建保险库</h2>
+    <h2 data-text="createVault"></h2>
     <form id="create-form" class="compact">
-      <label><span data-text="password">主密码</span><input id="create-password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
-      <label><span data-text="confirmPassword">确认主密码</span><input id="create-confirm" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
-      <button class="primary" type="submit" data-text="createUnlock">创建并解锁</button>
+      <label><span data-text="password"></span><input id="create-password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <label><span data-text="confirmPassword"></span><input id="create-confirm" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <button class="primary" type="submit" data-text="createUnlock"></button>
     </form>
   </section>
 
   <section id="unlock-view" hidden>
-    <h2 data-text="vaultLockedHeading">保险库已锁定</h2>
+    <h2 data-text="vaultLockedHeading"></h2>
     <form id="unlock-form" class="compact">
-      <label><span data-text="password">主密码</span><input id="unlock-password" type="password" maxlength="1024" autocomplete="current-password" required></label>
+      <label><span data-text="password"></span><input id="unlock-password" type="password" maxlength="1024" autocomplete="current-password" required></label>
       <span></span>
-      <button class="primary" type="submit" data-text="unlock">解锁</button>
+      <button class="primary" type="submit" data-text="unlock"></button>
     </form>
     <div class="split-actions">
       <span></span>
-      <button id="reset" class="danger" type="button" data-text="deleteVault">删除保险库</button>
+      <button id="reset" class="danger" type="button" data-text="deleteVault"></button>
     </div>
   </section>
 
   <section id="vault-view" hidden>
-    <h2 data-text="newEntry">新增凭据</h2>
+    <h2 data-text="newEntry"></h2>
     <form id="add-form">
-      <label><span data-text="label">名称</span><input id="entry-label" type="text" maxlength="120" autocomplete="off" required></label>
-      <label><span data-text="username">用户名</span><input id="entry-username" type="text" maxlength="320" autocomplete="off"></label>
-      <label><span data-text="secret">秘密值</span><input id="entry-secret" type="password" maxlength="131072" autocomplete="new-password" required></label>
-      <button class="primary" type="submit" data-text="add">添加</button>
+      <label><span data-text="label"></span><input id="entry-label" type="text" maxlength="120" autocomplete="off" required></label>
+      <label><span data-text="username"></span><input id="entry-username" type="text" maxlength="320" autocomplete="off"></label>
+      <label><span data-text="secret"></span><input id="entry-secret" type="password" maxlength="131072" autocomplete="new-password" required></label>
+      <button class="primary" type="submit" data-text="add"></button>
     </form>
     <div id="entries" class="entries"></div>
     <div class="split-actions">
       <span id="entry-count" class="status"></span>
       <div class="actions">
-        <button id="change-password" type="button" data-text="changePassword">修改主密码</button>
-        <button id="lock" type="button" data-text="lock">锁定</button>
+        <button id="change-password" type="button" data-text="changePassword"></button>
+        <button id="lock" type="button" data-text="lock"></button>
       </div>
     </div>
   </section>
@@ -129,132 +129,42 @@
   <section>
     <h2>Docker Secret</h2>
     <form id="docker-form" class="compact">
-      <label>Secret 名称<input id="docker-name" type="text" maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9_.-]*" autocomplete="off" required></label>
+      <label><span data-text="secretName"></span><input id="docker-name" type="text" maxlength="128" pattern="[A-Za-z0-9][A-Za-z0-9_.-]*" autocomplete="off" required></label>
       <span id="docker-status" class="status"></span>
-      <button type="submit" data-text="checkReference">检查引用</button>
+      <button type="submit" data-text="checkReference"></button>
     </form>
     <div id="docker-result" class="docker-result" hidden>
       <code id="docker-ref"></code>
-      <button id="copy-docker" type="button" data-text="copyReference">复制引用</button>
+      <button id="copy-docker" type="button" data-text="copyReference"></button>
     </div>
   </section>
 
   <dialog id="replace-dialog">
     <form id="replace-form" method="dialog">
-      <h2 id="replace-title">替换秘密值</h2>
-      <label><span data-text="newSecret">新的秘密值</span><input id="replace-secret" type="password" maxlength="131072" autocomplete="new-password" required></label>
+      <h2 id="replace-title" data-text="replaceSecret"></h2>
+      <label><span data-text="newSecret"></span><input id="replace-secret" type="password" maxlength="131072" autocomplete="new-password" required></label>
       <div class="actions">
-        <button id="replace-cancel" type="button" data-text="cancel">取消</button>
-        <button class="primary" type="submit" data-text="replace">替换</button>
+        <button id="replace-cancel" type="button" data-text="cancel"></button>
+        <button class="primary" type="submit" data-text="replace"></button>
       </div>
     </form>
   </dialog>
 
   <dialog id="password-dialog">
     <form id="password-form" method="dialog">
-      <h2 data-text="changePassword">修改主密码</h2>
-      <label><span data-text="oldPassword">当前主密码</span><input id="current-password" type="password" maxlength="1024" autocomplete="current-password" required></label>
-      <label><span data-text="newPassword">新的主密码</span><input id="new-password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
-      <label><span data-text="confirmNewPassword">确认新主密码</span><input id="new-password-confirm" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <h2 data-text="changePassword"></h2>
+      <label><span data-text="oldPassword"></span><input id="current-password" type="password" maxlength="1024" autocomplete="current-password" required></label>
+      <label><span data-text="newPassword"></span><input id="new-password" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
+      <label><span data-text="confirmNewPassword"></span><input id="new-password-confirm" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required></label>
       <div class="actions">
-        <button id="password-cancel" type="button" data-text="cancel">取消</button>
-        <button class="primary" type="submit" data-text="update">更新</button>
+        <button id="password-cancel" type="button" data-text="cancel"></button>
+        <button class="primary" type="submit" data-text="update"></button>
       </div>
     </form>
   </dialog>
 
-  <script>
-    const messages = {
-      vault: ["本地凭据保险库", "Local credential vault"],
-      layer: ["数据层", "Credential storage"],
-      loading: ["正在读取", "Loading…"],
-      refresh: ["刷新", "Refresh"],
-      createVault: ["创建保险库", "Create vault"],
-      password: ["主密码", "Master password"],
-      confirmPassword: ["确认主密码", "Confirm master password"],
-      createUnlock: ["创建并解锁", "Create and unlock"],
-      vaultLockedHeading: ["保险库已锁定", "Vault locked"],
-      unlock: ["解锁", "Unlock"],
-      deleteVault: ["删除保险库", "Delete vault"],
-      newEntry: ["新增凭据", "Add a credential"],
-      label: ["名称", "Name"],
-      username: ["用户名", "Username"],
-      secret: ["秘密值", "Secret value"],
-      add: ["添加", "Add"],
-      changePassword: ["修改主密码", "Change master password"],
-      lock: ["锁定", "Lock"],
-      secretName: ["Secret 名称", "Secret name"],
-      checkReference: ["检查引用", "Check reference"],
-      copyReference: ["复制引用", "Copy reference"],
-      replaceSecret: ["替换秘密值", "Replace secret value"],
-      newSecret: ["新的秘密值", "New secret value"],
-      cancel: ["取消", "Cancel"],
-      replace: ["替换", "Replace"],
-      oldPassword: ["当前主密码", "Current master password"],
-      newPassword: ["新的主密码", "New master password"],
-      confirmNewPassword: ["确认新主密码", "Confirm new master password"],
-      update: ["更新", "Update"],
-      alreadyExists: ["保险库已经存在。", "The vault already exists."],
-      notCreatedError: ["保险库尚未创建。", "The vault hasn’t been created."],
-      lockedError: ["保险库已锁定。", "The vault is locked."],
-      invalidPassword: ["主密码不正确或保险库已损坏。", "The master password is incorrect or the vault is damaged."],
-      passwordLength: ["主密码至少需要 8 个字符。", "The master password must be at least 8 characters."],
-      invalidInput: ["输入内容无效。", "Invalid input."],
-      notFound: ["凭据不存在。", "Credential not found."],
-      limit: ["凭据数量已达到上限。", "The vault has reached its credential limit."],
-      invalidVault: ["保险库文件无效。", "The vault file is invalid."],
-      vaultError: ["保险库操作失败。", "The vault operation failed."],
-      missingDocker: ["Docker Secret 不存在或不可读取。", "The Docker Secret is missing or unreadable."],
-      emptyDocker: ["Docker Secret 为空。", "The Docker Secret is empty."],
-      confirmDeleteRequired: ["需要确认删除保险库。", "Confirm deletion of the vault to continue."],
-      invalidOperation: ["不支持此操作。", "This operation isn’t supported."],
-      invalidScope: ["数据层无效。", "Invalid credential storage."],
-      storageUnavailable: ["当前数据层不可用或不允许写入。", "This storage is unavailable or read-only."],
-      requestFailed: ["请求失败。", "The request failed."],
-      failed: ["操作失败。", "The operation failed."],
-      project: ["项目凭据", "Project credentials"],
-      global: ["全局凭据", "Global credentials"],
-      noLayer: ["当前隔离设置下没有可用的凭据数据层。", "No credential storage is available with these isolation settings."],
-      vaultUnavailable: ["保险库不可用。", "The vault is unavailable."],
-      unavailable: ["不可用", "Unavailable"],
-      unlocked: ["已解锁", "Unlocked"],
-      locked: ["已锁定", "Locked"],
-      notCreated: ["未创建", "Not created"],
-      directoryAvailable: ["目录可用", "Directory available"],
-      directoryUnavailable: ["目录不可用", "Directory unavailable"],
-      noEntries: ["暂无凭据", "No credentials yet"],
-      unnamed: ["未命名", "Unnamed"],
-      delete: ["删除", "Delete"],
-      clipboardUnavailable: ["浏览器未允许写入剪贴板。", "The browser didn’t allow writing to the clipboard."],
-      referenceCopied: ["引用已复制。需要使用凭据时，把它作为 SecretRef 交给浏览器登录动作即可。", "Reference copied. To use the credential, pass it as a SecretRef to the browser sign-in action."],
-      passwordMismatch: ["两次输入的主密码不一致。", "The master passwords don’t match."],
-      newPasswordMismatch: ["两次输入的新主密码不一致。", "The new master passwords don’t match."],
-      confirmReset: ["删除本地保险库及其中的全部凭据？此操作无法撤销。", "Delete the local vault and all its credentials? This can’t be undone."],
-      entryCount: ["{count} 项凭据", "Credentials: {count}"],
-      replaceEntry: ["替换“{name}”", "Replace “{name}”"],
-      deleteEntry: ["删除凭据“{name}”？", "Delete credential “{name}”?"],
-    };
-    let locale = "zh-CN";
-    function text(key, args = {}) {
-      return (messages[key]?.[locale === "en" ? 1 : 0] ?? "").replace(/\{(\w+)\}/g, (_, name) => String(args[name] ?? ""));
-    }
-    function applyLocale() {
-      document.documentElement.lang = locale;
-      for (const element of document.querySelectorAll("[data-text]")) element.textContent = text(element.dataset.text);
-      for (const name of ["aria-label", "title", "placeholder", "alt"]) {
-        for (const element of document.querySelectorAll(`[data-text-${name}]`)) {
-          element.setAttribute(name, text(element.getAttribute(`data-text-${name}`)));
-        }
-      }
-    }
-    addEventListener("message", event => {
-      if (event.source !== parent || event.origin !== location.origin || event.data?.type !== "pinory:panel-locale") return;
-      const next = event.data.locale === "en" ? "en" : "zh-CN";
-      if (next === locale) return;
-      locale = next;
-      applyLocale();
-      updateLocalizedView();
-    });
+  <script type="module">
+    const { text, language } = bindPanelLocale(catalogs, updateLocalizedView);
     function updateLocalizedView() {
       for (const option of document.getElementById("scope").options) option.textContent = text(option.value);
       if (unavailable) document.getElementById("status").textContent = text("unavailable");
@@ -398,7 +308,7 @@
     function renderEntries() {
       const host = document.getElementById("entries");
       host.replaceChildren();
-      document.getElementById("entry-count").textContent = text("entryCount", { count: new Intl.NumberFormat(locale).format(currentEntries.length) });
+      document.getElementById("entry-count").textContent = text("entryCount", { count: new Intl.NumberFormat(language()).format(currentEntries.length) });
       if (!currentEntries.length) {
         const empty = document.createElement("div");
         empty.className = "empty";

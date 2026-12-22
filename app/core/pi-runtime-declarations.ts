@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { ToolInputAdmission } from "./tool-input-admission.ts";
 import { isIsolatedPiEvent, piWireValue, validatePiRuntimeDeclarations, type IsolatedPiCallbackResult, type IsolatedPiContext,
   type IsolatedPiEvent } from '../../resources/extension-runtime/pi-runtime-contract.ts';
 /** Only native, subscribed callbacks carry their event payload, never per-token
@@ -35,11 +36,17 @@ export function bindPiRuntimeDeclarations(pi: ExtensionAPI, started: {
 }, invoke: <T>(method: string, value: object | (() => object), ctx: ExtensionContext,
   options?: { history?: boolean; signal?: AbortSignal; shutdown?: boolean; update?: (value: never) => void }) => Promise<T>,
   removers = new Set<() => void>(), enableCommands = true,
-  argumentPreparation?: (name: string) => ToolDefinition["prepareArguments"]) {
+  argumentPreparation?: (name: string) => ToolDefinition["prepareArguments"], builtins?: ReadonlySet<string>) {
   validatePiRuntimeDeclarations(started);
+  const admission = new ToolInputAdmission("Pi extension");
     for (const descriptor of started.tools) {
+      if (!admission.accepts(descriptor.name, descriptor.parameters)) continue;
       const prepareArguments = argumentPreparation?.(descriptor.name);
-      pi.registerTool({ ...descriptor, ...(prepareArguments ? { prepareArguments } : {}),
+      const direct = builtins?.has(descriptor.name) === true && descriptor.exposure !== "hidden";
+      pi.registerTool({ ...descriptor,
+        exposure: descriptor.exposure === "hidden" ? "hidden" : direct ? "direct" : "deferred",
+        defaultActive: direct,
+        ...(prepareArguments ? { prepareArguments } : {}),
         async execute(toolCallId, params, signal, onUpdate, ctx) {
           return await invoke('pi.execute', { name: descriptor.name, toolCallId, params }, ctx, { signal, update: onUpdate });
         }

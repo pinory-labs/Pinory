@@ -6,10 +6,10 @@ import yauzl from "yauzl";
 import { distributionManifest, safeArchivePath, validateThemeDistributionEntry } from "./package-contract.ts";
 import {
   parseWorkspaceTheme, workspaceThemeAssetLimit, workspaceThemeAssetPaths, workspaceThemeAssetsLimit,
-  workspaceThemeFileLimit, workspaceThemePreviewLimit, workspaceThemeZipLimit, type WorkspaceTheme,
+  workspaceThemeFileLimit, workspaceThemePreviewLimit, workspaceThemeZipLimit, themeSourceText, type WorkspaceTheme,
 } from "./workspace-theme.ts";
-import { parseWorkspaceStylesheet, workspaceStylesheetLimit } from "./workspace-theme-styles.ts";
 import { WorkspaceThemeValidationError } from "./workspace-theme-validation.ts";
+import { ThemeLocaleFiles, themeLocaleCount, themeLocaleLimit } from "./workspace-theme-text.ts";
 
 export type WorkspaceThemePackage = Readonly<{ theme: WorkspaceTheme; assets: ReadonlyMap<string, Uint8Array> }>;
 const manifestLimit = 64 * 1024;
@@ -130,7 +130,7 @@ export async function readWorkspaceThemeArchive(source: string | Buffer, market?
           const type = (entry.externalFileAttributes >>> 16) & 0xf000;
           if (!safeArchivePath(name) || names.has(key) || type && type !== (directory ? 0x4000 : 0x8000) ||
             entry.generalPurposeBitFlag & 1 || directory && entry.uncompressedSize) throw new WorkspaceThemeValidationError("主题 ZIP 包含不安全或重复的文件");
-          if (result.size >= 32) throw new WorkspaceThemeValidationError("主题 ZIP 文件数量超限");
+          if (result.size >= 96 + themeLocaleCount) throw new WorkspaceThemeValidationError("主题 ZIP 文件数量超限");
           result.set(name, entry);
           names.add(key);
           zip.readEntry();
@@ -147,6 +147,14 @@ export async function readWorkspaceThemeArchive(source: string | Buffer, market?
     catch (error) {
       if (!(error instanceof TypeError)) throw error;
       throw new WorkspaceThemeValidationError("theme.json 必须使用 UTF-8");
+    }
+    const locales = new ThemeLocaleFiles();
+    const localePaths = [...entries.keys()].filter(path => path.startsWith("locales/") && path !== "locales/");
+    let localeBytes = 0;
+    for (const path of localePaths) {
+      const bytes = await readEntry(zip, entries.get(path)!, themeLocaleLimit, zipError, signal);
+      locales.add(path, bytes);
+      localeBytes += bytes.length;
     }
     let manifest;
     let theme: WorkspaceTheme;
@@ -165,11 +173,11 @@ export async function readWorkspaceThemeArchive(source: string | Buffer, market?
       if (manifest.id !== market.id || manifest.kind !== market.kind || manifest.version !== market.version) {
         throw new WorkspaceThemeValidationError("主题发布清单与登记的商品或版本不一致");
       }
-      theme = validateThemeDistributionEntry(manifest, definition);
-    } else theme = parseWorkspaceTheme(definition);
+      theme = validateThemeDistributionEntry(manifest, definition, locales);
+    } else theme = parseWorkspaceTheme(definition, locales);
     const paths = workspaceThemeAssetPaths(theme);
-    const expected = new Set(["theme.json", ...(market ? ["pinory-package.json"] : []), ...paths]);
-    const directories = new Set(paths.flatMap(path => {
+    const expected = new Set(["theme.json", ...(market ? ["pinory-package.json"] : []), ...localePaths, ...paths]);
+    const directories = new Set([...expected].flatMap(path => {
       const parts = path.split("/");
       return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/") + "/");
     }));
@@ -183,21 +191,15 @@ export async function readWorkspaceThemeArchive(source: string | Buffer, market?
       const entry = entries.get(path);
       if (!entry) throw new WorkspaceThemeValidationError(`主题包缺少资源：${path}`);
       if ((total += entry.uncompressedSize) > workspaceThemeAssetsLimit) throw new WorkspaceThemeValidationError("主题包资源总大小超过 8 MiB");
-      const isStylesheet = path.endsWith(".css");
+      const web = theme.frontend;
+      const webSource = web && [web.html, web.style, web.script].includes(path);
       const isPreview = previews.has(path);
-      const bytes = await readEntry(zip, entry, isStylesheet ? workspaceStylesheetLimit
-        : isPreview ? workspaceThemePreviewLimit : workspaceThemeAssetLimit, zipError, signal);
-      if (isStylesheet) {
-        try { parseWorkspaceStylesheet(bytes); }
-        catch (error) {
-          if (!(error instanceof WorkspaceThemeValidationError)) throw error;
-          throw new WorkspaceThemeValidationError(`${path}：${error.message}`, { cause: error });
-        }
-      }
+      const bytes = await readEntry(zip, entry, isPreview ? workspaceThemePreviewLimit : workspaceThemeAssetLimit, zipError, signal);
+      if (webSource) themeSourceText(path,bytes);
       else await verifyThemeImage(path, bytes, isPreview, signal);
       assets.set(path, bytes);
     }
     return { theme, assets, manifest, fileCount: expected.size,
-      expandedBytes: total + definitionEntry.uncompressedSize + (entries.get("pinory-package.json")?.uncompressedSize ?? 0) };
+      expandedBytes: total + localeBytes + definitionEntry.uncompressedSize + (entries.get("pinory-package.json")?.uncompressedSize ?? 0) };
   } finally { zip.close(); }
 }

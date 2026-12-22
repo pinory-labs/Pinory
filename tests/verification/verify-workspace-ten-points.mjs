@@ -100,7 +100,7 @@ try {
   const settings = async name => {
     if (await page.locator(".settings-page-navigation").isVisible()) {
       await page.locator(".settings-page-navigation").getByRole("button", { name, exact: true }).click();
-      await page.locator(".settings-page h1").filter({ hasText: name }).waitFor();
+      await page.locator(".settings-page").and(page.getByRole("region", { name, exact: true })).waitFor();
       return;
     }
     if (!await page.locator(".sidebar-footer").isVisible()) {
@@ -110,7 +110,7 @@ try {
     const menu = page.locator(".sidebar-footer .settings-nav");
     if (!await menu.evaluate(element => element.open)) await menu.locator("summary").click();
     await menu.getByRole("button", { name, exact: true }).click();
-    await page.locator(".settings-page h1").filter({ hasText: name }).waitFor();
+    await page.locator(".settings-page").and(page.getByRole("region", { name, exact: true })).waitFor();
   };
   for (const width of [1440, 390]) {
     const mode = "standard";
@@ -167,10 +167,7 @@ try {
     assert.equal(sameLine, true, "Password title and minimum length remain on the same line");
     await screenshot("account-" + width + "-" + mode);
     await settings("Agent");
-    const header = await page.locator(".settings-page-title").evaluate(element => ({
-      height: element.getBoundingClientRect().height, wrap: getComputedStyle(element).whiteSpace
-    }));
-    assert.equal(header.wrap, "nowrap"); assert.ok(header.height < 30, JSON.stringify(header));
+    assert.equal(await page.locator(".settings-page").getByRole("heading", { name: "Agent", exact: true }).count(), 0);
     assert.equal(await page.getByRole("combobox", { name: "规则适用范围" }).count(), 1);
     await screenshot("agent-" + width + "-" + mode);
     await settings("主题");

@@ -4,7 +4,42 @@
 
 本文是 Pinory 扩展开发的总入口。App 是插件能力的超集：两者共用发现、配置、Pi 工具注册、Skill、MCP、后台服务、业务 API、授权和生命周期；App 额外提供主工作区 UI 和标准 MCP Apps 交互。App 和插件仍是不同资源，拥有独立安装目录、身份和配置命名空间。App 只接受 MCP 核心协议 `2026-07-28`；插件保留已有版本支持。MCP Apps UI 协议由官方 SDK 独立协商。
 
+## 从这里开始
+
+| 用户需要什么 | 做成什么 | 从哪里开始 |
+| --- | --- | --- |
+| 让 Agent 按同一套步骤反复做事 | 独立 Skill；不需要服务或界面 | [编写 Skill](#编写-skill) |
+| 提供工具、设置或后台工作，不需要主工作区页面 | 插件（`plugin.json`） | [定时插件](examples/scheduled-plugin/README.zh-CN.md)是无需构建的完整包；注册工具另看 [Pi 运行时](pi-runtime.zh-CN.md) |
+| 提供主工作区页面，后端可选 | App（`app.json`） | [纯页面 App](apps.zh-CN.md#先做一个纯页面-app)；需要界面工具和 Node HTTP 看[笔记](examples/notes-app/README.zh-CN.md)，使用 Python 或原生程序看 [HTTP 进程示例](examples/http-process-app/README.zh-CN.md) |
+| 改变整个工作区的布局或操作方式 | 主题（`theme.json`），不是 App 或插件 | [主题制作路线](workspace-themes.zh-CN.md#制作路线) |
+
+在普通可写目录开发，不在安装副本里改。照着示例做新产品时换成自己的 ID，更新原产品时保持 ID。`sdk/theme/` 是主题 SDK；`sdk/app/` 和 `sdk/plugin/` 是开发入口目录，不是可导入的 npm 包。App 和插件可以直接使用文档中的协议，也可以把 `resources/extension-runtime/` 中实际用到的 helper 构建进成品；安装后不能从宿主源码目录导入。
+
 整体定位与运行边界见[架构](architecture.zh-CN.md)，当前开放给扩展的数据与操作见[接口清单](extension-api.zh-CN.md)；清单区分 Node、HTTP 和 iframe 的实际可用范围。
+
+## 编写 Skill
+
+在工作目录建 `my-workflow/SKILL.md`。头部的 `name` 会成为安装后的 Skill ID，应使用 Pinory 接受的字符并保持稳定。`description` 要写清楚**什么时候**该用它。正文写步骤、输入、输出和失败检查；引用文件相对于 `SKILL.md`，不要保存开发机器上的绝对路径。
+
+```markdown
+---
+name: my-workflow
+description: 当用户要求把会议笔记整理成待办清单时使用。
+---
+
+1. 读取用户指定的会议笔记。
+2. 列出每条待办、负责人和截止时间；缺少的信息写「未确定」。
+3. 逐条核对笔记，确认每条待办都有依据再交付。
+```
+
+带脚本或参考资料时安装**整份目录**，不要只导入 Markdown。按下方流程用 `kind: "skill"` 安装，在目标项目和助手里确认可选，再手动选择或让助手试跑一条匹配的任务。脚本需要 Python、Node 或 .NET 时，用 [`pinory.runtime.json`](runtime-environments.zh-CN.md) 声明受管解释器和依赖锁；纯文字 Skill 不需要运行时。随 App 或插件交付的 Skill 放在所属包中，并在顶层 `skills` 声明包内路径。
+
+## 构建、安装与验收
+
+1. **构建成品。** 清单或 `SKILL.md` 放在包根。保留入口、构建后的界面、资源、许可和必要的[生产依赖锁](runtime-environments.zh-CN.md)，不要带 `node_modules`、本地虚拟环境、凭据或用户数据。
+2. **先预览，再安装。** 到 **设置 → 扩展** 选择资源类型，导入成品目录。下载的 App、插件和 Skill ZIP 要先解压；主题 ZIP 不解压，走[主题设置](workspace-themes.zh-CN.md#制作路线)。也可以在当前项目调用 `manage_resource`，传入 `{"action":"preview","kind":"app","scope":"project","sourcePath":"build/my-app"}`。插件和 Skill 分别用 `plugin` 和 `skill`。把成品目录放在项目里，不能和安装目标相同。核对 ID 和目标后用相同参数改为 `"action":"install"`。只有确认要替换时才传 `overwrite: true`。
+3. **启用并实际试用。** 安装成功不代表已启用或能运行。用目标运行模式新建测试项目，启用或选择资源，打开 App 或调用工具、Skill。按承诺的功能分别测试：页面桥、业务 HTTP、Agent 工具、关闭界面后的后台执行。将成品放到源码仓库外验证，排除宿主源码和依赖兜底；同时验证拒绝授权和错误提示。
+4. **验收清理并交付。** 确认停用或卸载会停止服务，业务数据按用户选择保留或删除。报告实测过的环境和操作。上架默认用[轻量包](marketplace-offline-dependencies.zh-CN.md)，构建和试装不等于获得发布授权。
 
 ## 哪些约定是必需的
 
@@ -139,7 +174,7 @@ Agent、App、插件、Skill 和宿主文件接口对项目文件采用同一含
 
 插件的 `configPanel`、静态辅助 `uiPanels` 和通道声明也适用于 App，按资源类型与包 ID 隔开。MCP 的启动与后续工具调用都保留扩展身份、父调用链和连接授权约束，停用后不能继续通过旧 Host API 发起调用。
 
-业务 API 可用 JSON 或 HTTP。App 的标准 MCP 工具、资源及 HTTP URL 都绑定连接的包和项目，界面不能通过参数切到另一 App 或项目。每次请求检查连接、启用状态、声明的入口并传播调用上下文，不再次申请 `app.load/plugin.load`。HTTP 是通用传输，下载、媒体与预览逻辑由扩展实现。包内 MCP handler 使用标准 Web Request/Response，不增加文件或任务专用 API。
+业务 API 可用 JSON 或 HTTP。App 的标准 MCP 工具、资源及 HTTP URL 都绑定连接的包和项目，界面不能通过参数切到另一 App 或项目。浏览器连接后端的 URL、WebSocket 和流传输必须遵守[托管页面的地址与传输规则](extension-backends.zh-CN.md#托管页面的地址与传输规则)。每次请求检查连接、启用状态、声明的入口并传播调用上下文，不再次申请 `app.load/plugin.load`。HTTP 是通用传输，下载、媒体与预览逻辑由扩展实现。包内 MCP handler 使用标准 Web Request/Response，不增加文件或任务专用 API。
 
 App 自身数据读写使用业务 HTTP API，MCP 用于 Agent 协作。静态视图打开、页面就绪和 HTTP 操作不建立后台 MCP 连接；实际协作或显式 MCP 调用时才连接，并复用同包多视图正在建立或已建立的连接。视图使用的 MCP 连接连续空闲 5 分钟回收，实际调用时恢复；连接失败不使 UI 失效，不在后台重试。动态资源入口因需要 MCP 返回 HTML，仍需连接才能加载页面。业务、后台服务和 Agent 工具写入后可调用绑定自身身份的 `pinory.extensions.notifyDataChanged()`，由页面事件连接通知同项目、同 App 的视图，不依赖 MCP 订阅或保活。具体接口及执行中的调用保护见 [App 开发与接入](apps.zh-CN.md#界面自身的数据操作)。
 

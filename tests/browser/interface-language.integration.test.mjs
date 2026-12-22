@@ -13,6 +13,9 @@ import { provisionProjects } from "../fixtures/control-plane.ts";
 import { ownerClient } from "../verification/control-plane.mjs";
 import { isolatedEnvironment, verificationTemp, verificationBrowserLaunchOptions } from "../verification/context.mjs";
 import { verificationRelease } from "../verification/release.mjs";
+import { stopVerificationServer } from "../verification/local-server.mjs";
+import { buildPluginPanel } from "../../scripts/build-plugin-panels.mjs";
+import { interfaceLanguageSignalKey } from "../../app/shared/interface-locales.ts";
 
 test("language changes update the host, open Apps and plugin panels without losing drafts or approval scope", { timeout: 180_000 }, async t => {
   const root=mkdtempSync(join(verificationTemp(),"pinory-locales-")),env=isolatedEnvironment(root);
@@ -42,7 +45,12 @@ test("language changes update the host, open Apps and plugin panels without losi
   });
   model.listen(0,"127.0.0.1");await once(model,"listening");
   t.after(()=>{model.closeAllConnections();return new Promise(resolve=>model.close(resolve));});
-  provisionProjects(env.PINORY_HOME,[{id:"locale-project",path:project,name:"项目保留原名",summary:"",executionMode:"host-unrestricted"}]);
+  const secondProject = join(root, "other-project");
+  mkdirSync(secondProject, { recursive: true });
+  provisionProjects(env.PINORY_HOME,[
+    {id:"locale-project",path:project,name:"项目保留原名",summary:"",executionMode:"host-unrestricted"},
+    {id:"other-project",path:secondProject,name:"Another project",summary:"",executionMode:"host-unrestricted"},
+  ]);
   mkdirSync(join(env.PINORY_HOME,".pi"),{recursive:true});
   writeFileSync(join(env.PINORY_HOME,".pi","models.json"),JSON.stringify({providers:{fixture:{api:"openai-completions",
     baseUrl:`http://127.0.0.1:${model.address().port}/v1`,apiKey:"fixture-only",models:[{id:"locale-fixture",input:["text"],contextWindow:32000,maxTokens:4000}]}}}));
@@ -64,11 +72,36 @@ test("language changes update the host, open Apps and plugin panels without losi
   t.after(async()=>{
     try { await browser?.close(); }
     finally {
-      if(server?.exitCode===null&&server.signalCode===null){server.kill();await once(server,"exit");}
+      await stopVerificationServer(server);
       rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:100});
     }
   });
   const release=await verificationRelease(join(root,"release"));
+  const hostLocales = join(release, "resources", "locales");
+  const sourceVersion = JSON.parse(readFileSync(join(hostLocales, "en", "language.json"), "utf8")).sourceVersion;
+  function germanPack(directory, messages) {
+    const path = join(directory, "de");
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, "language.json"), JSON.stringify({ language: "de", name: "Deutsch", sourceVersion }));
+    writeFileSync(join(path, "chat.json"), JSON.stringify(messages));
+  }
+  // All three packs are added after compilation, just as they are in an installation.
+  germanPack(hostLocales, { draftPlaceholder: "Systementwurf" });
+  germanPack(join(env.PINORY_HOME, ".pi", "locales"), { draftPlaceholder: "Globaler Entwurf" });
+  writeFileSync(join(env.PINORY_HOME, ".pi", "locales", "de", "common.json"), JSON.stringify({
+    safeTitle: "Sicherer Modus",
+  }));
+  germanPack(join(project, ".pi", "locales"), { draftPlaceholder: "Projektentwurf", opening: "Do not show this at sign-in" });
+  const italian = join(project, ".pi", "locales", "it");
+  mkdirSync(italian);
+  writeFileSync(join(italian, "language.json"), JSON.stringify({ language: "it", name: "Italiano", sourceVersion }));
+  writeFileSync(join(italian, "chat.json"), JSON.stringify({ draftPlaceholder: "Bozza" }));
+  const knowledgePanel = join(release, "resources/extensions/pi-knowledge");
+  const en = JSON.parse(readFileSync(join(knowledgePanel, "pinory-locales/en.json"), "utf8"));
+  writeFileSync(join(knowledgePanel, "pinory-locales/de.json"), JSON.stringify({
+    language: "de", sourceVersion: en.sourceVersion, messages: { update: "Index aktualisieren" }
+  }));
+  await buildPluginPanel(knowledgePanel);
   const portSocket=createServer();
   portSocket.listen(0,"127.0.0.1");await once(portSocket,"listening");
   const port=portSocket.address().port;
@@ -85,6 +118,34 @@ test("language changes update the host, open Apps and plugin panels without losi
     assert.ok(server.exitCode===null&&Date.now()<deadline,output);await delay(100);
   }
   const api=await ownerClient(backend);
+  assert.equal((await fetch(`${backend}/api/interface-preference?projectId=locale-project`)).status,401);
+  assert.equal((await api(`${backend}/api/interface-preference?projectId=locale-project`,{
+    method:"PATCH",headers:{"content-type":"application/json","x-pinory-session":"stale"},
+    body:JSON.stringify({extension:"plugin/pi-knowledge",language:"de"}),
+  })).status,409);
+  const globalPreference = await api(`${backend}/api/interface-preference?projectId=locale-project`);
+  assert.equal(globalPreference.status,200);
+  assert.equal((await globalPreference.json()).source,"system");
+  assert.equal((await api(`${backend}/api/interface-preference?projectId=locale-project`,{
+    method:"PUT",headers:{"content-type":"application/json"},
+    body:JSON.stringify({preference:"not a locale",scope:"global"}),
+  })).status,400);
+  const projectPreference = await api(`${backend}/api/interface-preference?projectId=locale-project`,{
+    method:"PUT",headers:{"content-type":"application/json"},
+    body:JSON.stringify({preference:"de",scope:"project"}),
+  });
+  assert.equal(projectPreference.status,200,await projectPreference.clone().text());
+  assert.equal((await (await api(`${backend}/api/interface-preference?projectId=locale-project`)).json()).source,"project");
+  assert.equal((await (await api(`${backend}/api/interface-preference?projectId=locale-project&scope=global`)).json()).preference,"en");
+  assert.equal((await api(`${backend}/api/interface-preference?projectId=locale-project`,{method:"DELETE"})).status,200);
+  const protectedLocale = `${backend}/api/workspace/interface-locales?projectId=locale-project&language=de`;
+  assert.equal((await fetch(protectedLocale)).status, 401);
+  assert.equal((await api(protectedLocale)).status, 409);
+  const publicLocale = await (await fetch(`${backend}/api/interface-locales?projectId=locale-project&language=de`)).json();
+  assert.equal(publicLocale.catalogs.de.messages.draftPlaceholder, "Systementwurf");
+  assert.equal(publicLocale.workspaceCatalogs.de.messages.draftPlaceholder, "Globaler Entwurf");
+  assert.equal(publicLocale.workspaceCatalogs.de.messages.opening, undefined, "project catalogs never enter the unscoped endpoint");
+  assert.equal(publicLocale.globalNames.it, undefined, "project-only languages are not offered as account defaults");
   const fixturePolicy=await api(backend+"/api/project-runtime-settings",{
     method:"PATCH",headers:{"content-type":"application/json"},
     body:JSON.stringify({projectId:"locale-project",approvalMode:"trusted"}),
@@ -128,10 +189,16 @@ test("language changes update the host, open Apps and plugin panels without losi
     decisions.push(route.request().postDataJSON());
     return route.fulfill({json:{success:true}});
   });
-  const switchFromAnotherTab = language => page.evaluate(value => {
-    localStorage.setItem("pinory.interface-language",value);
-    window.dispatchEvent(new StorageEvent("storage",{key:"pinory.interface-language"}));
-  }, language);
+  const switchFromAnotherTab = async language => {
+    const saved = await api(`${backend}/api/interface-preference?projectId=locale-project`, {
+      method:"PUT",headers:{"content-type":"application/json"},
+      body:JSON.stringify({preference:language,scope:"global"}),
+    });
+    assert.equal(saved.status,200,await saved.clone().text());
+    await page.evaluate(key => {
+      window.dispatchEvent(new StorageEvent("storage",{key,newValue:String(Date.now())}));
+    }, interfaceLanguageSignalKey);
+  };
   await page.goto(origin+"/?projectId=locale-project",{waitUntil:"commit"});
   await page.locator("main[data-workspace-layout]").waitFor();
   assert.equal(await page.locator("html").getAttribute("lang"),"en");
@@ -153,6 +220,10 @@ test("language changes update the host, open Apps and plugin panels without losi
   await chatDraft.fill("Agent draft kept during a language change.");
   assert.equal(await chatDraft.inputValue(),"Agent draft kept during a language change.",
     "draft is bound before the locale changes: "+JSON.stringify(await page.evaluate(node=>({sameNode:node===document.querySelector(".chat-panel .composer textarea"),connected:node?.isConnected}),draftNode)));
+  await switchFromAnotherTab("de");
+  await composer.locator('textarea[placeholder="Projektentwurf"]').waitFor();
+  await composer.getByRole("button",{name:"Attach image",exact:true}).waitFor();
+  assert.equal(await chatDraft.inputValue(),"Agent draft kept during a language change.");
   await switchFromAnotherTab("zh-CN");
   await composer.getByRole("button",{name:"添加图片",exact:true}).waitFor();
   assert.equal(await brandTitle.innerText(),"Pinory｜元栖");
@@ -177,15 +248,45 @@ test("language changes update the host, open Apps and plugin panels without losi
   const view=page.frameLocator('iframe[title="Language Example"], iframe[title="语言示例"]');
   await view.getByRole("heading",{name:"Language example"}).waitFor();
   await view.locator("textarea").fill("Keep this draft.");
-  const settings=page.locator(".sidebar .settings-nav");
-  if(!await settings.isVisible())await page.getByRole("button",{name:/^(Show sidebar|显示侧边栏)$/}).click();
-  await settings.getByRole("button",{name:"Settings",exact:true}).click();
+  const theme=page.frameLocator("iframe.workspace-frontend").frameLocator('iframe[title="Pinory"]');
+  await theme.getByRole("button",{name:"Settings",exact:true}).click();
+  const settings=theme.getByRole("navigation",{name:"Settings navigation",exact:true});
   await settings.getByRole("button",{name:"Account",exact:true}).click();
   await page.getByRole("heading",{name:"Signed-in devices",exact:true}).waitFor();
   await page.getByRole("combobox",{name:"Interface language"}).selectOption("zh-CN");
   await page.getByRole("combobox",{name:"界面语言"}).waitFor();
   await page.getByRole("heading",{name:"登录设备",exact:true}).waitFor();
   assert.equal(await page.locator("html").getAttribute("lang"),"zh-CN");
+  const language = page.getByRole("combobox", { name: "界面语言", exact: true });
+  const scopeSelect = page.locator("#language-scope");
+  assert.equal(await scopeSelect.count(), 1, JSON.stringify(await page.locator(".account-language-row").evaluateAll(rows =>
+    rows.map(row => ({ text: row.textContent, html: row.innerHTML })))));
+  assert.equal(await language.locator('option[value="it"]').count(), 0, "project-only packs cannot be selected as the account default");
+  await scopeSelect.selectOption("project");
+  await language.locator('option[value="it"]').waitFor({ state: "attached" });
+  await language.selectOption("it");
+  await page.locator('html[lang="it"]').waitFor();
+
+  const secondBrowser = await browser.newContext({ viewport, locale: "fr-CA" });
+  const login = await secondBrowser.request.post(`${backend}/api/auth/login`, {
+    data: { username: "test-owner", password: "temporary test password" },
+  });
+  assert.equal(login.status(), 200);
+  const secondPage = await secondBrowser.newPage();
+  await secondPage.goto(origin + "/?projectId=locale-project", { waitUntil: "commit" });
+  await secondPage.locator('html[lang="it"] .chat-panel').first().waitFor({ state: "attached" });
+  await secondPage.goto(origin + "/?projectId=other-project", { waitUntil: "commit" });
+  await secondPage.locator('html[lang="zh-CN"] main[data-workspace-layout]').waitFor();
+  await secondBrowser.close();
+  await page.route(url => url.pathname === "/api/workspace/interface-locales", route => route.fulfill({status:503}), {times:1});
+  await scopeSelect.selectOption("global");
+  const retryLanguage = page.locator(".account-language-row [role=alert] button");
+  await retryLanguage.waitFor();
+  assert.equal(await scopeSelect.inputValue(), "global", "failure to fetch the catalog does not undo the saved choice");
+  assert.equal(await scopeSelect.isDisabled(), true);
+  await retryLanguage.click();
+  await page.locator('html[lang="zh-CN"]').waitFor();
+  assert.equal((await (await api(`${backend}/api/interface-preference?projectId=locale-project`)).json()).source, "global");
   await page.getByRole("button",{name:"关闭设置",exact:true}).click();
   await view.getByRole("heading",{name:"语言示例"}).waitFor();
   assert.equal(await view.locator("textarea").inputValue(),"Keep this draft.");
@@ -228,7 +329,9 @@ test("language changes update the host, open Apps and plugin panels without losi
   assert.equal(modelRequests.length,2,"an unchanged complete catalog must not call a model");
 
   const openByName = async name => {
-    if (!await sidebar.isVisible()) await page.getByRole("button",{name:"显示侧边栏",exact:true}).click();
+    const directory=theme.locator("#tab-directory");
+    if (await directory.getAttribute("aria-expanded")!=="true") await directory.click();
+    await sidebar.waitFor({state:"visible"});
     const launcher=sidebar.getByRole("region",{name:"常用应用"});
     const section=launcher.locator(".apps-section-toggle");
     const all=launcher.locator(".apps-all-button");
@@ -312,32 +415,48 @@ test("language changes update the host, open Apps and plugin panels without losi
   assert.equal(modelRequests.length,2,"built-in apps never call a model merely to switch languages");
 
   await page.reload({waitUntil:"commit"});
-  await page.locator("main[data-workspace-layout]").waitFor();
+  await page.locator('main[data-workspace-layout="frontend"] [data-surface="conversation"][data-placed]').waitFor();
   assert.equal(await page.locator("html").getAttribute("lang"),"zh-CN");
 
-  const openSettings = async (label, tab, expand) => {
-    if (!await settings.isVisible()) await page.getByRole("button",{name:expand,exact:true}).click();
-    const trigger=settings.getByRole("button",{name:label,exact:true});
-    if (!(await settings.getByRole("button",{name:tab,exact:true}).isVisible())) await trigger.click();
-    await settings.getByRole("button",{name:tab,exact:true}).click();
+  const openSettings = async (label, tab) => {
+    if (!await sidebar.isVisible()) {
+      await page.getByRole("button",{name:/^(项目与会话|Project and conversations)$/}).click();
+      await sidebar.waitFor({state:"visible"});
+    }
+    const menu=sidebar.locator(".settings-nav");
+    const trigger=menu.getByRole("button",{name:label,exact:true});
+    if (!await menu.locator("nav").isVisible()) await trigger.click({timeout:10000}).catch(async error => {
+      t.diagnostic(await page.evaluate(() => JSON.stringify({
+        locale:document.documentElement.lang, placed:[...document.querySelectorAll("[data-placed-view]")].map(node=>node.dataset.placedView),
+        menu:document.querySelector(".settings-nav")?.innerText,
+      })));
+      throw error;
+    });
+    await menu.locator("nav").getByRole("button",{name:tab,exact:true}).click();
   };
-  await openSettings("设置","主题","显示侧边栏");
+  await openSettings("设置","主题");
   const library=page.getByRole("list",{name:"可用主题",exact:true});
   await library.getByRole("button",{name:"使用元栖桌面",exact:true}).click();
-  const desktop=page.locator('main[data-workspace-layout="desktop"]');
+  const desktop=page.locator('main[data-workspace-preset="desktop"][data-workspace-layout="frontend"]');
+  const desktopTheme=page.frameLocator("iframe.workspace-frontend").frameLocator('iframe[title="Pinory"]');
   await desktop.waitFor();
-  const dock=desktop.getByRole("group",{name:"桌面任务栏",exact:true});
-  const recent=desktop.getByRole("region",{name:"最近会话",exact:true});
-  await recent.waitFor();
+  const dock=desktopTheme.getByRole("group",{name:"桌面任务栏",exact:true});
+  const agents=desktopTheme.getByRole("complementary",{name:"Agent 和 Bot",exact:true});
+  await agents.waitFor();
+  await agents.locator("button.person-sessions").first().click();
+  const conversations=desktopTheme.getByRole("complementary",{name:"会话列表",exact:true});
+  await conversations.waitFor();
   if (!await page.getByRole("combobox",{name:"界面语言"}).isVisible()) {
-    const account=page.getByRole("navigation",{name:"设置页面导航"}).getByRole("button",{name:"账户",exact:true});
+    const account=desktopTheme.getByRole("navigation",{name:"设置页面导航"}).getByRole("button",{name:"账户",exact:true});
     if (!await account.isVisible()) await dock.getByRole("button",{name:"设置",exact:true}).click();
     await account.click();
   }
   await page.getByRole("combobox",{name:"界面语言"}).selectOption("en");
-  await desktop.getByRole("region",{name:"Recent conversations",exact:true}).waitFor();
-  await desktop.getByRole("navigation",{name:"Agents and Bots",exact:true}).waitFor();
-  const desktopSettings = page.getByRole("navigation",{name:"Settings navigation"});
+  const sessionTrigger=desktopTheme.locator("#agents button.person-sessions").first();
+  if(await sessionTrigger.getAttribute("aria-expanded")!=="true")await sessionTrigger.click();
+  await desktopTheme.getByRole("complementary",{name:"Conversation list",exact:true}).waitFor();
+  await desktopTheme.getByRole("complementary",{name:"Agents and Bots",exact:true}).waitFor();
+  const desktopSettings = desktopTheme.getByRole("navigation",{name:"Settings navigation"});
   await desktopSettings.getByRole("button",{name:"Agent",exact:true}).click();
   await page.getByRole("button",{name:"Identity and role",exact:true}).waitFor();
   await page.getByRole("button",{name:"Shared rules",exact:true}).click();
@@ -370,6 +489,26 @@ test("language changes update the host, open Apps and plugin panels without losi
     await html.evaluate(element => { element.dataset.instanceMarker = "same-document"; });
     if (name === "Knowledge Base") {
       await page.getByRole("textbox",{name:"Knowledge source folder",exact:true}).fill("Keep this configuration draft.");
+      const language = page.getByRole("combobox",{name:"Extension language",exact:true});
+      const endpoint = "/api/interface-preference?projectId=locale-project";
+      await page.route(url => url.pathname === "/api/interface-preference", route => route.fulfill({ status:503 }), { times:1 });
+      await language.selectOption("zh-CN");
+      await page.getByText("Could not save the language. Try again.").waitFor();
+      assert.equal(await language.inputValue(),"");
+      await language.selectOption("zh-CN");
+      await label(zh).waitFor();
+      const otherDevice = await browser.newContext({viewport});
+      const auth = await otherDevice.request.post(backend + "/api/auth/login", {
+        data:{ username:"test-owner", password:"temporary test password" },
+      });
+      assert.equal(auth.status(),200);
+      const read = async project => (await (await otherDevice.request.get(backend + endpoint.replace("locale-project", project))).json()).extensions;
+      assert.deepEqual(await read("locale-project"), {"plugin/pi-knowledge":"zh-CN"});
+      assert.deepEqual(await read("other-project"), {});
+      await language.selectOption("");
+      await label(en).waitFor();
+      assert.deepEqual(await read("locale-project"), {});
+      await otherDevice.close();
     }
     if (name === "Memory") {
       await label(en).click();
@@ -383,6 +522,12 @@ test("language changes update the host, open Apps and plugin panels without losi
       }));
     });
     assert.equal(await html.getAttribute("lang"),"en");
+    await page.locator(".extension-config-panel-frame").evaluate(frame => {
+      frame.contentWindow.postMessage({ type: "pinory:panel-locale", locale: "de-AT" }, location.origin);
+    });
+    await panel.locator('html[lang="de-AT"]').waitFor();
+    await label(name === "Knowledge Base" ? "Index aktualisieren" : en).waitFor();
+    if (name === "Knowledge Base") await label("Rebuild index").waitFor();
     await switchFromAnotherTab("zh-CN");
     await label(zh).waitFor();
     assert.equal(await html.getAttribute("data-instance-marker"),"same-document");
@@ -404,7 +549,7 @@ test("language changes update the host, open Apps and plugin panels without losi
   await page.getByRole("button",{name:"Soft lilac",exact:true}).waitFor();
 
   // The actual controller receives a project-scoped fixture without running a command.
-  await page.getByRole("navigation",{name:"Settings navigation"}).getByRole("button",{name:"Permissions",exact:true}).click();
+  await desktopSettings.getByRole("button",{name:"Permissions",exact:true}).click();
   const policy = page.locator(".permission-settings-panel");
   assert.equal(await policy.getByRole("combobox",{name:"Execution mode",exact:true}).inputValue(),"host-unrestricted");
   const approvalPanel = policy.getByRole("region",{name:"Awaiting your approval",exact:true});
@@ -428,7 +573,38 @@ test("language changes update the host, open Apps and plugin panels without losi
   await page.getByRole("heading",{name:"Pinory 安全模式"}).waitFor();
   await switchFromAnotherTab("en");
   await page.getByRole("heading",{name:"Pinory safe mode"}).waitFor();
-  await switchFromAnotherTab("unknown-pref");
+  await switchFromAnotherTab("zh-CN");
+  await page.getByRole("heading",{name:"Pinory 安全模式"}).waitFor();
+  const savedGerman = await api(`${backend}/api/interface-preference`, {
+    method:"PUT",headers:{"content-type":"application/json"},
+    body:JSON.stringify({preference:"de",scope:"global"}),
+  });
+  assert.equal(savedGerman.status,200,await savedGerman.clone().text());
+  const freshContext = await browser.newContext({ viewport, locale: "en-US" });
+  await api.addBrowserSession(freshContext);
+  await freshContext.addInitScript(() => localStorage.setItem("pinory.activeProjectId", "deleted-project"));
+  const freshWithStaleProject = await freshContext.newPage();
+  const freshPageErrors = [];
+  freshWithStaleProject.on("pageerror", error => freshPageErrors.push(error.message));
+  await freshWithStaleProject.goto(origin + "/safe-mode", { waitUntil: "commit" });
+  try {
+    await freshWithStaleProject.getByRole("heading", { name: "Sicherer Modus" }).waitFor();
+  } catch (cause) {
+    const diagnostics = await freshWithStaleProject.evaluate(async () => ({
+      language: document.documentElement.lang,
+      body: document.body.innerText,
+      preference: await fetch("/api/interface-preference", { cache: "no-store" }).then(response => response.json()),
+      locales: await fetch("/api/interface-locales?language=de", { cache: "no-cache" }).then(async response => {
+        const data = await response.json();
+        return { selected: data.selected, systemSafeTitle: data.catalogs?.de?.messages?.safeTitle,
+          globalSafeTitle: data.workspaceCatalogs?.de?.messages?.safeTitle };
+      }),
+    })).catch(error => ({ evaluationError: String(error) }));
+    throw new Error(JSON.stringify({ diagnostics, pageErrors: freshPageErrors }), { cause });
+  }
+  assert.equal(await freshWithStaleProject.locator("html").getAttribute("lang"), "de");
+  await freshContext.close();
+  await switchFromAnotherTab("fr-CA");
   await page.getByRole("heading",{name:"Pinory safe mode"}).waitFor();
   const unsupportedBrowser = await browser.newContext({viewport,locale:"fr-CA"});
   await api.addBrowserSession(unsupportedBrowser);

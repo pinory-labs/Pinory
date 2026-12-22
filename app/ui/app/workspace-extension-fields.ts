@@ -1,3 +1,4 @@
+import { currentInterfaceText } from "./interface-messages.ts";
 import { flattenConfigFields as flattenPluginSchemaFields, configFieldText as pluginConfigFieldTextValue, localizedConfigHint, splitModelPatterns as splitPluginModelPatterns, type ExtensionConfigField as PluginSchemaField } from "./extension-config";
 import type { ExtensionConfigDeclaration } from "../../shared/extension-config";
 import type { Model, ModelCapabilityGroups, ModelCapabilityKind, ResourceItem } from "./types";
@@ -64,9 +65,9 @@ export function pluginModelOptionsForField(field: PluginSchemaField, options: Mo
     .filter((value) => !knownValues.has(value))
     .map((value) => ({
       value,
-      label: `当前值：${value}`,
-      provider: "手动",
-      providerLabel: "手动",
+      label: currentInterfaceText()("manualModelValue", { value }),
+      provider: "manual",
+      providerLabel: currentInterfaceText()("manualModelProvider"),
       kind: field.modelKind
     }));
   return [...missingOptions, ...options];

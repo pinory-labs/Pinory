@@ -15,8 +15,9 @@ export function extensionPackageLockIssues(packageRoot, label = "Extension packa
   }
   const dependencies = manifest.dependencies ?? {};
   const optionalDependencies = manifest.optionalDependencies ?? {};
+  const peerDependencies = manifest.peerDependencies ?? {};
   const devDependencies = development ? manifest.devDependencies ?? {} : {};
-  if (!Object.keys(dependencies).length && !Object.keys(optionalDependencies).length && !Object.keys(devDependencies).length) return issues;
+  if (![dependencies,optionalDependencies,peerDependencies,devDependencies].some(group => Object.keys(group).length)) return issues;
   const lockPath = join(packageRoot, "package-lock.json");
   if (!existsSync(lockPath)) {
     issues.push(`${label} declares ${development ? "build" : "runtime"} dependencies but has no package-lock.json`);
@@ -37,12 +38,16 @@ export function extensionPackageLockIssues(packageRoot, label = "Extension packa
     issues.push(`${label}/package-lock.json package name does not match package.json`);
   for (const [groupName, wanted, actual] of [
     ["dependencies", dependencies, lockedRoot.dependencies ?? {}],
+    ["peerDependencies", peerDependencies, lockedRoot.peerDependencies ?? {}],
     ["devDependencies", devDependencies, lockedRoot.devDependencies ?? {}],
     ["optionalDependencies", optionalDependencies, lockedRoot.optionalDependencies ?? {}]
   ]) {
     for (const [name, version] of Object.entries(wanted)) {
       if (actual[name] !== version)
         issues.push(`${label}/package-lock.json ${groupName}.${name} does not match package.json`);
+    }
+    if (groupName !== "devDependencies" || development) for (const name of Object.keys(actual)) {
+      if (!Object.hasOwn(wanted, name)) issues.push(`${label}/package-lock.json ${groupName}.${name} is absent from package.json`);
     }
   }
   return issues;

@@ -13,10 +13,12 @@ import { InlineAttachmentBudget, inlineAttachmentMaxChars, isInlineTextAttachmen
 import { inlineFileReferences, promptFilePattern, promptFileReferencePaths, unescapeXmlAttribute } from "../../shared/prompt-file-references.ts";
 import type { Attachment, CapabilityItem, ChatMessage, ChatMessageBlock, ChatMessageContent, ChatMessageContentBlock, ChatMessageUsage, ThinkingLevelId, ToolEntry } from "./types";
 import type { NormalizeEventMessageOptions, RecentMediaReference, TextMessageBlock, ImageMessageBlock, VideoMessageBlock } from "./workspace-types.ts";
+import { currentInterfaceLanguage } from "./interface-language.ts";
+import { currentInterfaceText } from "./interface-messages.ts";
 
 export function capabilityDisplayPrefix(kind: CapabilityItem["kind"]): string {
   if (kind === "skill") return "Skill";
-  return kind === "plugin" ? "插件" : "能力";
+  return kind === "plugin" ? currentInterfaceText()("plugin") : currentInterfaceText()("capabilityLabel");
 }
 
 export function normalizeEventMessage(value: unknown, fallbackId: string, options: NormalizeEventMessageOptions = {}): ChatMessage | null {
@@ -286,8 +288,8 @@ export function blocksToMessageText(blocks: readonly ChatMessageBlock[]): string
         const language = block.language?.trim();
         return language ? `\`\`\`${language}\n${block.code}\n\`\`\`` : `\`\`\`\n${block.code}\n\`\`\``;
       }
-      if (block.type === "attachment") return `附件：${block.name}`;
-      if (block.type === "video") return "视频";
+      if (block.type === "attachment") return currentInterfaceText()("attachmentNamed", { name: block.name });
+      if (block.type === "video") return currentInterfaceText()("videoLabel");
       return "";
     })
     .filter(Boolean)
@@ -409,9 +411,10 @@ export function readToolCallId(record: Record<string, unknown>): string {
 }
 
 export function readToolName(record: Record<string, unknown>): string {
-  if (typeof record.toolName === "string") return record.toolName;
-  if (typeof record.name === "string") return record.name;
-  return "";
+  const name = typeof record.toolName === "string" ? record.toolName : typeof record.name === "string" ? record.name : "";
+  const input = isRecord(record.input) ? record.input : record.arguments;
+  return name === "pinory_call_tool" && isRecord(input) && typeof input.name === "string" && input.name.startsWith("mcp__")
+    ? input.name : name;
 }
 
 export function readToolInput(record: Record<string, unknown>): Record<string, unknown> {
@@ -444,28 +447,32 @@ export function readMessageId(record: Record<string, unknown>, fallbackId: strin
   return fallbackId;
 }
 
-export function formatEventTime(timestamp: number): string {
-  return formatDisplayTime(new Date(timestamp));
+export function formatEventTime(timestamp: number, locale = currentInterfaceLanguage()): string {
+  return formatDisplayTime(new Date(timestamp), locale);
 }
 
-export function formatDisplayTime(date: Date): string {
+export function sessionDescription(session: { time: string; branch: string }, includeBranch = true) {
+  const time = session.time.includes("T") ? Date.parse(session.time) : NaN;
+  const label = Number.isFinite(time) ? formatEventTime(time) : session.time;
+  if (!includeBranch || !session.branch) return label;
+  const branch = session.branch === "main" ? currentInterfaceText()("sessionMainBranch")
+    : session.branch === "child" ? currentInterfaceText()("sessionChildBranch") : session.branch;
+  return [label, branch].filter(Boolean).join(" · ");
+}
+
+let timeFormats: { locale: string; today: Intl.DateTimeFormat; history: Intl.DateTimeFormat } | undefined;
+export function formatDisplayTime(date: Date, locale = currentInterfaceLanguage()): string {
   const now = new Date();
   const isToday =
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate();
-  if (isToday) {
-    return new Intl.DateTimeFormat("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit"
-    }).format(date);
+  if (timeFormats?.locale !== locale) {
+    const time = { hour: "2-digit", minute: "2-digit" } as const;
+    timeFormats = { locale, today: new Intl.DateTimeFormat(locale, time),
+      history: new Intl.DateTimeFormat(locale, { month: "2-digit", day: "2-digit", ...time }) };
   }
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(date);
+  return (isToday ? timeFormats.today : timeFormats.history).format(date);
 }
 
 export function readOptionalString(value: unknown): string | undefined {
@@ -503,7 +510,7 @@ export function displayPromptFileBlocks(text: string): string {
   return visibleText
     .replace(promptFilePattern, (_match, encodedName: string) => {
       const fileName = basenameForDisplay(unescapeXmlAttribute(encodedName));
-      return `附件：${fileName || "文件"}`;
+      return currentInterfaceText()("attachmentNamed", { name: fileName || currentInterfaceText()("attachmentFile") });
     })
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -518,7 +525,7 @@ export function displayTextAsBlocks(text: string, parseTextMedia = true, parseTh
   for (const match of visibleText.matchAll(promptFilePattern)) {
     blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex, match.index), parseTextMedia, parseThinking));
     const path = unescapeXmlAttribute(match[1] ?? "");
-    blocks.push({ type: "attachment", name: basenameForDisplay(path) || "文件", path });
+    blocks.push({ type: "attachment", name: basenameForDisplay(path) || currentInterfaceText()("attachmentFile"), path });
     lastIndex = match.index + match[0].length;
   }
   blocks.push(...splitMarkdownCodeBlocks(visibleText.slice(lastIndex), parseTextMedia, parseThinking));

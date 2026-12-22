@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BotCard, BotSessionPage } from "../../shared/bots.ts";
 import { botApi, botTargetPath } from "../app/bot-client.ts";
 import { createClientId } from "../app/client-id.ts";
-import { formatEventTime } from "../app/workspace-message-format.ts";
+import { currentInterfaceText } from "../app/interface-messages.ts";
 import type { Session } from "../app/types.ts";
 
 type Directory = BotSessionPage & { scope: string; active?: string; loading: boolean; moreLoading?: boolean; error?: string;
@@ -20,6 +20,11 @@ export function useBotSessions(project: string, user: string | undefined, bot?: 
   const [refresh, setRefresh] = useState(0);
   const reload = useCallback(() => setRefresh(value => value + 1), []);
   const generation = useRef({ scope, value: 0 });
+  const paging = useRef<AbortController>(undefined);
+  useEffect(() => () => {
+    paging.current?.abort();
+    paging.current = undefined;
+  }, [scope, ready]);
   const renamed = useRef<Promise<unknown>>(undefined);
   const current = directory.scope === scope ? directory : empty(scope);
   useEffect(() => {
@@ -30,7 +35,7 @@ export function useBotSessions(project: string, user: string | undefined, bot?: 
     if (!ready) return;
     const controller = new AbortController();
     const started = generation.current.value;
-    void botApi<BotSessionPage>(project, path, "GET", undefined, controller.signal,
+    const load = () => botApi<BotSessionPage>(project, path, "GET", undefined, controller.signal,
       { view: "conversations", ...(search && { search }) })
       .then(page => {
         if (controller.signal.aborted || started !== generation.current.value) return;
@@ -46,32 +51,42 @@ export function useBotSessions(project: string, user: string | undefined, bot?: 
         if (!controller.signal.aborted) setDirectory(previous => previous.scope === scope
           ? { ...previous, loading: false, error: error.message, active: previous.active ?? createClientId() } : previous);
       });
-    return () => controller.abort();
+    const delay = search ? setTimeout(load, 160) : undefined;
+    if (!search) void load();
+    return () => { clearTimeout(delay); controller.abort(); };
   }, [scope, ready, refresh, project, path, initialSession]);
   const select = (active: string) => setDirectory(previous => ({ ...(previous.scope === scope ? previous : empty(scope)), active }));
   const sessions: Session[] = current.sessions.map(item => ({
-    id: item.id, title: item.title, time: formatEventTime(item.updatedAt), projectId: project, branch: "", depth: 0,
+    id: item.id, title: item.title, time: new Date(item.updatedAt).toISOString(), projectId: project, branch: "", depth: 0,
   }));
   const loadMore = async () => {
-    if (!current.before || current.moreLoading) return;
+    if (!ready || !current.before || current.moreLoading || paging.current) return;
+    const controller = paging.current = new AbortController();
     const before = current.before;
     const started = generation.current.value;
     setDirectory(previous => previous.scope === scope ? { ...previous, moreLoading: true, error: undefined } : previous);
     try {
-      const page = await botApi<BotSessionPage>(project, path, "GET", undefined, undefined,
+      const page = await botApi<BotSessionPage>(project, path, "GET", undefined, controller.signal,
         { view: "conversations", before, ...(search && { search }) });
+      if (controller.signal.aborted) return;
       setDirectory(previous => {
-        if (previous.scope !== scope || previous.before !== before || started !== generation.current.value) return previous;
+        if (previous.scope !== scope || started !== generation.current.value) return previous;
+        if (previous.before !== before) return { ...previous, moreLoading:false };
         const known = new Set(previous.sessions.map(item => item.id));
         return { ...previous, moreLoading: false, before: page.before, sessions: [...previous.sessions, ...page.sessions.filter(item => !known.has(item.id))] };
       });
     } catch (error) {
+      if (controller.signal.aborted || started !== generation.current.value) return;
       setDirectory(previous => previous.scope === scope
-        ? { ...previous, moreLoading: false, error: error instanceof Error ? error.message : "无法读取会话列表" } : previous);
+        ? { ...previous, moreLoading: false, error: error instanceof Error ? error.message : currentInterfaceText()("botSessionsFailed") } : previous);
+    } finally {
+      if (paging.current === controller) paging.current = undefined;
     }
   };
   const syncEdit = (id: string, title?: string, notice?: string) => {
     if (generation.current.scope !== scope) return;
+    paging.current?.abort();
+    paging.current = undefined;
     generation.current.value++;
     setDirectory(previous => {
       if (previous.scope !== scope) return previous;
@@ -82,18 +97,26 @@ export function useBotSessions(project: string, user: string | undefined, bot?: 
     });
     reload();
   };
+  const mutate = async (id: string, title?: string) => {
+    if (!ready || !current.sessions.some(item => item.id === id)) throw Error("Missing conversation");
+    const url = `${target}/conversations/${encodeURIComponent(id)}`;
+    const result = title === undefined
+      ? await botApi<{ pending?: boolean }>(project, url, "DELETE")
+      : await botApi<{ pending?: boolean }>(project, url, "PATCH", { title });
+    if (generation.current.scope !== scope) return;
+    syncEdit(id, title, result?.pending ? currentInterfaceText()("botSessionCleanupPending") : undefined);
+    onEdit?.(id, title);
+  };
   const confirmDelete = async (id: string) => {
     if (!ready || current.deleting || current.deletingId !== id) return;
     setDirectory(previous => previous.scope === scope ? { ...previous, deleting: true, error: undefined } : previous);
     try {
-      const result = await botApi<{ pending?: boolean }>(project, `${target}/conversations/${id}`, "DELETE");
+      await mutate(id);
       if (generation.current.scope !== scope) return;
       setDirectory(previous => previous.scope === scope ? { ...previous, deleting: false, deletingId: undefined } : previous);
-      syncEdit(id, undefined, result.pending ? "已停止此会话的定时任务。作者主机收到请求后会清理会话。" : undefined);
-      onEdit?.(id);
     } catch (error) {
       setDirectory(previous => previous.scope === scope ? { ...previous, deleting: false,
-        error: error instanceof Error ? error.message : "无法删除会话" } : previous);
+        error: error instanceof Error ? error.message : currentInterfaceText()("botDeleteSessionFailed") } : previous);
     }
   };
   const rename = () => {
@@ -104,16 +127,14 @@ export function useBotSessions(project: string, user: string | undefined, bot?: 
       setDirectory(previous => previous.scope === scope ? { ...previous, rename: undefined } : previous);
       return;
     }
-    renamed.current = botApi(project, `${target}/conversations/${entry.id}`, "PATCH", { title }).then(() => {
+    renamed.current = mutate(entry.id, title).then(() => {
       if (generation.current.scope !== scope) return;
       setDirectory(previous => previous.scope === scope ? { ...previous, rename: undefined, error: undefined } : previous);
-      syncEdit(entry.id, title);
-      onEdit?.(entry.id, title);
     }).catch(error => {
       setDirectory(previous => previous.scope === scope ? { ...previous, rename: undefined, error: error.message } : previous);
     }).finally(() => { renamed.current = undefined; });
   };
-  return { sessions, active: current.active ?? initialSession, loading: current.loading && ready, error: current.error, notice: current.notice, select, syncEdit,
+  return { sessions, active: current.active ?? initialSession, loading: current.loading && ready, error: current.error, notice: current.notice, select, syncEdit, mutate,
     create: () => { const id = createClientId(); select(id); return id; }, refresh: reload,
     loadMore: current.before ? loadMore : undefined, moreLoading: current.moreLoading,
     editing: ready ? {

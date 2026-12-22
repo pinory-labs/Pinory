@@ -3,6 +3,13 @@ import type { ExtensionDataScope, ExtensionInstallationScope } from "./extension
 export const APP_WORKER_IDLE_MS = 5 * 60_000;
 
 export type ExtensionKind = "app" | "plugin";
+export type DependencyPreparation = {
+  phase: "approval" | "offline" | "online";
+  elapsedMs: number;
+  failure?: "approval" | "timeout" | "storage" | "download" | "install";
+  missingBytes?: number;
+  progress?: import("../../resources/extension-runtime/runtime-manager.mjs").PreparationProgress;
+};
 export type ProjectServiceStatus = {
   reconcileFailed: boolean;
   failures: Array<{ kind: ExtensionKind; extensionId: string; serviceId: string }>;

@@ -4,41 +4,48 @@ import {workspaceChatVisible} from '../app/workspace-view';
 import {clsx as cx} from 'clsx';
 import {workspaceRef} from './workspace-bindings';
 import {ConversationMessages,ComposerDraftInput,VoiceControls,ComposerToolStrip} from './workspace-components';
-import type {ReactNode} from 'react';
+import {useMemo,type ReactNode} from 'react';
+import type {ConversationActions} from '../app/conversation-view';
 import {CollaborationActivityProvider} from './CollaborationActivityProvider';
 import {BrandMark,useBrandName} from './BrandMark';
-import {WorkspaceTopBar,WorkspaceChatTransfer,WorkspaceChatStatistics,type WorkspaceTopBarProps} from './WorkspaceTopBar';
-import {WorkspaceThemeView,type ThemeViewRecord} from './WorkspaceThemeView';
+import {WorkspaceTopBar,type WorkspaceTopBarProps} from './WorkspaceTopBar';
 import {WorkspaceComposerLayout} from './WorkspaceComposerLayout';
-import type {WorkspaceViews} from '../../../resources/extension-runtime/workspace-theme-views';
+import {ComposerQueueButtons} from './ComposerToolStrip';
 import {useUiText} from '../app/interface-messages';
 
-export const WorkspaceChat=observer(function WorkspaceChat({v, covered = false, desktop, composed, views, onOpenReview, companionTabs}:{
-  v:WorkspaceView; views?:WorkspaceViews; covered?:boolean; desktop?:{sidebarOpen:boolean;toggleSidebar?:()=>void};
-  composed?:{showDirectory:()=>void;showInspector:()=>void;directoryVisible:boolean};
+export const WorkspaceChat=observer(function WorkspaceChat({v, covered = false, composed, onOpenReview, companionTabs}:{
+  v:WorkspaceView; covered?:boolean;
+  composed?:{showDirectory:()=>void;showInspector:()=>void;directoryVisible:boolean;customTools:boolean};
   onOpenReview:()=>void; companionTabs?:ReactNode;
 }) {
 const text=useUiText();
 const {combined:brandName}=useBrandName();
-const chatPanel=v.isExclusiveApp ? undefined : views?.panels.chat;
+const messageActions = useMemo<ConversationActions>(() => ({
+  onFile: v.openChatFile,
+  onImage: block => v.openMessageImage(block, v.activeProjectId, v.activeProject.path),
+  onReference: v.referenceMediaBlock,
+  onCopyCode: v.copyCodeBlock,
+  onCopy: v.copyMessage,
+  onEdit: v.editFromMessage,
+  onFork: v.forkFromMessage,
+  onExpandUser: v.toggleUserMessageExpansion,
+  onExpandProcess: v.toggleCompletedAssistantProcess,
+  onExpandProcessGroup: v.setAssistantProcessGroupExpanded,
+  onSpeech: v.toggleMessageSpeech,
+  onToggleTool: v.toggleToolActivity
+}), [v]);
 const bar:WorkspaceTopBarProps={
-  hasActiveApp:!desktop && !composed && v.hasWorkspaceContent,
-  isSidebarOpen:composed?.directoryVisible ?? desktop?.sidebarOpen ?? v.isSidebarOpen,
+  hasActiveApp:!!companionTabs || !composed && v.hasWorkspaceContent,
+  isSidebarOpen:composed?.directoryVisible ?? v.isSidebarOpen,
   isDarkMode:v.isDarkMode, activeTopPanel:v.activeTopPanel, isRightPanelVisible:v.isRightPanelVisible,
-  sidebarToggleTitle:text(composed?"projectAndConversations":desktop?(desktop.sidebarOpen?"hideConversations":"showConversations"):v.sidebarToggleLabelKey),
+  sidebarToggleTitle:text(composed?"projectAndConversations":v.sidebarToggleLabelKey),
   rightPanelToggleTitle:text(composed?"auxiliary":v.rightPanelToggleLabelKey),
   isBlankSession:v.isBlankSession, isMobileLayout:v.isMobileLayout, topbarStats:v.topbarStats, tokenBreakdownRows:v.tokenBreakdownRows,
-  onToggleSidebar:composed?.showDirectory ?? (desktop?desktop.toggleSidebar:v.toggleSidebar),
-  onToggleTopPanel:v.toggleTopPanel, onToggleRightPanel:composed?.showInspector ?? (desktop?undefined:v.toggleRightPanel),
+  onToggleSidebar:composed?.showDirectory ?? v.toggleSidebar,
+  onToggleTopPanel:v.toggleTopPanel, onToggleRightPanel:composed?.showInspector ?? v.toggleRightPanel,
   onExportSession:v.exportHtml,onImportSession:v.importSession,
   onTopPanelTriggerGroup:workspaceRef(v,"topPanelTriggerGroup"),onTokenDetails:workspaceRef(v,"tokenDetails"),
 };
-const commands:ThemeViewRecord[]=chatPanel ? [
-  ...(!bar.hasActiveApp && bar.onToggleSidebar?[{key:"directory",fields:{type:"directory",icon:"directory",name:text("projectAndConversations"),label:bar.sidebarToggleTitle,expanded:bar.isSidebarOpen},invoke:bar.onToggleSidebar}]:[]),
-  ...(!bar.hasActiveApp && bar.onToggleRightPanel?[{key:"inspector",fields:{type:"inspector",icon:"auxiliary",name:text("auxiliary"),label:bar.rightPanelToggleTitle,expanded:bar.isRightPanelVisible},invoke:bar.onToggleRightPanel}]:[]),
-  {key:"branches",fields:{type:"branches",icon:"branches",name:text("branches"),label:text("branches"),expanded:v.activeTopPanel==="branches"},invoke:()=>v.toggleTopPanel("branches")},
-  {key:"system",fields:{type:"system",icon:"system",name:text("systemPrompt"),label:text("systemPrompt"),expanded:v.activeTopPanel==="system"},invoke:()=>v.toggleTopPanel("system")},
-]:[];
 const details=<div className="chat-header-content">
 {(v.activeTopPanel) ? (<div ref={workspaceRef(v,"topPanelPopover")}
 className={cx("topbar-popover")}>{(v.activeTopPanel === 'branches') ? (<><label ><input type="checkbox"
@@ -81,7 +88,7 @@ className={cx({ active: line })} />))}
 </>)}
 </div>) : (null)}
 </div>;
-const history=<div ref={workspaceRef(v,"messageList")}className={cx("message-list",{ 'reading-history': v.showJumpToBottom })}><div ref={workspaceRef(v,"messageContent")}
+const history=<div data-conversation-part="conversation-history" ref={workspaceRef(v,"messageList")}className={cx("message-list",{ 'reading-history': v.showJumpToBottom })}><div ref={workspaceRef(v,"messageContent")}
 className={cx("message-list-content")}><ConversationMessages rows={v.conversationMessageViews}
 hasEarlier={v.hasEarlierConversationMessages}
 loadingEarlier={v.isLoadingEarlierMessages}
@@ -90,18 +97,7 @@ empty={v.visibleMessages.length === 0}
 loading={v.isLoadingMessages}
 blankSession={v.isBlankSessionStart}
 onEarlier={v.showEarlierConversationMessages}
-onFile={v.openChatFile}
-onImage={event => { v.openMessageImage(event, v.activeProjectId, v.activeProject.path); }}
-onReference={v.referenceMediaBlock}
-onCopyCode={v.copyCodeBlock}
-onCopy={v.copyMessage}
-onEdit={v.editFromMessage}
-onFork={v.forkFromMessage}
-onExpandUser={v.toggleUserMessageExpansion}
-onExpandProcess={v.toggleCompletedAssistantProcess}
-onExpandProcessGroup={v.setAssistantProcessGroupExpanded}
-onSpeech={v.toggleMessageSpeech}
-onToggleTool={v.toggleToolActivity} />
+actions={messageActions} />
 </div>
 </div>;
 const input=<div className={cx("composer-body")}><ComposerDraftInput attachments={v.attachments.map(attachment => ({...attachment, imageUrl:v.attachmentImageSrc(attachment)}))}
@@ -144,11 +140,14 @@ rx="1.5" />
 <span >{text(v.isStoppingGeneration ? "stopping" : "stop")}
 </span>
 </button>) : (<button type="submit"
-disabled={v.isSubmittingPrompt}
+disabled={v.isSubmittingPrompt || v.isUploadingAttachments}
 className={cx("send-button")}>{text(v.isSubmittingPrompt ? "preparing" : "send")}
 </button>)}
 </div>;
-const tools=<div className={cx("composer-footer")}><ComposerToolStrip isStreaming={v.isStreaming}
+const tools=composed?.customTools ? v.isStreaming && <div className="composer-footer">
+  <ComposerQueueButtons isUploadingAttachments={v.isUploadingAttachments} onSteer={v.sendSteer} onFollowUp={v.sendFollowUp}/>
+</div> : <div className={cx("composer-footer")}><ComposerToolStrip isStreaming={v.isStreaming}
+isUploadingAttachments={v.isUploadingAttachments}
 isCompacting={v.isCompacting}
 compressOldToolResults={v.compressOldToolResults}
 contextPruningTooltip={v.contextPruningTooltip}
@@ -170,7 +169,7 @@ onToggleContextPruning={v.toggleSessionContextPruning}
 onOpenReview={onOpenReview}
 onCompact={v.compactSession} />
 </div>;
-const composer=<div className={cx("composer-shell")}>{(v.showJumpToBottom) ? (<button type="button"
+const composer=<div className={cx("composer-shell")} data-conversation-part="conversation-composer">{(v.showJumpToBottom) ? (<button type="button"
 title={text("jumpToLatest")}
 aria-label={text("jumpToLatest")}
 onClick={() => { v.scrollMessagesToBottom('smooth'); }}
@@ -268,7 +267,7 @@ onDragLeave={event => { v.handleAttachmentDragLeave((event as unknown as DragEve
 onDrop={event => { event.preventDefault();void v.handleAttachmentDrop((event as unknown as DragEvent)); }}
 onSubmit={event => { event.preventDefault();v.submitPrompt(); }}
 className={cx("composer",{ expanded: v.isComposerExpanded, 'drag-active': v.isAttachmentDragActive })}>{(v.compactError || v.compactStatus) ? (<div role="status"
-className={cx("composer-compact-feedback",`compact-status-${v.compactError ? 'error' : v.compactStatusKind}`)}>{v.compactError || v.compactStatus}
+className={cx("composer-compact-feedback",`compact-status-${v.compactError ? 'error' : v.compactStatusKind}`)}>{v.compactError || (v.compactStatus && text(v.compactStatus.key, v.compactStatus.args))}
 </div>) : (null)}
 <input ref={workspaceRef(v,"fileInput")}
 type="file"
@@ -281,16 +280,16 @@ className={cx("composer-drop-target")}><strong >{text("dropAttachment")}
 <span >{text("attachmentDropHint")}
 </span>
 </div>) : (null)}
-<WorkspaceComposerLayout views={v.isExclusiveApp ? undefined : views} input={input} submit={submit} tools={tools}/>
+<WorkspaceComposerLayout input={input} submit={submit} tools={tools}/>
 </form>
 </div>;
 return (<CollaborationActivityProvider agentId={v.agentWorkspace.activeId} agents={v.agentWorkspace.agents} projectId={v.activeProjectId}
 sessionId={v.activeSessionId}
 agentRunning={v.isStreaming || v.isSubmittingPrompt}
 hasActivities={v.conversationMessageViews.some(row => row.items.some(item => item.kind === 'toolGroup' ? item.items.some(tool => tool.collaboration) : item.kind === 'processGroup' && item.entries.some(entry => entry.kind === 'toolGroup' && entry.items.some(tool => tool.collaboration))))}>
-<section className={cx("chat-panel",{ 'blank-session-start': v.isBlankSessionStart, 'app-chat-drawer': !desktop && !composed && v.hasWorkspaceContent && v.isAppDrawerMode })}
-data-themed-chat={Boolean(chatPanel)||undefined}
-style={{...({ display: !covered && (desktop || composed || workspaceChatVisible(v)) ? undefined : 'none' }),...({ '--composer-status-clearance': v.composerStatusClearance })}}>{(v.activeAppTab && v.isExclusiveApp) ? (<div className={cx("exclusive-agent-header")}><strong >{text("agentConversation")}
+<section data-chat-hidden={covered || undefined} className={cx("chat-panel",{ 'with-companion':!!companionTabs, 'blank-session-start': v.isBlankSessionStart, 'app-chat-drawer': !composed && v.hasWorkspaceContent && v.isAppDrawerMode })}
+style={{...({ display: !covered && (composed || workspaceChatVisible(v)) ? undefined : 'none' }),...({ '--composer-status-clearance': v.composerStatusClearance })}}>
+<div data-conversation-part="conversation-tools">{(v.activeAppTab && (v.isExclusiveApp || composed && v.isMobileAppImmersive)) ? (<div className={cx("exclusive-agent-header")}><strong >{text("agentConversation")}
 </strong>
 <button type="button"
 aria-label={text("closeConversation")}
@@ -298,10 +297,6 @@ onClick={() => { v.closeRightPanel(); }}
 className={cx("topbar-icon-button")}>{"×"}
 </button>
 </div>) : companionTabs}
-{views && chatPanel ? <WorkspaceThemeView views={views} panel={chatPanel} area="chat" onRoot={bar.onTopPanelTriggerGroup} model={{ sources:{commands}, slots:{
-  "chat-toolbar":<WorkspaceTopBar {...bar} onTopPanelTriggerGroup={()=>{}}/>,
-  "chat-transfer":<WorkspaceChatTransfer {...bar}/>, "chat-statistics":<WorkspaceChatStatistics {...bar}/>,
-  "chat-details":details, "chat-history":history, "chat-composer":composer,
-} }} /> : <><WorkspaceTopBar {...bar}/>{details}{history}{composer}</>}
+{!(composed && v.isMobileAppImmersive) && <WorkspaceTopBar {...bar}/>}{details}</div>{history}{composer}
 </section></CollaborationActivityProvider>);
 });

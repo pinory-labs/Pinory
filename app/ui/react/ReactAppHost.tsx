@@ -12,6 +12,8 @@ import { AppEventUnavailable, watchAppEventChannel } from "../app/app-events";
 import { getAppBackState, setAppBackState, browserCapabilities, setLaunchDialog, registerAppBack } from "../app/app-platform";
 import { createClientId } from "../app/client-id";
 import { AppFileDialog, type FileDialogRequest } from "./AppFileDialog";
+import { AppPreparationStatus, preparationFailureMessage } from "./AppPreparationStatus";
+import type { DependencyPreparation } from "../../shared/extension-runtime";
 import { MobileAppHostControls } from "./MobileAppHostControls";
 import { measureAppLayout } from "../../shared/app-layout";
 import { observeHostKeyboard, readHostKeyboardState } from "../app/keyboard-state";
@@ -20,8 +22,8 @@ import { createAppRuntimeLifecycle, type AppRuntimeLifecycleContext, type AppRun
 import { defaultAppCallTimeoutMs } from "../../../resources/extension-runtime/app-operation";
 import { createHostThemeContext, type HostThemeContext } from "../../../resources/extension-runtime/app-theme";
 import { WorkspaceAppAppearance } from "./workspace-appearance";
-import { currentInterfaceLanguage, useInterfaceLanguage } from "../app/interface-language";
-import { WorkspaceWindowAppControls } from "./WorkspaceDesktopWindow";
+import { extensionLanguage, useExtensionLanguage } from "../app/extension-language";
+import { WorkspaceWindowAppControls } from "./WorkspaceWindowAppControls";
 
 type ReactAppHostProps = {
   delivery?: import("./MobileAppHostControls").MobileAppHostControlsProps["delivery"];
@@ -106,7 +108,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
   const latest = useRef(props);
   const appTheme = useRef<{ key: string; context: HostThemeContext } | null>(null);
   const appearance = useContext(WorkspaceAppAppearance);
-  const interfaceLanguage = useInterfaceLanguage();
+  const interfaceLanguage = useExtensionLanguage("app", initialConnection.definition.packageId, initialConnection.definition.languages);
   const windowControls = useContext(WorkspaceWindowAppControls);
   const currentAppearance = useRef(appearance);
   currentAppearance.current = appearance;
@@ -114,7 +116,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
   const callbacks = useRef({ onReady, onCompose, onInvalidated, onDetails, onOpenTarget });
   const [status, setStatus] = useState<"starting" | "running" | "reconnecting" | "failed">("starting");
   const [dataLoading, setDataLoading] = useState(false);
-  const [dependencyPhase, setDependencyPhase] = useState<"approval" | "offline" | "online">();
+  const [preparation, setPreparation] = useState<DependencyPreparation>();
   const [error, setError] = useState("");
   const [interfaceError, setInterfaceError] = useState("");
   const [blockedDialog, setBlockedDialog] = useState<"prompt" | "confirm" | "alert">();
@@ -212,7 +214,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
     return {
       ...(wantsTheme ? currentAppearance.current ?? appTheme.current?.context : {}),
       platform: p.platform === "mobile" ? "mobile" as const : "desktop" as const,
-      displayMode, availableDisplayModes, locale: currentInterfaceLanguage(),
+      displayMode, availableDisplayModes, locale: extensionLanguage("app", connection.current.definition.packageId, connection.current.definition.languages),
       safeAreaInsets: context.viewport?.safeArea,
       pinory: JSON.parse(JSON.stringify({
         project: { id: p.projectId, path: p.projectPath }, packageId: connection.current.definition.packageId,
@@ -523,7 +525,10 @@ export function ReactAppHost(props: ReactAppHostProps) {
     };
 
     const notify = async (event: AppHostEvent) => {
-      if (event.type === "dependency-preparation") { setDependencyPhase(event.phase); return; }
+      if (event.type === "dependency-preparation") {
+        setPreparation(event.preparation);
+        return;
+      }
       if (!bridge.current) return;
       if (event.type === "invalidated") {
         if (!latest.current.transition) void recoverAppConnection(currentInterfaceText()("reconnectingApp"));
@@ -561,7 +566,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
       while (!signal.aborted && !invalidated && !expectedInvalidation && !startupFailed) {
         const stream = new AbortController();
         eventStream.current = stream;
-        setDependencyPhase(undefined);
+        let receivedPreparation = false;
         const streamToken = connection.current.token;
         let connectedAt: number | undefined;
         try {
@@ -569,6 +574,8 @@ export function ReactAppHost(props: ReactAppHostProps) {
             token: connection.current.token,
             signal: AbortSignal.any([signal, stream.signal]),
             connected: async connectedSignal => {
+              // The host replays the current preparation before the ready frame.
+              if (!receivedPreparation) setPreparation(undefined);
               await uiReady;
               if (startupFailed || connectedSignal.aborted) return;
               await publishTools(connectedSignal);
@@ -583,6 +590,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
               setError("");
             },
             event: event => {
+              if (event.type === "dependency-preparation") receivedPreparation = true;
               if (event.type === "invalidated" && latest.current.transition) expectedInvalidation = true;
               void notify(event).catch(caught => setError(caught instanceof Error ? caught.message : String(caught)));
             },
@@ -914,9 +922,13 @@ export function ReactAppHost(props: ReactAppHostProps) {
   }, [projectId, initialConnection.instanceId]);
 
   return (
-    <section ref={hostSurface} className={`app-host${dark ? " dark" : ""}${showMobileControls ? " mobile-app-immersive" : ""}`} style={{ width: "100%", height: "100%" }} aria-busy={Boolean(transition) || dataLoading || status === "starting" || status === "reconnecting"}>
+    <section ref={hostSurface} className={`app-host${dark ? " dark" : ""}${showMobileControls ? " mobile-app-immersive" : ""}`} style={{ width: "100%", height: "100%" }} aria-busy={Boolean(transition || !preparation?.failure && (preparation || dataLoading || status === "starting" || status === "reconnecting"))}>
       {transition ? <span className="app-host-status" role="status">{transition === "reload" ? text("reloadingApp") : text("refreshingAppView")}</span>
-        : dependencyPhase && status !== "failed" && !error && !interfaceError && !props.operationError ? <span className="app-host-status" role="status">{text(dependencyPhase === "approval" ? "dependencyApproval" : dependencyPhase === "offline" ? "dependencyOffline" : "dependencyOnline")}</span>
+        : preparation?.failure && !invalidated ? <span className="app-host-error app-preparation-error" role="alert">
+          {preparationFailureMessage(text, preparation.failure, preparation)}
+          {(props.onRefresh || props.onReload) && <button type="button" onClick={props.onRefresh ?? props.onReload}>{text("retryAction")}</button>}
+        </span>
+        : preparation && status !== "failed" && !invalidated && !props.operationError ? <AppPreparationStatus preparation={preparation} />
         : status === "starting" ? <span className="app-host-status" role="status">{text("loadingApp")}</span>
         : status === "reconnecting" ? <span className="app-host-status" role="status">{text("reconnectingApp")}</span>
         : dataLoading && status !== "failed" && !error && !interfaceError && !props.operationError ? <span className="app-host-status" role="status">{text("loadingAppData")}</span>

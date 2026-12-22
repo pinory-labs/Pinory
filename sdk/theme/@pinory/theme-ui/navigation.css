@@ -1,0 +1,71 @@
+@import "./components.css" layer(pinory-components);
+@import "./agent-navigation.css" layer(pinory-components);
+
+/* Use the theme's palette in a standalone frame. The host supplies its own tokens. */
+@layer pinory-components {
+  :where(.sidebar, .sessions-section, .apps-section, .agent-navigation, .app-workspace-tabs, .right-panel-tabs, .chat-topbar, .topbar-token-details) {
+    --ui-safe-bottom: 0px;
+    --ui-text: var(--text, #1f2937);
+    --ui-text-muted: var(--textMuted, #64748b);
+    --ui-surface: var(--surface);
+    --ui-surface-soft: var(--surfaceSoft, var(--surface, #fff));
+    --ui-hover: var(--hover, #e9eef4);
+    --ui-border: var(--border, #dfe5ee);
+    --ui-accent: var(--accent, #2563eb);
+    --ui-accent-strong: var(--accentText, #1d4ed8);
+    --ui-accent-text: var(--accentText, #1d4ed8);
+    --ui-accent-soft: var(--accentSoft, #e8f0ff);
+    --ui-sidebar-text: var(--text, #1f2937);
+    --ui-sidebar-text-muted: var(--textMuted, #64748b);
+    --ui-sidebar-surface: var(--surface, #fff);
+    --ui-sidebar-hover: var(--hover, #e9eef4);
+    --ui-sidebar-active: var(--accentSoft, #e8f0ff);
+    --ui-sidebar-active-text: var(--accentText, #1d4ed8);
+    min-width: 0;
+    color: var(--text, #1f2937);
+  }
+  :where(.sidebar, .sessions-section, .apps-section, .agent-navigation, .app-workspace-tabs, .right-panel-tabs, .chat-topbar) :where(button) {
+    border: 0; background: transparent; padding: 0; cursor: pointer; color: inherit; font: inherit;
+  }
+  .sidebar, .chat-topbar, .app-workspace-tabs, .right-panel-tabs .right-panel-tabs-close, .topbar-token-breakdown {
+    background: var(--surface, #fff); box-shadow: none;
+  }
+  .session-item, .session-item strong, .brand-button, .app-list-item, .right-panel-tabs button { color: var(--text); }
+  .app-list-caption, .apps-count, .apps-empty, .agent-circle-copy > span { color: var(--textMuted, #64748b); }
+  .topbar-text-button:hover, .topbar-text-button.active { color: var(--text, #1f2937); background: var(--hover, #e9eef4); }
+  .session-item:hover, .right-panel-tabs button:hover, .new-button, .refresh-button, .sidebar-close-button { background: var(--hover); }
+  .session-item.active, .right-panel-tab.active .right-panel-tab-select { background: var(--accentSoft); color: var(--accentText); }
+  .refresh-button, .sidebar-close-button, .topbar-icon-button, .session-icon-action { align-items: center; justify-content: center; }
+  .sidebar-top:has(.sidebar-close-button) { grid-template-columns: minmax(0,1fr) auto auto auto; }
+  .sidebar-backdrop { position:absolute; inset:0; border:0; background:#0003; }
+}
+
+/* Only the installed toolbar owns the SDK's bottom inset. */
+html:has(.workbench-toolbar[data-standalone]) { bottom:0 !important; }
+.workbench-toolbar,.workbench-toolbar #pins { display:flex; align-items:center; min-width:0; }
+.workbench-toolbar { flex:none; gap:4px; padding:2px 8px; border-top:1px solid var(--border); background:var(--surface); }
+.workbench-toolbar #pins { flex:1; gap:6px; overflow:auto hidden; scrollbar-width:none; overscroll-behavior-x:contain; touch-action:pan-x; }
+.workbench-toolbar button { display:grid; place-items:center; flex:none; gap:2px; width:52px; height:52px; padding:3px;
+  border:0; border-radius:8px; font:inherit; cursor:pointer; background:transparent; color:var(--textMuted); }
+.workbench-toolbar button:hover { background:var(--hover); }
+.workbench-toolbar button:is([aria-pressed=true],[aria-expanded=true]) { color:var(--accentText); background:var(--accentSoft); }
+.workbench-toolbar :is(img,svg) { width:24px; height:24px; object-fit:contain; stroke-width:1.75; }
+.workbench-toolbar span { overflow:hidden; max-width:100%; min-width:0; white-space:nowrap; text-overflow:ellipsis; font-size:11px; }
+.workbench-toolbar[data-standalone] {
+  align-items:flex-end; gap:5px; padding:5px 8px min(15px,var(--pinory-safe-bottom)); border:0;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Microsoft YaHei",sans-serif;
+}
+.workbench-toolbar[data-standalone] #pins { min-height:55px; margin-inline:1px; }
+.workbench-toolbar[data-standalone] button {
+  display:flex; flex-direction:column; align-items:center; justify-content:center; border-radius:10px; line-height:15px;
+}
+.workbench-toolbar[data-standalone] svg { stroke-width:2; }
+.workbench-toolbar[data-standalone] #pins button { height:55px; }
+.workbench-toolbar[data-standalone] #pins img { width:32px; height:32px; }
+.drawer-backdrop { position:absolute; inset:0; }
+.drawer { position:absolute; inset-block:0; width:min(342px,calc(100% - 42px)); }
+.drawer-left { inset-inline-start:0; box-shadow:6px 0 24px #14122330; }
+.drawer-right { inset-inline-end:0; box-shadow:-6px 0 24px #14122330; }
+@media (max-width:374px) {
+  .workbench-toolbar:not([data-standalone]) { gap:2px; padding-inline:4px; }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "@pinory/theme-ui",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": ["*.css"],
+  "files": [
+    "index.jsx",
+    "AppsLauncher.tsx",
+    "AgentNavigation.tsx",
+    "ChatToolbar.tsx",
+    "components.css",
+    "agent-navigation-layout.ts",
+    "agent-navigation.css",
+    "observe-layout.ts",
+    "ConversationList.tsx",
+    "WorkspaceSidebar.tsx",
+    "WorkspaceTabs.tsx",
+    "PanelTabs.tsx",
+    "react.jsx",
+    "navigation.jsx",
+    "navigation.css"
+  ],
+  "exports": {
+    ".": "./index.jsx",
+    "./style.css": "./navigation.css"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "lucide-react": "^1.0.0"
+  }
+}

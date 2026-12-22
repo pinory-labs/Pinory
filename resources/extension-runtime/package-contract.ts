@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { valid, gte } from 'semver';
-import { parseWorkspaceTheme, type WorkspaceTheme } from './workspace-theme.ts';
+import { assertCustomWorkspaceThemeId, parseWorkspaceTheme, type WorkspaceTheme } from './workspace-theme.ts';
+import type { ThemeLocaleFiles } from './workspace-theme-text.ts';
 import { WorkspaceThemeValidationError } from './workspace-theme-validation.ts';
+import { assertManifestToolInputs } from './tool-input-contract.ts';
 
 export const packageKinds = ['app', 'plugin', 'skill', 'theme'] as const;
 export type PackageKind = (typeof packageKinds)[number];
@@ -95,8 +97,9 @@ export const distributionManifest = z.object({ schemaVersion: z.literal(2), id: 
 }).strict().refine(value => value.entry === packageEntries[value.kind], '发布入口必须是该类扩展的运行清单');
 export type DistributionManifest = z.infer<typeof distributionManifest>;
 
-export function validateThemeDistributionEntry(manifest: DistributionManifest, content: string): WorkspaceTheme {
-  const theme = parseWorkspaceTheme(content);
+export function validateThemeDistributionEntry(manifest: DistributionManifest, content: string, locales?: ThemeLocaleFiles): WorkspaceTheme {
+  const theme = parseWorkspaceTheme(content, locales);
+  assertCustomWorkspaceThemeId(theme.id);
   if (theme.id !== manifest.extensionId) throw new WorkspaceThemeValidationError('theme.json.id 与发布清单的扩展标识不一致');
   return theme;
 }
@@ -116,6 +119,7 @@ export function validateDistributionEntry(manifest: DistributionManifest, conten
   }
   const runtime = z.object({ id: z.string(), version: z.string() }).passthrough().parse(JSON.parse(content));
   if (runtime.id !== manifest.extensionId || runtime.version !== manifest.version) throw new Error('扩展运行身份或版本与发布声明不一致');
+  assertManifestToolInputs(runtime);
 }
 
 export function safeArchivePath(name: string): boolean {

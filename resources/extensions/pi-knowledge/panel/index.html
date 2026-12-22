@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -156,18 +156,18 @@
     <section class="summary">
       <span class="metric">
         <strong id="documentCount">0</strong>
-        <span data-text="documents">文档</span>
+        <span data-text="documents"></span>
       </span>
       <span class="metric">
         <strong id="chunkCount">0</strong>
-        <span data-text="chunks">片段</span>
+        <span data-text="chunks"></span>
       </span>
       <span class="metric">
-        <strong id="indexedState">未索引</strong>
+        <strong id="indexedState" data-text="unindexed"></strong>
         <span id="indexedAt">-</span>
       </span>
       <span class="metric">
-        <strong id="embeddingMode">本地哈希</strong>
+        <strong id="embeddingMode" data-text="localHash"></strong>
         <span id="embeddingModel">-</span>
       </span>
     </section>
@@ -175,48 +175,15 @@
     <code id="sourcePath">-</code>
 
     <section class="row">
-      <button id="refresh" type="button" data-text="refresh">刷新状态</button>
-      <button id="index" type="button" class="primary" data-text="update">更新索引</button>
-      <button id="rebuild" type="button" data-text="rebuild">重建索引</button>
+      <button id="refresh" type="button" data-text="refresh"></button>
+      <button id="index" type="button" class="primary" data-text="update"></button>
+      <button id="rebuild" type="button" data-text="rebuild"></button>
       <span id="message" class="message"></span>
     </section>
   </main>
 
-  <script>
-    const messages = {
-      documents: ["文档", "Documents"],
-      chunks: ["片段", "Chunks"],
-      unindexed: ["未索引", "Not indexed"],
-      indexed: ["已索引", "Indexed"],
-      localHash: ["本地哈希", "Local hash"],
-      embedding: ["Embedding 模型", "Embedding model"],
-      noneSelected: ["未选择", "None selected"],
-      noSetup: ["零配置", "No setup required"],
-      refresh: ["刷新状态", "Refresh status"],
-      update: ["更新索引", "Update index"],
-      rebuild: ["重建索引", "Rebuild index"],
-    };
-    let locale = "zh-CN";
-    function text(key, args = {}) {
-      return (messages[key]?.[locale === "en" ? 1 : 0] ?? "").replace(/\{(\w+)\}/g, (_, name) => String(args[name] ?? ""));
-    }
-    function applyLocale() {
-      document.documentElement.lang = locale;
-      for (const element of document.querySelectorAll("[data-text]")) element.textContent = text(element.dataset.text);
-      for (const name of ["aria-label", "title", "placeholder", "alt"]) {
-        for (const element of document.querySelectorAll(`[data-text-${name}]`)) {
-          element.setAttribute(name, text(element.getAttribute(`data-text-${name}`)));
-        }
-      }
-    }
-    addEventListener("message", event => {
-      if (event.source !== parent || event.origin !== location.origin || event.data?.type !== "pinory:panel-locale") return;
-      const next = event.data.locale === "en" ? "en" : "zh-CN";
-      if (next === locale) return;
-      locale = next;
-      applyLocale();
-      updateLocalizedView();
-    });
+  <script type="module">
+    const { text, language } = bindPanelLocale(catalogs, updateLocalizedView);
     function updateLocalizedView() {
       if (displayedData) render(displayedData);
       else { indexedState.textContent = text("unindexed"); embeddingMode.textContent = text("localHash"); }
@@ -292,7 +259,7 @@
       documentCount.textContent = formatCount(knowledge.documentCount);
       chunkCount.textContent = formatCount(knowledge.chunkCount);
       indexedState.textContent = knowledge.indexed ? text("indexed") : text("unindexed");
-      indexedAt.textContent = knowledge.indexedAt ? new Date(knowledge.indexedAt).toLocaleString(locale) : "-";
+      indexedAt.textContent = knowledge.indexedAt ? new Date(knowledge.indexedAt).toLocaleString(language()) : "-";
       embeddingMode.textContent = knowledge.embeddingMode === "model" ? text("embedding") : text("localHash");
       embeddingModel.textContent = knowledge.embeddingMode === "model" ? (knowledge.embeddingModel || text("noneSelected")) : text("noSetup");
       sourcePath.textContent = knowledge.sourceDir || "-";
@@ -320,7 +287,7 @@
     }
 
     function formatCount(value) {
-      return Number(value || 0).toLocaleString(locale);
+      return Number(value || 0).toLocaleString(language());
     }
   </script>
 </body>

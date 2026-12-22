@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentNavigationLayout } from "./agent-navigation-layout.ts";
+import { agentNavigationLayout } from "../../../sdk/theme/@pinory/theme-ui/agent-navigation-layout.ts";
 test("Accordion preserves order and bounds rendered work for large projects", () => {
   for (const count of [1, 2, 8, 50, 1000]) for (const selected of [0, Math.floor(count / 2), count - 1]) {
     const layout = agentNavigationLayout(170, count, selected);

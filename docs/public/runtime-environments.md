@@ -2,9 +2,13 @@
 
 **English** · [简体中文](runtime-environments.zh-CN.md)
 
-Use the managed `runtime/` for interpreters and toolchains. Install dependencies in the project's assigned `.pi/dependencies` area or its dedicated volume, separate from package code and business data. Each project prepares its own environment, even for a global installation. Apps, plugins and skills use the same policy.
+Use the managed `runtime/` for interpreters and toolchains. Install dependencies in the project's assigned `.pi/dependencies` area, separate from package code and business data. Each project prepares its own environment, even for a global installation. Apps, plugins and skills use the same policy.
+
+Native installations and isolated projects on Linux filesystems with reliable package permissions use directories. On Windows, macOS, and incompatible shared filesystems, the isolated runner builds Linux dependencies in temporary disk space and publishes `.pi/dependencies/<identity>/linux.squashfs` in the project. Workers and authorized Bots read it on demand. Removing the container does not remove the image. Clearing the project dependencies makes the next use prepare them again.
 
 ### Download sources
+
+The default sources include PyPI and Tsinghua TUNA for Python packages, and the npm registry, Yarn and Huawei Cloud for npm packages. Node.js distributions also have Tsinghua and USTC mirrors, and Rust has a USTC mirror. The Python interpreter uses its own distribution source, not PyPI. Mirror selection never relaxes checksum checks.
 
 On an independent host open **Settings → Account → Download sources** from a native project. Linking a personal account does not change ownership. On a managed host the administrator edits the host's settings in the account system. The host keeps its last confirmed configuration while disconnected. Before the first sync, or when the account system has no override for this host, runtime and package downloads use the built-in sources. A new binding never inherits another host’s overrides.
 
@@ -29,7 +33,7 @@ The built-in catalog covers Node.js, Python, Go, .NET Runtime, ASP.NET Core Runt
 
 Browser programs are also in the catalog: `browsers/chromium`, `browsers/fingerprint-chromium` (the build supported by the App), and `browsers/obscura`. In an isolated project on Windows, the project Agent can request `{"action":"install","component":"browsers/obscura","version":"0.2.9"}`. The host targets Linux, not Windows. Use a `ready` result immediately; otherwise query `{"action":"status","jobId":"<returned id>"}`. Installation does not switch accounts, restart sessions, or give the browser App write access.
 
-During a browser download, job status includes `progress.received` in bytes and `progress.total` when the upstream reports the size. A completed download is not a ready installation: wait for `ready` after verification and extraction.
+For browser, Node.js, Python, Go and .NET archive downloads, job status includes `progress.received` in bytes and `progress.total` when the upstream reports the size. A completed download is not a ready installation: wait for `ready` after verification and extraction.
 
 ```json
 {
@@ -82,6 +86,14 @@ For a managed stdio MCP server, declare its command, arguments and environment. 
 Provide lockfiles for private dependencies. Select the actual runner's platform, architecture and ABI, including transitive dependencies. Ship prebuilt binaries for other toolchains. See [light packages and offline delivery](marketplace-offline-dependencies.md).
 
 Ready dependencies are reused first. Pinory verifies supplied archives, then fetches missing ones when authorized. Wrong hashes stop installation. Installers clean up their temporary files. Bots can only reuse prepared dependencies.
+
+Switching from isolated Linux to native Windows requires Windows dependencies. The App shows the current step, elapsed time and download size. Package progress counts verified packages out of the missing packages. Installation and checks follow the download. If a checksum differs, the author should verify and regenerate the lock for the target platform and Python version.
+
+Once authorized, preparation can finish in the background while Pinory stays running. Close the App and reopen it to see the same job or reuse the ready environment. Closing the last view does not start the business backend for a cancelled request. Check workspace activity for background failures.
+
+If installation fails, reconnecting the open App does not restart the download. Resolve the reported problem, then choose **Retry** or reopen the App. Pinory estimates the space needed to unpack verified Python wheels. When space is tight it installs in batches, deleting only temporary downloads from completed batches. The environment is ready only after the final dependency check passes.
+
+Failed installs remove temporary downloads and roll back to the last ready dependencies. After a crash, Pinory checks native project dependencies at startup and on the next install. An interrupted batch may need downloading again. Incomplete images are removed on restart; shared runtime staging is reclaimed on retrying that target. Uninstalling removes private dependencies no other installation uses, not shared runtimes or your work. Clearing installed dependencies does not require a running container engine.
 
 Keep heavy initialization out of top-level module code. Prepare the actual backend or tool at first use; a static page should not have to wait for unrelated MCP discovery. Release the process through the host when its owner stops. A cached runtime or warmed connection is reusable only when its identity, package and permission boundary still match.
 

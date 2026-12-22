@@ -97,13 +97,13 @@ export async function removeManagedResource(options: {
   projectDir: string; kind: ManagedResourceKind; scope: ManagedResourceScope;
   resourceId: string; targetPath: string; dataPaths: string[]; validate: () => void;
   reserveRemoval?: () => () => void;
-  cleanup?: () => Promise<void>;
+  beforeCommit?: () => Promise<void>;
 }): Promise<PluginTransactionResult> {
   const lifecycleOptions: ExtensionMutation = { projectDir: options.projectDir, scope: options.scope,
     extensionId: options.resourceId, extensionKind: options.kind === "app" ? "app" : "plugin", extensionPath: options.targetPath };
   const lifecycle = options.kind === "skill" ? undefined : requireCoordinator();
   const remove = () => removePathTransaction({ targetPath: options.targetPath, additionalPaths: options.dataPaths, validate: options.validate,
-      reserveRemoval: options.reserveRemoval, cleanup: options.cleanup,
+      reserveRemoval: options.reserveRemoval, beforeCommit: options.beforeCommit,
       stopResources: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,
       refresh: lifecycle ? async () => { await lifecycle.refresh(lifecycleOptions); } : undefined,
       stopBeforeRollback: lifecycle ? () => lifecycle.stop(lifecycleOptions) : undefined,

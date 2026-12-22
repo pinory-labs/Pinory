@@ -4,6 +4,7 @@ import { join, relative, isAbsolute } from "node:path";
 import type { AppDeclaration, AppManifest } from "../../shared/apps.ts";
 import { isAppIconName } from "../../shared/app-icons.ts";
 import { parseAppRuntimeDeclaration, UnsupportedAppRuntime } from "../../../resources/extension-runtime/app-runtime-contract.ts";
+import { assertManifestToolInputs } from "../../../resources/extension-runtime/tool-input-contract.ts";
 import { readConfigHints, readConfigPanel } from "../extension-settings.ts";
 import { parseExtensionManifest } from "../plugin-manifest.ts";
 import { installedIdentity } from "../installation-identity.ts";
@@ -93,12 +94,13 @@ export function readAppDeclarations(value: unknown): AppManifest["apps"] {
   });
 }
 
-export function readAppManifest(directory: string): AppManifest {
+export function readAppManifest(directory: string, options: { preflight?: boolean } = {}): AppManifest {
   const file = join(directory, "app.json");
   const stat = lstatSync(file);
   if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 2 * 1024 * 1024) throw new Error("Invalid app.json");
   const raw = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid App manifest");
+  if (options.preflight) assertManifestToolInputs(raw);
   const id = installedIdentity(directory, "app", appSegment(raw.id));
   if (raw.dataScopes !== undefined && (!Array.isArray(raw.dataScopes) || raw.dataScopes.some((scope: unknown) => !["project", "global", "system"].includes(String(scope))))) throw new Error("Invalid App package dataScopes");
   const dataScopes = normalizeExtensionDataScopes(raw.dataScopes);

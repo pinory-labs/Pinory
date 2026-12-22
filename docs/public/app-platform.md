@@ -19,6 +19,8 @@ Choose the interface by **where the code runs**. The page runs in an iframe and 
 
 ## Layout and mobile safe areas
 
+With `presentation.mobile: "mobile-immersive"`, the app opens without workspace navigation on phones, both in a browser and in the installed Web App. Set `presentation.layout` to `immersive` to paint to the screen edges, and use the viewport measurements to keep controls clear of cutouts and the host menu. Choose **Return to workspace** in that menu to bring back navigation without restarting the app. An exclusive app keeps its dedicated view.
+
 Declare the intended mobile presentation and layout in the manifest. With `presentation.layout: "safe"`, size the content to the space the host gives it. Do not reserve the same navigation or gesture inset twice. An edge-to-edge layout must put interactive elements inside the safe bounds. Read the current host context again on layout and theme changes without recreating the whole editor.
 
 ```css

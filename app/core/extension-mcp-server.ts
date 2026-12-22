@@ -1,5 +1,4 @@
-import type { ExtensionResource } from "./extension-discovery.ts";
-import { findExtensionResource } from "./extension-index.ts";
+import { findExtensionResource, type IndexedResource } from "./extension-index.ts";
 import { agentDir } from "./paths.ts";
 import { resolveExtensionRuntimeEntry } from "./extension-assets.ts";
 import { fetchExtensionModule, prepareExtensionModuleRuntime, type ModuleOperation } from "./extension-module-host.ts";
@@ -13,7 +12,7 @@ import type { UiMcpServerConfig } from "./types.ts";
 export function extensionMcpFetch(config: UiMcpServerConfig, execution: McpExecutionOptions): typeof fetch & { prepare: () => Promise<void> } {
   const projectDir = execution.projectDir!;
   const kind = execution.extensionKind ?? "plugin";
-  const withContext = async <T>(signal: AbortSignal | undefined, run: (operation: ModuleOperation, resource: ExtensionResource, declared: UiMcpServerConfig) => Promise<T>): Promise<T> => {
+  const withContext = async <T>(signal: AbortSignal | undefined, run: (operation: ModuleOperation, resource: IndexedResource, declared: UiMcpServerConfig) => Promise<T>): Promise<T> => {
     const resource = execution.extensionId ? findExtensionResource({ cwd: projectDir, agentDir, kind, id: execution.extensionId }) : undefined;
     if (!resource || resource.error) throw new Error("MCP extension unavailable");
     const declared = Object.values(resource.manifest.mcp?.servers ?? {}).find(item => config.adapter
@@ -40,7 +39,7 @@ export function extensionMcpFetch(config: UiMcpServerConfig, execution: McpExecu
     return withContext(request.signal, async (operation, resource, declared) => {
       if (declared.adapter) {
         const { fetchBusinessMcpAdapter } = await import("./extension-mcp-adapter.ts");
-        return fetchBusinessMcpAdapter({ request, adapter: declared.adapter, resource, projectDir, kind });
+        return fetchBusinessMcpAdapter({ request, adapter: declared.adapter, resource, projectDir });
       }
       return fetchExtensionModule(operation, request);
     });

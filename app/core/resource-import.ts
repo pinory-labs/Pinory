@@ -7,6 +7,7 @@ import { readAppManifest } from "./apps/manifest.ts";
 import { readPluginManifest } from "./plugin-manifest.ts";
 import { installedVersionError, installedRequirements, requireExecutionRequirements } from "./platform/execution.ts";
 import { UnsupportedAppRuntime } from "../../resources/extension-runtime/app-runtime-contract.ts";
+import { assertManifestToolInputs, ToolInputError } from "../../resources/extension-runtime/tool-input-contract.ts";
 import { extensionDataScopeError } from "./extension-installations.ts";
 import { isValidExtensionIdentity } from "../../resources/extension-runtime/extension-data.ts";
 import { pathInside } from "./security/resources.ts";
@@ -79,6 +80,14 @@ const scriptPluginExtensions = new Set([".js", ".ts"]);
 
 export class ResourceImportValidationError extends Error {}
 
+function checkImportTools(raw: Record<string, unknown>) {
+  try { assertManifestToolInputs(raw); }
+  catch (error) {
+    if (error instanceof ToolInputError) throw new ResourceImportValidationError(error.message, { cause: error });
+    throw error;
+  }
+}
+
 export function previewResourceImport(options: ResourceImportOptions): ResourceImportPreview {
   assertResourceScopeAllowed(options.projectDir, options.scope, "资源导入");
   const source = options.sourcePath.trim();
@@ -99,8 +108,8 @@ export function previewResourceImport(options: ResourceImportOptions): ResourceI
   if (options.kind === "app") {
     if (!sourceStat.isDirectory()) throw new ResourceImportValidationError("应用来源必须是包含 app.json 的目录");
     let manifest: ReturnType<typeof readAppManifest>;
-    try { manifest = readAppManifest(sourcePath); }
-    catch (error) { throw new ResourceImportValidationError(error instanceof UnsupportedAppRuntime ? error.message : "无法读取应用清单，请检查 app.json 和清单中声明的路径。", { cause: error }); }
+    try { manifest = readAppManifest(sourcePath, { preflight: true }); }
+    catch (error) { throw new ResourceImportValidationError(error instanceof UnsupportedAppRuntime || error instanceof ToolInputError ? error.message : "无法读取应用清单，请检查 app.json 和清单中声明的路径。", { cause: error }); }
     const dataError = extensionDataScopeError(manifest.dataScopes, options.scope);
     if (dataError) throw new ResourceImportValidationError(dataError);
     if (options.scope === "project" && manifest.apps.some(app => app.instanceScope === "global")) throw new ResourceImportValidationError("项目安装的应用不能使用全局实例数据");
@@ -164,8 +173,10 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
       if (preview.kind === "plugin" && preview.manifestFormat === "openclaw") {
         writeMigratedPluginManifest(stagePath, preview.sourcePath);
       }
-      if (preview.manifestFormat === "app" || preview.manifestFormat === "plugin") {
-        prepareDisplayCatalog(stagePath, JSON.parse(readFileSync(join(stagePath, `${preview.kind}.json`), "utf8").replace(/^\uFEFF/, "")));
+      if (preview.kind === "app" || preview.kind === "plugin" && preview.sourceType === "directory") {
+        const staged = readJsonObject(join(stagePath, `${preview.kind}.json`));
+        checkImportTools(staged);
+        if (preview.manifestFormat !== "openclaw") prepareDisplayCatalog(stagePath, staged);
       }
       // Installed package code is mounted read-only into isolated Workers. A
       // user-provided package can arrive with a private 0700 umask (common on
@@ -183,7 +194,6 @@ export async function applyResourceImport(options: ResourceImportApplyOptions): 
         const dataError = extensionDataScopeError(manifest.dataScopes, preview.scope);
         if (dataError) throw new Error(dataError);
       }
-      if (preview.kind === "plugin" && preview.sourceType === "directory") readPluginManifestInfo(stagePath);
       if (preview.kind === "skill" && !existsSync(join(stagePath, "SKILL.md"))) throw new Error("Staged Skill is missing SKILL.md");
       if (preview.kind === "skill") {
         const requirements = installedRequirements(stagePath);
@@ -271,6 +281,7 @@ function previewPluginImport(
   }
 
   const manifest = readPluginManifestInfo(sourcePath);
+  checkImportTools(manifest.raw);
   const declaredId = sanitizePathSegment(manifest.id);
   const id = importIdentity("plugin", declaredId, origin);
   const targetPath = assertTargetPath(join(extensionRoot, id), extensionRoot);

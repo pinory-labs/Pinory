@@ -1,3 +1,4 @@
+import { currentInterfaceText } from "./interface-messages.ts";
 import type { AuthStatus } from "../../shared/identity";
 export type { AuthStatus } from "../../shared/identity";
 
@@ -31,7 +32,7 @@ export async function readAuthStatus(options: { timeoutMs?: number; onRetry?: ()
         || typeof status.initialized !== "boolean" || typeof status.setupCodeRequired !== "boolean"
         || status.authenticated && (typeof status.user?.userId !== "string" || !status.user.userId
           || typeof status.session?.id !== "string" || !status.session.id)) {
-        throw new Error("服务器返回了无效的认证状态，请重试。");
+        throw new Error(currentInterfaceText()("invalidAuthStatus"));
       }
       return status;
     } catch (error) {
@@ -44,7 +45,7 @@ export async function readAuthStatus(options: { timeoutMs?: number; onRetry?: ()
         options.onRetry?.();
         continue;
       }
-      if (timedOut) throw new Error("连接服务器超时，请重试。");
+      if (timedOut) throw new Error(currentInterfaceText()("authServerTimeout"));
       throw error;
     } finally {
       clearTimeout(timer);

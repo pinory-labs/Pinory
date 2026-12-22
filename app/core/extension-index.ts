@@ -10,7 +10,7 @@ import { readPluginResource, pluginResourceState } from "./plugin-discovery.ts";
 import { extensionEntry, extensionSettingsDocuments } from "./extension-settings.ts";
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 
-type IndexedResource = (AppResource & { kind: "app"; enabled: boolean }) | (ExtensionResource & { kind: "plugin" });
+export type IndexedResource = (AppResource & { kind: "app"; enabled: boolean }) | (ExtensionResource & { kind: "plugin" });
 type PackageRecord = { installation: ExtensionInstallation; files: string[]; revision: string; identityRevision: string; resource?: IndexedResource };
 type Index = { topology: string; packages: PackageRecord[]; settingsRevision: string; resources: Map<string, IndexedResource> };
 const indexes = new Map<string, Index>();

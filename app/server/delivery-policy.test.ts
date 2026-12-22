@@ -29,6 +29,8 @@ test("restricted navigation cannot enter general APIs or unrestricted sockets",(
   assert.equal(deliveryRoute("POST","/api/apps/agent"),true);
   assert.equal(deliveryRoute("GET","/api/apps/events/ws",true),true);
   assert.equal(deliveryRoute("GET","/api/delivery/apps"),true);
+  assert.equal(deliveryRoute("GET","/api/interface-preference"),true);
+  for (const method of ["PUT","PATCH","DELETE"]) assert.equal(deliveryRoute(method,"/api/interface-preference"),false);
   assert.equal(deliveryRoute("POST","/api/apps/open"),true);
   assert.equal(deliveryRoute("GET","/api/apps/open"),false);
 });

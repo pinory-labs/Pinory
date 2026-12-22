@@ -251,18 +251,16 @@ function normalizeCapabilitySets(manifest: UiExtensionManifest, plans: McpServer
 function toolNamesForSet(set: UiPluginCapabilitySet, plans: McpServerPlan[]): string[] {
   const allowedServers = new Set(set.mcpServers);
   const declaredTools = new Set(set.tools);
-  const restrictServers = allowedServers.size > 0;
-  const restrictTools = declaredTools.size > 0;
   const mcpTools = plans.flatMap((plan) => {
-    if (restrictServers && !allowedServers.has(plan.serverName)) return [];
-    if (!restrictTools && plan.config.toolLoading === "deferred") return [];
+    if (allowedServers.size && !allowedServers.has(plan.serverName)) return [];
+    if (!declaredTools.size) return [];
     return (plan.config.tools ?? []).flatMap((tool) => {
       const qualified = `${plan.toolPrefix}${sanitizeToolSegment(tool.name)}`;
-      if (restrictTools && !declaredTools.has(tool.name) && !declaredTools.has(qualified)) return [];
+      if (declaredTools.size && !declaredTools.has(tool.name) && !declaredTools.has(qualified)) return [];
       return [qualified];
     });
   });
-  const runtimeTools = plans.length === 0 || (!restrictServers && mcpTools.length === 0) ? set.tools : [];
+  const runtimeTools = plans.length === 0 || (!allowedServers.size && mcpTools.length === 0) ? set.tools : [];
   return dedupe([...runtimeTools, ...mcpTools]);
 }
 
@@ -302,8 +300,7 @@ function capabilitySetUsesDeferredToolSearch(set: UiPluginCapabilitySet, plans: 
   const requestedServers = new Set(set.mcpServers);
   const matchingPlans = plans.filter((plan) => requestedServers.has(plan.serverName));
   if (matchingPlans.length !== requestedServers.size) return false;
-  return matchingPlans.some((plan) => plan.config.toolLoading === "deferred"
-    && (plan.config.tools === undefined || plan.config.tools.length > 0));
+  return matchingPlans.some((plan) => plan.config.tools === undefined || plan.config.tools.length > 0);
 }
 
 function capabilitySetRequiresTools(set: UiPluginCapabilitySet): boolean {

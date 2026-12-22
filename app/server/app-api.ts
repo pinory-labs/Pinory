@@ -23,6 +23,7 @@ import { handleDocumentPreview } from "./document-preview-api.ts";
 import { currentRequestIdentity } from "../core/request-identity.ts";
 import { HttpError } from "./http.ts";
 import { ExecutionPolicyError } from "../core/execution-policy.ts";
+import { AppPreparationBlocked } from "../core/extension-preparation-events.ts";
 
 export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global"; backgroundOnly?: boolean };
 
@@ -200,11 +201,15 @@ export async function handleAppApi(options: {
     }
     const token = typeof request.headers["x-pinory-app-connection"] === "string" ? request.headers["x-pinory-app-connection"] : "";
     if (url.pathname === "/api/apps/events" && request.method === "GET") {
+      // Subscribing may immediately replay an in-progress or failed install.
+      response.setHeader("Content-Type", "text/event-stream");
+      response.setHeader("Cache-Control", "no-store");
+      response.setHeader("Connection", "keep-alive");
+      response.setHeader("X-Accel-Buffering", "no");
       const stop = subscribeApp(token, event => {
         if (!response.destroyed) response.write(`data: ${JSON.stringify(event)}\n\n`);
         if (event.type === "invalidated") response.end();
       });
-      response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive", "X-Accel-Buffering": "no" });
       response.write(": connected\n\n");
       const keepalive = setInterval(() => {
         try { getViewLease(token); if (!response.destroyed) response.write(": keepalive\n\n"); }
@@ -433,6 +438,7 @@ export async function handleAppApi(options: {
   } catch (error) {
     if (response.destroyed) return true;
     if (response.headersSent) response.end();
+    else if (error instanceof AppPreparationBlocked) json(409, { code: "APP_PREPARATION_FAILED", error: error.message });
     else if (error instanceof HttpError && error.statusCode < 500) json(error.statusCode, { error: error.message });
     else if (error instanceof ExtensionAgentRequestError) json(error.statusCode, { error: error.message });
     else if (error instanceof ExecutionPolicyError) json(400, { error: error.message });

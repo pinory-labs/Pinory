@@ -156,7 +156,7 @@ export async function verifyHostedBots({ home, user, admin, publisher, subscribe
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const base = { id: 'bot-acceptance', object: 'chat.completion.chunk', created: 1, model: 'test-upstream' };
       const part = (delta, finish_reason) => ({ ...base, choices: [{ index: 0, delta, finish_reason }] });
-      const tool = body.tools?.find(item => item.function?.name === 'fixture_convert')?.function.name;
+      const tool = body.tools?.find(item => item.function?.name === 'pinory_call_tool')?.function.name;
       const useTool = tool && !body.messages?.some(item => item.role === 'tool') &&
         body.messages?.some(item => item.role === 'user' && JSON.stringify(item.content).includes('Binary acceptance'));
       const userIndex = body.messages.findLastIndex(item => item.role === 'user');
@@ -169,14 +169,14 @@ export async function verifyHostedBots({ home, user, admin, publisher, subscribe
       const currentTurn = body.messages.slice(userIndex + 1);
       const called = name => currentTurn.some(item => item.tool_calls?.some(call => call.function?.name === name));
       const offered = name => body.tools?.some(item => item.function?.name === name);
-      const taskCall = !scheduledAction || called(taskTool) ? null : offered(taskTool)
-        ? { id: 'call_tasks_manage', name: taskTool, arguments: scheduledAction }
+      const taskCall = !scheduledAction || called('pinory_call_tool') ? null : called(searchTool) && tool
+        ? { id: 'call_tasks_manage', name: tool, arguments: { name: taskTool, arguments: scheduledAction } }
         : !called(searchTool) && offered(searchTool)
           ? { id: 'call_find_tasks', name: searchTool, arguments: { query: 'tasks.manage', server: taskServer } } : null;
       const outputFile = prompt.includes(pushInstruction) ? { name: scheduledFile, content: scheduledContents }
         : prompt.includes(invitedPrompt) ? { name: invitedFile, content: invitedContents } : undefined;
       const writeOutput = binary && outputFile && offered('write') && !called('write');
-      const discoveryFailure = scheduledAction && !taskCall && !called(taskTool)
+      const discoveryFailure = scheduledAction && !taskCall && !called('pinory_call_tool')
         ? `Tasks App discovery did not expose tasks.manage: ${JSON.stringify(currentTurn)}` : null;
       const localAgent = body.model === 'local-agent-fixture';
       const transcript = localAgent ? body.messages?.filter(item => item.role === 'tool') ?? [] : [];
@@ -195,7 +195,7 @@ export async function verifyHostedBots({ home, user, admin, publisher, subscribe
       const output = parameters ? { role: 'assistant', tool_calls: [{ index: 0,
         id: discover ? 'call_list' : dispatch ? 'call_dispatch' : 'call_wait', type: 'function',
         function: { name: 'external_bot', arguments: JSON.stringify(parameters) } }] } : useTool
-        ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_binary', type: 'function', function: { name: tool, arguments: '{}' } }] }
+        ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_binary', type: 'function', function: { name: tool, arguments: JSON.stringify({ name: 'fixture_convert', arguments: {} }) } }] }
         : writeOutput ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_write_output', type: 'function',
           function: { name: 'write', arguments: JSON.stringify({ path: '/workspace/output/' + outputFile.name, content: outputFile.content }) } }] }
         : taskCall ? { role: 'assistant', tool_calls: [{ index: 0, id: taskCall.id, type: 'function',
@@ -245,6 +245,8 @@ export async function verifyHostedBots({ home, user, admin, publisher, subscribe
       return { value, response };
     };
     const host = async (path, body, method) => (await send(hostOrigin, path, body, authCookie, method)).value;
+    await host('/api/interface-preference?projectId=' + encodeURIComponent(projectId),
+      { scope: 'global', preference: 'zh-CN' }, 'PUT');
     const suffix = '?projectId=' + encodeURIComponent(projectId);
     await until(() => host('/api/agents' + suffix), value =>
       value.shellPolicy?.hostedBots === true && value.shellPolicy?.botHostingStatus === 'ready', 'host receives publication eligibility');
@@ -289,7 +291,6 @@ export async function verifyHostedBots({ home, user, admin, publisher, subscribe
     const initializeBrowser = id => {
       if (window !== window.top) return;
       localStorage.setItem('pinory.activeProjectId', id);
-      if (!localStorage.getItem('pinory.interface-language')) localStorage.setItem('pinory.interface-language', 'zh-CN');
     };
     await authorPage.addInitScript(initializeBrowser, projectId);
     await authorPage.goto(`${hostOrigin}/?projectId=${encodeURIComponent(projectId)}`);
@@ -366,6 +367,8 @@ export async function verifyHostedBots({ home, user, admin, publisher, subscribe
     const setupCode = (await readFile(join(home, 'bot-consumer', '.pi', 'pinory', 'owner-setup-code'), 'utf8')).trim();
     const setup = await send(consumerOrigin, '/api/auth/setup', { username: 'consumer', password: 'Test-consumer-only-123!', setupCode });
     const consumerCookie = setup.response.headers.getSetCookie()[0].split(';')[0];
+    await send(consumerOrigin, '/api/interface-preference?projectId=' + encodeURIComponent(consumerId),
+      { scope: 'global', preference: 'zh-CN' }, consumerCookie, 'PUT');
     const provider = { baseUrl: `http://127.0.0.1:${upstream.address().port}/v1`, api: 'openai-completions',
       apiKey: 'fixture-key', models: [{ id: 'local-agent-fixture', name: 'Caller fixture', contextWindow: 64000, maxTokens: 4096 }] };
     await mkdir(join(consumerProject, '.pi'), { recursive: true });
@@ -403,10 +406,11 @@ export async function verifyHostedBots({ home, user, admin, publisher, subscribe
     };
     const invitedChat = page.getByRole('region', { name: title, exact: true });
     await invitedChat.getByLabel('消息', { exact: true }).fill(invitedPrompt);
-    const setLanguage = value => page.evaluate(language => {
-      localStorage.setItem('pinory.interface-language', language);
-      window.dispatchEvent(new StorageEvent('storage', { key:'pinory.interface-language' }));
-    }, value);
+    const setLanguage = async preference => {
+      await send(consumerOrigin, '/api/interface-preference?projectId=' + encodeURIComponent(consumerId),
+        { scope: 'global', preference }, consumerCookie, 'PUT');
+      await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key:'pinory.interface-language-updated' })));
+    };
     await setLanguage('en');
     await invitedChat.getByRole('button', { name:'Bot settings', exact:true }).waitFor();
     assert.equal(await invitedChat.getByLabel('Message', { exact:true }).inputValue(), invitedPrompt);

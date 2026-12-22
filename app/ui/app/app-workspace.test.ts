@@ -18,12 +18,14 @@ test("manual and Agent close report actual state, preserve dirty drafts and keep
   const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() { empty++; } });
   try {
     assert.equal(await workspace.closeApp(app.key), "already_closed"); assert.equal(opened, 0);
-    await workspace.openApp(app); workspace.setAppDirty("view", true);
+    await workspace.openApp(app);
+    const id = workspace.getSnapshot().activeAppTab!.id;
+    workspace.setAppDirty(id, true);
     assert.equal(await workspace.closeApp(app.key), "confirmation_required");
     assert.equal(releases.length, 0); assert.equal(empty, 0);
     assert.equal(workspace.getSnapshot().closeConfirmAppKey, app.key);
     workspace.dismissCloseConfirmation();
-    assert.equal(workspace.getSnapshot().appDirty.view, true); assert.equal(workspace.getSnapshot().appTabs.length, 1);
+    assert.equal(workspace.getSnapshot().appDirty[id], true); assert.equal(workspace.getSnapshot().appTabs.length, 1);
     assert.equal(await workspace.closeApp(app.key), "confirmation_required");
     await workspace.confirmAppAction();
     assert.equal(workspace.getSnapshot().appTabs.length, 0); assert.equal(empty, 1); assert.equal(releases.length, 1);
@@ -55,7 +57,7 @@ test("Agent opening reuses manual activation and waits for the matching AppHost 
     const failed = assert.rejects(workspace.waitForAppReady(app.key, controller.signal), /加载失败/);
     workspace.markAppReady("view", 1, "加载失败"); await failed;
     const cancelled = new AbortController(); cancelled.abort();
-    await assert.rejects(workspace.waitForAppReady(app.key, cancelled.signal), /取消/);
+    await assert.rejects(workspace.waitForAppReady(app.key, cancelled.signal), /cancelled/);
   } finally { workspace.dispose(); }
 });
 
@@ -88,11 +90,11 @@ test("App details preserve a frontend startup failure until the view is refreshe
   try {
     await workspace.openApp(app);
     await workspace.showAppDetails("应用界面初始化超时");
-    assert.equal(workspace.getSnapshot().appDetails?.status, "操作未完成");
+    assert.equal(workspace.getSnapshot().appDetails?.statusKey, "operationIncomplete");
     assert.equal(workspace.getSnapshot().appDetails?.error, "应用界面初始化超时");
     await workspace.changeAppView("refresh");
     await workspace.showAppDetails();
-    assert.equal(workspace.getSnapshot().appDetails?.status, "运行中");
+    assert.equal(workspace.getSnapshot().appDetails?.statusKey, "runningLabel");
     assert.equal(workspace.getSnapshot().appDetails?.error, undefined);
   } finally { workspace.dispose(); }
 });
@@ -245,7 +247,8 @@ test("recovery replaces only the connection, preserves drafts and rejects stale 
     await workspace.navigateApp(app, { draft: "keep me" });
     const replacement = { ...previous, token: "replacement" };
     assert.equal(workspace.replaceAppConnection(previous, replacement), true);
-    assert.equal(workspace.getSnapshot().appTabs[0]!.id, "old"); assert.equal(workspace.getSnapshot().appTabs[0]!.viewRevision, 0);
+    assert.notEqual(tab.id, previous.token);
+    assert.equal(workspace.getSnapshot().appTabs[0]!.id, tab.id); assert.equal(workspace.getSnapshot().appTabs[0]!.viewRevision, 0);
     assert.equal(workspace.getSnapshot().appTabs[0]!.connection!.token, "replacement");
     assert.equal(workspace.getSnapshot().appDirty[tab.id], true);
     assert.equal(workspace.getSnapshot().appTabs[0]!.navigation!.draft, "keep me");
@@ -445,7 +448,7 @@ test("launcher save failures remain visible and retry without losing optimistic 
   const workspace=new AppWorkspaceController({projectId: "one",onActivate(){},onEmpty(){}});
   try {
     await workspace.loadApps();await workspace.togglePinnedApp(app);
-    assert.match(workspace.getSnapshot().appPreferencesError,/未保存.*offline/);assert.equal(workspace.appIsPinned(app),true);
+    assert.match(workspace.getSnapshot().appPreferencesError,/not saved.*offline/);assert.equal(workspace.appIsPinned(app),true);
     await workspace.loadApps();assert.equal(workspace.appIsPinned(app),true);
     offline=false;t.mock.timers.tick(1000);await new Promise<void>(resolve=>setImmediate(resolve));
     assert.equal(workspace.getSnapshot().appPreferencesError,"");assert.deepEqual(saved.pinnedKeys,["files"]);assert.ok(writes>=2);
@@ -519,13 +522,14 @@ test("view actions publish immutable snapshots without reloading the catalog or 
   try {
     await workspace.loadApps(); await workspace.openApp(app);
     const before = workspace.getSnapshot();
-    workspace.setAppDirty("view", true);
+    const id = before.activeAppTab!.id;
+    workspace.setAppDirty(id, true);
     workspace.setAllAppsOpen(true); workspace.setAppsExpanded(false);
     await workspace.navigateApp(app, { draft: "unsaved" });
     const after = workspace.getSnapshot();
-    assert.equal(before.appDirty.view, undefined);
+    assert.equal(before.appDirty[id], undefined);
     assert.equal(before.appTabs[0]!.navigation, undefined);
-    assert.equal(after.appDirty.view, true);
+    assert.equal(after.appDirty[id], true);
     assert.equal(after.appTabs[0]!.connection, before.appTabs[0]!.connection);
     assert.equal(after.availableApps, before.availableApps, "visual state does not sort or scan the catalog again");
     assert.deepEqual([reads, opens], [1, 1]);

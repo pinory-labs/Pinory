@@ -2,17 +2,51 @@ type RecordValue = Record<string, unknown>;
 const record = (value: unknown): value is RecordValue => value !== null && typeof value === "object" && !Array.isArray(value);
 
 /** The wire carries deltas. Full messages are sent only at boundaries or reconnect. */
-export function projectAssistantUpdate(event: RecordValue): RecordValue {
-  const update = event.assistantMessageEvent;
-  if (event.type !== "message_update" || !record(update) || !record(update.partial)) return event;
-  const { message: _message, ...outer } = event;
-  const { partial, ...delta } = update;
-  const content = Array.isArray(partial.content) ? partial.content : [];
-  const block = content[Number(update.contentIndex)];
-  if (typeof update.type === "string" && (update.type.endsWith("_start") || update.type === "toolcall_delta") && record(block)) {
-    delta.block = displayBlock(block);
+export class AssistantUpdateProjector {
+  private sentLength = new WeakMap<RecordValue, number>();
+
+  project(event: RecordValue): RecordValue {
+    const update = event.assistantMessageEvent;
+    if (event.type !== "message_update" || !record(update) || !record(update.partial)) return event;
+    const { message: _message, ...outer } = event;
+    const { partial, ...delta } = update;
+    const content = Array.isArray(partial.content) ? partial.content : [];
+    const block = content[Number(update.contentIndex)];
+    if (record(block)) {
+      switch (update.type) {
+        case "text_start":
+        case "thinking_start":
+        case "text_delta":
+        case "thinking_delta": {
+          const field = update.type === "text_start" || update.type === "text_delta" ? "text" : "thinking";
+          const text = block[field];
+          if (typeof text !== "string") break;
+          // Pi mutates each block in place. A queued start or delta can already
+          // see later fragments; send only the suffix not yet seen on the wire.
+          if (update.type === "text_start" || update.type === "thinking_start") {
+            this.sentLength.set(block, text.length);
+            if (text) delta.block = { type: field, [field]: text };
+          } else {
+            const sent = this.sentLength.get(block);
+            if (sent !== undefined) {
+              delta.delta = text.slice(sent);
+              this.sentLength.set(block, Math.max(sent, text.length));
+            }
+          }
+          break;
+        }
+        case "text_end":
+        case "thinking_end":
+          this.sentLength.delete(block);
+          break;
+        case "toolcall_start":
+        case "toolcall_delta":
+          delta.block = displayBlock(block);
+          break;
+      }
+    }
+    return { ...outer, assistantDelta: true, assistantMessageEvent: delta };
   }
-  return { ...outer, assistantDelta: true, assistantMessageEvent: delta };
 }
 
 function displayBlock(block: RecordValue): RecordValue {

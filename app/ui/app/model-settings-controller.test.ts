@@ -128,6 +128,45 @@ test("a late catalog response cannot replace results from a newer fetch", async 
   assert.equal(state.isFetchingProviderModels, false);
 });
 
+test("capability requests cannot reset a newer picker or write an error after a project change", async t => {
+  const { controller, workspace } = fixture(t);
+  const state = controller.modelSettings;
+  controller.addCapabilityModel("embedding");
+  const model = state.capabilityModelDrafts.embedding.models[0]!;
+  model.baseUrl = "https://fixture.invalid";
+  const pending: Array<(value: Response) => void> = [];
+  t.mock.method(globalThis, "fetch", () => new Promise<Response>(resolve => pending.push(resolve)));
+  const old = controller.fetchCapabilityModels("embedding", model, 0);
+  const latest = controller.fetchCapabilityModels("embedding", model, 0);
+  pending[0]!(Response.json({ error: "stale error" }, { status: 500 }));
+  await old;
+  assert.equal(state.capabilityFetchingKey, "embedding:0");
+  assert.doesNotMatch(workspace.notice, /stale error/);
+  workspace.activeProjectId = "two";
+  workspace.notice = "second project";
+  pending[1]!(Response.json({ error: "old project" }, { status: 500 }));
+  await latest;
+  assert.equal(workspace.notice, "second project");
+  assert.equal(state.capabilityFetchingKey, "");
+});
+
+test("leaving provider settings releases pending authentication and ignores the late response", async t => {
+  const { controller, workspace } = fixture(t);
+  const state = controller.modelSettings;
+  state.providerProfileDraft = "xai";
+  Object.assign(window, { open: () => null });
+  let finish!: (value: Response) => void;
+  t.mock.method(globalThis, "fetch", () => new Promise<Response>(resolve => { finish = resolve; }));
+  const previous = controller.startModelOAuthLogin();
+  assert.equal(state.modelAuthBusy, true);
+  workspace.activeProjectId = "two";
+  controller.resetModelSettingsDrafts();
+  assert.equal(state.modelAuthBusy, false);
+  finish(Response.json({ error: "previous project" }, { status: 500 }));
+  await previous;
+  assert.equal(state.modelAuthError, "");
+});
+
 test("model domain starts no effects until connect and releases its listeners", t => {
   const f = fixture(t);
   assert.deepEqual(f.listeners, []);

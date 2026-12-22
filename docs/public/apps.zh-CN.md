@@ -12,6 +12,52 @@ App 包含插件的扩展能力，增加主工作区界面和界面交互。App 
 
 [完整笔记示例](examples/notes-app/README.zh-CN.md) 可独立构建和安装，展示官方 SDK 接入、配置、资源订阅、UI 工具、Agent 请求和版本冲突；不会自动加载为内置 App。
 
+## 先做一个纯页面 App
+
+只需要一个页面时，在新目录建 `app.json`、`index.html` 和正方形 `icon.svg`。`index.html` 可以是普通网页，使用自己的本地脚本和样式。`connection: "page"` 不需要后台 MCP、`server` 或 `resourceUri`。只有需要宿主上下文、业务 HTTP 或要让 Agent 操作已打开的页面时，才接入 UI 桥。
+
+```json
+{
+  "id": "my-checklist",
+  "name": "Checklist",
+  "version": "1.0.0",
+  "apps": [{
+    "id": "main",
+    "entry": "./index.html",
+    "iconAsset": "icon.svg",
+    "instanceScope": "project",
+    "connection": "page",
+    "presentation": {"layout": "safe", "mobile": "workspace"}
+  }]
+}
+```
+
+`index.html`：
+
+```html
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>待办清单</title>
+<h1>待办清单</h1>
+<label><input type="checkbox"> 核对第一项</label>
+</html>
+```
+
+`icon.svg`：
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="80" fill="#176b57"/>
+  <path d="m122 259 86 86 182-182" fill="none" stroke="#fff" stroke-width="48"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+```
+
+无需构建。[预览并安装这个目录](extension-contract.zh-CN.md#构建安装与验收)，打开 Checklist，试着勾选待办。这个示例关闭后不保存勾选状态。
+
+包的 `id` 是安装标识，`apps[].id` 是包内的界面标识；希望界面沿用包名时不要填 `label`。项目持久化走业务 HTTP；界面关闭后也要供 Agent 调用的操作走后台工具。除非视图自身需要后台 MCP 连接，否则增加这些能力不要求改掉 `connection: "page"`。
+
 ## 独立包与依赖
 
 ### 业务数据加载状态
@@ -601,10 +647,16 @@ Pinory 启动后为已登记项目协调后台计划，启停、配置变化、�
 在 Pinory 源码开发环境中，也可用通用打包器生成独立成品；以下 `source` 可以在任何位置，不要求位于 `resources/apps`：
 
 ```powershell
-.\runtime\node\22.21.1\win32-x64\node.exe scripts/package-app.mjs C:/work/my-notes C:/work/my-notes-package --with-dependencies
+node scripts/package-app.mjs C:/work/my-notes C:/work/my-notes-package
 ```
 
-打包器收集清单声明的 HTML 资产目录、Skill、原生运行入口、项目服务、业务 API 和包内 MCP handler，打包相对源码依赖。外部 npm 运行依赖必须声明在本包 `package.json`；`--with-dependencies` 携带这些依赖。动态读取的模板、Python 程序、原生库等非 JS 运行资产用清单 `files` 声明包内相对文件或目录，或由等价发布流程显式携带，并使用 `packageDir` 定位。`files` 拒绝包外路径；它不自动发现代码中的字符串路径。
+App 和插件共用这个打包器。分发输出目录，不上传开发目录。商城不会替作者编译源码。自行构建的 UI 和插件面板需要事先构建；打包器可以构建 `ui/vite.config.ts`，只有已有成品时才传 `--skip-ui-build`。
+
+只在前端构建时使用的库放在 `devDependencies`，Node 运行依赖声明在本包的 `dependencies`。有 npm v3 锁且本包安装与锁一致时，打包器会尝试把可独立运行的纯 ESM 库编进成品，保留许可说明。其余运行依赖保留依赖关系和锁文件，包括嵌套依赖。原生模块、动态加载、共享依赖、外部进程等可能仍需单独安装。模板、Python 程序、锁文件和原生库等用清单 `files` 声明包内路径，通过 `packageDir` 定位。
+
+同一个 JS/TS 入口只编译一次，包括 `browserProvider.entry` 和 `secretProvider.entry`。非可选的 `peerDependencies` 必须有对应锁记录。npm v2 锁按 v3 格式输出运行依赖，不带重复的开发依赖树。服务明确引用的 `package-lock.json` 即使不含运行依赖也会保留。源码里的锁文件不变。
+
+商城默认用轻量包。明确要求离线交付时，追加 `--with-dependencies --target=linux-x64`（省略 `--target` 则使用打包机的系统和架构）。打包器按锁文件收集剩余的 npm 归档和 Python wheel，优先复用已有文件，缺失时从 Pinory 默认源下载，校验后放进 `vendor/`，不复制 `node_modules` 或虚拟环境。原生程序由作者提供，运行环境需另行准备。按目标系统分别验证，见[离线交付](marketplace-offline-dependencies.zh-CN.md)。
 
 ## 安装成品与连接排查
 

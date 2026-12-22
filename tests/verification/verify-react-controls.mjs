@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { createServer } from "vite";
 import { chromium } from "playwright";
-import { verificationBrowserExecutable, verificationReport, verificationTemp } from "./context.mjs";
+import { hostFixtureResolve, verificationBrowserExecutable, verificationReport, verificationTemp } from "./context.mjs";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const fixtureRoot = mkdtempSync(join(verificationTemp(), "pinory-react-controls-"));
@@ -26,7 +26,7 @@ import { AppActionsMenu } from '${sourceUrl("app/ui/react/AppActionsMenu.tsx")}'
 import { AppDetailsDialog } from '${sourceUrl("app/ui/react/AppDetailsDialog.tsx")}';
 import { ExtensionSettingsSummary } from '${sourceUrl("app/ui/react/ExtensionSettingsSummary.tsx")}';
 import { OwnerAccountSettings } from '${sourceUrl("app/ui/react/OwnerAccountSettings.tsx")}';
-import { StandaloneBottomBar } from '${sourceUrl("app/ui/react/StandaloneBottomBar.tsx")}';
+
 import { SecurityRunnerSettings } from '${sourceUrl("app/ui/react/SecurityRunnerSettings.tsx")}';
 import { SecretApprovalDialog } from '${sourceUrl("app/ui/react/SecretApprovalDialog.tsx")}';
 import { UserInputRequestDialog } from '${sourceUrl("app/ui/react/UserInputRequestDialog.tsx")}';
@@ -35,8 +35,8 @@ import { ReviewPanel } from '${sourceUrl("app/ui/react/ReviewPanel.tsx")}';
 import '${sourceUrl("app/ui/styles.css")}';
 const reviewSummaryFixture = ${JSON.stringify(reviewSummaryFixture)};
 function App() {
-  const [action, setAction] = useState(''), [details, setDetails] = useState(false), [dark, setDark] = useState(false), [pageAction, setPageAction] = useState(''), [secretOpen, setSecretOpen] = useState(false), [secretResult, setSecretResult] = useState(''), [platformOpen, setPlatformOpen] = useState(false), [userInputOpen, setUserInputOpen] = useState(false), [userInputResult, setUserInputResult] = useState(''), [reviewResult, setReviewResult] = useState(''), [reviewProject, setReviewProject] = useState('project');
-  const apps = [{ key: 'files', label: '文件', icon: 'folder' }, { key: 'tasks', label: '任务', icon: 'chart' }];
+  const [action, setAction] = useState(''), [details, setDetails] = useState(false), [dark] = useState(false), [secretOpen, setSecretOpen] = useState(false), [secretResult, setSecretResult] = useState(''), [platformOpen, setPlatformOpen] = useState(false), [userInputOpen, setUserInputOpen] = useState(false), [userInputResult, setUserInputResult] = useState(''), [reviewResult, setReviewResult] = useState(''), [reviewProject, setReviewProject] = useState('project');
+
   const userInputRequest = { id: 'request-1', projectId: 'project', extensionId: 'sample-app', extensionKind: 'app', title: '填写订单信息', message: '扩展正在等待必要信息。', fields: [{ id: 'account', label: '账号', required: true, maxLength: 80 }, { id: 'password', label: '密码', type: 'password' }] };
   const detailsData = { label: '验证应用', packageVersion: '2.4.1', status: '运行中', mcp: { runtime: { stage: 'ready', status: 'connected', elapsedMs: 230, backend: 'worker' } }, runtimes: [{ id: 'main', startup: { backend: 'container', totalMs: 510, dependencyPreparationMs: 110, processStartMs: 210, initializationMs: 190 } }] };
   const secretRequest = { kind: 'use', id: 'secret-test', projectId: 'project', pluginId: 'sample', secretRef: { source: 'provider', provider: '测试服务', id: 'credential' }, field: 'secret', action: 'browser_type', taskId: 'task-1', origin: 'example.test', approvalFields: ['username', 'secret'], expiresAt: null };
@@ -51,10 +51,6 @@ function App() {
     <AppActionsMenu busy={false} dark={dark} onAction={next => { setAction(next); if (next === 'details') setDetails(true); }} />
     <output data-testid="menu-action">{action}</output>
     {details && <AppDetailsDialog details={detailsData} onClose={() => setDetails(false)} />}
-    <StandaloneBottomBar apps={apps} activeKey="files" sidebarOpen={false} dark={dark} showClose={true} showChat={true} chatOpen={false}
-      onOpenSidebar={() => setPageAction('settings')} onOpenApp={app => setPageAction(app.key)} onCloseApp={() => setPageAction('close')}
-      onToggleTheme={() => setDark(value => !value)} onOpenChat={() => setPageAction('chat')} />
-    <output data-testid="navigation-action">{pageAction}</output>
     <OwnerAccountSettings user={{ userId:"owner", username:"owner", provider:"local-owner" }} />
     <ExtensionSettingsSummary kind="plugin" id="sample" displayPath="/project/.pi/plugins/sample" description="验证插件" skills={['inspect']} />
     </>}
@@ -66,7 +62,7 @@ createRoot(document.querySelector('#root')).render(<App />);
 const report = { errors: [], passed: false, screenshot: "" };
 let server, browser;
 try {
-  server = await createServer({ configFile: false, root: fixtureRoot, plugins: hostUiPlugins(),
+  server = await createServer({ configFile: false, root: fixtureRoot, resolve: hostFixtureResolve, plugins: hostUiPlugins(),
     optimizeDeps: { noDiscovery: true, include: ["react", "react-dom/client"] },
     server: { host: "127.0.0.1", port: 0, fs: { allow: [repo, fixtureRoot] } }, logLevel: "error" });
   await server.listen();
@@ -74,6 +70,12 @@ try {
   const executablePath = verificationBrowserExecutable();
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   const context = await browser.newContext({ locale: "zh-CN", viewport: { width: 390, height: 844 } });
+  let languagePreference = "zh-CN";
+  await context.route("**/api/interface-preference*", route => {
+    if (route.request().method() === "PUT") languagePreference = route.request().postDataJSON()?.preference ?? languagePreference;
+    return route.fulfill({ json: { preference: languagePreference, source: "global", configured: true, projectConfigured: false,
+      projectId: null, scopes: { global: true, project: false } } });
+  });
   await context.route("**/api/apps/activity", route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }));
   const reviewActions = [];
   await context.route(url => url.pathname === "/api/review" && url.searchParams.get("source") === "git", route =>
@@ -202,12 +204,6 @@ try {
   await dialog.waitFor({ state: "hidden" });
   assert.equal(await actionTrigger.evaluate(element => element === document.activeElement), true);
 
-  await page.getByRole("button", { name: "打开 任务" }).click();
-  assert.equal(await page.getByTestId("navigation-action").innerText(), "tasks");
-  await page.getByRole("button", { name: "切换夜间模式" }).click();
-  assert.equal(await page.getByRole("button", { name: "切换日间模式" }).getAttribute("aria-pressed"), "true");
-  await page.getByRole("button", { name: "打开应用会话" }).click();
-  assert.equal(await page.getByTestId("navigation-action").innerText(), "chat");
   assert.equal(await page.getByText(".pi/settings.json · plugins.entries.sample.config").count(), 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "Mobile viewport must not overflow horizontally");
   report.screenshot = join(reportRoot, "react-controls-mobile.png");
@@ -297,14 +293,14 @@ async function verifyReviewControls(context, origin, report, reviewActions) {
   await page.goto(origin + "/review");
   const panel = page.getByRole("region", { name: "文件改动审核" });
   const openTurnDiff = async () => {
-    await panel.getByRole("button", { name: /src\/a\.ts/ }).click();
+    await panel.locator('.review-file-main:has([title="src/a.ts"])').click();
     await panel.getByText("+new value", { exact: true }).waitFor();
   };
   await openTurnDiff();
   assert.equal(gitReads, 0, "Viewing a conversation's changes must not query Git");
   await panel.getByRole("tab", { name: /工作区/ }).click();
-  const row = panel.locator(".review-file-row").filter({ hasText: "src/a.ts" });
-  await row.getByRole("button", { name: /src\/a\.ts/ }).click();
+  const row = panel.locator('.review-file-row:has([title="src/a.ts"])');
+  await row.locator(".review-file-main").click();
   await panel.getByText("已截断", { exact: true }).waitFor();
   assert.equal(gitReads, 1);
   await row.hover();

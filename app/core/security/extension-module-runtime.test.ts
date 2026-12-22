@@ -1,12 +1,54 @@
 import assert from "node:assert/strict";
 import { Server } from "node:http";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createExtensionModuleRuntime } from "./extension-module-runtime.ts";
 import type { WorkerRpc } from "./worker-rpc.ts";
 import type { PinoryHostApi } from "../extension-host-api.ts";
+
+test("closing a view detaches its request without cancelling the shared backend preparation", { timeout: 15000 }, async () => {
+  for (const reopen of [false, true]) {
+    const root = mkdtempSync(join(tmpdir(), "pinory-backend-wait-"));
+    let begin!: () => void, finish!: () => void, release!: () => void;
+    const started = new Promise<void>(resolve => { begin = resolve; });
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    const completed: string[] = [];
+    let calls = 0;
+    const rpc = { async call(method: string, data: { id: string }) {
+      if (method === "module.complete") completed.push(data.id);
+      if (method === "background.release") release();
+      if (method !== "backend.prepare") return;
+      calls++;
+      begin();
+      await pending;
+      return { contextId: "backend", executable: process.execPath, cwd: root, packageDir: root, env: process.env, args: ["-e",
+        `require('node:fs').writeFileSync('started','yes');console.log('PINORY_READY {"port":1234}');setInterval(()=>{},1000)`] };
+    } } as unknown as WorkerRpc;
+    const runtime = createExtensionModuleRuntime(rpc, { projectDir: root, pluginPath: root, pluginId: "fixture", extensionKind: "app" }, { cwd: root } as PinoryHostApi);
+    const operation = { mode: "http" as const, backend: true, apiId: "api", entry: "entry.py", handler: "", context: { projectDir: root } };
+    try {
+      const first = new AbortController();
+      const opening = runtime.prepare("first", operation, first.signal);
+      await started;
+      first.abort();
+      await assert.rejects(opening, { name: "AbortError" });
+      assert.deepEqual(completed, ["first"]);
+      await runtime.releaseIdleBackends();
+      const second = reopen ? runtime.prepare("second", operation, new AbortController().signal) : undefined;
+      await new Promise(resolve => setImmediate(resolve));
+      finish();
+      if (second) {
+        await second;
+        await runtime.release("second", false);
+      } else await released;
+      assert.equal(calls, 1);
+      assert.equal(existsSync(join(root, "started")), reopen);
+    } finally { finish(); await runtime.stop(); rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+  }
+});
 
 test("idle response streams expose headers immediately and cancellation leaves peer calls usable", { timeout: 3000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-idle-stream-"));

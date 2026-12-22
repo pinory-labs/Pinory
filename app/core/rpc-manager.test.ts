@@ -507,7 +507,7 @@ test("writes client ids onto the user message that PiAgent persists", async () =
   }
 });
 
-test("activates explicit capabilities and expands multiple Skills immediately before prompting", async () => {
+test("resolves explicit capabilities and expands multiple Skills without rewriting the active tools", async () => {
   const calls: string[] = [];
   let activeTools = ["read"];
   const root = mkdtempSync(join(tmpdir(), "pinory-rpc-skills-"));
@@ -566,8 +566,8 @@ test("activates explicit capabilities and expands multiple Skills immediately be
       ]
     });
     assert.deepEqual(calls, [
-      "tools:read,mcp__sample__main__lookup",
-      `prompt:<skill name="sample-skill" location="sample-skill/SKILL.md" data-directory=".pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")}">\nReferences are relative to sample-skill. Skill-owned persistent data, when needed, belongs in .pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")}.\n\nSample instructions\n</skill>\n\n<skill name="淘宝零食店利润统计" location="淘宝零食店利润统计/SKILL.md" data-directory=".pi/data/${extensionDataSegments(auditSkill.name, "skill").join("/")}">\nReferences are relative to 淘宝零食店利润统计. Skill-owned persistent data, when needed, belongs in .pi/data/${extensionDataSegments(auditSkill.name, "skill").join("/")}.\n\nAudit instructions\n</skill>\n\ndo the task`
+      `prompt:Selected tools: mcp__sample__main__lookup\n\n` +
+      `<skill name="sample-skill" location="sample-skill/SKILL.md" data-directory=".pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")}">\nReferences are relative to sample-skill. Skill-owned persistent data, when needed, belongs in .pi/data/${extensionDataSegments(sampleSkill.name, "skill").join("/")}.\n\nSample instructions\n</skill>\n\n<skill name="淘宝零食店利润统计" location="淘宝零食店利润统计/SKILL.md" data-directory=".pi/data/${extensionDataSegments(auditSkill.name, "skill").join("/")}">\nReferences are relative to 淘宝零食店利润统计. Skill-owned persistent data, when needed, belongs in .pi/data/${extensionDataSegments(auditSkill.name, "skill").join("/")}.\n\nAudit instructions\n</skill>\n\ndo the task`
     ]);
   } finally {
     await session.destroy();

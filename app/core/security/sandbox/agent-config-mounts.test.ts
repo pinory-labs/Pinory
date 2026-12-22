@@ -11,6 +11,7 @@ import { containerSourcePath, containerTaskEnvironment, DEFAULT_CONTAINER_SHARED
 import { DEFAULT_SUPERVISOR_IMAGE } from "../runner-config.ts";
 import { buildMacSandboxProfile } from "./macos.ts";
 import { sandboxRuntimeMounts } from "./runtime-mounts.ts";
+import { dependencyStorage } from "./dependency-storage.ts";
 
 test("strict sandbox keeps system resources read-only while unrestricted scope can write global config", () => {
   mkdirSync(agentDir, { recursive: true }); writeFileSync(join(agentDir, "AGENTS.md"), "test rules");
@@ -72,7 +73,7 @@ test("project containers and macOS allow all project files without private overl
   }, project, { globalAccess: "read", containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
   const dockerMounts = args.flatMap((value, index) => value === "--mount" ? [args[index + 1]] : []);
   const imageIndex = args.indexOf(DEFAULT_SUPERVISOR_IMAGE);
-  assert.equal(args[args.indexOf("--entrypoint") + 1], "/bin/sh");
+  assert.equal(args[args.indexOf("--entrypoint") + 1], "/bin/bash");
   assert.equal(args[imageIndex + 1], "-ec");
   const exactTarget = (mount: string, target: string) => new RegExp(`(?:^|,)target=${target.replaceAll(".", "\\.")}(?:,|$)`).test(mount);
   const appsReadonly = dockerMounts.findIndex(value => exactTarget(value, "/workspace/.pi/apps") && value.endsWith(",readonly"));
@@ -86,7 +87,7 @@ test("project containers and macOS allow all project files without private overl
     constraints: { globalAccess: "read" } },
     project, { containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
   const shellImageIndex = shellArgs.indexOf(DEFAULT_SUPERVISOR_IMAGE);
-  assert.equal(shellArgs[shellArgs.indexOf("--entrypoint") + 1], "/bin/sh");
+  assert.equal(shellArgs[shellArgs.indexOf("--entrypoint") + 1], "/bin/bash");
   assert.equal(shellArgs[shellImageIndex + 1], "-ec");
   const profile = buildMacSandboxProfile(project, { globalAccess: "read" }, mounts.readOnlyMounts, mounts.writableMounts);
   assert.equal(profile.includes('(deny file-write*'), false);
@@ -152,8 +153,8 @@ test("root socket deployments grant namespace capabilities only to the Superviso
     const constraints = { containerImage: DEFAULT_SUPERVISOR_IMAGE, containerUser: "0:0" };
     const args = prepareContainerCommand({ executable: "node", cwd: project, env: {}, requestId: "root-supervisor",
       constraints }, project, constraints).specification;
-    assert.deepEqual(args.filter(value => value.startsWith("--cap-add=")), [
-      "--cap-add=CHOWN", "--cap-add=SYS_ADMIN", "--cap-add=NET_ADMIN", "--cap-add=SETPCAP"
+    assert.deepEqual(args.filter(value => value.startsWith("--cap-add=")).sort(), [
+      "--cap-add=CHOWN", "--cap-add=NET_ADMIN", "--cap-add=SETPCAP", "--cap-add=SYS_ADMIN"
     ]);
     assert.equal(args.includes("--cap-drop=ALL"), true);
     assert.equal(args.includes("--security-opt=no-new-privileges"), true);
@@ -170,7 +171,10 @@ test("root socket deployments grant namespace capabilities only to the Superviso
 
     const unprivileged = prepareContainerCommand({ executable: "node", cwd: project, env: {}, requestId: "unprivileged-supervisor",
       constraints: {} }, project, { containerImage: DEFAULT_SUPERVISOR_IMAGE }).specification;
-    assert.deepEqual(unprivileged.filter(value => value.startsWith("--cap-add=")), ["--cap-add=CHOWN", '--cap-add=SYS_ADMIN']);
+    const expectedUnprivileged = ["CHOWN", "SYS_ADMIN", ...(dependencyStorage(project, "container").images ? ["DAC_OVERRIDE", "SETPCAP"] : [])]
+      .map(capability => `--cap-add=${capability}`).sort();
+    assert.deepEqual(unprivileged.filter(value => value.startsWith("--cap-add=")).sort(), expectedUnprivileged);
+    assert.equal(unprivileged.includes("--cap-add=NET_ADMIN"), false, "only the root Supervisor receives task network namespace capability");
     assert.equal(unprivileged.includes('--device=/dev/fuse'), true, 'Only the trusted outer manager sees FUSE; task /dev is replaced by bwrap');
   } finally { rmSync(project, { recursive: true, force: true }); }
 });

@@ -10,6 +10,7 @@ export type PromptSubmissionRequest = {
   targetId: string | null; contextTargetId: string | null; compressOldToolResults: boolean;
 };
 type CreatedSession = { sessionId: string; sessionPath?: string };
+type PreparationStage = "message" | "capabilities" | "context";
 export type PromptSubmissionPorts = {
   prepare: {
     message(text: string, model: PromptModelSelection): Promise<PreparedPromptMessage>;
@@ -22,7 +23,7 @@ export type PromptSubmissionPorts = {
   };
   display: {
     preparing(): void;
-    preparationFailed(stage: string, error: unknown): void;
+    preparationFailed(stage: PreparationStage, error: unknown): void;
     optimistic(request: PromptSubmissionRequest, message: PreparedPromptMessage): string;
     created(request: PromptSubmissionRequest, session: CreatedSession, message: PreparedPromptMessage, current: boolean): void;
     connect(sessionId: string): void;
@@ -48,15 +49,15 @@ export class PromptSubmissionController {
     await this.run(request.view, async submission => {
       ports.display.preparing();
       let message: PreparedPromptMessage, capabilities: PreparedCapability[];
-      let stage = "发送准备";
+      let stage: PreparationStage = "message";
       try {
         message = request.rawMessage ? await ports.prepare.message(request.rawMessage, request.model)
           : { message: "", readProjectImages: false, recentMediaCount: 0 };
         if (!submission.current()) return;
-        stage = "能力准备"; capabilities = await ports.prepare.capabilities(request.draft);
+        stage = "capabilities"; capabilities = await ports.prepare.capabilities(request.draft);
         if (!submission.current()) return;
         if (request.contextTargetId && request.view.sessionId && !request.blank) {
-          stage = "上下文准备";
+          stage = "context";
           await ports.prepare.context(request.view.sessionId, request.contextTargetId);
           if (!submission.current()) return;
         }

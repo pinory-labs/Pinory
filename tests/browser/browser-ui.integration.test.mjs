@@ -12,6 +12,7 @@ import { verificationBrowserExecutable, verificationTemp } from "../verification
 test("browser settings use the correct account scope, detect only on demand, and noVNC handles fast sockets", { timeout: 60000 }, async () => {
   const root = mkdtempSync(join(verificationTemp(), "browser-ui-"));
   const workspace = resolve(import.meta.dirname, "../..").replaceAll("\\", "/");
+  const appUi = `${workspace}/resources/apps/pinory-browser/ui`;
   const requests = [], errors = [], sockets = new Set();
   const accountSchema = JSON.parse(readFileSync(join(workspace, "resources/apps/pinory-browser/tools.json"), "utf8")).find(tool => tool.name === "account_save").inputSchema;
   const globalAccount = { id: "default", accountScope: "global", mode: "fingerprint", fingerprintSeed: 127041, profileName: "keep-profile", proxyRef: "KEEP_PROXY", timezone: "Asia/Shanghai", locale: "zh-CN" };
@@ -29,7 +30,9 @@ test("browser settings use the correct account scope, detect only on demand, and
       const c=new BrowserDisplayConnection({target:()=>target,ticket:async()=>kind,url:()=>location.origin.replace('http','ws')+'/rfb/'+kind,
         load:async()=>RFB,ready:client=>{client.viewOnly=true;client.addEventListener('connect',()=>states.push('connected'));},error:e=>states.push(e)});
       await c.connect(kind); await new Promise(r=>setTimeout(r,500));c.dispose();target.remove();return states;};`,
-    resolveDir: workspace, loader: "tsx" }, outfile: join(root, "entry.js"), bundle: true, format: "esm", platform: "browser", jsx: "automatic", logLevel: "silent" });
+    resolveDir: appUi, loader: "tsx" }, alias: Object.fromEntries(["react", "react-dom", "mobx", "mobx-react-lite"]
+      .map(name => [name, `${appUi}/node_modules/${name}`])),
+    outfile: join(root, "entry.js"), bundle: true, format: "esm", platform: "browser", jsx: "automatic", logLevel: "silent" });
   const wss = new WebSocketServer({ noServer: true });
   wss.on("connection", (ws, request) => {
     sockets.add(ws); ws.once("close", () => sockets.delete(ws));

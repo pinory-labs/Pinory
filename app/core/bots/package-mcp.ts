@@ -1,3 +1,4 @@
+import { loadBotPackage } from "./package-process.ts";
 import { pathToFileURL } from "node:url";
 import { isAbsolute, relative } from "node:path";
 import type { AppMcpContext } from "../../../resources/extension-runtime/app-server.ts";
@@ -94,10 +95,6 @@ export class BotPackageMcpRuntime {
   private readonly failures = new Map<string, Error>();
   private remaining = 128 * 1024;
   private readonly ownerId = "bot-workspace";
-  private readonly unavailableDependencies = new Set<string>(
-    JSON.parse(process.env.PINORY_UNAVAILABLE_NODE_DEPENDENCIES ?? "[]"));
-  packageDependenciesReady(directory: string) { return !this.unavailableDependencies.has(directory); }
-
   constructor(hostCapabilities: readonly BotHostCapabilityGrant[], tasks: BotTaskPort["manage"],
     authorizeCommand?: CommandAuthorization, inference?: BotInference, credentialWorkflow?: CredentialBrowserCall) {
     this.host = new BotPackageHost(this.lifetime.signal, hostCapabilities,
@@ -128,6 +125,7 @@ export class BotPackageMcpRuntime {
     const previous = this.failures.get(id);
     if (previous) throw previous;
     const { server, package: pkg } = entry;
+    const ready = await loadBotPackage(pkg.directory);
     const runtimeId = `bot:${id}`;
     const lease = await acquireSharedMcpRuntimeTask({ id: runtimeId, ownerId: this.ownerId, scope: botWorkRoot,
       start: async () => {
@@ -145,7 +143,7 @@ export class BotPackageMcpRuntime {
           const dependency = missingNodePackage(error);
           console.warn("[Pinory] Bot MCP 启动失败", `${pkg.kind}:${pkg.id}/${server.name}`,
             dependency?.slice(0, 128) ?? "connection_failed");
-          const failure = new Error(dependency && !this.packageDependenciesReady(pkg.directory)
+          const failure = new Error(dependency && ready.missingNode
             ? `扩展服务「${pkg.id}/${server.name}」的 Linux 依赖尚未就绪，请作者先在来源项目运行该扩展。`
             : `扩展服务「${pkg.id}/${server.name}」暂时无法启动，请联系作者检查。`);
           this.failures.set(id, failure);

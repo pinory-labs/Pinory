@@ -1,5 +1,6 @@
 import { language, text } from "./language";
 import {
+action,
 compareStructural,
 observable,
 reaction,
@@ -41,21 +42,21 @@ function createTasksController(_props: Props) {
   let hostContext: AppHostContext | undefined;
   const client = createAppClient({
     name: "pinory-tasks",
-    init(context, theme) {
+    init: action((context, theme) => {
       hostContext = context;
       language.setHostLocale(context.locale);
       ui.dark = theme === "dark";
       ui.active = context.active;
       void refresh();
-    },
-    changed(context, theme) {
+    }),
+    changed: action((context, theme) => {
       hostContext = context;
       language.setHostLocale(context.locale);
       ui.dark = theme === "dark";
       const becameVisible = !ui.active && context.active;
       ui.active = context.active;
       if (becameVisible) void refresh(true);
-    },
+    }),
     resourcesChanged() {
       void refreshProject(true);
     },

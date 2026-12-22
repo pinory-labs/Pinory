@@ -1,34 +1,16 @@
 import type { ModelCapabilityKind } from "./types";
+import type { InterfaceMessage } from "./interface-messages.ts";
 import { capabilityProtocolOptions } from "../../shared/model-capability-protocols.ts";
 
-export type CapabilityTab = {
-  id: ModelCapabilityKind;
-  label: string;
-};
+export const capabilityWords = {
+  imageGeneration: ["modelKindImage", "modelKindImageHint"],
+  videoGeneration: ["modelKindVideo", "modelKindVideoHint"],
+  textToSpeech: ["modelKindSpeech", "modelKindSpeechHint"],
+  speechToText: ["modelKindTranscription", "modelKindTranscriptionHint"],
+  embedding: ["modelKindEmbedding", "modelKindEmbeddingHint"],
+} as const satisfies Record<ModelCapabilityKind, readonly [InterfaceMessage, InterfaceMessage]>;
 
-export const capabilityManagerTabs: CapabilityTab[] = [
-  { id: "imageGeneration", label: "图片生成" },
-  { id: "videoGeneration", label: "视频生成" },
-  { id: "textToSpeech", label: "文字转语音" },
-  { id: "speechToText", label: "语音转文字" },
-  { id: "embedding", label: "Embedding" }
-];
-
-export const capabilityKindLabels: Record<ModelCapabilityKind, string> = {
-  embedding: "Embedding",
-  imageGeneration: "图片生成",
-  videoGeneration: "视频生成",
-  textToSpeech: "文字转语音",
-  speechToText: "语音转文字"
-};
-
-export const capabilityKindDescriptions: Record<ModelCapabilityKind, string> = {
-  embedding: "知识库、记忆等检索能力使用",
-  imageGeneration: "会话、Skill 或插件可通过图片生成工具使用",
-  videoGeneration: "会话、Skill 或插件可通过视频生成工具使用",
-  textToSpeech: "会话、Skill 或插件可通过朗读、配音工具使用",
-  speechToText: "会话、Skill 或插件可通过音频转写工具使用"
-};
+export const capabilityManagerTabs = (Object.keys(capabilityWords) as ModelCapabilityKind[]).map(id => ({ id }));
 
 export const capabilityApiOptions: Record<ModelCapabilityKind, Array<{ id: string; label: string }>> = {
   embedding: [...capabilityProtocolOptions.embedding],

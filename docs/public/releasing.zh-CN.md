@@ -15,8 +15,8 @@
 | 安装包 | 首次使用 |
 | --- | --- |
 | Windows x64 ZIP | 双击 `Pinory.exe`，服务在后台启动，就绪后打开浏览器。要在任意目录使用 `pinory` 命令，在解压目录执行一次 `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`，再打开新终端。 |
-| Linux x64 tar.gz | 用 `tar -xzf` 解压，进入目录运行 `./install.sh`。 |
-| macOS tar.gz | Apple 芯片选 `arm64`，Intel 芯片选 `x64`。解压后在该目录运行 `./install.sh`。 |
+| Linux x64 / ARM64 tar.gz | 用 `tar -xzf` 解压，进入目录运行 `./install.sh`。 |
+| macOS ARM64 tar.gz | 仅支持 Apple 芯片。解压后在该目录运行 `./install.sh`。 |
 | Docker x64 tar.gz | 宿主机需要安装 Docker 和 Compose。解压后，Windows 运行包内的 `install.ps1`，Linux 或 macOS 运行 `./install.sh`。首次 `pinory start` 会导入包内的 `linux/amd64` 镜像。 |
 
 运行 `pinory start` 后打开 `http://127.0.0.1:30143`。用 `pinory status` 查看是否就绪，`pinory logs --follow` 实时查看输出，`pinory restart` 重启，`pinory stop` 停止。Docker 的这些命令在容器外执行。Linux 和 macOS 默认把命令安装到 `~/.local/bin`。如果该目录不在 PATH 中，执行 `export PATH="$HOME/.local/bin:$PATH"`，并把这行加入 shell 配置。也可以直接从解压目录执行 `./scripts/pinory` 或 `.\scripts\pinory.cmd`。详见 [CLI 手册](cli.zh-CN.md)。

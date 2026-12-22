@@ -66,10 +66,25 @@ const runtimeLayout = resolveRuntimeLayout("/pinory", {
   ...process.env,
   PINORY_RUNTIME_DIR: process.env.PINORY_RUNTIME_DIR || "/pinory/runtime",
 });
-const readyNodeRuntime = new Map<string, { executable: string; lockFile: string }>(
-  Object.entries(JSON.parse(process.env.PINORY_READY_NODE_DEPENDENCIES ?? "{}")));
-const readyRuntimeStores = new Map<string, string>(
-  Object.entries(JSON.parse(process.env.PINORY_READY_EXTENSION_RUNTIMES ?? "{}")));
+type PackageReadiness = {
+  node?: { executable: string; lockFile: string };
+  missingNode?: boolean;
+  runtime?: string;
+};
+const packages = new Map<string, Promise<PackageReadiness>>();
+let requestPackage: ((root: string) => Promise<PackageReadiness | undefined>) | undefined;
+
+export function setBotPackageLoader(loader: NonNullable<typeof requestPackage>) { requestPackage = loader; }
+
+/** Shared by factories, MCP services, Skill scripts and their subprocesses for this task only. */
+export function loadBotPackage(root: string) {
+  let pending = packages.get(root);
+  if (!pending) {
+    pending = requestPackage?.(root).then(value => value ?? {}) ?? Promise.resolve({});
+    packages.set(root, pending);
+  }
+  return pending;
+}
 
 function managedExecutable(value: string, packageRoot: string): string {
   if (value.includes("\0") || value.length > 4096) throw new Error("Bot 扩展运行环境的解释器路径无效");
@@ -87,7 +102,7 @@ function managedExecutable(value: string, packageRoot: string): string {
 
 async function resolveRuntime(environment: RuntimeEnvironmentDeclaration, command: string, packageRoot: string, signal: AbortSignal) {
   signal.throwIfAborted();
-  const dependencyRoot = readyRuntimeStores.get(packageRoot);
+  const { runtime: dependencyRoot, node } = await loadBotPackage(packageRoot);
   const acceptedNames = runtimeNames[environment.language] ?? [environment.language];
   const commandName = basename(command).replace(/\.exe$/i, "").toLowerCase();
   if (!acceptedNames.includes(commandName))
@@ -105,7 +120,7 @@ async function resolveRuntime(environment: RuntimeEnvironmentDeclaration, comman
       Object.fromEntries(Object.entries(environment.subprocesses).map(([name, spec]) => [name, checked(spec)])) },
     command: commandName, packageRoot, dependencyRoot,
     layout: runtimeLayout, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "/tmp" },
-    reuseOnly: { node: readyNodeRuntime.get(packageRoot), assertExecutable },
+    reuseOnly: { node, assertExecutable },
   }).catch(error => {
     if (["EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED", "RUNTIME_INSTALLATION_REQUIRED", "RUNTIME_VERSION_UNAVAILABLE"].includes(error.code))
       throw new Error("这个扩展所需的 Linux 运行环境还没准备好。请作者先在来源项目运行该扩展。", { cause: error });

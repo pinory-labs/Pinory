@@ -1,6 +1,6 @@
 import { useInterfaceLanguage } from "../app/interface-language";
 import { LogOut, Pencil } from "lucide-react";
-import { currentInterfaceText, useUiText } from "../app/interface-messages";
+import { currentInterfaceText, useTrustedUiText } from "../app/interface-messages";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ownerPasswordMinLength } from "../../shared/identity";
 import { Button } from "./components/ui/button";
@@ -23,8 +23,8 @@ function AccountIcon({ kind }: { kind: "user" | "device" | "refresh" }) {
 
 const deviceForms = { phone: "devicePhone", tablet: "deviceTablet", computer: "deviceComputer", device: "deviceGeneric" } as const;
 
-export function OwnerAccountSettings({ user, onNameChanged, projectId, accountServices, managedCenterUrl, onServicesChanged, devicePreference }: { user?: UserIdentity; onNameChanged: (username: string) => void; projectId: string; accountServices?: AuthStatus["accountServices"]; managedCenterUrl?: string; onServicesChanged?: () => Promise<unknown>; devicePreference?: ReactNode }) {
-  const text = useUiText();
+export function OwnerAccountSettings({ user, onNameChanged, projectId, accountServices, managedCenterUrl, onServicesChanged, languagePreference }: { user?: UserIdentity; onNameChanged: (username: string) => void; projectId: string; accountServices?: AuthStatus["accountServices"]; managedCenterUrl?: string; onServicesChanged?: () => Promise<unknown>; languagePreference?: ReactNode }) {
+  const text = useTrustedUiText();
   const locale = useInterfaceLanguage();
   const loginTime = useMemo(() => new Intl.DateTimeFormat(locale, {
     year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
@@ -134,13 +134,10 @@ export function OwnerAccountSettings({ user, onNameChanged, projectId, accountSe
   };
 
   return <section className="owner-account-settings" aria-label={text("accountSettingsRegion")}>
-    <header className="settings-content-heading account-settings-heading">
-      <h2>{text("account")}</h2>
-    </header>
     {error && <p role="alert" className="settings-save-error">{error}</p>}
     {status && <p role="status" className="settings-inline-status">{status}</p>}
     <section className="account-settings-group" aria-labelledby="account-identity-heading">
-      <div className="account-settings-group-heading"><h3 id="account-identity-heading">{text("accountDetails")}</h3></div>
+      <div className="account-settings-group-heading"><h2 id="account-identity-heading">{text("accountDetails")}</h2></div>
       <div className="account-identity">
         <div className="account-identity-summary">
         <span className="account-avatar"><AccountIcon kind="user" /></span>
@@ -176,11 +173,11 @@ export function OwnerAccountSettings({ user, onNameChanged, projectId, accountSe
         </form>}
       </div>
       {connections.personalDetails}
-      {devicePreference}
+      {languagePreference}
     </section>
     <section className="account-settings-group" aria-labelledby="account-sessions-heading">
       <div className="account-settings-group-heading">
-        <div className="account-sessions-title"><h3 id="account-sessions-heading">{text("signedInDevices")}</h3>{sessions.length > 0 && <span>{text("loginRecordCount", { count: sessions.length })}</span>}</div>
+        <div className="account-sessions-title"><h2 id="account-sessions-heading">{text("signedInDevices")}</h2>{sessions.length > 0 && <span>{text("loginRecordCount", { count: sessions.length })}</span>}</div>
         <Button type="button" variant="ghost" size="sm" className="account-sessions-refresh" aria-label={text("refreshLoginRecords")} title={text("refreshLoginRecords")} disabled={busy} onClick={() => void loadSessions()}><AccountIcon kind="refresh" />{text("refresh")}</Button>
       </div>
       <ul className={`account-session-list${sessions.length > 5 ? " account-session-list-scrollable" : ""}`} aria-label={text("loginRecords")}>
@@ -206,7 +203,7 @@ export function OwnerAccountSettings({ user, onNameChanged, projectId, accountSe
     </section>
     {connections.systemSettings}
     {managed ? <p className="settings-inline-status">{text("managedLoginHint")}</p> : <form className="account-settings-group account-password-form" onSubmit={changePassword}>
-      <div className="account-settings-group-heading"><div><h3>{text("changePassword")}</h3><p>{text("changePasswordSignOutHint")}</p></div></div>
+      <div className="account-settings-group-heading"><div><h2>{text("changePassword")}</h2><p>{text("changePasswordSignOutHint")}</p></div></div>
       <div className="account-password-fields">
         <label>{text("currentPassword")} <Input className="h-[36px]" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} type="password" autoComplete="current-password" required /></label>
         <label><span className="account-password-label"><span>{text("newPassword")}</span><small>{text("minPasswordCharacters", { count: ownerPasswordMinLength })}</small></span><Input className="h-[36px]" value={password} onChange={event => setPassword(event.target.value)} type="password" autoComplete="new-password" minLength={ownerPasswordMinLength} required /></label>
@@ -221,7 +218,7 @@ export function OwnerAccountSettings({ user, onNameChanged, projectId, accountSe
 
 type DownloadSettings = { configured?: unknown; effective?: unknown; managed: boolean; pending: boolean; custom?: boolean };
 function DownloadSources({ projectId, managed }: { projectId: string; managed: boolean }) {
-  const zh = useInterfaceLanguage() === "zh-CN";
+  const text = useTrustedUiText();
   const [data, setData] = useState<DownloadSettings>(), [value, setValue] = useState("");
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -243,21 +240,20 @@ function DownloadSources({ projectId, managed }: { projectId: string; managed: b
   return <details className="account-settings-group" onToggle={e => {
     if (e.currentTarget.open && !data) void request("get");
   }}>
-    <summary>{zh ? "下载源配置" : "Download sources"}</summary>
-    {busy && <p role="status">{zh ? "处理中…" : "Working…"}</p>}
-    {error && <p role="alert">{error}</p>}
-    {saved && <p role="status">{zh ? "已保存" : "Saved"}</p>}
-    {data && (managed || data.managed ? <p>{data.pending ? (zh ? "正在使用内置源，等待账号系统同步" : "Using built-in sources until account settings sync")
-      : data.custom ? (zh ? "由账号系统指定" : "Managed by the account system")
-      : (zh ? "账号系统使用内置源" : "Built-in sources selected by the account system")}</p> : <>
-      <label>{zh ? "运行时和项目依赖 (JSON)" : "Runtimes and project dependencies (JSON)"}
+    <summary>{text("downloadSources")}</summary>
+    {busy && <p role="status">{text("working")}</p>}
+    {error && <p role="alert">{error} {!data && <button type="button" disabled={busy} onClick={() => void request("get")}>{text("retryAction")}</button>}</p>}
+    {saved && <p role="status">{text("saved")}</p>}
+    {data && (managed || data.managed ? <p>{text(data.pending ? "downloadSourcesPending"
+      : data.custom ? "downloadSourcesManaged" : "downloadSourcesBuiltIn")}</p> : <>
+      <label>{text("downloadSourcesJson")}
         <textarea className="w-full font-mono" rows={8} spellCheck={false} disabled={busy} value={value}
           onChange={e=>{setValue(e.target.value);setSaved(false);}} /></label>
-      <details><summary>{zh ? "生效配置" : "Effective configuration"}</summary>
+      <details><summary>{text("downloadSourcesEffective")}</summary>
         <pre className="overflow-auto">{JSON.stringify(data.effective,null,2)}</pre></details>
       <div className="account-password-actions">
-        <Button type="button" size="sm" disabled={busy} onClick={()=>void request("reset")}>{zh ? "恢复默认" : "Reset to defaults"}</Button>
-        <Button type="button" size="sm" disabled={busy} onClick={()=>void request("save")}>{zh ? "保存" : "Save"}</Button>
+        <Button type="button" size="sm" disabled={busy} onClick={()=>void request("reset")}>{text("downloadSourcesReset")}</Button>
+        <Button type="button" size="sm" disabled={busy} onClick={()=>void request("save")}>{text("saveAction")}</Button>
       </div>
     </>)}
   </details>;

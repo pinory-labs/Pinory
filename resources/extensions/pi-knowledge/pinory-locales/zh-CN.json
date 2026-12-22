@@ -1,6 +1,6 @@
 {
   "language": "zh-CN",
-  "sourceVersion": "1",
+  "sourceVersion": "2",
   "display": {
     "name": "知识库",
     "description": "项目级轻量知识库，默认索引项目 Knowledge 目录，支持子目录和本地混合检索。",
@@ -64,5 +64,17 @@
       }
     }
   },
-  "messages": {}
+  "messages": {
+    "documents": "文档",
+    "chunks": "片段",
+    "unindexed": "未索引",
+    "indexed": "已索引",
+    "localHash": "本地哈希",
+    "embedding": "Embedding 模型",
+    "noneSelected": "未选择",
+    "noSetup": "零配置",
+    "refresh": "刷新状态",
+    "update": "更新索引",
+    "rebuild": "重建索引"
+  }
 }

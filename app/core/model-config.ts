@@ -1,4 +1,5 @@
-import { existsSync,mkdirSync } from "node:fs";
+import { existsSync,mkdirSync,rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { readAccountModels } from './platform/models.ts';
 import { controlPlane } from './control-plane/index.ts';
 import { dirname,join } from "node:path";
@@ -16,9 +17,10 @@ import { providerProfile,providerProfiles,recommendedCapabilityApi } from "../sh
 import { readChatModelMetadata } from './chat-model-metadata.ts';
 import { readSettingsRecord } from "./extension-settings.ts";
 import { writeJsonAtomic } from "./json-file.ts";
+import { modelAuthPath, modelCredentialTypes, ProjectModelCredentials } from "./model-credentials.ts";
 import { mergeConfigValues,mergeModelsConfig,readRawModelsConfigFile,writeModelsConfigFile } from "./model-config-storage.ts";
 import { resolveTemplateConfigValue,strictToolCompatKey,supportedApis } from "./model-config-values.ts";
-import { agentDir,globalModelsFile,globalSettingsFile,resourceSettingsFile,systemModelsFile } from "./paths.ts";
+import { globalModelsFile,globalSettingsFile,resourceSettingsFile,systemModelsFile } from "./paths.ts";
 import { isCapabilityToolEnabledInProject,readProjectRuntimeSettings } from "./project-settings.ts";
 import type { JsonValue } from "./types.ts";
 
@@ -84,7 +86,9 @@ export type UiModelCost = {
 };
 
 export type UiModelConfigProvider = {
+  connectionUnavailable?: boolean;
   source?: "system" | "global" | "project" | "account";
+  credentialSource?: "global";
   profile?: string;
   name: string;
   displayName: string;
@@ -101,6 +105,7 @@ export type UiModelConfigProvider = {
 export type UiModelsConfig = {
   path: string;
   scope: ModelConfigScope;
+  scopeMode?: "personal" | "managed";
   activeScope?: ModelConfigScope;
   hasProjectModels?: boolean;
   canEditGlobalModels?: boolean;
@@ -114,6 +119,12 @@ export type UiModelsConfig = {
   defaultChatModel?: { provider: string; modelId: string } | null;
 };
 
+// Native discovery is a first-run convenience, not a second catalog for an
+// independent project. An explicitly saved empty catalog is a real choice.
+export function requiresModelDeclaration(config: Pick<UiModelsConfig, "scope" | "scopeMode" | "hasProjectModels">) {
+  return config.scopeMode === "managed" || config.scope === "project" && config.hasProjectModels === true;
+}
+
 export type UiModelCapabilityKind = typeof capabilityKinds[number];
 
 export type UiCapabilityModelConfig = CapabilityModelDetails & {
@@ -123,6 +134,7 @@ export type UiCapabilityModelConfig = CapabilityModelDetails & {
   api: string;
   baseUrl: string;
   apiKey: string;
+  credentialSource?: "global";
   authHeader: boolean;
   input: string[];
   output: string[];
@@ -144,6 +156,7 @@ export type ModelsConfigFile = {
 
 export type StoredPinoryConfig = {
   modelScope?: ModelConfigScope;
+  projectModelsConfigured?: boolean;
   capabilityConfigVersion?: number;
   providerProfiles?: Record<string, string>;
   chatModelPreferences?: Record<string, Record<string, ChatModelPreferences>>;
@@ -164,12 +177,15 @@ type StoredCapabilityModelGroup = {
 };
 
 type StoredCapabilityModelConfig = CapabilityModelDetails & {
+  connectionId?: string;
+  connectionUnavailable?: boolean;
   id: string;
   name?: string;
   provider?: string;
   api?: string;
   baseUrl?: string;
   apiKey?: string;
+  credentialSource?: "global";
   authHeader?: boolean;
   enabled?: boolean;
   input?: string[];
@@ -179,9 +195,14 @@ type StoredCapabilityModelConfig = CapabilityModelDetails & {
 };
 
 type StoredProviderConfig = {
+  connectionId?: string;
+  authConnectionId?: string;
+  connectionUnavailable?: boolean;
+  requiresAuth?: boolean;
   name?: string;
   baseUrl?: string;
   apiKey?: string;
+  credentialSource?: "global";
   api?: string;
   headers?: Record<string, string>;
   authHeader?: boolean;
@@ -215,6 +236,7 @@ export type SaveProviderInput = {
   baseUrl: string;
   api: string;
   apiKey: string;
+  credentialSource?: "global";
   authHeader?: boolean;
   supportsDeveloperRole?: boolean;
   developerRoleMode?: UiDeveloperRoleMode;
@@ -243,55 +265,193 @@ function readProjectModelState(projectDir: string) {
   const settings = readSettingsRecord(settingsPath);
   const localDefault = typeof settings.defaultProvider === 'string' && !settings.defaultProvider.startsWith('account_');
   const routing = isRecord(settings.pinory) && isRecord(settings.pinory.modelRouting);
-  const hasProjectModels = localDefault || routing || Object.keys(raw.providers).some(name => !name.startsWith('account_'))
+  const hasProjectModels = pinory.projectModelsConfigured === true || localDefault || routing || Object.keys(raw.providers).some(name => !name.startsWith('account_'))
     || Object.values(isRecord(pinory.capabilityModels) ? pinory.capabilityModels : {}).some(group =>
       isRecord(group) && (group.defaultModel || Array.isArray(group.models) && group.models.length));
-  const activeScope: ModelConfigScope = pinory.modelScope === 'project' || pinory.modelScope === 'global'
-    ? pinory.modelScope : hasProjectModels || controlPlane().identity.managed ? 'project' : 'global';
-  return { path, raw, pinory, settingsPath, settings, localDefault, routing, hasProjectModels, activeScope };
+  const managed = controlPlane().identity.managed;
+  const activeScope: ModelConfigScope = managed ? 'project'
+    : pinory.modelScope === 'project' || pinory.modelScope === 'global'
+      ? pinory.modelScope : hasProjectModels ? 'project' : 'global';
+  return { path, raw, pinory, settingsPath, settings, localDefault, routing, hasProjectModels, activeScope, managed };
 }
 
 export function activeModelScope(projectDir: string): ModelConfigScope {
   return readProjectModelState(projectDir).activeScope;
 }
 
-export function modelRuntimeOptions(projectDir?: string, scope: ModelConfigScope = projectDir ? activeModelScope(projectDir) : 'global') {
-  const dir = scope === 'project' && projectDir ? join(projectDir, '.pi') : agentDir;
+export function modelOwnerOptions(projectDir?: string) {
   return {
-    authPath: join(dir, 'auth.json'), modelsPath: join(dir, 'models.json'),
+    authPath: modelAuthPath(projectDir), modelsPath: projectDir ? projectModelsFile(projectDir) : globalModelsFile,
     allowModelNetwork: false, refreshOnCreate: false
   };
 }
 
-/** The source and the project-only connections are committed in one atomic file replacement. */
-export function selectModelScope(projectDir: string, scope: ModelConfigScope) {
-  const { path, raw, pinory, localDefault, routing, settings, settingsPath } = readProjectModelState(projectDir);
-  if (scope === 'global') {
-    raw.providers = {};
-    delete pinory.providerProfiles;
-    delete pinory.capabilityModels;
-    delete pinory.capabilityConfigVersion;
-    if (isRecord(pinory.chatModelPreferences)) {
-      pinory.chatModelPreferences = Object.fromEntries(Object.entries(pinory.chatModelPreferences).filter(([name]) => name.startsWith('account_')));
-    }
-  }
-  raw.pinory = { ...pinory, modelScope: scope };
-  if (scope === 'global' && (localDefault || routing)) {
-    const remaining = { ...settings };
-    if (localDefault) { delete remaining.defaultProvider; delete remaining.defaultModel; }
-    if (routing && isRecord(settings.pinory)) {
-      const { modelRouting, ...other } = settings.pinory;
-      remaining.pinory = other;
-    }
-    writeJsonAtomic(settingsPath, remaining);
-    try { writeModelsConfigFile(raw, path); }
-    catch (error) { writeJsonAtomic(settingsPath, settings); throw error; }
-  } else writeModelsConfigFile(raw, path);
+export function modelRuntimeOptions(projectDir?: string, scope: ModelConfigScope = projectDir ? activeModelScope(projectDir) : 'global') {
+  if (!projectDir || scope === "global" && !controlPlane().identity.managed) return modelOwnerOptions();
+  const options = modelOwnerOptions(projectDir);
+  if (controlPlane().identity.managed || !existsSync(modelAuthPath())) return options;
+  const inherited = () => {
+    const state = readProjectModelState(projectDir);
+    if (state.managed) return new Set<string>();
+    const local = state.hasProjectModels ? parseModelsConfig(state.raw) : projectModelBaseline(false);
+    const connections = new ProjectConnections(!state.hasProjectModels);
+    return new Set(Object.entries(local.providers)
+      .filter(([name, item]) => item.credentialSource === "global" && !connections.provider(name, item).connectionUnavailable)
+      .map(([name]) => name));
+  };
+  return { ...options, credentials: new ProjectModelCredentials(projectDir, inherited) };
 }
 
-function resolveModelLayers(selected: ModelsConfigFile, source: ModelConfigScope, modelOwnerId?: string) {
+/** A project login replaces the reference, including after the user signs out again. */
+export function useProjectModelLogin(projectDir: string, name: string) {
+  const { path, raw, activeScope } = readProjectModelState(projectDir);
+  if (activeScope !== "project") throw new Error("模型配置范围已变化，请刷新后重新登录");
+  const provider = raw.providers[name];
+  if (!isRecord(provider)) return;
+  delete provider.credentialSource;
+  provider.connectionId ??= randomUUID();
+  provider.authConnectionId = provider.connectionId;
+  delete provider.apiKey;
+  provider.requiresAuth = true;
+  writeModelsConfigFile(raw, path);
+}
+
+export function selectModelScope(projectDir: string, scope: ModelConfigScope) {
+  const { path, raw, managed } = readProjectModelState(projectDir);
+  if (scope === 'global') {
+    if (managed) throw new Error("账号托管模式只能保存当前项目的模型配置");
+    return resetProjectModels(projectDir);
+  }
+  const settings = prepareProjectModelWrite(raw as unknown as ModelsConfigFile, projectDir);
+  writeModelConfiguration(raw, path, settings);
+}
+
+export function resetProjectModels(projectDir: string) {
+  const { path, raw, pinory, localDefault, routing, settings, managed } = readProjectModelState(projectDir);
+  const credentials = modelCredentialTypes(modelAuthPath(projectDir));
+  const owned = Object.keys(raw.providers).filter(name => !name.startsWith("account_") && credentials.has(name));
+  raw.providers = Object.fromEntries(Object.entries(raw.providers).filter(([name]) => name.startsWith("account_")));
+  delete pinory.providerProfiles;
+  delete pinory.capabilityModels;
+  delete pinory.capabilityConfigVersion;
+  delete pinory.projectModelsConfigured;
+  if (isRecord(pinory.chatModelPreferences)) {
+    pinory.chatModelPreferences = Object.fromEntries(Object.entries(pinory.chatModelPreferences).filter(([name]) => name.startsWith('account_')));
+  }
+  raw.pinory = { ...pinory, modelScope: managed ? 'project' : 'global' };
+  const remaining = { ...settings };
+  if (localDefault) { delete remaining.defaultProvider; delete remaining.defaultModel; }
+  if (routing && isRecord(settings.pinory)) {
+    const { modelRouting, ...other } = settings.pinory;
+    remaining.pinory = other;
+  }
+  writeModelConfiguration(raw, path, localDefault || routing ? remaining : undefined);
+  if (owned.length) return removeModelLogins(projectDir, owned);
+}
+
+async function removeModelLogins(projectDir: string, names: string[]) {
+  const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
+  const owner = await ModelRuntime.create({ ...modelOwnerOptions(projectDir), modelsPath: null });
+  for (const name of names) await owner.logout(name);
+}
+
+/** Assign opaque identities only when a project first commits a reference. A read or preview never mutates the owner. */
+function globalConnectionDefinitions(commit: boolean) {
+  const raw = readRawModelsConfigFile(globalModelsFile);
+  if (commit) {
+    let changed = false;
+    const identify = (item: unknown) => {
+      if (isRecord(item) && !readOptionalString(item.connectionId)) {
+        item.connectionId = randomUUID();
+        changed = true;
+      }
+    };
+    for (const [name, provider] of Object.entries(raw.providers)) if (!name.startsWith("account_")) identify(provider);
+    const groups = isRecord(raw.pinory) && raw.pinory.capabilityModels;
+    if (isRecord(groups)) for (const group of Object.values(groups))
+      if (isRecord(group) && Array.isArray(group.models)) group.models.forEach(identify);
+    if (changed) writeModelsConfigFile(raw);
+  }
+  return parseModelsConfig(raw);
+}
+
+function publicOverrides(value: StoredProviderConfig["modelOverrides"]) {
+  return value && Object.fromEntries(Object.entries(value).map(([id, entry]) => {
+    if (!isRecord(entry)) return [id, entry];
+    const { headers, apiKey, ...rest } = entry;
+    return [id, rest as JsonValue];
+  }));
+}
+
+class ProjectConnections {
+  private readonly owner: ModelsConfigFile;
+  private readonly preview: boolean;
+  constructor(preview: boolean) {
+    this.preview = preview;
+    this.owner = controlPlane().identity.managed ? { providers: {} } : localModelLayer(readModelsConfigFile(globalModelsFile));
+  }
+
+  private matches(item: { connectionId?: string }, owner?: { connectionId?: string }) {
+    return Boolean(owner && (this.preview || item.connectionId && item.connectionId === owner.connectionId));
+  }
+
+  provider(name: string, item: StoredProviderConfig): StoredProviderConfig {
+    const owner = this.owner.providers[name];
+    const unavailable = { ...item, connectionUnavailable: true, apiKey: undefined, headers: undefined };
+    if (!owner || !this.matches(item, owner) || item.baseUrl !== owner.baseUrl || item.api !== owner.api
+      || !!item.authHeader !== !!owner.authHeader || item.headers || item.apiKey) return unavailable;
+    const models = new Map(owner.models?.map(model => [model.id, model]));
+    for (const model of item.models ?? []) {
+      const original = models.get(model.id);
+      if (!original || model.headers || (model.baseUrl || item.baseUrl) !== (original.baseUrl || owner.baseUrl)
+        || (model.api || item.api) !== (original.api || owner.api)) return unavailable;
+    }
+    for (const [id, override] of Object.entries(item.modelOverrides ?? {})) {
+      if (!isRecord(override)) continue;
+      const base = owner.modelOverrides?.[id];
+      if (override.headers || override.apiKey || ["api", "baseUrl", "authHeader"].some(key =>
+        override[key] !== (isRecord(base) ? base[key] : undefined))) return unavailable;
+    }
+    const modelOverrides = Object.fromEntries(Object.entries(item.modelOverrides ?? {}).map(([id, override]) => {
+      const original = owner.modelOverrides?.[id];
+      return [id, isRecord(original) && original.headers && isRecord(override) ? { ...override, headers: original.headers } : override];
+    }));
+    return { ...item, apiKey: owner.apiKey, headers: owner.headers, modelOverrides,
+      models: item.models?.map(model => ({ ...model, headers: models.get(model.id)?.headers })) };
+  }
+
+  capability(kind: UiModelCapabilityKind, item: StoredCapabilityModelConfig, local: ModelsConfigFile): StoredCapabilityModelConfig {
+    const owner = this.owner.pinory?.capabilityModels?.[kind]?.models?.find(model =>
+      model.id === item.id && model.provider === item.provider);
+    const target = (config: ModelsConfigFile, model: StoredCapabilityModelConfig) => {
+      const provider = model.provider && config.providers[model.provider];
+      return resolveModelConnection(provider ? { ...provider, profile: config.pinory?.providerProfiles?.[model.provider!],
+        baseUrl: provider.baseUrl ?? "" } : undefined, model, kind);
+    };
+    const from = owner && target(this.owner, owner), to = target(local, item);
+    if (!owner || !from || !this.matches(item, owner) || from.api !== to.api || from.baseUrl !== to.baseUrl
+      || from.authHeader !== to.authHeader || JSON.stringify(owner.transport) !== JSON.stringify(item.transport))
+      return { ...item, apiKey: undefined, connectionUnavailable: true };
+    return { ...item, apiKey: owner.apiKey };
+  }
+}
+
+function resolveModelLayers(selected: ModelsConfigFile, source: ModelConfigScope, modelOwnerId?: string, preview = false) {
   const system = readModelsConfigFile(systemModelsFile);
-  const local = mergeModelsConfig(localModelLayer(system), localModelLayer(selected));
+  let local = mergeModelsConfig(localModelLayer(system), localModelLayer(selected));
+  if (source === "project") {
+    let connections: ProjectConnections | undefined;
+    for (const [name, provider] of Object.entries(local.providers)) {
+      if (provider.credentialSource === "global")
+        local.providers[name] = (connections ??= new ProjectConnections(preview)).provider(name, provider);
+    }
+    for (const kind of capabilityKinds) {
+      const group = local.pinory?.capabilityModels?.[kind];
+      if (!group?.models) continue;
+      group.models = group.models.map(model => model.credentialSource === "global"
+        ? (connections ??= new ProjectConnections(preview)).capability(kind, model, local) : model);
+    }
+  }
   const { providers: account, defaultModel: accountDefault } = readAccountModels(modelOwnerId);
   const config = { ...local, providers: { ...local.providers, ...account } };
   const scope: Record<string, NonNullable<UiModelConfigProvider['source']>> = Object.fromEntries(Object.keys(config.providers).map(name => [
@@ -305,26 +465,42 @@ export function readEffectiveModelConfiguration(projectDir?: string, preview?: M
   const project = projectDir ? readProjectModelState(projectDir) : undefined;
   const projectPath = project?.path;
   const activeScope = project?.activeScope ?? 'global';
-  const scope = project ? preview ?? activeScope : 'global';
-  const selected = scope === 'project' && project ? parseModelsConfig(project.raw) : readModelsConfigFile(globalModelsFile);
-  const layers = resolveModelLayers(selected, scope, modelOwnerId);
-  const accountPreferences = scope === 'global' && project ? normalizeStoredPinory(project.pinory)?.chatModelPreferences : undefined;
+  const requestedScope = project ? preview ?? activeScope : 'global';
+  const scope = project?.managed ? 'project' : requestedScope;
+  const selected = scope === 'project' && project
+    ? project.hasProjectModels ? parseModelsConfig(project.raw) : projectModelBaseline(project.managed)
+    : readModelsConfigFile(globalModelsFile);
+  const layers = resolveModelLayers(selected, scope, modelOwnerId, !project?.hasProjectModels);
+  const accountPreferences = project ? normalizeStoredPinory(project.pinory)?.chatModelPreferences : undefined;
   const { config } = layers;
+  const credentials = new Map<string, ReturnType<typeof modelCredentialTypes>>();
+  for (const [name, provider] of Object.entries(config.providers)) {
+    if (provider.apiKey || provider.connectionUnavailable || !provider.requiresAuth && !project?.managed) continue;
+    const path = modelAuthPath(scope === "project" && provider.credentialSource !== "global" ? projectDir : undefined);
+    if (!credentials.has(path)) credentials.set(path, modelCredentialTypes(path));
+    const projectAuthTargetChanged = scope === "project" && provider.credentialSource !== "global"
+      && provider.authConnectionId && provider.authConnectionId !== provider.connectionId;
+    if (projectAuthTargetChanged || !credentials.get(path)!.has(name)) provider.connectionUnavailable = true;
+  }
   const targetPath = scope === "project" && projectPath ? projectPath : globalModelsFile;
   const configuredProviders = Object.entries(config.providers).map(([providerName, providerConfig]) => ({
     ...toUiProvider(providerName, providerConfig, layers.scope[providerName] === 'account' ? undefined : config.pinory?.providerProfiles?.[providerName],
       (layers.scope[providerName] === 'account' ? accountPreferences?.[providerName] : undefined) ?? config.pinory?.chatModelPreferences?.[providerName]),
     source: layers.scope[providerName]
   }));
-  const projectDefault = project && (scope === 'project' || !project.localDefault) ? defaultChatModel(project.settings) : null;
-  const selectedDefault = projectDefault ?? (scope === 'global' ? readDefaultChatModelFromSettings(globalSettingsFile) : null);
+  const projectDefault = project && project.hasProjectModels && scope === 'project' ? defaultChatModel(project.settings) : null;
+  const selectedDefault = scope === 'project'
+    ? projectDefault ?? (!project?.hasProjectModels ? (!project?.managed ? readDefaultChatModelFromSettings(globalSettingsFile) : null) ?? readDefaultChatModelFromSettings(resourceSettingsFile) : null)
+    : readDefaultChatModelFromSettings(globalSettingsFile);
   const chatModelPreferences = [selectedDefault, layers.accountDefault,
     readDefaultChatModelFromSettings(resourceSettingsFile)].filter(model => model !== null);
   const ui: UiModelsConfig = {
     path: targetPath,
     scope,
+    scopeMode: project?.managed ? "managed" : "personal",
     activeScope,
     hasProjectModels: project?.hasProjectModels ?? false,
+    canEditGlobalModels: Boolean(projectDir && !project?.managed && readProjectRuntimeSettings(projectDir).executionMode === "host-unrestricted"),
     exists: existsSync(targetPath),
     globalPath: globalModelsFile,
     systemPath: systemModelsFile,
@@ -335,13 +511,129 @@ export function readEffectiveModelConfiguration(projectDir?: string, preview?: M
     defaultChatModel: selectedDefault,
     projectDisabledCapabilityTools: []
   };
-  const defaultChatModelCandidates = [...chatModelPreferences,
-    ...configuredProviders.flatMap(provider => provider.models.map(model => ({ provider: provider.name, modelId: model.id })))];
+  const defaultChatModelCandidates = selectedDefault && config.providers[selectedDefault.provider]?.connectionUnavailable
+    ? [] : [...chatModelPreferences,
+      ...configuredProviders.filter(provider => !provider.connectionUnavailable)
+        .flatMap(provider => provider.models.map(model => ({ provider: provider.name, modelId: model.id })))];
   return { ...layers, ui, defaultChatModelCandidates };
+}
+
+function projectModelBaseline(managed: boolean, commit = false): ModelsConfigFile {
+  if (managed) return { providers: {} };
+  const global = localModelLayer(globalConnectionDefinitions(commit));
+  const stored = modelCredentialTypes(modelAuthPath());
+  const providers = Object.fromEntries(Object.entries(global.providers).map(([name, provider]) => {
+    const models = provider.models?.map(model => {
+      const { headers: _headers, ...publicModel } = model;
+      return publicModel;
+    });
+    const modelOverrides = publicOverrides(provider.modelOverrides);
+    const { apiKey: _apiKey, headers: _headers, ...publicProvider } = provider;
+    return [name, {
+      ...publicProvider,
+      requiresAuth: !!(provider.requiresAuth || provider.apiKey || stored.has(name)) || undefined,
+      models,
+      modelOverrides,
+      credentialSource: "global" as const
+    }];
+  }));
+  const capabilityModels = global.pinory?.capabilityModels && Object.fromEntries(
+    Object.entries(global.pinory.capabilityModels).map(([kind, group]) => [kind, {
+      ...group,
+      models: group.models?.map(model => {
+        const { apiKey: _apiKey, ...publicModel } = model;
+        return { ...publicModel, credentialSource: "global" as const };
+      })
+    }])
+  ) as StoredPinoryConfig["capabilityModels"];
+  const chatModelPreferences = global.pinory?.chatModelPreferences && Object.fromEntries(
+    Object.entries(global.pinory.chatModelPreferences).filter(([name]) => !name.startsWith("account_"))
+  );
+  return {
+    providers,
+    pinory: {
+      ...(global.pinory?.providerProfiles ? { providerProfiles: global.pinory.providerProfiles } : {}),
+      ...(chatModelPreferences ? { chatModelPreferences } : {}),
+      ...(capabilityModels ? { capabilityModels } : {})
+    }
+  };
+}
+
+function prepareProjectModelWrite(config: ModelsConfigFile, projectDir: string): Record<string, unknown> | undefined {
+  const state = readProjectModelState(projectDir);
+  if (state.managed && state.activeScope !== "project") throw new Error("账号托管模式只能保存当前项目的模型配置");
+  let nextSettings: Record<string, unknown> | undefined;
+  if (!state.hasProjectModels) {
+    const baseline = projectModelBaseline(state.managed, true);
+    config.providers = { ...baseline.providers, ...config.providers };
+    const existingPinory = isRecord(config.pinory) ? config.pinory : {};
+    const baselinePreferences = baseline.pinory?.chatModelPreferences ?? {};
+    const existingPreferences = isRecord(existingPinory.chatModelPreferences)
+      ? existingPinory.chatModelPreferences as StoredPinoryConfig["chatModelPreferences"] : {};
+    config.pinory = {
+      ...baseline.pinory,
+      ...existingPinory,
+      chatModelPreferences: { ...baselinePreferences, ...existingPreferences },
+      modelScope: "project",
+      projectModelsConfigured: true
+    };
+    nextSettings = { ...state.settings };
+    if (!state.settings.defaultProvider) {
+      const defaultModel = (!state.managed ? readDefaultChatModelFromSettings(globalSettingsFile) : null)
+        ?? readDefaultChatModelFromSettings(resourceSettingsFile);
+      if (defaultModel) {
+        nextSettings.defaultProvider = defaultModel.provider;
+        nextSettings.defaultModel = defaultModel.modelId;
+      }
+    }
+    if (!state.managed && !state.routing) {
+      const globalSettings = readSettingsRecord(globalSettingsFile);
+      if (isRecord(globalSettings.pinory) && isRecord(globalSettings.pinory.modelRouting)) {
+        nextSettings.pinory = {
+          ...(isRecord(nextSettings.pinory) ? nextSettings.pinory : {}),
+          modelRouting: globalSettings.pinory.modelRouting
+        };
+      }
+    }
+  } else {
+    const existingPinory = isRecord(config.pinory) ? config.pinory : {};
+    config.pinory = { ...existingPinory, modelScope: "project", projectModelsConfigured: true };
+  }
+  return nextSettings;
+}
+
+function writeModelConfiguration(config: ModelsConfigFile | Record<string, unknown>, targetPath: string,
+  projectSettings?: Record<string, unknown>): void {
+  if (!projectSettings) return writeModelsConfigFile(config, targetPath);
+  const settingsPath = join(dirname(targetPath), "settings.json");
+  const previous = existsSync(settingsPath) ? readSettingsRecord(settingsPath) : undefined;
+  writeJsonAtomic(settingsPath, projectSettings);
+  try { writeModelsConfigFile(config, targetPath); }
+  catch (error) {
+    if (previous) writeJsonAtomic(settingsPath, previous);
+    else rmSync(settingsPath, { force: true });
+    throw error;
+  }
 }
 
 export function readModelsConfig(projectDir?: string, scope?: ModelConfigScope): UiModelsConfig {
   return readEffectiveModelConfiguration(projectDir, scope).ui;
+}
+
+export function catalogConnectionKey(projectDir: string, scope: ModelConfigScope, providerId: string,
+  baseUrl: string, api: string, kind?: string, modelId?: string) {
+  const { config, ui } = readEffectiveModelConfiguration(projectDir, scope);
+  const provider = config.providers[providerId];
+  const view = ui.providers.find(item => item.name === providerId);
+  if (view?.source === "account") throw new Error("账号模型列表由账号系统管理");
+  const capability = capabilityKinds.find(item => item === kind);
+  const model = capability && config.pinory?.capabilityModels?.[capability]?.models?.find(item =>
+    item.id === modelId && (item.provider ?? "") === providerId);
+  if (kind && !model || provider?.connectionUnavailable || model?.connectionUnavailable) return "";
+  if (model && !model.apiKey && provider?.credentialSource === "global" && model.credentialSource !== "global") return "";
+  const target = resolveModelConnection(view && { ...view, apiKey: provider?.apiKey }, model, capability);
+  if (target.baseUrl !== baseUrl.trim().replace(/\/+$/, "") || target.api !== api) return "";
+  return target.apiKey;
 }
 
 function readDefaultChatModelFromSettings(settingsPath: string): { provider: string; modelId: string } | null {
@@ -355,16 +647,20 @@ function defaultChatModel(value: Record<string, unknown>) {
 
 export function saveDefaultChatModel(provider: string, modelId: string, projectDir?: string): void {
   const config = readModelsConfig(projectDir, projectDir ? 'project' : 'global');
+  if (provider && config.providers.find(item => item.name === provider)?.connectionUnavailable)
+    throw new Error("请先配置模型连接，再设为默认模型");
   if ((provider || modelId) && !config.providers.some(item => item.name === provider && item.models.some(model => model.id === modelId))) {
     throw new Error('默认聊天模型必须是已保存的模型');
   }
   const settingsPath = projectDir ? join(projectDir, ".pi", "settings.json") : globalSettingsFile;
-  if (projectDir) mkdirSync(dirname(settingsPath), { recursive: true });
-  const settings = readSettingsRecord(settingsPath);
+  const raw = projectDir ? readRawModelsConfigFile(projectModelsFile(projectDir)) : undefined;
+  const settings = (projectDir && raw ? prepareProjectModelWrite(raw as unknown as ModelsConfigFile, projectDir) : undefined)
+    ?? readSettingsRecord(settingsPath);
   if (provider && modelId) { settings.defaultProvider = provider; settings.defaultModel = modelId; }
   else { delete settings.defaultProvider; delete settings.defaultModel; }
   if (projectDir) mkdirSync(dirname(settingsPath), { recursive: true });
-  writeJsonAtomic(settingsPath, settings);
+  if (raw && projectDir) writeModelConfiguration(raw, projectModelsFile(projectDir), settings);
+  else writeJsonAtomic(settingsPath, settings);
 }
 
 export function hasEnabledCapabilityModels(kinds: UiModelCapabilityKind[] = [...capabilityKinds], projectDir?: string): boolean {
@@ -427,6 +723,8 @@ export function saveProviderConfig(input: SaveProviderInput, targetPath = global
   if (input.profile && !providerProfiles.some(profile => profile.id === input.profile)) throw new Error("未知供应商模板");
 
   const config = readRawModelsConfigFile(targetPath) as unknown as ModelsConfigFile;
+  const projectSettings = projectDir && targetPath !== globalModelsFile
+    ? prepareProjectModelWrite(config, projectDir) : undefined;
   const originalName = input.originalName ? normalizeProviderName(input.originalName) : providerName;
   if (originalName !== providerName && Object.hasOwn(config.providers, providerName)) throw new Error("供应商 ID 已存在，请使用其它 ID");
   const existing = originalName ? config.providers[originalName] : undefined;
@@ -434,19 +732,30 @@ export function saveProviderConfig(input: SaveProviderInput, targetPath = global
   const parentProvider = parentConfig.providers[providerName];
   const localCompat = mergeProviderCompat(existing?.compat, input.supportsDeveloperRole, input.developerRoleMode, !!parentProvider);
   const effectiveCompat = mergeConfigValues(parentProvider?.compat, localCompat) as JsonValue | undefined;
-  const apiKey = apiKeyInput || existing?.apiKey;
+  const sameTarget = existing && originalName === providerName && existing.baseUrl === baseUrl && existing.api === api;
+  const sameEndpoint = existing && existing.baseUrl === baseUrl && existing.api === api;
+  const apiKey = sameEndpoint && (!apiKeyInput || existing.apiKey === apiKeyInput)
+    ? existing.apiKey
+    : apiKeyInput || (sameTarget ? existing.apiKey : undefined);
+  const inherit = !apiKey && sameTarget && existing?.credentialSource === "global";
   if (originalName && originalName !== providerName) {
     delete config.providers[originalName];
   }
 
-  const existingModels = new Map((existing?.models ?? []).map((model) => [model.id, model]));
-  const modelOverrides = { ...existing?.modelOverrides };
+  const existingModels = new Map((existing?.models ?? []).map((model) => [model.id, sameTarget ? model : { ...model, headers: undefined }]));
+  const modelOverrides = { ...(sameTarget ? existing?.modelOverrides : publicOverrides(existing?.modelOverrides)) };
   config.providers[providerName] = {
     ...existing,
     name: input.displayName?.trim() || providerName,
     baseUrl,
     api,
-    ...(apiKey ? { apiKey } : {}),
+    apiKey,
+    requiresAuth: !apiKey && (existing?.requiresAuth || !!existing?.apiKey) || undefined,
+    credentialSource: inherit ? "global" : undefined,
+    connectionId: targetPath === globalModelsFile ? (sameTarget && existing.connectionId || randomUUID())
+      : inherit ? existing?.connectionId : sameTarget ? existing?.connectionId : existing?.authConnectionId ? randomUUID() : undefined,
+    authConnectionId: existing?.authConnectionId,
+    headers: sameTarget ? existing.headers : undefined,
     authHeader: input.authHeader ?? existing?.authHeader,
     compat: localCompat,
     ...(existing?.modelOverrides || parentProvider?.modelOverrides ? { modelOverrides } : {}),
@@ -489,12 +798,18 @@ export function saveProviderConfig(input: SaveProviderInput, targetPath = global
       if (group.defaultModel?.startsWith(originalName + "/")) group.defaultModel = providerName + group.defaultModel.slice(originalName.length);
     }
   }
-  // Validate credential inheritance before committing an edited project connection.
+  // Keep the model definitions even if editing a model changes the authentication target.
   if (projectDir && targetPath !== globalModelsFile) {
-    mergeModelsConfig(parentConfig, localModelLayer(config));
+    if (inherit && resolveModelLayers(localModelLayer(config), "project").config.providers[providerName]?.connectionUnavailable) {
+      const provider = config.providers[providerName]!;
+      delete provider.credentialSource;
+      delete provider.connectionId;
+      provider.requiresAuth = true;
+    }
     config.pinory.modelScope = 'project';
+    config.pinory.projectModelsConfigured = true;
   }
-  writeModelsConfigFile(config, targetPath);
+  writeModelConfiguration(config, targetPath, projectSettings);
   const settingsPath = projectDir && targetPath !== globalModelsFile ? join(projectDir, ".pi", "settings.json") : targetPath === globalModelsFile ? globalSettingsFile : resourceSettingsFile;
   const selected = readDefaultChatModelFromSettings(settingsPath);
   if (selected?.provider === originalName && (originalName !== providerName || !models.some(model => model.id === selected.modelId))) {
@@ -526,10 +841,15 @@ export function saveAccountModelPreferences(provider: string, models: (ChatModel
 
 export function saveCapabilityModelsConfig(input: SaveCapabilityModelsInput, targetPath = globalModelsFile, projectDir?: string): UiModelsConfig {
   const config = readRawModelsConfigFile(targetPath) as unknown as ModelsConfigFile;
+  const projectSettings = projectDir && targetPath !== globalModelsFile
+    ? prepareProjectModelWrite(config, projectDir) : undefined;
   applyCapabilityGroups(config, input.capabilityModels);
-  if (projectDir && targetPath !== globalModelsFile) config.pinory = { ...config.pinory, modelScope: 'project' };
-  mergeModelsConfig(localModelLayer(readModelsConfigFile(systemModelsFile)), localModelLayer(config));
-  writeModelsConfigFile(config, targetPath);
+  if (projectDir && targetPath !== globalModelsFile) config.pinory = {
+    ...config.pinory, modelScope: 'project', projectModelsConfigured: true
+  };
+  if (projectDir && targetPath !== globalModelsFile) resolveModelLayers(localModelLayer(config), "project");
+  else mergeModelsConfig(localModelLayer(readModelsConfigFile(systemModelsFile)), localModelLayer(config));
+  writeModelConfiguration(config, targetPath, projectSettings);
   return readModelsConfig(projectDir, targetPath !== globalModelsFile ? "project" : "global");
 }
 
@@ -543,6 +863,8 @@ function applyCapabilityGroups(config: ModelsConfigFile, groups: UiModelCapabili
 export function deleteProviderConfig(name: string, targetPath = globalModelsFile, projectDir?: string): UiModelsConfig {
   if (!name.trim()) throw new Error("供应商名称不能为空");
   const config = readRawModelsConfigFile(targetPath);
+  const projectSettings = projectDir && targetPath !== globalModelsFile
+    ? prepareProjectModelWrite(config as unknown as ModelsConfigFile, projectDir) : undefined;
   if (!Object.hasOwn(config.providers, name)) throw new Error(`供应商不存在：${name}`);
   const settingsPath = projectDir && targetPath !== globalModelsFile ? join(projectDir, ".pi", "settings.json") : targetPath === globalModelsFile ? globalSettingsFile : resourceSettingsFile;
   const defaultChatModel = readDefaultChatModelFromSettings(settingsPath);
@@ -556,8 +878,8 @@ export function deleteProviderConfig(name: string, targetPath = globalModelsFile
     if (typeof group.defaultModel === "string" && group.defaultModel.startsWith(`${name}/`)) group.defaultModel = "";
   }
   // Deleting the last local connection must not silently activate a global credential.
-  if (projectDir && targetPath !== globalModelsFile) config.pinory = { ...pinory, modelScope: 'project' };
-  writeModelsConfigFile(config, targetPath);
+  if (projectDir && targetPath !== globalModelsFile) config.pinory = { ...pinory, modelScope: 'project', projectModelsConfigured: true };
+  writeModelConfiguration(config, targetPath, projectSettings);
   if (defaultChatModel?.provider === name) {
     const remaining = readModelsConfig(projectDir, targetPath !== globalModelsFile ? "project" : "global");
     if (!remaining.providers.some(provider => provider.name === name && provider.models.some(model => model.id === defaultChatModel.modelId))) {
@@ -612,14 +934,16 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
   return {
     profile,
     name: providerName,
+    ...(providerConfig.credentialSource === "global" ? { credentialSource: "global" as const } : {}),
+    ...(providerConfig.connectionUnavailable ? { connectionUnavailable: true } : {}),
     displayName: providerConfig.name ?? providerName,
     baseUrl: providerConfig.baseUrl ?? "",
     api: providerConfig.api ?? "openai-completions",
-    apiKey: providerConfig.apiKey ?? "",
+    apiKey: providerConfig.credentialSource === "global" ? "" : providerConfig.apiKey ?? "",
     authHeader: providerConfig.authHeader ?? false,
     supportsDeveloperRole: readSupportsDeveloperRole(providerConfig.compat),
     developerRoleMode: readDeveloperRoleMode(providerConfig.compat),
-    ...(providerConfig.modelOverrides ? { modelOverrides: providerConfig.modelOverrides } : {}),
+    ...(providerConfig.modelOverrides ? { modelOverrides: publicOverrides(providerConfig.modelOverrides) } : {}),
     models: (providerConfig.models ?? []).filter(model => !model.type || model.type === "chat").map((model) => {
       const catalog = readChatModelMetadata(resolveModelConnection(connection, model), model.id, key);
       const preference = preferences && Object.hasOwn(preferences, model.id) ? preferences[model.id] : undefined;
@@ -699,9 +1023,10 @@ function toUiCapabilityModel(kind: UiModelCapabilityKind, model: StoredCapabilit
     id: model.id,
     name: model.name ?? "",
     provider: model.provider ?? "",
+    ...(model.credentialSource === "global" ? { credentialSource: "global" as const } : {}),
     api,
     baseUrl: model.baseUrl ?? "",
-    apiKey: model.apiKey ?? "",
+    apiKey: model.credentialSource === "global" ? "" : model.apiKey ?? "",
     authHeader: model.authHeader ?? false,
     input: normalizeStringList(model.input, defaultCapabilityInput[kind]),
     output: normalizeStringList(model.output, defaultCapabilityOutput[kind]),
@@ -721,7 +1046,10 @@ function fromUiCapabilityGroups(value: UiModelCapabilityGroups, previous?: unkno
       .map((model) => {
         const stored = normalizeCapabilityModelForStore(kind, model);
         const existing = previousModels.find(item => item.id === model.id && (item.provider ?? "") === model.provider);
-        return stored ? { ...existing, ...stored } : null;
+        if (!stored) return null;
+        const inherit = existing?.credentialSource === "global" && !stored.apiKey;
+        return { ...existing, ...stored, credentialSource: inherit ? "global" as const : undefined,
+          connectionId: inherit || !existing?.credentialSource ? readOptionalString(existing?.connectionId) : undefined };
       })
       .filter((model) => model !== null);
     const modelKeys = new Set(models.map((model) => capabilityModelKey(model)));
@@ -763,7 +1091,12 @@ function normalizeStoredPinory(value: unknown): StoredPinoryConfig | undefined {
   const capabilityModels = normalizeStoredCapabilityGroups(value.capabilityModels);
   const providerProfiles = readStringRecord(value.providerProfiles);
   const chatModelPreferences = isRecord(value.chatModelPreferences) ? value.chatModelPreferences as StoredPinoryConfig['chatModelPreferences'] : undefined;
-  return capabilityModels || providerProfiles || chatModelPreferences ? { capabilityModels, providerProfiles, chatModelPreferences } : undefined;
+  const modelScope = value.modelScope === "global" || value.modelScope === "project" ? value.modelScope : undefined;
+  const projectModelsConfigured = value.projectModelsConfigured === true ? true : undefined;
+  const capabilityConfigVersion = readOptionalNumber(value.capabilityConfigVersion);
+  return capabilityModels || providerProfiles || chatModelPreferences || modelScope || projectModelsConfigured || capabilityConfigVersion
+    ? { capabilityModels, providerProfiles, chatModelPreferences, modelScope, projectModelsConfigured, capabilityConfigVersion }
+    : undefined;
 }
 
 function normalizeStoredCapabilityGroups(value: unknown): Partial<Record<UiModelCapabilityKind, StoredCapabilityModelGroup>> | undefined {
@@ -790,11 +1123,13 @@ function normalizeStoredCapabilityModel(value: Record<string, unknown>, kind: Ui
   if (!id) return null;
   return {
     id,
+    connectionId: readOptionalString(value.connectionId),
     name: readOptionalString(value.name),
     provider: readOptionalString(value.provider),
     api: readOptionalString(value.api),
     baseUrl: readOptionalString(value.baseUrl),
     apiKey: readOptionalString(value.apiKey),
+    credentialSource: value.credentialSource === "global" ? "global" : undefined,
     authHeader: typeof value.authHeader === "boolean" ? value.authHeader : undefined,
     enabled: typeof value.enabled === "boolean" ? value.enabled : undefined,
     input: Array.isArray(value.input) ? value.input.filter((item): item is string => typeof item === "string") : undefined,
@@ -829,9 +1164,13 @@ function normalizeStringList(value: string[] | undefined, fallback: string[]): s
 
 function normalizeStoredProvider(value: Record<string, unknown>): StoredProviderConfig {
   return {
+    connectionId: readOptionalString(value.connectionId),
+    authConnectionId: readOptionalString(value.authConnectionId),
+    requiresAuth: value.requiresAuth === true ? true : undefined,
     name: readOptionalString(value.name),
     baseUrl: readOptionalString(value.baseUrl),
     apiKey: readOptionalString(value.apiKey),
+    credentialSource: value.credentialSource === "global" ? "global" : undefined,
     api: readOptionalString(value.api),
     headers: readStringRecord(value.headers),
     authHeader: typeof value.authHeader === "boolean" ? value.authHeader : undefined,

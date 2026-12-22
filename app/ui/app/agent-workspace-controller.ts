@@ -1,3 +1,4 @@
+import { currentInterfaceText } from "./interface-messages.ts";
 import { makeAutoObservable, runInAction } from "mobx";
 import type { ProjectAgent, WorkspaceShellPolicy } from "../../shared/agents.ts";
 import type { Session } from "./types";
@@ -74,7 +75,7 @@ export class AgentWorkspaceController {
   async readSessions(id: string, signal?: AbortSignal): Promise<Session[]> {
     const params = new URLSearchParams({ projectId: this.projectId, agentId: id });
     const response = await this.request(`/api/sessions?${params}`, { signal });
-    if (!response.ok) throw new Error("无法读取会话列表");
+    if (!response.ok) throw new Error(currentInterfaceText()("readSessionsFailed"));
     return (await response.json() as { sessions: Session[] }).sessions;
   }
   async select(id: string, session?: string | null): Promise<void> {

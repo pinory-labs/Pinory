@@ -1,21 +1,27 @@
 import { readdirSync, existsSync, statSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "vite";
-import { appUiDependencies } from "./app-ui-dependencies.mjs";
-import { ensureAppUiDependencies } from "./install-bundled-extension-dependencies.mjs";
+import { buildAppUi } from "./build-app-ui.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const excluded = new Set(["dist", "node_modules", "vendor"]);
 
-function listFiles(directory, ignoredDirectories = new Set()) {
+// App UIs also import sibling modules, preview entrypoints and static catalogs.
+// Use the same source boundary for incremental builds and the development watcher.
+export function isAppUiSource(relativePath) {
+  const parts = relativePath.replaceAll("\\", "/").split("/");
+  return parts.every(part => part && !part.startsWith(".") && !excluded.has(part));
+}
+
+function listFiles(directory) {
   if (!existsSync(directory)) return [];
   const files = [];
   const visit = current => {
-    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.isSymbolicLink()) continue;
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || !isAppUiSource(entry.name)) continue;
       const path = join(current, entry.name);
       if (entry.isDirectory()) {
-        if (!ignoredDirectories.has(entry.name)) visit(path);
+        visit(path);
       }
       else if (entry.isFile()) files.push(path);
     }
@@ -36,17 +42,13 @@ function sharedSourceLatestModification() {
     join(root, "package.json"),
     join(root, "pnpm-lock.yaml"),
     fileURLToPath(import.meta.url),
+    join(root, "scripts/build-app-ui.mjs"),
     join(root, "scripts/app-ui-dependencies.mjs"),
   ]);
 }
 
 function sourceLatestModification(appRoot, sharedLatest) {
-  return Math.max(sharedLatest, latestModification([
-    ...listFiles(join(appRoot, "ui"), new Set(["dist", "node_modules"])),
-    ...listFiles(join(appRoot, "pinory-locales")),
-    join(appRoot, "package.json"),
-    join(appRoot, "package-lock.json"),
-  ]));
+  return Math.max(sharedLatest, latestModification(listFiles(appRoot)));
 }
 
 function hasCurrentBuild(appRoot, sharedLatest) {
@@ -73,8 +75,7 @@ export async function buildAppUis() {
       if (process.env.PINORY_FORCE_APP_UI_BUILD !== "1" && hasCurrentBuild(appRoot, sharedLatest)) {
         continue;
       }
-      const dependencies = ensureAppUiDependencies(appRoot);
-      await build({ configFile, plugins: [appUiDependencies(dependencies)] });
+      await buildAppUi(appRoot);
       built++;
     }
   } finally {

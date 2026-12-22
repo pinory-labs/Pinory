@@ -1,6 +1,6 @@
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { mediaTaskCustomType } from "../core/media-task-registry.ts";
-import { normalizeRpcMessages } from "../core/session-message-projection.ts";
+import { compactionMessage, normalizeRpcMessages } from "../core/session-message-projection.ts";
 import { resolveSessionEntryPath } from "../core/session-path.ts";
 import { isAbortMessage } from "../shared/abort-message.ts";
 import type { JsonValue, UiMessage, UiMessagePage } from "../core/types.ts";
@@ -350,19 +350,7 @@ export function firstUserMessageText(messages: UiMessage[]): string | undefined 
 
 function normalizeCompactionEntry(entry: SessionEntry): UiMessage {
   const record = entry as unknown as Record<string, unknown>;
-  const action = record.fromHook === true ? "auto summary" : "summary";
-  const text = `Context ${action}${formatCompactionTokens(record.tokensBefore)}.`;
-  const timestamp = readTimestamp(record.timestamp);
-  return {
-    id: `compaction-${entry.id}`,
-    entryId: entry.id,
-    role: "system",
-    content: [{ type: "text", text }],
-    text,
-    blocks: [{ type: "text", text }],
-    time: timestamp ? formatDisplayTime(timestamp) : undefined,
-    timestamp: timestamp?.toISOString()
-  };
+  return compactionMessage(entry.id, record.tokensBefore, readTimestamp(record.timestamp));
 }
 
 function withEntryTimestamp(message: UiMessage, value: unknown): UiMessage {
@@ -370,7 +358,6 @@ function withEntryTimestamp(message: UiMessage, value: unknown): UiMessage {
   if (!timestamp) return message;
   return {
     ...message,
-    time: message.time ?? formatDisplayTime(timestamp),
     timestamp: timestamp.toISOString()
   };
 }
@@ -418,15 +405,7 @@ function readContextMessageEntryId(value: unknown): string | undefined {
 
 function normalizeContextMessage(value: unknown, fallbackId: string): UiMessage | null {
   if (isCompactionSummary(value)) {
-    const text = `Context summarized here${formatCompactionTokens(value.tokensBefore)}.`;
-    return {
-      id: fallbackId.startsWith("compaction-") ? fallbackId : `compaction-${fallbackId}`,
-      entryId: fallbackId,
-      role: "system",
-      content: [{ type: "text", text }],
-      text,
-      blocks: [{ type: "text", text }]
-    };
+    return compactionMessage(fallbackId, value.tokensBefore);
   }
   const projected = compactSkillInvocationMessage(value);
   const normalized = normalizeRpcMessages({ messages: [cloneJsonValue(projected)] })[0];
@@ -453,15 +432,6 @@ function isCompactionSummary(value: unknown): value is { role: "compactionSummar
     (value as Record<string, unknown>).role === "compactionSummary";
 }
 
-function formatCompactionTokens(value: unknown): string {
-  if (typeof value !== "number" || !Number.isFinite(value)) return "";
-  return `, about ${formatTokenCount(value)} tokens before summary`;
-}
-
-function formatTokenCount(tokens: number): string {
-  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
-}
-
 function readTimestamp(value: unknown): Date | undefined {
   const date = typeof value === "number"
     ? new Date(value)
@@ -469,21 +439,6 @@ function readTimestamp(value: unknown): Date | undefined {
       ? new Date(value)
       : undefined;
   return date && !Number.isNaN(date.getTime()) ? date : undefined;
-}
-
-const todayTimeFormatter = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" });
-const historyTimeFormatter = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-
-function formatDisplayTime(date: Date): string {
-  const now = new Date();
-  const isToday =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (isToday) {
-    return todayTimeFormatter.format(date);
-  }
-  return historyTimeFormatter.format(date);
 }
 
 function cloneJsonValue(value: unknown): JsonValue {

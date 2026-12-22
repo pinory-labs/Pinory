@@ -15,6 +15,8 @@ import { projectContainers } from "./sandbox/project-containers.ts";
 import { flushSecurityAuditLogs } from "./audit.ts";
 import { agentDir, docsReadmeFile } from "../paths.ts";
 import { runExtensionConfigPanelProcess } from "../extension-config-panel.ts";
+import { WorkspaceThemeResources } from "../workspace-theme-resources.ts";
+import { interfaceLocaleStore } from "../interface-locales.ts";
 
 const image = process.env.PINORY_TEST_SUPERVISOR_IMAGE;
 const available = getRunnerCapabilities().some(item => item.backend === "container" && item.available);
@@ -40,10 +42,22 @@ test("production Agent file tools keep references across native/Docker/native an
       constraints: mode === "project-isolated" ? { runner: "isolated-strict", containerImage: image!, network: "deny", timeoutMs: 30_000 } : {} }, action);
   };
   const tools = () => new Map(createProjectFilesystemTools({ projectDir: root, sessionId: "unified-path", skillFiles: () => [entry, globalEntry] }).map(tool => [tool.name, tool]));
+  const themes = new WorkspaceThemeResources().withProject(root);
+  const authorTheme = async (id: string) => {
+    const current = tools();
+    const path = `.pi/themes/${id}/theme.json`;
+    const content = JSON.stringify({ format: "pinory-workspace-theme", schemaVersion: 4, id, name: "Draft", frontend:{sdk:1,html:"index.html",script:"main.js"} });
+    await current.get("write")!.execute(`${id}-write`, { path, content });
+    assert.equal(themes.get(`project/${id}`)?.theme.name, "Draft");
+    await current.get("edit")!.execute(`${id}-edit`, { path, edits: [{ oldText: "Draft", newText: "Desk" }] });
+    assert.equal(themes.get(`project/${id}`)?.theme.name, "Desk");
+    assert.equal(themes.get(`global/${id}`), undefined);
+  };
   const text = (result: any) => result.content.filter((block: any) => block.type === "text").map((block: any) => block.text).join("\n");
   let identity: unknown;
   try {
     await call("host-unrestricted", async () => {
+      await authorTheme("native-theme");
       const result = await tools().get("write")!.execute("native-write", { path: "./reports/结果.csv", content: "native first\n" });
       identity = result.details.file;
       assert.equal(result.details.file.path, "reports/结果.csv");
@@ -51,6 +65,17 @@ test("production Agent file tools keep references across native/Docker/native an
     });
     await call("project-isolated", async () => {
       const current = tools();
+      await authorTheme("isolated-theme");
+      const { sourceVersion } = (await interfaceLocaleStore.read(["en"])).catalogs.en!;
+      await current.get("write")!.execute("locale-language", { path: ".pi/locales/de/language.json",
+        content: JSON.stringify({ language: "de", name: "Deutsch", sourceVersion }) });
+      await current.get("write")!.execute("locale-label", { path: ".pi/locales/de/chat.json",
+        content: JSON.stringify({ chat: "Unterhaltung", safeTitle: "Project override" }) });
+      const translated = await interfaceLocaleStore.read(["de"], { projectDir: root });
+      assert.equal(translated.workspaceCatalogs?.de?.messages.chat, "Unterhaltung");
+      assert.equal(translated.workspaceCatalogs?.de?.messages.safeTitle, undefined);
+      assert.equal((await interfaceLocaleStore.read(["de"])).workspaceCatalogs, undefined);
+      t.diagnostic("native and isolated Agent theme writes, edits and project-only translations passed");
       for (const path of ["reports/结果.csv", "./reports/结果.csv", "/workspace/reports/../reports/结果.csv"]) {
         const result = await current.get("read")!.execute("docker-read", { path });
         assert.match(text(result), /native first/);

@@ -7,7 +7,7 @@ import { writeJsonAtomic } from "./json-file.ts";
 
 export const displayIndexFile = ".pinory-display.json";
 const maxIndexBytes = 256 * 1024;
-type DisplayIndex = { package: DisplayLocales; apps: Record<string, DisplayLocales>; settings: Record<string, Record<string, SettingText>>; tools?: Record<string, DisplayLocales> };
+type DisplayIndex = { languages: string[]; package: DisplayLocales; apps: Record<string, DisplayLocales>; settings: Record<string, Record<string, SettingText>>; tools?: Record<string, DisplayLocales> };
 type Manifest = { name?: unknown; description?: unknown; displayLocales?: unknown; mcp?: { servers?: Record<string, unknown> }; uiHints?:Record<string,ExtensionConfigHint>; apps?: { id: string; label?: unknown; displayLocales?: unknown }[] };
 const dictionary = <T>(): Record<string, T> => Object.create(null);
 
@@ -22,7 +22,7 @@ export function compileDisplayCatalog(root: string, manifest: Manifest): Display
     views.add(view.id);
   }
   for (const [path, hint] of Object.entries(manifest.uiHints ?? {})) if (hint.locales) throw new Error(`Put ${path} translations in locale display.settings`);
-  const index: DisplayIndex = { package: dictionary(), apps: dictionary(), settings: dictionary() };
+  const index: DisplayIndex = { languages: [], package: dictionary(), apps: dictionary(), settings: dictionary() };
   const dir = join(root, "pinory-locales"), stat = lstatSync(dir, { throwIfNoEntry: false });
   if (!stat) return index;
   if (!stat.isDirectory()) throw new Error("pinory-locales must be a package directory");
@@ -36,6 +36,7 @@ export function compileDisplayCatalog(root: string, manifest: Manifest): Display
       if (!file.isFile() || file.size > 256 * 1024) throw new Error(`Invalid language file: pinory-locales/${entry.name}`);
       try {
         const display = parsePackageDisplay(readFileSync(path, "utf8"), tag);
+        index.languages.push(tag);
         if (!display) continue;
         if (tag === "en" && display.name) throw new Error("English package name belongs in manifest.name");
         if (display.name || display.description) index.package[tag] = { name: display.name, description: display.description };
@@ -55,6 +56,7 @@ export function compileDisplayCatalog(root: string, manifest: Manifest): Display
       } catch (cause) { throw new Error(`pinory-locales/${entry.name}: ${(cause as Error).message}`, { cause }); }
     }
   } finally { handle.closeSync(); }
+  index.languages.sort();
   if (Buffer.byteLength(JSON.stringify(index)) + 1 > maxIndexBytes) throw new Error("Extension display index exceeds 256 KiB");
   return index;
 }

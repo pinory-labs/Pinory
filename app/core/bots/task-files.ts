@@ -13,7 +13,7 @@ export function botFileSegments(name: string): string[] {
 export { maxBotOutputBytes, maxBotOutputFiles } from "../../shared/bots.ts";
 export type { BotHostCapabilityGrant } from "./host-capabilities.ts";
 export type BotPackageMcp = {
-  name: string; toolLoading?: "eager" | "deferred";
+  name: string;
   tools?: import("../types.ts").UiMcpToolConfig[];
   connectionTimeoutMs?: number; requestTimeoutMs?: number; toolTimeouts?: Record<string, number>;
 } & ({ entry: string; handler: string } | {

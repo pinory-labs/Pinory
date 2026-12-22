@@ -1,3 +1,4 @@
+import { currentInterfaceText } from "./interface-messages.ts";
 import type { ActivityItem } from "../../../resources/extension-runtime/platform-contract";
 
 export type WorkspaceActivityItem = ActivityItem & { remindersEnabled: boolean };
@@ -19,7 +20,7 @@ export class WorkspaceActivity {
       body: JSON.stringify({ action: "list" }), signal: this.lifetime.signal,
     });
     const value = await response.json();
-    if (!response.ok) throw new Error(value.error ?? "无法读取工作记录");
+    if (!response.ok) throw new Error(value.error ?? currentInterfaceText()("activityLoadFailed"));
     return value.items as WorkspaceActivityItem[];
   }
 

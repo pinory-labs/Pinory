@@ -3,15 +3,19 @@ import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { resolveChatRequestHeaders, chatProtocolDefaults, hasAutomaticChatHeaders, automaticChatHeaders } from '../shared/chat-protocol-defaults.ts';
 import { resolveModelConnection } from '../shared/model-connections.ts';
-import { readEffectiveModelConfiguration, normalizeThinkingLevelMap, strictToolOverride, type ModelConfigScope, type UiModelConfigProvider, type UiModelsConfig } from './model-config.ts';
+import { readEffectiveModelConfiguration, requiresModelDeclaration, normalizeThinkingLevelMap, strictToolOverride, type ModelConfigScope, type UiModelConfigProvider, type UiModelsConfig } from './model-config.ts';
 import { strictToolCompatKey } from './model-config-values.ts';
 import { configureInputBudget } from './input-budget.ts';
 import { accountModelRequest, type AccountModelGrant } from './platform/model-requests.ts';
 
 const installed = new WeakMap<ModelRuntime, Map<string, UiModelConfigProvider>>();
 const ownedRegistrations = new WeakMap<ModelRuntime, Map<string, ReturnType<ModelRuntime['getRegisteredProviderConfig']>>>();
-const runtimeScopes = new WeakMap<ModelRuntime, { projectDir?: string; modelOwnerId?: string }>();
+const runtimeScopes = new WeakMap<ModelRuntime, { projectDir?: string; modelOwnerId?: string; declaredOnly: boolean }>();
 const requestGrant = new AsyncLocalStorage<{ runtime: ModelRuntime; grant: AccountModelGrant }>();
+
+export function usesGlobalConnection(runtime: ModelRuntime, name: string) {
+  return installed.get(runtime)?.get(name)?.credentialSource === "global";
+}
 
 /** Optional author-side budget enforcement for a locally issued model offer. */
 export function withAccountModelGrant<T>(runtime: ModelRuntime, grant: AccountModelGrant, operation: () => T): T {
@@ -23,6 +27,15 @@ function installRequestPolicy(runtime: ModelRuntime, providers: Map<string, UiMo
   // boundary also handles per-model API overrides and compaction.
   const prepare = <T extends (StreamOptions & ModelsRequestTransforms) | undefined>(model: Model<Api>, options: T): { model: Model<Api>; options: T } => {
     const provider = providers.get(model.provider);
+    const scope = runtimeScopes.get(runtime);
+    if (scope?.declaredOnly && model.api !== "pi-virtual" && !provider?.models.some(item => item.id === model.id))
+      throw new Error(`当前项目未配置此模型：${model.provider}/${model.id}`);
+    if (provider?.connectionUnavailable) throw new Error(`模型连接已失效，请重新配置：${provider.name}`);
+    if (provider?.credentialSource === 'global') {
+      const target = provider.models.find(item => item.id === model.id);
+      if (!target || (target.api || provider.api) !== model.api || (target.baseUrl || provider.baseUrl) !== model.baseUrl)
+        throw new Error(`模型连接的目标已更改：${provider.name}`);
+    }
     if (!provider || runtime.getRegisteredProviderConfig(model.provider) !== ownedRegistrations.get(runtime)?.get(model.provider)) return { model, options };
     // The SDK reapplies global modelOverrides after registration. For a project request,
     // use the override from the same effective configuration that the editor displays.
@@ -34,7 +47,6 @@ function installRequestPolicy(runtime: ModelRuntime, providers: Map<string, UiMo
       }
     }
     const connection = resolveModelConnection(provider, model);
-    const scope = runtimeScopes.get(runtime);
     const authorization = requestGrant.getStore();
     const grant = provider.source === 'account' && authorization?.runtime === runtime ? authorization.grant : undefined;
     const baseUrl = (grant?.modelApiBase ?? provider.baseUrl).replace(/\/+$/, '');
@@ -70,7 +82,6 @@ function installRequestPolicy(runtime: ModelRuntime, providers: Map<string, UiMo
 
 export async function installConfiguredChatAdapters(runtime: ModelRuntime, projectDir?: string, scope?: ModelConfigScope, modelOwnerId?: string)
   : Promise<UiModelsConfig & { defaultChatModelCandidates: NonNullable<UiModelsConfig["defaultChatModel"]>[] }> {
-  runtimeScopes.set(runtime, { projectDir, modelOwnerId });
   let providers = installed.get(runtime);
   if (!providers) {
     providers = new Map();
@@ -79,6 +90,7 @@ export async function installConfiguredChatAdapters(runtime: ModelRuntime, proje
     installRequestPolicy(runtime, providers);
   }
   const runtimeConfig = readEffectiveModelConfiguration(projectDir, scope, modelOwnerId);
+  runtimeScopes.set(runtime, { projectDir, modelOwnerId, declaredOnly: requiresModelDeclaration(runtimeConfig.ui) });
   const declarations = runtimeConfig.config.providers;
   for (const provider of runtimeConfig.ui.providers) {
     const source = runtimeConfig.scope[provider.name];
@@ -94,7 +106,7 @@ export async function installConfiguredChatAdapters(runtime: ModelRuntime, proje
       const declaration = declarations[provider.name]!;
       const inheritedModels = runtime.getModels(provider.name);
       const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-      const layeredModels = provider.models.map(model => {
+      const layeredModels = (provider.connectionUnavailable ? [] : provider.models).map(model => {
         const raw = declaration.models?.find(item => item.id === model.id);
         const base = inheritedModels.find(item => item.id === model.id);
         const override = record(declaration.modelOverrides?.[model.id]);

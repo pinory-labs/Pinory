@@ -89,6 +89,7 @@ export class IsolatedBotWorkspace implements BotWorkspace {
       const lifetime = AbortSignal.any([request.signal, signal]);
       lifetime.throwIfAborted();
       request.assertSource();
+      if (method === "bot.dependencies") return task.activate(z.string().max(256).parse(value));
       if (method === "pi.context") {
         const input = readPiContextRequest(value);
         const call = this.piCalls.get(input.callId);
@@ -250,15 +251,16 @@ export class IsolatedBotWorkspace implements BotWorkspace {
         return await this.call(method, { ...body, callId, context: contextSnapshot(ctx) },
           { signal: callSignal, timeoutMs: options?.shutdown ? 3000 : this.request.credentialWorkflow ? 65_000 : 45_000 });
       } finally { this.piCalls.delete(callId); }
-    }, undefined, false, name => name === "edit" ? prepareEditArguments : undefined);
+    }, undefined, false, name => name === "edit" ? prepareEditArguments : undefined,
+    new Set(botWorkspaceTools().map(tool => tool.name)));
     const packages = (assets?.extensions ?? []).filter(extension => extension.package?.servers.length);
-    if (!packages.length) return;
     const catalog = new McpToolCatalog(pi);
     const callSignal = (child?: AbortSignal) => {
       assertSource();
       return child ? AbortSignal.any([signal, child]) : signal;
     };
     pi.on("session_start", () => {
+      catalog.reset();
       for (const { package: pkg, label } of packages) {
         if (!pkg) continue;
         for (const server of pkg.servers) {

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -255,8 +255,8 @@
       <button type="button" class="tab" data-direct="line">LINE</button>
       <button type="button" class="tab" data-direct="teams">Microsoft Teams</button>
       <button type="button" class="tab" data-direct="googlechat">Google Chat</button>
-      <button id="wechatTab" type="button" class="tab active" data-text="wechat">微信</button>
-      <button id="feishuTab" type="button" class="tab" data-text="feishu">飞书</button>
+      <button id="wechatTab" type="button" class="tab active" data-text="wechat"></button>
+      <button id="feishuTab" type="button" class="tab" data-text="feishu"></button>
     </section>
 
     <section id="directPanel" class="channel" hidden>
@@ -268,20 +268,20 @@
     <section id="wechatPanel" class="channel">
       <section class="head">
         <span class="title">
-          <strong data-text="wechatChannel">微信通道</strong>
-          <em id="wechatSummary" data-text="loadingWechat">正在读取当前项目绑定状态</em>
+          <strong data-text="wechatChannel"></strong>
+          <em id="wechatSummary" data-text="loadingWechat"></em>
         </span>
-        <span id="wechatBadge" class="badge" data-text="notConnected">未绑定</span>
+        <span id="wechatBadge" class="badge" data-text="notConnected"></span>
       </section>
       <section class="actions">
-        <button id="wechatStart" type="button" class="primary" data-text="scan">扫码绑定</button>
-        <button id="wechatDisconnect" type="button" class="danger" data-text="disconnect">解除绑定</button>
-        <button id="wechatRefresh" type="button" data-text="refresh">刷新状态</button>
+        <button id="wechatStart" type="button" class="primary" data-text="scan"></button>
+        <button id="wechatDisconnect" type="button" class="danger" data-text="disconnect"></button>
+        <button id="wechatRefresh" type="button" data-text="refresh"></button>
       </section>
       <section id="wechatResult" class="result" hidden>
-        <img id="wechatQr" alt="微信扫码绑定二维码" data-text-alt="wechatQr" hidden>
+        <img id="wechatQr" data-text-alt="wechatQr" hidden>
         <span class="result-text">
-          <strong id="wechatResultTitle" data-text="waiting">等待操作</strong>
+          <strong id="wechatResultTitle" data-text="waiting"></strong>
           <span id="wechatMessage" class="muted"></span>
         </span>
       </section>
@@ -290,101 +290,28 @@
     <section id="feishuPanel" class="channel" hidden>
       <section class="head">
         <span class="title">
-          <strong data-text="feishuChannel">飞书通道</strong>
-          <em id="feishuSummary" data-text="loadingFeishu">正在读取当前项目配置状态</em>
+          <strong data-text="feishuChannel"></strong>
+          <em id="feishuSummary" data-text="loadingFeishu"></em>
         </span>
-        <span id="feishuBadge" class="badge" data-text="notConfigured">未配置</span>
+        <span id="feishuBadge" class="badge" data-text="notConfigured"></span>
       </section>
       <code id="feishuCallback">-</code>
       <section class="actions">
-        <button id="feishuStart" type="button" class="primary" data-text="scan">扫码绑定</button>
-        <button id="feishuTest" type="button" data-text="checkCredentials">测试凭据</button>
-        <button id="feishuRefresh" type="button" data-text="refresh">刷新状态</button>
+        <button id="feishuStart" type="button" class="primary" data-text="scan"></button>
+        <button id="feishuTest" type="button" data-text="checkCredentials"></button>
+        <button id="feishuRefresh" type="button" data-text="refresh"></button>
       </section>
       <section id="feishuResult" class="result" hidden>
-        <img id="feishuQr" alt="飞书扫码绑定二维码" data-text-alt="feishuQr" hidden>
+        <img id="feishuQr" data-text-alt="feishuQr" hidden>
         <span class="result-text">
-          <strong id="feishuResultTitle" data-text="feishuChannel">飞书通道</strong>
+          <strong id="feishuResultTitle" data-text="feishuChannel"></strong>
           <span id="feishuMessage" class="muted"></span>
         </span>
       </section>
     </section>
   </main>
-  <script>
-    const messages = {
-      testSaved:["测试已保存的凭据","Test saved credentials"], testing:["正在验证…","Checking…"],
-      whatsapp1:["使用 WhatsApp Business Cloud API，填写电话号码 ID、访问令牌、App Secret 和自选验证令牌。","Enter the WhatsApp Business phone number ID, access token, app secret and your chosen verify token."],
-      whatsapp2:["将 HTTPS 回调转发至 /pi-channels/whatsapp，订阅 messages，允许名单填写用户 wa_id。","Forward the HTTPS callback to /pi-channels/whatsapp, subscribe to messages and allow trusted wa_ids."],
-      messenger1:["连接 Facebook 公共主页，填写主页 ID、主页访问令牌、App Secret 和自选验证令牌。","Connect a Facebook Page with its ID, Page token, app secret and chosen verify token."],
-      messenger2:["将 HTTPS 回调转发至 /pi-channels/messenger，订阅主页 messages，填写用户的主页范围 ID。","Forward HTTPS to /pi-channels/messenger, subscribe the Page to messages and allow Page-scoped user IDs."],
-      instagram1:["使用 Instagram Login 专业账号，填写账号 ID、用户访问令牌、App Secret 和自选验证令牌。","Use Instagram Login with a professional account. Enter its ID, access token, app secret and verify token."],
-      instagram2:["将 HTTPS 回调转发至 /pi-channels/instagram，订阅 messages，并填写允许的 Instagram 范围用户 ID。","Forward HTTPS to /pi-channels/instagram, subscribe to messages and allow Instagram-scoped user IDs."],
-      line1:["在 LINE Developers 创建 Messaging API 通道，填写 Channel access token 和 Channel secret。","Create a Messaging API channel in LINE Developers and enter its access token and channel secret."],
-      line2:["将 HTTPS 回调转发至 /pi-channels/line，开启 Webhook，并填写允许的 LINE userId。","Forward HTTPS to /pi-channels/line, enable webhooks and enter the allowed LINE user IDs."],
-      teams1:["在 Azure Bot 中启用 Teams，填写单租户应用 ID、客户端密码和租户 ID。","Enable Teams for a single-tenant Azure Bot; enter the app ID, client secret and tenant ID."],
-      teams2:["将消息终结点转发至 /pi-channels/teams，安装支持个人聊天的应用，填写成员 Entra 对象 ID。","Forward the messaging endpoint to /pi-channels/teams, install the personal app and allow users by Entra object ID."],
-      googlechat1:["启用 Google Chat API，填写服务账号 JSON 密钥、HTTP 端点 URL 和连接设置中的签名账号。","Enable Google Chat API; enter the service account JSON key, HTTP endpoint URL and signer from Connection settings."],
-      googlechat2:["选择 HTTP endpoint URL 作为 audience，转发至 /pi-channels/googlechat，并填写允许的 users/数字ID。","Choose HTTP endpoint URL as the audience, forward to /pi-channels/googlechat and allow users by users/numeric-ID."],
-      valid:["机器人身份已验证：{id}","Verified bot: {id}"], saveFirst:["请先填写并保存机器人令牌。","Enter and save the bot token first."],
-      setup:["连接 {id} 私信","Connect {id} direct messages"],
-      telegram1:["在 Telegram 的 @BotFather 用 /newbot 创建机器人，复制令牌。","Create a bot with /newbot in @BotFather and copy its token."],
-      telegram2:["填入可访问本项目的用户数字 ID；让该用户打开机器人私聊并点 Start。","Enter trusted users’ numeric IDs. Have each user open the bot and press Start."],
-      discord1:["在 Discord Developer Portal 创建应用，在 Bot 页生成令牌，并用 bot 安装链接将它加入服务器。","Create an application in the Developer Portal, generate its bot token and invite the bot to your server."],
-      discord2:["开启开发者模式，复制允许私信机器人的用户 ID。无需管理员或消息内容特权。","Enable Developer Mode to copy trusted user IDs. Administrator and Message Content privileges are unnecessary."],
-      slack1:["开启 Socket Mode，生成带 connections:write 的 xapp 令牌；添加 im:history、chat:write，订阅 message.im。","Enable Socket Mode; create an xapp token with connections:write. Add im:history and chat:write and subscribe to message.im."],
-      slack2:["在 App Home 开放私信，安装到工作区后复制 xoxb 令牌及允许的成员 ID。","Enable messaging in App Home, install to the workspace, then copy the xoxb token and allowed member IDs."],
-      finishSetup:["开启「监听消息」和插件后台运行，保存并重载。","Enable message listening and plugin background execution, then save and reload."],
-      wechat: ["微信", "WeChat"],
-      feishu: ["飞书", "Feishu"],
-      wechatChannel: ["微信通道", "WeChat channel"],
-      loadingWechat: ["正在读取当前项目绑定状态", "Checking this project’s connection…"],
-      notConnected: ["未绑定", "Not connected"],
-      connected: ["已绑定", "Connected"],
-      scan: ["扫码绑定", "Connect by QR code"],
-      disconnect: ["解除绑定", "Disconnect"],
-      refresh: ["刷新状态", "Refresh status"],
-      wechatQr: ["微信扫码绑定二维码", "WeChat connection QR code"],
-      waiting: ["等待操作", "Ready"],
-      feishuChannel: ["飞书通道", "Feishu channel"],
-      loadingFeishu: ["正在读取当前项目配置状态", "Checking this project’s setup…"],
-      notConfigured: ["未配置", "Not configured"],
-      configured: ["已配置", "Configured"],
-      checkCredentials: ["测试凭据", "Test credentials"],
-      feishuQr: ["飞书扫码绑定二维码", "Feishu connection QR code"],
-      noWechat: ["当前项目未绑定微信", "This project isn’t connected to WeChat"],
-      awaitingScan: ["等待扫码确认", "Waiting for QR confirmation"],
-      connectionStatus: ["绑定状态", "Connection status"],
-      websocket: ["WebSocket 监听", "WebSocket listener"],
-      awaitingFeishu: ["等待手机飞书确认", "Waiting for confirmation in Feishu"],
-      saveToListen: ["保存并重载后开始监听飞书消息", "Save and reload to receive Feishu messages"],
-      noFeishu: ["当前项目未绑定飞书", "This project isn’t connected to Feishu"],
-      awaitingConnection: ["等待绑定", "Waiting for connection"],
-      error: ["异常", "Error"],
-      panelFailed: ["配置面板执行失败", "The configuration panel couldn’t finish"],
-      failed: ["执行失败", "Failed"],
-      account: ["账号 {id}", "Account {id}"],
-    };
-    let locale = "zh-CN";
-    function text(key, args = {}) {
-      return (messages[key]?.[locale === "en" ? 1 : 0] ?? "").replace(/\{(\w+)\}/g, (_, name) => String(args[name] ?? ""));
-    }
-    function applyLocale() {
-      document.documentElement.lang = locale;
-      for (const element of document.querySelectorAll("[data-text]")) element.textContent = text(element.dataset.text);
-      for (const name of ["aria-label", "title", "placeholder", "alt"]) {
-        for (const element of document.querySelectorAll(`[data-text-${name}]`)) {
-          element.setAttribute(name, text(element.getAttribute(`data-text-${name}`)));
-        }
-      }
-    }
-    addEventListener("message", event => {
-      if (event.source !== parent || event.origin !== location.origin || event.data?.type !== "pinory:panel-locale") return;
-      const next = event.data.locale === "en" ? "en" : "zh-CN";
-      if (next === locale) return;
-      locale = next;
-      applyLocale();
-      updateLocalizedView();
-    });
+  <script type="module">
+    const { text } = bindPanelLocale(catalogs, updateLocalizedView);
     function updateLocalizedView() {
       renderDirect();
       if (lastWechat?.data) renderWechat(lastWechat.data, false);
@@ -470,7 +397,6 @@
       void testFeishuToken();
     });
 
-    applyLocale();
     switchChannel("telegram");
 
     async function rpc(method, payload = {}) {

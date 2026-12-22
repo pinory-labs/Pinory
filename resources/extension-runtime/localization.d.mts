@@ -6,6 +6,10 @@ export type LocaleCatalog = Readonly<{language:string; sourceVersion:string; mes
 export function canonicalLocale(input: unknown): string | undefined;
 export function localeCandidates(input: unknown): string[];
 export function selectExtensionLocale(input: {preference?:string; hostLocale?:string; browserLocale?:string; defaultLocale:string}): string | undefined;
+export function appTranslations<C extends Record<string, LocaleCatalog> & { en: LocaleCatalog }>(catalogs:C): {
+  language(hostLocale?:string):string;
+  textFor(locale:string):(key:Extract<keyof C["en"]["messages"],string>, args?:Readonly<Record<string,string|number>>)=>string;
+};
 export function parseLocaleCatalog(text: string, options?: {language?:string; sourceVersion?:string; defaults?:LocaleCatalog['messages']}): LocaleCatalog;
 export function parsePackageDisplay(text: string, language: string): LocaleCatalog['display'];
 export function createLocaleText(input: {locale:string; defaults:LocaleCatalog; packaged?:Readonly<Record<string,LocaleCatalog>>;

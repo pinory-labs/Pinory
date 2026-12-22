@@ -5,6 +5,7 @@ import { DialogFrame } from "./DialogFrame";
 import "./extension-uninstall-dialog.css";
 
 type UninstallResponse = {
+  code?: string;
   error?: unknown;
   warning?: unknown;
   plan?: ExtensionUninstallPlan;
@@ -92,7 +93,8 @@ export function ExtensionUninstallDialog({ request, onClose, onCompleted }: Exte
         const retainedPaths = Array.isArray(data.transaction?.retainedBackupPaths)
           ? data.transaction.retainedBackupPaths.map(path => text("retainedBackup", { v1: String(path) }))
           : [];
-        throw new Error([errorText(data.error, `HTTP ${response.status}`), ...retainedPaths].join("\n"));
+        const message = data.code === "DEPENDENCY_CLEANUP_FAILED" ? text("uninstallDependencyCleanupFailed") : errorText(data.error, `HTTP ${response.status}`);
+        throw new Error([message, ...retainedPaths].join("\n"));
       }
       const cleanupFailed = data.transaction?.phases?.some(phase => phase.name === "cleanup" && phase.status === "failed");
       const retainedPaths = Array.isArray(data.transaction?.retainedBackupPaths)

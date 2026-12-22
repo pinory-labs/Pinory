@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { ChatMessage } from "../app/types";
 import type { ConversationActions, ConversationBlockView, ConversationMessageView } from "../app/conversation-view";
 import { useUiText, type UiText } from "../app/interface-messages";
@@ -6,7 +6,8 @@ import { AssistantProcessGroup } from "./AssistantProcessGroup";
 import { ToolActivityGroup } from "./ToolActivityGroup";
 import { CopyGlyph, LinkedText, MessageCode } from "./MessageContent";
 
-export type ConversationMessagesProps = ConversationActions & {
+export type ConversationMessagesProps = {
+  actions: ConversationActions;
   rows: readonly ConversationMessageView[];
   hasEarlier: boolean;
   loadingEarlier: boolean;
@@ -76,7 +77,7 @@ function MessageBlock({ view, message, actions, text }: { view: ConversationBloc
   return null;
 }
 
-function ConversationMessage({ row, actions, text }: { row: ConversationMessageView; actions: ConversationActions; text: UiText }) {
+const ConversationMessage = memo(function ConversationMessage({ row, actions, text }: { row: ConversationMessageView; actions: ConversationActions; text: UiText }) {
   const { message } = row;
   let body;
   if (message.role === "user") body = <>
@@ -102,7 +103,7 @@ function ConversationMessage({ row, actions, text }: { row: ConversationMessageV
   else if (message.role === "system" && row.compact) body = <div className="compact-marker">
     <span className="compact-marker-line" /><div className="compact-marker-pill">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4m-4 10-7 7M21 3l-7 7" /></svg>
-      <strong>{text("contextSummarized")}</strong><span title={row.compactText}>{row.compactText}</span>{message.time && <em>{message.time}</em>}
+      <strong>{text("contextSummarized")}</strong>{row.compactText && <span title={row.compactText}>{row.compactText}</span>}{message.time && <em>{message.time}</em>}
     </div><span className="compact-marker-line" />
   </div>;
   else if (message.role === "tool") body = <>
@@ -144,7 +145,7 @@ function ConversationMessage({ row, actions, text }: { row: ConversationMessageV
     </div>}
   </>;
   return <article className={row.className} data-message-id={message.id}>{body}</article>;
-}
+});
 
 export function ConversationMessages(props: ConversationMessagesProps) {
   const text = useUiText();
@@ -157,6 +158,6 @@ export function ConversationMessages(props: ConversationMessagesProps) {
       <strong>{text(props.loading ? "loadingMessages" : "noMessages")}</strong>
       <span>{text(props.loading ? "messagesAppearAfterLoading" : "startBySending")}</span>
     </div>}
-    {props.rows.map(row => <ConversationMessage key={row.message.id} row={row} actions={props} text={text} />)}
+    {props.rows.map(row => <ConversationMessage key={row.message.id} row={row} actions={props.actions} text={text} />)}
   </>;
 }

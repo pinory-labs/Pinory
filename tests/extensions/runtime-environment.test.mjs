@@ -8,12 +8,78 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, toNamespacedPa
 import { verificationTemp, isolatedEnvironment } from "../verification/context.mjs";
 import { ensureRuntimeLayout, resolveRuntimeCandidates, resolveRuntimeInstallation, resolveRuntimeLayout, resolveVersionedRuntimeDirectory, runtimeEnvironment } from "../../resources/extension-runtime/runtime-environment.mjs";
 import { dependencyPlatformKey } from "../../resources/extension-runtime/dependency-layout.mjs";
-import { executeProcess, fetchRuntimeDistribution, installRuntimeDistribution, prepareExtensionEnvironment, resolveDependencyLockFile, resolveLanguageRuntime, resolveSearchRuntime, runtimeExecutablePath, runtimeProxyEnvironment,
+import { executeProcess, fetchRuntimeDistribution, installRuntimeDistribution, prepareExtensionEnvironment, recoverInterruptedDependencies, resolveDependencyLockFile, resolveLanguageRuntime, resolveSearchRuntime, runtimeExecutablePath, runtimeProxyEnvironment,
   runtimeExecutableTarget, runtimeInstallationDirectory, runtimeVersions, versionMatches, withRuntimeLock } from "../../resources/extension-runtime/runtime-manager.mjs";
 
 const temporary = mkdtempSync(join(verificationTemp(), "extension-environments-"));
 test.after(() => rmSync(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 const installation = resolve(import.meta.dirname, "../..");
+
+test("abandoned installs restore only a committed tree and never disturb a live install or a linked store", async () => {
+  const root = join(temporary, "interrupted"), platform = join(root, dependencyPlatformKey());
+  const python = join(platform, "python"), node = join(platform, "node");
+  const child = `
+    import { mkdirSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { withFilesystemLock } from '${new URL("../../resources/extension-runtime/runtime-lock.mjs", import.meta.url).href}';
+    const target = process.argv[1];
+    await withFilesystemLock(target, async () => {
+      mkdirSync(join(target, '.install'), {recursive: true});
+      writeFileSync(join(target, '.install', 'partial'), 'download');
+      process.exit(17);
+    });
+  `;
+  const crash = target => assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", child, target]), { status: 17 });
+  crash(python);
+  const deadOwner = readFileSync(join(python + ".lock", "owner.json"));
+  mkdirSync(python + ".previous");
+  writeFileSync(join(python + ".previous", ".ready"), "previous");
+  mkdirSync(join(node, ".install"), { recursive: true });
+  mkdirSync(node + ".lock");
+  writeFileSync(join(node + ".lock", "owner.json"), JSON.stringify({ pid: process.pid }));
+  await recoverInterruptedDependencies(root);
+  assert.equal(readFileSync(join(python, ".ready"), "utf8"), "previous");
+  assert.equal(existsSync(join(node, ".install")), true);
+  assert.equal(existsSync(node + ".lock"), true);
+  assert.equal(existsSync(python + ".lock"), false);
+  assert.equal(existsSync(python + ".previous"), false);
+  rmSync(node + ".lock", { recursive: true });
+  await recoverInterruptedDependencies(root);
+  assert.equal(existsSync(node), false);
+  mkdirSync(join(node, "command.previous"), { recursive: true });
+  writeFileSync(join(node, ".ready"), "dependencies");
+  writeFileSync(join(node, "command.previous", ".ready"), "previous source");
+  mkdirSync(join(node, "command", ".install"), { recursive: true });
+  mkdirSync(node + ".lock");
+  writeFileSync(join(node + ".lock", "owner.json"), deadOwner);
+  await recoverInterruptedDependencies(root);
+  assert.equal(readFileSync(join(node, "command", ".ready"), "utf8"), "previous source");
+  assert.equal(existsSync(join(node, "command.previous")), false);
+  rmSync(node, { recursive: true });
+  const other = join(temporary, "not-install-data");
+  mkdirSync(join(other, ".install"), { recursive: true });
+  symlinkSync(other, node, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(recoverInterruptedDependencies(root), /Invalid dependency/);
+  assert.ok(existsSync(join(other, ".install")));
+});
+
+test("a crashed runtime installer loses its staging tree only when the same target is locked again", async () => {
+  const target = join(temporary, "runtime-crash", "platform");
+  const script = `
+    import { mkdirSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { withRuntimeLock } from '${new URL("../../resources/extension-runtime/runtime-manager.mjs", import.meta.url).href}';
+    await withRuntimeLock(process.argv[1], async stage => {
+      mkdirSync(stage);
+      writeFileSync(join(stage, 'partial.zip'), 'download');
+      process.exit(17);
+    });
+  `;
+  assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", script, target]), { status: 17 });
+  await withRuntimeLock(target + "-other", async () => assert.ok(existsSync(join(target + ".lock", "stage", "partial.zip"))));
+  await withRuntimeLock(target, async stage => assert.equal(existsSync(stage), false));
+  assert.equal(existsSync(target + ".lock"), false);
+});
 
 test("extension dependency locks select the execution platform before the common lock", () => {
   const locks = { default: "requirements.lock", "linux-x64": "requirements-linux-x64.lock" };
@@ -83,6 +149,7 @@ test("declared subprocess runtimes are resolved by Pinory and exposed to the par
   const calls = [];
   const run = async (executable, args) => {
     calls.push([executable, ...args]);
+    if (args.at(-1)?.endsWith("wheels.json")) return { code: 0, stdout: "[[4096,7]]", stderr: "" };
     if (executable === python && args.includes("venv")) {
       const venv = args.at(-1);
       const bin = join(venv, process.platform === "win32" ? "Scripts" : "bin");
@@ -316,7 +383,8 @@ test("Windows unpacks Linux Node XZ archives with the managed Python runtime whe
   assert.equal(executable, join(layout.runtime, "node", version, "linux-x64", "bin", "node"));
   assert.match(pythonScript, /filter="data"/);
   assert.equal(pythonTarMode, "r:xz");
-  assert.ok(archivePath.startsWith(layout.home), "Windows staging stays outside the Vite watched runtime tree");
+  assert.equal(dirname(archivePath), join(layout.runtime, "node", version, "linux-x64.lock", "stage"));
+  assert.equal(existsSync(dirname(archivePath)), false, "releasing the target lock also removes staging");
   assert.equal(existsSync(executable), true);
 });
 
@@ -680,11 +748,21 @@ test("two Python extensions install hash-locked wheels into separate environment
   const interpreter = (await resolveLanguageRuntime({ language: "python", version: "3.12", layout, env })).executable;
   for (const version of ["1.0.0", "2.0.0"]) {
     const pkg = join(temporary, `python-package-${version}`), base = join(temporary, `python-data-${version}`);
-    const data = process.platform === "win32" ? join(base, "nested-" + "x".repeat(Math.max(1, 180 - base.length))) : base;
+    const deep = process.platform === "win32" && version === "2.0.0";
+    const data = deep ? join(base, "nested-" + "x".repeat(Math.max(1, 180 - base.length))) : base;
     const wheelhouse = join(pkg, "vendor", `${process.platform}-${process.arch}`);
     mkdirSync(wheelhouse, { recursive: true });
     const wheel = join(wheelhouse, `isolation_value-${version}-py3-none-any.whl`);
-    const created = await executeProcess(interpreter, ["-c", `import sys,zipfile\np,v=sys.argv[1:]\nd='isolation_value-'+v+'.dist-info/'\nwith zipfile.ZipFile(p,'w') as z:\n z.writestr('isolation_value.py','value = '+repr(v))\n z.writestr(d+'METADATA','Metadata-Version: 2.1\\nName: isolation-value\\nVersion: '+v+'\\n')\n z.writestr(d+'WHEEL','Wheel-Version: 1.0\\nGenerator: fixture\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')\n z.writestr(d+'RECORD','')`, wheel, version], { env });
+    const created = await executeProcess(interpreter, ["-c", `import sys,zipfile
+p,v=sys.argv[1:]
+d='isolation_value-'+v+'.dist-info/'
+with zipfile.ZipFile(p,'w') as z:
+ z.writestr('isolation_value.py','value = '+repr(v))
+ z.writestr(d+'METADATA','Metadata-Version: 2.1\\nName: isolation-value\\nVersion: '+v+'\\n')
+ z.writestr(d+'WHEEL','Wheel-Version: 1.0\\nGenerator: fixture\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')
+ script='isolation_value-'+v+'.data/scripts/fixture'
+ z.writestr(script,'#!python\\nprint(1)\\n')
+ z.writestr(d+'RECORD',script+',,\\n')`, wheel, version], { env });
     assert.equal(created.code, 0, created.stderr);
     const sha = createHash("sha256").update(readFileSync(wheel)).digest("hex");
     writeFileSync(join(pkg, "requirements.lock"), `isolation-value==${version} --hash=sha256:${sha}\n`);
@@ -693,6 +771,8 @@ test("two Python extensions install hash-locked wheels into separate environment
     await assert.rejects(prepareExtensionEnvironment(options), error => error.code === "EXTENSION_DEPENDENCY_INSTALLATION_REQUIRED"
       && error.networkRequired === false, "a packaged wheelhouse must not request network authorization");
     const prepared = await prepareExtensionEnvironment({ ...options, isolated: process.platform === "linux", allowDependencyInstall: true });
+    assert.ok(existsSync(join(dirname(prepared.executable), "fixture")));
+    assert.equal(readdirSync(join(layout.runtimeHome, "Temp")).some(name => name.startsWith("py-")), false);
     const result = await executeProcess(prepared.executable, prepared.args, prepared);
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.stdout, version);

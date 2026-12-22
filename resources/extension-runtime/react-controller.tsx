@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState } from "react";
-import { observable } from "mobx";
+import { observable, runInAction } from "mobx";
 
 /** Optional React adapter. The App protocol and createAppClient remain framework independent.
  * Each committed mount owns a fresh controller, including StrictMode replays. */
@@ -10,7 +10,7 @@ export function useAppController<
   const [props] = useState(() => observable(input, {}, { deep: false }));
   const [controller, setController] = useState<C | null>(null);
   useLayoutEffect(() => {
-    Object.assign(props, input);
+    runInAction(() => Object.assign(props, input));
   });
   useLayoutEffect(() => {
     const instance = create(props);

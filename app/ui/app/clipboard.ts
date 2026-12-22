@@ -1,3 +1,4 @@
+import { currentInterfaceText } from "./interface-messages.ts";
 /** Clipboard API may exist but reject on remote origins or embedded browsers. */
 export async function writeClipboardText(text: string): Promise<void> {
   try {
@@ -20,7 +21,7 @@ export async function writeClipboardText(text: string): Promise<void> {
     textarea.focus({ preventScroll: true });
     textarea.select();
     textarea.setSelectionRange(0, text.length);
-    if (!document.execCommand("copy")) throw new Error("浏览器未允许复制，请长按消息文字复制");
+    if (!document.execCommand("copy")) throw new Error(currentInterfaceText()("browserCopyBlocked"));
   } finally {
     textarea.remove();
     active?.focus({ preventScroll: true });

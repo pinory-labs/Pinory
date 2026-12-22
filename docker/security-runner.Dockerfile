@@ -27,9 +27,9 @@ FROM ${RUNNER_BASE_IMAGE}
 ARG DEBIAN_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian
 ARG DEBIAN_SECURITY_MIRROR=http://mirrors.tuna.tsinghua.edu.cn/debian-security
 
-# Build as pinory-security-runner:supervisor-v5, then save the image in Settings > Permissions.
+# Build as pinory-security-runner:supervisor-v6, then save the image in Settings > Permissions.
 # Keep the image limited to system libraries and Pinory's own JavaScript dependencies.
-LABEL io.pinory.supervisor="5"
+LABEL io.pinory.supervisor="6"
 LABEL io.pinory.runtime.browser="true"
 WORKDIR /pinory
 # Chromium's Debian dependencies may install a system Python helper. The
@@ -39,7 +39,7 @@ RUN sed -i \
       -e "s#http://deb.debian.org/debian#${DEBIAN_MIRROR}#g" \
       /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update \
-    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates libatomic1 bash bubblewrap util-linux fuse3 chromium tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk \
+    && apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ca-certificates libatomic1 bash bubblewrap util-linux fuse3 squashfs-tools squashfuse chromium tigervnc-standalone-server tigervnc-common xfwm4 xfce4-settings xfdesktop4 xfce4-panel dbus-x11 xauth x11-utils x11-xserver-utils x11-xkb-utils fonts-dejavu-core fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=pinory-dependencies /pinory/node_modules ./node_modules
 COPY --from=pinory-file-protocols /rclone /usr/bin/rclone

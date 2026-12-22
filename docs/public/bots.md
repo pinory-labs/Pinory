@@ -14,7 +14,9 @@ A term plan can limit how many units you use in a time window. The first reserva
 
 Only explicitly selected author data is mounted for reading. Author directories and incoming attachments are read-only. The Bot can write its own conversation project, extension runtime data, deliveries and temporary files under the caller's task view. The author and other callers do not receive access to this caller's private files merely because they share the source host. Extension SDKs, MCP, skills, managed commands and file tools must see the same limits. A delegated Agent or a native path cannot promote a read-only share into a writable one.
 
-Prepared Linux dependencies and managed runtimes can be reused read-only without sharing author business data. Prepare missing dependencies in the source project before serving callers. The Bot must not install them during a customer's turn. Pure model replies need not start a tools task; when tools are needed, the host sets up the authorized task environment.
+Bots from the same project share a Bot container. Deleting the last Bot schedules removal after running tasks finish. If the container service is offline, Pinory retries automatically. Archiving a hosted Bot keeps its service.
+
+MCP services and Skill scripts load their dependencies on first use. Extensions that register tools at startup load theirs during registration. Prepared Linux dependencies and managed runtimes can be reused read-only without sharing author business data. Prepare missing dependencies in the source project before serving callers. The Bot must not install them during a customer's turn. Pure model replies need not start a tools task; when tools are needed, the host sets up the authorized task environment.
 
 Bots have no interactive author approval screen. Operations requiring human confirmation fail closed rather than borrowing an unrelated grant. Run data, extension output and deliveries follow finite retention and storage cleanup rules. Do not use global memory as an implicit store for another person's conversation.
 

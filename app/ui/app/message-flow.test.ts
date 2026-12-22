@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeMediaTasks, appendRuntimeMessageToList, applyMessagePageToList, latestActiveMediaTask, mergeToolResultMediaBlocks, normalizeRuntimeMessageRole, preserveMessageDisplayIds, shouldParseMessageTextMedia } from "./message-flow.ts";
+import { activeMediaTasks, appendRuntimeMessageToList, applyMessagePageToList, latestActiveMediaTask, mergeToolResultMediaBlocks, normalizeRuntimeMessageRole, preserveMessageDisplayIds, restoreConversationPage, shouldParseMessageTextMedia } from "./message-flow.ts";
 import { isSettledMessagePageReady, persistedUserEntryId, unpersistedUserClientMessageIds } from "./conversation-turn.ts";
 import type { ChatMessage, ChatMessageBlock } from "./types.ts";
 
@@ -9,6 +9,18 @@ const message = (id: string, role: ChatMessage["role"], extra: Partial<ChatMessa
   role,
   text: "",
   ...extra
+});
+
+test("late history restores earlier messages and only appends the unseen end of a replay", () => {
+  const saved = message("saved", "assistant", { blocks: [{ type: "toolCall", toolCallId: "call", toolName: "read", input: {} }] });
+  const replay = [{ ...saved, id: "runtime:1" }, message("runtime:2", "tool", { toolCallId: "call", text: "result" })];
+  const history = { messages: [message("earlier", "user"), saved], total: 120, limit: 2, hasMoreBefore: true, nextCursor: "previous" };
+  const restored = restoreConversationPage(history, replay);
+  assert.deepEqual(restored.messages.map(row => row.id), ["earlier", "saved", "runtime:2"]);
+  assert.equal(restored.total, 121);
+  assert.equal(restored.nextCursor, "previous");
+  assert.equal(restoreConversationPage(restored, replay), restored);
+  assert.equal(history.messages.length, 2);
 });
 
 test("an immediate stop reconciles the saved user entry without counting empty abort events", () => {

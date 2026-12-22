@@ -14,9 +14,11 @@ Open model settings and select a provider. Manage chat, image, video, speech and
 
 The tool test checks that the model returns the requested call and arguments without executing the tool. It requests up to 512 output tokens, subject to the saved model's limit. If the output is truncated before a valid call arrives, the result is inconclusive. This test does not change the chat output limit or verify which tools were sent in a particular conversation.
 
-Select **Use global models** to view, use and edit the global providers, chat defaults and feature models. Clear it to use only this project's configuration. The two catalogs are independent. Account models remain available and built-in settings are read-only.
+Personal projects follow the global settings by default. Clear **Follow global model settings** to start an independent catalog. The first save keeps the current provider list, feature models and defaults, even if you only changed one model. Later global additions and unrelated Pi logins do not add models to that project. Deleting the last local provider leaves the catalog empty; it does not switch to a different account.
 
-Personal hosts start with global models, even when signed in or linked to a personal account. Hosts managed by an account system start with project settings. Existing independent configurations stay independent. Only projects with full host access can edit global settings. Isolated projects can use them. Tool switches always belong to the current project.
+A project can use an existing global API-key connection without copying its key. Rotating the key on the same connection takes effect for projects using it. A different endpoint, protocol or replacement provider is not the same connection. Enter a project key or sign in to use a separate project connection. Project Pi OAuth is bound to that connection; changing its destination requires a new login. Signing out of a project does not sign out the global account or fall back to it. Isolated projects can follow global settings but cannot edit them.
+
+Signing in to a personal account does not make the host managed. On a managed host, only project settings are available, even with full host access. The host's private connections are not defaults. **Restore defaults** removes local model settings and credentials owned by those project connections; clearing the last provider instead keeps an empty project catalog. Account-assigned models are separate.
 
 Switching previews the other catalog. Save to apply the change. Switching back to global and confirming removes independent project connections, feature models, routing and their defaults. Account model preferences and tool switches are preserved. Credentials are never copied across scopes.
 

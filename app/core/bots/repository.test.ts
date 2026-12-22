@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { Worker } from "node:worker_threads";
 import type { BotMaintenanceResult } from "./maintenance.ts";
 import { openControlPlane } from "../control-plane/index.ts";
+import { BotPoolRetirement } from "./pool-retirement.ts";
 import { BotRepository, type BotVersion } from "./repository.ts";
 import { sendBotWorkspace } from "./workspace-export.ts";
 import { fromBufferPromise } from "yauzl";
@@ -46,6 +47,51 @@ test("host release drains only managed Bots and leaves the project and local own
     assert.equal(sql.prepare("SELECT count(*) AS n FROM bot_runs").get()?.n,1);
     assert.ok(sql.prepare("SELECT 1 FROM projects WHERE id=?").get(project.id));
   } finally { plane.database.close(); }
+});
+
+test("only the last Bot retires a pool, after draining and across cleanup retries", async t => {
+  const plane = openControlPlane(":memory:");
+  const db = plane.database.sql;
+  const project = plane.projects.create({ id: "pool", name: "Pool", summary: "", path: "pool" });
+  const agent = plane.agents.create(project.id);
+  const repo = new BotRepository(plane.database), owner = plane.identity.ownerId;
+  const add = (user: string) => repo.create(project.id, agent.id, user, "Test", "", true);
+  const count = () => db.prepare("SELECT COUNT(*) AS n FROM bot_pool_retirements").get()!.n;
+  const removed: string[] = [];
+  const pools = new BotPoolRetirement(() => db, async path => { removed.push(path); });
+  t.after(async () => { await pools.stop(); plane.database.close(); });
+  const first = add(owner);
+  add("managed");
+  repo.removePrivate(repo.owned(project.id, first.id, owner)!);
+  assert.equal(count(), 0);
+  const release = await pools.acquire(project.id);
+  removeManagedBots(db, owner);
+  assert.equal(count(), 1);
+  await pools.request();
+  assert.deepEqual(removed, []);
+  const second = add(owner);
+  assert.equal(count(), 0);
+  release();
+  await pools.request();
+  assert.deepEqual(removed, []);
+  const finish = await pools.acquire(project.id);
+  repo.removePrivate(repo.owned(project.id, second.id, owner)!);
+  await pools.request();
+  assert.deepEqual(removed, []);
+  finish();
+  await pools.request();
+  assert.deepEqual(removed, [project.path]);
+  assert.equal(count(), 0);
+  add("managed");
+  removeManagedBots(db, owner);
+  const offline = new BotPoolRetirement(() => db, async () => { throw new Error("offline"); });
+  t.mock.method(console, "warn", () => {});
+  await offline.request();
+  await offline.stop();
+  assert.equal(count(), 1);
+  await pools.request();
+  assert.deepEqual(removed, [project.path, project.path]);
+  assert.equal(count(), 0);
 });
 
 test("private Bot queue pins each accepted version and keeps results scoped to the caller", () => {

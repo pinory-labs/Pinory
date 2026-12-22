@@ -38,8 +38,8 @@ app_ui({ action: "call", instanceId: "<同一实例 ID>",
 
 清单明确使用 `presentation.mobile: "workspace"` 和 `presentation.layout: "safe"`，由宿主预留安全区域，页面不另留胶囊高度。若改为背景铺满的手机应用，需同时调整清单和页面布局，见[布局与手机安全区](../../app-platform.zh-CN.md#布局与手机安全区)。
 
-1. 将此目录复制到 Pinory 仓库外的任意开发目录，运行 `npm install` 和 `npm run build`。包的 `package.json` 声明自己的运行依赖，UI 构建输出 `ui/client.js`；不要改为导入 Pinory 的 `resources` 或 `app/core`。
-2. 将构建后的整个目录放入 `<project>/.pi/apps/pinory-notes-example` 或 `userdata/.pi/apps/pinory-notes-example`，包括运行依赖 `node_modules`。系统发行包也可将同一成品放在 `resources/apps/pinory-notes-example`；三个安装层使用同一个包，无需改代码、导入路径或重新构建。
+1. 将此目录复制到 Pinory 仓库外，在副本中运行 `npm ci` 和 `npm run build`。包的 `package.json` 声明自己的运行依赖，UI 构建输出 `ui/client.js`；不要改为导入 Pinory 的 `resources` 或 `app/core`。
+2. 在已装开发依赖的 Pinory 源码根目录运行 `node scripts/package-app.mjs C:/work/notes-app C:/work/notes-package`。换成自己的路径，输出目录不要放在源码目录里面。[预览并安装](../../extension-contract.zh-CN.md#构建安装与验收)输出目录，不导入开发目录或 `node_modules`。
 3. 在扩展的应用分类启用安装成品，从应用栏打开笔记。页面通过 HTTP 读取和保存笔记，Agent 可用 `notes.read`、`notes.save`。两种写入都会通知同项目的打开视图，刷新内容时保留已有草稿；页面读写无需先连上后台 MCP。后端使用宿主注入的 `packageDir` 读取包内 HTML，使用 `pinory.data.project` 保存笔记。
 4. 点击“请 Agent 分析”捕获当前会话和草稿，再提交完整 Agent 工作；随后切换或新建聊天，结果仍回到发起会话。界面显示异步状态，并补读回执对应的工作以接收快速完成的结果。界面草稿变化仅更新上下文，不自动调用模型。
 

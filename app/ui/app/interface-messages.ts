@@ -1,5 +1,5 @@
-import { currentInterfaceLanguage, useInterfaceLanguage } from "./interface-language.ts";
-import { interfaceText, type UiText } from "./interface-catalogs.ts";
+import { trustedInterfaceTranslation, useInterfaceTranslation, useTrustedInterfaceTranslation } from "./interface-language.ts";
+import type { UiText } from "./interface-catalogs.ts";
 
 export type { InterfaceMessage, UiText } from "./interface-catalogs.ts";
 export type InterfaceNotice = {
@@ -7,5 +7,6 @@ export type InterfaceNotice = {
   args?: Parameters<UiText>[1];
   tone?: "error" | "success";
 };
-export const useUiText = (): UiText => interfaceText(useInterfaceLanguage());
-export const currentInterfaceText = (): UiText => interfaceText(currentInterfaceLanguage());
+export const useUiText = useInterfaceTranslation;
+export const useTrustedUiText = useTrustedInterfaceTranslation;
+export const currentInterfaceText = trustedInterfaceTranslation;

@@ -7,7 +7,7 @@ import { createServer } from 'node:net';
 import { verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { chromium } from 'playwright';
-import { ownerClient, provisionProjects } from './control-plane.mjs';
+import { ownerClient, provisionProjects, saveVerificationLanguage } from './control-plane.mjs';
 import { verificationBrowserExecutable } from './context.mjs';
 
 // Build first. All upstream requests go to an isolated local fixture.
@@ -80,10 +80,11 @@ try {
     child.stderr.resume();
   });
   const authenticated = await ownerClient(origin);
+  await saveVerificationLanguage(origin, authenticated, "zh-CN");
   browser = await chromium.launch({ headless: true, ...(chromePath ? { executablePath: chromePath } : {}) });
   page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   await authenticated.addBrowserSession(page.context());
-  await page.addInitScript(() => { localStorage.setItem('pinory.interface-language', 'zh-CN'); localStorage.setItem('pinory.activeProjectId', 'models-ui-project'); });
+  await page.addInitScript(() => localStorage.setItem('pinory.activeProjectId', 'models-ui-project'));
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -547,7 +548,6 @@ try {
     await authenticated.addBrowserSession(isolatedView.context());
     isolatedView.setDefaultTimeout(10000);
     await isolatedView.addInitScript(() => {
-      localStorage.setItem('pinory.interface-language', 'zh-CN');
       localStorage.setItem('pinory.activeProjectId', 'models-isolated');
     });
     await isolatedView.route('**/*', route => route.request().url().startsWith(origin) || route.request().url().startsWith('data:') ? route.continue() : route.abort());

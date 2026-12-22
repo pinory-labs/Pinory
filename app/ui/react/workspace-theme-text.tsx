@@ -6,12 +6,13 @@ import { useInterfaceLanguage } from "../app/interface-language";
 const ThemeTextContext = createContext(workspaceThemeTranslator());
 export const useThemeText = () => useContext(ThemeTextContext);
 
-export function useThemeTranslation(theme: WorkspaceTheme) {
-  const language = useInterfaceLanguage();
+export function useThemeTranslation(theme: WorkspaceTheme, preference?: string) {
+  const host = useInterfaceLanguage();
+  const language = preference ?? host;
   return useMemo(() => workspaceThemeTranslator(theme.localization, language), [theme.localization, language]);
 }
 
-export function WorkspaceThemeTextProvider({ theme, children }: { theme: WorkspaceTheme; children: ReactNode }) {
-  const translate = useThemeTranslation(theme);
+export function WorkspaceThemeTextProvider({ theme, language, children }: { theme: WorkspaceTheme; language?: string; children: ReactNode }) {
+  const translate = useThemeTranslation(theme, language);
   return <ThemeTextContext.Provider value={translate}>{children}</ThemeTextContext.Provider>;
 }

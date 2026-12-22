@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title data-text="title">记忆管理</title>
+  <title data-text="title"></title>
   <script>
     document.documentElement.dataset.theme = new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light';
   </script>
@@ -114,155 +114,37 @@
 <body>
 <main>
   <div class="toolbar">
-  <nav role="tablist" aria-label="记忆管理" data-text-aria-label="title">
-    <button id="tab-facts" type="button" role="tab" aria-controls="pane-facts" aria-selected="true" data-tab="facts" data-text="facts">已记住</button>
-    <button id="tab-pending" type="button" role="tab" aria-controls="pane-pending" aria-selected="false" tabindex="-1" data-tab="pending"><span data-text="pending">待确认</span><span id="pendingCount" class="badge" hidden></span></button>
-    <button id="tab-history" type="button" role="tab" aria-controls="pane-history" aria-selected="false" tabindex="-1" data-tab="history" data-text="history">历史与记录</button>
+  <nav role="tablist" data-text-aria-label="title">
+    <button id="tab-facts" type="button" role="tab" aria-controls="pane-facts" aria-selected="true" data-tab="facts" data-text="facts"></button>
+    <button id="tab-pending" type="button" role="tab" aria-controls="pane-pending" aria-selected="false" tabindex="-1" data-tab="pending"><span data-text="pending"></span><span id="pendingCount" class="badge" hidden></span></button>
+    <button id="tab-history" type="button" role="tab" aria-controls="pane-history" aria-selected="false" tabindex="-1" data-tab="history" data-text="history"></button>
   </nav>
-    <div class="actions"><button id="refresh" class="icon" type="button" aria-label="刷新" data-text-aria-label="refresh" title="刷新，保留未保存的编辑" data-text-title="refreshHint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></svg></button><button id="review" type="button" title="提交当前项目的后台整理；需先开启上方的后台运行并保存" data-text-title="reviewHint" data-text="review">整理一次</button></div>
+    <div class="actions"><button id="refresh" class="icon" type="button" data-text-aria-label="refresh" data-text-title="refreshHint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 18 17"/></svg></button><button id="review" type="button" data-text-title="reviewHint" data-text="review"></button></div>
   </div>
-  <label class="row note"><span data-text="viewAgent">查看 Agent</span><select id="memoryAgent" aria-label="所属 Agent" data-text-aria-label="owningAgent"></select></label>
+  <label class="row note"><span data-text="viewAgent"></span><select id="memoryAgent" data-text-aria-label="owningAgent"></select></label>
   <p id="status" class="notice" role="status" hidden></p>
   <section id="pane-facts" class="stack" role="tabpanel" aria-labelledby="tab-facts">
-    <label class="row note"><span data-text="scope">内容范围</span><select id="memoryScope" aria-label="记忆内容范围" data-text-aria-label="memoryScope"><option value="agent" data-text="agentOnly">Agent 专属</option><option value="project" data-text="projectWide">项目公共</option><option value="global" data-text="hostWide">本机公共</option></select></label>
+    <label class="row note"><span data-text="scope"></span><select id="memoryScope" data-text-aria-label="memoryScope"><option value="agent" data-text="agentOnly"></option><option value="project" data-text="projectWide"></option><option value="global" data-text="hostWide"></option></select></label>
     <p id="scopeExplanation" class="note"></p>
     <div id="facts" class="stack"></div>
   </section>
   <section id="pane-pending" class="stack" role="tabpanel" aria-labelledby="tab-pending" hidden>
     <p id="pendingScope" class="note"></p>
-    <p class="note" data-text="confirmHint">请核对对话依据，选择「同意修改」后才会应用。</p>
+    <p class="note" data-text="confirmHint"></p>
     <div id="pending" class="stack"></div>
   </section>
   <section id="pane-history" class="stack" role="tabpanel" aria-labelledby="tab-history" hidden>
-    <p class="note" data-text="historyHint">会话与整理记录属于上方选中的 Agent；待确认页集中审阅项目内全部建议。</p>
+    <p class="note" data-text="historyHint"></p>
     <div class="card">
-      <h2 data-text="agentSessions">当前 Agent 的会话</h2><p class="hint" data-text="searchHint">输入关键词找回当前 Agent 的会话内容，不会调用模型。</p>
-      <form id="searchForm"><input id="query" type="search" placeholder="输入关键词，例如：部署方式" data-text-placeholder="queryPlaceholder" maxlength="500" aria-label="搜索过去的对话" data-text-aria-label="queryLabel" required><button id="search" type="submit" data-text="search">搜索</button></form>
-      <div id="results" class="stack"><p class="note" data-text="resultsHint">搜索结果会显示在这里。</p></div>
+      <h2 data-text="agentSessions"></h2><p class="hint" data-text="searchHint"></p>
+      <form id="searchForm"><input id="query" type="search" data-text-placeholder="queryPlaceholder" maxlength="500" data-text-aria-label="queryLabel" required><button id="search" type="submit" data-text="search"></button></form>
+      <div id="results" class="stack"><p class="note" data-text="resultsHint"></p></div>
     </div>
-    <div class="card"><h2 data-text="agentReviews">当前 Agent 的整理记录</h2><p class="hint" data-text="reviewHistoryHint">查看进度、失败原因，或停止正在进行的整理。</p><p id="serviceStatus" class="notice error" role="alert" hidden></p><div id="jobs" style="margin-top:12px"></div></div>
+    <div class="card"><h2 data-text="agentReviews"></h2><p class="hint" data-text="reviewHistoryHint"></p><p id="serviceStatus" class="notice error" role="alert" hidden></p><div id="jobs" style="margin-top:12px"></div></div>
   </section>
 </main>
 <script type="module">
-const messages = {
-  title: ["记忆管理", "Memory"],
-  facts: ["已记住", "Saved memories"],
-  pending: ["待确认", "Needs review"],
-  history: ["历史与记录", "History and activity"],
-  refresh: ["刷新", "Refresh"],
-  refreshHint: ["刷新，保留未保存的编辑", "Refresh without discarding edits"],
-  reviewHint: ["提交当前项目的后台整理；需先开启上方的后台运行并保存", "Queue a review for this project. Enable background work and save first."],
-  review: ["整理一次", "Review now"],
-  viewAgent: ["查看 Agent", "View Agent"],
-  owningAgent: ["所属 Agent", "Agent"],
-  scope: ["内容范围", "Scope"],
-  memoryScope: ["记忆内容范围", "Memory scope"],
-  agentOnly: ["Agent 专属", "Agent only"],
-  projectWide: ["项目公共", "Shared in project"],
-  hostWide: ["本机公共", "Shared on this host"],
-  confirmHint: ["请核对对话依据，选择「同意修改」后才会应用。", "Check the conversation evidence before approving a change."],
-  historyHint: ["会话与整理记录属于上方选中的 Agent；待确认页集中审阅项目内全部建议。", "History and reviews are for the selected Agent. Needs review shows suggestions for the whole project."],
-  agentSessions: ["当前 Agent 的会话", "Conversations for this Agent"],
-  searchHint: ["输入关键词找回当前 Agent 的会话内容，不会调用模型。", "Search this Agent’s conversations by keyword. No model is used."],
-  queryPlaceholder: ["输入关键词，例如：部署方式", "Enter a keyword, such as deployment"],
-  queryLabel: ["搜索过去的对话", "Search past conversations"],
-  search: ["搜索", "Search"],
-  resultsHint: ["搜索结果会显示在这里。", "Search results appear here."],
-  agentReviews: ["当前 Agent 的整理记录", "Memory review activity for this Agent"],
-  reviewHistoryHint: ["查看进度、失败原因，或停止正在进行的整理。", "Check progress and errors, or stop a review in progress."],
-  agentMemory: ["当前 Agent 记忆", "Memory for this Agent"],
-  hostMemory: ["本机公共记忆", "Shared host memory"],
-  projectMemory: ["当前项目记忆", "Shared project memory"],
-  pendingScope: ["当前项目提出的全部记忆与技能建议；每条建议标明写入位置。", "Memory and skill suggestions for this project. Each shows where the change would be saved."],
-  failed: ["操作失败，请稍后再试", "The operation failed. Try again later."],
-  agentExplanation: ["仅供上方选中的 Agent 使用。切换 Agent 可查看各自的记忆。", "Only this Agent uses these memories. Select another Agent to see its memories."],
-  hostExplanation: ["这台 Pinory 的各项目共用；与文件共享、云端同步无关。", "All projects on this host use these memories. They aren’t shared as files or synced to the cloud."],
-  projectExplanation: ["当前项目的所有 Agent 共用；切换 Agent 不改变这份内容。", "All Agents in this project use these memories."],
-  limitHint: ["每份最多 1100 字符，满了请合并重复或过时内容", "Each scope allows up to 1,100 characters. If it fills up, consolidate repeated or outdated entries."],
-  hostPlaceholder: ["例如：共用工具的位置、各项目通用的环境信息…", "For example, paths to shared tools or environment details…"],
-  projectPlaceholder: ["例如：项目的部署方式、已确认的技术约定…", "For example, deployment steps or agreed technical conventions…"],
-  save: ["保存记忆", "Save memory"],
-  saved: ["记忆已保存", "Memory saved"],
-  undo: ["撤销编辑", "Discard edits"],
-  restored: ["已恢复为已保存的内容", "Restored the saved text"],
-  saving: ["保存中…", "Saving…"],
-  limitExceededHint: [" 文件已超限，请精简；助手只读取容量范围内的完整条目。", " The file is too long. The assistant reads only complete entries within the limit."],
-  noPending: ["暂时没有需要确认的修改。", "No changes need review."],
-  writeSkill: ["生成或修改技能", "Create or update a skill"],
-  addMemory: ["新增记忆", "Add a memory"],
-  editMemory: ["修改记忆", "Edit a memory"],
-  deleteMemory: ["删除记忆", "Delete a memory"],
-  mergeMemory: ["合并整理记忆", "Consolidate memories"],
-  projectSkill: ["项目技能", "Project skill"],
-  unspecified: ["未指定", "Unspecified"],
-  skillName: ["技能名称", "Skill name"],
-  priorContent: ["原内容", "Original content"],
-  add: ["新增", "Add"],
-  replace: ["替换", "Replace"],
-  remove: ["删除", "Delete"],
-  suggested: ["建议内容", "Suggested content"],
-  evidence: ["对话依据", "Conversation evidence"],
-  source: ["查看来源", "View source"],
-  approve: ["同意修改", "Approve change"],
-  ignore: ["不采用", "Dismiss"],
-  approved: ["已应用修改", "Change applied"],
-  ignored: ["已忽略这条建议", "Suggestion dismissed"],
-  auto: ["聊天后自动整理", "Automatic review after chat"],
-  manual: ["手动整理", "Manual review"],
-  idle: ["空闲时整理", "Idle review"],
-  queued: ["等待整理", "Queued"],
-  running: ["正在整理", "Reviewing"],
-  succeeded: ["已完成", "Completed"],
-  reviewFailed: ["未完成", "Failed"],
-  stopped: ["已停止", "Stopped"],
-  interrupted: ["已中断", "Interrupted"],
-  noJobs: ["还没有整理记录。可以点击上方「整理一次」。", "No reviews yet. Select Review now to start one."],
-  reviewJob: ["记忆整理", "Memory review"],
-  unknownStatus: ["状态未知", "Unknown status"],
-  input: ["输入", "Input"],
-  output: ["输出", "Output"],
-  cached: ["复用已读内容", "Cached input"],
-  usageDetail: ["查看用量明细", "View usage details"],
-  stop: ["停止整理", "Stop review"],
-  stoppedNotice: ["已停止整理", "Review stopped"],
-  refreshNotice: ["已刷新，未保存的编辑已保留", "Refreshed. Unsaved edits were kept."],
-  queuedNotice: ["已加入整理队列，可在「历史与记录」查看进度", "Review queued. Check History and activity for progress."],
-  queryRequired: ["请先输入要查找的关键词", "Enter a keyword to search"],
-  noResults: ["没有找到相关对话，试试其他关键词。", "No matches. Try other keywords."],
-  user: ["你说", "You said"],
-  assistant: ["助手回复", "Assistant reply"],
-  tool: ["操作结果", "Tool result"],
-  conversation: ["对话内容", "Conversation"],
-  partial: ["这里只显示相关片段。", "Only the relevant excerpt is shown."],
-  tooLong: [" · 已超限", " · Over limit"],
-  count: ["{length} / {limit} 字{over}", "{length} / {limit} characters{over}"],
-  agentSource: ["来源 Agent：{name}", "Source Agent: {name}"],
-  usage: ["用量：{summary}（模型计费单位）", "Usage: {summary} (model billing units)"],
-  backgroundError: ["最近一次后台检查异常{date}：{error}", "Last background check failed{date}: {error}"],
-  at: ["（{date}）", " ({date})"],
-  sourceLine: ["第 {line} 行 · 对话 {session}", "Line {line} · Conversation {session}"],
-};
-let locale = "zh-CN";
-function text(key, args = {}) {
-  return (messages[key]?.[locale === "en" ? 1 : 0] ?? "").replace(/\{(\w+)\}/g, (_, name) => String(args[name] ?? ""));
-}
-function applyLocale() {
-  document.documentElement.lang = locale;
-  for (const element of document.querySelectorAll("[data-text]")) element.textContent = text(element.dataset.text);
-  for (const name of ["aria-label", "title", "placeholder", "alt"]) {
-    for (const element of document.querySelectorAll(`[data-text-${name}]`)) {
-      element.setAttribute(name, text(element.getAttribute(`data-text-${name}`)));
-    }
-  }
-}
-addEventListener("message", event => {
-  if (event.source !== parent || event.origin !== location.origin || event.data?.type !== "pinory:panel-locale") return;
-  const next = event.data.locale === "en" ? "en" : "zh-CN";
-  if (next === locale) return;
-  locale = next;
-  applyLocale();
-  updateLocalizedView();
-});
+const { text, language } = bindPanelLocale(catalogs, updateLocalizedView);
 function updateLocalizedView() {
   $('pendingScope').textContent = text("pendingScope");
   if (data) {
@@ -279,7 +161,7 @@ const $ = id => document.getElementById(id);
 function renderServiceStatus(service) {
   const error = service?.error;
   $('serviceStatus').textContent = error ? text("backgroundError", {
-    date: service.at ? text("at", { date: new Date(service.at).toLocaleString(locale) }) : "", error,
+    date: service.at ? text("at", { date: new Date(service.at).toLocaleString(language()) }) : "", error,
   }) : "";
   $('serviceStatus').hidden = !error;
 }
@@ -383,7 +265,7 @@ function renderFacts(next) {
     const draft = drafts.get(scope), revision = draft?.revision ?? value.revision;
     const card = node('div', '', 'fact'); card.dataset.scope = scope;
     const title = node('h2', text(scopeKeys[scope])); title.title = explanations[scope];
-    const count = node('span', '', 'count'); count.title = '每份最多 1100 字符，满了请合并重复或过时内容';
+    const count = node('span', '', 'count'); count.title = text("memoryLimit", { limit: value.limit });
     count.setAttribute('aria-live', 'polite');
     const edit = node('textarea'); edit.value = draft?.content ?? value.content;
     edit.setAttribute('aria-label', text(scopeKeys[scope]));
@@ -456,7 +338,7 @@ function renderJobs(jobs) {
     if (job.error) record.append(node('p', job.error, 'content'));
     if (job.usage) {
       const usage = job.usage, fields = [[text("input"), usage.input], [text("output"), usage.output], [text("cached"), usage.cacheRead]];
-      const summary = fields.filter(([, value]) => Number.isFinite(value)).map(([label, value]) => `${label} ${value.toLocaleString(locale)}`).join(' · ');
+      const summary = fields.filter(([, value]) => Number.isFinite(value)).map(([label, value]) => `${label} ${value.toLocaleString(language())}`).join(' · ');
       if (summary) record.append(node('p', text("usage", { summary }), 'hint'));
       details(record, text("usageDetail"), JSON.stringify(usage, null, 2));
     }

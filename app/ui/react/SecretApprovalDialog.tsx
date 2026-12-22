@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { HostApprovalDialog } from "./HostApprovalDialog";
 import type { PendingSecretRequest, SecretApprovalStatus } from "../app/secret-approval";
-import { useUiText } from "../app/interface-messages";
+import { useTrustedUiText } from "../app/interface-messages";
 import "./secret-approval-dialog.css";
 
 type Scope = "once" | "task" | "project";
@@ -18,7 +18,7 @@ export type SecretApprovalDialogProps = {
 };
 
 export function SecretApprovalDialog(props: SecretApprovalDialogProps) {
-  const text = useUiText();
+  const text = useTrustedUiText();
   const [password, setPassword] = useState("");
   const [scope, setScope] = useState<Scope>(props.request.kind === "use" && (props.request.permissionSource || props.request.credentialAction) ? "project" : "once");
   const [automatic, setAutomatic] = useState(false);

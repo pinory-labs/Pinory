@@ -1,6 +1,204 @@
-import {useEffect,useRef,useState} from 'react';
-import {useStoreText} from './store-language.tsx';
-export type Query=Record<string,string>;type Request=(b:any,s?:AbortSignal)=>Promise<any>;
-function useRead(request:Request,action:string,packageId:string,revision:number,offset=0){const ref=useRef(request);ref.current=request;const [data,set]=useState<any>(),[error,fail]=useState('');useEffect(()=>{set(undefined);fail('');if(!action)return;const c=new AbortController();ref.current({action,packageId,offset},c.signal).then(v=>{if(!c.signal.aborted)set(v);}).catch(e=>{if(!c.signal.aborted)fail(e.message);});return()=>c.abort();},[action,packageId,revision,offset]);return {data,error};}
-export function Discovery({request,query,change}:{request:Request;query:Query;change:(q:Query)=>void}){const {locale}=useStoreText(),zh=locale==='zh-CN',tags=useRead(request,'tags','',0);const select=(key:string,label:string,values:string[][])=><label>{label} <select value={query[key]??''} onChange={e=>change({...query,[key]:e.target.value})}><option value="">{key==='sort'?(zh?'最近更新':'Recently updated'):(zh?'全部':'All')}</option>{values.map(([v,n])=><option key={v} value={v}>{n}</option>)}</select></label>;return <div className="market-filters">{select('tag',zh?'标签':'Tag',(tags.data?.items??[]).map((v:any)=>[v.id,zh?v.zh:v.en]))}{select('license',zh?'许可':'Access',[['free',zh?'免费下载':'Free download'],['licensed',zh?'需许可':'Licensed']])}{select('platform',zh?'运行环境':'Runs on',[['win32','Windows'],['darwin','macOS (Apple Silicon)'],['linux','Linux'],['isolated',zh?'隔离系统':'Isolated system']])}{select('sort',zh?'排序':'Sort',[['new',zh?'新品':'New'],['rated',zh?'好评':'Top rated'],['favorites',zh?'最多收藏':'Most saved'],['downloads',zh?'下载':'Downloads'],['installs',zh?'安装回执榜':'Reported installs'],['trending',zh?'趋势':'Trending']])}<label><input type="checkbox" checked={query.favorite==='1'} onChange={e=>change({...query,favorite:e.target.checked?'1':''})}/> {zh?'我的收藏':'Saved'}</label></div>;}
-export function Community({request,id}:{request:Request;id:string}){const {locale}=useStoreText(),zh=locale==='zh-CN',[v,refresh]=useState(0),[offset,page]=useState(0),[busy,lock]=useState(false),[error,fail]=useState(''),[body,edit]=useState(''),[report,pick]=useState(''),[reason,explain]=useState('');const {data:c,error:e}=useRead(request,'community',id,v),feed=useRead(request,c?.comments?'comments':'',id,v,offset);const act=async(action:string,value:unknown,commentId?:string)=>{lock(true);fail('');try{await request({action,packageId:id,value,commentId});refresh(n=>n+1);if(action==='comment'){edit('');page(0);}pick('');}catch(err){fail((err as Error).message);}finally{lock(false);}};return <section>{(e||error||feed.error)&&<p role="alert">{e||error||feed.error}</p>}{c&&<><div className="market-filters"><button aria-pressed={c.favorite} disabled={busy} onClick={()=>void act('favorite',{value:!c.favorite})}>{c.favorite?(zh?'已收藏':'Saved'):(zh?'收藏':'Save')}</button><span>{c.votes?`${c.average}/5 (${c.votes})`:(zh?'暂无评分':'No ratings yet')}</span>{!c.author&&<label>{zh?'我的评分':'Your rating'} <select disabled={busy} value={c.mine??''} onChange={e=>void act('rating',{stars:e.target.value?Number(e.target.value):null})}><option value="">{zh?'未评分':'Unrated'}</option>{[1,2,3,4,5].map(n=><option key={n}>{n}</option>)}</select></label>}</div>{c.comments&&<><h3>{zh?'评论':'Comments'}</h3><form onSubmit={e=>{e.preventDefault();void act('comment',{body});}}><input aria-label={zh?'评论':'Comment'} required value={body} maxLength={2000} onChange={e=>edit(e.target.value)}/><button disabled={busy}>{zh?'发表':'Post'}</button></form>{feed.data?.items.map((x:any)=><div key={x.id}><strong>{x.name}</strong><p>{x.body}</p><button disabled={busy} onClick={()=>x.mine?void act('withdraw',{},x.id):(pick(x.id),explain(''))}>{x.mine?(zh?'撤回':'Withdraw'):(zh?'举报':'Report')}</button>{report===x.id&&<form onSubmit={e=>{e.preventDefault();void act('report',{reason},x.id);}}><input required aria-label={zh?'原因':'Reason'} maxLength={500} value={reason} onChange={e=>explain(e.target.value)}/><button disabled={busy}>{zh?'提交':'Submit'}</button></form>}</div>)}{offset>0&&<button onClick={()=>page(offset-20)}>{zh?'上一页':'Previous'}</button>}{feed.data?.next!=null&&<button onClick={()=>page(feed.data.next)}>{zh?'下一页':'Next'}</button>}</>}</>}</section>;}
+import { useEffect, useRef, useState } from 'react';
+import { useStoreText } from './store-language.tsx';
+export type Query = Record<string, string>;
+type Request = (b: any, s?: AbortSignal) => Promise<any>;
+function useRead(request: Request, action: string, packageId: string, revision: number, offset = 0) {
+  const ref = useRef(request);
+  ref.current = request;
+  const [data, set] = useState<any>(),
+    [error, fail] = useState('');
+  useEffect(() => {
+    set(undefined);
+    fail('');
+    if (!action) return;
+    const c = new AbortController();
+    ref
+      .current({ action, packageId, offset }, c.signal)
+      .then((v) => {
+        if (!c.signal.aborted) set(v);
+      })
+      .catch((e) => {
+        if (!c.signal.aborted) fail(e.message);
+      });
+    return () => c.abort();
+  }, [action, packageId, revision, offset]);
+  return { data, error };
+}
+export function Discovery({
+  request,
+  query,
+  change,
+}: {
+  request: Request;
+  query: Query;
+  change: (q: Query) => void;
+}) {
+  const { locale, text } = useStoreText(),
+    tags = useRead(request, 'tags', '', 0);
+  const select = (key: string, label: string, values: string[][]) => (
+    <label>
+      {label}{' '}
+      <select value={query[key] ?? ''} onChange={(e) => change({ ...query, [key]: e.target.value })}>
+        <option value="">{key === 'sort' ? text('discoveryRecentlyupdated') : text('discoveryAll')}</option>
+        {values.map(([v, n]) => (
+          <option key={v} value={v}>
+            {n}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  return (
+    <div className="market-filters">
+      {select(
+        'tag',
+        text('discoveryTag'),
+        (tags.data?.items ?? []).map((v: any) => [v.id, v[locale] ?? v[locale.split('-')[0]] ?? v.en]),
+      )}
+      {select('license', text('discoveryAccess'), [
+        ['free', text('discoveryFreedownload')],
+        ['licensed', text('discoveryLicensed')],
+      ])}
+      {select('platform', text('discoveryRunson'), [
+        ['win32', 'Windows'],
+        ['darwin', 'macOS (Apple Silicon)'],
+        ['linux', 'Linux'],
+        ['isolated', text('discoveryIsolatedsystem')],
+      ])}
+      {select('sort', text('discoverySort'), [
+        ['new', text('discoveryNew')],
+        ['rated', text('discoveryToprated')],
+        ['favorites', text('discoveryMostsaved')],
+        ['downloads', text('discoveryDownloads')],
+        ['installs', text('discoveryReportedinstalls')],
+        ['trending', text('discoveryTrending')],
+      ])}
+      <label>
+        <input
+          type="checkbox"
+          checked={query.favorite === '1'}
+          onChange={(e) => change({ ...query, favorite: e.target.checked ? '1' : '' })}
+        />{' '}
+        {text('discoverySaved')}
+      </label>
+    </div>
+  );
+}
+export function Community({ request, id }: { request: Request; id: string }) {
+  const { text } = useStoreText(),
+    [v, refresh] = useState(0),
+    [offset, page] = useState(0),
+    [busy, lock] = useState(false),
+    [error, fail] = useState(''),
+    [body, edit] = useState(''),
+    [report, pick] = useState(''),
+    [reason, explain] = useState('');
+  const { data: c, error: e } = useRead(request, 'community', id, v),
+    feed = useRead(request, c?.comments ? 'comments' : '', id, v, offset);
+  const act = async (action: string, value: unknown, commentId?: string) => {
+    lock(true);
+    fail('');
+    try {
+      await request({ action, packageId: id, value, commentId });
+      refresh((n) => n + 1);
+      if (action === 'comment') {
+        edit('');
+        page(0);
+      }
+      pick('');
+    } catch (err) {
+      fail((err as Error).message);
+    } finally {
+      lock(false);
+    }
+  };
+  return (
+    <section>
+      {(e || error || feed.error) && <p role="alert">{e || error || feed.error}</p>}
+      {c && (
+        <>
+          <div className="market-filters">
+            <button
+              aria-pressed={c.favorite}
+              disabled={busy}
+              onClick={() => void act('favorite', { value: !c.favorite })}
+            >
+              {c.favorite ? text('discoveryAlreadySaved') : text('discoverySave')}
+            </button>
+            <span>{c.votes ? `${c.average}/5 (${c.votes})` : text('discoveryNoratingsyet')}</span>
+            {!c.author && (
+              <label>
+                {text('discoveryYourrating')}{' '}
+                <select
+                  disabled={busy}
+                  value={c.mine ?? ''}
+                  onChange={(e) =>
+                    void act('rating', { stars: e.target.value ? Number(e.target.value) : null })
+                  }
+                >
+                  <option value="">{text('discoveryUnrated')}</option>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+          {c.comments && (
+            <>
+              <h3>{text('discoveryComments')}</h3>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void act('comment', { body });
+                }}
+              >
+                <input
+                  aria-label={text('discoveryComment')}
+                  required
+                  value={body}
+                  maxLength={2000}
+                  onChange={(e) => edit(e.target.value)}
+                />
+                <button disabled={busy}>{text('discoveryPost')}</button>
+              </form>
+              {feed.data?.items.map((x: any) => (
+                <div key={x.id}>
+                  <strong>{x.name}</strong>
+                  <p>{x.body}</p>
+                  <button
+                    disabled={busy}
+                    onClick={() => (x.mine ? void act('withdraw', {}, x.id) : (pick(x.id), explain('')))}
+                  >
+                    {x.mine ? text('discoveryWithdraw') : text('discoveryReport')}
+                  </button>
+                  {report === x.id && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void act('report', { reason }, x.id);
+                      }}
+                    >
+                      <input
+                        required
+                        aria-label={text('discoveryReason')}
+                        maxLength={500}
+                        value={reason}
+                        onChange={(e) => explain(e.target.value)}
+                      />
+                      <button disabled={busy}>{text('discoverySubmit')}</button>
+                    </form>
+                  )}
+                </div>
+              ))}
+              {offset > 0 && <button onClick={() => page(offset - 20)}>{text('discoveryPrevious')}</button>}
+              {feed.data?.next != null && (
+                <button onClick={() => page(feed.data.next)}>{text('discoveryNext')}</button>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

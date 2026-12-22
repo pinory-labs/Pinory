@@ -1,3 +1,4 @@
+import { currentInterfaceText } from "./interface-messages.ts";
 export type WorkspaceRegion = "top" | "bottom";
 export type ScreenVariant = "wide" | "narrow";
 export type SessionPin = { owner: string; session: string };
@@ -39,15 +40,11 @@ export function changeRegion(value: WorkspacePersonalLayout, variant: ScreenVari
 export function changePin(value: WorkspacePersonalLayout, pin: SessionPin, pinned: boolean): WorkspacePersonalLayout {
   if (!boundedId(pin.owner) || !boundedId(pin.session)) return value;
   const remaining = value.pins.filter(item => !samePin(item, pin));
-  if (pinned && remaining.length >= maxPins) throw new Error(`每个项目最多固定 ${maxPins} 条会话，请先取消一条。`);
+  if (pinned && remaining.length >= maxPins) throw new Error(currentInterfaceText()("pinSessionLimit", { count: maxPins }));
   return { ...value, pins: pinned ? [pin, ...remaining] : remaining };
 }
 
-/** Recovery only touches this account's preferences in this browser. */
-export function clearPersonalLayouts(storage: Pick<Storage, "length" | "key" | "removeItem">, user: string): void {
-  const own = accountPrefix(user);
-  for (let i = storage.length - 1; i >= 0; i--) {
-    const key = storage.key(i);
-    if (key?.startsWith(own)) storage.removeItem(key);
-  }
+/** Recovery only touches the project that failed to start. */
+export function clearPersonalLayout(storage: Pick<Storage, "removeItem">, user: string, project: string): void {
+  storage.removeItem(personalLayoutKey(user, project));
 }

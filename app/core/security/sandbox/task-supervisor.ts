@@ -1,3 +1,4 @@
+import { dependencyImages, imageRequest, releaseTaskViews } from "./dependency-images.ts";
 import { withFilesystemLock } from "../../../../resources/extension-runtime/runtime-lock.mjs";
 import { prepareSupervisorInstallerCaches, validRuntimeInstallerCacheMount } from "./supervisor-installer-cache.ts";
 import { botDiskKey, botRetainedFilesTarget, validBotRetainedKeys, botRetainedTreeNames, botRetainedTrees,
@@ -94,7 +95,7 @@ export function supervisorMountPlan(
   for (const target of hiddenPaths) {
     const boundary = nearest(protectedMounts, target, true);
     const source = boundary ? boundary.source + target.slice(boundary.target.length) : target;
-    // Native Linux projects need no dependency backing volume. An absent
+    // Native Linux projects need no temporary image view. An absent
     // private root exposes nothing; creating it would write into the sealed
     // container root. Resolve through the selected mount, not the outer view.
     if (!filesystem.existsSync(source) && !mounts.some(mount => mount.target.startsWith(target + "/"))) continue;
@@ -337,12 +338,15 @@ const [id, checkpointPython] = process.argv.slice(1);
 if (!/^[a-f0-9-]{36}$/i.test(id)) process.exit(126);
 const dir = ${JSON.stringify(supervisorControlRoot)};
 const file = dir + '/' + id + '.json', cancel = dir + '/' + id + '.cancel', done = dir + '/' + id + '.done';
-let child, childInput, ended = false, policy, header = Buffer.alloc(0), expected, frame;
+let images, activation, child, childInput, ended = false, policy, header = Buffer.alloc(0), expected, frame;
 let args = [], seccompFd, resolv, seccompFile, shmDir, sourceFds = [];
 let launcher = '/usr/bin/bwrap', overlayDir;
 let queuedInput = [], inputEnded = false;
 const supervisorMountTargetParents=${supervisorMountTargetParents.toString()};
 const supervisorMountPlan=${supervisorMountPlan.toString()};
+const imageRequest=${imageRequest.toString()};
+const releaseTaskViews=${releaseTaskViews.toString()};
+const dependencyImages=${dependencyImages.toString()};
 const unavailablePreparedArtifact=${unavailablePreparedArtifact.toString()};
 const resolveBotNodeDependency=${resolveBotNodeDependency.toString()};
 const botPreparedRuntimeMounts=${botPreparedRuntimeMounts.toString()};
@@ -374,6 +378,10 @@ function finish(code) {
   if (ended) return;
   ended = true;
   if (child?.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+  try { if ((code === 0 || code === 75) && !fs.existsSync(cancel)) images?.commit(); }
+  catch (error) { process.stderr.write(String(error.message) + '\n'); code = 127; }
+  try { releaseTaskViews(fs, cp, id, file + '.images', imageRequest); }
+  catch (error) { process.stderr.write(String(error.message) + '\n'); process.exit(127); }
   try { fs.writeFileSync(done, ''); } catch {}
   for (const path of [file, cancel, resolv, seccompFile]) {
     if (path) try { fs.unlinkSync(path); } catch {}
@@ -417,44 +425,77 @@ function acceptPolicy() {
   }
 }
 
+// Only placeholders enter the namespace at startup. Each host-approved grant
+// publishes validated, read-only artifacts through this task's shared parent.
+function prepareBotViews() {
+  const stores = new Map(), nodes = new Map();
+  const view = '/tmp/pinory-bot-views/' + id;
+  const runtime = view + '/runtime';
+  policy.mounts = policy.mounts.filter(mount => {
+    if (mount.botDependencyStore) {
+      stores.set(mount.botDependencyStore.packageRoot, mount);
+      return false;
+    }
+    if (mount.botNodeDependency) {
+      nodes.set(mount.target.slice(0, -'/node_modules'.length), mount);
+      return false;
+    }
+    return true;
+  });
+  if (!stores.size) return;
+  fs.mkdirSync(view, { mode: 0o700 });
+  fs.mkdirSync(runtime);
+  const targets = new Map();
+  for (const [root, node] of nodes) {
+    if (!stores.has(root)) throw Error('Invalid Bot dependency');
+    const source = view + '/node-' + targets.size;
+    fs.mkdirSync(source);
+    targets.set(root, source);
+    policy.mounts.push({ source, target: node.target, access: 'read' });
+  }
+  const publish = (source, target) => {
+    const fd = fs.openSync(source, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const stat = fs.fstatSync(fd);
+      if ((!stat.isDirectory() && !stat.isFile()) || fs.readlinkSync('/proc/self/fd/' + fd) !== source)
+        throw Error('Invalid Bot dependency source');
+      if (stat.isDirectory()) fs.mkdirSync(target, { recursive: true });
+      else {
+        fs.mkdirSync(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+        fs.closeSync(fs.openSync(target, 'wx'));
+      }
+      // Source is either a read-only project bind or a read-only SquashFS mount.
+      cp.execFileSync('/bin/mount', ['--no-canonicalize', '--bind', '/proc/self/fd/3', target],
+        { stdio: ['ignore', 'ignore', 'pipe', fd] });
+    } finally { fs.closeSync(fd); }
+  };
+  return { task: policy.requestId, runtime, load({ root, nodeUpdating, pythonUpdating }) {
+    const store = stores.get(root), node = nodes.get(root);
+    if (!store) throw Error('Unapproved Bot dependency');
+    stores.delete(root);
+    store.botDependencyStore.pythonUpdating = pythonUpdating;
+    if (node) node.botNodeDependency.updating = nodeUpdating;
+    images.prepare(node ? [store, node] : [store]);
+    const selected = botPreparedRuntimeMounts(store, fs);
+    for (const mount of selected) {
+      publish(mount.source, runtime + mount.target.slice('/pinory/dependencies'.length));
+    }
+    const lockFile = node && resolveBotNodeDependency(node, fs);
+    if (lockFile) publish(node.source, targets.get(root));
+    return { runtime: selected.length ? store.target : undefined,
+      node: lockFile ? { executable: node.botNodeDependency.runtime, lockFile } : undefined,
+      missingNode: !!node && !lockFile };
+  } };
+}
+
 async function configure() {
+  images = dependencyImages(fs, cp, id, policy.mounts, !!policy.temporaryDirectories, file + '.images', imageRequest);
+  if (policy.temporaryDirectories) activation = prepareBotViews();
+  else images.prepare();
   await prepareSupervisorInstallerCaches(policy.mounts, fs,
     (target, action) => withFilesystemLock(target, action, fs, target.slice(0, target.lastIndexOf('/'))));
   const unavailable = unavailablePreparedArtifact(policy.mounts, fs);
   if (unavailable) throw new Error('PINORY_ARTIFACT_UNAVAILABLE:' + unavailable);
-  if (policy.temporaryDirectories) {
-    const unavailable = [];
-    const ready = {};
-    const runtimeStores = {};
-    const preparedRuntimes = [];
-    policy.mounts = policy.mounts.filter(mount => {
-      if (mount.botDependencyStore) {
-        const selected = botPreparedRuntimeMounts(mount, fs);
-        if (selected.length) {
-          runtimeStores[mount.botDependencyStore.packageRoot] = mount.target;
-          preparedRuntimes.push(...selected);
-        }
-        return false;
-      }
-      if (!mount.botNodeDependency) return true;
-      const packageRoot = mount.target.slice(0, -'/node_modules'.length);
-      const lockFile = resolveBotNodeDependency(mount, fs);
-      if (lockFile) {
-        ready[packageRoot] = { executable: mount.botNodeDependency.runtime, lockFile };
-        return true;
-      }
-      unavailable.push(packageRoot);
-      return false;
-    });
-    policy.mounts.push(...preparedRuntimes);
-    if (Object.keys(runtimeStores).length) policy.env.PINORY_READY_EXTENSION_RUNTIMES = JSON.stringify(runtimeStores);
-    if (Object.keys(ready).length) policy.env.PINORY_READY_NODE_DEPENDENCIES = JSON.stringify(ready);
-    if (unavailable.length) policy.env.PINORY_UNAVAILABLE_NODE_DEPENDENCIES = JSON.stringify(unavailable);
-  }
-  for (const mount of policy.mounts) {
-    if (mount.source.startsWith('/pinory/extension-data/') && !fs.existsSync(mount.source))
-      fs.mkdirSync(mount.source, { recursive: true, mode: 0o700 });
-  }
   seccompFile = dir + '/' + id + '.seccomp';
   fs.writeFileSync(seccompFile, Buffer.from(policy.seccompProgram, 'base64'), { mode: 0o600 });
   seccompFd = fs.openSync(seccompFile, 'r');
@@ -493,6 +534,12 @@ async function configure() {
     throw Error('Invalid retained workspace staging');
   const plan = supervisorMountPlan([...policy.mounts, ...retained.map(tree => ({ source: tree.lower,
     target: tree.baseline + '/tree', access: 'read' }))], policy.hiddenPaths, fs);
+  // Bind the per-identity parent, so a backend installed after Worker startup
+  // appears in this namespace when the shared mount is published.
+  if (activation || images.liveParent()) {
+    plan.arguments.push('--ro-bind-fd', String(4 + plan.sourcePaths.length), '/pinory/dependencies');
+    plan.sourcePaths.push(activation?.runtime ?? images.liveParent());
+  }
   if (policy.nativeSourceOwner !== undefined) {
     if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(policy.nativeSourceOwner)) throw Error('Invalid native source owner');
     const ownerPath = '/tmp/pinory-native-owners/' + policy.nativeSourceOwner;
@@ -542,7 +589,7 @@ async function configure() {
     fs.mkdirSync(overlayDir, { mode: 0o700 });
     for (const tree of retained) fs.mkdirSync(overlayDir + '/' + tree.name, { mode: 0o700 });
     launcher = '/usr/bin/unshare';
-    args = ['--mount', '--propagation', 'private', '/bin/bash', '-c', retainedOverlayLauncher, 'pinory-bot-overlay',
+    args = ['--mount', '--propagation', 'slave', '/bin/bash', '-c', retainedOverlayLauncher, 'pinory-bot-overlay',
       overlayDir, String(overlayAt), policy.taskUser ?? '', process.execPath, prepareOverlayMetadata, String(retained.length),
       ...retained.flatMap(tree => [tree.name, tree.lower, String(tree.bytes), tree.target,
         baseline + tree.baseline.slice('/workspace'.length) + '/index.json', tree.overlayEnv]), ...args];
@@ -563,8 +610,8 @@ async function launch(initial) {
     child = cp.spawn(launcher, args, { detached: true,
       stdio: ['pipe', 'inherit', 'inherit', seccompFd, ...sourceFds],
       env: { ...policy.env, PINORY_EXECUTION_NAMESPACE: require('node:os').hostname().slice(0, 12) + '-' + id } });
-    if (overlayDir && checkpointPython) {
-      childInput = overlayCheckpointInput(id, checkpointPython, overlayWorkChanges, workspaceCheckpointMethod, Object.keys(policy.retainedKeys));
+    if (activation || overlayDir && checkpointPython) {
+      childInput = overlayCheckpointInput(id, checkpointPython, overlayWorkChanges, workspaceCheckpointMethod, overlayDir && checkpointPython ? Object.keys(policy.retainedKeys) : [], activation);
       childInput.on('error', error => { process.stderr.write(error.message + '\n'); finish(127); });
       child.stdin.on('error', () => {});
       childInput.pipe(child.stdin);
@@ -629,6 +676,7 @@ process.stdin.resume();
 `;
 
 export const containerTaskCleanup = [
+  `const imageRequest=${imageRequest.toString()},releaseTaskViews=${releaseTaskViews.toString()};`,
   `const supervisorProcessStart=${supervisorProcessStart.toString()};`,
   `const removeOverlayMountpoints=${removeOverlayMountpoints.toString()},retainedNames=${JSON.stringify(botRetainedTreeNames)};`,
   // An unused owner has no mounts or root-owned children. Remove its empty
@@ -638,6 +686,6 @@ export const containerTaskCleanup = [
   "const fs=require('node:fs'),id=process.argv[1],shm=shmRoot+'/'+id;const file=dir+'/'+id+'.json',cancel=dir+'/'+id+'.cancel',done=dir+'/'+id+'.done',overlay=dir+'/'+id+'.overlay';if(fs.existsSync(done)){for(const f of [file,cancel,done])try{fs.unlinkSync(f)}catch(e){if(e.code!=='ENOENT')throw e}try{fs.rmSync(shm,{recursive:true,force:true})}catch{}removeOverlayMountpoints(fs,overlay,retainedNames);process.exit(0)}fs.writeFileSync(cancel,'');",
   "let p;try{p=JSON.parse(fs.readFileSync(file,'utf8'))}catch(e){if(e.code==='ENOENT')process.exit(0);throw e}",
   "if(!Number.isInteger(p.supervisor)||p.supervisor<2||!/^\\d+$/.test(p.supervisorStart)||(p.pid!==undefined&&(!Number.isInteger(p.pid)||p.pid<2||!/^\\d+$/.test(p.childStart))))throw Error('Invalid task process');const matches=(pid,start)=>pid&&supervisorProcessStart(pid,fs)===start;const signal=(pid,start,kind,group=false)=>{if(matches(pid,start))try{process.kill(group?-pid:pid,kind)}catch(e){if(e.code!=='ESRCH')throw e}};signal(p.supervisor,p.supervisorStart,'SIGTERM');",
-  "const wait=new Int32Array(new SharedArrayBuffer(4)),deadline=Date.now()+2000;while(!fs.existsSync(done)&&Date.now()<deadline&&(matches(p.supervisor,p.supervisorStart)||matches(p.pid,p.childStart)))Atomics.wait(wait,0,0,20);if(!fs.existsSync(done)){signal(p.pid,p.childStart,'SIGKILL',true);signal(p.supervisor,p.supervisorStart,'SIGKILL')}",
+  "const wait=new Int32Array(new SharedArrayBuffer(4)),deadline=Date.now()+2000;while(!fs.existsSync(done)&&Date.now()<deadline&&(matches(p.supervisor,p.supervisorStart)||matches(p.pid,p.childStart)))Atomics.wait(wait,0,0,20);if(!fs.existsSync(done)){signal(p.pid,p.childStart,'SIGKILL',true);signal(p.supervisor,p.supervisorStart,'SIGKILL');const end=Date.now()+1500;while(matches(p.supervisor,p.supervisorStart)){if(Date.now()>end)throw Error('Task supervisor still running');Atomics.wait(wait,0,0,10)}if(fs.existsSync(file+'.images')||fs.existsSync('/tmp/pinory-bot-views/'+id))releaseTaskViews(fs,require('node:child_process'),id,file+'.images',imageRequest)} ",
   "for(const f of [file,cancel,done])try{fs.unlinkSync(f)}catch(e){if(e.code!=='ENOENT')throw e}try{fs.rmSync(shm,{recursive:true,force:true})}catch{}removeOverlayMountpoints(fs,overlay,retainedNames);"
 ].join("");

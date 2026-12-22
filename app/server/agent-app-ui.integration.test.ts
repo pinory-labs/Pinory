@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { build } from "esbuild";
 import { provisionProjects } from "../../tests/fixtures/control-plane.ts";
 import { disabledBuiltinExtensions } from "../../tests/fixtures/extension-settings.ts";
-import { verificationBrowserLaunchOptions, verificationTemp } from "../../tests/verification/context.mjs";
+import { resizeVerificationWindow, verificationBrowserLaunchOptions, verificationTemp } from "../../tests/verification/context.mjs";
 import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 
 test("real Agent opens and closes the production workspace exactly like a click, on desktop and mobile", { timeout: 240_000 }, async t => {
@@ -82,6 +82,9 @@ test("real Agent opens and closes the production workspace exactly like a click,
   }
   const setup = await fetch(origin + "/api/auth/setup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "fixture-owner", password: "temporary password" }) });
   assert.equal(setup.status, 200, await setup.clone().text()); const cookie = setup.headers.get("set-cookie")!.split(";")[0]!;
+  const language = await fetch(origin + "/api/interface-preference", { method: "PUT", headers: { cookie, origin, "content-type": "application/json" },
+    body: JSON.stringify({ scope: "global", preference: "zh-CN" }) });
+  assert.equal(language.status, 200, await language.clone().text());
   const api = async (path: string, body?: unknown) => {
     const response = await fetch(origin + path, { method: body ? "POST" : "GET", headers: { cookie, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
     assert.equal(response.status, 200, await response.clone().text()); return response.json();
@@ -118,9 +121,6 @@ test("real Agent opens and closes the production workspace exactly like a click,
   const browser = await chromium.launch(verificationBrowserLaunchOptions({ width: 1366, height: 900 }));
   closeUi = async () => { await browser.close(); await closeWeb(); };
   const context = await browser.newContext({ viewport: { width: 1366, height: 900 }, hasTouch: true });
-  await context.addInitScript(() => {
-    if (window === window.top) localStorage.setItem("pinory.interface-language", "zh-CN");
-  });
   await context.addCookies([{ name: cookie.split("=")[0]!, value: cookie.slice(cookie.indexOf("=") + 1), url: webOrigin, httpOnly: true, sameSite: "Lax" }]);
   const page = await context.newPage(), errors: string[] = [], opens: any[] = [], receipts: any[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -137,11 +137,18 @@ test("real Agent opens and closes the production workspace exactly like a click,
   const layout = () => page.evaluate(() => ({ sidebar: Boolean(document.querySelector(".sidebar")?.getBoundingClientRect().width),
     chat: document.querySelector(".chat-panel")?.getBoundingClientRect().toJSON(), tabs: document.querySelectorAll(".app-tab").length,
     frame: document.querySelector(".workspace-app-view")?.getBoundingClientRect().toJSON() }));
+  const closedLayout = async () => {
+    // The theme places the conversation after the host removes the last tab.
+    await page.locator(".app-tab").waitFor({ state: "detached" });
+    await page.locator(".chat-panel .composer").waitFor();
+    if (page.viewportSize()!.width > 980) await page.locator(".sidebar").waitFor();
+    return layout();
+  };
   const manual = await layout();
   assert.equal(manual.sidebar, false);
   assert.ok(manual.chat.width > 0 && manual.chat.x >= manual.frame.right, "desktop chat is visible to the right of the App");
   await page.getByRole("button", { name: "关闭 普通页面", exact: true }).click();
-  const manuallyClosed = await layout();
+  const manuallyClosed = await closedLayout();
   const send = async (command: string) => {
     const input = page.getByPlaceholder("输入你的问题或任务...").filter({ visible: true });
     await input.fill("CASE:" + command); await page.getByRole("button", { name: "发送", exact: true }).filter({ visible: true }).click();
@@ -203,8 +210,7 @@ test("real Agent opens and closes the production workspace exactly like a click,
   await send("close-mcp-discard");
   assert.equal(closeResult("close-mcp-discard").status, "confirmation_required");
   await page.getByRole("button", { name: "放弃并关闭", exact: true }).click();
-  await page.locator(".app-tab").waitFor({ state: "detached" });
-  assert.deepEqual(await layout(), manuallyClosed, "closing the final App restores the manual workspace layout");
+  assert.deepEqual(await closedLayout(), manuallyClosed, "closing the final App restores the manual workspace layout");
   await second.close();
   await send("catalog-background"); assert.equal(await page.locator(".app-tab").count(), 0, "discovery does not open UI");
   const bootstrap = await api("/api/bootstrap?projectId=ui-project");
@@ -217,25 +223,31 @@ test("real Agent opens and closes the production workspace exactly like a click,
   await waitResult("close-page-no-foreground");
   assert.match(String(results.find(result => result.command === "close-page-no-foreground")!.messages.at(-1)?.content), /没有前台界面来源/);
   assert.equal(await page.locator(".app-tab").count(), 0);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
-  await page.getByRole("button", { name: "打开 普通页面", exact: true }).first().click();
+  await resizeVerificationWindow(page, { width: 390, height: 844 });
+  const toolbar = page.frameLocator("iframe.workspace-frontend").frameLocator('iframe[title="Pinory"]')
+    .getByRole("navigation", { name: "Web App 导航" });
+  await page.locator('[data-placed-view="conversation-content"] .composer').waitFor();
+  await toolbar.getByRole("button", { name: "项目与会话", expanded: false }).tap();
+  const drawer = page.locator('[data-placed-view="directory"] .sidebar');
+  await drawer.waitFor();
+  const all = drawer.locator(".apps-all-button");
+  if (await all.getAttribute("aria-pressed") === "false") await all.click();
+  await drawer.getByRole("button", { name: "打开 普通页面", exact: true }).click();
   await page.frameLocator('iframe[title="普通页面"]').getByRole("heading", { name: "普通页面已加载" }).waitFor();
   const mobileManual = await layout();
   await page.getByRole("button", { name: "关闭 普通页面", exact: true }).click();
-  const mobileManuallyClosed = await layout();
+  const mobileManuallyClosed = await closedLayout();
   await send("page-mobile");
   await page.frameLocator('iframe[title="普通页面"]').getByRole("heading", { name: "普通页面已加载" }).waitFor();
   assert.deepEqual(await layout(), mobileManual, "Agent and click produce the same mobile layout");
   assert.equal(await page.locator(".app-tab").count(), 1);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   if (screenshotDir) await page.screenshot({ path: join(screenshotDir, "agent-open-mobile.png"), animations: "disabled" });
-  // Mobile App occupies the foreground; open its existing chat drawer to ask for close.
-  await page.locator(".right-panel-toggle").click();
+  await toolbar.getByRole("button", { name: "会话", exact: true }).click();
   await send("close-page-mobile");
   assert.equal(closeResult("close-page-mobile").status, "closed");
-  await page.locator(".app-tab").waitFor({ state: "detached" });
-  assert.deepEqual(await layout(), mobileManuallyClosed, "Agent and click produce the same mobile close layout");
+  assert.deepEqual(await closedLayout(), mobileManuallyClosed, "Agent and click produce the same mobile close layout");
+  await page.getByText("DONE:close-page-mobile", { exact: true }).waitFor();
   const ids = await page.locator("article[data-message-id]").evaluateAll(elements => elements.map(element => element.getAttribute("data-message-id")));
   assert.equal(new Set(ids).size, ids.length, "each displayed message owns one identity");
   for (const result of results.filter(result => !result.command.endsWith("no-foreground"))) {

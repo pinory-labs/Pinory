@@ -39,7 +39,7 @@ test("App browser channels detect silent stalls and heartbeats never reach the A
   t.mock.timers.tick(60_000); socket.receive({ type: "heartbeat" });
   t.mock.timers.tick(60_000);
   assert.equal(socket.closed, false); assert.deepEqual(events, []);
-  const rejected = assert.rejects(task, /无响应/);
+  const rejected = assert.rejects(task, /not responding/);
   t.mock.timers.tick(10_000); await rejected;
   assert.equal(socket.closed, true);
 });

@@ -19,7 +19,7 @@ test("classified file bytes stay inside the project, unique hardlinks and privat
   for (const [name, length] of Object.entries({ "work/readme": 5, "work/Attachments/photo": 7, "work/.pi/data/app.demo/db": 20,
     "work/.pi/apps/installed-folder/node_modules/bundled": 17, "work/.pi/data/theme.desktop/state.json": 19,
     "work/.pi/data/app.shared/records": 3, "work/.pi/misc/mistake": 7, "work/.pi/pinory/stray.tmp": 3,
-    [`work/.pi/dependencies/${slot}/module`]: 31, "work/.pi/agents/default/sessions/chat.jsonl": 12, "work/.pi/settings.json": 3,
+    [`work/.pi/dependencies/${slot}/module`]: 31, [`work/.pi/dependencies/${slot}/linux.squashfs`]: 11, "work/.pi/agents/default/sessions/chat.jsonl": 12, "work/.pi/settings.json": 3,
     "work/nested/elsewhere": 99, "private/confidential-name": 21, "outside/elsewhere": 100 })) {
     const file = join(root, name); await mkdir(dirname(file), { recursive: true }); await writeFile(file, Buffer.alloc(length));
   }
@@ -27,10 +27,9 @@ test("classified file bytes stay inside the project, unique hardlinks and privat
   await symlink(join(root, "outside"), join(workspace, "alias"), process.platform === "win32" ? "junction" : "dir");
   const snapshot = await scanProjectStorage({ workspace, excluded, privateFiles: sibling, installations: [
     { kind: "app", id: "demo", name: "Demo", path: pkg, project: true },
-    { kind: "app", id: "shared", name: "Shared", path: join(root,"outside"), project: false }],
-    volumeUsage: async () => new Map([[slot, 11]]) });
+    { kind: "app", id: "shared", name: "Shared", path: join(root,"outside"), project: false }] });
   assert.deepEqual(snapshot.bytes, { files: 12, agents: 12, extensionData: 42, programs: 59, bot: 21, other: 3, unrecognized: 10 });
-  assert.deepEqual(snapshot.packages[0], { kind: "app", id: "demo", name: "Demo", programBytes: 17, dataBytes: 20, dependencyBytes: 42, volumeBytes: 11, sharedProgram: false });
+  assert.deepEqual(snapshot.packages[0], { kind: "app", id: "demo", name: "Demo", programBytes: 17, dataBytes: 20, dependencyBytes: 42, sharedProgram: false });
   assert.equal(snapshot.packages.find(p => p.id === "shared")?.programBytes, 0);
   assert.equal(snapshot.unknown.count, 2);
   assert.equal(snapshot.partial, false);
@@ -127,6 +126,23 @@ test("clearing selects only a package subtree; links, protected descendants and 
   assert.deepEqual(packageDataIdentity(packageDataSegment("skill","数据分析")!),{kind:"skill",id:"数据分析"});
   assert.ok(projectPiWriteIssue(project, ".pi/invented/x")); assert.ok(projectPiWriteIssue(project, ".pi/data/app.made-up/record"));
   assert.ok(projectPiWriteIssue(project,".pi/settings.json/x")); assert.equal(projectPiWriteIssue(project,"work/file"), undefined);
+});
+
+test("project theme authoring is limited to a manifest and declared asset directory shapes", async t => {
+  const project = await mkdtemp(join(tmpdir(), "pinory-theme-authoring-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  assert.equal(projectPiWriteIssue(project, ".pi/themes", "directory"), undefined);
+  assert.equal(projectPiWriteIssue(project, ".pi/themes/my-desktop", "directory"), undefined);
+  assert.equal(projectPiWriteIssue(project, ".pi/themes/my-desktop/theme.json", "file"), undefined);
+  assert.equal(projectPiWriteIssue(project, ".pi/themes/my-desktop/locales/de.json", "file"), undefined);
+  assert.ok(projectPiWriteIssue(project, ".pi/themes/my-desktop/locales/de.js", "file"));
+  assert.equal(projectPiWriteIssue(project, ".pi/themes/my-desktop/assets", "directory"), undefined);
+  assert.equal(projectPiWriteIssue(project, ".pi/themes/my-desktop/assets/wallpapers", "directory"), undefined);
+  assert.equal(projectPiWriteIssue(project, ".pi/themes/my-desktop/assets/wallpapers/blue.png", "file"), undefined);
+  assert.equal(projectPiWriteIssue(project, ".pi/themes/my-desktop/styles", "directory"), undefined);
+  assert.equal(projectPiWriteIssue(project, ".pi/themes/my-desktop/styles/desktop.css", "file"), undefined);
+  assert.ok(projectPiWriteIssue(project, ".pi/themes/my-desktop/package.json", "file"));
+  assert.ok(projectPiWriteIssue(project, ".pi/themes/my-desktop/assets/blue.jpg", "file"));
 });
 
 test("a scan started before cleanup cannot republish its former totals", async t => {

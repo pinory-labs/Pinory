@@ -1,7 +1,8 @@
-import { readFileSync, readdirSync, existsSync } from "node:fs";
-import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import MarkdownIt from "markdown-it";
+import { checkThemeSdk } from "./check-theme-sdk.mjs";
 
 // Check links, examples and the public Host API inventory without starting
 // an extension or contacting a provider. Maintainer material is opt-in.
@@ -112,10 +113,9 @@ for (const entry of [publicEntry, chineseEntry]) {
   const sameLanguage = path => released.has(path) && isChinese(path) === isChinese(entry);
   checkNavigation(entry, [...released].filter(sameLanguage), sameLanguage);
 }
-if (includeDevelopment) checkNavigation(maintainerEntry, developmentFiles);
-if (includePrivate) for (const directory of privateDocs.filter(existsSync)) {
-  checkNavigation(resolve(directory, "README.md"), privateFiles.filter(path => within(path, directory)));
-}
+// Maintainer research and private planning notes are a searchable archive, not
+// a user-facing navigation tree. Validate their links, but require reachability
+// only for the released handbook above.
 const schema = JSON.parse(readFileSync(resolve(docs, "schemas/host-api-v1.openapi.json"), "utf8"));
 const host = readFileSync(resolve(root, "app/core/security/extension-host-http.ts"), "utf8");
 const sharedDispatch = readFileSync(resolve(root, "app/core/extension-host-dispatch.ts"), "utf8");
@@ -128,16 +128,18 @@ const methods = [...new Set([
 const published = schema.paths["/v1/call/{method}"].post.parameters.find(parameter => parameter.name === "method").schema.enum;
 for (const method of methods) if (!published.includes(method)) errors.push(`Host API method missing from OpenAPI: ${method}`);
 for (const method of published) if (!methods.includes(method)) errors.push(`OpenAPI method has no Host API implementation: ${method}`);
-const described = new Set();
-const backendGuide = readFileSync(resolve(docs, "extension-backends.md"), "utf8");
-for (const match of backendGuide.matchAll(/^\| `([a-zA-Z.]+(?:\/[a-zA-Z]+)*)` \|/gm)) {
-  const [first, ...rest] = match[1].split("/");
-  const namespace = first.slice(0, first.lastIndexOf(".") + 1);
-  described.add(first);
-  for (const suffix of rest) described.add(namespace + suffix);
+for (const guide of ["extension-backends.md", "extension-backends.zh-CN.md"]) {
+  const described = new Set();
+  const backendGuide = readFileSync(resolve(docs, guide), "utf8");
+  for (const match of backendGuide.matchAll(/^\| `([a-zA-Z.]+(?:\/[a-zA-Z]+)*)` \|/gm)) {
+    const [first, ...rest] = match[1].split("/");
+    const namespace = first.slice(0, first.lastIndexOf(".") + 1);
+    described.add(first);
+    for (const suffix of rest) described.add(namespace + suffix);
+  }
+  for (const method of published) if (!described.has(method)) errors.push(`${guide}: missing Host API method ${method}`);
+  for (const method of described) if (!published.includes(method)) errors.push(`${guide}: unknown Host API method ${method}`);
 }
-for (const method of published) if (!described.has(method)) errors.push(`Host API method missing from developer guide: ${method}`);
-for (const method of described) if (!published.includes(method)) errors.push(`Developer guide lists an unknown Host API method: ${method}`);
 function checkReferences(value) {
   if (!value || typeof value !== "object") return;
   if (typeof value.$ref === "string" && value.$ref.startsWith("#/")) {
@@ -147,13 +149,31 @@ function checkReferences(value) {
   for (const item of Object.values(value)) checkReferences(item);
 }
 checkReferences(schema);
-for (const file of walk(resolve(docs, "examples")).filter(path => ["app.json", "plugin.json", "package.json", "package-lock.json"].includes(path.split(/[\\/]/).at(-1)))) {
-  try { JSON.parse(readFileSync(file, "utf8")); }
-  catch (error) { errors.push(`${label(file)}: ${error.message}`); }
+const themeMethods = await checkThemeSdk(root, docs, ["workspace-themes.md", "workspace-themes.zh-CN.md"]
+  .map(path => [path, readDocument(resolve(docs, path)).tokens]), errors);
+// Public App examples are also executable author references. Catch missing
+// artwork here instead of letting an Agent discover it only at marketplace
+// submission time.
+for (const file of walk(resolve(docs, "examples")).filter(path => ["app.json", "plugin.json", "package.json", "package-lock.json"].includes(basename(path)))) {
+  try {
+    const manifest = JSON.parse(readFileSync(file, "utf8"));
+    if (basename(file) !== "app.json") continue;
+    const packageRoot = dirname(file);
+    for (const view of manifest.apps) {
+      if (typeof view.iconAsset !== "string" || !view.iconAsset) {
+        errors.push(`${label(file)}: App view ${view.id ?? "<unknown>"} must declare iconAsset`);
+        continue;
+      }
+      const entry = resolve(packageRoot, view.entry);
+      const icon = resolve(dirname(entry), view.iconAsset);
+      if (!within(icon, packageRoot) || !statSync(icon, { throwIfNoEntry: false })?.isFile())
+        errors.push(`${label(file)}: missing App icon ${view.iconAsset}`);
+    }
+  } catch (error) { errors.push(`${label(file)}: ${error.message}`); }
 }
 if (errors.length) {
   for (const error of errors) process.stderr.write(error + "\n");
   process.exitCode = 1;
 } else {
-  process.stdout.write(`Documentation OK: ${files.length} Markdown files, ${linkCount} local links, ${jsonCount} JSON examples, ${methods.length} Host API methods.\n`);
+  process.stdout.write(`Documentation OK: ${files.length} Markdown files, ${linkCount} local links, ${jsonCount} JSON examples, ${methods.length} Host API methods, ${themeMethods} Theme SDK methods.\n`);
 }

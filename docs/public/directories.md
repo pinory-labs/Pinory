@@ -7,6 +7,12 @@ The installation directory contains Pinory itself. A project is the independent 
 | Location | Owner and contents |
 | --- | --- |
 | `resources/` | Bundled extensions, prompts, skills, themes and other program resources |
+| `resources/themes/<id>/` | One built-in workspace theme package per directory |
+| `sdk/` | Public author SDK workspace, separated by extension kind |
+| `sdk/theme/` | Workspace-theme contract, optional React helpers and starter |
+| `sdk/app/` | App authoring boundary; versioned public App contracts will live here |
+| `sdk/plugin/` | Plugin and Skill authoring boundary; versioned public Node contracts will live here |
+| `sdk/shared/` | Framework-neutral contracts deliberately shared by extension kinds |
 | `runtime/` | Managed interpreters, browsers and toolchains |
 | `userdata/` or `PINORY_HOME` | Installation-specific configuration, global resources and persistent host state |
 | `userdata/.pi/pinory/control.sqlite` | Host identities, project registry and control records |

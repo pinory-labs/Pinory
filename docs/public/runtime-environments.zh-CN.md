@@ -13,7 +13,7 @@ Pinory 将语言环境、编译工具、扩展依赖和用户数据分开管理�
 | 宿主自身的 Node 依赖 | `<installation>/node_modules` | Pinory 构建/发布 |
 | 包内代码、UI、预先打包的依赖 | 扩展安装包 | 扩展作者 |
 | 项目按需准备的 Node 模块或 Python venv | `.pi/dependencies/<扩展标识>/<平台>/` | 当前项目的该扩展，与 `.pi/data` 分开 |
-| 不具备 Linux 文件权限语义时的隔离依赖 | 项目专属容器卷 | 当前项目 |
+| 不具备 Linux 文件权限语义时的隔离依赖 | 项目 `.pi/dependencies/<扩展标识>/linux.squashfs` | 当前项目 |
 | 下载缓存 | `PINORY_HOME/.pi/cache` | 用户，可重建 |
 | 第三方 HOME/AppData/配置/临时文件 | `PINORY_HOME/runtime-home` | 用户 |
 
@@ -29,9 +29,9 @@ Docker/Podman 的 Runner 镜像只包含系统库、浏览器和 Pinory 自身�
 
 运行时归档从代码声明的上游地址下载。宿主可在启动 Pinory 前设置 `HTTPS_PROXY`/`HTTP_PROXY`，并用 `NO_PROXY` 指定直连地址；宿主只把这些代理变量传给一次性的运行时准备进程，不放进扩展业务进程。隔离 Runner 下载时，代理地址还必须能从 WSL/Docker 内访问。代理只转发运行时归档请求，不改变模型、扩展或 Bot 的联网策略。Python、Node 等归档仍须通过 SHA-256 校验才会安装；代理或镜像不能绕过校验。修改代理环境变量后需重启 Pinory。
 
-Node、Python、Go、Rust 等解释器或编译工具优先复用共享 `runtime`。业务依赖的安装位置见[私有依赖](#私有依赖)。Windows 本机和 Linux 隔离环境使用各自的成品。项目文件系统不适合存放 Linux 依赖时，隔离项目使用专属 Docker 卷。Agent 和该项目发布的 Bot 可以复用项目内同一份 Linux 依赖；Bot 只读使用授权的产物。项目依赖挂载的位置固定，更新其中的内容不需要重建容器。
+Node、Python、Go、Rust 等解释器或编译工具优先复用共享 `runtime`。业务依赖的安装位置见[私有依赖](#私有依赖)。Windows 本机和 Linux 隔离环境使用各自的成品。Windows、macOS 和不支持 Linux 文件权限的共享文件系统上，隔离环境先在临时磁盘目录安装，再将成品写入项目 `.pi/dependencies/<扩展标识>/linux.squashfs`。容器重建后可直接复用。支持 Linux 安装权限的文件系统直接使用目录。Agent 和该项目发布的 Bot 可以复用项目内同一份 Linux 依赖；Bot 只读使用授权的产物。项目依赖挂载的位置固定，更新其中的内容不需要重建容器。
 
-`/app/runtime` 挂载宿主机上与 `userdata` 同级的 `runtime` 目录，保存所有平台的解释器、浏览器和工具。更新镜像保留这些组件；`userdata` 仍挂载到 `/data`。隔离 Runner 需要准备的程序依赖使用项目 `.pi/dependencies` 或其专属卷，不混入共享解释器目录。
+`/app/runtime` 挂载宿主机上与 `userdata` 同级的 `runtime` 目录，保存所有平台的解释器、浏览器和工具。更新镜像保留这些组件；`userdata` 仍挂载到 `/data`。隔离 Runner 需要准备的程序依赖使用项目 `.pi/dependencies`，不混入共享解释器目录。
 
 更新镜像应保留上述两个持久目录。数据挂载与启动命令见[Docker 部署](docker.zh-CN.md)。
 
@@ -47,7 +47,7 @@ Agent 可用 `manage_runtime` 查看当前执行目标支持的组件、检查�
 
 浏览器组件同样在白名单中：`browsers/chromium`、`browsers/fingerprint-chromium`（App 支持的版本）和 `browsers/obscura`。例如，在 Windows 的隔离项目中，项目 Agent 可通过 `manage_runtime` 请求 `{"action":"install","component":"browsers/obscura","version":"0.2.9"}`，宿主会准备 Linux 版本。返回 `ready` 即可使用；否则用 `{"action":"status","jobId":"返回的任务 ID"}` 查询。这不会切换账号、重启会话或授予浏览器 App 写权限。
 
-下载浏览器时，任务状态中的 `progress.received` 表示已接收的字节数；上游提供文件大小时，还会返回 `progress.total`。字节收齐不等于安装完成，请等校验和解压完成并返回 `ready` 后再使用。
+下载浏览器、Node.js、Python、Go 或 .NET 归档时，任务状态中的 `progress.received` 表示已接收的字节数；上游提供文件大小时，还会返回 `progress.total`。字节收齐不等于安装完成，请等校验和解压完成并返回 `ready` 后再使用。
 
 私有安装沿用同一安装器、版本/平台目录、清单、校验、锁及原子发布规则，不创建另一套分发格式。私有程序不加入公共 PATH，子进程通过准备计划提供的明确路径调用。扩展也可以在自己的合法可写范围内自行安装工具，并通过显式 `executable` 使用，仍受文件、联网与资源限制；不能写宿主共享 runtime。关闭扩展或容器不会删除这些持久文件，其回收跟随所属扩展数据与项目资源的生命周期。
 
@@ -166,7 +166,7 @@ Node 服务使用 `command: "node"`、`language: "node"`，依赖锁为包内 `p
 
 扩展作者交付成品和所需的锁文件。`vendor/npm/*.tgz`、`vendor/<platform>-<arch>/*.whl` 是可选的安装材料；`node_modules` 和 Python venv 才是可运行的依赖。业务数据另存 `.pi/data`。
 
-- **安装和更新**：即便扩展全局安装，每个项目也只在自己的依赖目录或专属卷准备依赖。先复用已就绪的环境，再校验随包材料，获准后只下载缺件。摘要不符时停止安装。受管安装不运行 npm 安装脚本，也不编译 Python 源码。结束后清理本次安装的临时文件。
+- **安装和更新**：即便扩展全局安装，每个项目也只在自己的依赖目录准备依赖。先复用已就绪的环境，再校验随包材料，获准后只下载缺件。摘要不符时停止安装。受管安装不运行 npm 安装脚本，也不编译 Python 源码。结束后清理本次安装的临时文件。
 - **普通启动**：读取与当前平台、解释器及锁匹配的项目依赖。运行权不会授予改写系统或全局扩展的权限。一次安装被拒绝或校验失败，不换位置重试。
 - **隔离项目和 Bot**：包本体只读。隔离 Runner 在项目依赖目录准备 Linux 产物；Bot 只使用作者项目已准备并获准挂载的部分。不会把 Windows 安装的 `node_modules` 或 venv 作为 Linux 成品使用。
 - **开发环境**：自定义解释器、npm 项目配置和工作区链接不由维护器代为运行，仍在实际运行入口按声明处理。Go、Rust、.NET 的构建缓存也不等于成品依赖。只需交付编译结果的扩展应直接随包提供目标平台成品。
@@ -185,7 +185,17 @@ Windows 的 Python 私有环境使用扩展长度路径，数据仍在原分配�
 
 商城默认推荐[轻量包](marketplace-offline-dependencies.zh-CN.md)，本机和隔离环境都按实际运行目标准备项目依赖。不在宿主根目录为某个扩展安装包。
 
+从 Linux 隔离环境切换到 Windows 本机时，需要单独准备 Windows 依赖。App 会显示当前步骤、已用时间和下载量。依赖包进度按本次缺少的包中已有多少通过校验计算，下载后还要安装和检查。若校验值不符，作者应核对目标平台和 Python 版本，重新生成对应的锁文件。
+
+授权后，只要 Pinory 仍在运行，关闭 App 不会中断安装。重新打开可查看同一任务的进度，安装完成后直接复用。关闭最后一个窗口后，不会为已取消的请求启动业务后端。后台安装失败可在工作台的活动记录中查看。
+
+安装失败后，已打开的 App 自动重连不会重新下载。按提示解决问题后，点**重试**或重新打开 App。Pinory 会根据已校验的 Python 依赖包估算展开空间。空间紧张时分批安装，每批完成后只清理本次下载的临时包，全部依赖通过最终检查后才会启用。
+
+安装失败会清理临时下载，恢复上次可用的依赖。进程异常退出后，Pinory 会在启动时和下次安装时检查本机项目依赖，未完成的批次可能需要重新下载。未写完的依赖文件在重启后清理；共享运行环境的临时文件在重试同一目标时清理。卸载会回收没有其他安装使用的私有依赖，保留共享运行环境和默认保留的业务数据。清理项目依赖不需要启动容器服务。
+
 ### 下载源配置
+
+Python 依赖包默认可用 PyPI 官方源和清华 TUNA 镜像；npm 依赖包可用 npm 官方源、Yarn 和华为云。Node.js 发行包除官方源外还可用清华和中科大镜像，Rust 还可用中科大镜像。Python 解释器使用单独的发行源，不从 PyPI 下载。换源不会放宽校验要求。
 
 独立运行时，从本机项目打开「设置 → 账户 → 下载源配置」。绑定个人账号不改变配置归属。接入账号系统后，由管理员在账号后台为对应主机设置。断连期间沿用该绑定最近一次确认的配置；首次同步前、账号系统未给这台主机指定下载源时，运行环境和项目依赖都使用内置源。切换绑定不会继承原主机的配置。
 
@@ -221,7 +231,7 @@ Skill 仍是 Agent 加载的指令和资源，不会单独启动 Worker。若 Sk
 }
 ```
 
-Agent 和 Bot 执行已加载 Skill 的 `python <skill-script>`、`node <skill-script>` 或 `dotnet <skill-dll>` 时，都按当前 Runner 的操作系统和架构选择运行环境与扩展锁文件。Bot 只复用已准备的依赖。DLL 可声明 `dotnet` 或 `dotnet-aspnetcore`，不触发 SDK 安装。扩展依赖存于项目 `.pi/dependencies` 或项目专属 Linux 卷，与作者资料授权无关。离线 Python 依赖按 `vendor/<platform>-<arch>/` 随 Skill 发布；容器镜像不为扩展提供系统 Python 或 Node。Python 锁文件须包含完整依赖和哈希；Node 默认使用 `package-lock.json`，也可声明对应平台的锁文件。没有声明的脚本不会触发安装，未加载的扩展不会取得运行授权。
+Agent 和 Bot 执行已加载 Skill 的 `python <skill-script>`、`node <skill-script>` 或 `dotnet <skill-dll>` 时，都按当前 Runner 的操作系统和架构选择运行环境与扩展锁文件。Bot 只复用已准备的依赖。DLL 可声明 `dotnet` 或 `dotnet-aspnetcore`，不触发 SDK 安装。扩展依赖存于项目 `.pi/dependencies`，与作者资料授权无关。离线 Python 依赖按 `vendor/<platform>-<arch>/` 随 Skill 发布；容器镜像不为扩展提供系统 Python 或 Node。Python 锁文件须包含完整依赖和哈希；Node 默认使用 `package-lock.json`，也可声明对应平台的锁文件。没有声明的脚本不会触发安装，未加载的扩展不会取得运行授权。
 
 脚本声明的运行环境可进一步列出它会启动的子进程环境。Pinory 使用同一解析器准备每个子环境，并注入 `PINORY_<名称>`，名称转成大写；例如 `python` 对应 `PINORY_PYTHON`。启动器应把该路径传给子进程，不要自行从 `PATH` 猜 Python 版本：
 
@@ -268,9 +278,9 @@ Worker 保留自己的模块缓存和现有租约；最后一个模块回收后�
 
 宿主依入口按需加载能力；扩展也应把可选大型依赖和耗时初始化放到实际业务函数，缓存成功的初始化，失败时允许后续显式重试，并在停止时释放资源。Pi `runtimeEntries` 的工厂和回调在受管扩展 Worker 执行，可信代理向原生 Pi 注册可序列化工具、异步命令及限定事件；Pi 继续负责事件顺序与结果聚合。支持范围和未支持接口的明确错误见[Pi 运行合同](pi-runtime.zh-CN.md#新版入口取舍)，不将 JSON 子集当成完整 Pi 扩展加载器。外部 stdio MCP 保留独立进程与原有协议。Pinory 的发布包必须包含完整 `build/server/` 和同级 Worker 分块，隔离运行挂载整个运行目录；不能只复制 Worker 入口文件。具体合同见[开发、重载与诊断](apps.zh-CN.md#开发重载与诊断)。
 
-跨系统挂载的 runtime 还有安装器模块读取成本。容器中需要安装 Node 依赖、且 runtime 所在文件系统不适合 Linux 高频小文件读取时，宿主为所选受管 Node 发行版规划 npm 安装器缓存。Supervisor 在业务进程之外，将 npm 原子发布到项目已有持久卷的私有安装器区，再只读挂回原来的 runtime/npm 路径。相同运行时身份的 App、插件和 Skill 共用一份，不因安装结束、扩展退出、容器停止或重建而删除；并发首次准备只复制一次，失败的未完成副本可清理重建。版本及源文件身份变化使用新的缓存，缓存命中只检查完成标记和必要入口，不递归扫描目录。该区由 Supervisor 管理，扩展无法直接访问原始缓存或取得写权限，容器配置不随扩展安装改变。Linux 原生文件系统直接读取 runtime，不额外复制；包内自带或显式指定的自定义解释器保持原有路径，不套用受管 runtime 缓存。
+跨系统挂载的 runtime 还有安装器模块读取成本。容器中需要安装 Node 依赖、且 runtime 所在文件系统不适合 Linux 高频小文件读取时，宿主为所选受管 Node 发行版规划 npm 安装器缓存。Supervisor 在业务进程之外，将 npm 原子发布到容器临时目录，再只读挂回原来的 runtime/npm 路径。相同运行时身份的 App、插件和 Skill 共用一份，容器停止时自动释放；并发首次准备只复制一次，失败的未完成副本可清理重建。版本及源文件身份变化使用新的缓存，缓存命中只检查完成标记和必要入口，不递归扫描目录。该区由 Supervisor 管理，扩展无法直接访问原始缓存或取得写权限，容器配置不随扩展安装改变。Linux 原生文件系统直接读取 runtime，不额外复制；包内自带或显式指定的自定义解释器保持原有路径，不套用受管 runtime 缓存。
 
-安装器缓存属于 Pinory 的运行工具，不是扩展依赖。Node 版本、锁文件、安装参数和最终 `.pi/dependencies` 位置不变。npm/pip 的下载缓存仍位于本扩展 `.pi/dependencies/<扩展标识>/<平台>/.cache`，不与其它扩展共享；没有依赖安装需求时不会准备 npm 缓存。准备进程保留宿主分配的临时目录，不能重算为映射盘上的 `runtime-home/Temp`。这些规则由 App、插件和 Skill 共用，不依赖某个扩展名称。
+安装器缓存属于 Pinory 的运行工具，不是扩展依赖。Node 版本、锁文件、安装参数和最终 `.pi/dependencies` 位置不变。npm/pip 的临时下载位于本扩展 `.pi/dependencies/<扩展标识>/<平台>/<语言>/.install`，安装结束后清理，不与其他扩展共享；没有依赖安装需求时不会准备 npm 缓存。准备进程保留宿主分配的临时目录，不能重算为映射盘上的 `runtime-home/Temp`。这些规则由 App、插件和 Skill 共用，不依赖某个扩展名称。
 
 ## 包内 handler 调用其它语言
 
@@ -300,7 +310,7 @@ const value = JSON.parse(result.stdout);
 
 Agent 调用 Skill 脚本、App/插件启动受管命令、MCP stdio 和进程后端均使用宿主的扩展命令准备器。它生成一份不可变执行计划，固定本次选中的 Runner、授权快照、目标系统与架构、解释器、环境变量及只读/可写挂载。`ExecutionPathMapper` 是唯一的本机/执行环境路径转换器：本机模式保留宿主路径；隔离模式按该计划的挂载表在宿主路径与 `/workspace` 等执行路径间双向转换。调用方必须标明路径来自宿主还是执行环境；混合输入仅在挂载关系可唯一判断时解析，两侧挂载发生冲突就报错。未挂载的绝对路径会在转换处失败，不会被静默当作另一侧路径；路径转换只说明映射关系，不授予文件访问权。最终启动必须通过 `extensionExecutionRequest` 从这份计划生成 Runner 请求；不能在调用点重新挑 Runner、重新拼挂载或丢掉可写数据目录。运行时和依赖准备、最终进程因此使用同一目标环境和路径映射。
 
-依赖按 Runner 实际运行的平台选择锁文件与 wheelhouse。严格隔离下，Linux 容器优先复用只读共享 Linux runtime，缺失的环境经授权准备到本扩展的 `.pi/dependencies/<扩展标识>/<平台>/`；包依赖和 venv 始终写入该扩展自己的 `.pi/dependencies`。Windows/WSL 隔离项目使用项目专属卷保存 Linux 依赖。Windows 宿主环境不会被拿来充当 Linux 依赖，也不会让包管理器改写 Windows 项目挂载。网络安装仍受项目网络授权和容器网络/DNS配置控制；离线资产可直接使用。准备失败会报告所处阶段（运行时安装、依赖环境创建、pip 引导或依赖安装）；检测到 DNS 解析或连接错误时会指出容器网络/DNS检查方向，不会把它伪装成扩展代码错误，也不会换到宿主机重试。
+依赖按 Runner 实际运行的平台选择锁文件与 wheelhouse。严格隔离下，Linux 容器优先复用只读共享 Linux runtime，缺失的环境经授权准备到本扩展的 `.pi/dependencies/<扩展标识>/<平台>/`；包依赖和 venv 始终写入该扩展自己的 `.pi/dependencies`。Windows/WSL 隔离项目在同一扩展目录中用 `linux.squashfs` 保存 Linux 依赖。Windows 宿主环境不会被拿来充当 Linux 依赖，也不会让包管理器改写 Windows 项目挂载。网络安装仍受项目网络授权和容器网络/DNS配置控制；离线资产可直接使用。准备失败会报告所处阶段（运行时安装、依赖环境创建、pip 引导或依赖安装）；检测到 DNS 解析或连接错误时会指出容器网络/DNS检查方向，不会把它伪装成扩展代码错误，也不会换到宿主机重试。
 
 ## 协议与语言
 

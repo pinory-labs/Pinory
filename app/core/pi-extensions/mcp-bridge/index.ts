@@ -8,7 +8,7 @@ import type { CallToolResult, Progress } from "@modelcontextprotocol/sdk/types.j
 import { createMcpConnection, connectMcpConnection, isMcpTimeout, isMcpConnectionClosed, type HostMcpConnection } from "../../mcp-client.ts";
 import { createMcpAuthorizer } from "../../mcp-authorization.ts";
 import { listMcpToolMetadata, qualifiedMcpToolName } from "../../mcp-tool-definition.ts";
-import { McpToolCatalog, prepareMcpArguments, toJsonValue, type McpToolExecutor } from "../../mcp-tool-catalog.ts";
+import { McpToolCatalog, deferredToolCallName, prepareMcpArguments, toJsonValue, type McpToolExecutor } from "../../mcp-tool-catalog.ts";
 export { resolveExactDeferredToolReferences, searchDeferredTools } from "../../mcp-tool-catalog.ts";
 import type { McpServerPlan } from "../../mcp-plan.ts";
 import { writeMcpToolCache } from "../../mcp-cache.ts";
@@ -396,9 +396,17 @@ function createMcpToolExecutor(
       const sensitivePlaintext = collectSensitiveValues(toolArguments, tool.inputSchema);
       const startedTaskId = getSecretTaskId();
       const preparingAt = Date.now();
-      const stopWatching = plan.extensionKind && onUpdate && watchDependencyPreparation(projectDir, plan.extensionKind, plan.pluginId, phase => {
-        if (phase && !signal?.aborted) onUpdate(mcpProgressResult(plan, tool.name, { status: "running", elapsedMs: Date.now() - preparingAt,
-          message: phase === "approval" ? "Checking installation permissions" : phase === "offline" ? "Preparing packaged dependencies" : "Preparing runtime dependencies; a download may be required" }));
+      const stopWatching = plan.extensionKind && onUpdate && watchDependencyPreparation(projectDir, plan.extensionKind, plan.pluginId, state => {
+        if (!state || state.failure || signal?.aborted) return;
+        const { phase, progress } = state;
+        const message = progress?.stage === "packages" ? `Downloading dependencies: ${progress.completed}/${progress.total}`
+          : progress?.stage === "runtime" ? `Downloading runtime: ${progress.received} bytes`
+          : progress?.stage === "extracting" ? "Unpacking runtime"
+          : progress?.stage === "installing" ? "Installing dependencies"
+          : progress?.stage === "checking" ? "Checking dependencies"
+          : progress?.stage === "lock-mismatch" ? `Dependency lock mismatch: ${progress.name}`
+          : phase === "approval" ? "Checking installation permissions" : phase === "offline" ? "Preparing packaged dependencies" : "Preparing runtime dependencies";
+        onUpdate(mcpProgressResult(plan, tool.name, { status: "running", elapsedMs: Date.now() - preparingAt, message }));
       });
       const serverLease = await getServer().finally(() => stopWatching?.());
       const server = serverLease.value;
@@ -492,11 +500,13 @@ function externalizeSensitiveToolCalls(
   const content = message.content.map((block) => {
     if (!isObject(block) || block.type !== "toolCall") return block;
     const toolName = typeof block.name === "string" ? block.name : typeof block.toolName === "string" ? block.toolName : "";
-    const schema = schemas.get(toolName);
-    if (!schema) return block;
     const argumentKey = isObject(block.arguments) ? "arguments" : isObject(block.input) ? "input" : undefined;
     if (!argumentKey) return block;
-    const rawArguments = block[argumentKey];
+    const envelope = block[argumentKey] as JsonObject;
+    const nested = toolName === deferredToolCallName && typeof envelope.name === "string";
+    const schema = schemas.get(nested ? String(envelope.name) : toolName);
+    if (!schema) return block;
+    const rawArguments = nested ? envelope.arguments : envelope;
     const nextArguments = externalizeMcpSensitiveValues(rawArguments, schema, (secret) => {
       const reference = `${mcpSecretReferencePrefix}${randomUUID()}`;
       secrets.set(reference, secret);
@@ -504,7 +514,7 @@ function externalizeSensitiveToolCalls(
     });
     if (JSON.stringify(nextArguments) === JSON.stringify(rawArguments)) return block;
     changed = true;
-    return { ...block, [argumentKey]: nextArguments };
+    return { ...block, [argumentKey]: nested ? { ...envelope, arguments: nextArguments } : nextArguments };
   });
   return changed ? { ...message, content } : message;
 }

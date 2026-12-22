@@ -29,7 +29,7 @@ export async function runScheduledKnowledgeIndex(request: ExtensionServerApiRequ
 
 export default function piKnowledge(pi: ExtensionAPI): void {
   pi.registerTool({
-    name: "knowledge_search",
+    name: "knowledge_search", exposure: "deferred", defaultActive: false,
     label: "Knowledge Search",
     description: "Search the current project's PiAgentUI knowledge base.",
     parameters: Type.Object({

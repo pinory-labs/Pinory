@@ -1,3 +1,4 @@
+import { currentInterfaceText } from "./interface-messages.ts";
 import type { AppLaunch, BadgeResult, PlatformCapabilities } from "../../../resources/extension-runtime/platform-contract";
 export type AppLaunchDialog = { launch: AppLaunch; action: "install" | "share" };
 const backHandlers = new Map<string, () => Promise<boolean>>();
@@ -35,13 +36,13 @@ export function currentLaunchId() { return location.pathname.match(/^\/launch\/(
 export function browserCapabilities(base: PlatformCapabilities): PlatformCapabilities {
   const result = structuredClone(base);
   const badgeSupported = "setAppBadge" in navigator;
-  result.capabilities.badge = { supported: badgeSupported, available: badgeSupported, reason: !badgeSupported ? "此浏览器不支持桌面角标" : undefined };
+  result.capabilities.badge = { supported: badgeSupported, available: badgeSupported, reason: !badgeSupported ? currentInterfaceText()("badgeUnsupported") : undefined };
   result.capabilities.install = { supported: true, available: true, limits: { directPrompt: Boolean(installEvent && currentLaunchId()), requiresUserAction: true } };
   return result;
 }
 export async function updateBadge(count: number): Promise<BadgeResult> {
   const nav = navigator as Navigator & {setAppBadge?: (n:number) => Promise<void>; clearAppBadge?: () => Promise<void>};
-  if (!nav.setAppBadge) return { status:"unsupported", reason:"此浏览器不支持桌面角标" };
+  if (!nav.setAppBadge) return { status:"unsupported", reason:currentInterfaceText()("badgeUnsupported") };
   try { if (count) await nav.setAppBadge(count); else if (nav.clearAppBadge) await nav.clearAppBadge(); else await nav.setAppBadge(0); return {status:"updated"}; }
   catch (error) { return {status:"failed", reason: error instanceof Error ? error.message : String(error)}; }
 }

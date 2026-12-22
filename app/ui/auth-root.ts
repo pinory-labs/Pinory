@@ -6,6 +6,7 @@ import { BootScreen } from "./react/BootScreen";
 import { OwnerRecoveryHelp } from './react/OwnerRecoveryHelp';
 import { OnlineOwnerSignIn, onlineSignInMessage } from "./react/OnlineOwnerSignIn";
 import { useUiText, type InterfaceMessage } from "./app/interface-messages";
+import { refreshAccountInterfaceLanguage } from "./app/interface-language";
 
 type BootState =
   | { type: "loading"; message: "checking" | "checkingAgain" }
@@ -132,6 +133,7 @@ export function AuthRoot({ recovery = false, render }: {
       if (!response.ok || result.error) throw new Error(result.error ?? `HTTP ${response.status}`);
       const status = await readAuthStatus();
       if (status.required && !status.authenticated) throw new Error(text("signInNoSession"));
+      if (status.authenticated) refreshAccountInterfaceLanguage();
       setState({ type: "workspace", status, signedInOnEntry: false });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

@@ -386,8 +386,6 @@ button { cursor: pointer; }
 }
 
 .pinory-design.skin-graphite .pinory-settings.settings-page {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
   flex: 1;
   min-width: 0;
   min-height: 0;

@@ -88,6 +88,20 @@ export function preserveMessageDisplayIds(
   });
 }
 
+/** A history read started before replay may end just before the latest tool
+ * or assistant result. The unfinished bubble stays separate from history. */
+export function restoreConversationPage(page: MessagePage, replay: readonly ChatMessage[]): MessagePage {
+  let firstNew = replay.length;
+  while (firstNew > 0) {
+    const message = replay[firstNew - 1]!;
+    if (message.entryId || page.messages.some(saved => messageIdentityMatches(saved, message))) break;
+    firstNew--;
+  }
+  if (firstNew === replay.length) return page;
+  const tail = replay.slice(firstNew);
+  return { ...page, total: page.total + tail.length, messages: [...page.messages, ...tail] };
+}
+
 export function upsertMessageById(messages: ChatMessage[], message: ChatMessage): ChatMessage[] {
   const index = messages.findIndex((item) => item.id === message.id);
   if (index < 0) return [...messages, message];

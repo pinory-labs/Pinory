@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { extensionDependencyStorage } from "./filesystem-capabilities.ts";
 
-/** Private Linux backing volume for filesystems unsuitable for Linux installs. */
-export const extensionDataVolumeRoot = "/pinory/extension-data";
+/** Logical source token resolved by the Supervisor, never a Docker volume. */
+export const dependencyImageSourceRoot = "/pinory/extension-data";
 /** Stable execution path, independent of business-data scope and backing filesystem. */
 export const extensionDependencyTargetRoot = "/pinory/dependencies";
 
@@ -13,9 +12,12 @@ export function extensionDataStorageIdentity(id: string, kind: string): string {
   return createHash("sha256").update(JSON.stringify([kind, id])).digest("hex").slice(0, 32);
 }
 
-/** Preserve the existing Linux volume's internal layout. */
 export function extensionDataStorageSource(id: string, kind: string): string {
-  return `${extensionDataVolumeRoot}/${extensionDataStorageIdentity(id, kind)}/dependencies`;
+  return dependencyImageSource(extensionDataStorageIdentity(id, kind));
+}
+
+export function dependencyImageSource(identity: string): string {
+  return `${dependencyImageSourceRoot}/${identity}/dependencies`;
 }
 
 export function extensionDependencyPath(project: string, id: string, kind: string): string {
@@ -24,15 +26,6 @@ export function extensionDependencyPath(project: string, id: string, kind: strin
 
 export function extensionDependencyTarget(id: string, kind: string): string {
   return `${extensionDependencyTargetRoot}/${extensionDataStorageIdentity(id, kind)}`;
-}
-
-export function extensionDependencyMount(project: string, id: string, kind: string, backend: string, mapped: boolean) {
-  const path = extensionDependencyPath(project, id, kind);
-  const volume = backend === "container" && extensionDependencyStorage(project) === "private-linux-volume";
-  return { path, volume, mount: {
-    source: volume ? extensionDataStorageSource(id, kind) : path,
-    target: mapped ? extensionDependencyTarget(id, kind) : path
-  } };
 }
 
 /** Reject symlinks/junctions at each managed component, including the slot. */

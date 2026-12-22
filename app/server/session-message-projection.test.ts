@@ -22,7 +22,9 @@ test("hides persisted Pi system updates while preserving branch order and compac
   assert.deepEqual(messages.map(message => message.id), ["user", "answer", "compaction-summary", "next-user"]);
   assert.deepEqual(messages.map(message => message.role), ["user", "assistant", "system", "user"]);
   assert.deepEqual(messages.map(message => message.seq), [1, 2, 3, 4]);
-  assert.match(messages[2]?.text ?? "", /Context summary/);
+  assert.deepEqual(messages[2]?.compaction, { tokensBefore: 1200 });
+  assert.equal(messages[2]?.timestamp, timestamp);
+  assert.equal(messages[2]?.text, "");
   assert.equal(JSON.stringify(entries), snapshot);
 });
 

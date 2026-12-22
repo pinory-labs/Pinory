@@ -62,6 +62,8 @@ App 与插件的面板 RPC 均以当前项目根作为默认工作目录。`repo
 
 同源的配置和辅助面板加载后，宿主会发送 `{ type: "pinory:panel-locale", locale }`；界面语言变化时会发新通知，面板不重载。面板应验证消息并更新文字，保留输入和业务状态。它不需要向宿主回发确认，也不增加任何访问权限。
 
+将插件自己的译文打进面板 HTML。用收到的语言标签格式化数字和日期，按目标语言、上级语言、英语逐项查找文字，同时更新页面 `lang` 和无障碍标签。不要把语言判断写成只有中英文的二选一。
+
 ```js
 window.addEventListener("message", event => {
   if (event.source !== window.parent || event.origin !== location.origin ||

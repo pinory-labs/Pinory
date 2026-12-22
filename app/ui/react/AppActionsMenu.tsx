@@ -1,5 +1,5 @@
 import { useUiText } from "../app/interface-messages";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import "./app-actions-menu.css";
 
@@ -15,7 +15,16 @@ export function AppActionsMenu({ busy, dark, onAction }: AppActionsMenuProps) {
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [position, setPosition] = useState({ left: "0px", top: "0px" });
+  useLayoutEffect(() => {
+    if (!open || !trigger.current || !menu.current) return;
+    const anchor = trigger.current.getBoundingClientRect();
+    const popup = menu.current;
+    const { width, height } = popup.getBoundingClientRect();
+    const below = anchor.bottom + 4;
+    const top = below + height <= window.innerHeight - 8 ? below : anchor.top - height - 4;
+    popup.style.left = `${Math.max(8, Math.min(anchor.right - width, window.innerWidth - width - 8))}px`;
+    popup.style.top = `${Math.max(8, top)}px`;
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -33,19 +42,6 @@ export function AppActionsMenu({ busy, dark, onAction }: AppActionsMenuProps) {
       window.removeEventListener("scroll", close, true);
     };
   }, [open]);
-
-  const toggle = () => {
-    if (open) {
-      setOpen(false);
-      return;
-    }
-    const rect = trigger.current!.getBoundingClientRect();
-    setPosition({
-      left: `${Math.max(8, Math.min(rect.right - 156, window.innerWidth - 164))}px`,
-      top: `${rect.bottom + 4}px`,
-    });
-    setOpen(true);
-  };
 
   const choose = (action: AppMenuAction) => {
     setOpen(false);
@@ -78,11 +74,11 @@ export function AppActionsMenu({ busy, dark, onAction }: AppActionsMenuProps) {
       aria-haspopup="menu"
       aria-expanded={open}
       aria-busy={busy}
-      onClick={toggle}
+      onClick={() => setOpen(value => !value)}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></svg>
     </button>
-    {open && createPortal(<div ref={menu} className={`app-actions-popup${dark ? " dark" : ""}`} role="menu" style={position} onKeyDown={onKeyDown}>
+    {open && createPortal(<div ref={menu} className={`app-actions-popup${dark ? " dark" : ""}`} role="menu" onKeyDown={onKeyDown}>
       <button role="menuitem" type="button" disabled={busy} onClick={() => choose("refresh")}>{text("refreshAppView")}</button>
       <button role="menuitem" type="button" disabled={busy} onClick={() => choose("reload")}>{text("reloadApp")}</button>
       <button role="menuitem" type="button" onClick={() => choose("details")}>{text("appDetails")}</button>

@@ -15,10 +15,11 @@ import { parseArgs } from '../../scripts/pinory-cli.mjs';
 const cli = fileURLToPath(new URL('../../scripts/pinory-cli.mjs', import.meta.url));
 const exec = promisify(execFile);
 const ready = { required: true, initialized: true, authenticated: false };
-async function run(args, env = {}, entry = cli) {
+async function run(args, env = {}, entry = cli, timeout = 15000) {
   const r = await exec(process.execPath, [entry, ...args, '--json'], {
-    env: { ...process.env, ...env }, timeout: 15000, windowsHide: true
+    env: { ...process.env, ...env }, timeout, windowsHide: true
   }).then(result => ({ ...result, code: 0 }), error => error);
+  if (!r.stdout && r instanceof Error) throw r;
   return { code: r.code, data: JSON.parse(r.stdout) };
 }
 async function fixture(t) {
@@ -69,7 +70,7 @@ test('unrelated HTML and an unready authentication endpoint do not satisfy readi
 });
 
 test('Windows start and restart do not wait for a background server to close stdout', {
-  skip: process.platform !== 'win32', timeout: 35000
+  skip: process.platform !== 'win32', timeout: 70000
 }, async t => {
   const root = await fixture(t), scripts = join(root, 'scripts');
   await mkdir(scripts);
@@ -83,7 +84,7 @@ test('Windows start and restart do not wait for a background server to close std
         if (req.url === '/done') instance.close();
       });
       instance.listen(Number(process.env.PINORY_PORT), '127.0.0.1');
-      setTimeout(() => process.exit(), 20000).unref();
+      setTimeout(() => process.exit(), 40000).unref();
     \`], { detached:true, windowsHide:true, stdio:['ignore','inherit','ignore'] });
     server.unref();
   `);
@@ -96,7 +97,7 @@ test('Windows start and restart do not wait for a background server to close std
     await new Promise(done => listener.close(done));
     try {
       const result = await run([action, '--deployment', 'windows', '--root', root, '--port', port, '--timeout', '30000'],
-        { PINORY_NODE: process.execPath, PINORY_HOST: '127.0.0.1' });
+        { PINORY_NODE: process.execPath, PINORY_HOST: '127.0.0.1' }, cli, 32000);
       assert.equal(result.code, 0);
       assert.equal(result.data.changed, true);
     } finally {

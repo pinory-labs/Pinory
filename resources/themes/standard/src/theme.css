@@ -1,0 +1,34 @@
+* { box-sizing:border-box; }
+body { margin:0; font:13px system-ui,sans-serif; color:var(--text); }
+body,#root { height:100%; }
+#root { display:flex; flex-direction:column; }
+main { position:relative; flex:1; display:flex; min-height:0; }
+main > * { min-width:0; }
+.center { display:flex; flex-direction:column; flex:1; }
+.strip { display:grid; grid-template-columns:36px minmax(0,1fr) 36px; height:36px; background:var(--surface); }
+.strip > button { width:36px; min-height:0; height:36px; border-radius:0; }
+.strip > button:first-child { border-inline-end:1px solid var(--border); }
+.strip > button:last-child { border-inline-start:1px solid var(--border); }
+.strip > button svg { width:18px; height:18px; }
+.theme-settings { display:flex; flex-direction:column; min-width:0; min-height:0; }
+.theme-settings,.theme-settings-content { flex:1; min-height:0; }
+.theme-settings > nav { overflow-x:auto; min-height:38px; padding:4px 8px; border:0; border-bottom:1px solid var(--border); }
+.theme-settings > nav > button { width:auto; min-height:30px; padding-inline:9px; display:flex; gap:5px; white-space:nowrap; }
+.theme-settings button[aria-current] { color:var(--accentText); background:var(--accentSoft); }
+.theme-settings .unsaved { width:5px; height:5px; background:currentColor; border-radius:50%; }
+.theme-settings .pending { font-weight:600; }
+.content { flex:1; min-height:0; }
+[role=separator] { flex:0 0 5px; cursor:col-resize; touch-action:none; background:var(--surface); box-shadow:inset -1px 0 var(--border); }
+/* Keep the drag target inside the directory's existing gutter. */
+[role=separator][data-edge=left] { z-index:1; margin-inline-start:-5px; background:var(--sidebarSurface); }
+[role=separator]:is(:hover,:focus-visible,:active) { background:var(--accent); box-shadow:none; }
+.workbench-toolbar.workbench-toolbar[data-standalone] { padding-bottom:min(20px,var(--pinory-safe-bottom)); }
+.theme-settings nav { display:flex; align-items:center; gap:5px; background:var(--surface); }
+button { color:var(--textMuted); border:0; background:transparent; font:inherit; padding:4px;
+  display:grid; place-items:center; gap:2px; width:52px; min-height:52px; flex:none; border-radius:8px; cursor:pointer; }
+button:hover { background:var(--hover); }
+button:is([aria-pressed=true],[aria-expanded=true]) { color:var(--accentText); background:var(--accentSoft); }
+button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+button:disabled { opacity:.55; }
+img,svg { width:24px; height:24px; object-fit:contain; stroke-width:1.75; }
+span { overflow:hidden; max-width:100%; min-width:0; white-space:nowrap; text-overflow:ellipsis; font-size:11px; }

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
+import { waitFor } from "./security/abortable-wait.ts";
 import { pathKey } from "./path-utils.ts";
 
 type ProjectGate = {
@@ -276,17 +277,5 @@ function waitForIdle(gate: ProjectGate): Promise<void> {
   return new Promise(resolve => {
     gate.idleWaiters.push(resolve);
     if (gate.active === 0) resolve();
-  });
-}
-
-function waitFor<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  signal.throwIfAborted();
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => { signal.removeEventListener("abort", abort); reject(signal.reason ?? new Error("任务已取消")); };
-    signal.addEventListener("abort", abort, { once: true });
-    promise.then(value => { signal.removeEventListener("abort", abort); resolve(value); }, error => {
-      signal.removeEventListener("abort", abort); reject(error);
-    });
   });
 }

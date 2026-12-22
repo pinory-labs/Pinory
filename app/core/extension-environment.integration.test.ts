@@ -1,3 +1,4 @@
+import { dependencyStorage } from "./security/sandbox/dependency-storage.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +7,7 @@ import { dirname, join } from "node:path";
 import { authorizeExecutionAsync } from "./execution-policy.ts";
 import { createExtensionAuthorizer } from "./extension-authorization.ts";
 import { extensionExecutionRequest, prepareExtensionCommand, prepareExtensionPackageForWorker } from "./extension-environment.ts";
-import { containerNodeRuntime, containerSourcePath, resolveContainerRuntime } from "./security/sandbox/docker.ts";
+import { containerNodeRuntime, resolveContainerRuntime } from "./security/sandbox/docker.ts";
 import { projectContainerName } from "./security/sandbox/project-containers.ts";
 import { runContainerCommand } from "./security/sandbox/container-command.ts";
 import { agentDir, globalSettingsFile, runtimeDir } from "./paths.ts";
@@ -77,10 +78,9 @@ test("isolated Node Workers use prepared dependencies instead of a bundled host 
     }
   });
   try {
-    const nativeInstallerCache = extensionDependencyStorage(runtimeDir) === "private-linux-volume";
-    let cachedInstaller: unknown;
+    const nativeInstallerCache = extensionDependencyStorage(runtimeDir) === "linux-image";
     const inspectInstallerCache = async () => {
-      const code = "const fs=require('node:fs'),root='/pinory/extension-data/.installers/npm';"
+      const code = "const fs=require('node:fs'),root='/tmp/pinory-installers/npm';"
         + "process.stdout.write(JSON.stringify(fs.readdirSync(root).sort().map(key=>({key,mtime:fs.statSync(root+'/'+key+'/.pinory-installer-ready').mtimeMs}))));";
       const result = await runContainerCommand(resolveContainerRuntime()!, ["exec", projectContainerName(project), containerNodeRuntime().target, "-e", code], 10000);
       assert.equal(result.code, 0, result.stderr);
@@ -122,8 +122,7 @@ test("isolated Node Workers use prepared dependencies instead of a bundled host 
         if (nativeInstallerCache && revision === "first") {
           const current = await inspectInstallerCache();
           assert.equal(current.length, 1, "a project keeps one installer for its selected runtime");
-          if (cachedInstaller) assert.deepEqual(current, cachedInstaller, "another extension reuses npm after the project container was stopped");
-          else cachedInstaller = current;
+          assert.ok(current[0].mtime > 0);
         }
         await disposeExtensionModules(packagePath, project);
         t.diagnostic(JSON.stringify({ kind, revision, coldMs: Math.round(performance.now() - start) }));
@@ -157,13 +156,10 @@ test("isolated Node Workers use prepared dependencies instead of a bundled host 
         extensionId: manifest.name, extensionKind: kind, command: "node <prepared-fixture>", constraints: { cwd: project, network: "deny" } });
       const prepared = await prepareExtensionPackageForWorker({ projectDir: project, packageRoot: packagePath,
         extensionId: manifest.name, extensionKind: kind, authorization });
-      const receipt = containerSourcePath(prepared.packageRoot, project) + "/.pinory-package-ready";
-      // Raw docker exec is trusted host-side fault injection outside the
-      // extension's private namespace. Use the preparation owner, not the
-      // Supervisor's default identity, and do not relax production permissions.
-      const removed = await runContainerCommand(resolveContainerRuntime()!, ["exec", "--user", "65532:65532", projectContainerName(project),
-        "/bin/rm", "--", receipt], 10000);
-      assert.equal(removed.code, 0, removed.stderr);
+      const store = dependencyStorage(project, "container").extension(manifest.name, kind);
+      const file = store.localDirectory() ? join(prepared.packageRoot, ".pinory-package-ready") : join(store.path, "linux.squashfs");
+      assert.ok(existsSync(file));
+      rmSync(file);
       assert.deepEqual(await call(), { value: "target-dependency", revision: "updated" }, "missing receipts are repaired before business code executes");
       const recovered = extensionModuleStatus(packagePath, project).instances[0]?.startup;
       assert.ok(recovered?.preparationStages?.some(item => item.stage === "runner-attempt-1"));
@@ -176,7 +172,7 @@ test("isolated Node Workers use prepared dependencies instead of a bundled host 
       assert.deepEqual(await callExtensionModuleJson({ projectDir: project, packagePath, extensionId: "prepared-fixture", extensionKind: "app",
         entry: join(packagePath, "runtime.mjs"), handler: "read", mode: "json", context: { projectDir: project } }, {}),
         { value: "target-dependency", revision: "updated" });
-      assert.deepEqual(await inspectInstallerCache(), cachedInstaller, "replacing the container preserves its installer volume");
+      assert.equal(await runContainerCommand(resolveContainerRuntime()!, ["exec", projectContainerName(project), "/bin/test", "!", "-d", "/tmp/pinory-installers"], 10000).then(r => r.code), 0, "reuse after replacement needs no installer");
       await disposeExtensionModules(packagePath, project);
     }
   } catch (error) { t.diagnostic(String(error)); throw error; }

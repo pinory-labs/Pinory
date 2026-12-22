@@ -1,14 +1,16 @@
+import { dependencyBuildRoot } from "./dependency-images.ts";
 import type { PrincipalContext } from "../types.ts";
 import type { SandboxMount, SandboxStartContext } from "./types.ts";
 import { resolve, relative } from "node:path";
 import { agentDir } from "../../paths.ts";
 import { packageMountTarget } from "./mount-identity.ts";
-import { extensionDataVolumeRoot, extensionDependencyMount, extensionDependencyTargetRoot } from "./extension-data-storage.ts";
+import { dependencyImageSourceRoot, extensionDependencyTargetRoot } from "./extension-data-storage.ts";
+import { dependencyStorage } from "./dependency-storage.ts";
 import { createSupervisorSeccompProgram } from "./supervisor-seccomp.ts";
 import { managedStorageRoot } from "../../project-storage-location.ts";
 import { isSameOrInsideDirectory } from "../../path-utils.ts";
 import { validRuntimeInstallerCacheMount } from "./supervisor-installer-cache.ts";
-import { botSourceDependencyVolumeRoot, botTemporaryDirectories, botWorkspaceStagingTarget } from './task-workspace.ts';
+import { botSourceImageRoot, botTemporaryDirectories, botWorkspaceStagingTarget } from './task-workspace.ts';
 import { botDiskKey, botRetainedFilesTarget, validBotRetainedKeys } from '../../bots/storage-paths.ts';
 import { botRetainedTreeNames, type BotRetainedTree } from '../../bots/workspace-contract.ts';
 
@@ -55,7 +57,7 @@ export type SupervisorPolicyOptions = {
 };
 
 const extensionKinds = new Set(["app", "plugin", "skill"]);
-const privateBotRoots = [botWorkspaceStagingTarget, botRetainedFilesTarget, botSourceDependencyVolumeRoot, "/pinory/bot-source-project"];
+const privateBotRoots = [botWorkspaceStagingTarget, botRetainedFilesTarget, botSourceImageRoot, "/pinory/bot-source-project"];
 
 function isPrivateBotPath(path: string): boolean {
   const normalized = path.replace(/\/+/g, "/");
@@ -86,10 +88,7 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
     ? packageMountTarget(context.constraints.extensionStorage.packagePath) : undefined;
   const ownDataRoots = new Set(Object.values(context.constraints.extensionStorage?.data ?? {})
     .filter((path): path is string => typeof path === "string").map(path => resolve(path)));
-  const dependency = storageOwner && extensionDependencyMount(context.projectDir, storageOwner.id, storageOwner.kind, "container", true);
-  const insideOwnDependencies = (path: string) => dependency && (dependency.volume
-    ? path === dependency.mount.source || path.startsWith(dependency.mount.source + "/") && !path.split("/").some(part => part === ".." || part === ".")
-    : isSameOrInsideDirectory(dependency.path, path));
+  const dependency = storageOwner && dependencyStorage(context.projectDir, "container").extension(storageOwner.id, storageOwner.kind);
   if (context.workspace?.kind === 'bot') {
     if (projectTarget !== '/workspace' || context.constraints.network !== 'deny' || context.principal ||
         context.readOnlyMounts?.length !== context.workspace.sourceMounts.length || context.writableMounts?.length ||
@@ -116,13 +115,13 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
         const ownPackage = ownPackageTarget && mount.target === ownPackageTarget;
         const ownData = (mount.target.startsWith("/pinory/data/") || mount.target.startsWith("/workspace/.pi/data/"))
           && [...ownDataRoots].some(root => isSameOrInsideDirectory(root, mount.source));
-        const ownDependencyStorage = dependency && mount.target === dependency.mount.target && resolve(mount.source) === resolve(dependency.mount.source);
+        const ownDependencyStorage = dependency && mount.target === dependency.mount.target && dependency.matches(mount.source);
         if ((mount.target === extensionDependencyTargetRoot || mount.target.startsWith(extensionDependencyTargetRoot + "/")) && !ownDependencyStorage)
           throw new Error("Supervisor rejected an extension dependency storage identity mismatch");
         const ownDependencyModules = Boolean(ownPackageTarget && mount.target === `${ownPackageTarget}/node_modules`
-          && insideOwnDependencies(mount.source));
-        if ((mount.source.startsWith(extensionDataVolumeRoot + "/") || isSameOrInsideDirectory(resolve(context.projectDir, ".pi", "dependencies"), mount.source))
-          && !ownDependencyStorage && !ownDependencyModules && !(ownPackage && mount.preparedArtifact && insideOwnDependencies(mount.source)))
+          && dependency?.owns(mount.source));
+        if ((mount.source.startsWith(dependencyImageSourceRoot + "/") || isSameOrInsideDirectory(resolve(context.projectDir, ".pi", "dependencies"), mount.source))
+          && !ownDependencyStorage && !ownDependencyModules && !(ownPackage && mount.preparedArtifact && dependency?.owns(mount.source)))
           throw new Error("Supervisor rejected an extension dependency mount outside the allocated view");
         const hiddenByExtension = hiddenForExtension(mount.target);
         if (hiddenByExtension && !ownPackage && !ownData && !ownDependencyModules && !ownDependencyStorage) continue;
@@ -173,7 +172,7 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
     "/pinory/global-skills", "/pinory/data", "/pinory/packages",
   );
   else if (!context.constraints.globalAccess || context.constraints.globalAccess === "deny") hiddenPaths.push("/pinory/global-agent");
-  hiddenPaths.push(extensionDataVolumeRoot, extensionDependencyTargetRoot, `${projectTarget}/.pi/dependencies`);
+  hiddenPaths.push(dependencyBuildRoot, dependencyImageSourceRoot, extensionDependencyTargetRoot, `${projectTarget}/.pi/dependencies`);
   return {
     version: SUPERVISOR_POLICY_VERSION,
     requestId: context.requestId,
@@ -206,7 +205,7 @@ function hiddenForExtension(target: string): boolean {
   // These are the fixed project-pool roots that an App/Plugin/Skill never
   // receives as a general mount. Its package and allocated data are handled
   // separately above; runtime and SDK remain available as read-only inputs.
-  const hidden = ["/workspace/.pi", "/pinory/userdata", "/pinory/system", "/pinory/resources", "/pinory/docs", "/pinory/global-skills", "/pinory/global-agent", extensionDataVolumeRoot];
+  const hidden = ["/workspace/.pi", "/pinory/userdata", "/pinory/system", "/pinory/resources", "/pinory/docs", "/pinory/global-skills", "/pinory/global-agent", dependencyImageSourceRoot];
   if (hidden.some(root => target === root || target.startsWith(root + "/"))) return true;
   if (target === "/pinory/data" || target === "/pinory/packages") return true;
   return false;

@@ -1,4 +1,6 @@
 import { enableHtmlPreviewNavigation } from "../../../extension-runtime/html-preview-navigation.mjs";
+import { appTranslations } from "../../../extension-runtime/localization.mjs";
+import { catalogs } from "../ui/locale-index.ts";
 const main = document.querySelector("main");
 const maxTextBytes = 256 * 1024;
 const maxDocxBytes = 10 * 1024 * 1024;
@@ -10,12 +12,20 @@ const allowedTags = new Set([
 let source, fragment, renderGeneration = 0, markdownLoader, sourceController;
 let element;
 
-function isChinese(locale) { return locale?.startsWith("zh"); }
-function message(c, english, chinese) { return isChinese(c.locale) ? chinese : english; }
-function showMessage(c, value) {
+const translations = appTranslations(catalogs);
+const labels = [];
+let locale = translations.language();
+let text = translations.textFor(locale);
+function localize(update) {
+  labels.push(update);
+  update(text);
+  return () => update(text);
+}
+function showMessage(key) {
   element = document.createElement("p");
   element.className = "preview-message";
-  element.textContent = value;
+  const message = element;
+  localize(t => { message.textContent = t(key); });
   main.replaceChildren(element);
 }
 function resourcePrefix(url) {
@@ -99,13 +109,13 @@ async function readText(c, signal, request) {
   if (c.size > maxTextBytes) {
     const note = document.createElement("small");
     note.className = "preview-truncated";
-    note.textContent = message(c, "Only the first 256 KB is shown.", "仅显示文件前 256 KB。");
+    localize(t => { note.textContent = t("previewTruncated"); });
     main.append(note);
   }
 }
 async function readDocx(c, signal, request) {
   if (c.size > maxDocxBytes) {
-    showMessage(c, message(c, "This document is larger than the 10 MB preview limit.", "文档超过 10 MB 预览上限。"));
+    showMessage("previewDocxTooLarge");
     return;
   }
   const response = await fetch(c.url, { signal });
@@ -126,19 +136,23 @@ async function render(c, request, signal) {
     element.referrerPolicy = "no-referrer";
     const bar=document.createElement("nav");
     bar.className="preview-history";bar.hidden=true;
-    const control=(label,symbol,action)=>{
+    const control=(key,symbol,action)=>{
       const button=document.createElement("button");
-      button.type="button";button.title=button.ariaLabel=label;button.textContent=symbol;
+      button.type="button";button.textContent=symbol;
+      localize(t => { button.title = button.ariaLabel = t(key); });
       button.onclick=action;bar.append(button);return button;
     };
-    const back=control(message(c,"Back","后退"),"←",()=>nav.back());
-    const forward=control(message(c,"Forward","前进"),"→",()=>nav.forward());
+    const back=control("back","←",()=>nav.back());
+    const forward=control("previewForward","→",()=>nav.forward());
     const status=document.createElement("span");status.setAttribute("role","status");bar.append(status);
+    let pageError = false;
+    const updateStatus = localize(t => { status.textContent = pageError ? t("previewPageFailed") : ""; });
     const entry=c.url+(c.fragment?`#${encodeURIComponent(c.fragment)}`:"");
     const nav=enableHtmlPreviewNavigation(element,entry,state=>{
       bar.hidden=!(state.back||state.forward||state.error);
       back.disabled=!state.back;forward.disabled=!state.forward;
-      status.textContent=state.error?message(c,"Unable to open this page.","无法打开此页。"):"";
+      pageError = Boolean(state.error);
+      updateStatus();
     });
     signal.addEventListener("abort",()=>nav.dispose(),{once:true});
     element.src=entry;
@@ -149,7 +163,7 @@ async function render(c, request, signal) {
     image.src = c.url;
     const zoom = document.createElement("button");
     zoom.type = "button";
-    zoom.title = zoom.ariaLabel = message(c, "Toggle actual size", "切换原始大小");
+    localize(t => { zoom.title = zoom.ariaLabel = t("previewToggleActualSize"); });
     zoom.className = "preview-image";
     zoom.onclick = () => image.classList.toggle("actual");
     zoom.append(image);
@@ -175,24 +189,31 @@ async function render(c, request, signal) {
     /^(?:dockerfile.*|makefile|gnumakefile|\.env.*)$/i.test(c.name)) {
     await readText(c, signal, request);
   } else {
-    showMessage(c, message(c, "This file type cannot be previewed here.", "此文件类型无法在此预览。"));
+    showMessage("previewUnsupportedType");
   }
 }
 
 window.addEventListener("message", event => {
   if (event.source !== parent || event.data?.type !== "pinory/document-preview") return;
   const c = event.data.context;
-  document.documentElement.lang = c.locale;
+  const nextLocale = translations.language(c.locale);
+  if (locale !== nextLocale) {
+    locale = nextLocale;
+    text = translations.textFor(locale);
+    for (const update of labels) update(text);
+  }
+  document.documentElement.lang = locale;
   if (source !== c.url || fragment !== c.fragment) {
     sourceController?.abort();
     sourceController = new AbortController();
+    labels.length = 0;
     source = c.url;
     fragment = c.fragment;
     document.title = c.name;
     const request = ++renderGeneration;
     void render(c, request, sourceController.signal).catch(() => {
       if (request !== renderGeneration) return;
-      showMessage(c, message(c, "Unable to preview this file. Reopen the preview.", "无法预览此文件，请重新打开。"));
+      showMessage("previewFailed");
     });
   }
   if (!c.active && element instanceof HTMLMediaElement) element.pause();

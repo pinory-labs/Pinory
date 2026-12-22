@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createSystemPrincipal } from "../broker.ts";
 import { packageMountTarget } from "./mount-identity.ts";
-import { extensionDataStorageSource, extensionDataVolumeRoot, extensionDependencyMount, extensionDependencyTarget } from "./extension-data-storage.ts";
+import { extensionDataStorageSource, dependencyImageSourceRoot, extensionDependencyTarget } from "./extension-data-storage.ts";
+import { dependencyStorage } from "./dependency-storage.ts";
 import type { SandboxStartContext } from "./types.ts";
 import { botContainerRoot, botWorkspaceStagingTarget, botWorkspaceWorker } from "./task-workspace.ts";
 import { createSupervisorPolicy, encodeSupervisorInput, validateSupervisorPolicy } from "./supervisor-policy.ts";
@@ -10,6 +11,7 @@ import { createSupervisorSeccompProgram } from "./supervisor-seccomp.ts";
 import { botRetainedFilesTarget } from "../../bots/storage-paths.ts";
 
 const hostProject = "/host/userdata/project-a";
+const cashierStore = dependencyStorage(hostProject, "container").extension("cashier", "app");
 const base = (): SandboxStartContext => ({
   executable: "node", arguments: ["-e", "0"], cwd: "/workspace", projectDir: hostProject, projectTarget: "/workspace",
   env: { PATH: "/host/path", PINORY_PROJECT_DIR: "/workspace" }, requestId: "request-1",
@@ -36,7 +38,7 @@ test("installer caches are host-selected, read-only runtime overlays with a hidd
   context.readOnlyMounts = [{ source: "/host/npm", target, installerCache }];
   const policy = createSupervisorPolicy(context, { mountSource: mount => mount.source === "/host/npm" ? target : mount.source });
   assert.deepEqual(policy.mounts.find(mount => mount.target === target), { source: target, target, access: "read", installerCache });
-  assert.ok(policy.hiddenPaths.includes(extensionDataVolumeRoot));
+  assert.ok(policy.hiddenPaths.includes(dependencyImageSourceRoot));
   context.readOnlyMounts = []; context.writableMounts!.push({ source: target, target, installerCache });
   assert.throws(() => createSupervisorPolicy(context), /installer cache mount/);
   context.writableMounts = []; context.readOnlyMounts = [{ source: "/untrusted/app/npm", target, installerCache }];
@@ -49,7 +51,7 @@ test("Supervisor hides ungranted global user data and only exposes the approved 
   const policy = createSupervisorPolicy(base(), { mountSource: mount => mount.source === hostProject ? "/workspace" : mount.source });
   assert.ok(policy.hiddenPaths.includes("/pinory/userdata"));
   assert.ok(policy.hiddenPaths.includes("/pinory/global-agent"));
-  assert.ok(policy.hiddenPaths.includes(extensionDataVolumeRoot));
+  assert.ok(policy.hiddenPaths.includes(dependencyImageSourceRoot));
   assert.equal(policy.mounts.find(mount => mount.target === "/workspace")?.access, "write");
   assert.equal(policy.network, "deny");
   assert.equal(policy.maxProcesses, 32);
@@ -183,10 +185,10 @@ test("only an extension's own dependencies directory can be backed by the privat
   context.readOnlyMounts = [];
   context.writableMounts = [{ source: hostProject, target: "/workspace" },
     { source: ownData, target: dataTarget },
-    { ...extensionDependencyMount(hostProject, "cashier", "app", "container", true).mount }];
+    { ...cashierStore.mount }];
   const policy = createSupervisorPolicy(context);
-  assert.equal(policy.mounts.find(mount => mount.target === `${extensionDependencyTarget("cashier", "app")}`)?.source, extensionDependencyMount(hostProject, "cashier", "app", "container", true).mount.source);
-  assert.ok(policy.hiddenPaths.includes(extensionDataVolumeRoot));
+  assert.equal(policy.mounts.find(mount => mount.target === extensionDependencyTarget("cashier", "app"))?.source, cashierStore.mount.source);
+  assert.ok(policy.hiddenPaths.includes(dependencyImageSourceRoot));
 });
 
 test("managed Worker dependencies from the private volume are mounted read-only", () => {
@@ -199,7 +201,7 @@ test("managed Worker dependencies from the private volume are mounted read-only"
   context.constraints.extensionStorage = { id: "cashier", kind: "app", packagePath: ownPackage, data: { project: ownData } };
   context.readOnlyMounts = [
     { source: ownData, target: dataTarget },
-    { ...extensionDependencyMount(hostProject, "cashier", "app", "container", true).mount }
+    { ...cashierStore.mount }
   ];
   const policy = createSupervisorPolicy(context);
   assert.equal(policy.mounts.find(mount => mount.target === `${extensionDependencyTarget("cashier", "app")}`)?.access, "read");
@@ -228,7 +230,7 @@ test("a package Worker may expose only its own prepared dependencies at the priv
   context.constraints.extensionStorage = { id: "cashier", kind: "app", packagePath: ownPackage, data: { project: ownData } };
   context.readOnlyMounts = [
     { source: "/host/project-cache/packages/code-hash/package", target: packageTarget },
-    { source: `${extensionDependencyMount(hostProject, "cashier", "app", "container", true).mount.source}/node/hash/package/node_modules`, target: `${packageTarget}/node_modules` },
+    { source: cashierStore.sourcePath("node", "hash", "package", "node_modules"), target: `${packageTarget}/node_modules` },
     { source: "/host/userdata/project/.pi/data/apps/other/dependencies/node/hash/package/node_modules", target: "/pinory/packages/other/node_modules" }
   ];
   const policy = createSupervisorPolicy(context, { mountSource: mount => mount.source });

@@ -26,7 +26,6 @@ test("discovers a manual-only Skill owned by a disabled plugin without creating 
           main: {
             transport: "stdio",
             command: "node",
-            toolLoading: "deferred",
             tools: [{ name: "lookup", description: "Look up records", inputSchema: { type: "object" } }]
           }
         }
@@ -52,7 +51,7 @@ test("discovers a manual-only Skill owned by a disabled plugin without creating 
   }
 });
 
-test("project installation overrides global MCP tools with the same plugin ID", async () => {
+test("project installation overrides global MCP services and keeps the whole service on search", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-capability-scope-"));
   const agentDir = join(root, "agent");
   const project = join(root, "project");
@@ -81,7 +80,8 @@ test("project installation overrides global MCP tools with the same plugin ID", 
     const projectEntry = catalog.find((item) => item.kind === "plugin" && item.pluginPath === projectPlugin);
 
     assert.equal(globalEntry, undefined);
-    assert.deepEqual(projectEntry?.toolNames, ["mcp__plugin__shared_id__main__project_lookup"]);
+    assert.equal(projectEntry?.usesDeferredToolSearch, true);
+    assert.deepEqual(projectEntry?.toolNames, [], "a whole-server selection must not activate every tool");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -149,7 +149,7 @@ test("keeps an enabled deferred MCP capability selectable before its first schem
       capabilitySets: [{ id: "deferred", skills: ["deferred-skill"], mcpServers: ["main"] }],
       mcp: {
         servers: {
-          main: { transport: "stdio", command: "does-not-run-during-catalog-load", toolLoading: "deferred" }
+          main: { transport: "stdio", command: "does-not-run-during-catalog-load" }
         }
       }
     }), "utf8");
@@ -190,7 +190,6 @@ test("keeps a broad deferred MCP capability on tool search after schemas are kno
           main: {
             transport: "stdio",
             command: "node",
-            toolLoading: "deferred",
             tools: [
               { name: "lookup", inputSchema: { type: "object" } },
               { name: "capture", inputSchema: { type: "object" } }

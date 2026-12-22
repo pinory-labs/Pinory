@@ -9,7 +9,8 @@
   </head>
   <body>
     <div id="app">
-      <main class="recovery-screen"><p role="status">Opening Pinory safe mode…</p></main>
+      <main class="recovery-screen"><p role="status" data-boot-message="openingSafeMode">Opening Pinory safe mode…</p>
+        <button type="button" data-boot-retry hidden>Retry</button></main>
     </div>
     <script type="module" src="/app/ui/safe-mode.tsx"></script>
   </body>

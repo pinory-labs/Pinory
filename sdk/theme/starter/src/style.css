@@ -1,0 +1,12 @@
+* { box-sizing:border-box; }
+body { margin:0; color:var(--text); font:14px system-ui,sans-serif; }
+body,#root { height:100%; overflow:hidden; }
+#root,.theme-settings { display:flex; flex-direction:column; }
+main { position:relative; display:flex; }
+main,.content,.theme-settings,.theme-settings-content { flex:1; min-height:0; min-width:0; }
+main > aside:not(.drawer) { width:min(260px,26%); }
+.theme-settings nav { display:flex; overflow-x:auto; background:var(--surface); }
+.theme-settings button { flex:none; padding:10px; color:inherit; background:none; border:none; }
+.theme-settings button[aria-current] { background:var(--accentSoft); color:var(--accentText); }
+.theme-settings .unsaved::before { content:" *"; }
+.theme-settings .pending { margin-inline-start:4px; }

@@ -7,13 +7,12 @@ import { agentDir, appHomeDir, runtimeHomeDir, resourcesDir, runtimeDir, buildDi
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import type { UiProject } from "./types.ts";
 import { storageInstallations } from "./project-storage-packages.ts";
-import { extensionDependencyStorage } from "./security/sandbox/filesystem-capabilities.ts";
+import { dependencyStorage } from "./security/sandbox/dependency-storage.ts";
 import { currentRequestIdentity } from "./request-identity.ts";
 import type { StorageClearPart, StoragePackageIdentity } from "../shared/project-storage-usage.ts";
 import { packageDataSegment } from "./project-pi-layout.ts";
 import { clearProjectPackageDirectory } from "./project-storage-clear.ts";
-import { extensionDependencyPath, extensionDataStorageSource } from "./security/sandbox/extension-data-storage.ts";
-import { reserveExtensionDependencyChanges, extensionDependencySlot } from "./extension-dependency-lifecycle.ts";
+import { reserveExtensionDependencyChanges } from "./extension-dependency-lifecycle.ts";
 import { forgetDeletedWorkspaceThemeData } from "./control-plane/workspace-presentation.ts";
 import { isProjectTaskActive, beginProjectTransition } from "./project-execution-gate.ts";
 
@@ -33,13 +32,7 @@ function storageReports() {
       const retainedBytes = managed ? 0 : Number(db.prepare(`SELECT coalesce(sum(b.retained_bytes + (
         SELECT coalesce(sum(g.bytes),0) FROM bot_runs r JOIN bot_run_file_groups g ON g.run_id=r.id WHERE r.bot_id=b.id
       )),0) AS counted FROM bots b WHERE b.project_id=?`).get(subject.id)!.counted);
-      const isolatedStore = extensionDependencyStorage(workspace) === "private-linux-volume";
       return scanProjectStorage({ workspace, excluded, retainedBytes, installations: storageInstallations(workspace),
-        volumeUsage: isolatedStore ? async () => {
-          const { projectContainers } = await import("./security/sandbox/project-containers.ts");
-          const { resolveContainerImage } = await import("./security/sandbox/docker.ts");
-          return projectContainers.measureExtensionDependencies(workspace, resolveContainerImage({}));
-        } : undefined,
         privateFiles: managed ? managedStorageLocation(managedStorageRoot, subject.id).privateFiles : undefined });
     });
     reports.set(database, service);
@@ -85,22 +78,9 @@ export async function clearProjectStorage(project: UiProject, owner: StoragePack
       if (owner.kind === "theme") forgetDeletedWorkspaceThemeData(project.path, owner.id);
     });
     if (part === "dependencies") {
-      const volume = row.volumeBytes > 0;
-      const release = reserveExtensionDependencyChanges([extensionDependencySlot(extensionDependencyPath(project.path, owner.id, owner.kind)),
-        ...(volume ? [extensionDependencySlot(extensionDataStorageSource(owner.id, owner.kind), project.path)] : [])]);
-      try {
-        if (volume) {
-          const { resolveContainerImage } = await import("./security/sandbox/docker.ts");
-          const image = resolveContainerImage({});
-          if (!image) throw new Error("未配置依赖卷所在的隔离环境");
-          const { projectContainers } = await import("./security/sandbox/project-containers.ts");
-          authorize();
-          mayHaveChanged = true;
-          if (await projectContainers.removeExtensionDependencies(project.path, owner.id, owner.kind, image) === "unavailable")
-            throw new Error("无法连接隔离环境，已统计的隔离依赖仍未清理");
-        }
-        await remove();
-      } finally { release(); }
+      const store = dependencyStorage(project.path, "container").extension(owner.id, owner.kind);
+      const release = reserveExtensionDependencyChanges(store.removalSlots());
+      try { await remove(); } finally { release(); }
     } else {
       await remove();
     }
@@ -133,5 +113,5 @@ export async function clearProjectStorage(project: UiProject, owner: StoragePack
     }
   }
   controlPlane().database.audit("project.storage.clear."+part, project.id);
-  return { cleared: true, isolatedDependenciesUnchecked: part === "dependencies" && !!snapshot?.volumeUnavailable };
+  return { cleared: true };
 }

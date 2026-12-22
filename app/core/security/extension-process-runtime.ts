@@ -12,11 +12,13 @@ import { createExtensionHostHttp } from "./extension-host-http.ts";
 import { openBusinessSocket } from "./extension-socket.ts";
 import { readServiceResponse } from "./extension-service-response.ts";
 import { APP_WORKER_IDLE_MS } from "../../shared/extension-runtime.ts";
+import { waitFor } from "./abortable-wait.ts";
 
 /** Lives inside the chosen Runner. Business and Host HTTP loopback never cross its boundary. */
 export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi) {
   type Instance = { child: ChildProcessWithoutNullStreams; origin: string; contexts: Map<string, SecurityExecutionContext>; pins: Set<string>; touch: () => void; stop: () => Promise<void>; busy: () => boolean; idleExpired: () => boolean };
-  const instances = new Map<string, Promise<Instance>>();
+  type Generation = { ready: Promise<Instance>; instance?: Instance; waiters: number };
+  const instances = new Map<string, Generation>();
   const retiring = new Map<string, Promise<void>>();
   let stopped = false;
   const retire = (apiId: string, stop: () => Promise<void>) => {
@@ -64,9 +66,14 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
       await rpc.call("background.release", { callId: plan.contextId, params: { id: plan.contextId } }).catch(() => {});
     })();
     try {
-      if (stopped) throw new Error("Backend runtime is stopping");
+      // Preparing the environment belongs to the project. Launching business
+      // code still requires a live request or service after preparation.
+      const assertDemand = () => {
+        if (stopped || !instances.get(apiId)?.waiters) throw new Error("Backend startup no longer requested");
+      };
+      assertDemand();
       server.listen(0, "127.0.0.1"); await once(server, "listening");
-      if (stopped) throw new Error("Backend runtime is stopping");
+      assertDemand();
       child = spawn(plan.executable, plan.args, { cwd: plan.cwd, env: { ...plan.env,
         PINORY_HOST_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
         PINORY_HOST_TOKEN: token,
@@ -101,32 +108,42 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
       childProcess.once("close", () => {
         if (!stopping && !stopped) void rpc.call("backend.crashed", { callId: plan.contextId, params: {} }).catch(() => {});
         const generation = instances.get(apiId);
-        void generation?.then(instance => { if (instance.child === childProcess && instances.get(apiId) === generation) instances.delete(apiId); }).catch(() => {});
+        void generation?.ready.then(instance => { if (instance.child === childProcess && instances.get(apiId) === generation) instances.delete(apiId); }).catch(() => {});
         void stop();
       });
       touch();
       return { child: childProcess, origin, contexts, pins, touch, stop, busy: () => contexts.size > 0 || pins.size > 0 || gateway.busy(), idleExpired: () => Date.now() >= idleDeadline };
-    } catch (error) { await stop(); throw error; }
+    } catch (error) { await retire(apiId, stop); throw error; }
   };
-  const ensure = async (apiId: string) => {
+  const ensure = async (apiId: string, signal = currentSecurityContext()?.signal) => {
     await retiring.get(apiId);
+    signal?.throwIfAborted();
     if (stopped) throw new Error("Backend runtime is stopping");
-    let instance = instances.get(apiId);
-    if (!instance) {
-      instance = withSecurityContext({ ...currentSecurityContext()! }, () => start(apiId));
-      instances.set(apiId, instance);
-      void instance.catch(() => { if (instances.get(apiId) === instance) instances.delete(apiId); });
+    let generation = instances.get(apiId);
+    if (!generation) {
+      const ready = withSecurityContext({ ...currentSecurityContext()!, signal: undefined }, () => start(apiId));
+      const created: Generation = { ready, waiters: 0 };
+      generation = created;
+      instances.set(apiId, created);
+      void ready.then(instance => { created.instance = instance; },
+        () => { if (instances.get(apiId) === created) instances.delete(apiId); });
     }
-    const ready = await instance; ready.touch(); return ready;
+    generation.waiters++;
+    try {
+      const ready = await waitFor(generation.ready, signal);
+      signal?.throwIfAborted();
+      ready.touch();
+      return ready;
+    } finally { generation.waiters--; }
   };
   return {
-    prepare: async (apiId: string) => { await ensure(apiId); },
+    prepare: async (apiId: string, signal?: AbortSignal) => { await ensure(apiId, signal); },
     async retain(apiId: string) {
       const instance = await ensure(apiId), id = randomUUID(); instance.pins.add(id);
       return () => { instance.pins.delete(id); instance.touch(); };
     },
     async invoke(apiId: string, path: string, body: unknown, signal: AbortSignal) {
-      const instance = await ensure(apiId), id = randomUUID();
+      const instance = await ensure(apiId, signal), id = randomUUID();
       instance.contexts.set(id, { ...currentSecurityContext()!, signal });
       try {
         const url = new URL(path, instance.origin);
@@ -136,7 +153,7 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
       } finally { instance.contexts.delete(id); instance.touch(); }
     },
     async openSocket(apiId: string, path: string, headers: IncomingHttpHeaders, signal: AbortSignal) {
-      const instance = await ensure(apiId), id = randomUUID();
+      const instance = await ensure(apiId, signal), id = randomUUID();
       instance.contexts.set(id, { ...currentSecurityContext()!, signal });
       try {
         const opened = await openBusinessSocket(instance.origin, path, headers, signal, id);
@@ -145,13 +162,13 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
       } catch (error) { instance.contexts.delete(id); instance.touch(); throw error; }
     },
     async releaseIdle() {
-      for (const [apiId, promise] of instances) {
-        const instance = await promise.catch(() => undefined);
-        if (instance && !instance.busy() && instance.idleExpired() && instances.get(apiId) === promise) await retire(apiId, instance.stop);
+      for (const [apiId, generation] of instances) {
+        const instance = generation.instance;
+        if (instance && !generation.waiters && !instance.busy() && instance.idleExpired()) await retire(apiId, instance.stop);
       }
     },
     async handle(apiId: string, request: IncomingMessage, response: ServerResponse, signal: AbortSignal) {
-      const instance = await ensure(apiId), key = randomUUID();
+      const instance = await ensure(apiId, signal), key = randomUUID();
       instance.touch();
       instance.contexts.set(key, { ...currentSecurityContext()!, signal });
       const headers = new Headers();
@@ -191,6 +208,6 @@ export function createExtensionProcessRuntime(rpc: WorkerRpc, api: PinoryHostApi
         response.end();
       } finally { instance.contexts.delete(key); instance.touch(); }
     },
-    async stop() { stopped = true; await Promise.allSettled([...instances.values()].map(async promise => (await promise).stop()).concat([...retiring.values()])); instances.clear(); }
+    async stop() { stopped = true; await Promise.allSettled([...instances.values()].map(async generation => (await generation.ready).stop()).concat([...retiring.values()])); instances.clear(); }
   };
 }

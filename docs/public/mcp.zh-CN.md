@@ -40,6 +40,10 @@ stdio worker 只会通过 SDK transport 关闭 Pinory 自己启动并持有 PID 
 
 ## 工具清单
 
+导入、打包和上传商城时，Pinory 会检查 `tools` 和 `adapter.tools` 的静态参数声明，不运行扩展代码。例如，设置了 `additionalProperties: false` 且没有匹配的字段模式时，`required` 中的每个必填字段都必须在 `properties` 中允许。清理参数说明时，不能把 `properties.title` 这样的业务字段当成标题删掉。
+
+已安装的扩展在注册时发现参数声明有误，只跳过出错的工具，缓存清单和新发现的工具也一样。可在宿主日志中查找 `Skipped invalid tool`，按提示修正生成器里的对应字段，重新生成清单并重载扩展。动态服务修好后，刷新对应的 MCP 工具清单。Pinory 不会自行猜测或补写参数。
+
 Pinory 注册 MCP 工具需要知道工具名、描述和参数 schema。工具清单有两个来源：
 
 ```text
@@ -167,9 +171,11 @@ HTTP+SSE 是 `2024-11-05` 时代的标准远程传输，`2025-03-26` 起由 Stre
 
 “隔离”指兼容代码分支与导入分离，并非额外启动一个兼容服务。官方 SDK v2 不再提供旧 HTTP+SSE 客户端，因此旧服务仍需要 v1 兼容分支。2026-07-28 只允许 stdio 或 Streamable HTTP。SDK2 禁止 schema 失配后自动重提交可能有副作用的调用；HTTP 恢复也不重放工具调用。协议选择和认证配置参与缓存及 runtime 标识。
 
-延迟工具使用 Pi 原生 `exposure: "deferred"`。`pinory_search_tools` 查询当前会话已知的可见工具，包括原生插件、App 和 MCP；匹配的未启用工具会被激活，已有工具不会被关闭。搜索已知工具不会启动服务，也不会另外调用模型。若服务没有清单，可在 `server` 填工具说明里列出的服务标识，也可以用唯一对应服务的扩展名。填写准确的完整工具名也可定位它所属的服务。普通关键词搜索不会启动未知服务。隐藏工具和未启用的扩展不参与搜索。搜索未命中不能推断插件被停用、保险库锁定或服务未运行。
+`pinory_search_tools` 的 `query` 留空可列出服务。指定 `server` 可浏览该服务，`offset` 用于翻页。可按任务、英文标识或准确名称搜索，也可用 `names` 一次查最多 6 个名称。准确且唯一的匹配会在响应预算内返回参数定义。不同服务有同名工具时，结果会标明重名并列出来源。参数定义过大时会标为已截断，并返回有上限的参数摘要。
 
-插件的项目开关覆盖全局开关。`lifecycle: "lazy"` 不会阻止已启用插件的 `runtimeEntries` 随 Agent 会话加载和注册工具；它与 MCP 的 `toolLoading: "deferred"`、保险库解锁是三件独立的事。开关变更后，空闲会话重新加载；正在执行的回合结束后再重新加载。
+将返回的完整 `name` 和参数对象 `arguments` 交给 `pinory_call_tool`，由 Pi 验参、检查权限并执行真实工具。搜索已有清单不启动服务、不安装依赖。无清单的服务只在明确指定时发现。搜索和调用都不会把工具定义追加到后续请求开头。未命中不代表服务断开。
+
+插件的项目开关覆盖全局开关。`lifecycle: "lazy"` 不会阻止已启用插件的 `runtimeEntries` 随 Agent 会话加载和注册工具；插件是否加载、工具是否发送给模型、保险库是否解锁是三件独立的事。开关变更后，空闲会话重新加载；正在执行的回合结束后再重新加载。
 
 ## 超时、进度和取消
 
@@ -256,7 +262,7 @@ mcp__<kind>__<extension-id>__<server-name>__<tool-name>
 
 ## 浏览器 App 宿主接口
 
-浏览器工具由内置 `pinory-browser` App 通过 MCP server 发布，工具限定名为 `mcp__app__pinory_browser__browser__*`，按 manifest 的 `toolLoading` 策略按需发现。App MCP facade 与界面复用项目专属 Worker；Core 不注册页面操作工具。
+浏览器工具由内置 `pinory-browser` App 通过 MCP server 发布，工具限定名为 `mcp__app__pinory_browser__browser__*`，由 Pinory 的统一按需工具目录发现。App MCP facade 与界面复用项目专属 Worker；Core 不注册页面操作工具。
 
 浏览器 App 负责账号、Profile、指纹策略、页面操作和 Workflow；其宿主桥负责项目 Worker 与会话路由，通用 Runner 负责执行边界和环境复用。App 遵循统一的 MCP、权限和生命周期规则。代码职责见 [browser.md](browser.zh-CN.md)，审批与执行模式见 [security.md](security.zh-CN.md)。
 

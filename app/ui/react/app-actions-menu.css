@@ -2,6 +2,9 @@
   position: fixed;
   z-index: 80;
   width: 156px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
   padding: 4px;
   border: 1px solid #dce1e8;
   border-radius: 8px;

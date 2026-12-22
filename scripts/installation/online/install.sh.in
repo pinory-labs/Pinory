@@ -7,7 +7,7 @@ pinory_install() (
     fail() { printf 'Pinory: %s\n' "$*" >&2; exit 1; }
     case "$(uname -s)/$(uname -m)" in
         Linux/x86_64) platform=linux-x64 ;;
-        Darwin/x86_64) platform=macos-x64 ;;
+        Linux/aarch64) platform=linux-arm64 ;;
         Darwin/arm64) platform=macos-arm64 ;;
         *) fail "No release for $(uname -s) $(uname -m)." ;;
     esac
@@ -19,7 +19,7 @@ pinory_install() (
     esac
     case $platform in
         linux-x64) hash='@LINUX_X64@' ;;
-        macos-x64) hash='@MACOS_X64@' ;;
+        linux-arm64) hash='@LINUX_ARM64@' ;;
         macos-arm64) hash='@MACOS_ARM64@' ;;
         docker-x64) hash='@DOCKER_X64@' ;;
     esac
@@ -51,8 +51,8 @@ pinory_install() (
         [ "${actual%% *}" = "$hash" ] || fail 'Download failed SHA-256 verification.'
         set --
         if [ "$platform" = docker-x64 ]; then
-            for runtime in linux-x64 darwin-x64 darwin-arm64 win32-x64; do
-                case "$host_platform/$runtime" in linux-x64/linux-x64|macos-x64/darwin-x64|macos-arm64/darwin-arm64) continue ;; esac
+            for runtime in linux-x64 linux-arm64 darwin-arm64 win32-x64; do
+                case "$host_platform/$runtime" in linux-x64/linux-x64|linux-arm64/linux-arm64|macos-arm64/darwin-arm64) continue ;; esac
                 set -- "$@" --exclude "$name/runtime/node/*/$runtime"
             done
         fi

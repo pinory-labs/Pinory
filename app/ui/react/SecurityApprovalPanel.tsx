@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import type { Approval, Grant, RequestSummary, Resource, Scope } from "../app/security-approvals";
 import { groupPermissionGrants } from "../app/permission-groups";
+import { useInterfaceLanguage } from "../app/interface-language";
 import { permissionCategory, permissionOwnerFromChain, type PermissionCategory } from "../../shared/permission-categories";
 import { extensionPermission } from "../../shared/permission-settings";
-import { useUiText, type InterfaceMessage, type UiText } from "../app/interface-messages";
+import { useTrustedUiText, type InterfaceMessage, type UiText } from "../app/interface-messages";
 import type { SecurityApprovalError } from "../app/security-approvals-controller";
 import "./security-approval-panel.css";
 
@@ -126,7 +127,7 @@ function expiryLabel(text: UiText, value: string | null) {
 }
 
 export function SecurityApprovalPanel(props: SecurityApprovalPanelProps) {
-  const text = useUiText();
+  const text = useTrustedUiText();
   const [expanded, setExpanded] = useState(false);
   const [selectedId, setSelectedId] = useState("");
   const [approvalScope, setApprovalScope] = useState<Scope["value"]>("once");
@@ -134,7 +135,8 @@ export function SecurityApprovalPanel(props: SecurityApprovalPanelProps) {
   const selected = props.approvals.find(item => item.id === selectedId) ?? props.approvals[0];
   const rememberedPermission = selected && !selected.onceOnly && selected.request.capability !== "secret.use" && extensionPermission(selected.request);
   const selectedIndex = props.approvals.findIndex(item => item.id === selected?.id);
-  const grantGroups = useMemo(() => groupPermissionGrants(props.grants), [props.grants]);
+  const locale = useInterfaceLanguage();
+  const grantGroups = useMemo(() => groupPermissionGrants(props.grants, locale), [props.grants, locale]);
 
   useEffect(() => {
     setSelectedId(selected?.id ?? "");

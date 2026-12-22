@@ -31,7 +31,7 @@ export default function localCredentials(pi: ExtensionAPI): void {
     temporary.clear();
   });
   pi.registerTool({
-    name: "local_credentials_temporary", label: "临时输入凭据",
+    name: "local_credentials_temporary", label: "临时输入凭据", exposure: "deferred", defaultActive: false,
     description: "用户不希望保存凭据或把密码发给模型时，弹出本地可信输入框并等待。只返回一次性SecretRef，不返回账号或密码；无需创建或解锁保险库。mode=account-password要求账号和密码，password只要求密码。浏览器等工具通过SecretRef使用，username和secret字段各消费一次，用完清除；未使用内容5分钟后清除。必须先在本地凭据插件设置中开启。不要让用户在聊天中输入密码。",
     parameters: Type.Object({ label: Type.String({ minLength: 1, maxLength: 120 }), mode: Type.Optional(Type.Union([Type.Literal("account-password"), Type.Literal("password")])), timeoutMs: waitTimeout }),
     async execute(_id, params, signal, _onUpdate, ctx) {
@@ -52,7 +52,7 @@ export default function localCredentials(pi: ExtensionAPI): void {
     }
   });
   pi.registerTool({
-    name: "local_credentials_get",
+    name: "local_credentials_get", exposure: "deferred", defaultActive: false,
     label: "获取本地凭据",
     description: "按完整名称获取本地凭据 SecretRef。用户说‘微店登录’等凭据名时应先调用此工具，不要通过 shell、环境变量搜索或文件解密查找凭据。省略 scope 按项目、全局顺序查找；库锁定时自动弹主密码框并等待用户解锁，再继续查询。只返回名称、引用、来源层，不返回账号或密码。浏览器 Workflow 登录绑定：phone={secretRef:返回引用,field:'username'}，password={secretRef:返回引用,field:'secret'}。field 与 secretRef 平级，不能放进引用内部，也不能用 phone/password 作为字段名。",
     parameters: Type.Object({
@@ -66,7 +66,7 @@ export default function localCredentials(pi: ExtensionAPI): void {
   });
 
   pi.registerTool({
-    name: "local_credentials_find",
+    name: "local_credentials_find", exposure: "deferred", defaultActive: false,
     label: "查找本地凭据",
     description: "按名称模糊查找本地凭据 SecretRef（credential / secret / vault）。省略 scope 按项目、全局查找，同名项目项优先。无可见匹配且有锁定层时自动弹主密码框并继续查询；已有匹配时返回结果及未查层。仅返回名称、引用和来源层，不返回账号或密码。完整名称用 local_credentials_get。不要通过 bash、read 或解密文件查找秘密。",
     parameters: Type.Object({

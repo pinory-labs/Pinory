@@ -74,9 +74,9 @@ export async function installRuntimeComponent({ id, version, platform, arch, lay
   if (component.category === "browser") {
     await installBrowserDistribution({ id, version, platform, arch, layout, env, run, download, onProgress });
   } else if (id === "node" || id === "python") {
-    await installRuntimeDistribution({ language: id, version, platform, arch, layout, env, run, download, policy });
+    await installRuntimeDistribution({ language: id, version, platform, arch, layout, env, run, download, policy, onProgress });
   } else if (id === "go" || id.startsWith("dotnet")) {
-    await resolveToolchain({ language: id, version, layout, env, run, allowInstall: true, targetPlatform: platform, targetArch: arch, download, policy });
+    await resolveToolchain({ language: id, version, layout, env, run, allowInstall: true, targetPlatform: platform, targetArch: arch, download, policy, onProgress });
   } else if (id === "tools/rg" || id === "tools/fd") {
     await installSearchRuntime({ tool: id.slice("tools/".length), version, platform, arch, layout, env, run, download });
   } else {

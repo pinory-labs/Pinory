@@ -78,7 +78,7 @@ try {
     setSourcePermission(project, { kind: "app", id: "pinory-polyglot-example" }, "network", "allow");
     for (const name of ["standalone-web-app", "wasm-worker-app", "polyglot-app"]) {
       const output = join(temporary, `distribution-${id}-${name}`);
-      await packageApp(join(sources, name), output, { skipUiBuild: true, withDependencies: name === "polyglot-app" });
+      await packageApp(join(sources, name), output, { skipUiBuild: true, installLocal: name === "polyglot-app" });
       const manifest = JSON.parse(readFileSync(join(output, "app.json")));
       if (name !== "polyglot-app") assert.equal(existsSync(join(output, "node_modules")), false, "Bundled Web Apps need no runtime npm installation");
       cpSync(output, join(project, ".pi/apps", manifest.id), { recursive: true });

@@ -1,4 +1,4 @@
-import { provisionProjects, ownerClient } from "./control-plane.mjs";
+import { provisionProjects, ownerClient, saveVerificationLanguage } from "./control-plane.mjs";
 let fetch = globalThis.fetch;
 // Exercise the shipped game through the complete production shell and sandbox.
 import assert from "node:assert/strict";
@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import { createServer } from "node:net";
 import { chromium, devices, webkit } from "playwright";
-import { isolatedEnvironment, verificationTemp, verificationReport } from "./context.mjs";
+import { isolatedEnvironment, verificationBrowserLaunchOptions, verificationTemp, verificationReport } from "./context.mjs";
 
 const workspace = resolve(import.meta.dirname, "../..");
 const root = mkdtempSync(join(verificationTemp(), "pinory-starbreaker-"));
@@ -16,8 +16,8 @@ const env = isolatedEnvironment(root), home = env.PINORY_HOME, project = join(ro
 const reportDir = resolve(process.env.PINORY_VERIFY_REPORT_DIR ?? verificationReport("starbreaker"));
 mkdirSync(project); mkdirSync(join(home, ".pi"), { recursive: true }); mkdirSync(reportDir, { recursive: true });
 const plugins = Object.fromEntries(readdirSync(join(workspace, "resources/extensions"), { withFileTypes: true }).filter(e => e.isDirectory()).map(e => [e.name, { enabled: false }]));
-writeFileSync(join(home, ".pi/settings.json"), JSON.stringify({ plugins: { entries: plugins } }));
-await provisionProjects(home, [{ id: "game-test", name: "Game verification", path: project, summary: "" }]);
+writeFileSync(join(home, ".pi/settings.json"), JSON.stringify({ plugins: { entries: plugins }, apps: { entries: { "pinory-starbreaker": { enabled: true } } } }));
+await provisionProjects(home, [{ id: "game-test", name: "Game verification", path: project, summary: "", executionMode: "host-unrestricted" }]);
 const socket = createServer(); await new Promise(done => socket.listen(0, "127.0.0.1", done));
 const port = socket.address().port; await new Promise(done => socket.close(done));
 const origin = `http://127.0.0.1:${port}`, checks = [], errors = [], failedResponses = [], external = [];
@@ -32,10 +32,13 @@ const wait = async (predicate, detail) => {
 };
 const check = name => { checks.push(name); console.log("PASS", name); };
 const game = () => page.frameLocator('iframe[title="星环弹球"]');
+const theme = () => page.frameLocator("iframe.workspace-frontend").frameLocator("iframe");
+const toolbar = () => theme().locator(".workbench-toolbar");
+const chatDrawer = () => page.locator('[data-surface="conversation"][data-placed]');
 const shell = () => game().locator(".game-shell");
 const frozenCanvas = () => game().locator("canvas").evaluate(canvas => canvas.toDataURL());
 const canvasPixels = async () => {
-  const frame = page.frames().find(item => item.parentFrame() === page.mainFrame());
+  const frame = await (await page.locator('iframe[title="星环弹球"]').elementHandle()).contentFrame();
   const parentState = await page.evaluate(() => {
     const host = document.querySelector(".app-host");
     const iframe = host?.querySelector("iframe");
@@ -95,16 +98,24 @@ async function closeFromCapsule() {
   await page.getByRole("button", { name: "关闭应用", exact: true }).click();
 }
 async function assertLayout(label) {
+  await shell().locator("canvas").waitFor();
+  const safeTop = await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-safe-top")));
+  await wait(async () => await shell().evaluate((e, top) => e.classList.contains("immersive") &&
+    parseFloat(getComputedStyle(e).getPropertyValue("--game-safe-top")) === top, safeTop), `${label}: immersive layout`);
   const capsule = await page.locator(".mobile-app-host-capsule").boundingBox();
   const frame = await page.locator('iframe[title="星环弹球"]').boundingBox();
   const bounds = await game().locator("canvas").boundingBox();
   const viewport = page.viewportSize();
   assert.ok(Math.abs(frame.x) < 1 && Math.abs(frame.y) < 1 && Math.abs(frame.width - viewport.width) < 1 && Math.abs(frame.height - viewport.height) < 1, `${label}: immersive iframe must cover the viewport ${JSON.stringify(frame)}`);
+  assert.ok(await page.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight - 1)?.matches(".app-host-frame")),
+    `${label}: the game must own the last row of the viewport`);
+  assert.ok(await shell().evaluate(node => node.contains(document.elementFromPoint(innerWidth / 2, innerHeight - 1))),
+    `${label}: the game shell must fill its frame`);
   const sizes = await shell().evaluate(root => ({ width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight, rootWidth: root.getBoundingClientRect().width }));
   assert.ok(sizes.scrollWidth <= sizes.width + 1 && sizes.scrollHeight <= sizes.height + 1, JSON.stringify(sizes));
   assert.ok(bounds.width >= 150 && bounds.height >= 150, `${label}: arena too small`);
-  assert.ok(bounds.y >= 47 && bounds.y + bounds.height <= viewport.height - 34 + 1, `${label}: canvas violates safe areas ${JSON.stringify(bounds)}`);
-  assert.ok(capsule.y >= 47 && capsule.x >= 0 && capsule.x + capsule.width <= viewport.width, `${label}: capsule violates safe areas`);
+  assert.ok(bounds.y >= safeTop && bounds.y + bounds.height <= viewport.height - 34 + 1, `${label}: canvas violates safe areas ${JSON.stringify(bounds)}`);
+  assert.ok(capsule.y >= safeTop && capsule.x >= 0 && capsule.x + capsule.width <= viewport.width, `${label}: capsule violates safe areas`);
   const controls = await game().locator(".game-heading, .game-stats, .game-actions").all();
   for (const locator of controls) {
     const rect = await locator.boundingBox();
@@ -120,7 +131,51 @@ async function assertLayout(label) {
     const heading = await game().locator(".game-heading").boundingBox();
     assert.ok(heading.y < capsule.y + capsule.height && heading.y + heading.height > capsule.y, `${label}: title and capsule share a row`);
   }
-  await page.screenshot({ path: join(reportDir, `${label}.png`) });
+  await page.screenshot({ path: join(reportDir, `${label}.png`), scale: "css" });
+}
+async function assertToolbarAtEdge(bottom = page.viewportSize().height) {
+  await toolbar().waitFor();
+  for (const element of [page.locator("#app"), page.locator(".app-shell"), page.locator("iframe.workspace-frontend"), toolbar()]) {
+    const box = await element.boundingBox();
+    assert.ok(Math.abs(box.y + box.height - bottom) < 1,
+      `Unexpected gap below ${element}: ${JSON.stringify(box)}, expected bottom ${bottom}`);
+  }
+  const bar = await toolbar().boundingBox();
+  const menu = await theme().locator("#directory").boundingBox();
+  const menuIcon = await theme().locator("#directory svg").boundingBox();
+  assert.equal(bar.height, 75);
+  assert.equal(menu.y + menu.height, bottom - 15);
+  assert.equal(menuIcon.width, 24);
+}
+async function checkStandaloneHeight() {
+  // A desktop WebKit context normally gives dvh and lvh the same value.
+  // Model the iPhone's shorter dynamic viewport independently of the pinned document.
+  await page.setViewportSize({ width: 430, height: 873 });
+  await page.addStyleTag({ content: ":root { --ui-app-height:932px; --ui-safe-top:59px !important; }" });
+  await page.waitForFunction(() => document.querySelector(".chat-topbar")?.getBoundingClientRect().top === 59);
+  await assertToolbarAtEdge(932);
+  const composer = await page.locator(".composer-shell .composer").boundingBox();
+  const bar = await toolbar().boundingBox();
+  assert.equal(bar.y - composer.y - composer.height, 1);
+  await page.setViewportSize({ width: 430, height: 932 });
+}
+async function launchFromWorkspace() {
+  await page.locator(".workspace").waitFor();
+  const directory = page.locator('[data-surface="directory"][data-placed]');
+  if (page.viewportSize().width < 980) {
+    await assertToolbarAtEdge();
+    if (page.context().browser() === safariBrowser) {
+      await checkStandaloneHeight();
+      await page.screenshot({path:join(reportDir,"webkit-toolbar.png"),scale:"css"});
+    }
+    await theme().locator("#directory").click();
+  }
+  const launcher = directory.getByRole("region", { name: "常用应用" });
+  await launcher.waitFor();
+  const open = launcher.getByRole("button", { name: "打开 星环弹球", exact: true });
+  if (!await open.isVisible()) await launcher.getByRole("button", { name: "全部", exact: true }).click();
+  await open.click();
+  await wait(async () => await shell().getAttribute("data-connected") === "true", "game SDK connection");
 }
 async function openGame(context, { standalone = false } = {}) {
   page = await context.newPage(); page.setDefaultTimeout(20000);
@@ -134,9 +189,14 @@ async function openGame(context, { standalone = false } = {}) {
   page.on("framedetached", frame => trackFrame("detached", frame));
   await page.addInitScript(isStandalone => {
     if (window !== window.top) return;
-    localStorage.setItem("pinory.interface-language", "zh-CN");
     localStorage.setItem("pinory.activeProjectId", "game-test");
-    if (isStandalone) Object.defineProperty(navigator, "standalone", { configurable: true, get: () => true });
+    if (isStandalone) {
+      Object.defineProperty(navigator, "standalone", { configurable: true, get: () => true });
+      document.addEventListener("DOMContentLoaded", () => {
+        document.documentElement.style.setProperty("--ui-safe-top", "47px");
+        document.documentElement.style.setProperty("--ui-safe-bottom", "34px");
+      }, { once: true });
+    }
     const events = [];
     Object.defineProperty(window, "__pinoryDomEvents", { value: events });
     const record = (type, target) => {
@@ -179,13 +239,12 @@ async function openGame(context, { standalone = false } = {}) {
       failedResponses.push({ path, status: response.status(), expected: path === "/api/apps/events" && response.status() === 410 && expectedEventStreamClosure });
     }
   });
-  page.on("request", request => { if (!request.url().startsWith(origin) && !request.url().startsWith("data:")) external.push(request.url()); });
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.origin !== origin && url.protocol !== "data:" && url.protocol !== "blob:") external.push(url.href);
+  });
   await page.goto(origin);
-  await page.locator(".workspace").waitFor();
-  if (!await page.getByRole("button", { name: "全部", exact: true }).isVisible()) await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
-  await page.getByRole("button", { name: "全部", exact: true }).click();
-  await page.getByRole("button", { name: "打开 星环弹球", exact: true }).click();
-  await wait(async () => await shell().getAttribute("data-connected") === "true", "game SDK connection");
+  await launchFromWorkspace();
 }
 try {
   child = spawn(process.execPath, ["build/server/server.js"], { cwd: workspace, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: {
@@ -194,7 +253,8 @@ try {
   child.stdout.on("data", chunk => { output += chunk; }); child.stderr.on("data", chunk => { output += chunk; });
   await wait(async () => { try { return (await fetch(origin + "/api/auth/status")).ok; } catch { return false; } }, "server health");
   fetch = await ownerClient(origin);
-  browser = await chromium.launch({ headless: true, ...(process.env.PINORY_BROWSER_QA_EXECUTABLE ? { executablePath: process.env.PINORY_BROWSER_QA_EXECUTABLE } : {}) });
+  await saveVerificationLanguage(origin, fetch, "zh-CN");
+  browser = await chromium.launch(verificationBrowserLaunchOptions({width:1440, height:1000}));
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   await fetch.addBrowserSession(desktop);
   await openGame(desktop);
@@ -222,18 +282,14 @@ try {
   await wait(() => page.locator('iframe[title="星环弹球"]').count().then(n => n === 0), "desktop game closes directly");
   assert.equal(await page.getByRole("dialog", { name: "应用有未保存的修改", exact: true }).count(), 0);
   await desktop.close();
+  await browser.close();
+  browser = await chromium.launch(verificationBrowserLaunchOptions({width:390, height:844}));
 
   const mobile = await browser.newContext({ ...devices["Pixel 7"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   await fetch.addBrowserSession(mobile);
   await openGame(mobile, { standalone: true });
-  await page.locator(".standalone-bottom-bar").waitFor({ state: "attached" });
-  assert.equal(await page.locator(".app-shell").evaluate(element => element.classList.contains("web-app-mode")), true);
   await page.locator(".mobile-app-host-controls").waitFor();
-  await page.evaluate(() => {
-    for (const [side, value] of Object.entries({ top: 47, bottom: 34, left: 0, right: 0 })) document.documentElement.style.setProperty(`--ui-safe-${side}`, `${value}px`);
-    window.dispatchEvent(new Event("resize"));
-  });
-  await wait(async () => await shell().evaluate(e => getComputedStyle(e).getPropertyValue("--game-safe-top").trim()) === "47px", "safe area propagation");
+  await assertLayout("mobile-first-open");
   assert.equal(await page.locator(".mobile-app-host-capsule button").count(), 2);
   const capsuleStyle = await page.locator(".mobile-app-host-capsule").evaluate(e => ({ border: getComputedStyle(e).borderWidth, blur: getComputedStyle(e).backdropFilter, background: getComputedStyle(e).backgroundColor }));
   assert.equal(capsuleStyle.border, "0px"); assert.match(capsuleStyle.blur, /blur/); assert.match(capsuleStyle.background, /0\.68\)/);
@@ -278,10 +334,10 @@ try {
   await wait(async () => await shell().getAttribute("data-paused") === "true", "details pause game");
   await page.getByRole("dialog", { name: "应用信息" }).getByRole("button", { name: "关闭", exact: true }).first().click();
   await menu("打开聊天 / Agent");
-  await page.locator(".app-chat-drawer").waitFor();
+  await chatDrawer().waitFor();
   assert.equal(await shell().getAttribute("data-paused"), "true");
-  await page.locator(".app-chat-drawer").getByRole("button", { name: "隐藏右侧栏", exact: true }).click();
-  await wait(async () => !await page.locator(".app-chat-drawer").isVisible(), "chat closes");
+  await chatDrawer().getByRole("button", { name: "关闭会话", exact: true }).click();
+  await chatDrawer().waitFor({ state: "hidden" });
   check("Mobile immersion, safe-area capsule, menu pause, details/chat, fullscreen exit and retained iframe work");
 
   await page.setViewportSize({ width: 844, height: 390 });
@@ -319,26 +375,28 @@ try {
   const safari = await safariBrowser.newContext({ ...devices["iPhone 13"], viewport: { width: 390, height: 844 } });
   await fetch.addBrowserSession(safari);
   await openGame(safari, { standalone: true });
+  await assertLayout("webkit-first-open");
   assert.equal(await page.locator(".mobile-app-host-controls").count(), 1, "the mobile game starts immersive");
   let pixels = await canvasPixels();
   assert.ok(pixels.width > 0 && pixels.height > 0 && pixels.colorSamples > 100, `WebKit initial canvas is blank: ${JSON.stringify(pixels)}`);
   expectedEventStreamClosure = true;
   await page.reload();
-  await page.locator(".workspace").waitFor();
-  if (!await page.getByRole("button", { name: "全部", exact: true }).isVisible()) await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
-  await page.getByRole("button", { name: "全部", exact: true }).click();
-  await page.getByRole("button", { name: "打开 星环弹球", exact: true }).click();
-  await wait(async () => await shell().getAttribute("data-connected") === "true", "WebKit app after page refresh");
+  await launchFromWorkspace();
   expectedEventStreamClosure = false;
   await page.locator(".mobile-app-host-controls").waitFor();
-  await page.screenshot({ path: join(reportDir, "webkit-refreshed-fullscreen.png") });
+  await assertLayout("webkit-refreshed-fullscreen");
   pixels = await canvasPixels();
   assert.ok(pixels.width > 0 && pixels.height > 0 && pixels.colorSamples > 100, `WebKit refreshed fullscreen canvas is blank: ${JSON.stringify(pixels)}`);
   await menu("返回工作区");
   await wait(async () => await page.locator(".mobile-app-host-controls").count() === 0, "WebKit refreshed return to workspace");
-  await page.waitForTimeout(100);
+  await assertToolbarAtEdge();
+  const activePin = theme().locator('#pins button[aria-pressed="true"]');
+  await activePin.locator("img").waitFor();
+  assert.equal((await activePin.locator("img").boundingBox()).width, 32);
+  const pinBounds = await activePin.boundingBox();
+  assert.equal(pinBounds.y + pinBounds.height, page.viewportSize().height - 15);
   pixels = await canvasPixels();
-  await page.screenshot({ path: join(reportDir, "webkit-refreshed-workspace.png") });
+  await page.screenshot({ path: join(reportDir, "webkit-refreshed-workspace.png"), scale: "css" });
   const hostAfterReturn = await page.evaluate(() => {
     const frame = document.querySelector(".app-host-frame");
     const enter = document.querySelector(".mobile-app-enter-immersive");
@@ -347,12 +405,12 @@ try {
   assert.equal(hostAfterReturn.enterButton, true, `WebKit fullscreen entry button missing after return: ${JSON.stringify(hostAfterReturn)}`);
   assert.equal(pixels.url, "about:srcdoc", `WebKit App document was reset after workspace return: ${JSON.stringify(pixels)}`);
   assert.ok(pixels.canvasCount > 0 && pixels.colorSamples > 100, `WebKit refreshed workspace canvas is blank: ${JSON.stringify(pixels)}`);
-  await page.evaluate(() => document.querySelector(".mobile-app-enter-immersive")?.click());
+  await page.locator(".mobile-app-enter-immersive").tap();
   await page.waitForFunction(() => Boolean(document.querySelector(".mobile-app-host-controls")));
   await page.waitForTimeout(100);
   pixels = await canvasPixels();
   assert.ok(pixels.url === "about:srcdoc" && pixels.canvasCount > 0 && pixels.colorSamples > 100, `WebKit canvas was not retained after re-entering fullscreen: ${JSON.stringify(pixels)}`);
-  await page.screenshot({ path: join(reportDir, "webkit-refreshed-fullscreen-again.png") });
+  await assertLayout("webkit-refreshed-fullscreen-again");
   check("WebKit page refresh followed by the first workspace/fullscreen round trip retains painted game pixels");
   await safari.close();
   await safariBrowser.close();
@@ -360,17 +418,17 @@ try {
 
   const installed = await browser.newContext({ ...devices["iPhone 13"], viewport: { width: 390, height: 844 } });
   await fetch.addBrowserSession(installed);
-  await installed.addInitScript(() => { Object.defineProperty(navigator, "standalone", { get: () => true }); });
-  await openGame(installed);
+  await openGame(installed, { standalone: true });
   await page.locator(".mobile-app-host-controls").waitFor();
-  assert.equal(await page.locator(".standalone-bottom-bar").isVisible(), false, "immersive game hides standalone navigation");
+  assert.equal(await toolbar().isVisible(), false, "immersive game hides standalone navigation");
   await menu("打开聊天 / Agent");
-  const chat = await page.locator(".app-chat-drawer").boundingBox();
-  assert.equal(chat.width, 390); assert.equal(chat.height, 844);
-  await page.locator(".app-chat-drawer").getByRole("button", { name: "审核", exact: true }).click();
-  await page.locator(".app-aux-drawer").getByRole("button", { name: "隐藏右侧栏", exact: true }).click();
+  await page.locator('[data-placed-view="inspector-backdrop"]').waitFor();
+  const chat = await chatDrawer().boundingBox();
+  assert.equal(chat.x + chat.width, 390); assert.equal(chat.height, 844);
+  await page.locator('[data-placed-view="inspector-backdrop"]').click({position:{x:10,y:120}});
+  await chatDrawer().waitFor({state:"hidden"});
   await menu("返回工作区");
-  assert.equal(await page.locator(".standalone-bottom-bar").isVisible(), true);
+  await assertToolbarAtEdge();
   await page.getByRole("button", { name: "进入全屏", exact: true }).click();
   await game().getByRole("button", { name: "开始游戏", exact: true }).click();
   await wait(async () => Number(await textScore()) >= 10, "installed game scores");

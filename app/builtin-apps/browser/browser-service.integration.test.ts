@@ -123,7 +123,7 @@ test("strict Browser Worker inspects a Skill inside the shared project boundary"
   process.env.PINORY_HOME = join(root, "home");
   process.env.PINORY_RUNTIME_DIR = join(process.cwd(), "runtime");
   process.env.PINORY_CONTAINER_RUNTIME = "docker";
-  process.env.PINORY_CONTAINER_IMAGE = process.env.PINORY_TEST_SUPERVISOR_IMAGE ?? "pinory-security-runner:supervisor-v5";
+  process.env.PINORY_CONTAINER_IMAGE = process.env.PINORY_TEST_SUPERVISOR_IMAGE ?? "pinory-security-runner:supervisor-v6";
   const { browserCall, stopBrowserServices } = await import("./service.ts");
   const { writeProjectRuntimeSettings } = await import("../../core/project-settings.ts");
   try {

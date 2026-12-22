@@ -3,6 +3,7 @@ import json
 import os
 import threading
 import time
+import tempfile
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -94,8 +95,16 @@ class Handler(BaseHTTPRequestHandler):
             self.reply({})
         elif self.path == "/background/run":
             # The host wakes this callback; no polling thread stays resident.
-            (data / "latest-run.json").write_text(json.dumps({"executionId": value["executionId"],
-                                                        "updatedAt": int(time.time() * 1000)}))
+            payload = json.dumps({"executionId": value["executionId"],
+                                  "updatedAt": int(time.time() * 1000)})
+            tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=data, prefix=".latest-run-", delete=False)
+            temporary = Path(tmp.name)
+            try:
+                with tmp:
+                    tmp.write(payload)
+                temporary.replace(data / "latest-run.json")
+            finally:
+                temporary.unlink(missing_ok=True)
             self.reply({"nextRunAt": int(time.time() * 1000) + 300_000})
         else:
             self.reply({"error": "Not found"}, 404)

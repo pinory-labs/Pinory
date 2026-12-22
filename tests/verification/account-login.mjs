@@ -247,7 +247,6 @@ export async function verifyManagedLogin({ user, admin, baseUrl, projectId, assi
     const viewport = { width: 1200, height: 800 };
     browser = await chromium.launch(verificationBrowserLaunchOptions(viewport));
     const context = await browser.newContext({ viewport, locale: "zh-CN" });
-    await context.addInitScript(() => localStorage.setItem("pinory.interface-language", "zh-CN"));
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     let attempts = 0;
@@ -287,6 +286,12 @@ export async function verifyManagedLogin({ user, admin, baseUrl, projectId, assi
       assert.equal(status.authenticated, true);
       assert.equal(status.user.provider, "oidc");
       assert.equal(status.user.username, admin.name);
+      const language = await context.request.put(new URL("/api/interface-preference", origin).href, {
+        headers: { origin: origin.origin }, data: { scope: "global", preference: "zh-CN" },
+      });
+      assert.equal(language.status(), 200, await language.text());
+      await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "pinory.interface-language-updated" })));
+      await page.locator('html[lang="zh-CN"]').waitFor();
       await page.locator(".sidebar-footer").getByRole("button", { name: "设置", exact: true }).click();
       await page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: "账户", exact: true }).click();
       await page.getByRole("region", { name: "账户信息" }).getByText(admin.name, { exact: true }).waitFor();

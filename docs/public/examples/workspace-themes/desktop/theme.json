@@ -1,0 +1,66 @@
+{
+  "format": "pinory-workspace-theme",
+  "schemaVersion": 4,
+  "id": "river-desktop",
+  "name": {
+    "$text": "name"
+  },
+  "localization": {
+    "defaultLanguage": "en"
+  },
+  "palettes": [
+    {
+      "id": "river-mist",
+      "name": {
+        "$text": "mist"
+      },
+      "mode": "light",
+      "colors": {
+        "text": "#1C3733",
+        "surface": "#F8FCFA",
+        "canvas": "#E6F0ED",
+        "accent": "#256C61"
+      }
+    },
+    {
+      "id": "river-dusk",
+      "name": {
+        "$text": "dusk"
+      },
+      "mode": "dark",
+      "colors": {
+        "text": "#E0F2EB",
+        "surface": "#1B312E",
+        "canvas": "#132623",
+        "accent": "#76C9B4"
+      }
+    }
+  ],
+  "customization": {
+    "backgroundColor": true,
+    "wallpapers": [
+      {
+        "id": "river",
+        "name": {
+          "$text": "river"
+        },
+        "asset": "assets/river-wide.png"
+      }
+    ]
+  },
+  "wide": {
+    "wallpaper": "assets/river-wide.png"
+  },
+  "narrow": {
+    "wallpaper": "assets/river-phone.png"
+  },
+  "frontend": {
+    "sdk": 1,
+    "html": "index.html",
+    "script": "main.js",
+    "style": "theme.css",
+    "state": [
+      "divider"
+    ]
+  }
+}

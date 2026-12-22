@@ -29,9 +29,9 @@
 | 使用任务、记忆和知识库 | [任务](tasks.zh-CN.md)、[记忆](memory.zh-CN.md)、[知识库](knowledge.zh-CN.md) |
 | 使用浏览器自动化 | [浏览器](browser.zh-CN.md) |
 
-## 开发 App 或插件
+## 制作 App、插件、Skill 或主题
 
-按下面顺序阅读，避免把业务数据、Agent 工具连接与后台工作混在一起：
+先看[制作入口](extension-contract.zh-CN.md#从这里开始)选包类型。只需要可重复的操作步骤时，[编写 Skill](extension-contract.zh-CN.md#编写-skill)；要重做工作区页面和交互时，走[主题制作路线](workspace-themes.zh-CN.md#制作路线)。开发 App 或插件可按下列顺序阅读：
 
 1. [扩展总约定](extension-contract.zh-CN.md)：先选 App 或插件，再确定安装层级、项目身份、依赖与生命周期。清单填写英文显示名；需要宿主显示译名或介绍时，再按[语言包示例](interface-language.zh-CN.md#为-app-或插件制作语言包)接入。
 2. [App 接入](apps.zh-CN.md)或[插件接入](plugin-management.zh-CN.md)，以及[通用接口](app-platform.zh-CN.md)和[配置表单与自定义面板](configuration-panels.zh-CN.md)。App 自身的数据操作走业务 HTTP；需要 Agent 调用时才建立 MCP；页面与宿主通过 UI 桥交互。
@@ -50,6 +50,9 @@ Agent 为商城打包时默认制作**轻量包**，除非用户明确要求带�
 | [跨语言 App](examples/polyglot-app/README.zh-CN.md) | Python、原生可执行文件与运行环境准备 |
 | [定时插件](examples/scheduled-plugin/README.zh-CN.md) | 宿主登记计划、按时唤醒和回收 |
 | [定时 Agent 插件](examples/scheduled-agent-plugin/README.zh-CN.md) | 用项目身份发起 Agent 工作 |
+| [独立 Web App](examples/standalone-web-app/README.zh-CN.md) | 将已有 Web 前端打包接入 |
+| [WebAssembly Worker](examples/wasm-worker-app/README.zh-CN.md) | 在浏览器 Worker 中执行任务 |
+| [只读浏览器提供方](examples/browser-provider/README.zh-CN.md) | 验证宿主选择提供方，不会启动浏览器 |
 
 [Host API v1 OpenAPI](schemas/host-api-v1.openapi.json)是业务后端反向调用宿主的机器可读接口，不是 Pinory 全部管理 HTTP API 的清单。
 

@@ -24,7 +24,7 @@ test("isolated browsers can discover private programs but cannot install or upda
   const { browserCall, stopBrowserServices } = await import("../../app/builtin-apps/browser/service.ts");
   const { writeProjectRuntimeSettings } = await import("../../app/core/project-settings.ts");
   const { projectContainers } = await import("../../app/core/security/sandbox/project-containers.ts");
-  const { extensionDataStorageSource } = await import("../../app/core/security/sandbox/extension-data-storage.ts");
+  const { dependencyStorage } = await import("../../app/core/security/sandbox/dependency-storage.ts");
   const { resolveContainerRuntime, resolveContainerUser } = await import("../../app/core/security/sandbox/docker.ts");
   const { runContainerCommand } = await import("../../app/core/security/sandbox/container-command.ts");
   const { flushSecurityAuditLogs } = await import("../../app/core/security/audit.ts");
@@ -35,16 +35,23 @@ test("isolated browsers can discover private programs but cannot install or upda
     const container = projectContainers.status().find(entry => entry.project === project);
     assert.ok(container);
     const version = "150.0.7871.186";
-    const privateDirectory = `${extensionDataStorageSource("pinory-browser", "app")}/runtimes/browsers/chromium/${version}/linux-${process.arch}`;
-    // Seed only this disposable project's volume. This is a file-selection and
-    // installer-reuse fixture, not a claim that a fake executable can browse.
-    const script = `const fs=require('node:fs');const dir=${JSON.stringify(privateDirectory)};fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(dir+'/chrome','fixture',{mode:0o755});fs.writeFileSync(dir+'/.pinory-runtime.json',JSON.stringify({language:'chromium',version:${JSON.stringify(version)},platform:'linux',arch:${JSON.stringify(process.arch)},executable:'chrome'}))`;
+    const storage = dependencyStorage(project, "container");
+    const store = storage.extension("pinory-browser", "app");
+    store.ensure(true);
+    const target = "/workspace/.pi/dependencies/" + store.mount.target.split("/").at(-1);
+    const seed = storage.images ? "/tmp/browser-private-fixture" : target;
+    const privateDirectory = seed + "/runtimes/browsers/chromium/" + version + "/linux-" + process.arch;
+    const script = `const fs=require('node:fs'),cp=require('node:child_process');const dir=${JSON.stringify(privateDirectory)};
+      fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(dir+'/chrome','fixture',{mode:0o755});
+      fs.writeFileSync(dir+'/.pinory-runtime.json',JSON.stringify({language:'chromium',version:${JSON.stringify(version)},platform:'linux',arch:${JSON.stringify(process.arch)},executable:'chrome'}));
+      if(${storage.images})cp.execFileSync('mksquashfs',[${JSON.stringify(seed)},${JSON.stringify(target + '/linux.squashfs')},'-noappend','-quiet','-no-progress','-processors','1'])`;
     const seeded = await runContainerCommand(resolveContainerRuntime(), ["exec", "--user", resolveContainerUser({}, project), container.name,
       `/pinory/runtime/node/${node.version}/linux-${process.arch}/bin/node`, "-e", script], 15000);
     assert.equal(seeded.code, 0, seeded.stderr);
+    await stopBrowserServices(project);
     const found = await browserCall(project, "browser_environment");
     assert.equal(found.isError, false);
-    assert.match(JSON.stringify(found), /dependencies\/runtimes\/browsers\/chromium/);
+    assert.equal(found.structuredContent.managedChromium.path, `${store.mount.target}/runtimes/browsers/chromium/${version}/linux-${process.arch}/chrome`);
     assert.equal(found.structuredContent.runtimeCapabilities.canInstall, false);
     for (const name of ["browser_install", "fingerprint_install"]) {
       await assert.rejects(browserCall(project, name, { confirm: true }), { code: "BROWSER_RUNTIME_READ_ONLY" });

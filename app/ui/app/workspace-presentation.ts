@@ -1,6 +1,6 @@
 import type { AuthStatus } from "../../shared/identity.ts";
 import type { WorkspaceThemePreferences } from "../../../resources/extension-runtime/workspace-theme.ts";
-import type { WorkspacePreset } from "../../shared/workspace-presentation.ts";
+import type { WorkspacePreset, WorkspaceThemeScope } from "../../shared/workspace-presentation.ts";
 import { workspacePresentationApi } from "../../shared/workspace-routes.ts";
 import { workspaceThemeDataApi, type ThemeData, type ThemeDataSnapshot } from "../../shared/workspace-theme-data.ts";
 
@@ -33,15 +33,18 @@ export function readWorkspaceDevice(): string | undefined {
 type Request =
   | { action: "boot" | "reset" | "list" }
   | { action: "finish"; revision: string; token: string; ready: boolean }
-  | { action: "activate"; revision: string | null; preset: WorkspacePreset; themeKey?: string; preferences?: WorkspaceThemePreferences }
+  | { action: "preview"; scope: WorkspaceThemeScope }
+  | { action: "activate"; revision: string | null; preset: WorkspacePreset; themeKey?: string; preferences?: WorkspaceThemePreferences; scope: WorkspaceThemeScope; globalRevision?: string | null }
+  | { action: "scope"; scope: WorkspaceThemeScope; revision: string | null; globalRevision?: string | null }
   | { action: "reject"; revision: string | null }
   | { action: "remove"; themeKey: string };
 
-async function workspaceRequest(status: AuthStatus, device: string, path: string, init: RequestInit): Promise<Response> {
+async function workspaceRequest(status: AuthStatus, device: string, projectId: string | undefined, path: string, init: RequestInit): Promise<Response> {
   const response = await fetch(path, {
     ...init, cache: "no-store", signal: init.signal ?? AbortSignal.timeout(4_000),
     headers: {
       ...init.headers, "X-Pinory-Workspace-Device": device,
+      "X-Pinory-Workspace-Project": projectId ?? "",
       "X-Pinory-Session": status.session?.id ?? "",
     },
   });
@@ -52,16 +55,18 @@ async function workspaceRequest(status: AuthStatus, device: string, path: string
   return response;
 }
 
-export async function workspacePresentation<T>(status: AuthStatus, device: string, body: Request): Promise<T> {
-  const response = await workspaceRequest(status, device, workspacePresentationApi, {
+export async function workspacePresentation<T>(status: AuthStatus, device: string, projectId: string | undefined, body: Request): Promise<T> {
+  const response = await workspaceRequest(status, device, projectId, workspacePresentationApi, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   return response.json() as Promise<T>;
 }
 
-export async function installWorkspaceTheme(status: AuthStatus, device: string, file: File, replace?: string) {
-  const response = await workspaceRequest(status, device, workspacePresentationApi, {
-    method: "POST", headers: { "Content-Type": "application/zip", ...(replace && { "X-Pinory-Theme-Replace": replace }) },
+export async function installWorkspaceTheme(status: AuthStatus, device: string, projectId: string | undefined, file: File,
+  replace?: string, layer: "global" | "project" = "project"): Promise<{ installed: string; layer: "global" | "project" }> {
+  const response = await workspaceRequest(status, device, projectId, workspacePresentationApi, {
+    method: "POST", headers: { "Content-Type": "application/zip", "X-Pinory-Theme-Layer": layer,
+      ...(replace && { "X-Pinory-Theme-Replace": replace }) },
     body: file, signal: AbortSignal.timeout(25_000),
   });
   return response.json();
@@ -71,7 +76,7 @@ export type WorkspaceThemeDataTransport = (projectId: string, signal: AbortSigna
 
 export async function workspaceThemeData(status: AuthStatus, device: string, theme: string, projectId: string,
   signal: AbortSignal, change?: { revision: string | null; data: ThemeData }): Promise<ThemeDataSnapshot> {
-  const response = await workspaceRequest(status, device, workspaceThemeDataApi, {
+  const response = await workspaceRequest(status, device, projectId, workspaceThemeDataApi, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(change ? { action: "save", projectId, theme, ...change } : { action: "read", projectId, theme }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
@@ -79,16 +84,17 @@ export async function workspaceThemeData(status: AuthStatus, device: string, the
   return response.json();
 }
 
-export async function readWorkspaceThemeResource(status: AuthStatus, device: string, key: string, path?: string, signal?: AbortSignal) {
+export async function readWorkspaceThemeResource(status: AuthStatus, device: string, projectId: string | undefined,
+  key: string, path?: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ themeKey: key });
   if (path) query.set("asset", path);
-  const response = await workspaceRequest(status, device, `${workspacePresentationApi}?${query}`, {
+  const response = await workspaceRequest(status, device, projectId, `${workspacePresentationApi}?${query}`, {
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6_000)]) : AbortSignal.timeout(20_000),
   });
   return response.blob();
 }
 
-export function announceWorkspaceRevision(status: AuthStatus, revision: string) {
-  try { localStorage.setItem(workspaceRevisionKey, JSON.stringify([status.user?.userId, revision])); }
+export function announceWorkspaceRevision(status: AuthStatus, revision: string, projectId?: string, global = false, themeKey?: string) {
+  try { localStorage.setItem(workspaceRevisionKey, JSON.stringify([status.user?.userId, revision, projectId, global, themeKey])); }
   catch { /* Server compare-and-swap remains authoritative. */ }
 }

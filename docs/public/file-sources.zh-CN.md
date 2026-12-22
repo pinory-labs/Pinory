@@ -31,7 +31,7 @@ const { paths: [directory] } = await pinory.files.path({
 
 ## 系统边界与撤销
 
-Supervisor v5 的可信管理层持有建立来源视图所需的权限和 FUSE 设备。普通任务仍使用 bubblewrap、生产 seccomp、只读系统根、独立 /tmp 与 /dev、清零 capabilities；看不到管理根、FUSE、其他所有者的来源、Docker socket 或宿主整盘。
+Supervisor v6 的可信管理层持有建立来源视图所需的权限和 FUSE 设备。普通任务仍使用 bubblewrap、生产 seccomp、只读系统根、独立 /tmp 与 /dev、清零 capabilities；看不到管理根、FUSE、其他所有者的来源、Docker socket 或宿主整盘。
 
 需要发布宿主新目录时，系统适配仅将明确授权的原件挂入按需发布服务，再由项目内接收服务建立视图；不把新宿主目录追加到所有项目的固定挂载，不重建项目容器。单文件发布只暴露该文件；系统内部目录不能分享，符号链接不由协议服务跟随。
 

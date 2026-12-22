@@ -1,10 +1,10 @@
 import { constants } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { planInstall } from "../../resources/extension-runtime/dependency-install.mjs";
-import { fetchRuntimeDistribution, renameManagedDirectory } from "../../resources/extension-runtime/runtime-manager.mjs";
-import { dependencyArchive, type DependencyManifest } from "../../resources/extension-runtime/linux-release.ts";
-import { inspectPackageFiles, validateReleaseDirectory, type PackageContents } from "./platform/package-codec.ts";
+import { renameManagedDirectory } from "../../resources/extension-runtime/runtime-manager.mjs";
+import { dependencyArchive } from "../../resources/extension-runtime/linux-release.ts";
+import type { PackageContents } from "./platform/package-codec.ts";
+import { DeliveryTarget } from "./platform/delivery-target.ts";
 import { sourceSettings } from "./platform/download-sources.ts";
 import { resolveProjectExecutionTarget } from "./platform/execution.ts";
 import { requireLocalSpace } from "./offline-import.ts";
@@ -24,17 +24,10 @@ export async function exportDelivery(options: {
     const runner = await resolveProjectExecutionTarget(projectDir, undefined, true);
     target = `${runner.platform}-${runner.architecture}`;
   }
-  if (!/^(linux|win32|darwin)-(x64|arm64|arm|ia32|riscv64)$/.test(target))
-    throw new Error("Specify the delivery target, for example linux-x64.");
-  const [platform, arch] = target.split("-") as [string, string];
-  const manifest: DependencyManifest = {
-    kind: preview.kind, entry: preview.kind === "skill" ? "SKILL.md" :
-      preview.manifestFormat === "openclaw" ? "openclaw.plugin.json" : `${preview.kind}.json`,
-    requirements: { environments: [{ modes: ["host-unrestricted"], platforms: [platform], architectures: [arch] }] }
-  };
-  const source = await inspectPackageFiles(root, signal, "bundled", "local");
-  const [coverage] = await validateReleaseDirectory(root, manifest, new Set(source.entries.map(e => e.name)), signal, target);
-  if (!coverage) throw new Error("No declared delivery target: " + target);
+  const entry = preview.kind === "skill" ? "SKILL.md" :
+    preview.manifestFormat === "openclaw" ? "openclaw.plugin.json" : `${preview.kind}.json`;
+  const delivery = new DeliveryTarget(preview.kind, entry, target);
+  const { inventory: source, coverage } = await delivery.inspect(root, false, signal);
   const keep = new Set(contents === "bundled" ? coverage.bundled : []);
   const files = source.entries.filter(e => !dependencyArchive(e.name) || keep.has(e.name));
   await requireLocalSpace(projectDir, destination, files.reduce((total, e) => total + e.size, 0), true);
@@ -56,25 +49,10 @@ export async function exportDelivery(options: {
       await copyFile(file.path, output, constants.COPYFILE_EXCL);
     }
     if (contents === "bundled" && coverage.missing.length) {
-      const policy = sourceSettings().effective;
-      for (const { language, lock, version } of coverage.locks) {
-        const directory = join(stage, "vendor", language === "node" ? "npm" : target);
-        await mkdir(directory, { recursive: true });
-        const plan = await planInstall({ packageRoot: stage, language, lockBytes: await readFile(join(stage, lock)),
-          runtime: { version }, pythonWheelhouse: language === "python" ? directory : undefined, platform, arch, policy });
-        await plan.download(directory, (url, init = {}) => {
-          const signals = [AbortSignal.timeout(180000)];
-          if (signal) signals.push(signal);
-          if (init.signal) signals.push(init.signal);
-          return fetchRuntimeDistribution(url, { ...init, signal: AbortSignal.any(signals) });
-        });
-      }
+      await delivery.complete(stage, coverage, sourceSettings().effective, signal);
     }
     // Recheck the independent tree without consulting the author's installed environment.
-    const result = await inspectPackageFiles(stage, signal, "bundled", "local");
-    const [verified] = await validateReleaseDirectory(stage, manifest, new Set(result.entries.map(e => e.name)), signal, target);
-    if (!verified || contents === "bundled" && verified.missing.length)
-      throw new Error("Incomplete offline package: " + verified?.missing.join(", "));
+    const { inventory: result, coverage: verified } = await delivery.inspect(stage, contents === "bundled", signal);
     signal?.throwIfAborted();
     if (!pathInside(projectDir, destination) || await lstat(destination).then(() => true, error => {
       if (error.code !== "ENOENT") throw error;

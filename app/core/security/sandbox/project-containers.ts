@@ -6,10 +6,8 @@ import { projectRoot } from "../../paths.ts";
 import { removeContainer } from "./container-cleanup.ts";
 import { runContainerCommand, type RunContainerCommand } from "./container-command.ts";
 import { holdContainerEngine, resolveContainerEngineAsync, type ContainerEngine } from "./container-engine.ts";
-import { extensionDataStorageIdentity, extensionDataVolumeRoot } from "./extension-data-storage.ts";
 import { RunnerUnavailableError } from "./types.ts";
 import { isProjectTaskActive, registerProjectTaskActivityListener, suspendCurrentProjectTask, transitionProjectContainer } from "../../project-execution-gate.ts";
-import { extensionDependencyStorage } from "./filesystem-capabilities.ts";
 import { normalizeProjectResourceBudget, projectResourceBudgetArgs, projectResourceBudgetCreateArgs, projectResourceBudgetKey,
   type ProjectResourceBudget, type ProjectResourceBudgetProvider } from "./project-resource-budget.ts";
 
@@ -28,18 +26,13 @@ export function projectExtensionDataLabels(project: string): { installation: str
   const normalized = process.platform === "win32" ? resolve(project).toLowerCase() : resolve(project);
   return { installation, project: digest(normalized) };
 }
-export function projectExtensionDataVolumeName(project: string): string {
-  const labels = projectExtensionDataLabels(project);
-  return `pinory-extension-data-${labels.installation.slice(0, 8)}-${labels.project}`;
-}
 export function projectContainerName(project: string): string {
   const labels = projectExtensionDataLabels(project);
   return `pinory-${labels.installation.slice(0, 8)}-${labels.project}`;
 }
-type DependencyVolume = { project: string; target: string; readOnly?: boolean };
-type ContainerPoolPolicy = { dependencyVolume?: DependencyVolume | null; fixedResourceLimits?: boolean; sourceProject?:string };
+type ContainerPoolPolicy = { fixedResourceLimits?: boolean; sourceProject?:string };
 type Entry = {
-  key: string; project: string; runtime: ContainerEngine; name: string; dependencyVolume?: DependencyVolume; active: number; activeTasks: number; projectTaskActive: boolean; specificationHash: string; specification: string[]; network?: string;
+  key: string; project: string; runtime: ContainerEngine; name: string; active: number; activeTasks: number; projectTaskActive: boolean; specificationHash: string; specification: string[]; network?: string;
   budget: ProjectResourceBudget; budgetKey: string; budgetApplied: boolean; budgetUpdate?: Promise<void>; fixedResourceLimits: boolean;
   ready: Promise<void>; running: boolean; runningCheckedAt: number; runningCheck?: Promise<boolean>; retiring?: Promise<void>; transition?: Promise<void>; idleStopping?: Promise<void>; idleTimer?: ReturnType<typeof setTimeout>;
   transitionTarget?: { specificationHash: string; runtimeHash: string }; idleWaiters: Array<() => void>;
@@ -59,20 +52,16 @@ export class ProjectContainerPool {
   private owner = randomUUID().slice(0, 8);
   private closed = false;
   private run: RunContainerCommand;
-  private requiresPrivateDependencyStorage: (project: string) => boolean;
   private resourceBudgetProvider: ProjectResourceBudgetProvider;
   private groups?:ProjectComputeGroups;
   private readonly engineCpuCounts = new Map<string, Promise<number>>();
   private readonly unregisterTaskActivity: () => void;
   constructor(run: RunContainerCommand = runContainerCommand, options: {
-    requiresPrivateDependencyStorage?: (project: string) => boolean;
     resourceBudgetProvider?: ProjectResourceBudgetProvider;
     idleStopMs?: number;
     runningCheckIntervalMs?: number;
   } = {}) {
     this.run = run;
-    this.requiresPrivateDependencyStorage = options.requiresPrivateDependencyStorage
-      ?? (project => extensionDependencyStorage(project) === "private-linux-volume");
     this.resourceBudgetProvider = options.resourceBudgetProvider ?? (() => undefined);
     this.unregisterTaskActivity = registerProjectTaskActivityListener((project, active) => {
       const entry = this.entries.get(projectKey(project));
@@ -86,9 +75,9 @@ export class ProjectContainerPool {
     this.runningCheckIntervalMs = options.runningCheckIntervalMs ?? PROJECT_CONTAINER_RUNNING_CHECK_MS;
     if (!Number.isFinite(this.runningCheckIntervalMs) || this.runningCheckIntervalMs < 0) throw new Error("Invalid project container health-check interval");
   }
-  setResourceBudgetProvider(provider: ProjectResourceBudgetProvider): void {
+  setResourceBudgetProvider(provider: ProjectResourceBudgetProvider, scope: "container" | "project" = "project"): void {
     this.resourceBudgetProvider = provider;
-    this.groups=new ProjectComputeGroups(provider);
+    this.groups = scope === "project" ? new ProjectComputeGroups(provider) : undefined;
   }
 
   /** Keep new leases behind a settings change, without draining existing work.
@@ -184,40 +173,12 @@ export class ProjectContainerPool {
         specification=["--cgroup-parent",parent,...specification];
       }
     }
-    // Detached pools either borrow the source's store read-only, or need no
-    // volume. They never allocate a second writable extension data store.
-    const volume = policy.dependencyVolume === undefined
-      ? this.projectDependencyVolume(project, specification)
-      : policy.dependencyVolume ?? undefined;
-    return await this.acquireInOrder(project, runtime,
-      normalizeProjectNetwork(this.withDependencyVolume(specification, volume), runtime), fixedResourceLimits || specification[0]==="--cgroup-parent", signal, key, kind, volume);
-  }
-
-  private projectDependencyVolume(project: string, specification: string[]): DependencyVolume | undefined {
-    if (this.requiresPrivateDependencyStorage(project) || specification.some((value, index) =>
-      value === "--mount" && specification[index + 1]?.includes(`target=${extensionDataVolumeRoot}`)))
-      return { project, target: extensionDataVolumeRoot };
-  }
-
-  private withDependencyVolume(specification: string[], volume?: DependencyVolume): string[] {
-    const args = [...specification];
-    if (!volume) return args;
-    const expected = `type=volume,source=${projectExtensionDataVolumeName(volume.project)},target=${volume.target}${volume.readOnly ? ",readonly" : ""}`;
-    for (let index = 0; index < args.length - 1; index++) {
-      if (args[index] !== "--mount" || !args[index + 1]?.includes(`target=${volume.target}`)) continue;
-      if (args[index + 1] !== expected) throw new RunnerUnavailableError("container", "项目扩展数据卷挂载身份不匹配");
-      return args;
-    }
-    // The specification ends with the image and its init command. Docker
-    // interprets anything after the image as arguments to that command.
-    const entrypoint = args.indexOf("--entrypoint");
-    args.splice(entrypoint < 0 ? args.length : entrypoint, 0, "--mount", expected);
-    return args;
+    return await this.acquireInOrder(project, runtime, normalizeProjectNetwork(specification, runtime),
+      fixedResourceLimits || specification[0] === "--cgroup-parent", signal, key, kind);
   }
 
   private async acquireInOrder(project: string, runtime: ContainerEngine, specification: string[],
-    fixedResourceLimits: boolean, signal: AbortSignal | undefined, key: string, kind: ContainerLeaseKind,
-    dependencyVolume?: DependencyVolume): Promise<ContainerLease> {
+    fixedResourceLimits: boolean, signal: AbortSignal | undefined, key: string, kind: ContainerLeaseKind): Promise<ContainerLease> {
     // A project is the container trust boundary. The specification is the
     // fixed boundary of that project, not a second pool key. If a later task
     // asks for a wider or different boundary, reject it instead of silently
@@ -264,7 +225,6 @@ export class ProjectContainerPool {
         if (this.closed) throw new RunnerUnavailableError("container", "执行服务正在关闭");
         const name = projectContainerName(project);
         entry = { key, project: resolve(project), runtime, name,
-          dependencyVolume,
           active: 0, activeTasks: 0, projectTaskActive: isProjectTaskActive(project), specificationHash, specification: [...specification],
           budget, budgetKey: projectResourceBudgetKey(budget), budgetApplied: false, fixedResourceLimits,
           ready: Promise.resolve(), running: false, runningCheckedAt: 0, idleWaiters: [], releaseEngine: holdContainerEngine(runtime) };
@@ -346,21 +306,6 @@ export class ProjectContainerPool {
     throw new RunnerUnavailableError("container", "项目环境初始化失败：" + cause + (detail ? "; " + detail : ""));
   }
 
-  private async ensureDependencyVolume(entry: Entry): Promise<void> {
-    if (!entry.dependencyVolume) return;
-    const { project } = entry.dependencyVolume;
-    if (await this.verifyProjectDataVolume(project, entry.runtime)) return;
-    const name = projectExtensionDataVolumeName(project);
-    const labels = projectExtensionDataLabels(project);
-    const volume = await this.run(entry.runtime, ["volume", "create", "--label", "com.pinory.installation=" + labels.installation,
-      "--label", "com.pinory.project=" + labels.project, name], 15000);
-    if (volume.code !== 0 || volume.timedOut)
-      throw new RunnerUnavailableError("container", "无法准备项目扩展数据存储：" + (volume.timedOut ? "容器引擎超时" : volume.stderr));
-    // Named-volume creation can return an existing volume of the same name.
-    if (!await this.verifyProjectDataVolume(project, entry.runtime))
-      throw new RunnerUnavailableError("container", "创建后找不到项目扩展数据卷");
-  }
-
   private async create(entry: Entry, specification: string[]): Promise<void> {
     const args = [...specification];
     const projectLabels = projectExtensionDataLabels(entry.project);
@@ -370,17 +315,13 @@ export class ProjectContainerPool {
     const managedNetwork = entry.runtime.name === "docker" && usesManagedProjectNetwork(args);
     if (bridge >= 0 && !managedNetwork) entry.network = entry.name + "-net";
     const checkSavedBudget = entry.runtime.name === "docker" && !entry.fixedResourceLimits;
-    // Independent prerequisites. Wait for all of them to settle before startup
-    // or error cleanup, so a retry cannot race dependency volume preparation.
-    const [volume, inspected, network] = await Promise.allSettled([
-      this.ensureDependencyVolume(entry),
+    const [inspected, network] = await Promise.allSettled([
       this.run(entry.runtime, ["inspect", "--format",
         '{{index .Config.Labels "com.pinory.installation"}} {{index .Config.Labels "com.pinory.project"}} {{index .Config.Labels "com.pinory.boundary"}} {{index .Config.Labels "com.pinory.runtime"}} {{index .Config.Labels "com.pinory.owner"}} {{.State.Running}}'
         + (checkSavedBudget ? ' {{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' : ''),
         entry.name], projectContainerInspectTimeout(entry.runtime)),
       managedNetwork ? this.ensureManagedNetwork(entry.runtime) : undefined,
     ]);
-    if (volume.status === "rejected") throw volume.reason;
     if (inspected.status === "rejected") throw inspected.reason;
     if (network.status === "rejected") throw network.reason;
     const existing = inspected.value;
@@ -701,17 +642,16 @@ export class ProjectContainerPool {
     if (runtime.name !== "docker") await this.removeProjectNetwork(project, runtime);
   }
 
-  /** Delete a project and its private extension-data backing volume, even after a server restart. */
+  /** Delete a project, even after a server restart. */
   async removeProject(project: string, runtimeOverride?: ContainerEngine): Promise<void> {
     this.unusedIsolation.delete(projectKey(project));
     const entries = this.entriesForProject(project);
     const runtime = runtimeOverride ?? entries[0]?.runtime ?? await resolveContainerEngineAsync();
     await this.replaceProjectEnvironment(project, runtime);
     if (!runtime) return;
-    await this.removeProjectDataVolume(project, runtime);
   }
 
-  /** Stop a project's environment but keep its container and data volume for later reuse. */
+  /** Stop a project's environment but keep its container for later reuse. */
   async stopProject(project: string, runtimeOverride?: ContainerEngine): Promise<void> {
     const key = projectKey(project);
     if (this.unusedIsolation.delete(key) && !this.entries.has(key)) return;
@@ -758,75 +698,6 @@ export class ProjectContainerPool {
       if ((stopped.code !== 0 && !isNotRunning(stopped.stderr)) || stopped.timedOut)
         throw new RunnerUnavailableError("container", "无法停止空闲的项目环境：" + (stopped.timedOut ? "容器引擎超时" : stopped.stderr));
     }
-  }
-
-  private async removeProjectDataVolume(project: string, runtime: ContainerEngine): Promise<void> {
-    const name = projectExtensionDataVolumeName(project);
-    if (!await this.verifyProjectDataVolume(project, runtime)) return;
-    const removed = await this.run(runtime, ["volume", "rm", name], 15000);
-    if (removed.timedOut || (removed.code !== 0 && !isMissingContainerResource(removed.stderr)))
-      throw new RunnerUnavailableError("container", "无法删除项目扩展运行缓存：" + (removed.timedOut ? "容器引擎超时" : removed.stderr));
-  }
-
-  private async verifyProjectDataVolume(project: string, runtime: ContainerEngine): Promise<boolean> {
-    const name = projectExtensionDataVolumeName(project);
-    const inspected = await this.run(runtime, ["volume", "inspect", "--format",
-      '{{index .Labels "com.pinory.installation"}} {{index .Labels "com.pinory.project"}}', name], projectContainerInspectTimeout(runtime));
-    if (inspected.timedOut || inspected.code !== 0) {
-      if (!inspected.timedOut && isMissingContainerResource(inspected.stderr)) return false;
-      throw new RunnerUnavailableError("container", "无法检查项目扩展数据卷：" +
-        (inspected.timedOut ? "容器引擎超时" : inspected.stderr.trim() || `退出状态 ${inspected.code}`));
-    }
-    const labels = projectExtensionDataLabels(project);
-    if (inspected.stdout?.trim() !== `${labels.installation} ${labels.project}`)
-      throw new RunnerUnavailableError("container", "项目扩展数据卷身份不匹配");
-    return true;
-  }
-
-  /** Selective teardown uses only an existing owned volume. It never starts
-   * an ordinary project container or runs any extension-provided code. */
-  async measureExtensionDependencies(project: string, image: string | undefined, runtimeOverride?: ContainerEngine): Promise<Map<string, number>> {
-    const runtime = runtimeOverride ?? this.entriesForProject(project)[0]?.runtime ?? await resolveContainerEngineAsync();
-    if (!runtime) throw new Error("无法确认隔离依赖卷");
-    const result = new Map<string, number>();
-    if (!await this.verifyProjectDataVolume(project, runtime)) return result;
-    if (!image) throw new Error("尚未配置隔离镜像");
-    // Output only slot identities and logical file lengths, never user filenames. One
-    // read-only helper for the volume, with hard links counted once across slots.
-    const script = `set -eo pipefail; export LC_ALL=C
-      for p in /dependencies/*; do
-        id=\${p##*/}; [[ $id =~ ^[a-f0-9]{32}$ ]] || continue
-        [[ ! -L $p && ! -L $p/dependencies ]] || exit 65
-        [[ -d $p/dependencies ]] || continue
-        find "$p/dependencies" -xdev -type f -printf "$id %D:%i %n %s\\n" || exit 66
-      done | awk '$3==1 || !seen[$2]++ {sum[$1]+=$4} END {for(i in sum) printf "%s %.0f\\n",i,sum[i]}'`;
-    const measured = await this.run(runtime, ["run", "--rm", "--pull=never", "--network=none", "--read-only", "--user", "0:0",
-      "--cap-drop=ALL", "--cap-add=DAC_READ_SEARCH", "--security-opt=no-new-privileges", "--mount",
-      `type=volume,source=${projectExtensionDataVolumeName(project)},target=/dependencies,readonly,volume-nocopy`,
-      "--entrypoint", "/bin/bash", image, "-c", script], 120000);
-    if (measured.timedOut || measured.code !== 0) throw new Error("无法统计隔离依赖卷");
-    for (const line of measured.stdout?.trim().split("\n").filter(Boolean) ?? []) {
-      const match = /^([a-f0-9]{32}) (\d+)$/.exec(line.trim());
-      if (!match || !Number.isSafeInteger(Number(match[2]))) throw new Error("隔离依赖统计无效");
-      result.set(match[1]!, Number(match[2]));
-    }
-    return result;
-  }
-  async removeExtensionDependencies(project: string, id: string, kind: string, image: string,
-    runtimeOverride?: ContainerEngine): Promise<"unavailable" | "removed" | "absent"> {
-    const runtime = runtimeOverride ?? this.entriesForProject(project)[0]?.runtime ?? await resolveContainerEngineAsync();
-    if (!runtime) return "unavailable";
-    if (!await this.verifyProjectDataVolume(project, runtime)) return "absent";
-    const name = projectExtensionDataVolumeName(project);
-    const target = `/dependencies/${extensionDataStorageIdentity(id, kind)}`;
-    const cleanup = 'test ! -L "$1" && test ! -L "$1/dependencies" || exit 65; rm -rf --one-file-system -- "$1/dependencies"; rmdir --ignore-fail-on-non-empty -- "$1" 2>/dev/null || test ! -e "$1"';
-    const removed = await this.run(runtime, ["run", "--rm", "--pull=never", "--network=none", "--read-only", "--user", "0:0",
-      "--cap-drop=ALL", "--cap-add=DAC_OVERRIDE", "--security-opt=no-new-privileges", "--mount",
-      `type=volume,source=${name},target=/dependencies,volume-nocopy`, "--entrypoint", "/bin/sh", image,
-      "-ec", cleanup, "pinory-dependency-removal", target], 30000);
-    if (removed.code !== 0 || removed.timedOut)
-      throw new RunnerUnavailableError("container", "无法回收扩展的 Linux 依赖：" + (removed.timedOut ? "容器引擎超时" : removed.stderr));
-    return "removed";
   }
 
   /** Retire this process's active generation while retaining Docker resources. */

@@ -39,20 +39,17 @@ export function extractCompactionMarker(value: unknown): SessionCompactionMarker
   const record = value as Record<string, unknown>;
   if (record.type !== "compaction") return null;
   const id = readId(record) ?? createTemporaryId();
-  const tokensBefore = readNumber(record.tokensBefore);
-  const timestamp = readTimestamp(record.timestamp);
-  const action = record.fromHook === true ? "自动总结" : "总结";
-  const tokenText = tokensBefore === undefined ? "" : `，总结前约 ${formatTokenCount(tokensBefore)} tokens`;
-  const text = `已在这里${action}上下文${tokenText}。`;
   return {
     parentId: typeof record.parentId === "string" ? record.parentId : undefined,
-    message: {
-      id: `compaction-${id}`,
-      role: "system",
-      text,
-      blocks: [{ type: "text", text }],
-      time: timestamp ? formatTime(timestamp) : undefined
-    }
+    message: compactionMessage(id, record.tokensBefore, readTimestamp(record.timestamp))
+  };
+}
+
+export function compactionMessage(id: string, tokens: unknown, timestamp?: Date): UiMessage {
+  return {
+    id: id.startsWith("compaction-") ? id : `compaction-${id}`,
+    entryId: id, role: "system", text: "", timestamp: timestamp?.toISOString(),
+    compaction: { tokensBefore: typeof tokens === "number" && Number.isFinite(tokens) && tokens >= 0 ? tokens : undefined },
   };
 }
 
@@ -63,7 +60,9 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
   if (!role) return null;
   const mediaTask = parseMediaTaskSummary(record.details);
   const displayContent = Array.isArray(record.content) ? record.content.map(block => sessionImagePreview(block) ?? block) : record.content;
-  const blocks = projectUiMessageBlocks(contentToBlocks(displayContent), role);
+  const original = contentToBlocks(displayContent);
+  const blocks = projectUiMessageBlocks(original, role);
+  const truncated = role === "tool" && original.some(block => block.type === "text" && block.text.length > uiProjectionTextLimit);
   const content = projectUiMessageContent(normalizeMessageContent(displayContent), role);
   const rawStopReason = typeof record.stopReason === "string" ? record.stopReason : undefined;
   const rawErrorMessage = typeof record.errorMessage === "string" ? record.errorMessage : undefined;
@@ -75,8 +74,8 @@ function normalizeMessage(value: unknown, fallbackId: string): UiMessage | null 
     role,
     content,
     text: blocksToText(blocks),
+    ...(truncated && { originalToolChars: original.reduce((n, block) => n + (block.type === "text" ? block.text.length : 0), 0) }),
     blocks: blocks.length > 0 ? blocks : undefined,
-    time: timestamp ? formatTime(timestamp) : undefined,
     timestamp: timestamp?.toISOString(),
     provider: typeof record.provider === "string" ? record.provider : undefined,
     model: typeof record.model === "string"
@@ -131,7 +130,7 @@ function projectUiMessageContent(content: UiMessageContent | undefined, role: Ui
 
 function limitUiProjectionText(value: string): string {
   if (value.length <= uiProjectionTextLimit) return value;
-  return `${value.slice(0, uiProjectionTextLimit)}\n\n... UI 展示已截断，原始会话记录保留完整文本（共 ${value.length.toLocaleString()} 字符）。`;
+  return value.slice(0, uiProjectionTextLimit);
 }
 
 function contentToBlocks(content: unknown): UiMessageBlock[] {
@@ -302,7 +301,7 @@ function limitToolInputValueForUi(value: JsonValue): JsonValue {
 
 function limitToolInputStringForUi(value: string): string {
   if (value.length <= uiProjectionToolInputStringLimit) return value;
-  return `${value.slice(0, uiProjectionToolInputStringLimit)}... [UI 展示已截断，原始长度 ${value.length.toLocaleString()} 字符]`;
+  return `${value.slice(0, uiProjectionToolInputStringLimit)}… [${value.length}]`;
 }
 
 function readUsage(value: unknown): UiMessage["usage"] | undefined {
@@ -378,31 +377,4 @@ function readTimestamp(value: unknown): Date | undefined {
 
 function createTemporaryId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-export function formatTime(date: Date): string {
-  const now = new Date();
-  const isToday =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (isToday) {
-    return new Intl.DateTimeFormat("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit"
-    }).format(date);
-  }
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(date);
-}
-
-function formatTokenCount(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}m`;
-  if (tokens >= 10_000) return `${Math.round(tokens / 1000)}k`;
-  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}k`;
-  return String(tokens);
 }

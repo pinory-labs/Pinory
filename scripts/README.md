@@ -11,4 +11,4 @@
 - 测试入口是 `pnpm test`（`tests/run.mjs`）；验证、基准测量和测试夹具放在 `tests`，不混入此目录。
 - 发行包按目标平台收录 CLI、启动与停止所需脚本。
 
-`build-apps.mjs` 构建 App UI，`build-windows-job.mjs` 编译 Core 的 Windows 原生组件，`package-app.mjs` 打包单个 App。`pinory-cli.mjs` 提供本机和 SSH 远程运维，命令及退出码见[运维手册](../docs/public/cli.zh-CN.md)。
+`build-apps.mjs` 构建 App UI，`build-windows-job.mjs` 编译 Core 的 Windows 原生组件，`package-app.mjs` 打包单个 [App 或插件](../docs/public/apps.zh-CN.md)。`package-theme.mjs` 打包[工作区主题](../docs/public/workspace-themes.zh-CN.md)，`--examples` 同步三个可安装样例、JSON Schema 和开发源码包 `author-kit.zip`。主题作者 SDK 位于 `sdk/theme/`；修改它后重新生成并运行 `node scripts/check-docs.mjs` 校验接口声明、双语文档和源码包。App 和插件的运行合同仍由 `resources/extension-runtime/` 提供，并由对应文档说明其公开入口。`build-themes.mjs` 将每个内置主题的入口、样式、依赖和许可生成独立的 `main.js` 和 `main.css`，Vite 开发和构建时自动执行。`pinory-cli.mjs` 提供本机和 SSH 远程运维，命令及退出码见[运维手册](../docs/public/cli.zh-CN.md)。

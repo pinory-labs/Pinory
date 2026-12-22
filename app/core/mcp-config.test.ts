@@ -26,7 +26,8 @@ test("MCP caches require the current schema, protocol and authentication scope",
   const plan: McpServerPlan = { projectPath: root, pluginId: "cache-fixture-" + process.pid, pluginName: "Fixture", pluginPath: root,
     pluginVersion: "1", manifestFingerprint: "fixture", serverName: "http", toolPrefix: "fixture__",
     config: { transport: "streamable-http", url: "http://127.0.0.1:9/mcp" } };
-  const tools = [{ name: "fixture", inputSchema: { type: "object" } }];
+  const tools = [{ name: "fixture", inputSchema: { type: "object" } },
+    { name: "bad_cached", inputSchema: { type: "object", required: ["title"], additionalProperties: false } }];
   const configFingerprint = mcpServerPlanFingerprint(plan);
   const stored = join(cacheDir, "mcp-tools", `${configFingerprint.slice(0, 16)}.json`);
   mkdirSync(join(cacheDir, "mcp-tools"), { recursive: true });
@@ -34,7 +35,7 @@ test("MCP caches require the current schema, protocol and authentication scope",
     configFingerprint, schemaFingerprint: mcpServerSchemaFingerprint(plan),
     schemaHash: createHash("sha256").update(JSON.stringify(tools)).digest("hex"), tools }));
   try {
-    assert.deepEqual(readCachedMcpTools(plan), tools);
+    assert.deepEqual(readCachedMcpTools(plan), [tools[0]]);
     assert.notEqual(mcpServerPlanFingerprint({ ...plan, extensionKind: "app" }), mcpServerPlanFingerprint({ ...plan, extensionKind: "plugin" }));
     assert.equal(readCachedMcpTools({ ...plan, extensionKind: "app" }), undefined);
     assert.equal(readCachedMcpTools({ ...plan, projectPath: join(root, "other") }), undefined);
@@ -181,7 +182,6 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
           args: [serverFile],
           cwd: ".",
           connectionTimeoutMs: 5_000,
-          toolLoading: "deferred"
         }
       }
     }
@@ -213,6 +213,7 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
     writeManifest("0.22.0");
     writeFileSync(serverFile, `import {appendFileSync} from 'node:fs';appendFileSync(${JSON.stringify(starts)}, 'started;');\n` + mcpServerSource([
       { name: "browser_launch", description: "Launch a browser" },
+      { name: "bad_remote", description: "Invalid declaration", inputSchema: { type: "object", required: ["title"], additionalProperties: false } },
       { name: "workflow_replay", description: "Replay a workflow" }
     ]), "utf8");
 
@@ -233,6 +234,8 @@ test("new sessions refresh deferred MCP schemas after a globally enabled plugin 
         { query: upgradedPlan.toolPrefix.slice(0, -2), server: "Upgrade Test", limit: 6 }, undefined, undefined, {} as never);
       assert.match(JSON.stringify(result), /browser_launch/);
       assert.match(JSON.stringify(result), /workflow_replay/);
+      assert.doesNotMatch(JSON.stringify(result), /bad_remote/);
+      assert.equal(session.getToolDefinition(`${upgradedPlan.toolPrefix}bad_remote`), undefined);
       assert.deepEqual(readCachedMcpTools(upgradedPlan)?.map(tool => tool.name), ["browser_launch", "workflow_replay"]);
       const tool = session.getToolDefinition(`${upgradedPlan.toolPrefix}browser_launch`);
       assert.ok(tool);
@@ -347,10 +350,10 @@ export const handleMcp = request => handler.fetch(request);
 `;
 }
 
-function mcpServerSource(tools: Array<{ name: string; description: string }>): string {
+function mcpServerSource(tools: Array<{ name: string; description: string; inputSchema?: object }>): string {
   const serializedTools = JSON.stringify(tools.map((tool) => ({
     ...tool,
-    inputSchema: { type: "object", properties: {} }
+    inputSchema: tool.inputSchema ?? { type: "object", properties: {} }
   })));
   return `
 let buffer = "";

@@ -31,7 +31,8 @@ test("deny permissions and explicit policy grants remain distinguishable", () =>
   assert.equal(groups.length, 2);
   assert.equal(groups.find(group => group.kind === "app")!.permissions.length, 2);
   const policy = groups.find(group => group.kind === "principal")!;
-  assert.match(policy.label, /策略授权/);
+  assert.match(policy.label, /Policy grant/);
+  assert.match(groupPermissionGrants(policy.permissions[0].grants, "zh-CN")[0].label, /策略授权/);
   assert.equal(policy.permissions[0].grants[0].resourcePattern, "explicit-target");
 });
 

@@ -37,8 +37,6 @@ import { WorkspaceAppView as RawWorkspaceAppView } from './WorkspaceAppView';
 export const WorkspaceAppView=observer(RawWorkspaceAppView);
 import { ReviewPanel as RawReviewPanel } from './ReviewPanel';
 export const ReviewPanel=observer(RawReviewPanel);
-import { StandaloneBottomBar as RawStandaloneBottomBar } from './StandaloneBottomBar';
-export const StandaloneBottomBar=observer(RawStandaloneBottomBar);
 import { DialogFrame as RawDialogFrame } from './DialogFrame';
 export const DialogFrame=observer(RawDialogFrame);
 import { AppDetailsDialog as RawAppDetailsDialog } from './AppDetailsDialog';

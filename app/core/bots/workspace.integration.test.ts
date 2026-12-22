@@ -1,3 +1,4 @@
+import { dependencyStorage } from "../security/sandbox/dependency-storage.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -23,9 +24,13 @@ import { authorizeExecutionAsync } from "../execution-policy.ts";
 import { writeProjectRuntimeSettings } from "../project-settings.ts";
 import { extensionDataStorageIdentity } from "../security/sandbox/extension-data-storage.ts";
 import { runContainerCommand } from "../security/sandbox/container-command.ts";
-import { containerSourcePath, resolveContainerUser } from "../security/sandbox/docker.ts";
 
 after(() => projectContainers.close());
+
+function workspaceCall(name: string, args: Parameters<typeof fauxToolCall>[1]) {
+  return name.startsWith("mcp__") || ["fixture_report", "host_port_fixture", "memory"].includes(name)
+    ? fauxToolCall("pinory_call_tool", { name, arguments: args }) : fauxToolCall(name, args);
+}
 
 test("bundled memory and channels start a Bot chat and memory stays in its own conversation", {
   skip: !process.env.PINORY_TEST_SUPERVISOR_IMAGE && "Requires a test runner image",
@@ -79,8 +84,8 @@ test("bundled memory and channels start a Bot chat and memory stays in its own c
             if (action === "add") initialPrompt = context.systemPrompt;
             else assert.equal(context.systemPrompt, initialPrompt);
             if (expectsMemory) assert.match(JSON.stringify(context.messages), /cuttlefish blue/);
-            assert.ok(context.tools?.some(tool => tool.name === "memory"));
-            return fauxAssistantMessage(fauxToolCall("memory", { action, scope: "agent", ...(action === "add" ? { content: fact } : {}) }),
+            assert.ok(context.tools?.some(tool => tool.name === "pinory_call_tool"));
+            return fauxAssistantMessage(workspaceCall("memory", { action, scope: "agent", ...(action === "add" ? { content: fact } : {}) }),
               { stopReason: "toolUse" });
           }
           const last = context.messages.at(-1);
@@ -138,14 +143,15 @@ test("a bundled App uses its prepared Linux dependencies beneath the read-only t
       workspace: () => IsolatedBotWorkspace.open({ assets, signal, assertSource() {}, attachments: [], references: [],
         tasks: { async manage(input) { assert.deepEqual(input, { action: "list" }); calls++; return { fixture: "caller schedule" }; } } }),
       complete: async context => {
-        const call = (name: string, args: Record<string, string>) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+        const call = (name: string, args: Record<string, string>) => fauxAssistantMessage(workspaceCall(name, args), { stopReason: "toolUse" });
         if (checked++ === 0) {
           assert.ok(!context.tools?.some(tool => tool.name === read));
           assert.equal(calls, 0);
           return call("pinory_search_tools", { query: "tasks.read", server: "mcp__app__pinory_tasks__main" });
         }
         if (checked === 2) {
-          assert.ok(context.tools?.some(tool => tool.name === read), JSON.stringify(context.messages.at(-1)));
+          assert.ok(!context.tools?.some(tool => tool.name === read));
+          assert.match(JSON.stringify(context.messages.at(-1)), new RegExp(read));
           return call(read, {});
         }
         assert.match(JSON.stringify(context.messages.at(-1)), /caller schedule/);
@@ -185,7 +191,7 @@ test("Bot reuses the source project's prepared Linux Node modules only when the 
       writeFile(join(plugin, "package-lock.json"), JSON.stringify(lock)),
       writeFile(join(plugin, "plugin.json"), JSON.stringify({ id: "dependency-proof",
         mcp: { servers: { sample: { transport: "streamable-http", protocolVersion: "2026-07-28",
-          entry: "./server.mjs", handler: "serve", toolLoading: "deferred" } } } })),
+          entry: "./server.mjs", handler: "serve" } } } })),
       writeFile(join(plugin, "vendor", "package.json"), JSON.stringify({ name: "pinory-local-proof", version: "1.0.0", main: "index.cjs" })),
       writeFile(join(plugin, "vendor", "index.cjs"), "module.exports = 'ready-linux-dependency';"),
       writeFile(join(plugin, "server.mjs"), `
@@ -224,6 +230,10 @@ test("Bot reuses the source project's prepared Linux Node modules only when the 
             const result = context.messages.at(-1);
             assert.equal(result?.role, "toolResult");
             assert.equal(result.isError, false, JSON.stringify(result));
+            const views = await runContainerCommand(engine, ["exec", "--user", "0:0", botContainer, "find",
+              "/tmp/pinory-bot-views", "-name", "node-*", "-mindepth", "2", "-not", "-empty"], 10_000);
+            assert.equal(views.code, 0, views.stderr);
+            assert.equal(views.stdout?.trim(), "", "file tools must not activate selected package dependencies");
             return fauxAssistantMessage("File tools work before dependency installation");
           }
           if (action === "use discovery") return fauxAssistantMessage(fauxToolCall("pinory_search_tools",
@@ -236,7 +246,7 @@ test("Bot reuses the source project's prepared Linux Node modules only when the 
             return fauxAssistantMessage("Stale dependency rejected");
           }
           assert.equal(last.isError, false, JSON.stringify(last));
-          if (action === "invoke") return fauxAssistantMessage(fauxToolCall("mcp__plugin__dependency_proof__sample__read", {}), { stopReason: "toolUse" });
+          if (action === "invoke") return fauxAssistantMessage(workspaceCall("mcp__plugin__dependency_proof__sample__read", {}), { stopReason: "toolUse" });
           assert.match(JSON.stringify(last), /ready-linux-dependency-isolated/);
           return fauxAssistantMessage("Offline dependency verified");
         },
@@ -259,22 +269,16 @@ test("Bot reuses the source project's prepared Linux Node modules only when the 
       authorization });
     const mount = assets.sourceMounts.find(item => item.botNodeDependency)!;
     assert.equal(prepared.preparedDependencyModulesRoot, mount.source);
-    const source = containerSourcePath(mount.source, directory);
-    const receipt = await runContainerCommand(engine, ["exec", "--user", resolveContainerUser({}, directory), projectContainerName(directory),
-      "/bin/cat", source.slice(0, -"/package/node_modules".length) + "/.ready"], 10_000);
-    assert.equal(receipt.code, 0, receipt.stderr);
-    const readiness = JSON.parse(receipt.stdout!);
-    assert.deepEqual(mount.botNodeDependency!.locks, [{ name: "package-lock.json", hash: readiness.lockHash }]);
-    assert.equal(readiness.runtime.executable, mount.botNodeDependency!.runtime);
-    assert.equal(readiness.runtime.version, mount.botNodeDependency!.version);
-    const taskSource = `${privateVolumeChild}${source.slice(source.indexOf("/dependencies/"))}`;
-    const outer = await runContainerCommand(engine, ["exec", "--user", "0:0", projectContainerName(botContainerRoot(directory)),
-      readiness.runtime.executable, "-e",
-      "const f=require('node:fs'); const p=process.argv[1]; console.log(f.realpathSync(p)); console.log(f.readdirSync(p)); console.log(f.readlinkSync(p+'/pinory-local-proof')); console.log(f.readFileSync(p+'/../../.ready','utf8'))",
-      taskSource], 10_000);
-    assert.equal(outer.code, 0, outer.stderr);
-    assert.match(outer.stdout!, /pinory-local-proof/);
+    const storage = dependencyStorage(directory, "container");
+    if (storage.images) {
+      const store = storage.extension("dependency-proof", "plugin");
+      assert.equal((await readFile(join(store.path, "linux.squashfs"))).subarray(0, 4).toString(), "hsqs");
+    }
+    await run("files");
     assert.equal((await run("package")).text, "Offline dependency verified");
+    const views = await runContainerCommand(engine, ["exec", "--user", "0:0", botContainer, "ls", "-A", "/tmp/pinory-bot-views"], 10_000);
+    assert.equal(views.code, 0, views.stderr);
+    assert.equal(views.stdout?.trim(), "", "published views must go away when the task ends");
     assert.equal(await containerId(botContainer), originalBotContainer, "the same Bot container sees dependencies installed after creation");
     await writeFile(join(plugin, "package-lock.json"), JSON.stringify(lock, null, 2));
     assert.equal((await run("package", await resolveBotLoadout(directory, agent), true)).text, "Stale dependency rejected");
@@ -352,7 +356,7 @@ test("The actual Browser App can render Bot files with a fresh profile inside th
           return fauxAssistantMessage("Preview verified");
         }
         const [name, args] = tools[step++]!;
-        return fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+        return fauxAssistantMessage(workspaceCall(name, args), { stopReason: "toolUse" });
       },
     });
     assert.equal(result.text, "Preview verified");
@@ -473,20 +477,20 @@ test("A package's standard MCP process runs in the Bot workspace without inherit
         attachments: [{ name: "report.txt", content: Buffer.from("authorized input") }], references: [],
         authorizeCommand: async () => {} }),
       complete: async context => {
-        const call = (name: string, args: Record<string, string> = {}) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+        const call = (name: string, args: Record<string, string> = {}) => fauxAssistantMessage(workspaceCall(name, args), { stopReason: "toolUse" });
         switch (step++) {
           case 0:
             assert.ok(!context.tools?.some(item => item.name === tool), "unused MCP extensions should remain dormant");
             assert.doesNotMatch(context.systemPrompt ?? "", /pinory-fixture-missing-dependency|\/broken\.mjs/);
             return call("pinory_search_tools", { query: "create", server: "mcp__plugin__stdio_report__report" });
           case 1:
-            assert.ok(context.tools?.some(item => item.name === tool), JSON.stringify(context.messages.at(-1)));
+            assert.match(JSON.stringify(context.messages.at(-1)), new RegExp(tool));
             return call(tool);
           case 2:
             assert.match(JSON.stringify(context.messages.at(-1)), /Report saved/);
             return call("pinory_search_tools", { query: "verify", server: "mcp__plugin__stdio_report__command" });
           case 3:
-            assert.ok(context.tools?.some(item => item.name === commandTool), JSON.stringify(context.messages.at(-1)));
+            assert.match(JSON.stringify(context.messages.at(-1)), new RegExp(commandTool));
             return call(commandTool);
           case 4:
             assert.match(JSON.stringify(context.messages.at(-1)), /Command verified/);
@@ -670,9 +674,9 @@ test("a generic extension retains its private Bot data across turns through the 
           authorizeCommand: async () => {} }),
         complete: async context => {
           if (step++ === 0) {
-            assert.ok(context.tools?.some(tool => tool.name === "host_port_fixture"), JSON.stringify(context.tools));
+            assert.ok(context.tools?.some(tool => tool.name === "pinory_call_tool"), JSON.stringify(context.tools));
             assert.doesNotMatch(JSON.stringify(context), /count\.txt|runtime-data/);
-            return fauxAssistantMessage(fauxToolCall("host_port_fixture", { expect }), { stopReason: "toolUse" });
+            return fauxAssistantMessage(workspaceCall("host_port_fixture", { expect }), { stopReason: "toolUse" });
           }
           const last = context.messages.at(-1);
           assert.ok(last?.role === "toolResult" && !last.isError, JSON.stringify(last));
@@ -716,7 +720,7 @@ test("The actual Files App uses the same model tools in a Bot and never enters t
     assert.ok(loadout.extensions.some(extension => extension.package?.id === "pinory-files"));
     const prefix = "mcp__app__pinory_files__main__files_";
     const call = (name: string, args: Record<string, string>) =>
-      fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+      fauxAssistantMessage(workspaceCall(name, args), { stopReason: "toolUse" });
     let step = 0;
     const result = await executeBotAgent({ name: "Report", description: "", instructions: "",
       model: { provider: model.provider, id: model.id, connectionHash: "test" } }, { text: "Update report" }, signal, {
@@ -732,7 +736,7 @@ test("The actual Files App uses the same model tools in a Bot and never enters t
             assert.ok(!context.tools?.some(tool => tool.name === prefix + "read"));
             return call("pinory_search_tools", { query: "files_read files_write files_create files_delete", server: "mcp__app__pinory_files__main" });
           case 1:
-            assert.ok(context.tools?.some(tool => tool.name === prefix + "read"), text);
+            assert.match(text, new RegExp(prefix + "read"));
             assert.ok(!context.tools?.some(tool => /starbreaker|files_polish/.test(tool.name)));
             return call(prefix + "read", { path: "/workspace/reference/rules.txt" });
           case 2:
@@ -808,7 +812,7 @@ test("Bot uses native tools and package code to revise its own files without mod
     }),
   });
   const call = (name: string, args: Record<string, string> = {}) =>
-    fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
+    fauxAssistantMessage(workspaceCall(name, args), { stopReason: "toolUse" });
   function toolText(context: Parameters<BotAgentExecution["complete"]>[0]) {
     const last = context.messages.at(-1);
     assert.ok(last?.role === "toolResult" && !last.isError, JSON.stringify(last));
@@ -820,7 +824,7 @@ test("Bot uses native tools and package code to revise its own files without mod
     const first = await executeBotAgent(version, { text: "Generate and edit the report" }, signal, execution(signal, async context => {
       switch (step++) {
         case 0:
-          assert.ok(context.tools?.some(({ name }) => name === "fixture_report"));
+          assert.ok(context.tools?.some(({ name }) => name === "pinory_call_tool"));
           return call("fixture_report");
         case 1:
           assert.match(toolText(context), /Draft created/);

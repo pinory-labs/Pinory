@@ -17,8 +17,6 @@ import { BotOutputActions } from "./BotOutputActions.tsx";
 import { CopyMessage, DeliveredMessageText } from "./MessageContent";
 import { useBotScheduledMessages } from "./useBotScheduledMessages.ts";
 import { botApi, botApiUrl, botTargetPath } from "../app/bot-client.ts";
-import type { WorkspaceViews } from "../../../resources/extension-runtime/workspace-theme-views";
-import { WorkspaceThemeView, type ThemeViewRecord } from "./WorkspaceThemeView";
 import { WorkspaceComposerLayout } from "./WorkspaceComposerLayout";
 import { useInterfaceLanguage } from "../app/interface-language";
 import { useUiText } from "../app/interface-messages";
@@ -27,7 +25,7 @@ import "./private-bots.css";
 function MessageTime({ value }: { value: number }) {
   const locale = useInterfaceLanguage();
   const date = new Date(value);
-  return <time dateTime={date.toISOString()} title={date.toLocaleString(locale)}>{formatEventTime(value)}</time>;
+  return <time dateTime={date.toISOString()} title={date.toLocaleString(locale)}>{formatEventTime(value, locale)}</time>;
 }
 
 function BotWorkNotice({ expiresAt, href }: { expiresAt: number; href: string }) {
@@ -118,7 +116,6 @@ const timeline = (runs: BotRunView[], pushes: BotPushMessage[]) => {
 };
 
 type BotConversationProps = {
-  views?: WorkspaceViews;
   ref?: Ref<BotComposerHandle>; projectId: string; userId?: string; bot: BotCard; close: () => void; onAccept: () => void; hosted?: boolean; visible: boolean; drawer: boolean;
   hostingStatus?: BotHostingStatus;
   conversationId?: string; focusDraft?: boolean; onSent: () => void; onSaveProfile: (patch: BotProfilePatch) => Promise<BotCard>;
@@ -131,7 +128,7 @@ type BotConversationProps = {
 /** Bot settings belong to the Bot; only the message surface switches per conversation. */
 export function BotConversation(props: BotConversationProps) {
   const text = useUiText();
-  if (props.bot.sourceDetached) return <section className="bot-work-notice" role="status">
+  if (props.bot.sourceDetached) return <section className="bot-work-notice" data-conversation-part="conversation-tools" role="status">
     <strong>{props.bot.name} · {text("botRetiredLabel")}</strong>
     <p>{text("botDetachedHint")}</p>
     <button type="button" onClick={props.close}>{text("close")}</button>
@@ -176,7 +173,7 @@ function ConnectedBotConversation(props: BotConversationProps) {
 
 function BotChat({ ref, projectId, userId, bot, conversationId, focusDraft, close, onAccept, onSent, hosted, openSettings, openSourceSettings, maximum, refreshBot,
   allowance, suggested, reviseAllowance,
-  visible, drawer, sidebarTitle, toggleSidebar, appTabs, mobile, speechInputAvailable, configureVoice, views }: BotConversationProps & {
+  visible, drawer, sidebarTitle, toggleSidebar, appTabs, mobile, speechInputAvailable, configureVoice }: BotConversationProps & {
   openSettings: (section: BotSettingsSection) => void; openSourceSettings?: (tab: AgentSettingsTarget["tab"]) => void; maximum: string;
   allowance?: BotAllowance; suggested: number; reviseAllowance: () => void;
 }) {
@@ -226,20 +223,12 @@ function BotChat({ ref, projectId, userId, bot, conversationId, focusDraft, clos
     if (!canAttach || !files.length) return;
     void chat.uploadFiles(files).catch(failure => chat.setError(failure instanceof Error ? failure.message : text("attachmentUploadFailed")));
   };
-  const panel = views?.panels["bot-chat"];
   const canRecommend = hosted && !chat.external;
   const recommend = () => openSettings("invite");
   const settings = () => openSettings("profile");
-  const commands: ThemeViewRecord[] = panel ? [
-    ...(!appTabs && toggleSidebar ? [{ key: "directory", fields: { type: "directory", name: text("conversation"), label: sidebarTitle, icon: "directory" }, invoke: toggleSidebar }] : []),
-    ...(toggleSidebar ? [{ key: "back", fields: { type: "back", name: text("back"), label: text("backToAgent"), icon: "back" }, invoke: close }] : []),
-    ...(canRecommend ? [{ key: "recommend", fields: { type: "recommend", name: text("recommend"), label: text("recommendBot"), icon: "recommend" }, invoke: recommend }] : []),
-    { key: "settings", fields: { type: "settings", name: text("settings"), label: text("botSettings"), icon: "settings" }, invoke: settings },
-  ] : [];
-  const botType = chat.external ? "external" : "internal";
   const botTypeLabel = text(chat.external ? "externalBot" : "ownBot");
   const toolbar = <header className="chat-topbar bot-chat-topbar">
-      {!appTabs && toggleSidebar && <button type="button" className="topbar-icon-button" title={sidebarTitle} aria-label={sidebarTitle}
+      {!appTabs && toggleSidebar && <button type="button" className="topbar-icon-button chat-shell-navigation" title={sidebarTitle} aria-label={sidebarTitle}
         onClick={toggleSidebar}><PanelLeft size={16} /></button>}
       {toggleSidebar && <button type="button" className="topbar-icon-button" title={text("backToAgent")} aria-label={text("backToAgent")} onClick={close}><ArrowLeft size={16} /></button>}
       <div className="bot-chat-title"><Bot size={16} aria-hidden="true" /><strong>{bot.name}</strong><small>{botTypeLabel}</small></div>
@@ -250,7 +239,7 @@ function BotChat({ ref, projectId, userId, bot, conversationId, focusDraft, clos
       <button type="button" className="topbar-icon-button" title={text("botSettings")} aria-label={text("botSettings")}
         onClick={settings}><Settings2 size={16} /></button>
     </header>;
-  const history = <div className="message-list" ref={scroller} onScroll={event => {
+  const history = <div className="message-list" data-conversation-part="conversation-history" ref={scroller} onScroll={event => {
       const list = event.currentTarget;
       follow.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
     }}><div className="message-list-content">
@@ -334,7 +323,7 @@ function BotChat({ ref, projectId, userId, bot, conversationId, focusDraft, clos
           onOpenFile={() => openAttachmentPicker(fileInput.current)} disabled={!canAttach} />
         {chat.files.length > 0 && <small>{text("attachmentLimits", { count: chat.files.length, limit: maxBotFileCount, size: maxBotInputBytes / 1024 ** 2 })}</small>}
       </div></div>;
-  const composer = <div className="composer-shell">
+  const composer = <div className="composer-shell" data-conversation-part="conversation-composer">
       {chat.external && bot.state !== "live" && chat.accepted && <p className="bot-work-notice" role="status">
         {text(bot.unavailableReason === 'withdrawing' ? 'botWithdrawing' : bot.state === "retired" ? "botRetired" : bot.unavailableReason === "host-offline" ? "botOffline"
           : bot.unavailableReason === "author-paused" ? "botPaused" : bot.unavailableReason === "access-expired" ? "botAccessEnded" : "botCannotReceive")}
@@ -377,15 +366,12 @@ function BotChat({ ref, projectId, userId, bot, conversationId, focusDraft, clos
         {dragging && <div className="composer-drop-target" aria-hidden="true">
           <strong>{text("dropAttachment")}</strong><span>{text("attachmentDropHint")}</span>
         </div>}
-        <WorkspaceComposerLayout views={views} input={input} submit={submit} tools={tools}/>
+        <WorkspaceComposerLayout input={input} submit={submit} tools={tools}/>
       </form> : <button type="button" className="send-button" disabled={chat.sending} onClick={() => void chat.accept()}>{text("acceptBotInvitation")}</button>}
     </div>;
-  return <section aria-label={bot.name} className={`chat-panel bot-chat${appTabs ? " with-app-tabs" : ""}${drawer ? " app-chat-drawer" : ""}`}
-    data-themed-chat={Boolean(panel) || undefined} style={{ display: visible ? undefined : "none" }}>
-    {appTabs}
-    {views && panel ? <WorkspaceThemeView views={views} panel={panel} area="chat" model={{
-      current: { key: botType, fields: { name: bot.name, description: bot.description ?? "", type: botType, label: botTypeLabel, icon: "bot" } },
-      sources: { commands }, slots: { "chat-toolbar": toolbar, "chat-history": history, "chat-composer": composer },
-    }} /> : <>{toolbar}{history}{composer}</>}
+  return <section aria-label={bot.name} data-chat-hidden={!visible || undefined} className={`chat-panel bot-chat${appTabs ? " with-app-tabs" : ""}${drawer ? " app-chat-drawer" : ""}`}
+    style={{ display: visible ? undefined : "none" }}>
+    <div data-conversation-part="conversation-tools">{appTabs}{toolbar}</div>
+    {history}{composer}
   </section>;
 }

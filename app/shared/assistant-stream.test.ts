@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AssistantStreamAccumulator, projectAssistantUpdate } from "./assistant-stream.ts";
+import { AssistantStreamAccumulator, AssistantUpdateProjector } from "./assistant-stream.ts";
 
 test("wire deltas reconstruct thinking, text and completed tools without SDK snapshots", () => {
   const state = new AssistantStreamAccumulator();
@@ -15,7 +15,7 @@ test("wire deltas reconstruct thinking, text and completed tools without SDK sna
     { type: "thinking", thinking: "考虑完毕" }, { type: "text", text: "hello world" },
     { type: "toolCall", id: "tool-1", name: "read", arguments: { path: "one" } }
   ]);
-  const projected = projectAssistantUpdate({ type: "message_update", message,
+  const projected = new AssistantUpdateProjector().project({ type: "message_update", message,
     assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "!", partial: message } });
   assert.equal(projected.message, undefined);
   assert.equal((projected.assistantMessageEvent as any).partial, undefined);
@@ -26,7 +26,7 @@ test("wire deltas reconstruct thinking, text and completed tools without SDK sna
 
 test("tool argument deltas carry only the changed PiAgent block and replay reconstructs it", () => {
   const partial = { role: "assistant", content: [{ type: "toolCall", id: "tool-2", name: "search", arguments: { query: "weather" } }] };
-  const projected = projectAssistantUpdate({ type: "message_update", message: partial,
+  const projected = new AssistantUpdateProjector().project({ type: "message_update", message: partial,
     assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: "} ", partial } });
   const event = projected.assistantMessageEvent as Record<string, unknown>;
   assert.deepEqual(event.block, partial.content[0]);
@@ -35,6 +35,35 @@ test("tool argument deltas carry only the changed PiAgent block and replay recon
   replay.applyDelta({ type: "toolcall_start", contentIndex: 0, block: { type: "toolCall", id: "tool-2", name: "search", arguments: {} } });
   replay.applyDelta(event);
   assert.deepEqual((replay.snapshot().content as any[])[0], partial.content[0]);
+});
+
+test("nonempty starts are visible immediately and queued deltas never append already sent text", () => {
+  const thinking = { type: "thinking", thinking: "plan" };
+  const text = { type: "text", text: "seed + buffered" };
+  const partial = { role: "assistant", content: [
+    thinking, text,
+    { type: "thinking", thinking: "[Reasoning redacted]", redacted: true }
+  ] };
+  const projector = new AssistantUpdateProjector();
+  const replay = new AssistantStreamAccumulator();
+  function feed(type: string, contentIndex: number, delta?: string) {
+    const update = projector.project({ type: "message_update", assistantMessageEvent: { type, contentIndex, delta, partial } });
+    replay.applyDelta(update.assistantMessageEvent);
+  }
+  feed("thinking_start", 0);
+  feed("text_start", 1);
+  assert.deepEqual(replay.snapshot().content, [thinking, text]);
+  thinking.thinking += " ahead";
+  text.text += " + live";
+  feed("thinking_delta", 0, " ahead");
+  feed("text_delta", 1, " + buffered");
+  feed("text_delta", 1, " + live");
+  feed("thinking_start", 2);
+  assert.deepEqual(replay.snapshot().content, [
+    { type: "thinking", thinking: "plan ahead" },
+    { type: "text", text: "seed + buffered + live" },
+    { type: "thinking", thinking: "[Reasoning redacted]" }
+  ]);
 });
 
 test("apply keeps its full-snapshot behavior for boundary and compatibility callers", () => {

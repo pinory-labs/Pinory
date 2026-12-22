@@ -5,6 +5,7 @@ import "./composer-tool-strip.css";
 
 export type ComposerToolStripProps = {
   isStreaming: boolean;
+  isUploadingAttachments: boolean;
   isCompacting: boolean;
   compressOldToolResults: boolean;
   contextPruningTooltip: string;
@@ -36,6 +37,14 @@ export function ComposerAttachmentButtons({ onOpenImage, onOpenFile, disabled }:
     <button className="composer-icon-button" type="button" title={text("attachFile")} aria-label={text("attachFile")} disabled={disabled} onClick={onOpenFile}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6"></path></svg>
     </button>
+  </>;
+}
+
+export function ComposerQueueButtons(props: Pick<ComposerToolStripProps,"isUploadingAttachments"|"onSteer"|"onFollowUp">) {
+  const text = useUiText();
+  return <>
+    <button className="composer-tool-button" type="button" disabled={props.isUploadingAttachments} title={text("steerGeneration")} onClick={props.onSteer}>{text("steer")}</button>
+    <button className="composer-tool-button" type="button" disabled={props.isUploadingAttachments} title={text("queueFollowUp")} onClick={props.onFollowUp}>{text("followUp")}</button>
   </>;
 }
 
@@ -86,8 +95,7 @@ export function ComposerToolStrip(props: ComposerToolStripProps) {
     </button>}
     <div ref={viewport} className="tool-strip-viewport">
       <div ref={content} className="tool-strip-content">
-        {props.isStreaming && <button className="composer-tool-button" type="button" title={text("steerGeneration")} onClick={props.onSteer}>{text("steer")}</button>}
-        {props.isStreaming && <button className="composer-tool-button" type="button" title={text("queueFollowUp")} onClick={props.onFollowUp}>{text("followUp")}</button>}
+        {props.isStreaming && <ComposerQueueButtons {...props}/>}
         <ComposerAttachmentButtons onOpenImage={props.onOpenImage} onOpenFile={props.onOpenFile} />
         <button className="composer-tool-button composer-capability-button" type="button" title={text("selectSkillOrCapability")} onClick={event => props.onSelectCapability(event.currentTarget)}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z"></path><path d="M8 9h8M8 13h5"></path></svg>

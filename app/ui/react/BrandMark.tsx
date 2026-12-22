@@ -8,7 +8,7 @@ export function useBrandName() {
   const brand=useContext(ManagedBrandContext);
   if(brand)return {primary:brand.name,secondary:undefined,combined:brand.name};
   const primary = "Pinory";
-  const secondary = language.split("-")[0].toLowerCase() === "en" ? undefined : "元栖";
+  const secondary = language.split("-")[0].toLowerCase() === "zh" ? "元栖" : undefined;
   return { primary, secondary, combined: secondary ? `${primary}｜${secondary}` : primary };
 }
 

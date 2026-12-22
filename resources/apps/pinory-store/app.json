@@ -10,7 +10,7 @@
     "servers": {
       "main": {
         "transport": "streamable-http", "protocolVersion": "2026-07-28",
-        "toolLoading": "deferred", "requestTimeoutMs": 330000,
+        "requestTimeoutMs": 330000,
         "adapter": {
           "api": "tools",
           "tools": [

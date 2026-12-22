@@ -1,11 +1,13 @@
 import { lstatSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { extensionDataSegments } from "../../resources/extension-runtime/extension-data.ts";
-import { workspaceThemeId } from "../../resources/extension-runtime/workspace-theme.ts";
+import { themeWebPath, workspaceThemeId } from "../../resources/extension-runtime/workspace-theme.ts";
+import { themeLocaleTag } from "../../resources/extension-runtime/workspace-theme-text.ts";
 import type { StorageCategory, StoragePackageIdentity } from "../shared/project-storage-usage.ts";
 import { promptFileNames } from "../shared/prompt-settings.ts";
 import { isResultArea, resultFileLifetime } from "./project-temp-layout.ts";
 import { fileAssociationsFileName } from "../shared/file-associations.ts";
+import { interfaceLocaleFile, isInterfaceLocaleTag } from "../shared/interface-locales.ts";
 
 /** The unit of ownership is the package, including all App instances within it. */
 export function packageDataSegment(kind: unknown, id: unknown): string | undefined {
@@ -43,17 +45,40 @@ export function projectPiCategory(parts: readonly string[], entry: Entry = "eith
   if (!root) return dir(0) ? "other" : "unrecognized";
   if (rootFiles.has(atomic(root)) && file(1)) return "other";
   if (!dir(1)) return "unrecognized";
+  if (root === "locales" && (!child || isInterfaceLocaleTag(child) && dir(2) &&
+    (!leaf || file(3) && interfaceLocaleFile.test(atomic(leaf))))) return "other";
   if (packageDirs.has(root)) {
     if (!child) return "programs";
     if (child.startsWith(".")) return /^\..+\.(?:stage|backup)-[a-f0-9-]{36}(?:\.\w+)?$/.test(child) ? "other" : "unrecognized";
-    if (root === "themes") return file(2) && child.endsWith(".json") ? "programs" : "unrecognized";
+    if (root === "themes") {
+      if (!workspaceThemeId.test(child)) return "unrecognized";
+      if (parts.length === 2) return dir(2) ? "programs" : "unrecognized";
+      if (parts.length === 3 && leaf === "theme.json") return file(3) ? "programs" : "unrecognized";
+      if (leaf !== "locales" && file(parts.length) && themeWebPath.test(parts.slice(2).join("/"))) return "programs";
+      if (leaf !== "locales" && parts.length <= 5 && dir(parts.length) &&
+          parts.slice(2).every(part => /^[a-z][a-z0-9_-]*$/.test(part) && part !== "node_modules")) return "programs";
+      if (parts.length === 3 && ["assets", "styles", "locales"].includes(leaf ?? "")) return dir(3) ? "programs" : "unrecognized";
+      if (leaf === "locales" && file(4) && themeLocaleTag(`locales/${name}`)) return "programs";
+      if (parts.length >= 4) {
+        const assetPath = parts.slice(2).join("/");
+        const image = /^assets\/(?:[a-z0-9]+(?:[-_][a-z0-9]+)*\/)*[a-z0-9]+(?:[-_][a-z0-9]+)*\.png$/.test(assetPath);
+        const style = /^styles\/[a-z0-9]+(?:[-_][a-z0-9]+)*\.css$/.test(assetPath);
+        const imageDirectory = assetPath === "assets" ||
+          /^assets\/(?:[a-z0-9]+(?:[-_][a-z0-9]+)*\/?)+$/.test(assetPath) && !assetPath.endsWith(".png");
+        const styleDirectory = assetPath === "styles";
+        return (image || style) && file(parts.length) || (imageDirectory || styleDirectory) && dir(parts.length)
+          ? "programs" : "unrecognized";
+      }
+      return "unrecognized";
+    }
     return dir(2) || file(2) && (root === "extensions" && /\.(js|ts)$/.test(child) || root === "skills" && /\.md$/i.test(child)) ? "programs" : "unrecognized";
   }
   if (root === "dependencies") return !child || (child === ".cache" || /^[a-f0-9]{32}$/.test(child)) && dir(2) ? "programs" : "unrecognized";
   if (root === "data") {
     if (!child) return "extensionData";
     const owner = packageDataIdentity(child);
-    return owner && dir(2) && (owner.kind !== "theme" || !leaf || file(3) && atomic(leaf) === "state.json") ? "extensionData" : "unrecognized";
+    return owner && dir(2) && (owner.kind !== "theme" || !leaf ||
+      file(3) && ["state.json", "preferences.json"].includes(atomic(leaf))) ? "extensionData" : "unrecognized";
   }
   if (root === "agents") {
     if (!child) return "agents";

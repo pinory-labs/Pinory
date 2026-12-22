@@ -162,6 +162,13 @@ test('default chat selection preserves other settings and follows a supplier ren
   const provider = readModelsConfig().providers[0]!;
   saveProviderConfig({ ...provider, name: 'renamed', originalName: provider.name });
   assert.deepEqual(readModelsConfig().defaultChatModel, { provider: 'renamed', modelId: 'catalog-model' });
+  assert.equal(readModelsConfig().providers.find(item => item.name === 'renamed')?.apiKey, 'key-a',
+    'renaming a provider without changing its endpoint must keep its connection credentials');
+  const renamed = readModelsConfig().providers.find(item => item.name === 'renamed')!;
+  saveProviderConfig({ ...renamed, name: 'renamed-again', originalName: renamed.name, apiKey: '' });
+  assert.deepEqual(readModelsConfig().defaultChatModel, { provider: 'renamed-again', modelId: 'catalog-model' });
+  assert.equal(readModelsConfig().providers.find(item => item.name === 'renamed-again')?.apiKey, 'key-a',
+    'an omitted credential on the same endpoint does not revoke the existing connection');
   saveDefaultChatModel('', '');
   assert.equal(readModelsConfig().defaultChatModel, null);
   assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).theme, 'dark');

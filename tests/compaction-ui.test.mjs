@@ -25,12 +25,12 @@ test('old compaction completion cannot refresh or clear a newly selected session
   state.resolve({}); await running;
   assert.deepEqual(state.refreshed, []);
   assert.equal(state.refs.conversation.isCompacting, true);
-  assert.ok(!state.statuses.includes('已总结'));
+  assert.ok(!state.statuses.includes('contextSummarized'));
 });
 test('cancellation is not overwritten by the original request rejection', async () => {
   const state = setup(); const running = state.compactSession();
   await state.abortCompaction(); state.reject(new Error('Compaction cancelled')); await running;
-  assert.equal(state.statuses.at(-1), '已停止总结');
+  assert.equal(state.statuses.at(-1), 'summaryStopped');
   assert.deepEqual(state.errors, []);
   assert.equal(state.refs.conversation.isCompacting, false);
 });

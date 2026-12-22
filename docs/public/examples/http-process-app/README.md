@@ -6,7 +6,9 @@ This example uses a Python standard-library HTTP backend, an optional compiled G
 
 ## Run the Python version
 
-From the Pinory repository run `node docs/public/examples/http-process-app/build.mjs`. Install `app.json`, `ui.html`, the generated `client.mjs` and `backend.py` under the project's `.pi/apps/http-process-example/`, or package them with `node scripts/package-app.mjs docs/public/examples/http-process-app <new-output-directory> --skip-ui-build`. The release cannot rely on imports into the Pinory checkout. The build tool is not a runtime dependency.
+1. In the downloaded example directory (the one containing `package.json`), run `npm ci` and `npm run build`. It builds `client.mjs` without a Pinory checkout.
+2. Run `npm run stage` to create a clean `dist/` package containing only the app manifest, page, built client, Python backend, icon and language catalogs. Do not include `node_modules`, build tools or the Go source.
+3. Put `dist/` inside the target project, then use [preview and install](../../extension-contract.md#build-install-and-verify) on that directory. The first business request uses Pinory's managed Python 3.12; the example needs only the standard library.
 
 Enable the app and select **Calculate**. The page calls `business/calculate` directly over HTTP. The Agent's MCP `calculate` tool calls the same endpoint with schema-checked parameters. `/host` demonstrates how a business request uses its bound identity to query Host API. `/state`, `/stream` and `/crash` are diagnostic routes for reuse, streaming and recovery; omit those from production packages.
 
@@ -16,10 +18,10 @@ Enable background operation for `projectServices.refresh.api: "business"`. The h
 
 ## Use a native binary
 
-Build Go for the real target, for example `go build -o bin/backend-win32-x64.exe backend.go` for Windows x64. Set `serverApis.business.process` to the packaged executable:
+Build Go for the real target, for example `go build -o bin/backend-win32-x64.exe backend.go` for Windows x64. Run `npm run stage -- dist-native --native`; staging writes a separate `dist-native/`, switches the manifest to the platform-specific executable and copies `bin/` instead of `backend.py`. The process entry is:
 
 ```json
 { "entry": "./bin/backend-{platform}-{arch}{exe}" }
 ```
 
-Remove the Python `command` and `environment` when publishing the native variant. Renaming a binary does not change its architecture or OS. End users do not need Go. Other languages can implement the same readiness and HTTP contract. See [backends](../../extension-backends.md).
+Replace `backend.py` with the `bin/` directory in the staged package, and remove the Python `command` and `environment` as shown above. Include binaries for each advertised target. Renaming a binary does not change its architecture or OS. End users do not need Go. Other languages can implement the same readiness and HTTP contract. See [backends](../../extension-backends.md).

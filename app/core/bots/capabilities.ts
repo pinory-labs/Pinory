@@ -153,8 +153,8 @@ export async function resolveBotLoadout(project: string, agent: ProjectAgent,
       };
       if (declaredServers.length && direct) throw new Error("MCP 服务必须随完整扩展包安装");
       const servers = declaredServers.map(([name, config]): BotPackageMcp => {
-        const { handler, tools, toolLoading, connectionTimeoutMs, requestTimeoutMs, toolTimeouts } = config;
-        const metadata = { name, tools, toolLoading, connectionTimeoutMs, requestTimeoutMs, toolTimeouts };
+        const { handler, tools, connectionTimeoutMs, requestTimeoutMs, toolTimeouts } = config;
+        const metadata = { name, tools, connectionTimeoutMs, requestTimeoutMs, toolTimeouts };
         const stdio = packagedNodeEntry(config);
         if (config.transport === "stdio") {
           const plan = stdio ? { transport: "stdio" as const, entry: includeServerFile(stdio),

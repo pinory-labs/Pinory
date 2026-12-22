@@ -1,6 +1,6 @@
 {
   "language": "en",
-  "sourceVersion": "1",
+  "sourceVersion": "2",
   "display": {
     "description": "Index and search documents in the project Knowledge folder and its subfolders.",
     "settings": {
@@ -63,5 +63,17 @@
       }
     }
   },
-  "messages": {}
+  "messages": {
+    "documents": "Documents",
+    "chunks": "Chunks",
+    "unindexed": "Not indexed",
+    "indexed": "Indexed",
+    "localHash": "Local hash",
+    "embedding": "Embedding model",
+    "noneSelected": "None selected",
+    "noSetup": "No setup required",
+    "refresh": "Refresh status",
+    "update": "Update index",
+    "rebuild": "Rebuild index"
+  }
 }

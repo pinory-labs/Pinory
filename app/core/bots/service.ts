@@ -41,6 +41,7 @@ import { assertBotSourceProject, BotRunFailure, BotServiceError } from "./failur
 import { hostedBotConfiguration } from "./configuration.ts";
 import { BotInvocationTransport, botCallerId } from "./invocation.ts";
 import { HostIntegrationError, hostConnection } from "../platform/hosts.ts";
+import { BotPoolRetirement } from "./pool-retirement.ts";
 import { BotMaintenance } from "./maintenance.ts";
 import {
   botVersionExtensionSelection,
@@ -273,12 +274,17 @@ class BotRunService {
   private readonly privateSessions = new Map<string, string>();
   private timer?: ReturnType<typeof setTimeout>;
   private tickRunning = false;
+  private readonly pools = new BotPoolRetirement(() => controlPlane().database.sql);
   private readonly maintenance = new BotMaintenance(
     controlDatabaseFile,
     options.retentionMs,
   );
   private stopped = false;
-  onSourceProjectRemoved() { if (!this.stopped) this.maintenance.onFilesRetired(); }
+  onSourceProjectRemoved() {
+    if (this.stopped) return;
+    this.maintenance.onFilesRetired();
+    void this.pools.request();
+  }
   private get repo() {
     return new BotRepository(controlPlane().database,
       () => this.maintenance.onStoragePressure(), this.notifyRunChanged,
@@ -385,7 +391,7 @@ class BotRunService {
     const removed = repo.removePrivate(bot);
     this.abortRuns(removed);
     for (const id of removed) this.notifyRunChanged(id);
-    this.maintenance.onFilesRetired();
+    this.onSourceProjectRemoved();
     return { archived: false };
   }
   async deleteConversation(project: string, id: string, conversation: string) {
@@ -769,6 +775,7 @@ class BotRunService {
 
   start() {
     if (this.timer || this.stopped) return;
+    void this.pools.request();
     this.tick();
   }
   capacityChanged() {
@@ -869,8 +876,11 @@ class BotRunService {
     const sessionId = this.privateSessions.get(run.id);
     this.privateSessions.delete(run.id);
     this.active.set(run.id, controller);
+    let releasePool: (() => void) | undefined;
     let sourceLease: ProjectTaskLease | undefined;
     void withRequestIdentity(undefined, async () => {
+      releasePool = await this.pools.acquire(run.bot.project_id);
+      signal.throwIfAborted();
       const sourceProject = findProject(run.bot.project_id);
       if (!sourceProject) throw new BotRunFailure("access");
       // A Bot has a separate container, but project removal must drain its
@@ -1054,6 +1064,7 @@ class BotRunService {
       })
       .finally(() => {
         sourceLease?.release();
+        releasePool?.();
         this.active.delete(run.id);
         this.tick();
         if (!this.stopped) this.maintenance.afterRun(() => repo.hasReleasedFiles());
@@ -1127,7 +1138,7 @@ class BotRunService {
     this.timer = undefined;
     this.privateSessions.clear();
     for (const controller of this.active.values()) controller.abort();
-    await this.scheduledTasks.stop();
+    await Promise.all([this.scheduledTasks.stop(), this.pools.stop()]);
   }
 }
 

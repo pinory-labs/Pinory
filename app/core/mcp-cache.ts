@@ -8,10 +8,11 @@ import { registerMcpRuntime, waitForMcpProcessExit } from "./mcp-runtime-registr
 import { collectSensitiveValues, redactMcpText } from "./mcp-security.ts";
 import type { McpServerPlan } from "./mcp-plan.ts";
 import { listMcpToolMetadata } from "./mcp-tool-definition.ts";
+import { ToolInputAdmission } from "./tool-input-admission.ts";
 import { pathKey } from "./path-utils.ts";
 import { createMcpAuthorizer } from "./mcp-authorization.ts";
 import { createMcpWorkerEnvironment } from "./mcp-worker-env.ts";
-import type { JsonValue, UiMcpToolConfig } from "./types.ts";
+import type { UiMcpToolConfig } from "./types.ts";
 
 type JsonObject = Record<string, unknown>;
 
@@ -317,8 +318,9 @@ export function mcpServerSchemaFingerprint(plan: McpServerPlan): string {
 function readValidatedCachedTools(value: unknown): UiMcpToolConfig[] | undefined {
   if (!isObject(value) || value.status !== "fresh" || !Array.isArray(value.tools)) return undefined;
   if (value.schemaHash !== hashJson(value.tools)) return undefined;
-  const tools = value.tools.filter(isMcpToolConfig);
-  return tools.length === value.tools.length ? tools : undefined;
+  // JSON.parse already guaranteed JSON values. Check the envelope before per-tool admission.
+  if (!value.tools.every((tool): tool is UiMcpToolConfig => isObject(tool) && typeof tool.name === "string")) return undefined;
+  return new ToolInputAdmission(`MCP cache: ${String(value.pluginId)}/${String(value.serverName)}`).filter(value.tools);
 }
 
 export function invalidateMcpToolCaches(filter: { projectPath?: string; pluginId?: string; pluginPath?: string; extensionKind?: "app" | "plugin" }): string[] {
@@ -355,9 +357,8 @@ function readLatestStaleMcpTools(plan: McpServerPlan): UiMcpToolConfig[] | undef
       if (parsed.pluginId !== plan.pluginId || parsed.serverName !== plan.serverName) continue;
       if (parsed.extensionKind !== plan.extensionKind) continue;
       if (typeof parsed.pluginPath !== "string" || pathKey(parsed.pluginPath) !== pathKey(plan.pluginPath)) continue;
-      if (parsed.schemaHash !== hashJson(parsed.tools)) continue;
-      const tools = parsed.tools.filter(isMcpToolConfig);
-      if (tools.length !== parsed.tools.length) continue;
+      const tools = readValidatedCachedTools(parsed);
+      if (!tools) continue;
       const generatedAt = typeof parsed.generatedAt === "string" ? parsed.generatedAt : "";
       if (!latest || generatedAt > latest.generatedAt) latest = { generatedAt, tools };
     } catch {
@@ -387,34 +388,6 @@ function removeSupersededMcpToolCaches(plan: McpServerPlan, currentFile: string)
 
 function hashJson(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
-
-
-function isMcpToolConfig(value: unknown): value is UiMcpToolConfig {
-  return isObject(value) && typeof value.name === "string" && isJsonValue(value.inputSchema);
-}
-
-function toJsonValue(value: unknown): JsonValue | undefined {
-  if (value === undefined) return undefined;
-  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") return value;
-  if (Array.isArray(value)) {
-    const items = value
-      .map((item) => toJsonValue(item))
-      .filter((item): item is JsonValue => item !== undefined);
-    return items;
-  }
-  if (!isObject(value)) return undefined;
-  const result: Record<string, JsonValue> = {};
-  for (const [key, item] of Object.entries(value)) {
-    const jsonValue = toJsonValue(item);
-    if (jsonValue !== undefined) result[key] = jsonValue;
-  }
-  return result;
-}
-
-function isJsonValue(value: unknown): value is JsonValue {
-  return toJsonValue(value) !== undefined;
 }
 
 function isObject(value: unknown): value is JsonObject {

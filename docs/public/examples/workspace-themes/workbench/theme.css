@@ -1,0 +1,10 @@
+body { margin:0; height:100%; display:grid; grid-template-rows:auto 1fr; color:var(--text); background:var(--canvas); font:14px system-ui; }
+header,nav { display:flex; align-items:center; gap:8px; padding:4px; }
+header { justify-content:space-between; padding-left:14px; }
+strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+nav { overflow:auto; }
+button { color:inherit; background:transparent; padding:8px; border:0; border-radius:5px; cursor:pointer; white-space:nowrap; }
+button:hover,button[aria-pressed=true] { background:var(--accentSoft); color:var(--accentText); }
+main { display:grid; grid-template-columns:min(29%,280px) 1fr; gap:6px; }
+main:has([hidden]) { grid-template-columns:1fr; }
+@media(max-width:700px) { strong { display:none; } header { padding:0; } }

@@ -86,7 +86,17 @@ func main() {
 			http.Error(w, "Data unavailable", 500)
 			return
 		}
-		if err := os.WriteFile(filepath.Join(data, "latest-run.json"), body, 0600); err != nil {
+		temp, err := os.CreateTemp(data, ".latest-run-*")
+		if err != nil {
+			http.Error(w, "Save failed", 500)
+			return
+		}
+		tempName := temp.Name()
+		_, writeErr := temp.Write(body)
+		closeErr := temp.Close()
+		if writeErr != nil || closeErr != nil ||
+			os.Rename(tempName, filepath.Join(data, "latest-run.json")) != nil {
+			_ = os.Remove(tempName)
 			http.Error(w, "Save failed", 500)
 			return
 		}

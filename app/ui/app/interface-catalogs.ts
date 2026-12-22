@@ -1,43 +1,44 @@
-import { createLocaleText, localeCandidates } from "../../../resources/extension-runtime/localization.mjs";
-import chinese from "./locales/zh-CN.json" with { type: "json" };
-import english from "./locales/en.json" with { type: "json" };
+import { initialCatalogs } from "#interface-source";
+import { createLocaleText, localeCandidates, type LocaleCatalog } from "../../../resources/extension-runtime/localization.mjs";
+import { defaultInterfaceLanguage, preferredLanguage, type InterfaceCatalogs, type InterfaceMessage } from "../../shared/interface-locales.ts";
 
-// Each supported locale is registered once. Browser aliases are only used
-// after all exact and parent-tag matches for the current preference fail.
-export const defaultInterfaceLanguage = "en";
-export const interfaceLanguages = {
-  en: { name: "English", aliases: [], catalog: english },
-  "zh-CN": { name: "简体中文", aliases: ["zh"], catalog: chinese },
-} as const;
-export type InterfaceLanguage = keyof typeof interfaceLanguages;
-export type InterfaceMessage = keyof typeof english.messages;
+export { defaultInterfaceLanguage, type InterfaceMessage };
+export type InterfaceLanguage = string;
 export type UiText = (key: InterfaceMessage, args?: Readonly<Record<string, string | number>>) => string;
-
+export const interfaceLanguages = initialCatalogs.names;
+export const preferredInterfaceLanguage = (languages: readonly string[]) => preferredLanguage(languages, interfaceLanguages);
 export function isInterfaceLanguage(value: unknown): value is InterfaceLanguage {
   return typeof value === "string" && Object.hasOwn(interfaceLanguages, value);
 }
 
-const entries = Object.entries(interfaceLanguages) as [InterfaceLanguage, typeof interfaceLanguages[InterfaceLanguage]][];
-const defaults = interfaceLanguages[defaultInterfaceLanguage].catalog;
-const packaged = Object.fromEntries(entries.map(([tag, { catalog }]) => [tag, catalog]));
-const aliases = new Map<string, InterfaceLanguage>();
-for (const [tag, entry] of entries) {
-  for (const alias of entry.aliases) aliases.set(alias, tag);
-}
-const translations = new Map<InterfaceLanguage, UiText>(entries.map(([locale]) =>
-  [locale, createLocaleText({ locale, defaults, packaged })]));
-
-export function preferredInterfaceLanguage(languages: readonly string[]): InterfaceLanguage {
-  for (const tag of languages) {
-    const candidates = localeCandidates(tag);
-    const exact = candidates.find(isInterfaceLanguage);
-    if (exact) return exact;
-    for (const candidate of candidates) {
-      const alias = aliases.get(candidate);
-      if (alias) return alias;
-    }
+const translations = new Map<string, UiText>();
+function register(catalogs: Record<string, LocaleCatalog>) {
+  for (const locale of Object.keys(catalogs)) {
+    if (!translations.has(locale))
+      translations.set(locale, createLocaleText({ locale, defaults: catalogs.en, packaged: catalogs }));
   }
-  return defaultInterfaceLanguage;
+}
+register(initialCatalogs.catalogs);
+
+function retainRecentLocales(locale: string) {
+  const retained = new Set(["en", ...localeCandidates(locale)]);
+  for (const tag of translations.keys()) {
+    if (translations.size <= Math.max(5, retained.size)) break;
+    if (!retained.has(tag)) translations.delete(tag);
+  }
 }
 
-export const interfaceText = (locale: InterfaceLanguage): UiText => translations.get(locale)!;
+export const interfaceText = (locale: InterfaceLanguage): UiText =>
+  translations.get(locale) ?? translations.get(localeCandidates(locale).find(tag => translations.has(tag)) ?? "en")!;
+
+export function scopedInterfaceText(locale: string, data: InterfaceCatalogs) {
+  register(data.catalogs);
+  retainRecentLocales(locale);
+  const packaged = { ...data.catalogs };
+  for (const [tag, overlay] of Object.entries(data.workspaceCatalogs ?? {}))
+    packaged[tag] = { ...overlay, messages: { ...packaged[tag]?.messages, ...overlay.messages } };
+  return {
+    workspace: createLocaleText({ locale, defaults: packaged.en!, packaged }) as UiText,
+    trusted: createLocaleText({ locale, defaults: data.catalogs.en!, packaged: data.catalogs }) as UiText,
+  };
+}

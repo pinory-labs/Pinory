@@ -8,7 +8,8 @@ import { botSchema, hostedBotSchema, botReceiptSchema, botFilesSchema, botRefere
   botDataLifecycleSchema, botOutputRetentionSchema, botFileMaintenanceSchema, botPromptContextSchema, botHostStorageSchema,
   botWorkspaceSchema, botConversationPlanSchema, botDataAccessSchema, botRetiredRecordSchema, botRetainedStorageSchema,
   botReferenceRetirementSchema, botDirectoryStorageSchema, botRunFileGroupsSchema, botSettlementSchema,
-  botConversationLifecycleSchema, botHostMeteringSchema, botRuntimeRetentionSchema, botCommittedDataAccessSchema } from "../bots/schema.ts";
+  botConversationLifecycleSchema, botHostMeteringSchema, botRuntimeRetentionSchema, botCommittedDataAccessSchema,
+  botPoolRetirementSchema, botPoolRetirementPathSchema } from "../bots/schema.ts";
 import { BotDiskFiles, botFilesRoot } from "../bots/disk-files.ts";
 import { storageObservationSchema } from "./project-storage-reports.ts";
 import { migrateBotPayloads } from "../bots/disk-migration.ts";
@@ -147,7 +148,30 @@ const migrations = [String.raw`
   CREATE TABLE project_hosting (
     project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     deadline INTEGER NOT NULL
-  ) STRICT;`];
+  ) STRICT;`, botPoolRetirementSchema, botPoolRetirementPathSchema, String.raw`
+  CREATE TABLE interface_global_preferences (
+    user_id TEXT PRIMARY KEY,
+    language TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE interface_project_preferences (
+    user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    language TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id, project_id)
+  ) STRICT;
+  CREATE INDEX interface_project_preferences_project
+    ON interface_project_preferences(project_id);
+`, String.raw`
+  CREATE TABLE interface_extension_preferences (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    extension TEXT NOT NULL,
+    language TEXT NOT NULL,
+    PRIMARY KEY(project_id, user_id, extension)
+  ) STRICT;
+`];
 
 /** Host metadata only. Never mount this database into a project runner. */
 export class ControlDatabase {
@@ -179,7 +203,8 @@ export class ControlDatabase {
       for (const [index, source] of migrations.entries()) {
         const checksum = createHash("sha256").update(source).digest("hex"), row = applied[index];
         if (row) {
-          if (Number(row.version) !== index + 1 || row.checksum !== checksum) throw new Error("Control database schema checksum mismatch");
+          if (Number(row.version) !== index + 1 || row.checksum !== checksum)
+            throw new Error(`Control database schema checksum mismatch at migration ${index + 1}`);
         } else {
           this.sql.exec(source);
           if (source === botDirectoryStorageSchema) migrateBotPayloads(this.sql, this.botFiles);

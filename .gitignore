@@ -29,6 +29,12 @@ release/
 # Rebuilt from package locks when preparing the public release tree.
 /resources/apps/*/vendor/
 /resources/extensions/*/vendor/
+/resources/themes/standard/main.js
+/resources/themes/desktop/main.js
+/resources/themes/standard/main.css
+/resources/themes/desktop/main.css
+/sdk/theme/starter/theme/main.js
+/sdk/theme/starter/theme/main.css
 
 # Local NAS and release-maintenance scripts may contain private host paths,
 # account names or operator credentials. Keep them available locally, never in Git.

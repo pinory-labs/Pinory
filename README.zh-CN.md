@@ -84,11 +84,11 @@ mkdir Pinory && gh release download -R pinory-labs/Pinory -p "*-windows-x64.zip"
 mkdir Pinory && gh release download -R pinory-labs/Pinory -p '*-linux-x64.tar.gz' -O - | tar -xz -C Pinory --strip-components=1 && ./Pinory/install.sh
 ```
 
-**macOS** 使用同一条命令，先把 `linux-x64` 换成 `macos-arm64`（Apple 芯片）或 `macos-x64`（Intel 芯片）。安装后运行 `pinory start`，如果终端找不到命令，就运行 `~/.local/bin/pinory start`。
+**Linux ARM64** 使用同一条命令，先把 `linux-x64` 换成 `linux-arm64`。**macOS** 使用 `macos-arm64`（仅 Apple 芯片）。安装后运行 `pinory start`，如果终端找不到命令，就运行 `~/.local/bin/pinory start`。
 
 ### 手动下载或使用 Docker
 
-没有 `gh`？可以直接[下载发行包](https://github.com/pinory-labs/Pinory/releases/latest)，支持 Windows、macOS、Linux 和 Docker。文件校验和各平台安装步骤见[安装与更新](docs/public/releasing.zh-CN.md)。
+没有 `gh`？可以直接[下载发行包](https://github.com/pinory-labs/Pinory/releases/latest)，支持 Windows x64、Linux x64/ARM64、macOS Apple 芯片和 Docker x64。文件校验和各平台安装步骤见[安装与更新](docs/public/releasing.zh-CN.md)。
 
 也可以在源码仓库根目录用 Docker Compose 构建并启动：
 

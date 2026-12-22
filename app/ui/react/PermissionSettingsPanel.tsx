@@ -1,4 +1,4 @@
-import { useUiText, type InterfaceMessage } from "../app/interface-messages";
+import { useTrustedUiText, type InterfaceMessage } from "../app/interface-messages";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { permissionSettings, type PermissionSetting } from "../../shared/permission-settings";
 import { sourceKey, type WorkspaceSource } from "../../shared/workspace-access";
@@ -27,7 +27,7 @@ export type PermissionSettingsPanelProps = {
 };
 
 export function PermissionSettingsPanel(props: PermissionSettingsPanelProps) {
-  const text = useUiText();
+  const text = useTrustedUiText();
   const language = useInterfaceLanguage();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const backButton = useRef<HTMLButtonElement>(null);

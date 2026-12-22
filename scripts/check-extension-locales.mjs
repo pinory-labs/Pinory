@@ -5,6 +5,12 @@ import { displayIndexFile, prepareDisplayCatalog } from "../app/core/extension-d
 
 const root = resolve(process.argv[2] ?? fileURLToPath(new URL("../", import.meta.url)));
 const issues = [];
+if (!process.argv[2]) {
+  const { indexUiLocales } = await import("./index-ui-locales.mjs");
+  await indexUiLocales();
+  const { buildPluginPanels } = await import("./build-plugin-panels.mjs");
+  await buildPluginPanels();
+}
 
 for (const [parent, manifestName] of [["resources/extensions", "plugin.json"], ["resources/apps", "app.json"]]) {
   const directory = join(root, parent);

@@ -26,10 +26,16 @@ export function mergeModelsConfig(globalConfig: ModelsConfigFile, projectConfig:
         if (target && endpoint(target) !== endpoint(original)) throw new Error('模型地址已改变，不能向新地址发送继承的凭据');
       }
     }
+    const models = override.models ?? base?.models;
     providers[name] = base ? {
       ...base,
       ...Object.fromEntries(Object.entries(override).filter(([, value]) => value !== undefined)),
-      models: override.models ?? base.models,
+      models: override.credentialSource === "global" && override.models
+        ? override.models.map(model => {
+          const inherited = base.models?.find(item => item.id === model.id);
+          return inherited ? { ...inherited, ...model, headers: model.headers ?? inherited.headers } : model;
+        })
+        : models,
       compat: mergeConfigValues(base.compat, override.compat) as JsonValue | undefined,
       modelOverrides: mergeConfigValues(base.modelOverrides, override.modelOverrides) as Record<string, JsonValue> | undefined
     } : override;

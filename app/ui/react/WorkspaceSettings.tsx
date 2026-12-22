@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { observer } from "mobx-react-lite";
-import type { WorkspaceViews } from "../../../resources/extension-runtime/workspace-theme-views";
 import type { WorkspaceView } from "../app/workspace-controller";
 import { clsx as cx } from "clsx";
 import { settingsPageKey, workspacePageKey } from "./workspace-bindings";
@@ -14,7 +13,7 @@ import { ProjectStorageSettings } from "./ProjectStorageSettings";
 import { WorkspaceThemeSettings } from "./WorkspaceThemeSettings";
 import { WorkspacePreferences } from "./WorkspacePreferences";
 
-export const WorkspaceSettings = observer(function WorkspaceSettings({ v, inWindow, composed, personalLayout, views }: { v: WorkspaceView; inWindow?: boolean; composed?: boolean; personalLayout?: ReactNode; views?: WorkspaceViews }) {
+export const WorkspaceSettings = observer(function WorkspaceSettings({ v, inWindow, composed, customNavigation, personalLayout }: { v: WorkspaceView; inWindow?: boolean; composed?: boolean; customNavigation?: boolean; personalLayout?: ReactNode;  }) {
   const text = useUiText();
   const page = v.activeSettingsPage;
   const extensionStatus = v.extensionTab === "apps" ? v.appSaveStatus : v.extensionSaveStatus;
@@ -30,7 +29,7 @@ export const WorkspaceSettings = observer(function WorkspaceSettings({ v, inWind
 
   return <SettingsPageFrame
     inWindow={inWindow}
-    views={views}
+    customNavigation={customNavigation}
     sidebar={!inWindow && !composed && <button type="button" aria-label={text(v.sidebarToggleLabelKey)} title={text(v.sidebarToggleLabelKey)} onClick={() => v.toggleSidebar()} className="topbar-icon-button">
       <WorkspaceIcon kind="left-panel" />
     </button>}
@@ -60,7 +59,6 @@ export const WorkspaceSettings = observer(function WorkspaceSettings({ v, inWind
           className="primary dialog-save-button">{text(v.isSavingExtensions || v.appAvailabilityBusy ? "savingSettings" : "saveAndReload")}</button>}
       </>}
     </>}
-    key={page}
     title={text(activePage)}
     subtitle={inWindow ? undefined : v.activeProject.name}
     returnLabel={v.settingsReturnLabel ? text("returnToNamedApp", { name: v.settingsReturnLabel }) : text("returnToConversation")}

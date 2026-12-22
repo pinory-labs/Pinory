@@ -5,7 +5,7 @@ import { defaultExecutionMode,isExecutionMode,projectCreationExecutionMode } fro
 import { closeAgentStateAt } from "./agent-state.ts";
 import { controlPlane } from "./control-plane/index.ts";
 import { adoptHostApprovalPolicy } from "./control-plane/security.ts";
-import { forgetDeletedWorkspaceThemeData } from "./control-plane/workspace-presentation.ts";
+import { forgetWorkspaceProject } from "./control-plane/workspace-presentation.ts";
 import { nativeCanonicalPath } from "./security/resources.ts";
 import { isPathInsideDirectory,isSameOrInsideDirectory,normalizePathInput,pathKey } from "./path-utils.ts";
 import { appHomeDir,defaultProjectDir,projectRoot,projectsFile } from "./paths.ts";
@@ -126,15 +126,13 @@ export function deleteProject(projectId: string, mode: DeleteProjectMode): UiPro
   if (target.managedStorage) throw new Error("在账号系统开通的托管项目不能从此处删除");
 
   new BotRepository(controlPlane().database).assertSourceRemovable(projectId);
-  if (mode === "deleteData") {
-    const canonicalPath = nativeCanonicalPath(target.path);
-    deleteProjectData(target.path);
-    if (!existsSync(canonicalPath)) forgetDeletedWorkspaceThemeData(canonicalPath);
-  }
+  const canonicalPath = nativeCanonicalPath(target.path);
+  if (mode === "deleteData") deleteProjectData(target.path);
 
   controlPlane().database.transaction(() => {
     controlPlane().projects.remove(projectId);
   });
+  forgetWorkspaceProject(projectId, canonicalPath);
   forgetProjectSessions(target.path);
   return listProjects();
 }

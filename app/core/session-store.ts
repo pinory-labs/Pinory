@@ -8,7 +8,7 @@ import { controlPlane } from "./control-plane/index.ts";
 import { isSameOrInsideDirectory, pathKey } from "./path-utils.ts";
 import { projectSessionDir } from "./paths.ts";
 import { inProjectAgent } from "./project-agents.ts";
-import { extractCompactionMarker, extractMessage, formatTime, shouldKeepUiMessage, type SessionCompactionMarker } from "./session-message-projection.ts";
+import { extractCompactionMarker, extractMessage, shouldKeepUiMessage, type SessionCompactionMarker } from "./session-message-projection.ts";
 import { forgetProjectSessionMetadata, sessionListMetadata, type SessionMetadataStats } from "./session-metadata.ts";
 import type { UiMessage, UiSession } from "./types.ts";
 
@@ -102,8 +102,7 @@ export function listSessions(projectId: string): UiSession[] {
       id: record.sessionInfo.id || basename(record.filePath, ".jsonl"),
       projectId: project.id,
       title: getSessionTitle(record.sessionInfo, record.sessionInfo.id || basename(record.filePath, ".jsonl")),
-      time: formatTime(record.stats.mtime),
-      branch: "主线",
+      time: record.stats.mtime.toISOString(),
       depth: 0,
       path: record.filePath
     }));
@@ -117,7 +116,7 @@ export function listSessions(projectId: string): UiSession[] {
       projectId: record.projectId,
       title: record.title,
       time: record.time,
-      branch: parentSessionId ? "子会话" : "主线",
+      branch: parentSessionId ? "child" : "main",
       depth: 0,
       path: record.path,
       parentSessionId,
@@ -367,7 +366,7 @@ function flattenSessionTree(sessions: SessionListItem[]): UiSession[] {
     result.push({
       ...item,
       depth,
-      branch: depth > 0 ? "子会话" : "主线"
+      branch: depth > 0 ? "child" : "main"
     });
     for (const child of sortByModified(childrenByParent.get(session.id) ?? [])) {
       append(child, depth + 1);

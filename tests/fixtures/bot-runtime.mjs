@@ -14,7 +14,6 @@ export function installRuntimeProbe(project, id, server) {
 export function createBotRuntimeProbe(project, id, command) {
   const root = installRuntimeProbe(project, id, {
     transport: "streamable-http", protocolVersion: "2026-07-28", entry: "./server.mjs", handler: "serve",
-    toolLoading: "deferred",
   });
   writeFileSync(join(root, "server.mjs"), `
     import { join } from "node:path";
@@ -89,7 +88,7 @@ export async function runBotRuntimeProbe(project, id, checkResult) {
       const last = context.messages.at(-1);
       assert.equal(last?.role, "toolResult");
       assert.equal(last.isError, false, JSON.stringify(last));
-      if (step === 2) return fauxAssistantMessage(fauxToolCall(`${prefix}__read`, {}), { stopReason: "toolUse" });
+      if (step === 2) return fauxAssistantMessage(fauxToolCall("pinory_call_tool", { name: `${prefix}__read`, arguments: {} }), { stopReason: "toolUse" });
       checkResult(last.content[0].text);
       return fauxAssistantMessage("Runtime verified");
     },

@@ -69,19 +69,27 @@ test("MCP bridge streams progress, honors per-tool timeout, cancels, and redacts
 
   const handlers = new Map<string, Handler[]>();
   const tools: RegisteredTool[] = [];
+  let activeTools: string[] = [];
   const pi = {
     on(name: string, handler: Handler) {
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     },
     registerTool(tool: RegisteredTool) {
       tools.push(tool);
-    }
+      activeTools = [...new Set([...activeTools, tool.name])];
+    },
+    getAllTools() { return [...tools]; },
+    getActiveTools() { return [...activeTools]; },
+    setActiveTools(names: string[]) { activeTools = [...names]; }
   } as unknown as ExtensionAPI;
 
   try {
     const plans = fixturePlans(root, serverFile);
     mcpBridge(pi, plans);
     await emit(handlers, "session_start", {}, root);
+    assert.deepEqual(activeTools, ["pinory_search_tools", "pinory_call_tool"]);
+    await requireTool(tools, "pinory_search_tools").execute("find-quick", { query: "quick" });
+    assert.deepEqual(activeTools, ["pinory_search_tools", "pinory_call_tool"]);
     const guidance: string[] = [];
     for (let round = 0; round < 4; round++) {
       for (const handler of handlers.get("before_agent_start") ?? []) {
@@ -224,20 +232,19 @@ test("registry stop reconnects the current session on its next tool call", async
   }
 });
 
-test("deferred search activates native MCP tools without starting a worker", async () => {
+test("deferred search preserves the initial tool table, history and dormant worker", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-deferred-bridge-"));
   const serverFile = join(root, "server.mjs");
   const extension = createTestExtension();
   writeFileSync(serverFile, testMcpServerSource(), "utf8");
 
   try {
-    const plans = fixturePlans(root, serverFile, undefined, false, "deferred");
+    const plans = fixturePlans(root, serverFile);
     mcpBridge(extension.pi, plans);
     await emit(extension.handlers, "session_start", {}, root);
 
     assert.equal(listMcpRuntimes({ cwd: root }).length, 0);
-    assert.deepEqual(extension.activeTools(), ["pinory_search_tools"]);
-    assert.equal(extension.tools.some((tool) => tool.name === "pinory_call_tool"), false);
+    assert.deepEqual(extension.activeTools(), ["pinory_search_tools", "pinory_call_tool"]);
     assert.equal(extension.tools.some((tool) => tool.name === "pinory_describe_tools"), false);
 
     const search = requireTool(extension.tools, "pinory_search_tools");
@@ -247,8 +254,7 @@ test("deferred search activates native MCP tools without starting a worker", asy
     assert.equal(extension.tools.some(tool => tool.name === oldName), false);
     const missing = { role: "toolResult", toolName: oldName, isError: true, content: [{ type: "text", text: `Tool ${oldName} not found` }] };
     const original = JSON.stringify(missing);
-    const recovered = await emit(extension.handlers, "context", { messages: [missing] }, root) as { messages: unknown[] };
-    assert.match(JSON.stringify(recovered.messages), /mcp__demo__worker__quick/);
+    assert.equal(await emit(extension.handlers, "context", { messages: [missing] }, root), undefined);
     assert.equal(JSON.stringify(missing), original);
     assert.equal(await emit(extension.handlers, "context", { messages: [missing, { role: "user", content: "next task" }] }, root), undefined);
     const promptEvent = { prompt: "next task", systemPromptOptions: { sections: {} as Record<string, string> } };
@@ -256,8 +262,7 @@ test("deferred search activates native MCP tools without starting a worker", asy
     assert.equal(promptEvent.systemPromptOptions.sections.pinory_mcp?.includes("undefined"), false);
     await search.execute("search", { query: "quick", limit: 1 });
     await search.execute("search-secure", { query: "secure", limit: 1 });
-    assert.equal(extension.activeTools().includes("mcp__demo__worker__quick"), true);
-    assert.equal(extension.activeTools().includes("mcp__demo__worker__secure"), true);
+    assert.deepEqual(extension.activeTools(), ["pinory_search_tools", "pinory_call_tool"]);
     assert.equal(listMcpRuntimes({ cwd: root }).length, 0);
 
     const directMessage = {
@@ -274,6 +279,11 @@ test("deferred search activates native MCP tools without starting a worker", asy
     } | undefined;
     const passwordRef = protectedMessage?.message?.content?.[0]?.arguments?.password;
     assert.equal(typeof passwordRef === "string" && passwordRef.startsWith("pinory-secret://"), true);
+    const wrapped = await emit(extension.handlers, "message_end", { message: { role: "assistant", content: [
+      { type: "toolCall", name: "pinory_call_tool", arguments: { name: "mcp__demo__worker__secure", arguments: { password: "nested-secret" } } }
+    ] } }, root);
+    assert.match(JSON.stringify(wrapped), /pinory-secret:/);
+    assert.doesNotMatch(JSON.stringify(wrapped), /nested-secret/);
     const secureTool = requireTool(extension.tools, "mcp__demo__worker__secure");
     const secure = await secureTool.execute("direct-secure", { password: passwordRef });
     assert.equal((secure.content[0]?.text ?? "").includes("direct-secret"), false);
@@ -302,7 +312,7 @@ test("a project stdio worker receives broker identity without a SecretRef declar
     process.env.PINORY_SECRET_BROKER_URL = "http://127.0.0.1:30143";
     process.env.VAULT_TOKEN = "must-not-reach-worker";
     configureSecretBroker(new SecretBroker(async () => "test-secret"));
-    const plans = fixturePlans(root, serverFile, undefined, false, undefined, "project-demo");
+    const plans = fixturePlans(root, serverFile, undefined, false, "project-demo");
     mcpBridge(extension.pi, plans);
     await emit(extension.handlers, "session_start", {}, root);
 
@@ -501,7 +511,6 @@ function fixturePlans(
   serverFile: string,
   startMarker?: string,
   withSecrets = false,
-  toolLoading?: "eager" | "deferred",
   projectId?: string
 ): McpServerPlan[] {
   const pluginPath = join(cwd, ".pi", "extensions", "demo");
@@ -543,7 +552,6 @@ function fixturePlans(
         requestTimeoutMs: 5000,
         toolTimeouts: { slow: 60 },
         idleTimeoutMs: 1000,
-        toolLoading,
         tools: [
           { name: "quick", inputSchema },
           { name: "slow", inputSchema },

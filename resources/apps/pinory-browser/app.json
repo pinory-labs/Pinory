@@ -16,7 +16,6 @@
       "browser": {
         "transport": "streamable-http",
         "requiresProjectHost": true,
-        "toolLoading": "deferred",
         "requestTimeoutMs": 120000,
         "connectionTimeoutMs": 30000,
         "idleTimeoutMs": 120000,

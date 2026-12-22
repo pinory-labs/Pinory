@@ -18,7 +18,7 @@ const root = resolve(directory);
 const url = base.href.replace(/\/$/, '');
 const manifest = await readFile(join(root, version, 'SHA256SUMS'), 'utf8');
 const values = { VERSION: version, SOURCE: `${url}/${version}` };
-for (const target of ['linux-x64', 'macos-x64', 'macos-arm64', 'windows-x64', 'docker-x64']) {
+for (const target of ['linux-x64', 'linux-arm64', 'macos-arm64', 'windows-x64', 'docker-x64']) {
     const file = `pinory-${version}-${target}.${target === 'windows-x64' ? 'zip' : 'tar.gz'}`;
     const hashes = manifest.split(/\r?\n/).map(line => /^([a-f0-9]{64}) {2}(\S+)$/.exec(line))
         .filter(entry => entry?.[2] === file);

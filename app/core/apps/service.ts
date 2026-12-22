@@ -17,7 +17,7 @@ import { hasActiveExtensionWork } from "../extension-ai.ts";
 import { currentSecurityContext, withSecurityContext, type SecurityExecutionContext } from "../security/context.ts";
 import { onExtensionDataChanged } from "../extension-data-events.ts";
 import { onFileSourcesChanged } from '../file-source-events.ts';
-import { watchDependencyPreparation } from "../extension-preparation-events.ts";
+import { AppPreparationView, watchDependencyPreparation } from "../extension-preparation-events.ts";
 import { runProjectTask, waitForProjectPreparation } from "../project-execution-gate.ts";
 import { platformCapabilities } from "../platform-capabilities.ts";
 import { currentRequestIdentity } from "../request-identity.ts";
@@ -31,6 +31,7 @@ type Connection = {
   listeners: Set<(event: AppHostEvent) => void>; uiTools: Record<string, unknown>[]; context: Record<string, unknown>;
   calls: Map<string, { resolve: (result: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>;
   activeRequests: number;
+  preparation?: AppPreparationView;
   preview?: boolean;
   detachedAt?: number;
   revision: string;
@@ -118,6 +119,7 @@ function createViewLease(projectDir: string, projectId: string, key: string, res
   if (previous?.activeRequests || previous?.listeners.size) throw new AppConnectionBusy("应用连接仍在使用，请稍后重试");
   if (previous) closeAppConnection(previous.token, { keepWarm: true });
   const lease:Connection={ view, id, token, instanceId: id, projectDir, projectId, key, packageId: definition.packageId,
+    preparation: preview ? undefined : new AppPreparationView(projectDir, definition.packageId, id, previous?.preparation),
     installedPath: resource.path, definitionHash, controller: new AbortController(), expiresAt: Date.now() + idleGraceMs,
     listeners: new Set(), uiTools: [], context: {}, calls: new Map(), activeRequests: 0, revision, ownerSessionId, preview };
   connections.set(token,lease);
@@ -225,6 +227,7 @@ export function notifyApp(connection: Connection, event: AppHostEvent) { for (co
 export function closeAppConnection(token: string, options: { keepWarm?: boolean } = {}): void {
   const connection = connections.get(token); if (!connection) return;
   connections.delete(token); connection.controller.abort();
+  connection.preparation?.close();
   releaseExtensionViewOrigins(connection.id);
   for (const call of connection.calls.values()) { clearTimeout(call.timer); call.reject(new AppUnavailable("App view closed")); }
   connection.calls.clear(); notifyApp(connection, { type: "invalidated" }); connection.listeners.clear();
@@ -350,7 +353,8 @@ export async function runAppOperation<T>(token: string, stage: "mcp" | "http", s
   const operationSignal = signal ? AbortSignal.any([signal, view.controller.signal]) : view.controller.signal;
   try {
     operationSignal.throwIfAborted();
-    return scope === "host" ? await execute(done) : await runProjectTask(view.projectDir, () => execute(done), operationSignal);
+    return scope === "host" ? await execute(done) : await runProjectTask(view.projectDir, () =>
+      withSecurityContext({ ...currentSecurityContext()!, appConnectionId: view.id }, () => execute(done)), operationSignal);
   }
   catch (error) { done(signal?.aborted || view.controller.signal.aborted ? "cancelled" : "failed"); throw error; }
 }
@@ -417,11 +421,13 @@ export async function reloadAppInstance(projectDir: string, instanceId: string, 
 export function subscribeApp(token: string, listener: (event: AppHostEvent) => void) {
   const connection = getViewLease(token); connection.listeners.add(listener); connection.detachedAt = undefined;
   let announced = false;
-  const stop = connection.preview ? undefined : watchDependencyPreparation(connection.projectDir, "app", connection.packageId, phase => {
-    if (phase || announced) listener({ type: "dependency-preparation", phase });
-    announced = Boolean(phase);
-  });
+  const stop = connection.preview ? undefined : watchDependencyPreparation(connection.projectDir, "app", connection.packageId, preparation => {
+    if (preparation || announced) listener({ type: "dependency-preparation", preparation });
+    announced = Boolean(preparation);
+  }, connection.preparation);
+  if (stop) connection.controller.signal.addEventListener("abort", stop, { once: true });
   return () => {
+    if (stop) connection.controller.signal.removeEventListener("abort", stop);
     stop?.();
     if (connection.listeners.delete(listener) && !connection.listeners.size) {
       // Unlike a main App a read-only preview has no draft or resume receipt.

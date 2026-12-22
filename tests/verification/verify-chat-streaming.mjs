@@ -1,4 +1,4 @@
-import { ownerClient } from "./control-plane.mjs";
+import { ownerClient, saveVerificationLanguage } from "./control-plane.mjs";
 let fetch = globalThis.fetch;
 // Real provider -> compiled server -> EventSource -> production message DOM, with no paid requests.
 import assert from "node:assert/strict";
@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, readFileSync, rmSyn
 import { createServer } from "node:http";
 import { join, resolve, relative, isAbsolute } from "node:path";
 import { chromium } from "playwright";
-import { grantProjectManagementScope, verificationTemp } from "./context.mjs";
+import { grantProjectManagementScope, verificationBrowserLaunchOptions, verificationTemp } from "./context.mjs";
 import { provisionProjects } from "../fixtures/control-plane.ts";
 import { verificationRelease } from "./release.mjs";
 
@@ -31,11 +31,54 @@ mkdirSync(join(project, ".pi"), { recursive: true });
 writeFileSync(join(project, ".pi/settings.json"), JSON.stringify(extensionSettings));
 const rounds = [], observations = [], baseline = process.argv.includes("--baseline");
 const layout = process.argv.includes("--layout");
+const responses = process.argv.includes("--responses");
+const switchSession = process.argv.includes("--switch-session");
+const api = responses ? "openai-responses" : "openai-completions";
 let child, browser, output = "", release;
+async function streamResponses(response, round) {
+  const emit = event => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+  const thought = { id: "rs_fixture", type: "reasoning", summary: [] };
+  const message = { id: "msg_fixture", type: "message", role: "assistant", phase: "final_answer", content: [] };
+  emit({ type: "response.created", response: { id: "resp_fixture", status: "in_progress", output: [] } });
+  emit({ type: "response.output_item.added", output_index: 0, item: thought });
+  const thinking = "正在整理测试材料。".repeat(190);
+  for (let offset = 0; offset < thinking.length; offset += 12) {
+    for (const delta of thinking.slice(offset, offset + 12)) {
+      emit({ type: "response.reasoning_summary_text.delta", output_index: 0, summary_index: 0, delta });
+    }
+    await pause(24);
+  }
+  thought.summary.push({ type: "summary_text", text: thinking });
+  emit({ type: "response.output_item.done", output_index: 0, item: thought });
+  emit({ type: "response.output_item.added", output_index: 1, item: message });
+  round.answer = "第一段正文。" + "正在持续输出一段**测试内容**。\n\n".repeat(25);
+  round.firstTextAt = Date.now();
+  for (let offset = 0; offset < round.answer.length; offset += 8) {
+    for (const delta of round.answer.slice(offset, offset + 8)) {
+      emit({ type: "response.output_text.delta", output_index: 1, content_index: 0, delta });
+    }
+    await pause(28);
+  }
+  round.lastTextAt = Date.now();
+  await new Promise(done => { release = done; });
+  round.answer += "尾段。";
+  emit({ type: "response.output_text.delta", output_index: 1, content_index: 0, delta: "尾段。" });
+  message.content.push({ type: "output_text", text: round.answer, annotations: [] });
+  emit({ type: "response.output_item.done", output_index: 1, item: message });
+  emit({ type: "response.completed", response: { id: "resp_fixture", status: "completed", model: "fixture",
+    output: [thought, message], usage: { input_tokens: 20, output_tokens: 2200, total_tokens: 2220 } } });
+  response.end("data: [DONE]\n\n");
+}
 const upstream = createServer(async (request, response) => {
   for await (const _ of request) { /* consume request */ }
+  if (request.url.endsWith("/input_tokens")) {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end('{"input_tokens":20}');
+    return;
+  }
   const round = { number: rounds.length + 1, chunks: [], finished: false }; rounds.push(round);
   response.writeHead(200, { "content-type": "text/event-stream" });
+  if (responses) return streamResponses(response, round);
   const chunk = (content, finish = null) => {
     if (content) round.chunks.push({ text: content, at: Date.now() });
     response.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture",
@@ -66,8 +109,8 @@ try {
   const releaseDirectory = await verificationRelease(join(home, "release"));
   upstream.listen(0, "127.0.0.1"); await once(upstream, "listening");
   writeFileSync(join(home, ".pi/models.json"), JSON.stringify({ providers: { fixture: {
-    api: "openai-completions", baseUrl: `http://127.0.0.1:${upstream.address().port}/v1`, apiKey: "fixture",
-    models: [{ id: "fixture", reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 4000,
+    api, baseUrl: `http://127.0.0.1:${upstream.address().port}/v1`, apiKey: "fixture",
+    models: [{ id: "fixture", reasoning: responses, input: ["text"], contextWindow: 64000, maxTokens: 4000,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }]
   } } }));
   writeFileSync(join(home, ".pi/settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "fixture" }));
@@ -83,6 +126,7 @@ try {
   for (;;) { try { if ((await (await fetch(origin + "/api/auth/status")).json()).required) break; } catch {}
     assert.ok(Date.now() < deadline && child.exitCode === null, output); await pause(50); }
   fetch = await ownerClient(origin);
+  await saveVerificationLanguage(origin, fetch, "zh-CN");
   const post = async (path, body) => {
     const response = await fetch(origin + path, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
@@ -90,21 +134,36 @@ try {
   };
   const permissionProjectId = await grantProjectManagementScope(origin, fetch);
   const registered = await post("/api/projects", { path: project, name: "Streaming fixture", permissionProjectId });
-  await post("/api/models-config/provider", { projectId: registered.project.id, scope: "project", name: "fixture",
-    displayName: "Streaming fixture", baseUrl: `http://127.0.0.1:${upstream.address().port}/v1`, api: "openai-completions", apiKey: "fixture",
-    models: [{ id: "fixture", api: "openai-completions", input: ["text"], contextWindow: 64000, maxTokens: 4000,
-      reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] });
+  await post("/api/models-config/provider", { projectId: registered.project.id, scope: "project", switchScope: true, name: "fixture",
+    displayName: "Streaming fixture", baseUrl: `http://127.0.0.1:${upstream.address().port}/v1`, api, apiKey: "fixture",
+    models: [{ id: "fixture", api, input: ["text"], contextWindow: 64000, maxTokens: 4000,
+      reasoning: responses, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] });
   await post("/api/models-config/capabilities", { projectId: registered.project.id, scope: "project",
     defaultChatModel: { provider: "fixture", modelId: "fixture" }, capabilityModels: {} });
   await post("/api/workspace", { projectId: registered.project.id, action: "permission",
     source: { kind: "app", id: "pinory-files" }, category: "network", choice: "deny" });
+  if (responses) {
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+    const { agents } = await (await fetch(`${origin}/api/agents?projectId=${registered.project.id}`)).json();
+    const session = SessionManager.create(project, join(project, ".pi/agents", agents[0].id, "sessions"));
+    for (let i = 0; i < 40; i++) {
+      const timestamp = Date.now() - 100000 + i * 1000;
+      session.appendMessage({ role: "user", content: [{ type: "text", text: `Earlier question ${i}` }], timestamp });
+      session.appendMessage({ role: "assistant", content: [{ type: "thinking", thinking: "Earlier thought" },
+        { type: "text", text: `Earlier response ${i}. ` + "A **test** paragraph.\n\n".repeat(8) }],
+        api, provider: "fixture", model: "fixture", stopReason: "stop", timestamp: timestamp + 500,
+        usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+    }
+  }
   if (process.argv.includes("--message-actions")) {
     mkdirSync(join(project, "Attachments"));
     writeFileSync(join(project, "Attachments/picture.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1sAAAAASUVORK5CYII=", "base64"));
     writeFileSync(join(project, "Attachments/video.mp4"), Buffer.alloc(1024));
   }
-  browser = await chromium.launch({ headless: true, executablePath: process.env.PINORY_CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe" });
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, hasTouch: true });
+  const viewport = { width: 1440, height: 1000 };
+  browser = await chromium.launch(verificationBrowserLaunchOptions(viewport));
+  const page = await browser.newPage({ viewport, hasTouch: true, locale: "zh-CN" });
   await fetch.addBrowserSession(page.context()); page.setDefaultTimeout(15000);
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const errors = [], failedResponses = [], injectedFailureUrls = new Set(), apiReads = [], apiReadByRequest = new Map();
@@ -148,11 +207,13 @@ try {
         const target = new URL(url, location.href);
         if (target.origin !== location.origin) throw new Error(`Chat EventSource must be same-origin: ${target.href}`);
         super(url, options);
+        if (!/^\/api\/agent\/[^/]+\/events$/.test(target.pathname)) return;
         window.streamFixture.sources.push(this);
         this.addEventListener("message", event => { const data = JSON.parse(event.data);
+          if (data.type === "agent_settled") window.streamFixture.settled = true;
           const assistantEvent = data.assistantMessageEvent;
-          const text = typeof assistantEvent?.delta === "string" ? assistantEvent.delta
-            : JSON.stringify(data.message?.content ?? assistantEvent?.partial?.content ?? "");
+          const text = assistantEvent?.block?.text ?? assistantEvent?.delta
+            ?? JSON.stringify(data.message?.content ?? assistantEvent?.partial?.content ?? "");
           const message = data.message ?? (Array.isArray(data.messages) ? data.messages.at(-1) : null);
           const item = { at: Date.now(), type: data.type, text,
             delta: assistantEvent?.type?.endsWith("_delta") ? assistantEvent.delta : "",
@@ -202,13 +263,59 @@ try {
   await page.locator(".send-button").waitFor().catch(async error => {
     throw new Error(JSON.stringify({ error: String(error), errors, server: output.slice(-4000) }));
   });
-  await page.locator(".new-button").click();
+  if (responses) await page.locator(".assistant-message").filter({ hasText: "Earlier response 39." }).waitFor();
+  else await page.locator(".new-button").click();
   const draft = page.locator(".composer-body textarea");
   await draft.fill("Desktop newline"); await draft.press("Shift+Enter");
   assert.equal(await draft.inputValue(), "Desktop newline\n");
   assert.equal(rounds.length, 0, "Shift+Enter must not submit on a touch desktop");
-  const roundCount = layout ? 1 : baseline ? 3 : process.argv.includes("--capabilities-only") || process.argv.includes("--message-actions") ? 1 : 5;
-  for (let number = 1; number <= roundCount; number++) {
+  if (responses) {
+    await page.evaluate(() => {
+      const frames = window.streamFixture.frames = [];
+      const paint = () => {
+        const text = document.querySelector(".streaming-message .chat-markdown");
+        if (text?.getBoundingClientRect().height && frames.at(-1)?.length !== text.textContent.length)
+          frames.push({ at: Date.now(), length: text.textContent.length });
+        if (!window.streamFixture.settled) requestAnimationFrame(paint);
+      };
+      requestAnimationFrame(paint);
+    });
+    await draft.fill("长思考和连续正文测试");
+    await draft.press("Enter");
+    const answer = page.locator(".assistant-message").filter({ hasText: "第一段正文" });
+    await answer.waitFor({ timeout: 60000 });
+    const deadline = Date.now() + 12000;
+    while (!release) { assert.ok(Date.now() < deadline, "missing last text fragment"); await pause(10); }
+    const stats = await page.evaluate(() => {
+      const { events, dom, frames } = window.streamFixture;
+      return { firstEvent: events.find(item => item.type === "message_update" && item.text.startsWith("第"))?.at,
+        firstDom: dom.find(item => item.text.includes("第"))?.at, frames, updates: dom.length };
+    });
+    const [round] = rounds;
+    const paints = stats.frames.filter(frame => frame.at < round.lastTextAt);
+    const metrics = { api, duration: round.lastTextAt - round.firstTextAt, firstEventMs: stats.firstEvent - round.firstTextAt,
+      firstDomMs: stats.firstDom - round.firstTextAt, firstFrameMs: paints[0]?.at - round.firstTextAt,
+      updates: stats.updates, liveFrames: paints.length };
+    observations.push(metrics);
+    assert.ok(paints.length >= 4, `Expected distinct frames before the provider finishes: ${JSON.stringify(metrics)}`);
+    // A fresh view must be able to receive the current answer before its history page.
+    let resumeHistory;
+    const holdHistory = new Promise(done => { resumeHistory = done; });
+    await page.route(url => url.pathname.startsWith("/api/sessions/") && url.searchParams.get("view") === "chat",
+      async route => { await holdHistory; await route.continue(); }, { times: 1 });
+    try {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await answer.locator(".chat-markdown").waitFor();
+    } finally { resumeHistory(); }
+    await page.locator(".assistant-message").filter({ hasText: "Earlier response 39." }).waitFor({ timeout: 5000 });
+    assert.equal((await answer.locator(".chat-markdown").textContent()).replace(/\s/g, ""), round.answer.replaceAll("**", "").replace(/\s/g, ""));
+    release(); release = undefined;
+    await answer.locator(".assistant-footer").waitFor();
+    assert.equal(await answer.count(), 1);
+    assert.equal((await answer.locator(".chat-markdown").textContent()).replace(/\s/g, ""), round.answer.replaceAll("**", "").replace(/\s/g, ""));
+  }
+  const roundCount = layout || responses || switchSession ? 1 : baseline ? 3 : process.argv.includes("--capabilities-only") || process.argv.includes("--message-actions") ? 1 : 5;
+  for (let number = 1; !responses && number <= roundCount; number++) {
     const pendingReadDeadline = Date.now() + 3000;
     while (apiReads.some(item => item.status === null) && Date.now() < pendingReadDeadline) await pause(25);
     const apiReadOffset = apiReads.length;
@@ -225,7 +332,9 @@ try {
     });
     await page.locator(".streaming-message").filter({ hasText: `round-${number}-first` }).waitFor().catch(async error => {
       const approvals = await fetch(`${origin}/api/security/approvals?projectId=${registered.project.id}`).then(response => response.json());
-      throw new Error(JSON.stringify({ error: String(error), rounds: rounds.length, errors, approvals: approvals.approvals,
+      const trace = await page.evaluate(() => ({ events: window.streamFixture.events.slice(-12), dom: window.streamFixture.dom.slice(-3),
+        text: document.querySelector(".chat-panel")?.innerText.slice(-500) }));
+      throw new Error(JSON.stringify({ error: String(error), rounds: rounds.length, trace, errors, approvals: approvals.approvals,
         server: output.slice(-2000) }));
     });
     assert.equal(rounds[number - 1].finished, false, "first chunk must display while upstream remains unfinished");
@@ -254,6 +363,13 @@ try {
     }), number);
     const round = rounds[number - 1];
     observations.push({ round: number, upstreamToBrowserMs: times.event - round.chunks[0].at, upstreamToDomMs: times.dom - round.chunks[0].at });
+    if (switchSession) {
+      await page.locator(".new-button").click();
+      await page.locator(".streaming-message").waitFor({ state: "hidden" });
+      await page.locator(".session-main").filter({ hasText: "stream timing round" }).click();
+      await page.locator(".streaming-message").filter({ hasText: "round-1-first" }).waitFor({ timeout: 4000 });
+      assert.equal(round.finished, false);
+    }
     if (number === 2) {
       // A silently dead channel has no error callback; finishing must still reconcile from runtime/history.
       await page.evaluate(() => window.streamFixture.sources.at(-1).close());
@@ -357,7 +473,7 @@ try {
     observations.at(-1).stateAndHistoryReads = apiReads.slice(apiReadOffset).map(({ at, path, status }) => ({
       afterCompletionMs: at - completionSentAt, path, status
     }));
-    if (number === 1) {
+    if (number === 1 && !switchSession) {
       const refreshDeadline = Date.now() + 5000;
       while (Date.now() < refreshDeadline && (apiReads.slice(apiReadOffset).filter(item => /^\/api\/sessions\//.test(item.path)).length === 0
         || apiReads.slice(apiReadOffset).some(item => item.status === null))) await pause(25);

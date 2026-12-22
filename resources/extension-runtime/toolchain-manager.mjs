@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { executeProcess, packagePath, renameManagedDirectory, versionMatches, withRuntimeLock, RuntimeInstallationRequiredError } from "./runtime-manager.mjs";
@@ -19,7 +18,7 @@ const dotnetEnvironment = {
 
 /** An open environment contract. Built-in downloaders are conveniences, not a language whitelist. */
 export async function resolveToolchain({ language, version, executable, distribution, probeArgs, target, layout, env = process.env,
-  run = executeProcess, download = fetch, allowInstall = false, targetPlatform = process.platform, targetArch = process.arch, policy }) {
+  run = executeProcess, download = fetch, allowInstall = false, targetPlatform = process.platform, targetArch = process.arch, policy, onProgress }) {
   if (!/^[a-z][a-z0-9-]{0,31}$/.test(language)) throw new Error("Invalid environment language identifier");
   const platformKey = `${targetPlatform}-${targetArch}`, suffix = targetPlatform === "win32" ? ".exe" : "";
   const canExecuteTarget = targetPlatform === process.platform && targetArch === process.arch;
@@ -82,7 +81,7 @@ export async function resolveToolchain({ language, version, executable, distribu
   if (!versionMatches(asset.version, version)) throw new Error("Distribution version does not satisfy environment.version");
   const managed = managedRuntimeDirectory(layout, language, asset.version, targetPlatform, targetArch);
   let installed;
-  try { installed = await withRuntimeLock(managed, async () => {
+  try { installed = await withRuntimeLock(managed, async stage => {
     if (existsSync(managed)) {
       const registered = inspectRuntimeInstallation(managed, language, asset.version, targetPlatform, targetArch);
       if (!registered) throw new Error("Managed toolchain has an invalid Pinory runtime manifest: " + managed);
@@ -90,37 +89,35 @@ export async function resolveToolchain({ language, version, executable, distribu
       if (!actual) throw new Error(`Managed toolchain is corrupt: ${managed}: ${probeFailures.at(-1)}`);
       return { path, actual };
     }
-    const stage = managed + ".partial-" + randomUUID(); mkdirSync(stage, { recursive: true });
-    try {
-      const archive = join(stage, asset.rustup ? "rustup-init" + suffix : asset.name);
-      const { fetchRuntimeArchive } = await import("./runtime-archive.mjs");
-      const source = await fetchRuntimeArchive(asset, archive, distribution ? "custom" : language, download, policy);
-      let content, relativeExecutable;
-      if (asset.rustup) {
-        content = join(stage, "installed"); mkdirSync(content);
-        const installEnv = { ...env, CARGO_HOME: join(content, "cargo"), RUSTUP_HOME: join(content, "rustup"),
-          RUSTUP_DIST_SERVER: source.base.replace(/\/$/, "") };
-        const result = await run(archive, ["-y", "--no-modify-path", "--profile", "minimal", "--default-host", targetHost(targetPlatform, targetArch), "--default-toolchain", asset.version], { env: installEnv, timeoutMs: 600000 });
-        if (result.code !== 0) throw new Error("Rust toolchain installation failed: " + result.stderr);
-        relativeExecutable = `rustup/toolchains/${asset.version}-${targetHost(targetPlatform, targetArch)}/bin/cargo${suffix}`;
-      } else {
-        const unpack = join(stage, "unpack"); mkdirSync(unpack);
-        const listing = await run("tar", ["-tf", archive], { env, timeoutMs: 120000 });
-        if (listing.code !== 0 || listing.stdout.split(/\r?\n/).some(name => name && (/^(?:[a-z]:|[\\/])/i.test(name) || name.split(/[\\/]/).includes("..")))) throw new Error("Unsafe toolchain archive entries");
-        const result = await run("tar", ["-xf", archive, "-C", unpack], { env, timeoutMs: 120000 });
-        if (result.code !== 0) throw new Error(result.timedOut ? "Toolchain extraction timed out" :
-          `Toolchain extraction failed (exit ${result.code ?? result.signal ?? "unknown"}): ${result.stderr}`);
-        content = asset.root ? packagePath(unpack, asset.root) : unpack;
-        relativeExecutable = asset.executable;
-      }
-      const path = packagePath(content, relativeExecutable);
-      const actual = canExecuteTarget ? await probe(path, asset.version) : asset.version;
-      if (!existsSync(path) || !actual || actual !== asset.version)
-        throw new Error(`Downloaded toolchain failed version/execution check: ${probeFailures.at(-1) ?? actual ?? "executable missing"}`);
-      writeFileSync(join(content, ".pinory-runtime.json"), JSON.stringify({ language, version: actual, platform: targetPlatform, arch: targetArch, executable: relativeExecutable }) + "\n");
-      await renameManagedDirectory(content, managed);
-      return { path: packagePath(managed, relativeExecutable), actual };
-    } finally { rmSync(stage, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+    mkdirSync(stage);
+    const archive = join(stage, asset.rustup ? "rustup-init" + suffix : asset.name);
+    const { fetchRuntimeArchive } = await import("./runtime-archive.mjs");
+    const source = await fetchRuntimeArchive(asset, archive, distribution ? "custom" : language, download, policy, onProgress);
+    let content, relativeExecutable;
+    if (asset.rustup) {
+      content = join(stage, "installed"); mkdirSync(content);
+      const installEnv = { ...env, CARGO_HOME: join(content, "cargo"), RUSTUP_HOME: join(content, "rustup"),
+        RUSTUP_DIST_SERVER: source.base.replace(/\/$/, "") };
+      const result = await run(archive, ["-y", "--no-modify-path", "--profile", "minimal", "--default-host", targetHost(targetPlatform, targetArch), "--default-toolchain", asset.version], { env: installEnv, timeoutMs: 600000 });
+      if (result.code !== 0) throw new Error("Rust toolchain installation failed: " + result.stderr);
+      relativeExecutable = `rustup/toolchains/${asset.version}-${targetHost(targetPlatform, targetArch)}/bin/cargo${suffix}`;
+    } else {
+      const unpack = join(stage, "unpack"); mkdirSync(unpack);
+      const listing = await run("tar", ["-tf", archive], { env, timeoutMs: 120000 });
+      if (listing.code !== 0 || listing.stdout.split(/\r?\n/).some(name => name && (/^(?:[a-z]:|[\\/])/i.test(name) || name.split(/[\\/]/).includes("..")))) throw new Error("Unsafe toolchain archive entries");
+      const result = await run("tar", ["-xf", archive, "-C", unpack], { env, timeoutMs: 120000 });
+      if (result.code !== 0) throw new Error(result.timedOut ? "Toolchain extraction timed out" :
+        `Toolchain extraction failed (exit ${result.code ?? result.signal ?? "unknown"}): ${result.stderr}`);
+      content = asset.root ? packagePath(unpack, asset.root) : unpack;
+      relativeExecutable = asset.executable;
+    }
+    const path = packagePath(content, relativeExecutable);
+    const actual = canExecuteTarget ? await probe(path, asset.version) : asset.version;
+    if (!existsSync(path) || !actual || actual !== asset.version)
+      throw new Error(`Downloaded toolchain failed version/execution check: ${probeFailures.at(-1) ?? actual ?? "executable missing"}`);
+    writeFileSync(join(content, ".pinory-runtime.json"), JSON.stringify({ language, version: actual, platform: targetPlatform, arch: targetArch, executable: relativeExecutable }) + "\n");
+    await renameManagedDirectory(content, managed);
+    return { path: packagePath(managed, relativeExecutable), actual };
   }); } catch (error) {
     try { if (!layout.extensionDependencies) rmdirSync(dirname(managed)); } catch (cleanupError) {
       if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(cleanupError?.code)) throw cleanupError;
