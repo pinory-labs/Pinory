@@ -127,7 +127,7 @@
   },
   "frontend": {
     "sdk": 1,
-    "navigation": ["apps"],
+    "navigation": ["apps", "agents", "projects", "sessions", "system", "management", "directory"],
     "state": ["panel-widths"],
     "html": "index.html",
     "script": "main.js",

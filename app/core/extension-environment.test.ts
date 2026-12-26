@@ -44,7 +44,7 @@ test("cold runtime and dependency preparation keep the command receipt and retur
       assert.equal(input.allowDependencyInstall, true);
       assert.equal(input.reportProgress, true);
       const stdout = [
-        JSON.stringify({ stage: "packages", total: 66, completed: 53, received: 191074714 }),
+        JSON.stringify({ stage: "packages", total: 66, completed: 53, received: 191074714, totalBytes: 240000000 }),
         JSON.stringify({ stage: "runtime", received: 1, env: { private: true } }),
         JSON.stringify({ stage: "packages", total: 1, completed: 2, received: 123 }),
         JSON.stringify({ stage: "installing" }),
@@ -59,7 +59,7 @@ test("cold runtime and dependency preparation keep the command receipt and retur
     assert.equal(attempts, 3);
     assert.deepEqual(events.filter(state => !state?.progress).map(state => state?.phase).filter(Boolean), ["approval", "online", "approval", "online"]);
     assert.deepEqual(events.flatMap(state => state?.progress ?? []), [
-      { stage: "packages", total: 66, completed: 53, received: 191074714 }, { stage: "installing" }
+      { stage: "packages", total: 66, completed: 53, received: 191074714, totalBytes: 240000000 }, { stage: "installing" }
     ]);
     assert.equal(events.at(-1), undefined);
     assert.equal(plan.authorization.request, execution.request);

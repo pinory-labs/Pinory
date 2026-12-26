@@ -4,6 +4,7 @@ import type { ResourceImportApplyOptions } from "./resource-import.ts";
 import type { McpToolCacheRefreshResult } from "./mcp-cache.ts";
 import { currentSecurityContext } from "./security/context.ts";
 import { assertResourceScopeAllowed } from "./resource-scope.ts";
+import { appCatalogChanges } from "./apps/catalog-changes.ts";
 
 export type ManagedResourceKind = ExtensionKind | "skill";
 export type ManagedResourceScope = "global" | "project";
@@ -89,6 +90,7 @@ export async function importManagedResource(options: Pick<ResourceImportApplyOpt
   }
   const { withExtensionReloadLock } = options.kind === "skill" ? { withExtensionReloadLock: undefined } : await import("./extension-module-host.ts");
   const result = withExtensionReloadLock ? await withExtensionReloadLock(preview.targetPath, apply) : await apply();
+  if (options.kind === "app") appCatalogChanges.committed(options.projectDir, options.scope);
   return { ...result, mcpToolCache };
 }
 
@@ -116,5 +118,7 @@ export async function removeManagedResource(options: {
       stopBeforeRollback: () => lifecycle.stop(lifecycleOptions),
       restoreAfterRollback: () => lifecycle.restore(lifecycleOptions) });
   const { withExtensionReloadLock } = await import("./extension-module-host.ts");
-  return withExtensionReloadLock(options.targetPath, remove);
+  const result = await withExtensionReloadLock(options.targetPath, remove);
+  if (options.kind === "app") appCatalogChanges.committed(options.projectDir, options.scope);
+  return result;
 }

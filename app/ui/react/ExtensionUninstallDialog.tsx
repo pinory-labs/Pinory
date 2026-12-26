@@ -9,6 +9,7 @@ type UninstallResponse = {
   error?: unknown;
   warning?: unknown;
   plan?: ExtensionUninstallPlan;
+  appCatalogRevision?: string;
   transaction?: {
     retainedBackupPaths?: unknown;
     phases?: { name: string; status: string }[];
@@ -22,7 +23,7 @@ function errorText(error: unknown, fallback: string): string {
 export type ExtensionUninstallDialogProps = {
   request: ExtensionUninstallRequest;
   onClose: () => void;
-  onCompleted: (request: ExtensionUninstallRequest, warning: string) => void;
+  onCompleted: (request: ExtensionUninstallRequest, warning: string, appCatalogRevision?: string) => void;
 };
 
 export function ExtensionUninstallDialog({ request, onClose, onCompleted }: ExtensionUninstallDialogProps) {
@@ -104,7 +105,7 @@ export function ExtensionUninstallDialog({ request, onClose, onCompleted }: Exte
         errorText(data.warning, ""),
         cleanupFailed ? text("uninstallBackupCleanupFailed", { v1: retainedPaths }) : "",
       ].filter(Boolean).join("\n");
-      onCompleted(request, warning);
+      onCompleted(request, warning, data.appCatalogRevision);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

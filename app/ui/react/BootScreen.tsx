@@ -1,23 +1,26 @@
 import { Component, createElement as h, type ReactNode } from "react";
-import { useUiText } from "../app/interface-messages";
+import { useTrustedUiText, type InterfaceMessage } from "../app/interface-messages";
+import { useStartupCopy } from "../app/startup-copy";
 
-export function BootScreen({ message }: { message?: string }) {
-  const text = useUiText();
-  return h("main", { className: "boot-screen" },
+export function BootScreen({ messageKey = "opening", as = "main" }: { messageKey?: InterfaceMessage; as?: "main" | "div" }) {
+  const text = useTrustedUiText(), startup = useStartupCopy();
+  return h(as, { className: "boot-screen", lang: startup?.locale },
     h("img", { src: "/icons/pinory.svg", width: 44, height: 44, alt: "Pinory" }),
-    h("p", { role: "status" }, message ?? text("opening")),
+    h("p", { role: "status" }, startup?.messages[messageKey] ?? text(messageKey)),
   );
 }
 
 export function StartupError({ message, retry, returnToWorkspace }: {
   message?: string; retry?: () => void; returnToWorkspace?: boolean;
 } = {}) {
-  const text = useUiText();
-  return <main className="boot-screen">
+  const text = useTrustedUiText(), startup = useStartupCopy();
+  return <main className="boot-screen" lang={startup?.locale}>
     <img src="/icons/pinory.svg" width="44" height="44" alt="Pinory" />
-    <p role="alert">{message ?? text("startupUnavailable")}</p>
-    <button type="button" onClick={retry ?? (() => location.reload())}>{text("retry")}</button>
-    {returnToWorkspace && <a href={location.pathname}>{text("returnToWorkspace")}</a>}
+    <p role="alert">{message ?? startup?.messages.startupUnavailable ?? text("startupUnavailable")}</p>
+    <div className="boot-screen-actions">
+      <button type="button" onClick={retry ?? (() => location.reload())}>{startup?.messages.retry ?? text("retry")}</button>
+      {returnToWorkspace && <a href={location.pathname}>{startup?.messages.returnToWorkspace ?? text("returnToWorkspace")}</a>}
+    </div>
   </main>;
 }
 

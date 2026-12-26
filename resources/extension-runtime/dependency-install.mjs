@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { linuxPythonRequirements, registryNodeInputs, wheelForTarget } from "./linux-release.ts";
 import { packagePath } from "./runtime-manager.mjs";
 import { artifactSources, resetSourceRankings } from "./download-sources.mjs";
+import { responseByteLength } from "./transfer-size.ts";
 
 async function verifyLocal(file, algorithm, hashes) {
   const hash = createHash(algorithm);
@@ -13,7 +14,7 @@ async function verifyLocal(file, algorithm, hashes) {
   if (!hashes.includes(hash.digest("hex"))) throw new Error("Dependency hash mismatch: " + basename(file));
 }
 
-async function store(response, target, algorithm, hashes, onBytes) {
+async function store(response, target, algorithm, hashes, transfer) {
   if (!response.ok || !response.body) {
     await response.body?.cancel();
     throw new Error(`Dependency HTTP ${response.status}`);
@@ -21,11 +22,12 @@ async function store(response, target, algorithm, hashes, onBytes) {
   const hash = createHash(algorithm);
   let bytes = 0;
   try {
+    transfer?.start(responseByteLength(response.headers));
     await pipeline(response.body, async function* (source) {
       for await (const chunk of source) {
         if ((bytes += chunk.length) > 128 * 1024 * 1024) throw new Error("Dependency archive too large");
         hash.update(chunk);
-        onBytes?.(chunk.length);
+        transfer?.add(chunk.length);
         yield chunk;
       }
     }, createWriteStream(target, { flags: "wx" }));
@@ -37,7 +39,7 @@ async function store(response, target, algorithm, hashes, onBytes) {
 }
 
 // The lock supplies the digest. An index can locate a file but cannot change it.
-async function wheel(source, req, runtime, download, directory, platform, arch, onBytes) {
+async function wheel(source, req, runtime, download, directory, platform, arch, transfer) {
   const url = new URL(req.name.replaceAll("_", "-") + "/", source.base);
   const response = await download(url.href, { redirect: "error", headers: { accept: "application/vnd.pypi.simple.v1+json" } });
   if (!response.ok || !response.body) {
@@ -64,7 +66,7 @@ async function wheel(source, req, runtime, download, directory, platform, arch, 
     if (artifact.username || artifact.password || artifact.protocol !== "https:" ||
         (artifact.origin !== url.origin && !(url.hostname === "pypi.org" && artifact.origin === "https://files.pythonhosted.org"))) continue;
     const file = join(directory, name);
-    await store(await download(artifact.href, { redirect: "error" }), file, "sha256", req.hashes, onBytes);
+    await store(await download(artifact.href, { redirect: "error" }), file, "sha256", req.hashes, transfer);
     req.files.push(file);
     req.downloaded = file;
     return;
@@ -141,6 +143,47 @@ export async function installPythonWheels({ requirements, cacheRoot, lock, run, 
   }
 }
 
+class PackageDownloads {
+  #active = new Map();
+  #completed = 0;
+  #verified = 0;
+
+  constructor(total, report) { this.total = total; this.report = report; }
+
+  publish() {
+    if (!this.report) return;
+    let received = this.#verified, totalBytes = this.#verified, known = this.#completed;
+    for (const part of this.#active.values()) {
+      received += part.received;
+      if (part.total !== undefined) { known++; totalBytes += part.total; }
+    }
+    this.report({ stage: "packages", completed: this.#completed, total: this.total, received,
+      ...(known === this.total && { totalBytes }) });
+  }
+
+  transfer(item) {
+    if (!this.report) return;
+    const part = { received: 0, total: undefined };
+    return {
+      start: total => { part.total = total; this.#active.set(item, part); this.publish(); },
+      add: bytes => {
+        part.received += bytes;
+        if (part.total !== undefined && part.received > part.total) part.total = undefined;
+        this.publish();
+      },
+    };
+  }
+
+  verified(item) {
+    this.#completed++;
+    this.#verified += this.#active.get(item)?.received ?? 0;
+    this.#active.delete(item);
+    this.publish();
+  }
+
+  discard(item) { if (this.#active.delete(item)) this.publish(); }
+}
+
 export async function planInstall({ packageRoot, language, lockBytes, pythonWheelhouse, runtime, offline, verify, policy,
   platform = process.platform, arch = process.arch }) {
   const missing = new Map();
@@ -189,11 +232,9 @@ export async function planInstall({ packageRoot, language, lockBytes, pythonWhee
   return { inputs, requirements, missing: names, async download(directory, download, onProgress) {
     const queue = [...missing.values()];
     if (!queue.length) return;
-    const total = queue.length;
-    let completed = 0, received = 0, failure;
-    const report = () => { if (!failure) onProgress?.({ stage: "packages", completed, total, received }); };
-    const onBytes = onProgress && (bytes => { received += bytes; report(); });
-    report();
+    let failure;
+    const progress = new PackageDownloads(queue.length, onProgress && (record => { if (!failure) onProgress(record); }));
+    progress.publish();
     const group = language === "python" ? "pypi" : "npm";
     const sample = group === "npm" ? queue[0].path : queue[0].name.replaceAll("_", "-") + "/";
     const sources = await artifactSources(policy, "packages", group, sample, download);
@@ -210,15 +251,16 @@ export async function planInstall({ packageRoot, language, lockBytes, pythonWhee
         let reason;
         for (const source of item === first ? sources : batch) {
           try {
-            if (group === "pypi") await wheel(source, item, runtime, request, directory, platform, arch, onBytes);
+            const transfer = progress.transfer(item);
+            if (group === "pypi") await wheel(source, item, runtime, request, directory, platform, arch, transfer);
             else await store(await request(new URL(item.path, source.base).href, { redirect: "error" }),
-              join(directory, item.digest + ".tgz"), "sha512", [item.digest], onBytes);
-            completed++;
-            report();
+              join(directory, item.digest + ".tgz"), "sha512", [item.digest], transfer);
+            progress.verified(item);
             reason = undefined;
             break;
           } catch (error) {
             if (failure) return;
+            progress.discard(item);
             reason = error;
             if (error.name === "AbortError" || ["EEXIST","EACCES","ENOSPC","EDQUOT","EPERM"].includes(error.code)) break;
           }

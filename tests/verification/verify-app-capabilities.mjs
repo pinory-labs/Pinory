@@ -1,7 +1,7 @@
 // Production AppHost and backend router, with real SDK Apps declaring different capabilities.
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
-import { verificationBrowserExecutable, verificationTemp as tmpdir } from "./context.mjs";
+import { isolatedEnvironment, verificationBrowserExecutable, verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { build as buildUi } from "esbuild";
@@ -10,18 +10,24 @@ import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { serveAppHostAsset } from "./app-host-assets.mjs";
 import { chromium } from "playwright";
 import { buildAppUis } from "../../scripts/build-apps.mjs";
-import { projectContainers } from "../../app/core/security/sandbox/project-containers.ts";
-import { writeProjectRuntimeSettings } from "../../app/core/project-settings.ts";
+import { interfaceLocaleEndpoint } from "../../app/shared/interface-locales.ts";
 
 const workspace = resolve(import.meta.dirname, "../..");
 const root = mkdtempSync(join(tmpdir(), "pinory-app-capabilities-"));
 const project = join(root, "project");
 const hostUnrestricted = process.argv.includes("--host-unrestricted");
-process.env.PINORY_HOME = join(root, "home");
-process.env.PINORY_CACHE_DIR = join(root, "cache");
-mkdirSync(process.env.PINORY_HOME); mkdirSync(project);
+const wasiWorker = process.argv.includes("--wasi-worker");
+const runtimeOnly = wasiWorker || process.argv.includes("--runtime-contract-only");
+Object.assign(process.env, isolatedEnvironment(root));
+const { projectContainers } = await import("../../app/core/security/sandbox/project-containers.ts");
+const { writeProjectRuntimeSettings } = await import("../../app/core/project-settings.ts");
+const { appHomeDir } = await import("../../app/core/paths.ts");
+assert.equal(appHomeDir, process.env.PINORY_HOME, "verification must not open the live project registry");
+mkdirSync(project);
 writeFileSync(join(project, "share.txt"), "share me");
-if (hostUnrestricted) writeProjectRuntimeSettings(project, { approvalMode: "smart", executionMode: "host-unrestricted" });
+if (hostUnrestricted || wasiWorker) writeProjectRuntimeSettings(project, {
+  approvalMode: wasiWorker ? "trusted" : "smart", executionMode: hostUnrestricted ? "host-unrestricted" : "project-isolated",
+});
 const { handleAppApi } = await import("../../app/server/app-api.ts");
 const { upgradeAppEvents } = await import("../../app/server/app-event-bridge.ts");
 const { readJsonBody } = await import("../../app/server/http.ts");
@@ -29,14 +35,34 @@ const { discoverApps } = await import("../../app/core/apps/registry.ts");
 const { installExtensionHostApi } = await import("../../app/core/extension-host-api.ts");
 const { listAppViews, callAppUi, invalidateAppConnections } = await import("../../app/core/apps/service.ts");
 const { disposeExtensionModules } = await import("../../app/core/extension-module-host.ts");
+const { interfaceLocaleStore } = await import("../../app/core/interface-locales.ts");
+const { closeControlPlane } = await import("../../app/core/control-plane/index.ts");
+const { closeAgentStates } = await import("../../app/core/agent-state.ts");
+if (wasiWorker) {
+  const { addProject } = await import("../../app/core/project-store.ts");
+  addProject(project, "WASI verification");
+}
 installExtensionHostApi();
 const errors = [];
 let origin, browser, page;
 let projectRuntimeAttempted = false;
+let wasmRequests = 0;
+let releaseWasmFailure;
+const holdWasmFailure = new Promise(resolve => { releaseWasmFailure = resolve; });
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, origin);
     response.setHeader("Access-Control-Allow-Origin", "*");
+    if (wasiWorker && /\/api\/apps\/assets\/[^/]+\/uppercase\.wasm$/.test(url.pathname) && ++wasmRequests === 1) {
+      await holdWasmFailure;
+      response.writeHead(503, { "Cache-Control": "no-store" }).end();
+      return;
+    }
+    if (url.pathname === interfaceLocaleEndpoint) {
+      const catalogs = await interfaceLocaleStore.read(url.searchParams.getAll("language"));
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(catalogs));
+      return;
+    }
     if (await handleAppApi({ request, response, url, findProject: id => id === "test" ? { id, path: project } : undefined,
       readBody: readJsonBody })) return;
     if (url.pathname === "/") { response.writeHead(200, { "content-type": "text/html" }).end('<link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
@@ -45,7 +71,7 @@ const server = createServer(async (request, response) => {
 });
 server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
 try {
-  if (!process.argv.includes("--runtime-contract-only")) await buildAppUis();
+  if (!runtimeOnly) await buildAppUis();
   await buildHost({ configFile: false, plugins: hostUiPlugins(), build: { outDir: join(root, "host"), emptyOutDir: true,
     rollupOptions: { input: join(workspace, "tests/fixtures/app-host-react.tsx"), output: { entryFileNames: "host.js", assetFileNames: "host.[ext]" } } }, logLevel: "warn" });
   const ui = await buildUi({ entryPoints: [join(workspace, "tests/fixtures/app-capabilities.ts")], bundle: true, format: "esm", platform: "browser", target: "es2022", write: false, logLevel: "silent" });
@@ -188,8 +214,28 @@ export function handleMcp(request,context) {
   await page.evaluate(id => window.fixture.close(id), denied.instanceId);
   console.log("PASS A required Web capability blocks the App before package scripts execute");
 
-  const tools = await open("tools");
-  await frame("tools").getByText("Backend read: ok").waitFor();
+  const registration = Promise.withResolvers(), releaseRegistration = Promise.withResolvers();
+  const holdRegistration = async route => {
+    if (!route.request().postDataJSON()?.tools?.some(tool => tool.name === "read_view")) return route.continue();
+    registration.resolve();
+    await releaseRegistration.promise;
+    await route.continue();
+  };
+  await page.route("**/api/apps/ui", holdRegistration);
+  const waitingForTools = page.locator(".app-host").filter({ has: page.locator('iframe[title="capability-tools"]') });
+  let tools;
+  try {
+    tools = await open("tools");
+    await frame("tools").getByText("Backend read: ok").waitFor();
+    await Promise.race([registration.promise, page.waitForTimeout(5000).then(() => assert.fail("App tool registration did not start"))]);
+    await waitingForTools.locator(".app-host-status").waitFor({ state: "hidden" });
+    assert.equal(await attempts(tools.token), 1);
+  } finally {
+    releaseRegistration.resolve();
+    await page.unroute("**/api/apps/ui", holdRegistration);
+  }
+  await waitFor(() => listAppViews(project).some(view => view.instanceId === tools.instanceId && view.tools.some(tool => tool.name === "read_view")));
+  console.log("PASS App UI reaches ready while Agent tool registration is still pending");
   await waitFor(async () => await frame("tools").locator("body").evaluate(() => window.capabilityApp.lifecycle().some(event => event.type === "ready")));
   assert.equal(await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().pinory.runtime.adapter), "web");
   const runtimeSnapshot = await frame("tools").locator("body").evaluate(() => window.capabilityApp.runtimeCapabilities());
@@ -199,12 +245,18 @@ export function handleMcp(request,context) {
   assert.equal(runtimeSnapshot.capabilities.wasm.available, true);
   assert.equal(runtimeSnapshot.capabilities.dedicatedWorker.limits.blobClassic, true);
   assert.equal(typeof runtimeSnapshot.capabilities.dedicatedWorker.limits.blobModule, "boolean");
+  assert.equal(runtimeSnapshot.capabilities.dedicatedWorker.limits.wasmBlobClassic, true);
+  assert.equal(typeof runtimeSnapshot.capabilities.dedicatedWorker.limits.wasmBlobModule, "boolean");
   assert.equal(runtimeSnapshot.capabilities.crossOriginIsolated.available, false);
   assert.equal(runtimeSnapshot.capabilities.persistentBrowserStorage.available, false);
   assert.equal(runtimeSnapshot.capabilities.persistentBrowserStorage.reasonCode, "OPAQUE_ORIGIN_STORAGE");
   assert.deepEqual(await frame("tools").locator("body").evaluate(() => window.capabilityApp.hostContext().pinory.runtime.snapshot), runtimeSnapshot);
   console.log("PASS Runtime capability SDK returns the same sandbox-probed snapshot as initial HostContext");
-  if (process.argv.includes("--runtime-contract-only")) {
+  if (wasiWorker) {
+    const { verifyWasiWorker } = await import("./app-wasi-worker.mjs");
+    await verifyWasiWorker({ page, project, releaseWasmFailure, wasmRequests: () => wasmRequests });
+  }
+  if (runtimeOnly) {
     await page.evaluate(id => window.fixture.close(id), tools.instanceId);
     await page.evaluate(id => window.fixture.close(id), plain.instanceId);
     assert.deepEqual(errors, []);
@@ -453,6 +505,8 @@ export function handleMcp(request,context) {
     try { await projectContainers.removeProject(project); }
     catch (error) { console.warn("Temporary App verification container could not be removed: " + project + ": " + String(error)); }
   }
+  closeAgentStates();
+  closeControlPlane();
   try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   catch (error) { console.warn("Temporary App verification directory could not be removed: " + root + ": " + String(error)); }
 }

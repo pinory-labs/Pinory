@@ -1,4 +1,5 @@
 import { APP_RUNTIME_CONTRACT_VERSION, type AppRuntimeDeclaration } from "../../resources/extension-runtime/app-runtime-contract.ts";
+import { appAssetTransport } from "../../resources/extension-runtime/app-assets.ts";
 
 type ResourceCsp = { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
 const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
@@ -12,7 +13,7 @@ function origins(value: unknown): string[] {
   });
 }
 /** Render resource metadata in the sandboxed document, including srcdoc views. */
-export function renderAppResource(html: string, baseUrl: string, metadata: { csp?: ResourceCsp } = {}, apiBaseUrl = baseUrl, runtime?: AppRuntimeDeclaration): string {
+export function renderAppResource(html: string, baseUrl: string, metadata: { csp?: ResourceCsp } = {}, apiBaseUrl = baseUrl, runtime?: AppRuntimeDeclaration, assetTransport = false): string {
   const base = new URL(baseUrl); base.search = ""; base.hash = "";
   const apiBase = new URL(apiBaseUrl); apiBase.search = ""; apiBase.hash = "";
   if (!["http:", "https:"].includes(base.protocol) || !["http:", "https:"].includes(apiBase.protocol)) throw new Error("Invalid App asset base");
@@ -26,9 +27,9 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
   const frames = ["blob:", ...origins(metadata.csp?.frameDomains)].join(" ");
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
   const requested = new Set([...(runtime?.requiredCapabilities ?? []), ...(runtime?.optionalCapabilities ?? [])]);
-  const workerPolicy = requested.has("dedicatedWorker") ? "; worker-src blob:" : "";
+  const workerPolicy = requested.has("dedicatedWorker") ? "blob:" : "'none'";
   const wasmPolicy = requested.has("wasm") ? " 'wasm-unsafe-eval'" : "";
-  const policy = `default-src 'none'; script-src 'nonce-${nonce}'${wasmPolicy} ${resources}; style-src 'unsafe-inline' ${resources}; img-src data: blob: ${resources} ${business}; media-src blob: ${resources} ${business}; font-src ${resources}; connect-src ${connects}; frame-src ${frames}; object-src 'none'; base-uri ${base.origin} ${origins(metadata.csp?.baseUriDomains).join(" ")}; form-action 'none'${workerPolicy}`;
+  const policy = `default-src 'none'; script-src 'nonce-${nonce}'${wasmPolicy} ${resources}; style-src 'unsafe-inline' ${resources}; img-src data: blob: ${resources} ${business}; media-src blob: ${resources} ${business}; font-src ${resources}; connect-src ${connects}; frame-src ${frames}; object-src 'none'; base-uri ${base.origin} ${origins(metadata.csp?.baseUriDomains).join(" ")}; form-action 'none'; worker-src ${workerPolicy}`;
   // Native dialogs are disabled in the App sandbox. Install before App scripts,
   // keep their synchronous cancellation results and never forward arguments.
   const blockedDialogs = `<script nonce="${nonce}">(() => {
@@ -47,7 +48,7 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
     window.confirm = guard('confirm', false);
     window.prompt = guard('prompt', null);
   })();</script>`;
-  const prefix = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><base href="${escapeAttribute(base.href)}">${blockedDialogs}`;
+  const prefix = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><base href="${escapeAttribute(base.href)}">${assetTransport ? `<meta name="${appAssetTransport}">` : ""}${blockedDialogs}`;
   // Mobile Safari and Chrome zoom a focused form control when its computed
   // font is below 16px. App resources have their own styles, so this guard is
   // injected after the resource head and uses a high-specificity important
@@ -106,9 +107,23 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
 export function renderAppRuntimeProbe(baseUrl: string, metadata: { csp?: ResourceCsp } | undefined, apiBaseUrl: string, runtime: AppRuntimeDeclaration, token: string): string {
   if (!/^[a-zA-Z0-9_-]{16,128}$/.test(token)) throw new Error("Invalid runtime probe token");
   const requested = [...new Set([...runtime.requiredCapabilities, ...runtime.optionalCapabilities])];
+  // A known-good module exporting answer() = 42. Use it in both execution contexts.
+  const wasmBytes = [0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,10,1,6,97,110,115,119,101,114,0,0,10,6,1,4,0,65,42,11];
+  const workerSource = `self.onmessage = async ({ data }) => {
+    if (data === null) return self.postMessage({ ready: true });
+    if (typeof WebAssembly !== 'object') return self.postMessage({ ready: true, wasm: false, failure: 'BROWSER_UNSUPPORTED' });
+    try {
+      const { instance } = await WebAssembly.instantiate(data);
+      self.postMessage({ ready: true, wasm: instance.exports.answer() === 42 });
+    } catch (error) {
+      self.postMessage({ ready: true, wasm: false,
+        failure: error instanceof WebAssembly.CompileError ? 'HOST_POLICY_BLOCKED' : 'DEVICE_UNAVAILABLE' });
+    }
+  };`;
   const html = `<!doctype html><html><head></head><body><script>(() => {
     const code = (supported, available, reasonCode, reason, limits) => ({ supported, available, ...(reasonCode ? { reasonCode } : {}), ...(reason ? { reason } : {}), ...(limits ? { limits } : {}) });
     const capabilities = {};
+    const wasmBytes = new Uint8Array(${JSON.stringify(wasmBytes)});
     const timeout = (promise, ms) => new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('probe-timeout')), ms);
       Promise.resolve(promise).then(value => { clearTimeout(timer); resolve(value); }, error => { clearTimeout(timer); reject(error); });
@@ -117,18 +132,37 @@ export function renderAppRuntimeProbe(baseUrl: string, metadata: { csp?: Resourc
       if (typeof Worker !== 'function' || typeof Blob !== 'function' || !URL.createObjectURL) return code(false, false, 'BROWSER_UNSUPPORTED', '浏览器不支持 Dedicated Worker');
       const probeType = async type => {
         let url, worker;
+        let ready = false;
         try {
-          url = URL.createObjectURL(new Blob(['onmessage=()=>postMessage("ready")'], { type: 'text/javascript' }));
+          url = URL.createObjectURL(new Blob([${JSON.stringify(workerSource)}], { type: 'text/javascript' }));
           worker = type === 'module' ? new Worker(url, { type }) : new Worker(url);
-          await timeout(new Promise((resolve, reject) => { worker.onmessage = resolve; worker.onerror = () => reject(new Error('worker-blocked')); worker.postMessage('probe'); }), 700);
-          return true;
-        } catch { return false; }
+          const call = data => timeout(new Promise((resolve, reject) => {
+            worker.onmessage = event => resolve(event.data);
+            worker.onerror = () => reject(new Error('worker-blocked'));
+            worker.postMessage(data);
+          }), 1000);
+          ready = (await call(null)).ready === true;
+          if (!ready || !${requested.includes("wasm")}) return { ready };
+          const result = await call(wasmBytes);
+          return { ready, wasm: result.wasm === true, failure: result.failure };
+        } catch (error) {
+          return { ready, wasm: false, failure: error?.message === 'probe-timeout' ? 'PROBE_TIMEOUT' : 'HOST_POLICY_BLOCKED' };
+        }
         finally { worker?.terminate(); if (url) URL.revokeObjectURL(url); }
       };
-      const [blobClassic, blobModule] = await Promise.all([probeType('classic'), probeType('module')]);
-      const available = blobClassic || blobModule;
-      return code(true, available, available ? undefined : 'HOST_POLICY_BLOCKED', available ? undefined : '当前沙箱策略未能启动 Blob Worker',
-        { blobClassic, blobModule, externalUrl: false });
+      const [classic, module] = await Promise.all([probeType('classic'), probeType('module')]);
+      const available = classic.ready || module.ready;
+      const failure = [classic, module].every(result => result.failure === 'PROBE_TIMEOUT') ? 'PROBE_TIMEOUT' : 'HOST_POLICY_BLOCKED';
+      const wasmLimits = result => ({ available: result.wasm === true, failure: result.wasm ? '': result.failure ?? 'DEVICE_UNAVAILABLE' });
+      const classicWasm = wasmLimits(classic), moduleWasm = wasmLimits(module);
+      return code(true, available, available ? undefined : failure, available ? undefined : '当前环境未能启动 Blob Worker',
+        { blobClassic: classic.ready, blobModule: module.ready, externalUrl: false,
+          ...(${requested.includes("wasm")} ? {
+            wasmBlobClassic: classicWasm.available, wasmBlobModule: moduleWasm.available,
+            ...(classicWasm.failure ? { wasmBlobClassicFailure: classicWasm.failure } : {}),
+            ...(moduleWasm.failure ? { wasmBlobModuleFailure: moduleWasm.failure } : {}),
+          } : {}),
+        });
     };
     const probeStorage = () => new Promise(resolve => {
       if (!globalThis.indexedDB) return resolve(code(false, false, 'BROWSER_UNSUPPORTED', '浏览器不支持 IndexedDB'));
@@ -168,7 +202,11 @@ export function renderAppRuntimeProbe(baseUrl: string, metadata: { csp?: Resourc
     const probeCapability = async name => {
       if (name === 'viewport' || name === 'pauseResume') return code(true, true);
       if (name === 'wasm') {
-        try { await WebAssembly.instantiate(new Uint8Array([0,97,115,109,1,0,0,0])); return code(true, true); }
+        try {
+          const { instance } = await WebAssembly.instantiate(wasmBytes);
+          if (instance.exports.answer() === 42) return code(true, true);
+          return code(true, false, 'DEVICE_UNAVAILABLE', 'WebAssembly 测试结果不正确');
+        }
         catch { return code(typeof WebAssembly === 'object', false, typeof WebAssembly === 'object' ? 'HOST_POLICY_BLOCKED' : 'BROWSER_UNSUPPORTED', 'WebAssembly 无法在当前页面实例化'); }
       }
       if (name === 'dedicatedWorker') return await probeWorker();

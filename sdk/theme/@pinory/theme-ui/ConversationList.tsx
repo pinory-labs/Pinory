@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { Pin, PinOff } from "lucide-react";
+import { useTapButton } from "./tap-button";
 type Row = { id: string; title: string; depth: number };
 type Text = (key: "deleteScheduledSessionNote" | "deleteBotSessionNote" | "deleteSessionNote" | "deleteSession" |
   "deleteAgentSession" | "cancelScheduledSessionWork" | "delete" | "cancel" | "sessionName" | "sessionList" |
@@ -90,8 +91,10 @@ export function ConversationEditor<Session extends Row>({ session, editing, text
 
 export function ConversationList<Session extends Row>(props: ConversationListProps<Session> & {
   text: Text; describe: (session: Session) => string;
+  renderEditor?: (session: Session) => React.ReactNode;
 }) {
   const { editing, text } = props;
+  const tap = useTapButton();
   const pinnedIds = new Set(props.pinnedSessions?.map(session => session.id));
   return <section className="sidebar-section sessions-section" aria-label={text("sessionList")}>
     {!!props.pinnedSessions?.length && <div className="workspace-pinned-sessions" aria-label={text("pinnedSessions")} role="group">
@@ -107,9 +110,9 @@ export function ConversationList<Session extends Row>(props: ConversationListPro
         style={{ paddingLeft: 10 + session.depth * 12 }}
       >
         {editing && (editing.deletingSessionId === session.id || editing.renamingSessionId === session.id)
-          ? <ConversationEditor session={session} editing={editing} text={text} /> : <>
+          ? (props.renderEditor ? props.renderEditor(session) : <ConversationEditor session={session} editing={editing} text={text} />) : <>
           <button className="session-main" type="button" aria-current={session.id === props.activeSessionId ? "true" : undefined}
-            onClick={() => props.onSelect(session.id)}>
+            {...tap(() => props.onSelect(session.id))}>
             <span className="session-title-line">
               {session.depth > 0 && <span className="tree-mark">↳</span>}
               <strong>{session.title}</strong>

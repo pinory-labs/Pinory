@@ -22,7 +22,7 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   assert.ok(entry, "production entry identified");
   const viewport = { width: 1100, height: 760 };
   browser = await chromium.launch(verificationBrowserLaunchOptions(viewport));
-  const context = await browser.newContext({ locale: "zh-CN", viewport });
+  const context = await browser.newContext({ locale: "en-US", viewport });
   await api.addBrowserSession(context);
   const page = await context.newPage(), actions = [], destinations = [];
   page.on("request", req => {
@@ -103,10 +103,22 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
   assert.equal(await readFile(sentinel,"utf8"),"preserve");
 
   const held = Promise.withResolvers(), resume = Promise.withResolvers();
+  const authHeld = Promise.withResolvers(), resumeAuth = Promise.withResolvers();
+  const projectHeld = Promise.withResolvers(), resumeProject = Promise.withResolvers();
+  await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
   await page.route("**" + entry, async route => { held.resolve(); await resume.promise; await route.continue(); }, { times: 1 });
+  await page.route("**/api/auth/status", async route => { authHeld.resolve(); await resumeAuth.promise; await route.continue(); }, { times: 1 });
+  await page.route("**/api/bootstrap*", async route => { projectHeld.resolve(); await resumeProject.promise; await route.continue(); }, { times: 1 });
   await page.reload({waitUntil:"commit"}); await held.promise;
+  const icon = page.locator(".boot-screen img");
+  const bootPosition = () => icon.evaluate(img => {
+    const { x, y } = img.getBoundingClientRect();
+    return [x, y, img.nextElementSibling.getBoundingClientRect().y];
+  });
   try {
-    await page.locator(".boot-screen img").waitFor();
+    await icon.waitFor();
+    await page.locator("[data-boot-message]").filter({ hasText: /^正在打开 Pinory…$/ }).waitFor();
+    const initialPosition = await bootPosition();
     assert.equal(await page.locator(".boot-screen").getByRole("link").count(), 0);
     if (process.env.PINORY_STORAGE_SCREENSHOTS) {
       await mkdir(process.env.PINORY_STORAGE_SCREENSHOTS, {recursive:true});
@@ -119,7 +131,13 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
         await writeFile(join(process.env.PINORY_STORAGE_SCREENSHOTS,"pinory-boot.png"), Buffer.from(data,"base64"));
       } finally { await cdp.detach(); }
     }
-  } finally { resume.resolve(); }
+    resume.resolve(); await authHeld.promise;
+    await page.getByText("正在检查登录状态...", { exact: true }).waitFor();
+    assert.deepEqual(await bootPosition(), initialPosition, "React sign-in checking does not move the startup icon or text");
+    resumeAuth.resolve(); await projectHeld.promise;
+    await page.getByText("正在加载工作区…", { exact: true }).waitFor();
+    assert.deepEqual(await bootPosition(), initialPosition, "workspace loading keeps the same position");
+  } finally { resume.resolve(); resumeAuth.resolve(); resumeProject.resolve(); }
   await page.locator('main[data-workspace-preset="desktop"]').waitFor();
 
   // An anonymous tab, including a browser with remembered layout keys, must stay at login.
@@ -137,17 +155,17 @@ test("only explicit theme recovery resets settings; slow or failed startup stays
     assert.equal(guest.url(), origin + home);
     assert.deepEqual(attempted, []);
   } finally { releaseEntry.resolve(); }
-  await guest.getByRole("button",{name:"Sign in",exact:true}).waitFor();
+  await guest.locator('.auth-card button[type="submit"]').waitFor();
   assert.equal(guest.url(), origin + home);
   await guest.goto(origin + "/safe-mode");
-  await guest.getByRole("button",{name:"Sign in",exact:true}).waitFor();
+  await guest.locator('.auth-card button[type="submit"]').waitFor();
   assert.deepEqual(attempted, []);
   const noLogin = await guest.request.post(origin+"/api/workspace-presentation", {data:{action:"reset"},
     headers:{"X-Pinory-Session":session.id,"X-Pinory-Workspace-Device":device}});
   assert.equal(noLogin.status(),401);
   await guest.locator('[name=username]').fill("test-owner");
   await guest.locator('[name=password]').fill("temporary test password");
-  await guest.getByRole("button",{name:"Sign in",exact:true}).click();
+  await guest.locator('.auth-card button[type="submit"]').click();
   await guest.getByRole("button",{name:"恢复默认主题"}).waitFor();
   assert.deepEqual(attempted, [], "logging in later does not carry over an anonymous reset");
   await anon.close();

@@ -171,6 +171,19 @@ const migrations = [String.raw`
     language TEXT NOT NULL,
     PRIMARY KEY(project_id, user_id, extension)
   ) STRICT;
+`, String.raw`
+  CREATE TABLE app_asset_namespaces (
+    identity TEXT PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    project_id TEXT NOT NULL,
+    project_dir TEXT NOT NULL,
+    package_id TEXT NOT NULL,
+    app_key TEXT NOT NULL,
+    installed_path TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    session_id TEXT,
+    last_opened INTEGER NOT NULL
+  ) STRICT;
 `];
 
 /** Host metadata only. Never mount this database into a project runner. */

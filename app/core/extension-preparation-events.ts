@@ -13,7 +13,7 @@ type Activity = { tasks: Map<symbol, Task>; listeners: Set<Listener>; views: Map
 // The final worker result includes its private environment and has no newline.
 const count = z.int().nonnegative();
 const progressSchema = z.discriminatedUnion("stage", [
-  z.strictObject({ stage: z.literal("packages"), completed: count, total: z.int().positive(), received: count }),
+  z.strictObject({ stage: z.literal("packages"), completed: count, total: z.int().positive(), received: count, totalBytes: count.optional() }),
   z.strictObject({ stage: z.literal("runtime"), received: count, total: z.int().positive().optional() }),
   z.strictObject({ stage: z.enum(["extracting", "installing", "checking"]) }),
   z.strictObject({ stage: z.literal("lock-mismatch"), name: z.string().max(200).regex(/^\w+==[\w.+!-]+$/) }),
@@ -29,7 +29,8 @@ export function preparationProgressReader(report: (progress: PreparationProgress
       let value: unknown;
       try { value = JSON.parse(line); } catch { continue; }
       const parsed = progressSchema.safeParse(value);
-      if (parsed.success && (parsed.data.stage !== "packages" || parsed.data.completed <= parsed.data.total)) report(parsed.data);
+      if (parsed.success && (parsed.data.stage !== "packages" || (parsed.data.completed <= parsed.data.total
+        && (parsed.data.totalBytes === undefined || parsed.data.received <= parsed.data.totalBytes)))) report(parsed.data);
     }
   };
 }

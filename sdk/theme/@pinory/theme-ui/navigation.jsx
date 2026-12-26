@@ -107,15 +107,18 @@ export function Navigation({ page, current, launcher }) {
   </nav>;
 }
 
-export function Drawer({ id }) {
+export function Drawer({ id, directory }) {
   const side = id === "directory" ? "left" : "right";
+  const composed = side === "left" && directory;
   return <>
     <div className="drawer-backdrop" data-pinory-view={side === "left" ? "directory-backdrop" : "inspector-backdrop"} data-pinory-layer="1"/>
-    <aside className={`drawer drawer-${side}`} data-pinory-view={id} data-pinory-layer="2"/>
+    {composed ? <div className="drawer drawer-left" data-pinory-cover="" data-pinory-layer="2">
+      {directory}
+    </div> : <aside className={`drawer drawer-${side}`} data-pinory-view={id} data-pinory-layer="2"/>}
   </>;
 }
 
-export function PhoneLayout({ page, launcher, navigation: Toolbar = Navigation, chatDrawer = false }) {
+export function PhoneLayout({ page, launcher, navigation: Toolbar = Navigation, chatDrawer = false, directory }) {
   const s = page.snapshot;
   const immersive = s.immersive && !s.settings;
   const current = immersive ? "applications" : page.page;
@@ -127,7 +130,7 @@ export function PhoneLayout({ page, launcher, navigation: Toolbar = Navigation, 
     <main>
       {current === "settings" ? <SettingsPane snapshot={s}/> :
         <section className="content" data-pinory-view={current === "conversation" ? "conversation-content" : tab ? tab.id : "applications"}/>}
-      {drawer && <Drawer id={drawer}/>}
+      {drawer && <Drawer id={drawer} directory={directory}/>}
     </main>
     {!immersive && Toolbar && <Toolbar page={page} current={current} launcher={launcher}/>}
   </>;

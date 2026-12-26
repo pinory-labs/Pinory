@@ -105,6 +105,8 @@ npm run build
 | `AppRail`、`ShortcutButton`、`Navigation` | 可选的常用/运行应用栏和工作台导航控件。 |
 | `Drawer`、`PhoneLayout` | 可选的抽屉和手机布局。`PhoneLayout` 可传入自定义 `navigation`，也可传 `null` 隐藏底栏；`chatDrawer` 可在普通手机浏览器中让聊天覆盖在应用上。 |
 | `WorkspaceSidebar`、`ConversationList`、`AppsLauncher`、`AgentNavigation` | 可选的工作区控件。它们接收显示数据和回调；只传页面实际需要的字段。 |
+| `SidebarDivider` | 可选的侧栏上下分隔线。传入本地化的 `label`、25 到 75 的 `share` 和 `onResize(share)`。支持拖动和键盘调整；由主题应用返回的比例，并自行决定是否保存。 |
+| `DirectoryBrand`、`directoryControls(snapshot)`、`useDirectoryMenus(menu)` | 可选的侧栏组合辅助。`DirectoryBrand` 显示 SDK 提供的品牌图；`directoryControls` 把侧栏快照转为控件属性，尚无数据时返回 `undefined`；`useDirectoryMenus` 为配套控件处理菜单收起，并返回设置菜单 `<details>` 的引用。 |
 | `WorkspaceTabs`、`PanelTabs`、`ChatToolbar`、`ChatStatistics` | 可选的应用标签、辅助栏标签和聊天工具栏。会话导入导出等界面可作为 React 子节点传入。 |
 
 包内样式也提供上述工作区控件的基础排版。主题可以覆盖或替换这些样式；导入样式文件不代表必须使用任何组件。
@@ -162,6 +164,7 @@ new WorkspacePages().start(({ page }) => <PhoneLayout page={page}/>);
 | `projects` | `projects.list()`、`select(id)`，先看 `selectable`。加上 `management` 可用 `create(name)`、`fromFolder()`、`rename(id,name)`、`remove(id)`。路径输入和删除时是否保留数据由宿主处理。 |
 | `agents` | `agents.list()`、`select(id)` 包含助手和 Bot。加上 `management` 可用 `create(name,description)`、`rename(id,name)`、`remove(id)`、`createBot(id,budget?)`、`restore(id)`。根据 `removal` 区分删除、归档、移除快捷方式。 |
 | `sessions` | `sessions.list()` 返回当前助手最多 100 条会话摘要，`select(id)` 打开、`create()` 新建。同时声明 `agents` 后，可用 `browse(owner,query?)` 浏览另一位助手的 `directory()`，不切换助手。`previous()`、`more()` 每页最多 50 条，`open(owner,id)` 打开、`create(owner)` 新建、`collapse(owner,id)` 折叠或展开，关闭目录时调用 `release()`。 |
+| `directory` | `directory.state()` 读取当前侧栏数据。声明 `sessions` 后可读取会话列表，用 `directory.append()` 加载可用的下一页、用 `directory.collapseSession(id)` 折叠或展开分支。加上 `management` 可用 `directory.pinSession(id,pinned)`。声明 `agents` 可用 `directory.selectAgent(id)`，声明 `projects` 可读取当前项目名称，声明 `apps` 可读取应用列表。 |
 | `management` | 和对应的数据声明一起用。`snapshot.management` 提供创建权限、已归档 Bot 和预算范围。逐项检查可用操作。浏览目录中的 `sessions.pin(owner,id,bool)`、`rename(owner,id,name)`、`remove(owner,id)` 也需要此声明。不能任意写入。 |
 | `models` | `models.list()`、`select(id)`，用 `tools()` 获取工具模型状态，`manage(kind?)` 打开宿主设置。不提供密钥。 |
 | `capabilities` | `capabilities.browse()` 按需读取当前助手可选的技能和能力。`directory()` 提供 `loading`、`failed`、`items`。`toggle(id)` 只改变选择，不发送消息。`release()` 释放订阅，不取消已选项。不提供工具定义和实现路径。 |
@@ -171,7 +174,11 @@ new WorkspacePages().start(({ page }) => <PhoneLayout page={page}/>);
 | `system` | `system.status()`、`image("brand")`、`system.refresh()`、`system.homeScreen()`、`system.approvals()`。最后一项只能打开宿主审批面板，不能同意授权。 |
 | 无需声明 | `settings.pages()`、`settings.status()`、`settings.open(id)`、`settings.close()`、`views.show(id)`、`views.close(id)`。 |
 
-例如，声明 `agents` 和 `sessions` 后，给选定助手绑定目录。只渲染当前助手和当前搜索词的结果。`renderList`、`showRetry` 和几个控件由主题提供；切换助手前先退出上一次浏览。完整导航见[卡片示例](examples/workspace-themes/cards.zip)。
+自绘侧栏时声明 `directory` 和所需的数据权限，订阅 `snapshot.directoryControls`，也可用 `directory.state()` 读取。数据不包含项目路径、编辑草稿或原始报错。复用 React 控件时，把快照交给 `directoryControls`，从返回值中取需要的 `sidebar`、`agents`、`conversations` 或 `apps` 属性。布局和交互由主题决定。也可以使用 `directory` 挂载区直接显示完整的宿主侧栏。
+
+内置主题的行内表单使用 `directory.menu(section)`、`directory.dismiss()` 和 `directory.editSession(id,action)`。仅在相应的 `canOpenAgentMenu`、`canOpenProjectMenu`、`canRename` 或 `canDelete` 为真时显示入口。行内表单目前仅供内置主题使用，其他主题可调用上表的 `projects`、`agents`、`sessions` 管理操作。
+
+`sessions.directory()` 与当前侧栏不同，它返回一次浏览请求的结果，不切换助手也能查看其他助手的会话。声明 `agents` 和 `sessions` 后，只渲染正在浏览的助手和当前搜索词的结果。`renderList`、`showRetry` 和几个控件由主题提供；改为浏览另一位助手时先释放之前的目录。完整导航见[卡片示例](examples/workspace-themes/cards.zip)。
 
 ```js
 const p = window.pinory;
@@ -259,4 +266,4 @@ node scripts/validate-workspace-theme.mjs ./my-desk.zip
 
 输出路径必须是新文件。打包器只收集清单、语言文件和声明的资源，随后按安装规则复验。`theme.json` 在 ZIP 根目录，最多 48 KiB。网页和图片每个最多 4 MiB，合计最多 8 MiB。`assets/` 下使用静态 PNG，最长边 4096 像素，总像素不超过 8,388,608；`previews.wide`、`previews.narrow` 各不超过 384 KiB、最长边 1280。最多 16 份词表，每份 32 KiB、160 个键。上架时从扩展商城的“我的发布”选择已安装的主题，填写独立的发行版本。
 
-主题脚本在隔离页面里执行，不能直接访问宿主 DOM、后台接口、站外资源或用户文件。登录、授权确认和恢复由宿主处理。沙箱不是对作者意图的担保；只安装可信来源，不在主题自绘的表单里输入密码。脚本异常、启动超时或布局无效时，宿主会尝试回退。若仍进不了工作台，打开当前 Pinory 地址下的 `/safe-mode`，恢复默认主题。
+主题脚本在隔离页面里执行，不能直接访问宿主 DOM、后台接口、站外资源或用户文件。登录、授权确认和恢复由宿主处理。沙箱不是对作者意图的担保；只安装可信来源，不在主题自绘的表单里输入密码。脚本异常、启动超时或布局无效时，宿主会尝试回退。如果内置主题也无法加载，备用工作台仍能打开会话和设置。临时加载失败后，连接恢复时会重试主题，无需刷新网页。若仍进不了工作台，打开当前 Pinory 地址下的 `/safe-mode`，恢复默认主题。

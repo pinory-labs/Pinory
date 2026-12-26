@@ -120,7 +120,7 @@ const ConversationMessage = memo(function ConversationMessage({ row, actions, te
         {row.items.map((item, index) => <div key={item.key} className="assistant-display-item" style={item.visible ? undefined : { display: "none" }}>
           {item.divider && <div className="assistant-reply-divider" role="separator" aria-label={text("finalReply")}><span>{text("finalReply")}</span></div>}
           {item.kind === "toolGroup" ? <ToolActivityGroup items={item.items} onToggle={actions.onToggleTool} />
-            : item.kind === "processGroup" ? <AssistantProcessGroup active={item.active} entries={item.entries} expanded={item.expanded}
+            : item.kind === "processGroup" ? <AssistantProcessGroup active={item.active} entries={item.entries} expanded={item.expanded} liveToolEntryKey={item.liveToolEntryKey}
               onExpand={expanded => actions.onExpandProcessGroup(message, index, expanded)} onToggle={actions.onToggleTool} />
               : <MessageBlock view={item.content} message={message} actions={actions} text={text} />}
         </div>)}

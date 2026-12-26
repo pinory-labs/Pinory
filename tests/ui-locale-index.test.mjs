@@ -10,7 +10,8 @@ import { workspaceThemeTranslator } from "../resources/extension-runtime/workspa
 import { InterfaceLocaleStore } from "../app/core/interface-locales.ts";
 import { projectPiCategory } from "../app/core/project-pi-layout.ts";
 
-test("the host discovers external catalogs and themes and Apps can index their own catalogs", async () => {
+test("the host discovers external catalogs and themes and Apps can index their own catalogs", async t => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const root = pathToFileURL(join(verificationReport("third-locale"), "/"));
   const file = path => new URL(path, root);
   const source = path => new URL(`../${path}`, import.meta.url);
@@ -35,6 +36,7 @@ test("the host discovers external catalogs and themes and Apps can index their o
   await write(`${app}/pinory-locales/de.json`, { language: "de", sourceVersion: "1", messages: { open: "Öffnen" } });
   await indexUiLocales(false, root);
   await indexUiLocales(true, root);
+  t.mock.timers.tick(2_001);
   const { catalogs, names } = await store.read(["de-AT", "en"]);
   assert.equal(names.de, "Deutsch");
   const text = createLocaleText({ locale: "de-AT", defaults: catalogs.en, packaged: catalogs });
@@ -48,11 +50,13 @@ test("the host discovers external catalogs and themes and Apps can index their o
   assert.equal(appText("open"), "Öffnen");
   assert.equal(appText("close"), "Close");
   await write("resources/locales/de/chat.json", { reviewFileCount: { other: "{wrong} Dateien" } });
+  t.mock.timers.tick(2_001);
   assert.equal((await store.read(["de"])).catalogs.de, undefined);
   await assert.rejects(indexUiLocales(true, root), /does not match source: reviewFileCount/);
 });
 
-test("workspace catalogs keep system, global and current-project translations in separate layers", async () => {
+test("workspace catalogs keep system, global and current-project translations in separate layers", async t => {
+  t.mock.timers.enable({ apis: ["Date"] });
   const root = verificationReport("locale-layers");
   const system = join(root, "resources", "locales");
   const global = join(root, "userdata", ".pi", "locales");
@@ -73,6 +77,7 @@ test("workspace catalogs keep system, global and current-project translations in
   await pack(local, { chat: "Chat (Projekt)", opening: "Override must not apply" });
   await pack(local, { chat: "Le clavardage" }, "fr");
   await mkdir(other);
+  t.mock.timers.tick(2_001);
   const selected = await store.read(["de-AT"], { projectDir });
   assert.equal(selected.catalogs.de.messages.opening, "Pinory wird geöffnet");
   assert.equal(selected.workspaceCatalogs.de.messages.chat, "Chat (Projekt)");
@@ -87,6 +92,8 @@ test("workspace catalogs keep system, global and current-project translations in
   assert.equal(boot.catalogs.de.messages.chat, "Chat (System)");
   assert.equal(boot.catalogs.de.messages.opening, "Pinory wird geöffnet");
   await pack(local, { chat: "Chat updated in the same language" });
+  assert.equal((await store.read(["de"], { projectDir })).workspaceCatalogs.de.messages.chat, "Chat (Projekt)");
+  t.mock.timers.tick(2_001);
   assert.equal((await store.read(["de"], { projectDir })).workspaceCatalogs.de.messages.chat, "Chat updated in the same language");
   await mkdir(join(other, ".pi"));
   await symlink(local, join(other, ".pi", "locales"), "junction");

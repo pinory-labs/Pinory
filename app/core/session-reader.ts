@@ -7,6 +7,7 @@ import { pathKey } from "./path-utils.ts";
 import { currentProjectAgent } from "./agent-context.ts";
 import { inProjectAgent } from "./project-agents.ts";
 import { sessionLocation } from "./session-location.ts";
+import { loadPiSessionStore } from "./pi-session-store.ts";
 
 declare global {
   var __piSessionPathCache: Map<string, string> | undefined;
@@ -18,21 +19,9 @@ type ProjectSessions = Awaited<ReturnType<typeof PiCodingAgentModule.SessionMana
 const sessionScans = new Map<string, Promise<ProjectSessions>>();
 const maxCachedSessionPaths = 4096;
 
-let piCodingAgentPromise: Promise<typeof PiCodingAgentModule> | undefined;
-
 function getPathCache(): Map<string, string> {
   if (!globalThis.__piSessionPathCache) globalThis.__piSessionPathCache = new Map();
   return globalThis.__piSessionPathCache;
-}
-
-function loadPiCodingAgent(): Promise<typeof PiCodingAgentModule> {
-  if (!piCodingAgentPromise) {
-    piCodingAgentPromise = import("@earendil-works/pi-coding-agent").catch((error: unknown) => {
-      piCodingAgentPromise = undefined;
-      throw error;
-    });
-  }
-  return piCodingAgentPromise;
 }
 
 export function listProjectSessions(projectDir: string): Promise<ProjectSessions> {
@@ -54,7 +43,7 @@ function rememberSessionPath(key: string, file: string): void {
 }
 
 async function readProjectSessions(projectDir: string): Promise<ProjectSessions> {
-  const { SessionManager } = await loadPiCodingAgent();
+  const { SessionManager } = await loadPiSessionStore();
   const directory = projectSessionDir(projectDir);
   if (!existsSync(directory)) return [];
   const piSessions = await SessionManager.listAll(directory);
@@ -104,15 +93,13 @@ export function invalidateSessionPathCache(sessionId: string, projectDir: string
 }
 
 export async function getSessionEntries(filePath: string): Promise<SessionEntry[]> {
-  const { SessionManager } = await loadPiCodingAgent();
+  const { SessionManager } = await loadPiSessionStore();
   return SessionManager.open(filePath, dirname(filePath)).getEntries();
 }
 
 export async function buildSessionContext(entries: SessionEntry[], leafId?: string | null) {
-  const { buildSessionContext: piBuildSessionContext } = await loadPiCodingAgent();
-  const byId = new Map<string, SessionEntry>();
-  for (const entry of entries) byId.set(entry.id, entry);
-  return piBuildSessionContext(entries, leafId, byId);
+  const { buildSessionContext: piBuildSessionContext } = await loadPiSessionStore();
+  return piBuildSessionContext(entries, leafId);
 }
 
 export function getLeafId(entries: SessionEntry[]): string | null {

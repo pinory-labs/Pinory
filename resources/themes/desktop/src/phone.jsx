@@ -1,6 +1,7 @@
 import { Menu, MessageCircle, PanelRight, PanelsTopLeft, Settings, X } from "lucide-react";
 import { sdk } from "@pinory/theme-ui";
 import { AppRail, PhoneLayout, ShortcutButton } from "@pinory/theme-ui";
+import { Sidebar } from "./sidebar.jsx";
 
 function PhoneBar({page,current}) {
   const s=page.snapshot;
@@ -26,5 +27,5 @@ function PhoneBar({page,current}) {
 }
 
 export function Phone({page}) {
-  return <PhoneLayout page={page} navigation={PhoneBar} chatDrawer/>;
+  return <PhoneLayout page={page} navigation={PhoneBar} chatDrawer directory={<Sidebar page={page}/>}/>;
 }

@@ -64,5 +64,10 @@
   "retryAction": "Retry",
   "ownerSetupCodeOnHost": "Setup code (on the machine running Pinory)",
   "openingSettings": "Opening settings…",
-  "openingApp": "Opening app…"
+  "openingApp": "Opening app…",
+  "workspaceOpeningProject": "Loading your workspace…",
+  "workspaceHostReconnecting": "Connection to Pinory lost. Reconnecting…",
+  "workspaceChatReconnecting": "Chat updates paused. Reconnecting…",
+  "workspaceModelsLoading": "Loading models…",
+  "workspaceModelsUnavailable": "Could not load models. Try sending again to retry."
 }

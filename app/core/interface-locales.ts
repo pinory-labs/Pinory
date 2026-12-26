@@ -8,8 +8,11 @@ import { pathKey } from "./path-utils.ts";
 import { readOrdinarySnapshot } from "./security/snapshot-file.ts";
 
 type Pack = { language: string; directory: string; sourceVersion: string; name: string };
+type CachedCatalog = { pack: Pack; revision: string; catalog: LocaleCatalog; defaults?: LocaleCatalog };
 const limit = 256 * 1024;
 const maxLanguages = 128;
+const directoryCacheMs = 2_000;
+const directoryCacheLimit = 64;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 // Project authors can translate the everyday workbench, not host commands,
@@ -40,8 +43,10 @@ async function json(path: string, max: number, expected?: Stats) {
 }
 
 export class InterfaceLocaleStore {
-  private readonly cache = new Map<string, { revision: string; catalog: LocaleCatalog; defaults?: LocaleCatalog }>();
+  private readonly cache = new Map<string, CachedCatalog>();
+  private readonly directories = new Map<string, { expiresAt: number; packs: Map<string, Pack> }>();
   private readonly listings = new Map<string, Promise<Map<string, Pack>>>();
+  private readonly loading = new WeakMap<Pack, { defaults?: LocaleCatalog; catalog: Promise<LocaleCatalog> }>();
   private readonly system: string;
   private readonly global?: string;
 
@@ -51,9 +56,21 @@ export class InterfaceLocaleStore {
   }
 
   private discover(root: string) {
+    const cached = this.directories.get(root);
+    if (cached) {
+      this.directories.delete(root);
+      if (cached.expiresAt > Date.now()) {
+        this.directories.set(root, cached);
+        return Promise.resolve(cached.packs);
+      }
+    }
     const pending = this.listings.get(root);
     if (pending) return pending;
-    const read = this.scan(root).catch(error => {
+    const read = this.scan(root).then(packs => {
+      if (this.directories.size >= directoryCacheLimit) this.directories.delete(this.directories.keys().next().value!);
+      this.directories.set(root, { expiresAt: Date.now() + directoryCacheMs, packs });
+      return packs;
+    }).catch(error => {
       if (root === this.system) throw error;
       return new Map<string, Pack>();
     }).finally(() => { this.listings.delete(root); });
@@ -84,7 +101,28 @@ export class InterfaceLocaleStore {
     return result;
   }
 
-  private async load(pack: Pack, defaults?: LocaleCatalog) {
+  private load(pack: Pack, defaults?: LocaleCatalog) {
+    // Pack objects live for one directory snapshot. Reuse its file checks and
+    // parsing until discovery refreshes the snapshot, including concurrent reads.
+    const cached = this.cache.get(pack.directory);
+    if (cached?.pack === pack && cached.defaults === defaults) return Promise.resolve(this.keep(cached));
+    const pending = this.loading.get(pack);
+    if (pending && pending.defaults === defaults) return pending.catalog;
+    const catalog = this.readPack(pack, defaults).finally(() => {
+      if (this.loading.get(pack)?.catalog === catalog) this.loading.delete(pack);
+    });
+    this.loading.set(pack, { defaults, catalog });
+    return catalog;
+  }
+
+  private keep(entry: CachedCatalog) {
+    this.cache.delete(entry.pack.directory);
+    if (this.cache.size >= 8) this.cache.delete(this.cache.keys().next().value!);
+    this.cache.set(entry.pack.directory, entry);
+    return entry.catalog;
+  }
+
+  private async readPack(pack: Pack, defaults?: LocaleCatalog) {
     const { directory, language, sourceVersion } = pack;
     const files: string[] = [];
     let entries = 0;
@@ -102,7 +140,7 @@ export class InterfaceLocaleStore {
       throw new Error(`Invalid language size for ${language}`);
     const revision = JSON.stringify([sourceVersion, files, stats.map(stat => [stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs, stat.size])]);
     const cached = this.cache.get(directory);
-    if (cached && cached.revision === revision && cached.defaults === defaults) return cached.catalog;
+    if (cached && cached.revision === revision && cached.defaults === defaults) return this.keep({ ...cached, pack });
     const messages = Object.create(null);
     for (const group of await Promise.all(files.map((path, index) => json(path, limit, stats[index])))) {
       for (const [key, message] of Object.entries(group)) {
@@ -114,9 +152,7 @@ export class InterfaceLocaleStore {
     const catalog = parseLocaleCatalog(JSON.stringify({ language, sourceVersion, messages }), {
       language, sourceVersion: defaults?.sourceVersion, defaults: defaults?.messages,
     });
-    if (this.cache.size >= 8 && !cached) this.cache.delete(this.cache.keys().next().value!);
-    this.cache.set(directory, { revision, catalog, defaults });
-    return catalog;
+    return this.keep({ pack, revision, catalog, defaults });
   }
 
   async read(preferences: readonly string[], options: { checkAll?: boolean; projectDir?: string } = {}): Promise<InterfaceCatalogs> {

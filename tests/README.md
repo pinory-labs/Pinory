@@ -11,9 +11,13 @@
 
 本目录用于源码验证。发行包的安装与更新见[使用手册](../docs/public/releasing.zh-CN.md)。
 
-聊天流式回归使用本地模拟模型，不消耗额度。`node tests/verification/verify-chat-streaming.mjs` 覆盖普通生成和断线恢复；加 `--responses` 验证长会话里的密集思考、正文和刷新恢复，加 `--switch-session` 验证生成中切走再返回。
+改动 App 沙箱、资源加载或文件保存时，发版前运行浏览器回归。先在 `docs/public/examples/wasi-worker-app` 执行 `npm ci`，再从根目录执行 `node --experimental-strip-types tests/verification/verify-app-capabilities.mjs --wasi-worker --host-unrestricted`。它使用实际 App 宿主组件和 API，验证包内资源、WASI 多次调用、版本冲突、取消另存、另存后重绑、关闭回收与重开。在配好容器的机器去掉 `--host-unrestricted` 再测隔离项目；NAS 和 iOS Web App 需用同一样例按其手册实测。
+
+聊天流式回归使用本地模拟模型，不消耗额度。`node tests/verification/verify-chat-streaming.mjs` 覆盖普通生成和断线恢复；加 `--responses` 验证长会话里的密集思考、正文和刷新恢复，加 `--switch-session` 验证生成中切走再返回，加 `--switch-project` 验证两个项目的助手并行运行与切回后恢复进度，加 `--idle-history` 验证跨页合并、连续上翻、在顶部重试和空闲重连时的阅读位置。
 
 加 `--large-history` 会在成品服务上创建约 90 MiB 的临时会话，验证按页读取、分支、外部追加和删除索引，同时记录首次和后续读取的耗时。
+
+`node tests/benchmarks/benchmark-workspace-startup.mjs` 使用生产前端和隔离的 Core 数据，比较空项目和 300 个会话的冷打开、热刷新。输出记录身份检查、启动接口、主题文件开始请求和实际发出请求的时间、主题布局落位、工作区可见时间，以及缓存命中的传输量。`PINORY_STARTUP_LATENCY` 可设置模拟请求延迟（毫秒），`PINORY_STARTUP_SESSIONS` 可调整会话数。建议对照前后多次采样，不将单次本机时序用作性能门槛。
 
 成品App的反复重载与资源采样可独立执行：
 

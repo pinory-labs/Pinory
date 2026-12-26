@@ -47,10 +47,6 @@ test("language changes update the host, open Apps and plugin panels without losi
   t.after(()=>{model.closeAllConnections();return new Promise(resolve=>model.close(resolve));});
   const secondProject = join(root, "other-project");
   mkdirSync(secondProject, { recursive: true });
-  provisionProjects(env.PINORY_HOME,[
-    {id:"locale-project",path:project,name:"项目保留原名",summary:"",executionMode:"host-unrestricted"},
-    {id:"other-project",path:secondProject,name:"Another project",summary:"",executionMode:"host-unrestricted"},
-  ]);
   mkdirSync(join(env.PINORY_HOME,".pi"),{recursive:true});
   writeFileSync(join(env.PINORY_HOME,".pi","models.json"),JSON.stringify({providers:{fixture:{api:"openai-completions",
     baseUrl:`http://127.0.0.1:${model.address().port}/v1`,apiKey:"fixture-only",models:[{id:"locale-fixture",input:["text"],contextWindow:32000,maxTokens:4000}]}}}));
@@ -77,6 +73,10 @@ test("language changes update the host, open Apps and plugin panels without losi
     }
   });
   const release=await verificationRelease(join(root,"release"));
+  await provisionProjects(env.PINORY_HOME,[
+    {id:"locale-project",path:project,name:"项目保留原名",summary:"",executionMode:"host-unrestricted"},
+    {id:"other-project",path:secondProject,name:"Another project",summary:"",executionMode:"host-unrestricted"},
+  ],release);
   const hostLocales = join(release, "resources", "locales");
   const sourceVersion = JSON.parse(readFileSync(join(hostLocales, "en", "language.json"), "utf8")).sourceVersion;
   function germanPack(directory, messages) {
@@ -136,11 +136,31 @@ test("language changes update the host, open Apps and plugin panels without losi
   });
   assert.equal(projectPreference.status,200,await projectPreference.clone().text());
   assert.equal((await (await api(`${backend}/api/interface-preference?projectId=locale-project`)).json()).source,"project");
+  const bootstrap = await api(`${backend}/api/bootstrap?projectId=locale-project`).then(response => response.json());
+  assert.equal(bootstrap.interfacePreference.preference, "de");
+  assert.equal(bootstrap.interfacePreference.source, "project");
+  assert.equal(bootstrap.interfacePreference.projectId, "locale-project");
   assert.equal((await (await api(`${backend}/api/interface-preference?projectId=locale-project&scope=global`)).json()).preference,"en");
   assert.equal((await api(`${backend}/api/interface-preference?projectId=locale-project`,{method:"DELETE"})).status,200);
   const protectedLocale = `${backend}/api/workspace/interface-locales?projectId=locale-project&language=de`;
   assert.equal((await fetch(protectedLocale)).status, 401);
   assert.equal((await api(protectedLocale)).status, 409);
+  const { session } = await api(`${backend}/api/auth/status`).then(response => response.json());
+  const projectHeaders = { "x-pinory-session": session.id };
+  const cachedLocale = await api(protectedLocale, { headers: projectHeaders });
+  const etag = cachedLocale.headers.get("etag");
+  assert.ok(etag);
+  assert.equal(cachedLocale.headers.get("cache-control"), "private, no-cache");
+  assert.equal((await cachedLocale.json()).workspaceCatalogs.de.messages.draftPlaceholder, "Projektentwurf");
+  const validator = { "if-none-match": etag };
+  assert.equal((await api(protectedLocale, { headers: { ...projectHeaders, ...validator } })).status, 304);
+  assert.equal((await api(protectedLocale, { headers: { ...validator, "x-pinory-session": "stale" } })).status, 409);
+  assert.equal((await fetch(protectedLocale, { headers: { ...projectHeaders, ...validator } })).status, 401);
+  const otherLocale = await api(protectedLocale.replace("projectId=locale-project", "projectId=other-project"), {
+    headers: { ...projectHeaders, ...validator },
+  });
+  assert.equal(otherLocale.status, 200);
+  assert.equal((await otherLocale.json()).workspaceCatalogs.de.messages.draftPlaceholder, "Globaler Entwurf");
   const publicLocale = await (await fetch(`${backend}/api/interface-locales?projectId=locale-project&language=de`)).json();
   assert.equal(publicLocale.catalogs.de.messages.draftPlaceholder, "Systementwurf");
   assert.equal(publicLocale.workspaceCatalogs.de.messages.draftPlaceholder, "Globaler Entwurf");
@@ -158,6 +178,14 @@ test("language changes update the host, open Apps and plugin panels without losi
   const context=await browser.newContext({viewport,locale:"en-US"});
   await api.addBrowserSession(context);
   const page=await context.newPage();
+  let initialPreferenceRequests = 0;
+  let initialCatalogRequests = 0;
+  page.on("request", request => {
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/interface-preference" && request.method() === "GET") initialPreferenceRequests++;
+    if (path === "/api/workspace/interface-locales") initialCatalogRequests++;
+  });
+  await page.route("**/api/workspace/interface-locales?*", route => route.fulfill({ status: 503 }), { times: 1 });
   page.on("pageerror",error=>t.diagnostic(error.message));
   const supplementRequests=[], marketRequests=[];
   page.on("response", response => {
@@ -199,13 +227,19 @@ test("language changes update the host, open Apps and plugin panels without losi
       window.dispatchEvent(new StorageEvent("storage",{key,newValue:String(Date.now())}));
     }, interfaceLanguageSignalKey);
   };
-  await page.goto(origin+"/?projectId=locale-project",{waitUntil:"commit"});
+  await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === "/api/workspace/interface-locales" && response.ok()),
+    page.goto(origin+"/?projectId=locale-project",{waitUntil:"commit"}),
+  ]);
+  assert.equal(initialPreferenceRequests, 0);
+  assert.equal(initialCatalogRequests, 2);
   await page.locator("main[data-workspace-layout]").waitFor();
   assert.equal(await page.locator("html").getAttribute("lang"),"en");
   const composer=page.locator(".chat-panel:visible .composer");
   const chatDraft=composer.locator("textarea");
   const stats=page.locator(".chat-panel:visible .topbar-token-summary");
-  const sidebar=page.locator(".sidebar");
+  const theme=page.frameLocator("iframe.workspace-frontend").frameLocator('iframe[title="Pinory"]');
+  const sidebar=theme.locator(".sidebar");
   await composer.getByRole("button",{name:"Attach image",exact:true}).waitFor();
   if(!await sidebar.isVisible())await page.getByRole("button",{name:"Show sidebar",exact:true}).click();
   const brandTitle=sidebar.locator(".brand-title");
@@ -248,8 +282,7 @@ test("language changes update the host, open Apps and plugin panels without losi
   const view=page.frameLocator('iframe[title="Language Example"], iframe[title="语言示例"]');
   await view.getByRole("heading",{name:"Language example"}).waitFor();
   await view.locator("textarea").fill("Keep this draft.");
-  const theme=page.frameLocator("iframe.workspace-frontend").frameLocator('iframe[title="Pinory"]');
-  await theme.getByRole("button",{name:"Settings",exact:true}).click();
+  await theme.locator("#tab-settings").click();
   const settings=theme.getByRole("navigation",{name:"Settings navigation",exact:true});
   await settings.getByRole("button",{name:"Account",exact:true}).click();
   await page.getByRole("heading",{name:"Signed-in devices",exact:true}).waitFor();
@@ -267,6 +300,12 @@ test("language changes update the host, open Apps and plugin panels without losi
   await language.selectOption("it");
   await page.locator('html[lang="it"]').waitFor();
 
+  const otherTab = await context.newPage();
+  await otherTab.goto(origin + "/?projectId=other-project", { waitUntil: "commit" });
+  await otherTab.locator('html[lang="zh-CN"] main[data-workspace-layout]').waitFor();
+  assert.equal(await page.locator("html").getAttribute("lang"), "it");
+  await otherTab.close();
+
   const secondBrowser = await browser.newContext({ viewport, locale: "fr-CA" });
   const login = await secondBrowser.request.post(`${backend}/api/auth/login`, {
     data: { username: "test-owner", password: "temporary test password" },
@@ -275,13 +314,29 @@ test("language changes update the host, open Apps and plugin panels without losi
   const secondPage = await secondBrowser.newPage();
   await secondPage.goto(origin + "/?projectId=locale-project", { waitUntil: "commit" });
   await secondPage.locator('html[lang="it"] .chat-panel').first().waitFor({ state: "attached" });
+  const network = await secondBrowser.newCDPSession(secondPage);
+  await network.send("Network.enable");
+  const cachedUrl = `${backend}/api/workspace/interface-locales?language=it&projectId=locale-project`;
+  const requests = new Map(), networkStatuses = new Map();
+  network.on("Network.requestWillBeSent", ({ requestId, request }) => requests.set(requestId, request.url));
+  network.on("Network.responseReceivedExtraInfo", ({ requestId, statusCode }) => networkStatuses.set(requestId, statusCode));
+  const secondSession = await secondBrowser.request.get(backend + "/api/auth/status").then(response => response.json());
+  assert.equal(await secondPage.evaluate(async ({ url, id }) => {
+    const response = await fetch(url, { cache: "no-cache", headers: { "X-Pinory-Session": id } });
+    if (!response.ok) throw new Error(`Catalog HTTP ${response.status}`);
+    return (await response.json()).workspaceCatalogs.it.messages.draftPlaceholder;
+  }, { url: cachedUrl, id: secondSession.session.id }), "Bozza");
+  assert.ok([...requests].some(([id, url]) => url === cachedUrl && networkStatuses.get(id) === 304),
+    "the browser reuses the saved dictionary after HTTP revalidation");
+  await network.detach();
   await secondPage.goto(origin + "/?projectId=other-project", { waitUntil: "commit" });
   await secondPage.locator('html[lang="zh-CN"] main[data-workspace-layout]').waitFor();
   await secondBrowser.close();
-  await page.route(url => url.pathname === "/api/workspace/interface-locales", route => route.fulfill({status:503}), {times:1});
+  await page.route(url => url.pathname === "/api/workspace/interface-locales", route => route.fulfill({status:503}), {times:2});
   await scopeSelect.selectOption("global");
   const retryLanguage = page.locator(".account-language-row [role=alert] button");
   await retryLanguage.waitFor();
+  assert.equal(await page.locator("html").getAttribute("lang"), "it", "a failed refresh preserves the displayed language");
   assert.equal(await scopeSelect.inputValue(), "global", "failure to fetch the catalog does not undo the saved choice");
   assert.equal(await scopeSelect.isDisabled(), true);
   await retryLanguage.click();

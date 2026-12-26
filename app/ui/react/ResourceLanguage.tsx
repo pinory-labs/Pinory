@@ -24,7 +24,7 @@ export function ResourceLanguage({ label, languages, value, disabled, change }: 
 export function LanguageLoadError() {
   const text = useUiText();
   return <small role="alert" className="settings-save-error">{text("languageUnavailable")}{" "}
-    <button type="button" onClick={refreshAccountInterfaceLanguage}>{text("retryAction")}</button>
+    <button type="button" onClick={() => refreshAccountInterfaceLanguage()}>{text("retryAction")}</button>
   </small>;
 }
 

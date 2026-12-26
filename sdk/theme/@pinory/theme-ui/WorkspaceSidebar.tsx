@@ -1,4 +1,5 @@
 import { useCallback, useRef, type ReactNode } from "react";
+import { useTapButton } from "./tap-button";
 
 export type SidebarControls = {
   open: boolean;
@@ -31,6 +32,7 @@ export function WorkspaceSidebar(props: SidebarControls & {
     "settings" | "settingsCategories" | "models" | "extensions" | "projectAndConversations") => string;
 }) {
   const { text, brandName } = props;
+  const tap = useTapButton();
   const settingsNav = useRef<HTMLDetailsElement>(null);
   const setSettingsNav = useCallback((element: HTMLDetailsElement | null) => {
     settingsNav.current = element;
@@ -52,7 +54,7 @@ export function WorkspaceSidebar(props: SidebarControls & {
         </button>
         {newSession}
         {refresh}
-        {props.mobile && <button className="sidebar-close-button" type="button" title={text("hideSidebar")} aria-label={text("hideSidebar")} onClick={props.onCloseSidebar}>
+        {props.mobile && <button className="sidebar-close-button" type="button" title={text("hideSidebar")} aria-label={text("hideSidebar")} {...tap(props.onCloseSidebar)}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
         </button>}
       </div>;

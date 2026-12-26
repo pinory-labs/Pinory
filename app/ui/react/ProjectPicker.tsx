@@ -12,6 +12,7 @@ import { agentPickerEntries, agentPickerKey, botPickerKey, type AgentPickerEntry
 import type { BotDirectory } from "./useBotDirectory.ts";
 
 export type ProjectPickerProps = {
+  menuOnly?: "agents" | "projects";
   mobile?: boolean;
   agentWorkspace?: AgentWorkspaceController;
   activeProject: Project;
@@ -63,7 +64,8 @@ function DeleteIcon() {
 
 export const ProjectPicker = observer(function ProjectPicker(props: ProjectPickerProps) {
   const text = useUiText();
-  const [menuPage, setMenuPage] = useState<"agents" | "projects">("agents");
+  const [localMenuPage, setMenuPage] = useState<"agents" | "projects">("agents");
+  const menuPage = props.menuOnly ?? localMenuPage;
   const agent = props.agentWorkspace?.active;
   const entries = agentPickerEntries(props.agentWorkspace?.agents ?? [], props.botDirectory?.own ?? [], props.botDirectory?.external ?? []);
   const activeKey = props.activeBot ? botPickerKey(props.activeBot) : agentPickerKey(agent?.id ?? "");
@@ -92,14 +94,14 @@ export const ProjectPicker = observer(function ProjectPicker(props: ProjectPicke
   }, [props.isCustomProjectOpen]);
 
   return <section ref={setProjectPicker} className="sidebar-section project-picker-section">
-    {props.agentWorkspace ? <AgentNavigation controller={props.agentWorkspace} mobile={props.mobile === true}
+    {!props.menuOnly && (props.agentWorkspace ? <AgentNavigation controller={props.agentWorkspace} mobile={props.mobile === true}
       showProjects={showProjects} projectName={props.activeProject.name}
       entries={entries} activeKey={activeKey} onOpenAgent={props.onOpenAgent} onOpenBot={openBot}
       openMenu={props.isProjectMenuOpen ? menuPage : undefined} onOpenMenu={openMenu} />
     : <button className="project-select" type="button" onClick={() => openMenu("projects")} aria-expanded={props.isProjectMenuOpen} aria-label={text("switchProject")}>
       <strong>{agent?.name ?? props.activeProject.name}</strong>
       <span>{agent ? agent.description || text("generalAssistant") : projectLocationLabel(props.activeProject, props.activeExecutionMode)}</span>
-    </button>}
+    </button>)}
     {props.isProjectMenuOpen && props.agentWorkspace && menuPage === "agents" ? <AgentSwitcherMenu controller={props.agentWorkspace}
       entries={entries} activeKey={activeKey} directory={props.botDirectory} openAgent={props.onOpenAgent} removeEntry={props.removeEntry}
       openBot={props.onOpenBot && openBot} /> : props.isProjectMenuOpen && showProjects && <div className="project-menu" aria-label={text("switchProject")}>

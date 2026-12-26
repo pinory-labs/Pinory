@@ -5,7 +5,7 @@ import { readProjectSecuritySettings } from '../project-store.ts';
 import { runtimeDir } from '../paths.ts';
 import { coreProfile } from '../../shared/core-profile.ts';
 import { resolveRuntimeInstallation, resolveSystemChromium } from '../../../resources/extension-runtime/runtime-environment.mjs';
-import { runtimeComponent, runtimeComponentSupports } from '../../../resources/extension-runtime/runtime-catalog.mjs';
+import { runtimeComponent, runtimeComponentCanInstall } from '../../../resources/extension-runtime/runtime-catalog.mjs';
 
 const browserImageLabel = 'io.pinory.runtime.browser';
 type ImageFacts = { architecture?: string; browser: boolean };
@@ -24,7 +24,7 @@ export function languageRuntimeAvailability(platform: string, arch: string, requ
     const component = runtimeComponent(name);
     if (component?.category !== 'runtime' && component?.category !== 'compiler') continue;
     if (resolveRuntimeInstallation(root, component.directory, platform, arch)) runtimes.push(name);
-    else if (runtimeComponentSupports(name, platform, arch)) preparableRuntimes.push(name);
+    else if (runtimeComponentCanInstall(name, platform, arch)) preparableRuntimes.push(name);
   }
   return { runtimes, preparableRuntimes };
 }

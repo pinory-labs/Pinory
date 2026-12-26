@@ -8,11 +8,13 @@ import test, { after } from "node:test";
 import { uploadPreparedAttachment } from "../ui/app/attachment-upload.ts";
 import { attachmentImageUrl, chatImageUrl, resolveMediaUrl } from "../ui/app/media-url.ts";
 import { encodePngRgba, readImageMetadataFromHeader } from "rastermill";
-import { messageDisplayBlocks, messageImageSrc, normalizeEventMessage } from "../ui/app/workspace-message-format.ts";
 import { isolatedEnvironment } from "../../tests/verification/context.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "pinory-attachment-api-"));
 Object.assign(process.env, isolatedEnvironment(root));
+const { appHomeDir } = await import("../core/paths.ts");
+assert.equal(appHomeDir, process.env.PINORY_HOME, "verification must not open the live project registry");
+const { messageDisplayBlocks, messageImageSrc, normalizeEventMessage } = await import("../ui/app/workspace-message-format.ts");
 const directory = join(root, "project");
 mkdirSync(directory);
 const { handleAttachmentApi } = await import("./attachment-api.ts");
@@ -21,6 +23,9 @@ const { clearSecurityRuntime } = await import("../core/security/runtime.ts");
 const { extractMessage } = await import("../core/session-message-projection.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
 const { readProjectSecuritySettings } = await import("../core/project-store.ts");
+const { addProject } = await import("../core/project-store.ts");
+const { workspaceAccess } = await import("../core/workspace-access.ts");
+const { createSharedFileReference } = await import("../../resources/extension-runtime/file-references.mjs");
 const { closeControlPlane } = await import("../core/control-plane/index.ts");
 after(() => { clearSecurityRuntime(); closeControlPlane(); rmSync(root, { recursive: true, force: true }); });
 
@@ -198,6 +203,38 @@ test("chat inspection preserves site entries and decodes only Markdown reference
   const invalid: Record<string, string>[] = [{ href: "" }, { href: "https://example.org" }, { href: path, path }, { href: path, scope: "native" }];
   for (const params of invalid)
     assert.equal((await inspect(params)).status, 400);
+});
+
+test("opening a folder reference reads the authorized original, not a same-named project file", async t => {
+  const origin = await serve(t);
+  const ownerDir = join(root, "share-owner");
+  const original = join(ownerDir, "Attachments");
+  mkdirSync(original, { recursive: true });
+  const owner = addProject(ownerDir), recipient = addProject(directory);
+  writeProjectRuntimeSettings(directory, { executionMode: "project-isolated", approvalMode: "trusted" });
+  const name = "\u6296\u97f3\u5f85\u53d1\u8d27 [2] #%20.xlsx";
+  writeFileSync(join(original, name), "shared original");
+  mkdirSync(join(directory, "Attachments"), { recursive: true });
+  writeFileSync(join(directory, "Attachments", name), "project copy");
+  const share = await workspaceAccess.save(owner.path, { name: "attachments", path: original,
+    participants: [{ projectId: recipient.id, projectPath: directory, access: "read" }] });
+  await workspaceAccess.respond(directory, share.id, share.revision, "accepted");
+  const reference = createSharedFileReference(share.id, name);
+  const inspect = (href: string) => fetch(origin + "/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId: "p", href }));
+  const resolved = await inspect("@" + reference);
+  assert.equal(resolved.status, 200, await resolved.clone().text());
+  const file = await resolved.json();
+  assert.equal(file.path, reference);
+  assert.equal(file.name, name);
+  assert.equal(file.scope, "shared");
+  const download = () => fetch(origin + "/api/attachments?" + new URLSearchParams({ operation: "download", projectId: "p", path: file.path, scope: file.scope }));
+  assert.equal(await (await download()).text(), "shared original");
+  const local = await inspect(`@Attachments/${name}`);
+  assert.equal((await local.json()).path, `Attachments/${name}`);
+  const accepted = workspaceAccess.owned(owner.path).find(item => item.id === share.id)!;
+  await workspaceAccess.remove(owner.path, share.id, accepted.revision);
+  assert.equal((await inspect("@" + reference)).status, 404);
+  assert.equal((await download()).status, 404);
 });
 
 test('old base64 upload envelopes are rejected instead of silently retained', async t => {

@@ -3,7 +3,8 @@ import type { Attachment, CapabilityItem } from "./types";
 export type ComposerDraftSnapshot = {
   text: string;
   attachments: Attachment[];
-  editTargetId: string | null;
+  // Undefined is an ordinary draft; null is an edit at the root of the tree.
+  editTargetId?: string | null;
   capabilities: CapabilityItem[];
 };
 
@@ -44,7 +45,7 @@ export function mergeRejectedComposerDraft(
   return {
     text,
     attachments,
-    editTargetId: current.editTargetId ?? rejected.editTargetId,
+    editTargetId: current.editTargetId !== undefined ? current.editTargetId : rejected.editTargetId,
     capabilities,
   };
 }

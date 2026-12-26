@@ -10,9 +10,10 @@ import { BotOutputActions } from "./BotOutputActions";
 type ToolActivityGroupProps = {
   items: readonly ToolActivityItem[];
   onToggle: (id: string) => void;
+  recent?: boolean;
 };
 
-export function ToolActivityGroup({ items, onToggle }: ToolActivityGroupProps) {
+export function ToolActivityGroup({ items, onToggle, recent = false }: ToolActivityGroupProps) {
   const text = useUiText();
   const collaboration = useContext(CollaborationActivityContext);
   const viewport = useRef<HTMLDivElement>(null);
@@ -64,7 +65,7 @@ export function ToolActivityGroup({ items, onToggle }: ToolActivityGroupProps) {
 
   if (items.length === 0) return null;
 
-  return <div className={`tool-activity-group${hasLiveItem ? " live" : ""}`}>
+  return <div className={`tool-activity-group${hasLiveItem ? " live" : ""}${recent ? " recent" : ""}`}>
     <div ref={viewport} className={`tool-activity-viewport${bounded ? " bounded" : ""}${bounded && faded ? " faded" : ""}`} onScroll={handleScroll}>
       <div ref={content} className="tool-activity-list">
         {items.map(item => {
@@ -77,6 +78,8 @@ export function ToolActivityGroup({ items, onToggle }: ToolActivityGroupProps) {
           const delegated = Boolean(reference && collaboration);
           const external = item.externalBot;
           const preview = delegated ? reference?.instruction || task?.title || item.preview : item.preview;
+          const status = task ? collaborationStatus(task.status) : external?.statusKey ? text(external.statusKey)
+            : item.status || (recent && item.state === "completed" ? text("activityCompleted") : "");
           return <div key={item.id} className={`tool-activity-item${item.expanded ? " expanded" : ""}${delegated || external ? " collaboration-activity" : ""}`} data-state={item.state}>
           <div className="tool-activity-row-shell">
             <button className="tool-activity-row" type="button" aria-expanded={item.expanded} onClick={() => onToggle(item.id)}>
@@ -90,7 +93,7 @@ export function ToolActivityGroup({ items, onToggle }: ToolActivityGroupProps) {
               <strong>{delegated ? text("delegatedWorkNamed", { v1: names ? ` · ${names}` : "" }) : external
                 ? `${external.kind === "own" ? text("ownBot") : external.kind === "external" ? text("externalBot") : "Bot"}${external.name ? ` · ${external.name}` : ""}` : item.title}</strong>
               <span className="tool-activity-preview" title={preview}>{preview}</span>
-              {(task || external?.statusKey || item.status) && <em>{task ? collaborationStatus(task.status) : external?.statusKey ? text(external.statusKey) : item.status}</em>}
+              {status && <em>{status}</em>}
               <svg className="tool-activity-chevron" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" /></svg>
             </button>
           </div>

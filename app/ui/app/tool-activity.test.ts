@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantConversationPartCount, assistantFinalReplyBlocks, assistantFinalReplyIndex, buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, shouldBoundToolActivities, shouldShowAssistantReplyDivider, toolActivityPreview, toolActivityStatus } from "./tool-activity.ts";
+import { assistantConversationPartCount, assistantFinalReplyBlocks, assistantFinalReplyIndex, buildAssistantTurnProcessLayout, displayToolActivityName, groupAssistantDisplayBlocks, liveToolPreview, shouldBoundToolActivities, shouldShowAssistantReplyDivider, toolActivityPreview, toolActivityStatus, type ToolActivityItem } from "./tool-activity.ts";
 import type { ChatMessageBlock } from "./types.ts";
 import { collaborationActivity } from "./tool-activity.ts";
 
@@ -192,6 +192,30 @@ test("finds one process boundary across all assistant messages in a turn", () =>
   assert.deepEqual(layout.itemIndexesByMessageId.get("assistant-1"), [0, 1]);
   assert.deepEqual(layout.itemIndexesByMessageId.get("assistant-2"), [2, 3]);
   assert.deepEqual(layout.itemIndexesByMessageId.get("assistant-3"), [4, 5]);
+  assert.deepEqual(layout.latestTool, { messageId: "assistant-2", itemKey: "process:tools:call-1", entryKey: "tools:call-1" });
+});
+
+test("the newest tool group replaces the preview without reopening earlier process groups", () => {
+  const tool = (id: string, name = "read") => ({ type: "toolCall" as const, toolCallId: id, toolName: name, input: {} });
+  const entries = [{ messageId: "assistant-1", items: groupAssistantDisplayBlocks([tool("older"),
+    { type: "thinking", thinking: "continue" }, tool("latest"), { type: "thinking", thinking: "wait" }]) }];
+  assert.deepEqual(buildAssistantTurnProcessLayout(entries).latestTool,
+    { messageId: "assistant-1", itemKey: "process:tools:older", entryKey: "tools:latest" });
+  entries.push({ messageId: "assistant-2", items: groupAssistantDisplayBlocks([tool("standalone", "ask_user")]) });
+  assert.deepEqual(buildAssistantTurnProcessLayout(entries).latestTool,
+    { messageId: "assistant-2", itemKey: "tools:standalone", entryKey: null });
+});
+
+test("the collapsed process shows running tools or the latest result, not a growing history", () => {
+  const item = (id: string, state: ToolActivityItem["state"]): ToolActivityItem => ({
+    id, state, title: "Read", preview: id, status: state, input: "{}", result: "", hasResult: false,
+    resultEmpty: false, expanded: false
+  });
+  const done = item("first", "completed"), running = item("second", "running"), parallel = item("third", "running");
+  const queued = item("fourth", "waiting"), failed = item("fourth", "failed");
+  assert.deepEqual(liveToolPreview([done, running, parallel, queued]), [running, parallel]);
+  assert.deepEqual(liveToolPreview([done, failed]), [failed]);
+  assert.deepEqual(liveToolPreview([]), []);
 });
 
 test("copies the complete final answer across all visible blocks and excludes process details", () => {

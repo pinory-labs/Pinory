@@ -3,16 +3,15 @@ import type { WorkspaceThemePreferences } from "../../../resources/extension-run
 import type { WorkspacePreset, WorkspaceThemeScope } from "../../shared/workspace-presentation.ts";
 import { workspacePresentationApi } from "../../shared/workspace-routes.ts";
 import { workspaceThemeDataApi, type ThemeData, type ThemeDataSnapshot } from "../../shared/workspace-theme-data.ts";
+import { ReadHttpError } from "./read-retry.ts";
 
 export const workspaceDeviceKey = "pinory.workspace.device";
 export const workspaceRevisionKey = "pinory.workspace.revision";
 
-export class WorkspacePresentationError extends Error {
-  readonly status: number;
+export class WorkspacePresentationError extends ReadHttpError {
   readonly replaceThemeKey?: string;
   constructor(status: number, message: string, replaceThemeKey?: string) {
-    super(message);
-    this.status = status;
+    super(status, message);
     this.replaceThemeKey = replaceThemeKey;
   }
 }

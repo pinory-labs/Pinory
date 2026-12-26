@@ -14,6 +14,7 @@ import { captureOutbound, wantsSnapshot, registerForegroundSession, preemptBackg
 import { ModelStreamIdleError, ModelStreamLiveness, normalizedContentProgress, providerContentProgress } from "./model-stream-liveness.ts";
 
 type AgentStreamFn = AgentSessionLike["agent"]["streamFunction"];
+const maxSilentResponseRetries = 2;
 
 export const incompleteResponsesStreamError = "Upstream Responses stream ended without response.completed";
 // Pi's native retry policy recognizes "ended without" as a transient stream
@@ -22,7 +23,12 @@ export const emptyModelResponseError = "Upstream model stream ended without cont
 
 export function installModelStreamGuard(session: AgentSessionLike): void {
   registerForegroundSession(session.sessionId, session.sessionManager.getCwd(), () => session.isStreaming || session.isCompacting);
-  const stream = createModelStreamGuard(session.agent.streamFunction);
+  let retryAttempt = 0;
+  session.subscribe(event => {
+    if (event.type === "auto_retry_start") retryAttempt = event.attempt;
+    else if (event.type === "auto_retry_end" || event.type === "agent_settled") retryAttempt = 0;
+  });
+  const stream = createModelStreamGuard(session.agent.streamFunction, () => !session.isCompacting && retryAttempt >= maxSilentResponseRetries);
   session.agent.streamFunction = async (model, context, options) => {
     registerForegroundSession(session.sessionId, session.sessionManager.getCwd(), () => session.isStreaming || session.isCompacting);
     preemptBackground(session.sessionId);
@@ -40,7 +46,7 @@ export function installModelStreamGuard(session: AgentSessionLike): void {
   };
 }
 
-export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
+export function createModelStreamGuard(streamFn: AgentStreamFn, silentRetryBudgetExhausted = () => false): AgentStreamFn {
   return async (model, context, options) => {
     const messages = projectToolTranscript(context.messages);
     const timeline = createRequestTimeline(model, options?.sessionId);
@@ -93,7 +99,7 @@ export function createModelStreamGuard(streamFn: AgentStreamFn): AgentStreamFn {
     }
 
     const guarded = createAssistantMessageEventStream();
-    void forwardModelEvents(upstream, guarded, model, options, () => cacheReported, timeline, liveness);
+    void forwardModelEvents(upstream, guarded, model, options, () => cacheReported, timeline, liveness, silentRetryBudgetExhausted);
     return guarded;
   };
 }
@@ -214,7 +220,8 @@ async function forwardModelEvents(
   options: SimpleStreamOptions | undefined,
   cacheReported: () => boolean,
   timeline: ReturnType<typeof createRequestTimeline>,
-  liveness: ModelStreamLiveness
+  liveness: ModelStreamLiveness,
+  silentRetryBudgetExhausted: () => boolean
 ): Promise<void> {
   let lastMessage: AssistantMessage | undefined;
   const iterator = upstream[Symbol.asyncIterator]();
@@ -273,12 +280,23 @@ async function forwardModelEvents(
 
     guarded.push(createTerminalError(lastMessage ?? createEmptyMessage(model), options?.signal));
   } catch (error) {
-    if (error instanceof ModelStreamIdleError) timeline.finish("idle_timeout", lastMessage?.usage);
+    const idle = error instanceof ModelStreamIdleError;
+    const silent = idle && isResponsesApi(model.api) && timeline.acceptedWithoutEvent();
+    if (idle) timeline.finish(silent ? "first_event_timeout" : "idle_timeout", lastMessage?.usage);
     const terminal = createTerminalError(
       lastMessage ?? createEmptyMessage(model),
       options?.signal,
       error instanceof Error ? error.message : String(error)
     );
+    if (idle && terminal.reason === "error") {
+      // Pi owns the retry loop. Report an exhausted wait as a terminal failure,
+      // rather than classifying it as another transient timeout.
+      terminal.error.errorMessage = silent
+        ? silentRetryBudgetExhausted()
+          ? "模型服务已接收请求，但连续多次未返回任何事件，已停止自动重试。"
+          : `模型服务已接收请求，但未返回任何事件。${error.message}`
+        : error.message;
+    }
     // A streamed call is provisional until the model's terminal event. Keep
     // useful answer text, but never persist it as an executed/queued tool.
     terminal.error.content = terminal.error.content.filter(block => block.type !== "toolCall");

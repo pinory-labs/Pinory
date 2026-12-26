@@ -5,11 +5,12 @@ import {HostApprovalDialog, ApprovalReminder} from './HostApprovalDialog';
 import {clsx as cx} from 'clsx';
 import {workspaceRef} from './workspace-bindings';
 import {ConnectedSecurityApprovalPanel,ConnectedUserInputDialog,ConnectedPlatformCenter,SecretApprovalDialog,RightPanelTabs,DialogFrame,AppDetailsDialog,AppShareSheet,ExtensionUninstallDialog,ComposerPopover} from './workspace-components';
-import {WorkspaceSidebar,type WorkspaceSidebarProps} from './WorkspaceSidebar';
-import type {ProjectPickerProps} from './ProjectPicker';
+import {WorkspaceSidebar,WorkspaceSessionEditor,type WorkspaceSidebarProps} from './WorkspaceSidebar';
+import {ProjectPicker,type ProjectPickerProps} from './ProjectPicker';
 import {WorkspaceChat} from './WorkspaceChat';
 import {AuthBrand} from './AuthBrand';
 import {workspaceChatVisible} from '../app/workspace-view';
+import {watchWorkspaceUpdates} from '../app/workspace-updates';
 import {lazy,Suspense,useEffect,useEffectEvent,useLayoutEffect,useMemo,useRef,useState} from 'react';
 const WorkspaceSettings=lazy(()=>import('./WorkspaceSettings').then(module=>({default:module.WorkspaceSettings})));
 import {WorkspaceApps,WorkspaceTabs} from './WorkspaceApps';
@@ -39,16 +40,18 @@ import {BootScreen,StartupError} from './BootScreen';
 import {agentPickerEntries,agentPickerKey,botPickerKey} from '../app/agent-picker-entries';
 import {createClientId} from '../app/client-id';
 import {usePinnedWorkspaceSessions,useWorkspacePersonalLayout} from './WorkspacePersonalMenu';
-import {useUiText} from '../app/interface-messages';
+import {useTrustedUiText,useUiText} from '../app/interface-messages';
 import {settingsContentView, themeSurfaceOwner} from './workspace-theme-surfaces';
 
-export const Workspace=observer(function Workspace({v,preset='standard',theme=builtinWorkspaceThemes[preset],preferences,presentationProject,loadResource,themeData,onResourceError,onPresented,onActiveProjectChange}:
+export const Workspace=observer(function Workspace({v,preset='standard',theme=builtinWorkspaceThemes[preset],preferences,presentationProject,loadResource,themeData,onResourceError,onPresented,onActiveProjectChange,hostReachable=true}:
   {v:WorkspaceView;preset?:WorkspacePreset;theme?:WorkspaceTheme;preferences?:WorkspaceThemePreferences;loadResource?:LoadWorkspaceResource;
     themeData?:WorkspaceThemeDataTransport;presentationProject?:string;onResourceError?:(kind:WorkspaceResourceError)=>void;onPresented?:()=>void;
-    onActiveProjectChange?:(projectId:string,mode:ExecutionMode)=>void}) {
+    onActiveProjectChange?:(projectId:string,mode:ExecutionMode)=>void;hostReachable?:boolean}) {
 const text=useUiText();
+const trustedText=useTrustedUiText();
 const surface=useRef<HTMLElement>(null);
 const isNarrow=v.isMobileLayout;
+const [directoryMenu,setDirectoryMenu]=useState<'agents'|'projects'>('agents');
 const requestView=useRef<((id:string,action?:"show"|"dismiss")=>void) | undefined>(undefined);
 const variant=useMemo(()=>resolveWorkspaceThemeVariant(theme,isNarrow,preferences),[theme,isNarrow,preferences]);
 const {mode,colors:overrides}=variant;
@@ -63,9 +66,14 @@ useEffect(()=>{
 const workspaceScope=JSON.stringify([userId,v.activeProjectId]);
 const frontendScope=useMemo(()=>({workspaceScope,loadResource}),[workspaceScope,loadResource]);
 const [readyFrontend,setReadyFrontend]=useState<typeof frontendScope>();
-const [failedFrontend,setFailedFrontend]=useState<typeof frontendScope>();
+const [frontendFailure,setFrontendFailure]=useState<{scope:typeof frontendScope;transient:boolean}>();
 const [visible,setVisible]=useState<ReadonlySet<string>>(()=>new Set());
-const web=Boolean(!v.isExclusiveApp&&loadResource&&failedFrontend!==frontendScope);
+const frontendFailed=frontendFailure?.scope===frontendScope;
+const web=Boolean(!v.isExclusiveApp&&loadResource&&!frontendFailed);
+const themeDirectory=web&&theme.frontend.navigation?.includes('directory')&&(theme!==builtinWorkspaceThemes.desktop||isNarrow);
+useEffect(()=>{
+  if(hostReachable)setFrontendFailure(failure=>failure?.transient?undefined:failure);
+},[hostReachable]);
 useLayoutEffect(()=>{
   v.setPresentationMode(mode);
   applyDocumentTheme(mode,appearance.colors);
@@ -77,6 +85,8 @@ const auxPreview=v.previews.tabs.find(t=>t.id===v.previews.auxiliary);
 const inspectorTabs=[...v.rightExtensionPanels,...v.previews.tabs.filter(t=>t.placement==="auxiliary").map(t=>({key:t.id,label:t.file.name,extensionName:v.apps.find(a=>a.key===t.key)?.label??"",kind:"preview" as const,icon:t.icon}))];
 const tabbed=web&&visible.has("tabs");
 const companion=web?tabbed:v.hasWorkspaceContent;
+const dockedInspector=!web&&!v.activeSettingsPage&&!isNarrow&&(companion
+  ? !v.isAppDrawerMode&&(v.isChatDrawerOpen||v.isRightPanelVisible) : v.isRightPanelVisible);
 const openReviewTab=()=>{v.selectRightPanelTab("review");requestView.current?.("inspector");};
 const closeInspectorTab=(tab:string)=>{
   if(v.previews.tabs.some(item=>item.id===tab)){
@@ -161,7 +171,7 @@ useEffect(()=>{
 },[resources.failed,onResourceError]);
 useLayoutEffect(()=>{
   const node=surface.current;
-  if(!presentationReady||!node||!onPresented||!resources.ready||failedFrontend===frontendScope||web&&readyFrontend!==frontendScope)return;
+  if(!presentationReady||!node||!onPresented||!resources.ready||frontendFailed||web&&readyFrontend!==frontendScope)return;
   let observer: ResizeObserver | undefined;
   const check=()=>{
     const {width,height}=node.getBoundingClientRect();
@@ -172,16 +182,20 @@ useLayoutEffect(()=>{
   };
   if(!check()){ observer=new ResizeObserver(check); observer.observe(node); }
   return ()=>observer?.disconnect();
-},[hasSignedInWorkspace,frontendScope,failedFrontend,preferences,presentationReady,v.isMobileLayout,onPresented,resources.ready,web,readyFrontend]);
+},[hasSignedInWorkspace,frontendScope,frontendFailed,preferences,presentationReady,v.isMobileLayout,onPresented,resources.ready,web,readyFrontend]);
 const {imageViewer}=v;
 const [botSelection,setBotSelection]=useState<{projectId:string;userId?:string;bot:BotCard;initialSession?:string}>();
 const authenticated=Boolean(!v.isAuthChecking && v.authAuthenticated);
 const managedLogin=v.authStatus?.loginMode === "managed";
 const policy=v.agentWorkspace.shellPolicy;
 useEffect(()=>{
-  if (!authenticated || !managedLogin) return;
-  return v.agentWorkspace.watchShellPolicy();
-},[authenticated,managedLogin,userId,v.agentWorkspace]);
+  const catalogProject = v.isExclusiveApp ? "" : v.activeProjectId;
+  if (!authenticated || !catalogProject && !managedLogin) return;
+  return watchWorkspaceUpdates(catalogProject, {
+    policy: managedLogin ? v.agentWorkspace.receiveShellPolicy : undefined,
+    appCatalog: v.observeAppCatalog,
+  });
+},[authenticated,managedLogin,userId,v.activeProjectId,v.isExclusiveApp,v.agentWorkspace,v.observeAppCatalog]);
 const selected=botSelection?.projectId===v.activeProjectId && botSelection.userId===userId ? botSelection.bot : undefined;
 const botDirectory=useBotDirectory(v.activeProjectId,userId,authenticated && !!policy.privateBots,authenticated && !!policy.externalBots,
   authenticated && !!policy.authorBots, selected?.kind === 'external' ? selected.id : undefined);
@@ -311,13 +325,20 @@ const navigationModel:WorkspaceNavigationModel={
       const request=++agentSelection.current,project=v.activeProjectId;
       if(v.activeSettingsPage && !await v.closeSettingsPage())return false;
       if(request!==agentSelection.current||v.activeProjectId!==project||v.authStatus?.user?.userId!==userId)return false;
+      const present=()=>{
+        if(request!==agentSelection.current||v.activeProjectId!==project||v.authStatus?.user?.userId!==userId||
+           v.agentWorkspace.activeId!==entry.agent.id || session && v.activeSessionId!==session)return false;
+        showAgent();showAgentWindow();
+        return true;
+      };
       if(entry.agent.id!==v.agentWorkspace.activeId)await v.agentWorkspace.select(entry.agent.id,session);
       else if(session===null)await v.createNewSession();
-      else if(session && session!==v.activeSessionId && v.projectSessionsDirectory.some(item=>item.id===session))await v.selectSession(session);
-      if(request!==agentSelection.current||v.activeProjectId!==project||v.authStatus?.user?.userId!==userId||
-         v.agentWorkspace.activeId!==entry.agent.id || session && v.activeSessionId!==session)return false;
-      showAgent();showAgentWindow();
-      return true;
+      else if(session && session!==v.activeSessionId && v.projectSessionsDirectory.some(item=>item.id===session)) {
+        let opened=false;
+        await v.selectSession(session,isNarrow?()=>{opened=present();}:undefined);
+        if(opened)return true;
+      }
+      return present();
     }
   },
   openProject:async id=>{
@@ -362,7 +383,7 @@ sessions:bot ? {
   hasSessionChildren: v.hasSessionChildren, onSelect: id=>{
     const entry=navigationAgents.find(item=>item.key===ownerKey);
     if(entry)void navigationModel.openAgent(entry,id);
-    else void v.selectSession(id);
+    else void v.selectSession(id,isNarrow?showAgentWindow:undefined);
   }, onToggleCollapsed: v.toggleSessionCollapsed,
   editing: { deletingSessionId: v.deletingSessionId, renamingSessionId: v.renamingSessionId, sessionNameDraft: v.sessionNameDraft,
     onStartRename: v.startRenameSession, onStartDelete: v.startDeleteSession,
@@ -391,14 +412,17 @@ onAppErrorDetails:v.showAppErrorDetails,
 if(hasSignedInWorkspace && !v.activeProjectId) {
   if(v.bootstrapState.status==="failed")return <StartupError message={v.bootstrapState.message} retry={()=>void v.loadBootstrap()}
     returnToWorkspace={!v.isExclusiveApp&&new URLSearchParams(location.search).has("projectId")}/>;
-  if(v.bootstrapState.status==="loading")return <BootScreen />;
+  if(v.bootstrapState.status==="loading")return <BootScreen messageKey="workspaceOpeningProject" />;
   if(!v.canManageProjects)return <StartupError message={text("noProjects")} retry={()=>void v.loadBootstrap()}/>;
 }
-if(!presentationReady && hasSignedInWorkspace)return <BootScreen />;
+if(!presentationReady && hasSignedInWorkspace)return <BootScreen messageKey="workspaceOpeningProject" />;
 return <AppArtworkProvider projectId={v.activeProjectId} apps={v.availableApps}><WorkspaceThemeTextProvider theme={theme} language={preferences?.language}><div onPointerDownCapture={event => { v.handlePointerDown((event as unknown as PointerEvent)); }}
 className={cx("app-shell",{ dark: v.isDarkMode, 'theme-web-app':web&&isNarrow&&v.isStandaloneNavigationVisible&&!immersive, 'mobile-app-immersive': !v.activeSettingsPage && v.isMobileAppImmersive, 'exclusive-app-mode': v.isExclusiveApp })}><ConnectedUserInputDialog projectId={v.activeProjectId}
 enabled={!v.isAuthChecking && (!v.authRequired || v.authAuthenticated)}
 blocked={Boolean(v.secretApprovalRequest)||showApproval} />
+{(!hostReachable || v.chatEventsReconnecting) && <div className="workspace-connection-notice" role="status">
+  {trustedText(hostReachable ? "workspaceChatReconnecting" : "workspaceHostReconnecting")}
+</div>}
 {botLinkError && <div className="workspace-approval-overlay" role="alert">
   <p>{botLinkError}</p><button type="button" onClick={() => setBotLinkError("")}>{text("closeAction")}</button>
 </div>}
@@ -470,15 +494,25 @@ className={cx("primary")}>{v.isLoggingIn ? text("processingLabel") : v.authSetup
 </section>) : (<WorkspaceThemeDataProvider projectId={v.activeProjectId} themeId={theme.id} transport={web&&theme.frontend.state?.length ? themeData : undefined}>
 <PreviewSlotContext.Provider value={previewSlots}><main ref={surface} data-workspace-preset={preset} data-workspace-layout={web?'frontend':'workbench'}
 data-workspace-density={variant.density} data-workspace-wallpaper={Boolean(wallpaperUrl)||undefined} data-custom-background={Boolean(variant.backgroundColor)||undefined}
-className={cx("workspace",{ 'sidebar-hidden': !web && !sidebarOpen, 'right-panel-hidden': !web && !v.isRightPanelVisible, 'app-open': !web && v.hasWorkspacePage, 'app-drawer-mode': companion && !v.activeSettingsPage && v.isAppDrawerMode, 'chat-drawer-open': companion && v.isChatDrawerOpen, 'mobile-app-immersive': immersive })}
+className={cx("workspace",{ 'sidebar-hidden': !web && !sidebarOpen, 'docked-inspector': dockedInspector, 'app-open': !web && v.hasWorkspacePage, 'app-drawer-mode': companion && !v.activeSettingsPage && v.isAppDrawerMode, 'chat-drawer-open': companion && v.isChatDrawerOpen, 'mobile-app-immersive': immersive })}
 style={{...(!web ? v.workspaceStyle : {}),...appearance.styles,
   ...(variant.backgroundColor ? {'--workspace-skin-desktop-background-color':variant.backgroundColor} : {}),
   ...(wallpaperUrl ? {'--workspace-wallpaper':`url("${wallpaperUrl}")`} : variant.hideWallpaper || variant.backgroundColor ? {'--workspace-wallpaper':'none'} : {})}}>
 <div className="workspace-desktop-stage">
 {web&&presentationReady&&loadResource&&<WorkspaceFrontend key={JSON.stringify([workspaceScope,theme.id])} dispatch={requestView} v={v} navigation={navigationModel}
+  directory={themeDirectory?{controls:sidebarProps,compact:variant.density==='compact',menu:directoryMenu,setMenu:setDirectoryMenu}:undefined}
   load={loadResource} theme={theme} preferences={preferences} colors={appearance.colors}
-  visible={setVisible} ready={()=>setReadyFrontend(frontendScope)} fail={transient=>{setFailedFrontend(frontendScope);onResourceError?.(transient?"temporary":"program");}}/>}
-<div className="workspace-surface-slot" data-surface="directory"><WorkspaceSidebar {...sidebarProps}/></div>
+  visible={setVisible} ready={()=>setReadyFrontend(frontendScope)} fail={transient=>{
+    setReadyFrontend(undefined);
+    setVisible(new Set());
+    setFrontendFailure({scope:frontendScope,transient});
+    onResourceError?.(transient?"temporary":"program");
+  }}/>}
+{themeDirectory && hasTrustedChrome(theme) && v.isProjectMenuOpen && v.isSidebarOpen && <div className="workspace-surface-slot workspace-directory-menu" data-surface="directory-menu">
+  <ProjectPicker {...projectPicker} menuOnly={directoryMenu} mobile={isNarrow}/>
+</div>}
+{(!themeDirectory || !hasTrustedChrome(theme)) && <WorkspaceSidebar key={frontendScope.workspaceScope} {...sidebarProps}/>}
+{themeDirectory && hasTrustedChrome(theme) && v.isSidebarOpen && <WorkspaceSessionEditor {...sidebarProps.sessions}/>}
 {web&&<><button type="button" data-surface="directory-backdrop" className="workspace-surface-slot workspace-drawer-backdrop"
   aria-label={text("hideSidebar")} onClick={()=>{if(v.isSidebarOpen)v.toggleSidebar();}}/>
 <button type="button" data-surface="inspector-backdrop" className="workspace-surface-slot workspace-drawer-backdrop"
@@ -519,7 +553,7 @@ className={cx("exclusive-app-start")}><p >{v.appLaunchError || (v.appLaunchLoadi
 onClick={() => { void v.loadBootstrap(); }}>{text("reopenAction")}
 </button>) : (null)}
 </section>) : (null)}
-{(!web && !v.activeSettingsPage && !v.isMobileLayout && (companion ? !v.isAppDrawerMode && (v.isChatDrawerOpen || v.isRightPanelVisible) : v.isRightPanelVisible)) ? (<div role="separator"
+{dockedInspector ? (<div role="separator"
 aria-label={text("resizeRightSidebar")}
 onPointerDown={event => { event.stopPropagation();v.startColumnResize('right', (event as unknown as PointerEvent)); }}
 className={cx("column-resizer right-panel-resizer")} />) : (null)}
@@ -545,6 +579,9 @@ onClose={v.closeRightPanel}>
 </div>
 {v.previews.tabs.map(tab=>tab.lease&&<PreviewFrame key={tab.lease.token} model={v.previews} tab={tab}/>)}
 </div>
+{web && readyFrontend!==frontendScope && <div className="workspace-startup-cover">
+  <BootScreen as="div" messageKey="workspaceOpeningProject" />
+</div>}
 </main></PreviewSlotContext.Provider></WorkspaceThemeDataProvider>))}
 {(v.closeConfirmAppKey) ? (<DialogFrame footer={<><button type="button"
 onClick={() => { v.closeConfirmAppKey = ''; }}>{text("returnToApp")}

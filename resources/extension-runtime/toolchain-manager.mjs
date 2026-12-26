@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync, rmdirSync, writeFileSync }
 import { dirname, isAbsolute, join } from "node:path";
 import { executeProcess, packagePath, renameManagedDirectory, versionMatches, withRuntimeLock, RuntimeInstallationRequiredError } from "./runtime-manager.mjs";
 import { compareRuntimeVersions, inspectRuntimeInstallation, managedRuntimeCandidates, managedRuntimeDirectory } from "./runtime-environment.mjs";
+import { withFilesystemLock } from "./runtime-lock.mjs";
 
 const targetHost = (platform = process.platform, arch = process.arch) =>
   ({ "win32-x64": "x86_64-pc-windows-msvc", "win32-arm64": "aarch64-pc-windows-msvc", "linux-x64": "x86_64-unknown-linux-gnu",
@@ -129,6 +130,7 @@ export async function resolveToolchain({ language, version, executable, distribu
 }
 
 export async function resolveToolchainVersion({ language, version = "*", platform, arch, download = fetch }) {
+  if (language === "rust") return resolveRustVersion(version, platform, arch, download);
   const dotnet = dotnetProfiles.get(language);
   const asset = dotnet ? await dotnetAsset(dotnet, version, platform, arch, download)
     : language === "go" ? await goAsset(version, platform, arch, download) : undefined;
@@ -192,14 +194,19 @@ async function goAsset(version, platform, arch, download) {
   return { version: release.version.slice(2), url: "https://go.dev/dl/" + file.filename, name: file.filename, root: "go",
     executable: "bin/go" + (platform === "win32" ? ".exe" : ""), sha256: file.sha256 };
 }
-async function rustAsset(version, platform, arch, download) {
+async function resolveRustVersion(version, platform, arch, download) {
   const platformKey = `${platform}-${arch}`;
   if (!targetHost(platform, arch)) throw new Error("No managed Rust host for " + platformKey);
+  versionMatches("0.0.0", version);
   const channel = /^=?\d+\.\d+\.\d+$/.test(version ?? "") ? version.replace(/^=/, "") : "stable";
   const response = await download(`https://static.rust-lang.org/dist/channel-rust-${channel}.toml`);
   if (!response.ok) throw new Error("Cannot resolve Rust release");
   const actual = (await response.text()).match(/\[pkg\.rust\]\s*version\s*=\s*"(\d+\.\d+\.\d+)/)?.[1];
-  if (!actual || !versionMatches(actual, version)) throw new Error("No compatible Rust release");
+  if (!actual || !versionMatches(actual, version)) throw new Error("No compatible Rust release; specify an exact Rust version or a range that includes stable");
+  return actual;
+}
+async function rustAsset(version, platform, arch, download) {
+  const actual = await resolveRustVersion(version, platform, arch, download);
   const url = `https://static.rust-lang.org/rustup/dist/${targetHost(platform, arch)}/rustup-init${platform === "win32" ? ".exe" : ""}`;
   const sums = await download(url + ".sha256");
   if (!sums.ok) throw new Error("Cannot resolve rustup checksum");
@@ -207,31 +214,49 @@ async function rustAsset(version, platform, arch, download) {
   if (!sha256) throw new Error("Missing rustup checksum");
   return { version: actual, url, sha256, rustup: true };
 }
+
+function rustTargetDirectory(cargo, target) {
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/.test(target)) throw new Error("Invalid Rust target");
+  return join(dirname(cargo), "..", "lib", "rustlib", target);
+}
+
+export function rustBuildTargetInstalled(cargo, target) {
+  const directory = rustTargetDirectory(cargo, target);
+  return existsSync(join(directory, "lib")) && existsSync(join(directory, ".pinory-ready"));
+}
+
 async function checkRustTarget({ root, target, tools, env, run, allowInstall, policy, download, actual }) {
-  if (!/^[a-zA-Z0-9_.-]{1,100}$/.test(target)) throw new Error("Invalid Rust target");
+  const directory = rustTargetDirectory(tools.cargo, target);
+  const libraryInstalled = () => existsSync(join(dirname(directory), `manifest-rust-std-${target}`)) && existsSync(join(directory, "lib"));
+  const probe = async () => {
+    const { mkdtempSync } = await import("node:fs"), { tmpdir } = await import("node:os");
+    const scratch = mkdtempSync(join(tmpdir(), "pinory-linker-probe-"));
+    try {
+      const source = join(scratch, "probe.rs"); writeFileSync(source, "fn main() {}\n");
+      const result = await run(tools.rustc, [source, "--target", target, "-o", join(scratch, "probe")], { env, timeoutMs: 30000 });
+      if (result.code === 0 && !result.timedOut) return;
+      if (root && !allowInstall && !libraryInstalled()) throw new RuntimeInstallationRequiredError("rust");
+      throw new Error("Rust target cannot link; verify its standard library, linker and system SDK: " + result.stderr);
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  };
   const suffix = process.platform === "win32" ? ".exe" : "";
-  if (root) {
-    const rustup = join(root, "cargo", "bin", "rustup" + suffix);
-    if (allowInstall && existsSync(rustup)) {
+  const rustup = root && join(root, "cargo", "bin", "rustup" + suffix);
+  if (!allowInstall || !rustup || !existsSync(rustup) || rustBuildTargetInstalled(tools.cargo, target)) return probe();
+  // Rustup writes shared metadata even when adding different targets to one toolchain.
+  await withFilesystemLock(join(root, ".rust-targets"), async () => {
+    if (!libraryInstalled()) {
       const { artifactSources } = await import("./download-sources.mjs");
       const sources = await artifactSources(policy, "runtime", "rust", `dist/channel-rust-${actual}.toml`, download);
       let added;
       for (const source of sources) {
-        added = await run(rustup, ["target", "add", target], { env: { ...env, CARGO_HOME: join(root, "cargo"),
+        added = await run(rustup, ["target", "add", "--toolchain", `${actual}-${targetHost()}`, target], { cwd: root,
+          env: { ...env, CARGO_HOME: join(root, "cargo"),
           RUSTUP_DIST_SERVER: source.base.replace(/\/$/, "") }, timeoutMs: 300000 });
-        if (added.code === 0) break;
+        if (added.code === 0 && !added.timedOut) break;
       }
-      if (added.code !== 0) throw new Error("Rust target standard library is unavailable: " + added.stderr);
+      if (!libraryInstalled()) throw new Error("Rust target standard library is unavailable: " + (added?.stderr || target));
     }
-  }
-  const { mkdtempSync } = await import("node:fs"), { tmpdir } = await import("node:os");
-  const scratch = mkdtempSync(join(tmpdir(), "pinory-linker-probe-"));
-  try {
-    const source = join(scratch, "probe.rs"); writeFileSync(source, "fn main() {}\n");
-    const result = await run(tools.rustc, [source, "--target", target, "-o", join(scratch, "probe" + suffix)], { env, timeoutMs: 30000 });
-    if (result.code !== 0) {
-      if (root && !allowInstall) throw new RuntimeInstallationRequiredError("rust");
-      throw new Error("Rust target cannot link; install its linker/system SDK: " + result.stderr);
-    }
-  } finally { rmSync(scratch, { recursive: true, force: true }); }
+    await probe();
+    writeFileSync(join(directory, ".pinory-ready"), "");
+  });
 }

@@ -10,6 +10,7 @@ import { isAppRuntimeSnapshot, missingRequiredRuntimeCapabilities } from "../../
 import type { AppOpenTarget, PlatformCapabilities, PlatformFile } from "../../../resources/extension-runtime/platform-contract";
 import { AppEventUnavailable, watchAppEventChannel } from "../app/app-events";
 import { getAppBackState, setAppBackState, browserCapabilities, setLaunchDialog, registerAppBack } from "../app/app-platform";
+import { servePackagedAssets } from "../app/app-asset-bridge";
 import { createClientId } from "../app/client-id";
 import { AppFileDialog, type FileDialogRequest } from "./AppFileDialog";
 import { AppPreparationStatus, preparationFailureMessage } from "./AppPreparationStatus";
@@ -580,16 +581,19 @@ export function ReactAppHost(props: ReactAppHostProps) {
               latest.current.onEventChannelReady?.(connection.current, connectedSignal);
               await uiReady;
               if (startupFailed || connectedSignal.aborted) return;
-              await publishTools(connectedSignal);
-              if (eventStreamConnected || eventStreamNeedsRefresh) {
-                await bridge.current?.notification({ method: "pinory/notifications/data-changed", params: {} } as never);
-              }
+              const refreshData = eventStreamConnected || eventStreamNeedsRefresh;
               eventStreamConnected = true;
               eventStreamNeedsRefresh = false;
               connectedAt = Date.now();
-              connectedSignal.throwIfAborted();
               setStatus("running");
               setError("");
+              // Exposing tools to the Agent must not hold the App UI in its
+              // startup state or break a healthy event connection.
+              void publishTools(connectedSignal).catch(caught => {
+                if (!connectedSignal.aborted) setInterfaceError(caught instanceof Error ? caught.message : String(caught));
+              });
+              if (refreshData) void bridge.current?.notification({ method: "pinory/notifications/data-changed", params: {} } as never)
+                .catch(caught => { if (!connectedSignal.aborted) setError(caught instanceof Error ? caught.message : String(caught)); });
             },
             event: event => {
               if (event.type === "dependency-preparation") receivedPreparation = true;
@@ -886,7 +890,8 @@ export function ReactAppHost(props: ReactAppHostProps) {
           const method = event.data.method;
           if (method === "prompt" || method === "confirm" || method === "alert") setBlockedDialog(method);
         }, { signal });
-        frame.current.srcdoc = renderAppResource(content.text, new URL(connection.current.assetUrl, location.origin).href, content._meta?.ui, new URL(connection.current.sourceUrl, location.origin).href, runtime);
+        const assetBase = new URL(connection.current.assetUrl, location.origin);
+        servePackagedAssets(frame.current.contentWindow!, assetBase, signal);
         if (connection.current.definition.connection === "page") {
           const loaded = () => {
             uiInitialized();
@@ -894,6 +899,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
           };
           frame.current.addEventListener("load", loaded, { once: true, signal });
         }
+        frame.current.srcdoc = renderAppResource(content.text, assetBase.href, content._meta?.ui, new URL(connection.current.sourceUrl, location.origin).href, runtime, true);
       } catch (caught) {
         if (!mounted.current || signal.aborted) return;
         fail(caught);
@@ -901,8 +907,8 @@ export function ReactAppHost(props: ReactAppHostProps) {
       }
     };
 
-    void watchEvents();
     void mount();
+    void watchEvents();
     return () => {
       mounted.current = false;
       clearInitializationTimer();

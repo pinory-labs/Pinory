@@ -73,7 +73,8 @@ try{
  await frame.locator('.native-file-app').waitFor();
  await frame.getByText('reports',{exact:true}).first().waitFor();
  assert.equal(historyFinished,false);assert.equal(page.isClosed(),false);
- for(const path of ['/api/skills','/api/resources','/api/config-summary','/api/prompt-files'])assert.ok(requests.some(row=>row.path===path),'independent menu '+path);
+ for(const path of ['/api/resources','/api/config-summary'])assert.ok(requests.some(row=>row.path===path),'independent menu '+path);
+ assert.ok(!requests.some(row=>row.path==='/api/prompt-files'),'the workspace no longer reads duplicate prompt files');
  measurements.push({name:'mobile App usable with history blocked',elapsedMs:Date.now()-start});
  check('iPhone standalone workspace loads menus and opens Files while chat history is deliberately blocked');
  release();gate=Promise.resolve();

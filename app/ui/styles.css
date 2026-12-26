@@ -1031,6 +1031,27 @@ button > svg {
   overflow: hidden;
 }
 
+/* The host workbench must not depend on the theme or on grid auto-placement. */
+.workspace[data-workspace-layout="workbench"] {
+  grid-template-areas: "directory primary divider inspector";
+  grid-template-columns: var(--workbench-directory, 0px) minmax(0, 1fr) var(--workbench-divider, 0px) var(--workbench-inspector, 0px);
+  grid-template-rows: minmax(0, 1fr);
+}
+@media (min-width: 981px) {
+  .workspace[data-workspace-layout="workbench"]:not(.sidebar-hidden,.mobile-app-immersive) {
+    --workbench-directory: var(--workbench-directory-width);
+  }
+  .workspace[data-workspace-layout="workbench"].docked-inspector:not(.mobile-app-immersive) {
+    --workbench-divider: 6px;
+    --workbench-inspector: var(--workbench-inspector-width);
+  }
+}
+.workspace[data-workspace-layout="workbench"] [data-surface="directory"] > .sidebar { grid-area: directory; }
+.workspace[data-workspace-layout="workbench"] :is([data-surface="conversation"] > .chat-panel,[data-surface="applications"] > .app-workspace-panel,[data-surface="settings"] > .settings-page) { grid-area: primary; }
+.workspace[data-workspace-layout="workbench"] .right-panel-resizer { grid-area: divider; }
+.workspace[data-workspace-layout="workbench"] [data-surface="inspector"] > .right-panel,
+.workspace[data-workspace-layout="workbench"].docked-inspector.app-open [data-surface="conversation"] > .chat-panel { grid-area: inspector; }
+
 .sidebar-backdrop,
 .right-panel-backdrop {
   display: none;
@@ -1875,23 +1896,8 @@ button.message-file-link { display: inline; border: 0; padding: 0; background: t
 }
 .app-share-empty { margin: 8px 0; color: var(--ui-text-muted); text-align: center; }
 
-.workspace.app-open .app-workspace-panel {
-  grid-column: 3;
-  grid-row: var(--workspace-main-row, 1);
-}
-
 .workspace.app-open .chat-panel {
-  grid-column: 5;
-  grid-row: var(--workspace-main-row, 1);
   border-left: 1px solid var(--ui-border);
-}
-
-.workspace.sidebar-hidden.app-open .app-workspace-panel {
-  grid-column: 1;
-}
-
-.workspace.sidebar-hidden.app-open .chat-panel {
-  grid-column: 3;
 }
 
 .chat-drawer-backdrop {
@@ -3194,7 +3200,7 @@ button.message-file-link { display: inline; border: 0; padding: 0; background: t
   display: none;
 }
 
-.assistant-process:is(:hover, :focus-within), .assistant-process.active, .assistant-process.expanded {
+.assistant-process:is(:hover, :focus-within, .active, .expanded, .recent-tool) {
   opacity: 1;
 }
 
@@ -3368,7 +3374,7 @@ button.message-file-link { display: inline; border: 0; padding: 0; background: t
   opacity: 1;
 }
 
-.tool-activity-item:is(:hover, :has(.tool-activity-row:focus-visible)), .tool-activity-group.live .tool-activity-item[data-state="running"] {
+.tool-activity-item:is(:hover, :has(.tool-activity-row:focus-visible)), .tool-activity-group.live .tool-activity-item[data-state="running"], .tool-activity-group.recent .tool-activity-item {
   opacity: 1;
 }
 
@@ -5849,7 +5855,6 @@ textarea {
   }
 
   .workspace {
-    grid-template-columns: minmax(0, 1fr) !important;
     width: 100%;
     min-width: 0;
     overflow: hidden;
@@ -8883,14 +8888,7 @@ textarea {
     grid-template-columns: 1fr;
   }
 
-  .workspace.app-open .app-workspace-panel,
-  .workspace.sidebar-hidden.app-open .app-workspace-panel {
-    grid-column: 1;
-    grid-row: var(--workspace-main-row, 1);
-  }
-
-  .workspace.app-open .chat-panel,
-  .workspace.sidebar-hidden.app-open .chat-panel {
+  .workspace.app-open .chat-panel {
     position: fixed;
     inset: 0 0 0 auto;
     z-index: 100;
@@ -9019,10 +9017,6 @@ textarea {
 @keyframes app-loading-spin { to { transform: rotate(360deg); } }
 .workspace-approval-overlay { position: fixed; z-index: 300; right: max(16px, var(--ui-safe-right)); bottom: max(16px, var(--ui-safe-bottom)); width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); overflow: auto; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-surface); box-shadow: 0 10px 40px #0002; }
 @media(prefers-reduced-motion:reduce) { .app-host .app-host-status::before { animation: none; } }
-.workspace.app-open .right-panel { grid-column: 5; grid-row: var(--workspace-main-row, 1); }
-.workspace.sidebar-hidden.app-open .right-panel { grid-column: 3; }
-.workspace.app-open .right-panel-resizer { grid-column: 4; grid-row: var(--workspace-main-row, 1); }
-.workspace.sidebar-hidden.app-open .right-panel-resizer { grid-column: 2; }
 .workspace.app-open .chat-panel, .workspace .chat-panel.with-companion { container-type: inline-size; container-name: app-chat; grid-template-rows: auto auto auto minmax(0, 1fr) auto; padding: 0 0 max(8px, var(--ui-safe-bottom)); }
 .workspace.app-open .chat-panel .right-panel-tabs, .workspace .with-companion .right-panel-tabs { grid-row: 1; margin: 0; }
 :is(.workspace.app-open,.workspace .with-companion) .chat-topbar { grid-row: 2; margin: 0; }
@@ -9055,11 +9049,10 @@ textarea {
 .exclusive-app-mode > .dialog-backdrop { z-index: 160; }
 .exclusive-agent-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; font-size: 13px; }
 .app-shell.mobile-app-immersive { grid-template-rows: minmax(0, 1fr); padding: 0; }
-.workspace.mobile-app-immersive { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: minmax(0, 1fr); }
 .workspace.mobile-app-immersive > :where(.workspace-desktop-stage) > :is(.sidebar-resizer, .right-panel-resizer, .sidebar-backdrop, [data-surface="directory"]),
 .workspace.mobile-app-immersive:not([data-workspace-layout="frontend"]) :where([data-surface="inspector"]) > .right-panel:not(.app-aux-drawer),
 .workspace.mobile-app-immersive:not([data-workspace-layout="frontend"]) .chat-panel:not(.app-chat-drawer) { display: none !important; }
-.workspace.mobile-app-immersive .app-workspace-panel { display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; grid-column: 1 !important; grid-row: 1 !important; overflow: hidden; padding: 0; }
+.workspace.mobile-app-immersive .app-workspace-panel { display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; padding: 0; }
 .workspace.mobile-app-immersive .app-workspace-tabs { display: none; }
 .workspace.mobile-app-immersive .workspace-app-view { grid-row: 1; }
 .app-shell.mobile-app-immersive .workspace.mobile-app-immersive .chat-panel.app-chat-drawer,
@@ -9137,8 +9130,6 @@ textarea {
 .file-association-remember { display: flex; gap: 8px; align-items: center; font-size: 13px; padding-top: 14px; }
 
 .workspace .settings-page {
-  grid-column: 3;
-  grid-row: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -9146,7 +9137,6 @@ textarea {
   background: var(--ui-surface);
 }
 .pinory-settings.settings-page { display: flex; flex-direction: column; }
-.workspace.sidebar-hidden .settings-page { grid-column: 1; }
 .settings-page-header { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; padding: 10px 16px; border-bottom: 1px solid var(--ui-border); }
 .settings-page-header button { flex: 0 0 auto; display: grid; place-items: center; width: 32px; height: 32px; padding: 6px; border-radius: var(--ui-radius-control); background: transparent; color: var(--ui-text-muted); }
 .settings-page-header button:hover { color: var(--ui-text); background: var(--ui-hover); }
@@ -9166,9 +9156,6 @@ textarea {
 .settings-page button:disabled { opacity: .5; cursor: not-allowed; }
 .settings-page button:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -2px; }
 .settings-page .manager-list { min-height: 0; }
-@media (max-width: 980px) {
-  .workspace .settings-page, .workspace.sidebar-hidden .settings-page { grid-column: 1; }
-}
 @media (max-width: 600px) {
   .settings-page-header { padding: 8px 10px; }
   .settings-page-navigation { padding: 6px 14px; }
@@ -9368,6 +9355,14 @@ textarea {
   color: var(--ui-sidebar-active-text);
   background: var(--ui-sidebar-active);
   border-left-color: var(--ui-accent);
+}
+@media (hover: none) {
+  /* Touch-generated hover must not move buttons under a tap on an inactive session. */
+  .sidebar .session-item:not(.active, :has(:focus-visible)) .session-hover-actions {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+  }
 }
 .app-shell.dark .sidebar .apps-section,
 .app-shell:not(.dark) .sidebar .apps-section,

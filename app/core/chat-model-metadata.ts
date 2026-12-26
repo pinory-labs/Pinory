@@ -61,7 +61,7 @@ export function resolveChatModelMetadata(connection: ChatConnection, modelId: st
   return merged;
 }
 
-export function readChatModelMetadata(connection: ChatConnection, modelId: string, apiKey: string): ChatModelMetadata | undefined {
-  const cached = readCachedModelCatalog(connection.baseUrl, apiKey, connection.api)?.chatModelMetadata?.[modelId];
+export function readChatModelMetadata(connection: ChatConnection, modelId: string, apiKey: string, readCatalog = readCachedModelCatalog): ChatModelMetadata | undefined {
+  const cached = readCatalog(connection.baseUrl, apiKey, connection.api)?.chatModelMetadata?.[modelId];
   return resolveChatModelMetadata(connection, modelId, cached ? { ...cached, source: 'cache' } : undefined);
 }

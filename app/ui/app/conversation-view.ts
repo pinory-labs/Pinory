@@ -49,7 +49,7 @@ export type ConversationItemView = {
 } & (
   | { kind: "block"; content: ConversationBlockView }
   | { kind: "toolGroup"; items: ToolActivityItem[] }
-  | { kind: "processGroup"; active: boolean; expanded: boolean | undefined; entries: AssistantProcessViewEntry[] }
+  | { kind: "processGroup"; active: boolean; expanded: boolean | undefined; entries: AssistantProcessViewEntry[]; liveToolEntryKey?: string }
 );
 
 export type ConversationMessageView = {

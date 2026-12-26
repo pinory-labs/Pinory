@@ -4,6 +4,8 @@ export { AgentNavigation } from "./AgentNavigation.tsx";
 export { ChatToolbar, ChatStatistics } from "./ChatToolbar.tsx";
 export { ConversationList } from "./ConversationList.tsx";
 export { WorkspaceSidebar } from "./WorkspaceSidebar.tsx";
+export { SidebarDivider } from "./SidebarDivider.tsx";
+export { DirectoryBrand, directoryControls, useDirectoryMenus } from "./DirectoryControls.jsx";
 export { WorkspaceTabs } from "./WorkspaceTabs.tsx";
 export { PanelTabs } from "./PanelTabs.tsx";
 export {

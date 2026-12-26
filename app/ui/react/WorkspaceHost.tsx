@@ -1,10 +1,10 @@
 import { currentInterfaceText, useUiText, type InterfaceMessage } from "../app/interface-messages";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { setWorkspaceLocaleScope } from "../app/interface-language";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExecutionMode } from "../../shared/execution-mode";
 import type { WorkspaceBoot, WorkspaceBootAttempt, WorkspacePreset, WorkspaceThemeLibraryEntry } from "../../shared/workspace-presentation";
 import { workspaceThemeZipLimit, type WorkspaceThemePreferences } from "../../../resources/extension-runtime/workspace-theme";
 import { readAuthStatus, type AuthStatus } from "../app/auth-status";
+import { retryRead } from "../app/read-retry";
 import { downloadBlob } from "../app/workspace-downloads";
 import {
   WorkspaceThemeSettingsContext, themeChoiceNeedsProjectScope, workspaceThemeChoiceKey, workspaceThemeOf, type WorkspaceThemeChoice, type WorkspaceThemeSettingsState,
@@ -13,25 +13,45 @@ import {
   announceWorkspaceRevision, installWorkspaceTheme, readWorkspaceDevice, readWorkspaceThemeResource, workspacePresentation, WorkspacePresentationError,
   workspaceRevisionKey, workspaceThemeData, type WorkspaceThemeDataTransport,
 } from "../app/workspace-presentation";
-import { BootScreen } from "./BootScreen";
+import { ReactWorkspaceRoot } from "./ReactWorkspaceRoot";
 import "./workspace-host.css";
 import { useManagedBrand } from "./managed-brand";
 import { ManagedBrandContext } from "./BrandMark";
+import { InitialThemeAssets } from "./initial-theme-assets";
 
-const WorkspaceRoot = lazy(() => import("./ReactWorkspaceRoot").then(module => ({ default: module.ReactWorkspaceRoot })));
-const bundledThemeAssets = import.meta.glob<string>("../../../resources/themes/*/assets/**/*.png", {
-  eager: true, import: "default", query: "?url&no-inline",
+const bundledThemeTemplates = import.meta.glob<string>("../../../resources/themes/*/index.html", {
+  eager: true, import: "default", query: "?raw",
 });
-const bundledPages = import.meta.glob<string>("../../../resources/themes/*/**/*.{html,js,mjs,css}", {
-  import: "default", query: "?raw",
+const bundledThemeAssets = import.meta.glob<string>([
+  "../../../resources/themes/*/**/*.{js,mjs,css}",
+  "../../../resources/themes/*/assets/**/*.png",
+  "!../../../resources/themes/*/src/**",
+], {
+  eager: true, import: "default", query: "?url&no-inline",
 });
 const standard: WorkspaceThemeChoice = { preset: "standard" };
 const choiceOf = (selection: WorkspaceBoot | undefined): WorkspaceThemeChoice => selection?.kind === "saved" ? selection : standard;
 type PreferenceDraft = { base: WorkspaceBoot; preferences: WorkspaceThemePreferences };
 type ScopePreview = { base: WorkspaceBoot; target: WorkspaceBoot; choice?: WorkspaceThemeChoice; preferences?: WorkspaceThemePreferences };
 type DisplayedWorkspace = WorkspaceBoot & { provisional?: true };
-const loading = <BootScreen />;
 type Props = { status: AuthStatus; expireSession: (status: AuthStatus) => void };
+
+function readThemeResource(status: AuthStatus, device: string | undefined, projectId: string | undefined,
+  preset: WorkspacePreset, themeKey: string | undefined, path: string, signal: AbortSignal) {
+  if (themeKey && device) return readWorkspaceThemeResource(status, device, projectId, themeKey, path, signal);
+  if (themeKey) return Promise.reject(new Error(currentInterfaceText()("themeAssetUnavailable")));
+  const key = `../../../resources/themes/${preset}/${path}`;
+  const template = bundledThemeTemplates[key];
+  if (template !== undefined) return Promise.resolve(new Blob([template]));
+  const url = bundledThemeAssets[key];
+  if (!url) return Promise.reject(new WorkspacePresentationError(404, currentInterfaceText()("themeAssetUnavailable")));
+  // Unlike a failed module import, asset reads can be retried after a disconnect.
+  return retryRead(async () => {
+    const response = await fetch(url, { signal, headers: path.endsWith(".css") ? { Accept: "text/css" } : undefined });
+    if (!response.ok) throw new WorkspacePresentationError(response.status, currentInterfaceText()("themeAssetUnavailable"));
+    return response.blob();
+  }, signal);
+}
 
 export function WorkspaceHost({ status, expireSession }: Props) {
   const brand=useManagedBrand(status);
@@ -39,13 +59,24 @@ export function WorkspaceHost({ status, expireSession }: Props) {
   const [device] = useState(readWorkspaceDevice);
   const [projectId, setProjectId] = useState<string | undefined>(undefined);
   const [executionMode, setExecutionMode] = useState<ExecutionMode>();
-  const sessionId = status.session?.id;
-  useLayoutEffect(() => {
-    setWorkspaceLocaleScope(projectId && sessionId ? { projectId, sessionId } : undefined);
-  }, [projectId, sessionId]);
-  useLayoutEffect(() => () => setWorkspaceLocaleScope(), []);
+  const initialPresentation = useRef<{ projectId: string; selection: WorkspaceBoot | null }>(undefined);
+  const initialAssets = useRef<{ projectId: string; selection: WorkspaceBoot | null; assets: InitialThemeAssets }>(undefined);
+  const receivePresentation = useCallback((projectId: string, selection: WorkspaceBoot | null) => {
+    initialPresentation.current = { projectId, selection };
+    initialAssets.current?.assets.dispose();
+    // The incoming scope has been authorized in bootstrap. Start the actual
+    // render assets before publishing the project to background consumers.
+    const choice = choiceOf(selection ?? undefined);
+    initialAssets.current = { projectId, selection, assets: new InitialThemeAssets(workspaceThemeOf(choice).frontend,
+      (path, signal) => readThemeResource(status, device, projectId, choice.preset, choice.installed?.key, path, signal)) };
+  }, [status, device]);
+  useEffect(() => () => initialAssets.current?.assets.dispose(), []);
   const projectRef = useRef<string | undefined>(undefined);
   const onActiveProjectChange = useCallback((next: string, mode: ExecutionMode) => {
+    if (initialAssets.current && initialAssets.current.projectId !== next) {
+      initialAssets.current.assets.dispose();
+      initialAssets.current = undefined;
+    }
     projectRef.current = next;
     setProjectId(next);
     setExecutionMode(mode);
@@ -116,7 +147,19 @@ export function WorkspaceHost({ status, expireSession }: Props) {
     pendingPreferences.current = undefined;
     setDraft(undefined);
     setAvailable(Boolean(device && projectId));
-    void boot();
+    const initial = initialPresentation.current;
+    if (initial && initial.projectId === projectId) {
+      initialPresentation.current = undefined;
+      if (initial.selection) {
+        show(initial.selection);
+        if (initial.selection.kind === "default" && initial.selection.recovered && initial.selection.revision)
+          announceWorkspaceRevision(status, initial.selection.revision);
+      } else {
+        setAvailable(false);
+        setNotice({ key: "themeUnreadableDefault" });
+        if (selectionProject.current !== projectId) show({ kind: "default", revision: null });
+      }
+    } else void boot();
     const change = (event: StorageEvent) => {
       if (event.key !== workspaceRevisionKey || !event.newValue) return;
       try {
@@ -150,7 +193,7 @@ export function WorkspaceHost({ status, expireSession }: Props) {
       window.removeEventListener("pinory:theme-data-cleared", cleared);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [boot, device, projectId, executionMode, status.user?.userId]);
+  }, [boot, device, projectId, executionMode, show, status]);
 
   const fallback = useCallback(async (active: WorkspaceBootAttempt) => {
     if (!device || !projectId || selectionProject.current !== projectId ||
@@ -224,21 +267,18 @@ export function WorkspaceHost({ status, expireSession }: Props) {
   const installation = choice.installed?.installation;
   const version = choice.installed?.version;
   const preset = choice.preset;
-  const loadChoiceResource = useCallback((preset: WorkspacePreset, themeKey: string | undefined, path: string, signal: AbortSignal) => {
-    if (themeKey && device) return readWorkspaceThemeResource(status, device, projectId, themeKey, path, signal);
-    if (themeKey) return Promise.reject(new Error(currentInterfaceText()("themeAssetUnavailable")));
-    const key = `../../../resources/themes/${preset}/${path}`;
-    const page = bundledPages[key];
-    if (page) return page().then(text => new Blob([text]));
-    const url = bundledThemeAssets[key];
-    if (!url) return Promise.reject(new WorkspacePresentationError(404, currentInterfaceText()("themeAssetUnavailable")));
-    return fetch(url, { signal }).then(response => {
-      if (!response.ok) throw new WorkspacePresentationError(response.status, currentInterfaceText()("themeAssetUnavailable"));
-      return response.blob();
-    });
-  }, [device, projectId, status]);
-  const loadResource = useCallback((path: string, signal: AbortSignal) =>
-    loadChoiceResource(preset, themeKey, path, signal), [loadChoiceResource, preset, themeKey, installation, version]);
+  const loadChoiceResource = useCallback((preset: WorkspacePreset, themeKey: string | undefined, path: string, signal: AbortSignal) =>
+    readThemeResource(status, device, projectId, preset, themeKey, path, signal), [device, projectId, status]);
+  const loadResource = useCallback((path: string, signal: AbortSignal) => {
+    const prepared = initialAssets.current;
+    const initial = prepared && choiceOf(prepared.selection ?? undefined);
+    if (prepared && prepared.projectId === projectId && initial?.preset === preset && initial.installed?.key === themeKey &&
+      initial.installed?.installation === installation && initial.installed?.version === version) {
+      const asset = prepared.assets.take(path, signal);
+      if (asset) return asset;
+    }
+    return loadChoiceResource(preset, themeKey, path, signal);
+  }, [loadChoiceResource, projectId, preset, themeKey, installation, version]);
   const themeData = useCallback<WorkspaceThemeDataTransport>((projectId, signal, change) =>
     device ? workspaceThemeData(status, device, themeKey ?? preset, projectId, signal, change)
       : Promise.reject(new Error(currentInterfaceText()("themeDataUnavailable"))), [device, status, themeKey, preset, installation, version]);
@@ -471,7 +511,8 @@ export function WorkspaceHost({ status, expireSession }: Props) {
       canManageGlobalThemes: scopedSelection?.canManageGlobalThemes ?? false, refresh: refreshLibrary, change: changeLibrary } : undefined,
   };
   return <ManagedBrandContext.Provider value={brand}><WorkspaceThemeSettingsContext.Provider value={themeSettings}>
-      <Suspense fallback={loading}><WorkspaceRoot initialAuthStatus={status} onSessionExpired={expireSession}
+      <ReactWorkspaceRoot initialAuthStatus={status} onSessionExpired={expireSession}
+        device={device} onInitialPresentation={receivePresentation}
         preset={choice.preset} theme={workspaceThemeOf(choice)} preferences={livePreferences}
         presentationProject={scopedSelection ? projectId : undefined} loadResource={loadResource}
         themeData={available && device && scopedSelection && !scopedSelection.provisional ? themeData : undefined}
@@ -485,6 +526,5 @@ export function WorkspaceHost({ status, expireSession }: Props) {
           setNotice({ key: "themeTemporarilyUnavailable" });
         } : undefined}
         onPresented={presented} onActiveProjectChange={onActiveProjectChange} />
-      </Suspense>
     </WorkspaceThemeSettingsContext.Provider></ManagedBrandContext.Provider>;
 }

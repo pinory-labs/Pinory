@@ -63,5 +63,10 @@
   "retryAction": "重试",
   "ownerSetupCodeOnHost": "初始化码（在 Pinory 所在机器获取）",
   "openingSettings": "正在打开设置…",
-  "openingApp": "正在打开应用…"
+  "openingApp": "正在打开应用…",
+  "workspaceOpeningProject": "正在加载工作区…",
+  "workspaceHostReconnecting": "与 Pinory 的连接已断开，正在重连…",
+  "workspaceChatReconnecting": "聊天更新暂时中断，正在重连…",
+  "workspaceModelsLoading": "正在加载模型…",
+  "workspaceModelsUnavailable": "模型加载失败，再点一次发送即可重试。"
 }

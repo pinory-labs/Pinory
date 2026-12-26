@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Text Workbench</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+    body { margin: 0; }
+    main { max-width: 56rem; margin: auto; padding: 1rem; }
+    h1 { font-size: 1.25rem; margin: 0 0 .75rem; }
+    nav { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; }
+    button, textarea { font: inherit; }
+    button { padding: .4rem .65rem; }
+    textarea { display: block; box-sizing: border-box; width: 100%; min-height: 12rem; margin-top: .25rem; }
+    #filename { overflow-wrap: anywhere; }
+    output { display: block; margin-top: .6rem; }
+    #engine-status { margin-bottom: .75rem; }
+    #engine-progress { width: min(100%, 18rem); vertical-align: middle; }
+    #engine-bytes { font-variant-numeric: tabular-nums; }
+  </style>
+  <script type="module" src="./client.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Text Workbench</h1>
+    <nav aria-label="Document actions">
+      <button id="open" disabled>Open</button>
+      <button id="uppercase" disabled>Uppercase A-Z</button>
+      <button id="save" disabled>Save</button>
+      <button id="save-as" disabled>Save as</button>
+    </nav>
+    <div id="engine-status" hidden>
+      <div id="engine-message" role="status"></div>
+      <progress id="engine-progress" aria-label="Editor engine download" max="100"></progress>
+      <span id="engine-bytes"></span>
+      <button id="retry-engine" hidden>Retry engine</button>
+    </div>
+    <label for="draft" id="filename">Untitled</label>
+    <textarea id="draft" disabled></textarea>
+    <output aria-live="polite" id="status">Preparing editor...</output>
+  </main>
+</body>
+</html>

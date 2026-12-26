@@ -17,7 +17,8 @@ export function agentStateAt(directory: string): DatabaseSync {
   mkdirSync(dirname(file), { recursive: true });
   if (pathKey(canonicalPath(file)) !== pathKey(join(canonicalPath(directory), "agent-state.sqlite"))) throw new Error("Agent 状态文件不能是外部链接");
   const db = new DatabaseSync(file);
-  if (Number(db.prepare("PRAGMA user_version").get()!.user_version) > 1) { db.close(); throw new Error("Agent 状态库版本高于当前宿主，请升级 Pinory"); }
+  const version = Number(db.prepare("PRAGMA user_version").get()!.user_version);
+  if (version > 1) { db.close(); throw new Error("Agent 状态库版本高于当前宿主，请升级 Pinory"); }
   db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;
     CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,agent_id TEXT NOT NULL,status TEXT NOT NULL,updated_at INTEGER NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload))) STRICT;
     CREATE INDEX IF NOT EXISTS tasks_owner ON tasks(agent_id,status,updated_at DESC,id);
@@ -34,7 +35,22 @@ export function agentStateAt(directory: string): DatabaseSync {
       file_id INTEGER NOT NULL REFERENCES transcript_files(id) ON DELETE CASCADE,
       position INTEGER NOT NULL, records TEXT NOT NULL, PRIMARY KEY(file_id,position)
     ) STRICT, WITHOUT ROWID;
-    PRAGMA user_version=1;`);
+    CREATE TABLE IF NOT EXISTS transcript_entries(
+      file_id INTEGER NOT NULL REFERENCES transcript_files(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL, length INTEGER NOT NULL, entry_id TEXT NOT NULL, parent_id TEXT,
+      tag TEXT NOT NULL, visible INTEGER NOT NULL, segment INTEGER NOT NULL, seq INTEGER NOT NULL,
+      PRIMARY KEY(file_id,position), UNIQUE(file_id,entry_id)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS transcript_visible ON transcript_entries(file_id,segment,seq) WHERE visible=1;
+    CREATE INDEX IF NOT EXISTS transcript_tags ON transcript_entries(file_id,segment,tag,position);
+    CREATE INDEX IF NOT EXISTS transcript_info ON transcript_entries(file_id,position) WHERE tag='session_info';
+    CREATE TABLE IF NOT EXISTS transcript_media_calls(
+      file_id INTEGER NOT NULL, position INTEGER NOT NULL, call_id TEXT NOT NULL,
+      PRIMARY KEY(file_id,position,call_id),
+      FOREIGN KEY(file_id,position) REFERENCES transcript_entries(file_id,position) ON DELETE CASCADE
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS transcript_call_lookup ON transcript_media_calls(file_id,call_id);`);
+  if (version < 1) db.exec("PRAGMA user_version=1");
   const timer = setTimeout(() => closeAgentStateAt(directory), idleMs); timer.unref();
   handles.set(key, { db, timer });
   while (handles.size > 64) { const [oldKey, old] = handles.entries().next().value!; clearTimeout(old.timer); old.db.close(); handles.delete(oldKey); }

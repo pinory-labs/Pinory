@@ -1,5 +1,6 @@
 import { isThemeData, workspaceThemeDataBytes, type ThemeData, type ThemeDataSnapshot, type ThemeDataValue } from "../../shared/workspace-theme-data.ts";
 import { WorkspacePresentationError, type WorkspaceThemeDataTransport } from "./workspace-presentation.ts";
+import { retryRead } from "./read-retry.ts";
 
 export type ThemeViewState = {
   data: ThemeData;
@@ -47,7 +48,7 @@ export class WorkspaceThemeLayout {
   }
   connect() {
     const connection = this.connection = new AbortController();
-    void this.transport(this.project, connection.signal).then(value => {
+    void retryRead(() => this.transport(this.project, connection.signal), connection.signal).then(value => {
       if (this.connection !== connection) return;
       this.saved = value;
       this.publish(value.data);

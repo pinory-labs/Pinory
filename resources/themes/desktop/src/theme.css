@@ -4,14 +4,14 @@ body { margin:0; height:100%; color:var(--text); font:13px/1.4 system-ui,sans-se
   --line:color-mix(in srgb,var(--surface) 44%,transparent);
   --shadow:0 10px 32px #160f281f,0 2px 6px #160f281a; }
 button,input { font:inherit; color:inherit; }
-button { display:flex; gap:9px; align-items:center; justify-content:center; border:0; padding:6px; background:none;
+button:where(:not(.theme-directory *)) { display:flex; gap:9px; align-items:center; justify-content:center; border:0; padding:6px; background:none;
   border-radius:6px; min-width:0; cursor:pointer; }
-button:hover { background:var(--hover); }
-button[aria-pressed=true] { color:var(--accentText); background:var(--accentSoft); }
+button:where(:not(.theme-directory *)):hover { background:var(--hover); }
+button:where(:not(.theme-directory *))[aria-pressed=true] { color:var(--accentText); background:var(--accentSoft); }
 button:focus-visible,input:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 button:disabled { opacity:.5; cursor:progress; }
-img,svg { width:18px; height:18px; flex:none; object-fit:contain; pointer-events:none; stroke-width:1.8; }
-span,strong { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+:is(img,svg):where(:not(.theme-directory *)) { width:18px; height:18px; flex:none; object-fit:contain; pointer-events:none; stroke-width:1.8; }
+:is(span,strong):where(:not(.theme-directory *)) { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 #desk { position:relative; overflow:hidden; }
 .surface { position:relative; height:100%; }
 .widget,#launcher { position:absolute; background:var(--glass); border:1px solid var(--line);

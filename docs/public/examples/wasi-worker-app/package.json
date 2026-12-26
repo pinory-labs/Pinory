@@ -1,0 +1,12 @@
+{
+  "name": "pinory-wasi-worker-example",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": {
+    "@bjorn3/browser_wasi_shim": "0.4.2",
+    "wabt": "1.0.39"
+  }
+}

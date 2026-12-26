@@ -14,9 +14,23 @@ if (process.env.PINORY_BUILD_DIR) {
   mkdirSync(buildDir, { recursive: true });
 } else rmSync(buildDir, { recursive: true, force: true });
 
+// Keep the host's on-demand imports out of its initial module graph. Place
+// shared chunks beside the entry so runtime paths still resolve from build/server.
+await build({
+  entryPoints: { server: "app/server/server.ts" },
+  outdir: join(buildDir, "server"),
+  chunkNames: "host-[name]-[hash]",
+  bundle: true,
+  splitting: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  packages: "external",
+  logLevel: "info"
+});
+
 await build({
   entryPoints: {
-    "server/server": "app/server/server.ts",
     "server/control-plane": "app/core/control-plane/index.ts",
     "tools/recover-owner": "scripts/recover-owner.ts",
     "tools/account-status": "scripts/account-status.ts",

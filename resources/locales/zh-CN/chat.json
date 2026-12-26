@@ -129,6 +129,7 @@
   "sendAfterEnabling": "启用后发送",
   "chatImageUnavailable": "无法显示图片：{name}",
   "chatFileMissing": "在链接指向的位置找不到这个文件。",
+  "chatFileOpenDetail": "{detail} 地址：{address}",
   "chatFileOutsideProject": "这个文件在隔离项目之外。请先将它保存到项目中，再从聊天打开。",
   "contextSummarized": "上下文已总结",
   "messagesAppearAfterLoading": "会话内容加载完成后会自动显示。",

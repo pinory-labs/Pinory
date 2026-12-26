@@ -1,7 +1,8 @@
 import { readSettingsRecord } from "./extension-settings.ts";
 import { join } from "node:path";
 import type { Message, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { estimateTokens, type ModelRuntime, type VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime, VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
+import { loadPiCodingAgent } from "./runtime-loader.ts";
 import { agentDir } from "./paths.ts";
 import { activeModelScope, type ModelConfigScope } from './model-config.ts';
 
@@ -100,8 +101,20 @@ export function registerConfiguredVirtualModels(runtime: ModelRuntime, projectDi
       }
       let target = definition.default;
       let ruleMatched = false;
+      let tokenEstimate: number | undefined;
       for (const rule of definition.rules ?? []) {
-        const matches = rule.when === "has_image" ? hasImage(request.messages) : rule.when === "has_tools" ? hasTools(request.messages) : rule.when === "thinking_high" ? ["high", "xhigh", "max", "ultra"].includes(request.thinkingLevel) : request.messages.reduce((sum, message) => sum + estimateTokens(message), 0) >= (rule.minTokens ?? 32768);
+        let matches: boolean;
+        if (rule.when === "has_image") matches = hasImage(request.messages);
+        else if (rule.when === "has_tools") matches = hasTools(request.messages);
+        else if (rule.when === "thinking_high") matches = ["high", "xhigh", "max", "ultra"].includes(request.thinkingLevel);
+        else {
+          if (tokenEstimate === undefined) {
+            const { estimateTokens } = await loadPiCodingAgent();
+            request.signal?.throwIfAborted();
+            tokenEstimate = request.messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+          }
+          matches = tokenEstimate >= (rule.minTokens ?? 32768);
+        }
         if (matches) { target = rule; ruleMatched = true; break; }
       }
       const classifier = config.classifier;

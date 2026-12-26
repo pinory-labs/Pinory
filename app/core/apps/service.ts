@@ -23,6 +23,8 @@ import { platformCapabilities } from "../platform-capabilities.ts";
 import { currentRequestIdentity } from "../request-identity.ts";
 import { currentGrant } from "./delivery.ts";
 import { AppAssetVersion } from "./asset-version.ts";
+import { AppAssetCapabilities } from "./asset-capabilities.ts";
+import { controlPlane } from "../control-plane/index.ts";
 export class AppUnavailable extends Error {}
 export class AppConnectionBusy extends Error {}
 type Connection = {
@@ -41,15 +43,9 @@ type Connection = {
   mcpRuntimeDiagnostic?: AppMcpRuntimeDiagnostic;
   mcpOperationDiagnostic?: AppMcpOperationDiagnostic;
 };
-export type AppAssetCapability = {
-  token: string; projectDir: string; projectId: string; key: string; packageId: string;
-  installedPath: string; entry: string; definitionHash: string; revision: string; lastUsedAt: number; version: AppAssetVersion;
-};
 const connections = new Map<string, Connection>();
 const views = new Map<string, Connection>();
-const assetCapabilities = new Map<string, AppAssetCapability>();
-const assetManifestBudget = 24 * 1024 * 1024;
-let assetManifestBytes = 0;
+const assetCapabilities = new AppAssetCapabilities(() => controlPlane().database);
 type AppMcpRuntimeDiagnostic = { stage: string; status: "starting" | "ready" | "failed"; startedAt: number; updatedAt: number; errorName?: string; errorCode?: string; exitCode?: number; signal?: string; backend?: string; workerFailure?: ReturnType<typeof extensionModuleStatus>["lastFailure"] };
 type AppMcpOperationDiagnostic = { method: string; status: "pending" | "succeeded" | "failed" | "cancelled"; startedAt: number; durationMs?: number; errorName?: string };
 type AppRuntime = { projectDir: string; installedPath: string; closing?: Promise<void>; owners: Set<string>; controller: AbortController; start: Promise<HostMcpConnection>; stops: (() => void)[]; listen?: () => Promise<void>; subscription?: Promise<void>; checkedAt: number; probe?: Promise<void>;
@@ -143,48 +139,22 @@ export function openPreviewLease(projectDir:string,projectId:string,key:string) 
 export function openAppConnection(projectDir: string, projectId: string, key: string, resumeToken?: string, options: { includeStartup?: boolean } = {}): AppConnection {
   const {lease,identity,version}=createViewLease(projectDir,projectId,key,resumeToken);
   const {view,id,token,revision,definitionHash}=lease,{definition,resource}=view;
-  const payload = Buffer.from(JSON.stringify([id, identity])).toString("base64url");
-  const receipt = `${payload}.${signResume(payload).toString("base64url")}`;
-  const asset = getOrCreateAssetCapability({ projectDir, projectId, key, packageId: definition.packageId, entry: definition.entry,
-    installedPath: resource.path, definitionHash, revision, version: version! });
-  const result: AppConnection = { token, instanceId: id, revision, resumeToken: receipt, definition,
-    sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}`, assetUrl: `/api/apps/assets/${asset.token}/` };
-  if (options.includeStartup) {
-    result.startup = { capabilities: platformCapabilities(true),
+  try {
+    const payload = Buffer.from(JSON.stringify([id, identity])).toString("base64url");
+    const receipt = `${payload}.${signResume(payload).toString("base64url")}`;
+    const startup = options.includeStartup ? { capabilities: platformCapabilities(true),
       ...(definition.connection === "page" || definition.uiSource === "entry"
-        ? { html: readFileSync(view.entryPath, "utf8") } : {}) };
-  }
-  return result;
+        ? { html: readFileSync(view.entryPath, "utf8") } : {}) } : undefined;
+    const asset = assetCapabilities.admit({ projectDir, projectId, key, packageId: definition.packageId, entry: definition.entry,
+      installedPath: resource.path, definitionHash, ownerSessionId: lease.ownerSessionId, version: version! });
+    return { token, instanceId: id, revision, resumeToken: receipt, definition, ...(startup && { startup }),
+      sourceUrl: `/api/apps/view/${id}/?projectId=${encodeURIComponent(projectId)}`, assetUrl: `/api/apps/assets/${asset.token}/` };
+  } catch (error) { closeAppConnection(token); throw error; }
 }
 
-function getOrCreateAssetCapability(input: Omit<AppAssetCapability, "token" | "lastUsedAt">): AppAssetCapability {
-  for (const capability of assetCapabilities.values()) {
-    if (capability.projectDir === input.projectDir && capability.projectId === input.projectId && capability.key === input.key
-      && capability.installedPath === input.installedPath && capability.definitionHash === input.definitionHash && capability.revision === input.revision) {
-      capability.lastUsedAt = Date.now();
-      return capability;
-    }
-  }
-  while (assetCapabilities.size && (assetCapabilities.size >= 512 || assetManifestBytes + input.version.weight > assetManifestBudget)) {
-    const oldest = [...assetCapabilities.values()].sort((a, b) => a.lastUsedAt - b.lastUsedAt)[0];
-    if (oldest) deleteAssetCapability(oldest.token);
-  }
-  const capability = { ...input, token: randomBytes(32).toString("base64url"), lastUsedAt: Date.now() };
-  assetCapabilities.set(capability.token, capability);
-  assetManifestBytes += capability.version.weight;
-  return capability;
-}
-
-function deleteAssetCapability(token: string): void {
-  const capability = assetCapabilities.get(token);
-  if (capability) assetManifestBytes -= capability.version.weight;
-  assetCapabilities.delete(token);
-}
-
-export function getAppAssetCapability(token: string): AppAssetCapability {
+export function getAppAssetCapability(token: string) {
   const capability = assetCapabilities.get(token);
   if (!capability) throw new AppUnavailable("App asset capability unavailable");
-  capability.lastUsedAt = Date.now();
   return capability;
 }
 /** Notification, resource and lifecycle operations share this lease. Only a
@@ -286,10 +256,7 @@ function trackAppMcpActivity(runtime: AppRuntime, client: HostMcpConnection): Ho
 }
 export function invalidateAppConnections(packageId?: string, projectDir?: string, appKey?: string) {
   for (const connection of connections.values()) if ((!packageId || packageId === connection.packageId) && (!projectDir || projectDir === connection.projectDir) && (!appKey || appKey === connection.key)) closeAppConnection(connection.token);
-  for (const [token, capability] of assetCapabilities) if ((!packageId || packageId === capability.packageId)
-    && (!projectDir || projectDir === capability.projectDir) && (!appKey || appKey === capability.key)) {
-    deleteAssetCapability(token);
-  }
+  assetCapabilities.invalidate({ packageId, projectDir, appKey });
 }
 export function revokeSessionAppConnections(sessionId?: string, projects?: ReadonlySet<string>) {
   for (const connection of connections.values()) {
@@ -297,6 +264,7 @@ export function revokeSessionAppConnections(sessionId?: string, projects?: Reado
       closeAppConnection(connection.token);
     }
   }
+  assetCapabilities.revokeSessions(sessionId, projects);
 }
 
 /** Restart business transports without revoking unchanged pages on other devices. */
@@ -311,7 +279,7 @@ export async function reloadAppConnections(packagePath: string): Promise<void> {
       if (!view.preview && view.revision !== revision) closeAppConnection(view.token);
     } catch { closeAppConnection(view.token); }
   }
-  for (const [token, asset] of assetCapabilities) if (pathKey(asset.installedPath) === path && asset.revision !== revision) deleteAssetCapability(token);
+  assetCapabilities.retireRevisions(path, revision);
   await Promise.all(closing);
 }
 /** Container replacement closes idle transports while retaining pages and drafts.

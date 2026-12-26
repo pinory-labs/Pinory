@@ -23,6 +23,7 @@ export class ThemeCompositor {
   private readonly stage: HTMLElement;
 
   private readonly visible: (ids:ReadonlySet<string>)=>void;
+  private afterLayout?: () => void;
   private last = "";
   constructor(stage: HTMLElement, visible:(ids:ReadonlySet<string>)=>void) { this.stage = stage; this.visible=visible; }
 
@@ -61,7 +62,7 @@ export class ThemeCompositor {
     ];
   }
 
-  arrange(raw: unknown) {
+  arrange(raw: unknown, afterLayout?: () => void) {
     if (!Array.isArray(raw) || raw.length > 96) throw new Error("Invalid layout");
     const seen = new Set<string>();
     this.boxes = raw.map(row => {
@@ -73,6 +74,7 @@ export class ThemeCompositor {
       seen.add(id);
       return { id, x, y, right: x + width, bottom: y + height, layer };
     }).sort((a,b) => a.layer - b.layer);
+    this.afterLayout = afterLayout;
     this.refresh();
   }
 
@@ -122,6 +124,9 @@ export class ThemeCompositor {
       for (const node of this.mounted.keys()) if (!active.has(node)) this.release(node);
       const key=JSON.stringify(ids.sort());
       if(key!==this.last){ this.last=key; this.visible(new Set(ids)); }
+      const afterLayout = this.afterLayout;
+      this.afterLayout = undefined;
+      afterLayout?.();
     });
   }
 
@@ -134,6 +139,7 @@ export class ThemeCompositor {
 
   dispose() {
     if (this.frame !== undefined) cancelAnimationFrame(this.frame);
+    this.afterLayout = undefined;
     this.stage.removeAttribute("data-separate-apps");
     this.stage.removeAttribute("data-split-conversation");
     for (const node of this.mounted.keys()) this.release(node);

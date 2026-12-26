@@ -6,7 +6,7 @@ import { BootScreen } from "./react/BootScreen";
 import { OwnerRecoveryHelp } from './react/OwnerRecoveryHelp';
 import { OnlineOwnerSignIn, onlineSignInMessage } from "./react/OnlineOwnerSignIn";
 import { useUiText, type InterfaceMessage } from "./app/interface-messages";
-import { refreshAccountInterfaceLanguage } from "./app/interface-language";
+import { loadPublicInterfaceLanguage, refreshAccountInterfaceLanguage } from "./app/interface-language";
 
 type BootState =
   | { type: "loading"; message: "checking" | "checkingAgain" }
@@ -36,7 +36,9 @@ export function AuthRoot({ recovery = false, render }: {
   const [managedResult, setManagedResult] = useState(() => new URLSearchParams(location.search).get("managed"));
   const managedError = managedSignInMessage(managedResult);
   const submitting = useRef(false);
-  const expireSession = useCallback((status: AuthStatus) => setState({ type: "login", status }), []);
+  const expireSession = useCallback((status: AuthStatus) => {
+    setState({ type: "login", status });
+  }, []);
   const recoveryLoginUrl = (href: string) => recovery ? href + (href.includes("?") ? "&" : "?") + "recovery=1" : href;
 
   const initialize = async () => {
@@ -45,6 +47,7 @@ export function AuthRoot({ recovery = false, render }: {
       const status = await readAuthStatus({
         onRetry: () => setState({ type: "loading", message: "checkingAgain" }),
       });
+      if (status.authenticated && (recovery || status.managedAccess?.restricted)) refreshAccountInterfaceLanguage();
       setState(!status.authenticated ? { type: "login", status } : { type: "workspace", status, signedInOnEntry: true });
     } catch (cause) {
       setState({ type: "error", message: cause instanceof Error ? cause.message : String(cause) });
@@ -54,6 +57,9 @@ export function AuthRoot({ recovery = false, render }: {
   useEffect(() => {
     void initialize();
   }, []);
+  useEffect(() => {
+    if (state.type === "login") void loadPublicInterfaceLanguage();
+  }, [state.type]);
   useEffect(() => {
     const url = new URL(location.href);
     if (url.searchParams.has("online")) {
@@ -75,7 +81,7 @@ export function AuthRoot({ recovery = false, render }: {
   }, [state, managedResult, managedError]);
 
   if (state.type === "loading") {
-    return createElement(BootScreen, { message: text(state.message) });
+    return createElement(BootScreen, { messageKey: state.message });
   }
 
   if (state.type === "error") {
@@ -92,7 +98,7 @@ export function AuthRoot({ recovery = false, render }: {
 
   if (state.status.loginMode === "managed") {
     const login = state.status.externalLogin;
-    if (login && !managedError) return createElement(BootScreen, { message: text("authRedirect") });
+    if (login && !managedError) return createElement(BootScreen, { messageKey: "authRedirect" });
     return createElement("section", { className: "auth-screen" },
       createElement("div", { className: "auth-card" },
         createElement("div", { className: "auth-head" },
@@ -133,7 +139,7 @@ export function AuthRoot({ recovery = false, render }: {
       if (!response.ok || result.error) throw new Error(result.error ?? `HTTP ${response.status}`);
       const status = await readAuthStatus();
       if (status.required && !status.authenticated) throw new Error(text("signInNoSession"));
-      if (status.authenticated) refreshAccountInterfaceLanguage();
+      if (status.authenticated && (recovery || status.managedAccess?.restricted)) refreshAccountInterfaceLanguage();
       setState({ type: "workspace", status, signedInOnEntry: false });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

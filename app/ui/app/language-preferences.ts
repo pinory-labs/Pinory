@@ -1,6 +1,7 @@
 import { observable, runInAction } from "mobx";
 import { interfaceLanguageSignalKey, interfacePreferenceEndpoint, type InterfaceLanguagePreferenceScope,
   type ExtensionLanguageKey, type InterfacePreferenceState } from "../../shared/interface-locales.ts";
+import { ReadHttpError, retryRead } from "./read-retry.ts";
 
 export type LanguageScope = { projectId: string; sessionId: string };
 
@@ -12,17 +13,18 @@ export class LanguagePreferences {
 
   constructor(scope?: LanguageScope) { this.scope = scope; }
 
-  private async request<T>(method: "GET" | "PUT" | "PATCH" | "DELETE", body?: object): Promise<T> {
+  private async request<T>(method: "GET" | "PUT" | "PATCH" | "DELETE", body?: object, signal?: AbortSignal): Promise<T> {
     const query = this.scope ? `?projectId=${encodeURIComponent(this.scope.projectId)}` : "";
+    const timeout = AbortSignal.timeout(8_000);
     const response = await fetch(`${interfacePreferenceEndpoint}${query}`, {
-      method, credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(8000),
+      method, credentials: "same-origin", cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: {
         ...(this.scope && { "X-Pinory-Session": this.scope.sessionId }),
         ...(body && { "Content-Type": "application/json" }),
       },
       body: body && JSON.stringify(body),
     });
-    if (!response.ok) throw new Error(`Interface preference service: HTTP ${response.status}`);
+    if (!response.ok) throw new ReadHttpError(response.status, `Interface preference service: HTTP ${response.status}`);
     const result = await response.json();
     if (method !== "GET") {
       try { localStorage.setItem(interfaceLanguageSignalKey, `${Date.now()}:${Math.random()}`); } catch { /* optional storage */ }
@@ -30,10 +32,16 @@ export class LanguagePreferences {
     return result;
   }
 
-  async read() {
+  adopt(state: InterfacePreferenceState) {
+    ++this.extensionRevision;
+    runInAction(() => this.extensions.replace(state.extensions ?? {}));
+    return state;
+  }
+
+  async read(signal?: AbortSignal) {
     const revision = ++this.extensionRevision;
-    const state = await this.request<InterfacePreferenceState>("GET");
-    if (revision === this.extensionRevision) runInAction(() => this.extensions.replace(state.extensions ?? {}));
+    const state = await retryRead(() => this.request<InterfacePreferenceState>("GET", undefined, signal), signal);
+    if (!signal?.aborted && revision === this.extensionRevision) this.adopt(state);
     return state;
   }
 

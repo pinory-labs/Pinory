@@ -27,20 +27,9 @@ export class AgentWorkspaceController {
   }
   get active(): ProjectAgent | undefined { return this.agents.find(agent => agent.id === this.activeId); }
   get dirty(): boolean { return Boolean(this.draft && JSON.stringify(this.draft) !== this.savedDraft); }
-  watchShellPolicy(): () => void {
-    const events = new EventSource("/api/workspace-policy/events");
-    events.onmessage = ({ data }) => {
-      const policy = JSON.parse(data) as WorkspaceShellPolicy;
-      runInAction(() => {
-        this.livePolicy = true;
-        this.shellPolicy = policy;
-      });
-    };
-    events.onerror = () => runInAction(() => { this.livePolicy = false; });
-    return () => {
-      events.close();
-      runInAction(() => { this.livePolicy = false; });
-    };
+  receiveShellPolicy(policy?: WorkspaceShellPolicy): void {
+    this.livePolicy = !!policy;
+    if (policy) this.shellPolicy = policy;
   }
   private async api(path = "", method = "GET", body?: unknown): Promise<any> {
     const response = await this.request(`/api/agents${path}?projectId=${encodeURIComponent(this.projectId)}`, {

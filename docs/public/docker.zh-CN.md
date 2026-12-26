@@ -52,6 +52,13 @@ SSH 账号必须已经有权在该目录执行 Docker Compose。`status` 和 `do
 
 ## 项目隔离 Runner 的镜像准备
 
+如果 Pinory 主服务已经把 Linux 宿主根目录挂载到 `/host`，在 Compose 的环境变量里设置
+`DOCKER_HOST: unix:///host/run/docker.sock`，删除单独的
+`/var/run/docker.sock:/var/run/docker.sock` 挂载，再重建一次 Pinory 容器使配置生效。
+这样 Docker 服务恢复后，Pinory 的下一次容器操作就能连接到当前的套接字。
+Docker 停机期间仍不能管理隔离环境；此设置也不能保住 Docker 自己停止的容器。
+这个连接仅供受信任的 Pinory 主服务使用，不要把宿主根目录或 Docker 套接字暴露给项目容器。
+
 主服务镜像与项目隔离镜像是两个独立镜像。项目隔离默认使用 `pinory-security-runner:supervisor-v6`；本地已有符合 Supervisor 合同的镜像时直接复用，不访问镜像仓库。首次准备或镜像缺失时才构建。v6包含SquashFS、rclone/FUSE及可信执行所有者来源视图，普通任务仍无挂载管理能力，见[文件来源](file-sources.zh-CN.md)。
 
 更新 Pinory 后，如要让已有项目使用新版的 Bot 工具入口，可用新版源码构建带新标签的项目隔离镜像，并在「设置 → 权限」选用该标签。项目正在运行的任务会先结束，再切换容器。继续使用旧镜像时，Bot 仍可运行。

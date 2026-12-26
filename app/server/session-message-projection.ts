@@ -5,7 +5,7 @@ import { resolveSessionEntryPath } from "../core/session-path.ts";
 import { isAbortMessage } from "../shared/abort-message.ts";
 import type { JsonValue, UiMessage, UiMessagePage } from "../core/types.ts";
 import { compactSkillInvocationContent } from "../shared/skill-invocation.ts";
-import { withTranscript, type EntryPointer, type TranscriptPointerCache } from "../core/transcript-index.ts";
+import { withTranscript } from "../core/transcript-index.ts";
 import { recordedSystemPrompt } from "../core/recorded-system-prompt.ts";
 
 export function normalizeSessionPathMessages(entries: SessionEntry[], leafId: string | null | undefined, contextMessages: unknown[]): UiMessage[] {
@@ -139,40 +139,36 @@ function pageRange(total: number, cursor: string | undefined, requested: number 
 
 /** Only the chat view needs a page. Export, editing and agent execution still use Pi's full transcript. */
 export function indexedChatProjection(file: string, leaf: string | null | undefined, cursor: string | undefined,
-  limit: number | undefined, max: number, buildContext: typeof import("@earendil-works/pi-coding-agent").buildSessionContext,
-  cache?: TranscriptPointerCache) {
-  return withTranscript(file, describeEntry, ({ header, entries, read }) => {
-    const leafId = leaf === undefined ? entries.at(-1)!.id : leaf;
-    const { path, recovered } = resolveSessionEntryPath(entries, leafId);
-    if (recovered || !path.length) return;
-    const visible = path.filter(entry => entry.visible);
-    const { start, end } = pageRange(visible.length, cursor, limit, max);
-    const page = visible.slice(start, end);
-    const firstUser = visible.find(row => row.tag === "user");
-    const required = new Set<EntryPointer>(page);
-    if (firstUser) required.add(firstUser);
+  limit: number | undefined, max: number, buildContext: typeof import("@earendil-works/pi-coding-agent").buildSessionContext) {
+  return withTranscript(file, describeEntry, ({ header, branch: findBranch, sessionInfo, read }) => {
+    const branch = findBranch(leaf);
+    if (!branch) return;
+    const { start, end } = pageRange(branch.total, cursor, limit, max);
+    const page = branch.page(start, end);
+    if (page.length !== end - start) return;
+    const checkpoint = branch.last("compaction");
+    const assistant = branch.last("assistant");
+    const model = branch.last("model_change");
+    const title = sessionInfo();
     // Pi folds all system deltas since the last checkpoint, including section removals.
-    let model = false, thinking = false, checkpoint = false;
-    for (let i = path.length - 1; i >= 0; i--) {
-      const row = path[i]!;
-      if (!model && (row.tag === "assistant" || row.tag === "model_change")) {
-        required.add(row); model = true;
-      }
-      if (!thinking && row.tag === "thinking_level_change") {
-        required.add(row); thinking = true;
-      }
-      if (!checkpoint && (row.tag === "system" || row.tag === "compaction")) {
-        required.add(row);
-        checkpoint = row.tag === "compaction";
-      }
-      if (row.tag === "context_edit") required.add(row);
+    const required = new Map(page.map(row => [row.start, row]));
+    for (const row of [branch.first("user"), branch.last("thinking_level_change"), checkpoint,
+      (assistant?.start ?? 0) > (model?.start ?? 0) ? assistant : model,
+      ...branch.records("system", checkpoint?.start), ...branch.records("context_edit")]) {
+      if (row) required.set(row.start, row);
     }
-    for (let i = entries.length - 1; i >= 0; i--) {
-      if (entries[i]!.tag === "session_info") { required.add(entries[i]!); break; }
-    }
-    const selected = [...required];
+    const selected = [...required.values()];
     const values = read(selected);
-    const loaded = new Map(selected.map((row, i) => [row, values[i]!]));
+    const loaded = new Map(selected.map((row, i) => [row.start, values[i]!]));
+    const latestCheckpoint = checkpoint && loaded.get(checkpoint.start);
+    if (latestCheckpoint?.type === "compaction") {
+      const firstKept = branch.entry(latestCheckpoint.firstKeptEntryId);
+      if (firstKept && !loaded.has(firstKept.start)) {
+        // Pi needs the boundary, not the body of the oldest retained message.
+        loaded.set(firstKept.start, { type: "custom", customType: "pinory-history-boundary", data: null,
+          id: firstKept.id, parentId: null, timestamp: latestCheckpoint.timestamp });
+      }
+    }
     const media = new Set<string>();
     for (const entry of values) {
       if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.content?.some(isPersistedBase64Image)) {
@@ -180,27 +176,26 @@ export function indexedChatProjection(file: string, leaf: string | null | undefi
       }
     }
     // The read call can be on the previous page. Fetch only its record, never the image payload twice.
-    const extras = media.size ? path.filter(row => !required.has(row) && row.reads?.some(id => media.has(id))) : [];
-    read(extras).forEach((value, i) => loaded.set(extras[i]!, value));
+    const extras = branch.mediaCalls(media).filter(row => !required.has(row.start));
+    read(extras).forEach((value, i) => loaded.set(extras[i]!.start, value));
     const subset: SessionEntry[] = [];
-    for (const row of path) {
-      const entry = loaded.get(row);
-      if (entry) subset.push({ ...entry, parentId: subset.at(-1)?.id ?? null });
+    for (const [, entry] of [...loaded].sort(([a], [b]) => a - b)) {
+      subset.push({ ...entry, parentId: subset.at(-1)?.id ?? null });
     }
     const context = buildContext(subset);
     const projection = prepareSessionPathMessageProjection(subset, undefined, context.messages);
     const ids = new Set(page.map(row => row.id));
     projection.candidates = projection.candidates.filter(c => ids.has(c.entryId));
     if (projection.candidates.length !== page.length) return;
-    projection.window = { start, total: visible.length };
-    const info = values.find((entry): entry is Extract<SessionEntry, { type: "session_info" }> => entry.type === "session_info");
+    projection.window = { start, total: branch.total };
+    const info = title && read([title])[0];
     return {
-      kind: "messages" as const, leafId, header: { id: header.id, cwd: header.cwd ?? "", timestamp: header.timestamp },
-      tree: null, sessionName: info?.name?.trim() ?? "", pathProjection: projection,
+      kind: "messages" as const, leafId: leaf ?? branch.leafId, header: { id: header.id, cwd: header.cwd ?? "", timestamp: header.timestamp },
+      tree: null, sessionName: info?.type === "session_info" ? info.name?.trim() ?? "" : "", pathProjection: projection,
       contextSettings: { systemPrompt: recordedSystemPrompt(context.messages), thinkingLevel: context.thinkingLevel,
         model: context.model ? { ...context.model } : null }
     };
-  }, cache);
+  });
 }
 
 export function prepareSessionPathMessageProjection(

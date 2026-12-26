@@ -1,0 +1,23 @@
+.sidebar-lists:has(> .workspace-sidebar-divider) {
+  --directory-divider-size: 12px;
+  grid-template-rows: minmax(0, var(--directory-session-track)) var(--directory-divider-size) minmax(0, var(--directory-app-track));
+}
+.workspace-sidebar-divider {
+  position: relative;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+.workspace-sidebar-divider::before {
+  position: absolute;
+  inset: 50% 0 auto;
+  translate: 0 -50%;
+  content: "";
+  pointer-events: none;
+  border-block-start: 1px solid var(--ui-border);
+}
+.workspace-sidebar-divider:is(:hover, :focus-visible)::before { border-color: var(--ui-accent); }
+.workspace-sidebar-divider + .apps-section { border-block-start: 0; padding-block-start: 0; }
+@media (pointer: coarse) {
+  .sidebar-lists:has(> .workspace-sidebar-divider) { --directory-divider-size: 24px; }
+}

@@ -48,6 +48,8 @@ For an app that only needs a page, create `app.json`, `index.html` and a square 
 
 No build step is needed. [Preview and install the directory](extension-contract.md#build-install-and-verify). Open Checklist and toggle the checkbox. This sample does not save it after closing.
 
+After a successful installation or uninstallation, open workspaces update their App lists automatically. Newly installed, enabled and compatible Apps appear under All Apps without being pinned automatically.
+
 The package `id` identifies the installation; `apps[].id` identifies a view in that package. Omit `label` when the view should use the package name. For real project persistence add a business HTTP endpoint; for Agent operations that must work without an open view add a backend tool. These do not require switching away from `connection: "page"` unless the view itself needs a backend MCP connection.
 
 ## Manifest and package

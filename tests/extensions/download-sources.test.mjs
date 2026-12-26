@@ -114,13 +114,40 @@ test("offline missing files fail locally; fixed npm ignores resolved URLs and re
   assert.equal(calls,1);
   assert.deepEqual(await readdir(packageRoot),["package.json"]);
   const events = [];
-  await installer.download(packageRoot,async()=>new Response("ok"), event => events.push(event));
+  await installer.download(packageRoot,async()=>new Response(new ReadableStream({ start(stream) {
+    stream.enqueue(Buffer.from("o")); stream.enqueue(Buffer.from("k")); stream.close();
+  } }), { headers: { "content-length": "2" } }), event => events.push(event));
   assert.deepEqual(events, [
     {stage:"packages",completed:0,total:1,received:0},
-    {stage:"packages",completed:0,total:1,received:2},
-    {stage:"packages",completed:1,total:1,received:2}
+    {stage:"packages",completed:0,total:1,received:0,totalBytes:2},
+    {stage:"packages",completed:0,total:1,received:1,totalBytes:2},
+    {stage:"packages",completed:0,total:1,received:2,totalBytes:2},
+    {stage:"packages",completed:1,total:1,received:2,totalBytes:2}
   ]);
   assert.equal(await readFile(join(packageRoot,digest.toString("hex")+".tgz"),"utf8"),"ok");
+});
+
+test("dependency mirror retry discards unverified bytes and does not guess a compressed length", async t => {
+  resetSourceRankings();
+  const packageRoot = await sandbox(t);
+  const pkg = { dependencies: { fixture: "1.0.0" } };
+  const digest = createHash("sha512").update("ok").digest("base64");
+  const lockBytes = Buffer.from(JSON.stringify({ lockfileVersion: 3, packages: { "": pkg, "node_modules/fixture": {
+    version: "1.0.0", integrity: "sha512-" + digest, resolved: "https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz"
+  } } }));
+  await writeFile(join(packageRoot, "package.json"), JSON.stringify(pkg));
+  const plan = await planInstall({ packageRoot, language: "node", lockBytes, verify: true,
+    policy: downloadPolicy({ catalog: { mirror }, packages: { npm: automatic } }) });
+  const events = [];
+  let attempts = 0;
+  await plan.download(packageRoot, async (_url, init) => {
+    if (init.headers?.Range) return new Response("sample");
+    return ++attempts === 1 ? new Response("wrong", { headers: { "content-length": "5" } })
+      : new Response("ok", { headers: { "content-length": "99", "content-encoding": "gzip" } });
+  }, event => events.push(event));
+  assert.equal(attempts, 2);
+  assert.ok(events.some(event => event.received === 2 && event.completed === 0 && event.totalBytes === undefined));
+  assert.deepEqual(events.at(-1), { stage: "packages", completed: 1, total: 1, received: 2, totalBytes: 2 });
 });
 
 test("runtime auto mode retries the same artifact with its original checksum", async t => {

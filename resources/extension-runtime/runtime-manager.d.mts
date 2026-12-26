@@ -7,7 +7,7 @@ export type RuntimeProxyEnvironment = Partial<Record<"http_proxy" | "HTTP_PROXY"
 export type RuntimeCommandResult = { code: number | null; stdout: string; stderr: string };
 export type ArchiveProgress = { received: number; total?: number; verified?: boolean };
 export type PreparationProgress =
-  | { stage: "packages"; completed: number; total: number; received: number }
+  | { stage: "packages"; completed: number; total: number; received: number; totalBytes?: number }
   | { stage: "runtime"; received: number; total?: number }
   | { stage: "extracting" | "installing" | "checking" }
   | { stage: "lock-mismatch"; name: string };

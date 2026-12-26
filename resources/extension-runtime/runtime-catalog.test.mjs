@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { buffer } from "node:stream/consumers";
 import yazl from "yazl";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { installRuntimeComponent, installedRuntimeComponent, resolveRuntimeComponentVersion, runtimeComponent, runtimeComponentDirectory, runtimeComponents, runtimeComponentSupports } from "./runtime-catalog.mjs";
+import { basename, dirname, join } from "node:path";
+import { installRuntimeComponent, installedRuntimeComponent, resolveRuntimeComponentVersion, runtimeComponent, runtimeComponentCanInstall, runtimeComponentDirectory, runtimeComponents, runtimeComponentSupports } from "./runtime-catalog.mjs";
 
 test("the managed runtime catalog is the source of supported targets, official origins and destinations", () => {
   assert.deepEqual(runtimeComponents.map(component => component.id), [
-    "node", "python", "go", "dotnet", "dotnet-aspnetcore", "dotnet-sdk", "tools/rg", "tools/fd",
+    "node", "python", "go", "rust", "dotnet", "dotnet-aspnetcore", "dotnet-sdk", "tools/rg", "tools/fd",
     "browsers/obscura", "browsers/chromium", "browsers/fingerprint-chromium"
   ]);
   for (const component of runtimeComponents) {
@@ -87,4 +87,69 @@ test("Go toolchain installation uses the caller's allowlisted downloader", async
   } finally {
     rmSync(runtime, { recursive: true, force: true });
   }
+});
+
+test("Rust installs only on a matching host and verifies its optional WASM target without reinstalling Cargo", async t => {
+  const id = "rust", platform = process.platform, arch = process.arch, version = "1.90.0", buildTarget = "wasm32-unknown-unknown";
+  if (!runtimeComponentSupports(id, platform, arch)) return t.skip("no managed Rust toolchain for this host");
+  const foreignPlatform = platform === "linux" ? "win32" : "linux";
+  assert.equal(runtimeComponentCanInstall(id, foreignPlatform, arch), false);
+  const runtime = mkdtempSync(join(tmpdir(), "pinory-catalog-rust-"));
+  t.after(() => rmSync(runtime, { recursive: true, force: true }));
+  const suffix = platform === "win32" ? ".exe" : "";
+  const bytes = Buffer.from("rustup fixture"), sha256 = createHash("sha256").update(bytes).digest("hex");
+  const policy = { runtime: { rust: { mode: "fixed", source: "origin" } }, catalog: { origin: { base: "https://static.rust-lang.org/" } } };
+  let bootstraps = 0, targetAdds = 0, linkerWorks = false;
+  const download = async url => {
+    assert.equal(new URL(url).origin, "https://static.rust-lang.org");
+    if (url.endsWith(".toml")) return new Response(`[pkg.rust]\nversion = "${version} (fixture)"\n`);
+    if (url.endsWith(".sha256")) return new Response(sha256);
+    bootstraps++;
+    return new Response(bytes);
+  };
+  const result = (stdout = "", stderr = "", code = 0) => ({ code, stdout, stderr });
+  const toolchainRoot = (home, toolchain) => join(home, "toolchains", toolchain);
+  const run = async (exe, args, { env, cwd }) => {
+    if (basename(exe) === "rustup-init" + suffix) {
+      const host = args[args.indexOf("--default-host") + 1];
+      assert.ok(args.includes("--no-modify-path"));
+      const bin = join(toolchainRoot(env.RUSTUP_HOME, `${version}-${host}`), "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "cargo" + suffix), "cargo fixture");
+      mkdirSync(join(env.CARGO_HOME, "bin"), { recursive: true });
+      writeFileSync(join(env.CARGO_HOME, "bin", "rustup" + suffix), "rustup fixture");
+      return result();
+    }
+    if (basename(exe) === "rustup" + suffix) {
+      assert.deepEqual(args.slice(0, 3), ["target", "add", "--toolchain"]);
+      assert.equal(args[4], buildTarget);
+      assert.ok(args[3].startsWith(version + "-"));
+      assert.equal(cwd, dirname(env.RUSTUP_HOME));
+      const rustlib = join(toolchainRoot(env.RUSTUP_HOME, args[3]), "lib", "rustlib");
+      mkdirSync(join(rustlib, buildTarget, "lib"), { recursive: true });
+      writeFileSync(join(rustlib, `manifest-rust-std-${buildTarget}`), "fixture");
+      targetAdds++;
+      return result();
+    }
+    if (args[0] === "--version") return result(`cargo ${version}`);
+    assert.equal(args[args.indexOf("--target") + 1], buildTarget);
+    return linkerWorks ? result() : result("", "link test failed", 1);
+  };
+  const install = { id, platform, arch, version, layout: { runtime }, env: {}, policy, download, run };
+  const ready = target => installedRuntimeComponent(id, runtime, platform, arch, version, target);
+  assert.equal(await resolveRuntimeComponentVersion({ id, platform, arch, requirement: version, download }), version);
+  await assert.rejects(installRuntimeComponent({ ...install, platform: foreignPlatform }), /Unsupported runtime component installation/);
+  await assert.rejects(installRuntimeComponent({ ...install, buildTarget: "../foreign" }), /Unsupported build target/);
+  assert.equal(bootstraps, 0);
+  const base = await installRuntimeComponent(install);
+  assert.equal(ready().executable, base.executable);
+  assert.equal(ready(buildTarget), undefined);
+  await assert.rejects(installRuntimeComponent({ ...install, buildTarget }), /link test failed/);
+  assert.equal(ready(buildTarget), undefined);
+  assert.equal(ready().executable, base.executable);
+  linkerWorks = true;
+  await Promise.all([installRuntimeComponent({ ...install, buildTarget }), installRuntimeComponent({ ...install, buildTarget })]);
+  assert.equal(ready(buildTarget).executable, base.executable);
+  assert.equal(bootstraps, 1);
+  assert.equal(targetAdds, 1);
 });

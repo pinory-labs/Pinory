@@ -6,6 +6,7 @@ type Ports = {
   url(view: View, seq: number, stream?: string): string;
   message(event: MessageEvent, view: View): void;
   disconnected(streaming: boolean): void;
+  reconnecting?(value: boolean): void;
   received(): void;
   opened(): void;
   sourceChanged(source: EventSource | null): void;
@@ -17,6 +18,7 @@ export class ConversationEventsController {
   private source: EventSource | null = null;
   private connectedView?: View;
   private reconnect?: ReturnType<typeof setTimeout>;
+  private failures = 0;
   private disposed = false;
   private messageSequence = 0;
   private cursors = new Map<string, Cursor>();
@@ -74,33 +76,39 @@ export class ConversationEventsController {
   connect(sessionId: string, force = false): void {
     const view = this.ports.view();
     if (this.disposed || !sessionId || sessionId !== view.sessionId || view.blank) return;
+    if (!force && this.reconnect) return;
     if (!force && this.source && this.source.readyState !== 2
       && this.connectedView?.key === view.key && this.connectedView.revision === view.revision) return;
-    this.disconnect();
+    this.closeSource();
     const source = (this.ports.createSource ?? (url => new EventSource(url)))(this.ports.url(view, this.sequence(view.key), this.stream(view.key)));
     this.source = source; this.connectedView = view; this.ports.sourceChanged(source);
     this.ports.opened();
     const current = () => !this.disposed && this.source === source
       && this.ports.view().key === view.key && this.ports.view().revision === view.revision;
-    source.onopen = () => { if (current()) this.ports.received(); };
-    source.onmessage = event => { if (current()) { this.ports.received(); this.ports.message(event, view); } };
+    const received = () => { this.failures = 0; this.ports.reconnecting?.(false); this.ports.received(); };
+    source.onopen = () => { if (current()) received(); };
+    source.onmessage = event => { if (current()) { received(); this.ports.message(event, view); } };
     source.addEventListener("error", () => {
       if (!current()) return;
       const streaming = this.ports.view().streaming;
       this.ports.disconnected(streaming);
-      if (!streaming) return;
-      this.disconnect();
+      this.ports.reconnecting?.(true);
+      // Let EventSource retry a live idle connection itself. A closed source
+      // needs a fresh connection even when no turn is currently running.
+      if (!streaming && source.readyState !== 2) return;
+      this.closeSource();
       this.reconnect = setTimeout(() => {
         this.reconnect = undefined;
         const next = this.ports.view();
-        if (next.key === view.key && next.revision === view.revision && next.streaming) this.connect(sessionId);
-      }, 1000);
+        if (next.key === view.key && next.revision === view.revision) this.connect(sessionId);
+      }, Math.min(15_000, (streaming ? 1000 : 2000) * 2 ** Math.min(this.failures++, 4)));
     });
   }
-  disconnect(): void {
+  private closeSource(): void {
     clearTimeout(this.reconnect); this.reconnect = undefined;
     this.source?.close(); this.source = null; this.connectedView = undefined;
     this.ports.sourceChanged(null);
   }
+  disconnect(): void { this.closeSource(); this.failures = 0; this.ports.reconnecting?.(false); }
   dispose(): void { this.disposed = true; this.disconnect(); this.cursors.clear(); }
 }

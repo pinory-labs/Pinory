@@ -11,6 +11,9 @@ mkdirSync(process.env.PINORY_HOME, { recursive: true });
 const { handleAppApi } = await import("./app-api.ts");
 const { openAppConnection, closeAppConnection, getAppConnection, getAppAssetCapability, invalidateAppConnections, subscribeApp } = await import("../core/apps/service.ts");
 const { setAppAvailable } = await import("../core/apps/registry.ts");
+const { AppAssetCapabilities } = await import("../core/apps/asset-capabilities.ts");
+const { AppAssetVersion } = await import("../core/apps/asset-version.ts");
+const { ControlDatabase } = await import("../core/control-plane/database.ts");
 const { writeProjectRuntimeSettings } = await import("../core/project-settings.ts");
 const { getSecurityRuntime, clearSecurityRuntime } = await import("../core/security/runtime.ts");
 const { setSourcePermission } = await import("../core/security/permission-settings.ts");
@@ -130,7 +133,8 @@ test("App static assets reuse a revision capability and advertise immutable cach
   const assetPath = `${new URL(first.assetUrl, origin).pathname}app.js`;
   const response = await fetch(`${origin}${assetPath}`);
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(response.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  assert.equal(response.headers.get("access-control-expose-headers"), "Content-Encoding");
   assert.equal(await response.text(), "export const fixture = true;");
   const html = await fetch(new URL(first.assetUrl, origin));
   assert.equal(html.status, 200);
@@ -150,6 +154,39 @@ test("App static assets reuse a revision capability and advertise immutable cach
   assert.equal(await fresh.text(), "export const fixture = null;");
   invalidateAppConnections("rpc-fixture", directory);
   assert.equal((await fetch(new URL(`${updated.assetUrl}app.js`, origin))).status, 410);
+});
+
+test("App cache names survive restart but assets are not admitted until the view is opened again", t => {
+  const directory = project("asset-restart"); install(directory);
+  const path = join(directory, ".pi", "apps", "rpc-fixture");
+  const wasm = join(path, "ui", "engine.wasm");
+  writeFileSync(wasm, "one");
+  const state = join(directory, "control.sqlite");
+  let db = new ControlDatabase(state);
+  t.after(() => db.close());
+  const input = { projectDir: directory, projectId: "p", key: "rpc-fixture:main", packageId: "rpc-fixture", installedPath: path,
+    entry: "ui/index.html", definitionHash: "test", ownerSessionId: "session-a", version: new AppAssetVersion(path) };
+  const first = new AppAssetCapabilities(() => db).admit(input);
+  db.close();
+  db = new ControlDatabase(state);
+  const restarted = new AppAssetCapabilities(() => db);
+  assert.equal(restarted.get(first.token), undefined);
+  assert.equal(restarted.admit(input).token, first.token);
+  const otherSession = restarted.admit({ ...input, ownerSessionId: "session-b" });
+  assert.notEqual(otherSession.token, first.token);
+  restarted.revokeSessions("session-a", new Set(["p"]));
+  assert.equal(restarted.get(first.token), undefined);
+  assert.ok(restarted.get(otherSession.token));
+  assert.notEqual(new AppAssetCapabilities(() => db).admit(input).token, first.token);
+  writeFileSync(wasm, "two");
+  const version = new AppAssetVersion(path);
+  restarted.retireRevisions(path, version.revision);
+  assert.equal(restarted.get(otherSession.token), undefined);
+  const updated = restarted.admit({ ...input, version });
+  assert.notEqual(updated.token, first.token);
+  assert.equal(updated.version.read(wasm).toString(), "two");
+  restarted.invalidate({ projectDir: directory, packageId: "rpc-fixture" });
+  assert.notEqual(new AppAssetCapabilities(() => db).admit({ ...input, version }).token, updated.token);
 });
 
 test("versioned App reads verify the served bytes without scanning unrelated files", t => {

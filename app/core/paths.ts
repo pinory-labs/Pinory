@@ -10,7 +10,7 @@ export const projectRoot = resolve(dirname(currentFile), "../..");
 const layout = resolveRuntimeLayout(projectRoot);
 export const appDir = join(projectRoot, "app");
 export const buildDir = join(projectRoot, "build");
-const runningCompiledServer = !relative(buildDir, currentFile).startsWith("..") && relative(buildDir, currentFile) !== currentFile;
+export const runningCompiledServer = !relative(buildDir, currentFile).startsWith("..") && relative(buildDir, currentFile) !== currentFile;
 export const windowsJobDir = join(runningCompiledServer ? buildDir : join(appDir, "core"), "security", "windows-job");
 export const docsDir = join(projectRoot, "docs", "public");
 export const docsReadmeFile = join(docsDir, "README.md");

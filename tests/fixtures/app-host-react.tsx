@@ -70,22 +70,24 @@ async function open(id: string, key: string, projectPath: string): Promise<AppCo
 async function openFileHandoff(source: View, handoff: { targetKey: string; handoffId: string }, signal: AbortSignal) {
   signal.throwIfAborted();
   const connection = await open(source.projectId, handoff.targetKey, source.projectPath);
-  const target = state.views.find(view => view.connection.instanceId === connection.instanceId);
-  if (!target) throw new Error("目标应用已经关闭");
   source.openedApp = handoff;
+  await deliverFile(findView(connection.instanceId), { handoffId: handoff.handoffId }, signal);
+}
+async function deliverFile(target: View, file: Pick<AppFileDelivery, "handoffId" | "document">, signal: AbortSignal) {
+  signal.throwIfAborted();
   await new Promise<void>((resolve, reject) => {
     let settled = false;
     const complete = (error?: Error) => {
       if (settled) return;
       settled = true;
       signal.removeEventListener("abort", onAbort);
-      target.fileDeliveries = target.fileDeliveries?.filter(item => item.handoffId !== handoff.handoffId);
+      target.fileDeliveries = target.fileDeliveries?.filter(item => item.handoffId !== file.handoffId);
       render();
       if (error) reject(error); else resolve();
     };
     const onAbort = () => complete(new Error("文件交付已取消"));
     signal.addEventListener("abort", onAbort, { once: true });
-    target.fileDeliveries = [...(target.fileDeliveries ?? []), { handoffId: handoff.handoffId, signal, complete }];
+    target.fileDeliveries = [...(target.fileDeliveries ?? []), { ...file, signal, complete }];
     render();
   });
 }
@@ -148,6 +150,9 @@ render();
   setActive(id: string, active: boolean) { state.views.find(view => view.connection.instanceId === id)!.active = active; render(); },
   setViewport(id: string, width: number, height: number) { Object.assign(findView(id), { width, height }); render(); },
   open,
+  openDocument(id: string, path: string) {
+    return deliverFile(findView(id), { handoffId: crypto.randomUUID(), document: { path, type: "file" } }, AbortSignal.timeout(15000));
+  },
   lifecycleEvents(id: string) { return lifecycleEvents.get(id) ?? []; },
   hide(id: string, hidden: boolean) { state.views.find(view => view.connection.instanceId === id)!.hidden = hidden; render(); },
   async close(id: string) {

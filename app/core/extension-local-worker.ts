@@ -1,7 +1,7 @@
 import { MessageChannel, Worker } from "node:worker_threads";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { appDir, buildDir } from "./paths.ts";
+import { appDir, buildDir, runningCompiledServer } from "./paths.ts";
 import { WorkerRpc, type RpcHandler } from "./security/worker-rpc.ts";
 import { createMessagePortStreams } from "./security/worker-message-transport.ts";
 import { terminateExtensionChildTree, type ExtensionChildEvent } from "./security/extension-child-processes.ts";
@@ -100,7 +100,7 @@ export class LocalExtensionWorker {
   }
   static async start(handler: RpcHandler): Promise<LocalExtensionWorker> {
     const source = join(appDir, "core/security/worker-entry.ts");
-    const entry = existsSync(source) ? source : join(buildDir, "server/security-worker.mjs");
+    const entry = !runningCompiledServer && existsSync(source) ? source : join(buildDir, "server/security-worker.mjs");
     const channel = new MessageChannel();
     const worker = new Worker(entry, { workerData: { transport: "message", port: channel.port2 }, transferList: [channel.port2],
       stdout: true, stderr: true, env: { ...process.env, PINORY_RUNNER_MANAGED: "1" }, execArgv: ["--experimental-strip-types"] });

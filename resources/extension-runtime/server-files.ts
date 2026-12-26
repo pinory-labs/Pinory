@@ -4,6 +4,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { projectRelativePath } from "./project-paths.mjs";
 
 export class ServerFilePathError extends Error {}
+export class FileWriteConflict extends Error {
+  constructor() { super("文件已被修改，请重新读取后合并；当前草稿已保留"); }
+}
 
 /** Resolve server paths. Scope is decided by the host authorizer, never by this parser. */
 export function serverFilePath(root: string, value: unknown, allowMissing = false): string {
@@ -34,14 +37,15 @@ export const fileVersion = (bytes: Uint8Array) => createHash("sha256").update(by
 /** Stage beside the original; a failed write never truncates the original. */
 export function replaceFileAtomic(path: string, bytes: Uint8Array, expected?: string, version: (path: string) => string = path => fileVersion(readFileSync(path))) {
   const existing = existsSync(path);
-  if (expected === undefined && existing) throw new Error("文件已存在，请确认替换并提供原版本");
+  if (expected === undefined && existing) throw new FileWriteConflict();
   const check = () => {
     if (expected === undefined) return;
-    const s = lstatSync(path);
+    const s = lstatSync(path, { throwIfNoEntry: false });
+    if (!s) throw new FileWriteConflict();
     if (!s.isFile() || s.isSymbolicLink() || s.nlink !== 1) throw new Error("请使用没有硬链接的普通文件");
     if (s.size > 15 * 1024 * 1024) throw new Error("原文件已超过大小限制；当前草稿已保留");
     accessSync(path, constants.W_OK);
-    if (version(path) !== expected) throw new Error("文件已被修改，请重新读取后合并；当前草稿已保留");
+    if (version(path) !== expected) throw new FileWriteConflict();
   };
   check();
   const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.partial`);
@@ -50,7 +54,13 @@ export function replaceFileAtomic(path: string, bytes: Uint8Array, expected?: st
     fd = openSync(temp, "wx", existing ? statSync(path).mode & 0o777 : 0o600);
     writeFileSync(fd, bytes); fsyncSync(fd); closeSync(fd); fd = undefined;
     check();
-    if (expected === undefined) { linkSync(temp, path); unlinkSync(temp); }
+    if (expected === undefined) {
+      try { linkSync(temp, path); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new FileWriteConflict();
+        throw error;
+      }
+    }
     else renameSync(temp, path);
   } finally {
     if (fd !== undefined) closeSync(fd);

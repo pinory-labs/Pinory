@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeMediaTasks, appendRuntimeMessageToList, applyMessagePageToList, latestActiveMediaTask, mergeToolResultMediaBlocks, normalizeRuntimeMessageRole, preserveMessageDisplayIds, restoreConversationPage, shouldParseMessageTextMedia } from "./message-flow.ts";
+import { activeMediaTasks, appendRuntimeMessageToList, applyMessagePageToList, latestActiveMediaTask, mergeToolResultMediaBlocks, normalizeRuntimeMessageRole, preserveMessageDisplayIds, reconcileRecentHistory, restoreConversationPage, shouldParseMessageTextMedia } from "./message-flow.ts";
+
+test("settling a reply retains loaded earlier pages only on an overlapping history", () => {
+  const row = (entryId: string) => ({ ...message(entryId, "user"), entryId });
+  const current = [row("old"), row("boundary"), row("recent")];
+  const page = { messages: [row("recent"), row("reply")], total: 9, limit: 2, hasMoreBefore: true, nextCursor: "new-tail" };
+  const result = reconcileRecentHistory(current, page, { hasMoreBefore: true, nextCursor: "older" });
+  assert.deepEqual(result.messages.map(item => item.entryId), ["old", "boundary", "recent", "reply"]);
+  assert.equal(result.nextCursor, "older");
+  const different = { ...page, messages: [row("different")] };
+  assert.equal(reconcileRecentHistory(current, different, { hasMoreBefore: false }), different);
+});
 import { isSettledMessagePageReady, persistedUserEntryId, unpersistedUserClientMessageIds } from "./conversation-turn.ts";
 import type { ChatMessage, ChatMessageBlock } from "./types.ts";
 

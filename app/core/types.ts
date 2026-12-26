@@ -501,7 +501,6 @@ export type BootstrapResponse = {
   projects: UiProject[];
   projectId: string;
   sessions: UiSession[];
-  files: UiProjectFile[];
   messages: UiMessage[];
   messagePage: UiMessagePage;
 };

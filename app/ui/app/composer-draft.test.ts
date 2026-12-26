@@ -7,7 +7,7 @@ const attachment = (id: string): Attachment => ({ id, name: `${id}.png`, path: `
 
 test("restores a rejected draft without sharing attachment objects", () => {
   const rejected = { text: "first", attachments: [attachment("a")], editTargetId: "entry-1", capabilities: [] };
-  const restored = mergeRejectedComposerDraft(rejected, { text: "", attachments: [], editTargetId: null, capabilities: [] });
+  const restored = mergeRejectedComposerDraft(rejected, { text: "", attachments: [], capabilities: [] });
   assert.deepEqual(restored, rejected);
   assert.notEqual(restored.attachments[0], rejected.attachments[0]);
 });
@@ -15,11 +15,17 @@ test("restores a rejected draft without sharing attachment objects", () => {
 test("preserves text and attachments typed while the request was pending", () => {
   const restored = mergeRejectedComposerDraft(
     { text: "rejected", attachments: [attachment("a")], editTargetId: "entry-1", capabilities: [] },
-    { text: "new draft", attachments: [attachment("b")], editTargetId: null, capabilities: [] }
+    { text: "new draft", attachments: [attachment("b")], capabilities: [] }
   );
   assert.equal(restored.text, "rejected\n\nnew draft");
   assert.deepEqual(restored.attachments.map((value) => value.id), ["a", "b"]);
   assert.equal(restored.editTargetId, "entry-1");
+});
+
+test("an edit at the root is distinct from an ordinary draft", () => {
+  const draft = { text: "edit", attachments: [], capabilities: [] };
+  assert.equal(mergeRejectedComposerDraft({ ...draft, editTargetId: null }, draft).editTargetId, null);
+  assert.equal(mergeRejectedComposerDraft({ ...draft, editTargetId: "entry-1" }, { ...draft, editTargetId: null }).editTargetId, null);
 });
 
 test("merges submitted and newly selected capabilities when send preparation is rejected", () => {
@@ -35,8 +41,8 @@ test("merges submitted and newly selected capabilities when send preparation is 
   };
   const nextCapability = { ...capability, id: "skill:next", label: "Next", skillName: "next" };
   const restored = mergeRejectedComposerDraft(
-    { text: "run", attachments: [], editTargetId: null, capabilities: [capability] },
-    { text: "", attachments: [], editTargetId: null, capabilities: [nextCapability] }
+    { text: "run", attachments: [], capabilities: [capability] },
+    { text: "", attachments: [], capabilities: [nextCapability] }
   );
   assert.deepEqual(restored.capabilities, [capability, nextCapability]);
 });

@@ -52,6 +52,7 @@ Agent 为商城打包时默认制作**轻量包**，除非用户明确要求带�
 | [定时 Agent 插件](examples/scheduled-agent-plugin/README.zh-CN.md) | 用项目身份发起 Agent 工作 |
 | [独立 Web App](examples/standalone-web-app/README.zh-CN.md) | 将已有 Web 前端打包接入 |
 | [WebAssembly Worker](examples/wasm-worker-app/README.zh-CN.md) | 在浏览器 Worker 中执行任务 |
+| [WASI Worker 编辑器](examples/wasi-worker-app/README.zh-CN.md) | 复用 WASI 实例并编辑授权的项目文件 |
 | [只读浏览器提供方](examples/browser-provider/README.zh-CN.md) | 验证宿主选择提供方，不会启动浏览器 |
 
 [Host API v1 OpenAPI](schemas/host-api-v1.openapi.json)是业务后端反向调用宿主的机器可读接口，不是 Pinory 全部管理 HTTP API 的清单。

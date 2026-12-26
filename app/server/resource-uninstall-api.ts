@@ -4,6 +4,7 @@ import { PluginTransactionError } from "../core/plugin-transaction.ts";
 import type { PluginTransactionResult } from "../core/plugin-transaction.ts";
 import type { UninstallResourceKind } from "../shared/extension-uninstall.ts";
 import { findAppPackage } from "../core/apps/registry.ts";
+import { appCatalogChanges } from "../core/apps/catalog-changes.ts";
 import { HttpError } from "./http.ts";
 
 function transactionSummary(transaction: PluginTransactionResult) {
@@ -38,7 +39,8 @@ export async function handleResourceUninstallApi(options: {
       if (typeof body.resourceId !== "string" || typeof body.scope !== "string" || !["global", "project"].includes(body.scope) || body.deleteDataPaths !== undefined &&
         (!Array.isArray(body.deleteDataPaths) || body.deleteDataPaths.some(path => typeof path !== "string"))) throw new HttpError(400, "Invalid extension uninstall selection");
       const result = await uninstallExtension({ ...context, resourceId: body.resourceId, scope: body.scope as "global" | "project", deleteDataPaths: body.deleteDataPaths as string[] | undefined });
-      json(200, { success: true, transaction: transactionSummary(result.transaction) });
+      json(200, { success: true, transaction: transactionSummary(result.transaction),
+        appCatalogRevision: context.kind === "app" ? appCatalogChanges.revision(project.path) : undefined });
     }
   } catch (error) {
     if (error instanceof HttpError && error.statusCode < 500) {

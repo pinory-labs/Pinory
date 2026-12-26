@@ -20,9 +20,13 @@ After sign-in, Pinory switches to the default theme in place when it detects a f
 
 ## Runtime and loading
 
-The host and Agent use the managed Node runtime. Other languages are selected on demand under their declared versions; missing Python is prepared and verified rather than silently borrowing an arbitrary system interpreter. See [runtime environments](runtime-environments.md). The HTTP listener, authentication, project registry and static configuration should be available before optional warmup. A browser request need not connect every MCP server or launch every project service.
+The host and Agent use the managed Node runtime. Other languages are selected on demand under their declared versions; missing Python is prepared and verified rather than silently borrowing an arbitrary system interpreter. See [runtime environments](runtime-environments.md). The HTTP listener, authentication, project registry and static configuration are available before loading the Agent execution library. Browsing models and reading saved conversation history use only the modules they need. Enabled project services and interrupted dependency installs still recover in the background.
 
 If a restart interrupts the page's entry script download, the browser reloads the original address once after it can reach the Pinory page again. If the download fails again, select **Retry**. A slow download also shows **Retry** after 15 seconds; you can keep waiting.
+
+When opening or refreshing a project, the loading screen stays visible until the theme's first layout is in place or the host workbench takes over. It does not wait for old messages or the model list.
+
+An open workspace stays on screen during a brief connection interruption. Pinory shows a reconnecting message and resumes chat updates when the connection returns. Sign in again if the host reports that your session has expired. Conversation history and the model list load in the background; a slow chat does not block the App launcher. A batch of model lookups shares one snapshot of the local catalog file. The next read uses the current settings and catalog, including changes to the connection or a refreshed catalog.
 
 Use [Docker deployment](docker.md) for containers; keep user state and project files separate from replaceable program assets. For host access settings, the public format is:
 

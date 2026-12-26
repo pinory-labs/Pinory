@@ -1,15 +1,10 @@
-import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { clampThinkingLevel } from "@earendil-works/pi-ai";
+import { loadPiAi, loadPiCodingAgent } from "../runtime-loader.ts";
 import type { ProjectAgent } from "../../shared/agents.ts";
 import { agentDir } from "../paths.ts";
 import { modelRuntimeOptions } from "../model-config.ts";
-import { agentChatDefaults, configureProjectChatModels } from "../project-chat-models.ts";
-import { resolveAgentPromptLayers } from "../resource-policy.ts";
 import { digest, type BotDefinition, type BotExecutionInput, type BotModelRef, type BotVersion } from "./repository.ts";
 import { resolveBotLoadout, type BotExecutionAssets } from "./capabilities.ts";
-import { executeBotAgent } from "./agent-execution.ts";
 import { assertProjectRunnable } from "../project-execution-gate.ts";
-import { IsolatedBotWorkspace } from "./workspace.ts";
 import type { TaskFile } from "./task-files.ts";
 import { projectCommandAuthorization } from "../security/noninteractive-command.ts";
 import { botMountableDataAccess, readBotDataAccess } from "./data-access.ts";
@@ -17,10 +12,12 @@ import type { BotCredentialAccess } from "../credential-actions.ts";
 import { BotRunFailure, BotSourceModelError } from "./failure.ts";
 import { BotModelUsageRecorder, type BotRunBudget } from "./model-usage.ts";
 import type { BotTaskPort } from "../../../resources/extension-runtime/bot-task-contract.ts";
-import { withAccountModelGrant } from "../chat-provider-adapters.ts";
 import type { AccountModelGrant } from "../platform/model-requests.ts";
 
 export async function resolveBotProjectModelRuntime(project: string, modelOwnerId?: string) {
+  const [{ ModelRuntime }, { configureProjectChatModels }] = await Promise.all([
+    loadPiCodingAgent(), import("../project-chat-models.ts"),
+  ]);
   const runtime = await ModelRuntime.create(modelRuntimeOptions(project));
   return { runtime, ...await configureProjectChatModels(runtime, project, modelOwnerId) };
 }
@@ -38,7 +35,10 @@ export type BotAgentProfile = Pick<BotVersion, "name" | "description" | "instruc
 export async function resolveBotAgentProfile(project: string, agent: ProjectAgent,
   bot: Pick<BotDefinition, "duty" | "context_budget" | "name_override">,
   prepared?: Promise<ProjectModelRuntime>): Promise<BotAgentProfile> {
-  const configured = await (prepared ?? resolveBotProjectModelRuntime(project));
+  const [configured, { SettingsManager }, { clampThinkingLevel }, { agentChatDefaults }, { resolveAgentPromptLayers }] = await Promise.all([
+    prepared ?? resolveBotProjectModelRuntime(project), loadPiCodingAgent(), loadPiAi(),
+    import("../project-chat-models.ts"), import("../resource-policy.ts"),
+  ]);
   const { config } = configured;
   const { model, settings: defaults } = agentChatDefaults(agent.model, configured);
   if (!model) throw new BotSourceModelError(agent.model.mode);
@@ -112,6 +112,10 @@ export async function runBotModel(project: string, version: BotVersion, input: B
   const inputBudget = Math.min(version.model.inputTokenLimit ?? Infinity, knownWindow ? Math.max(1, knownWindow - maxTokens) : Infinity);
   const authorizeCommand = projectCommandAuthorization(project);
   const usage = usageBudget ? new BotModelUsageRecorder(usageBudget) : undefined;
+  const [{ executeBotAgent }, { withAccountModelGrant }, { IsolatedBotWorkspace }] = await Promise.all([
+    import("./agent-execution.ts"), import("../chat-provider-adapters.ts"), import("./workspace.ts"),
+  ]);
+  signal.throwIfAborted();
   const result = await executeBotAgent(version, input, signal, { model, inputBudget, assertSource,
     authorizeCommand, credentialActions: credentials?.tools,
     workspace: inference => version.executionVersion

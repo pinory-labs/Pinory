@@ -29,6 +29,25 @@ markdown.renderer.rules.link_close = (_tokens, _index, _options, env) => env.lin
 // Media is displayed by the conversation's authorized attachment viewer.
 markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(tokens[index]!.content);
 
+// Composer references occupy a line. Parse them before Markdown punctuation
+// can split literal filenames (spaces, brackets, percent signs, etc.).
+markdown.inline.ruler.before("escape", "pinory_file_reference", (state, silent) => {
+  const start = state.pos;
+  if (!state.env?.files || state.src[start] !== "@" || (start > 0 && state.src[start - 1] !== "\n")) return false;
+  const newline = state.src.indexOf("\n", start);
+  const end = newline < 0 ? state.posMax : Math.min(newline, state.posMax);
+  const path = state.src.slice(start + 1, end).trim();
+  if (!path || !isChatFileHref(path)) return false;
+  if (!silent) {
+    const open = state.push("link_open", "a", 1);
+    open.attrSet("href", "@" + path);
+    state.push("text", "", 0).content = "@" + path;
+    state.push("link_close", "a", -1);
+  }
+  state.pos = end;
+  return true;
+});
+
 markdown.core.ruler.after("linkify", "pinory_file_paths", state => {
   if (!state.env?.files) return;
   for (const block of state.tokens) {
@@ -46,7 +65,9 @@ markdown.core.ruler.after("linkify", "pinory_file_paths", state => {
       for (const { index, path } of matches) {
         if (cursor < index) parts.push(literal(token.content.slice(cursor, index)));
         const open = new state.Token("link_open", "a", 1);
-        open.attrSet("href", path.replaceAll("\\", "/"));
+        const value = path.replaceAll("\\", "/");
+        // Bare path tokens are literal; only explicit Markdown destinations are encoded.
+        open.attrSet("href", value.startsWith("@") ? `./${value}` : value);
         parts.push(open, literal(path), new state.Token("link_close", "a", -1));
         cursor = index + path.length;
       }

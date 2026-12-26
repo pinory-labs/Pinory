@@ -8,18 +8,13 @@ import type * as SessionReaderModule from "./session-reader.ts";
 
 let piAiPromise: Promise<typeof PiAiModule> | undefined;
 let piCodingAgentPromise: Promise<typeof PiCodingAgentModule> | undefined;
+let piModelRuntimePromise: Promise<Pick<typeof PiCodingAgentModule, "ModelRuntime">> | undefined;
 let mcpCachePromise: Promise<typeof McpCacheModule> | undefined;
 let mcpPlanPromise: Promise<typeof McpPlanModule> | undefined;
 let resourcePolicyPromise: Promise<typeof ResourcePolicyModule> | undefined;
 let rpcManagerPromise: Promise<typeof RpcManagerModule> | undefined;
+let rpcManagerReady: typeof RpcManagerModule | undefined;
 let sessionReaderPromise: Promise<typeof SessionReaderModule> | undefined;
-let preloadFoundationPromise: Promise<void> | undefined;
-let preloadRuntimePromise: Promise<void> | undefined;
-// Give the first request a small scheduling window, then load independent
-// runtime modules together. Per-module sleeps made background readiness take
-// several seconds without reducing any observable contention.
-const preloadGapMs = 100;
-
 export function loadPiAi(): Promise<typeof PiAiModule> {
   if (!piAiPromise) {
     piAiPromise = import("@earendil-works/pi-ai").catch((error: unknown) => {
@@ -38,6 +33,27 @@ export function loadPiCodingAgent(): Promise<typeof PiCodingAgentModule> {
     });
   }
   return piCodingAgentPromise;
+}
+
+/** Keep browsing and configuring models independent of the Agent and CLI. */
+export function loadPiModelRuntime(): Promise<Pick<typeof PiCodingAgentModule, "ModelRuntime">> {
+  return piModelRuntimePromise ??= importPiModelRuntime().catch(error => {
+    piModelRuntimePromise = undefined;
+    throw error;
+  });
+}
+
+async function importPiModelRuntime(): Promise<Pick<typeof PiCodingAgentModule, "ModelRuntime">> {
+  const root = import.meta.resolve("@earendil-works/pi-coding-agent");
+  const entry = new URL("./core/model-runtime.js", root).href;
+  try {
+    const module = await import(entry) as Partial<Pick<typeof PiCodingAgentModule, "ModelRuntime">>;
+    if (typeof module.ModelRuntime === "function") return { ModelRuntime: module.ModelRuntime };
+  } catch (error) {
+    const missing = error as NodeJS.ErrnoException & { url?: string };
+    if (missing.code !== "ERR_MODULE_NOT_FOUND" || missing.url !== entry) throw error;
+  }
+  return loadPiCodingAgent();
 }
 
 export function loadMcpCache(): Promise<typeof McpCacheModule> {
@@ -72,7 +88,7 @@ export function loadResourcePolicy(): Promise<typeof ResourcePolicyModule> {
 
 export function loadRpcManager(): Promise<typeof RpcManagerModule> {
   if (!rpcManagerPromise) {
-    rpcManagerPromise = import("./rpc-manager.ts").catch((error: unknown) => {
+    rpcManagerPromise = import("./rpc-manager.ts").then(module => rpcManagerReady = module).catch((error: unknown) => {
       rpcManagerPromise = undefined;
       throw error;
     });
@@ -84,6 +100,11 @@ export function loadedRpcManager(): Promise<typeof RpcManagerModule> | undefined
   return rpcManagerPromise;
 }
 
+/** History can show persisted data while the Agent runtime is still loading. */
+export function readyRpcManager(): typeof RpcManagerModule | undefined {
+  return rpcManagerReady;
+}
+
 export function loadSessionReader(): Promise<typeof SessionReaderModule> {
   if (!sessionReaderPromise) {
     sessionReaderPromise = import("./session-reader.ts").catch((error: unknown) => {
@@ -92,52 +113,4 @@ export function loadSessionReader(): Promise<typeof SessionReaderModule> {
     });
   }
   return sessionReaderPromise;
-}
-
-export function preloadRuntime(): void {
-  void preloadRuntimeReady();
-}
-
-export function preloadFoundationReady(): Promise<void> {
-  if (!preloadFoundationPromise) {
-    preloadFoundationPromise = preloadRuntimeModules([
-      ["@earendil-works/pi-ai", loadPiAi],
-      ["@earendil-works/pi-coding-agent", loadPiCodingAgent]
-    ]);
-  }
-  return preloadFoundationPromise;
-}
-
-export function preloadRuntimeReady(): Promise<void> {
-  if (preloadRuntimePromise) return preloadRuntimePromise;
-
-  preloadRuntimePromise = preloadFoundationReady()
-    .then(() => delay(preloadGapMs))
-    .then(() => preloadRuntimeModules([
-      ["resource-policy", loadResourcePolicy],
-      ["rpc-manager", loadRpcManager],
-      ["session-reader", loadSessionReader]
-    ]));
-  return preloadRuntimePromise;
-}
-
-async function preloadRuntimeModules(modules: Array<[string, () => Promise<unknown>]>): Promise<void> {
-  await Promise.all(modules.map(async ([name, load]) => {
-    try {
-      await load();
-    } catch (error) {
-      console.warn(`[Pinory] runtime preload failed: ${name}: ${formatRuntimeLoadError(error)}`);
-    }
-  }));
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref();
-  });
-}
-
-function formatRuntimeLoadError(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

@@ -30,6 +30,14 @@
   inset: 0;
   overflow: hidden;
 }
+.workspace-startup-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+}
+.workspace-startup-cover > .boot-screen {
+  min-height: 100%;
+}
 /* The stage is always edge-to-edge. WebKit subtracts parent padding from
    a percentage-height iframe, so pass the inset as data, never as padding. */
 .workspace.mobile-app-immersive .workspace-frontend { --ui-safe-bottom: 0px; }
@@ -132,6 +140,13 @@
   background: rgb(18 20 32 / 24%);
   cursor: pointer;
 }
+.workspace[data-workspace-layout="frontend"] .workspace-directory-menu[data-placed] {
+  pointer-events: none;
+  background: transparent;
+}
+.workspace-directory-menu > .project-picker-section { position: static; margin: 0; }
+.workspace-directory-menu .project-menu { top: 0; pointer-events: auto; }
+[data-surface="directory-session-editor"][data-placed] > .session-item { height: 100%; }
 .workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-surface="conversation"],
 .workspace[data-workspace-layout="frontend"] [data-split-conversation] [data-surface="conversation"] > .chat-panel {
   display: contents;

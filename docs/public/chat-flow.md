@@ -8,6 +8,10 @@ Pinory streams model and tool events into the original conversation. A tool call
 
 The first fragment of each reasoning or answer block appears immediately. When fragments arrive rapidly, the chat view combines adjacent updates to the same block and shows the remaining text before moving on to a tool or another block. It never simulates typing. Reconnecting in the same view resumes from the last received event. Returning to a conversation requests the current partial reply again, without resending the prompt.
 
+If a Responses endpoint accepts a chat request but sends no stream events before the idle timeout, Pinory uses the Agent's retry policy, capped at two retries. Completed tools are not run again. This timeout does not lower the automatic summarization threshold. If it keeps happening only in long conversations, review the model's input limit in [model configuration](model-configuration.md).
+
 An app and its chat panel use the same conversation state. Switching visible apps can preserve their live views and drafts. A result initiated from session A must still belong to A after a switch to B. For external app work, capture the origin before submitting the job.
 
-The transcript groups related tool and reasoning activity while preserving the final reply. Large conversations render recent complete turns first; request earlier history to expand the view. The UI's display window is different from the model input budget and from the on-disk history. See [sessions](sessions.md), [model configuration](model-configuration.md) and [prompt caching](prompt-caching.md).
+The transcript groups related tool and reasoning activity while preserving the final reply. Large conversations render recent complete turns first; scroll to the top to load earlier history and keep your place. The UI's display window is different from the model input budget and from the on-disk history. See [sessions](sessions.md), [model configuration](model-configuration.md) and [prompt caching](prompt-caching.md).
+
+While a reply is in progress, the latest tool group shows running tools even when its process history is collapsed. After a quick tool finishes, its status stays visible until new tool activity takes over or the reply ends. Expand the process to see the full sequence.

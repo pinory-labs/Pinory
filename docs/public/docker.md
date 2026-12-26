@@ -28,6 +28,16 @@ Check the configured port mapping before opening the web interface. Inside the i
 
 ## Image sources and isolated execution
 
+Where the Pinory service already mounts the Linux host root at `/host`, set
+`DOCKER_HOST: unix:///host/run/docker.sock` in its Compose environment and
+remove the separate `/var/run/docker.sock:/var/run/docker.sock` mount.
+Recreate Pinory once to apply the change. The directory mount lets subsequent
+Docker commands use the current socket after the daemon restarts. Isolation
+operations still fail while the daemon is unavailable. This setting is for
+the trusted Pinory service only; never expose the Docker socket or the host
+root to a project container. It does not keep containers alive if Docker
+itself stops them.
+
 You can override the Node base image when building:
 
 ```bash

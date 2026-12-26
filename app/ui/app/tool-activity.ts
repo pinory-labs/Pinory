@@ -144,6 +144,7 @@ export type AssistantTurnProcessLayout = {
   firstMessageId: string | null;
   finalIndex: number;
   itemIndexesByMessageId: ReadonlyMap<string, readonly number[]>;
+  latestTool: { messageId: string; itemKey: string; entryKey: string | null } | null;
 };
 
 function isProcessItem(item: AssistantDisplayItem): boolean {
@@ -178,11 +179,21 @@ export function assistantFinalReplyIndex(items: readonly AssistantDisplayItem[])
 export function buildAssistantTurnProcessLayout(entries: readonly AssistantTurnDisplayEntry[]): AssistantTurnProcessLayout {
   const flattenedItems: AssistantDisplayItem[] = [];
   const itemIndexesByMessageId = new Map<string, readonly number[]>();
+  let latestTool: AssistantTurnProcessLayout["latestTool"] = null;
 
   for (const entry of entries) {
     const indexes = entry.items.map((item) => {
       const index = flattenedItems.length;
       flattenedItems.push(item);
+      if (item.kind === "toolGroup") latestTool = { messageId: entry.messageId, itemKey: item.key, entryKey: null };
+      if (item.kind === "processGroup") {
+        for (let partIndex = item.entries.length - 1; partIndex >= 0; partIndex--) {
+          const part = item.entries[partIndex];
+          if (part.kind !== "toolGroup") continue;
+          latestTool = { messageId: entry.messageId, itemKey: item.key, entryKey: part.key };
+          break;
+        }
+      }
       return index;
     });
     itemIndexesByMessageId.set(entry.messageId, indexes);
@@ -191,8 +202,15 @@ export function buildAssistantTurnProcessLayout(entries: readonly AssistantTurnD
   return {
     firstMessageId: entries[0]?.messageId ?? null,
     finalIndex: assistantFinalReplyIndex(flattenedItems),
-    itemIndexesByMessageId
+    itemIndexesByMessageId,
+    latestTool
   };
+}
+
+/** Keep active calls visible, or the latest row while the model uses its result. */
+export function liveToolPreview(items: readonly ToolActivityItem[]): readonly ToolActivityItem[] {
+  const running = items.filter(item => item.state === "running");
+  return running.length ? running : items.slice(-1);
 }
 
 /** Select the whole final answer, rather than the first stored tool iteration. */

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { captureConversationAnchor, listenForConversationTopIntent, reachedConversationTop } from "../app/conversation-scroll";
 import { ArrowLeft, Bot, PanelLeft, Settings2, UserRoundPlus } from "lucide-react";
 import { defaultBotTaskMaximum, maxBotFileCount, maxBotInputBytes, type BotAllowance, type BotCard, type BotDeliveryFiles, type BotProfilePatch, type BotPushMessage, type BotRunView } from "../../shared/bots.ts";
 import type { BotHostingStatus } from "../../shared/agents.ts";
@@ -162,7 +163,7 @@ function ConnectedBotConversation(props: BotConversationProps) {
   const edit = editSource && bot.kind === "own" && bot.agentId ?
     (tab: AgentSettingsTarget["tab"]) => { setSettings(undefined); editSource({ id: bot.agentId!, tab }); } : undefined;
   return <>
-    <BotChat key={conversationId ?? "pending"} {...props} maximum={maximum} allowance={needsAllowance ? allowance : undefined}
+    <BotChat key={JSON.stringify([projectId, props.userId, botTargetPath(bot), conversationId])} {...props} maximum={maximum} allowance={needsAllowance ? allowance : undefined}
       suggested={suggested} reviseAllowance={reviseAllowance} openSettings={setSettings} openSourceSettings={edit} />
     {settings && <BotSettingsDialog projectId={projectId} bot={bot} hosted={hosted} hostingStatus={hostingStatus}
       initialSection={settings} conversationId={bot.kind === "external" && !bot.invitationPending ? conversationId : undefined}
@@ -195,6 +196,26 @@ function BotChat({ ref, projectId, userId, bot, conversationId, focusDraft, clos
   const fileInput = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const scroller = useRef<HTMLDivElement>(null), follow = useRef(true);
+  const previousTop = useRef(0), paging = useRef(false);
+  const restoreHistory = useRef<(() => void) | undefined>(undefined);
+  const loadHistory = useCallback(async () => {
+    const list = scroller.current;
+    if (!list || paging.current || chat.loading || (!chat.loadEarlier && !pushes.loadEarlier)) return;
+    paging.current = true;
+    follow.current = false;
+    // Each cursor can complete independently; preserve the anchor for both commits.
+    restoreHistory.current = captureConversationAnchor(list);
+    try { await Promise.all([chat.loadEarlier?.(), pushes.loadEarlier?.()]); }
+    finally { paging.current = false; }
+  }, [chat.loading, chat.loadEarlier, pushes.loadEarlier]);
+  useEffect(() => {
+    if (visible && scroller.current) return listenForConversationTopIntent(scroller.current, () => void loadHistory());
+  }, [visible, loadHistory]);
+  const loadingEarlier = chat.loadingEarlier || pushes.more;
+  useLayoutEffect(() => {
+    restoreHistory.current?.();
+    if (!loadingEarlier && !paging.current) restoreHistory.current = undefined;
+  });
   const [dragging, setDragging] = useState(false);
   const focusOnShow = useRef(false);
   useImperativeHandle(ref, () => ({ append: text => {
@@ -204,7 +225,10 @@ function BotChat({ ref, projectId, userId, bot, conversationId, focusDraft, clos
   } }), [chat.appendText, visible]);
   useEffect(() => {
     const element = scroller.current;
-    if (element && follow.current && visible) element.scrollTop = element.scrollHeight;
+    if (element && follow.current && visible) {
+      element.scrollTop = element.scrollHeight;
+      previousTop.current = element.scrollTop;
+    }
   }, [messages.at(-1)?.id, chat.runs.at(-1)?.status, conversationId, visible]);
   useEffect(() => {
     if (visible && chat.accepted && (focusDraft || focusOnShow.current)) {
@@ -241,18 +265,21 @@ function BotChat({ ref, projectId, userId, bot, conversationId, focusDraft, clos
     </header>;
   const history = <div className="message-list" data-conversation-part="conversation-history" ref={scroller} onScroll={event => {
       const list = event.currentTarget;
-      follow.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+      const atTop = reachedConversationTop(list.scrollTop, previousTop.current);
+      previousTop.current = list.scrollTop;
+      follow.current = !atTop && list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+      if (atTop && visible) void loadHistory();
+      else if (paging.current) restoreHistory.current = captureConversationAnchor(list);
     }}><div className="message-list-content">
       {(chat.loadEarlier || pushes.loadEarlier) && <div className="message-history-gate">
-        <button type="button" disabled={chat.loadingEarlier || pushes.more}
-          onClick={() => { follow.current = false; void Promise.all([chat.loadEarlier?.(), pushes.loadEarlier?.()]); }}>
-          {text(chat.loadingEarlier || pushes.more ? "reading" : "showEarlierMessages")}</button>
+        <button type="button" disabled={loadingEarlier} onClick={() => void loadHistory()}>
+          {text(loadingEarlier ? "reading" : "showEarlierMessages")}</button>
         {pushes.error && <small role="status">{pushes.error}</small>}
       </div>}
       {chat.accepted && chat.loading ? <p className="bot-chat-empty" role="status">{text("loadingConversation")}</p> : !messages.length && chat.accepted &&
         <p className="bot-chat-empty">{text("botChatEmpty", { name: bot.name })}</p>}
       {messages.map(message => {
-        if (message.type === "push") return <article key={message.id} className="message assistant-message bot-push-message">
+        if (message.type === "push") return <article key={message.id} data-message-id={message.id} className="message assistant-message bot-push-message">
           <div className="assistant-content"><DeliveredMessageText text={message.push.text} />
             {message.push.hasFiles && <ScheduledAttachments projectId={projectId} target={chat.target} message={message.push} />}
           </div>
@@ -265,14 +292,14 @@ function BotChat({ ref, projectId, userId, bot, conversationId, focusDraft, clos
             }}>{text("quoteReply")}</button>
           </div></article>;
         const { run } = message;
-        if (message.type === "user") return <article key={message.id} className="message user-message"><div className="user-bubble"><div className="user-bubble-content">
+        if (message.type === "user") return <article key={message.id} data-message-id={message.id} className="message user-message"><div className="user-bubble"><div className="user-bubble-content">
           <p className="message-text">{run.message}</p>
           {run.attachments?.map((name, index) => <span key={index} className="message-attachment">{name}</span>)}
         </div></div><div className="message-actions user-actions">
           <CopyMessage text={run.message!} />
           {run.dueAt !== undefined && <span>{text("scheduledSend")} <MessageTime value={run.dueAt} /></span>}
           <MessageTime value={run.createdAt} /></div></article>;
-        return <article key={message.id} className="message assistant-message"><div className="assistant-content">
+        return <article key={message.id} data-message-id={message.id} className="message assistant-message"><div className="assistant-content">
           {run.status === "queued" || run.status === "running" ? <p className="message-text" role="status">{text(run.status === "queued" ? "queued" : "botReplying")}</p> : <>
             {run.text && <DeliveredMessageText text={run.text} />}
             {run.error && <p className="message-text" role="status">{run.error}</p>}

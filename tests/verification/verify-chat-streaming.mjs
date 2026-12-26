@@ -14,9 +14,12 @@ import { verificationRelease } from "./release.mjs";
 
 const base = resolve(verificationTemp()), home = mkdtempSync(join(base, "pinory-chat-stream-"));
 const project = join(home, "project");
+const switchProject = process.argv.includes("--switch-project");
+const second = { id: "streaming-second-project", name: "Streaming second project", path: join(home, "second-project"),
+  summary: "", executionMode: "host-unrestricted" };
 mkdirSync(join(home, ".pi")); mkdirSync(project);
 provisionProjects(home, [{ id: "streaming-project", name: "Streaming verification", path: project,
-  summary: "", executionMode: "host-unrestricted" }]);
+  summary: "", executionMode: "host-unrestricted" }, ...(switchProject ? [second] : [])]);
 const extensionSettings = { apps: { entries: {} }, plugins: { entries: {} } };
 for (const [directory, manifestName, namespace] of [
   [resolve(import.meta.dirname, "../../resources/apps"), "app.json", "apps"],
@@ -29,14 +32,35 @@ for (const [directory, manifestName, namespace] of [
 }
 mkdirSync(join(project, ".pi"), { recursive: true });
 writeFileSync(join(project, ".pi/settings.json"), JSON.stringify(extensionSettings));
+if (switchProject) {
+  mkdirSync(join(second.path, ".pi"), { recursive: true });
+  writeFileSync(join(second.path, ".pi/settings.json"), JSON.stringify(extensionSettings));
+}
 const rounds = [], observations = [], baseline = process.argv.includes("--baseline");
 const layout = process.argv.includes("--layout");
-const responses = process.argv.includes("--responses");
+const toolActivity = process.argv.includes("--tool-activity");
+const responses = toolActivity || process.argv.includes("--responses");
 const switchSession = process.argv.includes("--switch-session");
+const idleHistory = process.argv.includes("--idle-history");
+const messageActions = process.argv.includes("--message-actions");
 const api = responses ? "openai-responses" : "openai-completions";
 let child, browser, output = "", release;
+let continueAfterTool;
+const afterTool = new Promise(done => { continueAfterTool = done; });
+if (toolActivity) writeFileSync(join(project, "fast-tool-fixture.txt"), "Fixture read completed");
 async function streamResponses(response, round) {
   const emit = event => response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+  if (toolActivity && round.number === 1) {
+    const item = { type: "function_call", id: "fc_fixture", call_id: "call_fixture", name: "read",
+      arguments: JSON.stringify({ path: "fast-tool-fixture.txt" }), status: "completed" };
+    emit({ type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } });
+    emit({ type: "response.output_item.done", output_index: 0, item });
+    emit({ type: "response.completed", response: { id: "resp_tool", status: "completed", model: "fixture",
+      output: [item], usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 } } });
+    response.end("data: [DONE]\n\n");
+    return;
+  }
+  if (toolActivity) await afterTool;
   const thought = { id: "rs_fixture", type: "reasoning", summary: [] };
   const message = { id: "msg_fixture", type: "message", role: "assistant", phase: "final_answer", content: [] };
   emit({ type: "response.created", response: { id: "resp_fixture", status: "in_progress", output: [] } });
@@ -70,23 +94,29 @@ async function streamResponses(response, round) {
   response.end("data: [DONE]\n\n");
 }
 const upstream = createServer(async (request, response) => {
-  for await (const _ of request) { /* consume request */ }
+  const body = [];
+  for await (const chunk of request) body.push(chunk);
   if (request.url.endsWith("/input_tokens")) {
     response.writeHead(200, { "content-type": "application/json" });
     response.end('{"input_tokens":20}');
     return;
   }
-  const round = { number: rounds.length + 1, chunks: [], finished: false }; rounds.push(round);
+  const model = JSON.parse(Buffer.concat(body).toString()).model;
+  const round = { number: rounds.length + 1, chunks: [], finished: false, model }; rounds.push(round);
   response.writeHead(200, { "content-type": "text/event-stream" });
   if (responses) return streamResponses(response, round);
   const chunk = (content, finish = null) => {
     if (content) round.chunks.push({ text: content, at: Date.now() });
-    response.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: "fixture",
+    response.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model,
       choices: [{ index: 0, delta: content ? { role: "assistant", content } : {}, finish_reason: finish }],
       ...(finish ? { usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 } } : {}) })}\n\n`);
   };
-  const gate = () => new Promise(done => { release = done; });
+  const gate = () => new Promise(done => { if (switchProject) round.release = done; else release = done; });
   chunk(`${layout ? "\n\n" : ""}round-${round.number}-first`); await gate();
+  if (switchProject) {
+    chunk("-last"); chunk(null, "stop"); round.finished = true; response.end("data: [DONE]\n\n");
+    return;
+  }
   if (round.number === 3) for (let i = 0; i < 140; i++) { chunk(`:${i}`); await new Promise(done => setTimeout(done, 2)); }
   else {
     chunk("-middle");
@@ -134,29 +164,40 @@ try {
   };
   const permissionProjectId = await grantProjectManagementScope(origin, fetch);
   const registered = await post("/api/projects", { path: project, name: "Streaming fixture", permissionProjectId });
+  const fixtureChatModel = { api, input: ["text"], contextWindow: 64000, maxTokens: 4000,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   await post("/api/models-config/provider", { projectId: registered.project.id, scope: "project", switchScope: true, name: "fixture",
     displayName: "Streaming fixture", baseUrl: `http://127.0.0.1:${upstream.address().port}/v1`, api, apiKey: "fixture",
-    models: [{ id: "fixture", api, input: ["text"], contextWindow: 64000, maxTokens: 4000,
-      reasoning: responses, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] });
+    models: [{ ...fixtureChatModel, id: "fixture", reasoning: responses },
+      ...(messageActions ? ["fixture-edit-before", "fixture-edit-send"].map(id => ({ ...fixtureChatModel, id, reasoning: true })) : [])] });
   await post("/api/models-config/capabilities", { projectId: registered.project.id, scope: "project",
     defaultChatModel: { provider: "fixture", modelId: "fixture" }, capabilityModels: {} });
   await post("/api/workspace", { projectId: registered.project.id, action: "permission",
     source: { kind: "app", id: "pinory-files" }, category: "network", choice: "deny" });
-  if (responses) {
+  if (responses || idleHistory) {
     const { SessionManager } = await import("@earendil-works/pi-coding-agent");
     const { agents } = await (await fetch(`${origin}/api/agents?projectId=${registered.project.id}`)).json();
     const session = SessionManager.create(project, join(project, ".pi/agents", agents[0].id, "sessions"));
-    for (let i = 0; i < 40; i++) {
+    const appendAssistant = (content, timestamp, stopReason = "stop") => session.appendMessage({ role: "assistant", content,
+      api, provider: "fixture", model: "fixture", stopReason, timestamp,
+      usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+    const appendTurn = i => {
       const timestamp = Date.now() - 100000 + i * 1000;
       session.appendMessage({ role: "user", content: [{ type: "text", text: `Earlier question ${i}` }], timestamp });
-      session.appendMessage({ role: "assistant", content: [{ type: "thinking", thinking: "Earlier thought" },
-        { type: "text", text: `Earlier response ${i}. ` + "A **test** paragraph.\n\n".repeat(8) }],
-        api, provider: "fixture", model: "fixture", stopReason: "stop", timestamp: timestamp + 500,
-        usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 20,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+      appendAssistant([{ type: "thinking", thinking: "Earlier thought" },
+        { type: "text", text: `Earlier response ${i}. ` + "A **test** paragraph.\n\n".repeat(8) }], timestamp + 500);
+    };
+    for (let i = 0; i < (idleHistory ? 120 : 40); i++) appendTurn(i);
+    if (idleHistory) {
+      const timestamp = Date.now();
+      appendAssistant([{ type: "toolCall", id: "history-boundary-tool", name: "read", arguments: {} }], timestamp, "toolUse");
+      appendAssistant([{ type: "text", text: "History boundary continuation." }], timestamp + 500);
+      for (let i = 120; i < 179; i++) appendTurn(i);
+      appendAssistant([{ type: "text", text: "End of history fixture." }], Date.now());
     }
   }
-  if (process.argv.includes("--message-actions")) {
+  if (messageActions) {
     mkdirSync(join(project, "Attachments"));
     writeFileSync(join(project, "Attachments/picture.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO1sAAAAASUVORK5CYII=", "base64"));
     writeFileSync(join(project, "Attachments/video.mp4"), Buffer.alloc(1024));
@@ -260,11 +301,107 @@ try {
     requestAnimationFrame(measure);
   });
   await page.goto(origin);
+  const theme = page.frameLocator("iframe.workspace-frontend").frameLocator("iframe");
   await page.locator(".send-button").waitFor().catch(async error => {
     throw new Error(JSON.stringify({ error: String(error), errors, server: output.slice(-4000) }));
   });
+  if (switchProject) {
+    await verifyConcurrentProjects(page, origin, registered.project, errors);
+  } else {
+  if (idleHistory) {
+    const list = page.locator(".message-list");
+    const oldest = list.getByText("Earlier question 0", { exact: true });
+    await list.getByText("End of history fixture.", { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector(".message-history-gate button") &&
+      document.querySelector(".message-list").scrollTop > 1 && window.streamFixture.sources.length > 0);
+    assert.equal(await oldest.count(), 0, "the first page must not mount the entire transcript");
+    const readPosition = () => list.evaluate(el => {
+      const top = el.getBoundingClientRect().top;
+      const row = [...el.querySelectorAll("[data-message-id]")].find(item => item.getBoundingClientRect().bottom > top);
+      return { id: row?.getAttribute("data-message-id"), offset: Math.round((row?.getBoundingClientRect().top ?? top) - top) };
+    });
+    const isEarlier = url => url.pathname.endsWith("/context") && url.searchParams.has("cursor");
+    const nextEarlierRead = () => page.waitForResponse(response => isEarlier(new URL(response.url())));
+    const scrollUp = async () => {
+      const top = await list.evaluate(el => el.scrollTop);
+      await page.mouse.wheel(0, -Math.max(top + 100, 100));
+    };
+    const earlierRead = nextEarlierRead();
+    const boundary = await list.evaluate(el => {
+      el.scrollTop = 0;
+      const row = el.querySelector("[data-message-id]");
+      const offset = anchor => {
+        const current = [...el.querySelectorAll("[data-message-id]")].find(item => item.dataset.messageId === anchor.id);
+        return current ? Math.round(current.getBoundingClientRect().top - el.getBoundingClientRect().top) : null;
+      };
+      const anchors = [...el.querySelectorAll("[data-message-id]")].filter(item => {
+        const rect = item.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > el.getBoundingClientRect().top && rect.top < el.getBoundingClientRect().bottom;
+      }).map(item => ({ id: item.dataset.messageId, offset: Math.round(item.getBoundingClientRect().top - el.getBoundingClientRect().top) }));
+      const observer = new MutationObserver(() => {
+        if (el.querySelector("[data-message-id]") === row || el.querySelector(".message-history-gate button:disabled")) return;
+        observer.disconnect();
+        requestAnimationFrame(() => {
+          const anchor = anchors.find(candidate => offset(candidate) !== null);
+          window.historyPrependFrame = { id: anchor?.id, offset: anchor ? offset(anchor) : null, scrollTop: el.scrollTop };
+        });
+      });
+      observer.observe(el, { childList: true, subtree: true, attributes: true });
+      return { id: row.dataset.messageId, anchors };
+    });
+    assert.equal((await earlierRead).status(), 200);
+    const firstFrame = await (await page.waitForFunction(() => window.historyPrependFrame)).jsonValue();
+    const retainedAnchor = boundary.anchors.find(anchor => anchor.id === firstFrame.id);
+    assert.notEqual(firstFrame.id, boundary.id, "fixture must merge the original anchor out of the transcript");
+    assert.ok(retainedAnchor && firstFrame.offset != null && Math.abs(firstFrame.offset - retainedAnchor.offset) <= 2,
+      `history boundary jumped in the first frame: ${JSON.stringify({ boundary, firstFrame })}`);
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))));
+    const afterPrepend = await list.evaluate((el, id) => {
+      const row = el.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+      return { offset: row && Math.round(row.getBoundingClientRect().top - el.getBoundingClientRect().top), scrollTop: el.scrollTop };
+    }, retainedAnchor.id);
+    assert.ok(afterPrepend.offset != null && Math.abs(afterPrepend.offset - retainedAnchor.offset) <= 2,
+      `history boundary moved: ${JSON.stringify({ boundary, afterPrepend })}`);
+    assert.ok(afterPrepend.scrollTop > 1, "a prepended page must leave room to continue scrolling toward older history");
+    assert.equal(await oldest.count(), 0, "the first older page must not load the entire transcript");
+    await list.hover();
+    // A failed page leaves the reader at scrollTop 0. Another ordinary upward
+    // wheel input must retry it without first moving away from the boundary.
+    await page.route(isEarlier, route => route.fulfill({ json: {} }), { times: 1 });
+    const interruptedRead = nextEarlierRead();
+    await scrollUp();
+    const interrupted = await interruptedRead;
+    await page.locator(".message-history-gate button:enabled").waitFor();
+    assert.ok(await list.evaluate(el => el.scrollTop <= 1), "failed request must leave the reader at the top");
+    const retry = nextEarlierRead();
+    await scrollUp();
+    const retried = await retry;
+    assert.equal(retried.url(), interrupted.url(), "upward input at scrollTop 0 must retry the same page");
+    await page.waitForFunction(() => document.querySelector(".message-list").scrollTop > 1);
+    const lastRead = nextEarlierRead();
+    await scrollUp();
+    assert.equal((await lastRead).status(), 200);
+    await oldest.waitFor({ state: "attached" });
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const before = await readPosition();
+    assert.ok(before.id, "the reader must have a visible history row");
+    const latestRead = page.waitForResponse(url => /^\/api\/sessions\/[^/]+$/.test(new URL(url.url()).pathname));
+    await page.evaluate(() => window.streamFixture.sources.at(-1).dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "connected", eventStreamId: "verification-reconnected", replayReset: true }),
+    })));
+    assert.equal((await latestRead.catch(error => {
+      throw new Error(JSON.stringify({ error: String(error), apiReads: apiReads.map(({ path, status }) => ({ path, status })), server: output.slice(-2500) }));
+    })).status(), 200);
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done)))));
+    assert.equal(await oldest.count(), 1, "an idle reconnect must keep the loaded earlier page");
+    assert.deepEqual(await readPosition(), before, "refreshing the latest page must preserve the reading position");
+    assert.equal(rounds.length, 0, "history recovery must not call the model");
+    assert.deepEqual(errors, []);
+    console.log("Multi-page history preserves the boundary through merged rows, retries while already at the top, and survives idle reconnect.");
+    process.exitCode = 0;
+  } else {
   if (responses) await page.locator(".assistant-message").filter({ hasText: "Earlier response 39." }).waitFor();
-  else await page.locator(".new-button").click();
+  else await theme.locator(".new-button").click();
   const draft = page.locator(".composer-body textarea");
   await draft.fill("Desktop newline"); await draft.press("Shift+Enter");
   assert.equal(await draft.inputValue(), "Desktop newline\n");
@@ -282,8 +419,20 @@ try {
     });
     await draft.fill("长思考和连续正文测试");
     await draft.press("Enter");
+    const recentTool = page.locator(".assistant-process.recent-tool .tool-activity-group.recent .tool-activity-item[data-state=completed]")
+      .filter({ hasText: "fast-tool-fixture.txt" });
+    if (toolActivity) {
+      await recentTool.waitFor();
+      assert.match(await recentTool.innerText(), /已完成/);
+      assert.equal(await page.evaluate(() => window.streamFixture.events.filter(event => event.type === "tool_execution_end").length), 1);
+      const deadline = Date.now() + 5000;
+      while (rounds.length < 2) { assert.ok(Date.now() < deadline, "tool continuation did not start"); await pause(10); }
+      assert.equal(await recentTool.isVisible(), true, "the latest tool stays visible while waiting for the continuation");
+      continueAfterTool();
+    }
     const answer = page.locator(".assistant-message").filter({ hasText: "第一段正文" });
     await answer.waitFor({ timeout: 60000 });
+    if (toolActivity) assert.equal(await recentTool.isVisible(), true, "streaming the answer does not fold the recent tool away");
     const deadline = Date.now() + 12000;
     while (!release) { assert.ok(Date.now() < deadline, "missing last text fragment"); await pause(10); }
     const stats = await page.evaluate(() => {
@@ -291,7 +440,7 @@ try {
       return { firstEvent: events.find(item => item.type === "message_update" && item.text.startsWith("第"))?.at,
         firstDom: dom.find(item => item.text.includes("第"))?.at, frames, updates: dom.length };
     });
-    const [round] = rounds;
+    const round = rounds.at(-1);
     const paints = stats.frames.filter(frame => frame.at < round.lastTextAt);
     const metrics = { api, duration: round.lastTextAt - round.firstTextAt, firstEventMs: stats.firstEvent - round.firstTextAt,
       firstDomMs: stats.firstDom - round.firstTextAt, firstFrameMs: paints[0]?.at - round.firstTextAt,
@@ -311,10 +460,16 @@ try {
     assert.equal((await answer.locator(".chat-markdown").textContent()).replace(/\s/g, ""), round.answer.replaceAll("**", "").replace(/\s/g, ""));
     release(); release = undefined;
     await answer.locator(".assistant-footer").waitFor();
+    if (toolActivity) {
+      await recentTool.waitFor({ state: "hidden" });
+      await answer.locator(".assistant-completed-process").click();
+      await answer.locator('.assistant-process-row[aria-expanded="false"]').click();
+      await answer.locator('.tool-activity-item[data-state="completed"]').filter({ hasText: "fast-tool-fixture.txt" }).waitFor();
+    }
     assert.equal(await answer.count(), 1);
     assert.equal((await answer.locator(".chat-markdown").textContent()).replace(/\s/g, ""), round.answer.replaceAll("**", "").replace(/\s/g, ""));
   }
-  const roundCount = layout || responses || switchSession ? 1 : baseline ? 3 : process.argv.includes("--capabilities-only") || process.argv.includes("--message-actions") ? 1 : 5;
+  const roundCount = toolActivity ? 2 : layout || responses || switchSession ? 1 : baseline ? 3 : process.argv.includes("--capabilities-only") || process.argv.includes("--message-actions") ? 1 : 5;
   for (let number = 1; !responses && number <= roundCount; number++) {
     const pendingReadDeadline = Date.now() + 3000;
     while (apiReads.some(item => item.status === null) && Date.now() < pendingReadDeadline) await pause(25);
@@ -364,9 +519,9 @@ try {
     const round = rounds[number - 1];
     observations.push({ round: number, upstreamToBrowserMs: times.event - round.chunks[0].at, upstreamToDomMs: times.dom - round.chunks[0].at });
     if (switchSession) {
-      await page.locator(".new-button").click();
+      await theme.locator(".new-button").click();
       await page.locator(".streaming-message").waitFor({ state: "hidden" });
-      await page.locator(".session-main").filter({ hasText: "stream timing round" }).click();
+      await theme.locator(".session-main").filter({ hasText: "stream timing round" }).click();
       await page.locator(".streaming-message").filter({ hasText: "round-1-first" }).waitFor({ timeout: 4000 });
       assert.equal(round.finished, false);
     }
@@ -593,6 +748,17 @@ try {
     const edit = page.locator('article.user-message button[title="从这里编辑"]').first();
     await edit.waitFor();
     assert.equal(await edit.isEnabled(), true, "editing is available after completion without refreshing");
+    const selectModel = async id => {
+      await page.locator(".composer-model-chip").click();
+      await page.locator(".composer-menu-item").getByText(id, { exact: true }).click();
+    };
+    const thinking = page.locator('button[title="切换思考等级"]');
+    const selectThinking = async label => {
+      await thinking.click();
+      await page.locator(".composer-menu-item").getByText(label, { exact: true }).click();
+    };
+    await selectModel("fixture-edit-before");
+    await selectThinking("中");
     const requestCount = rounds.length;
     const navigate = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("/api/agent/")
       && response.request().postDataJSON()?.type === "navigate_tree");
@@ -600,9 +766,37 @@ try {
     await edit.click();
     const navigation = await navigate;
     assert.equal(navigation.status(), 200, await navigation.text());
-    await page.waitForFunction(text => document.querySelector("textarea")?.value.includes(text), originalText.trim());
+    await page.waitForFunction(text => {
+      const composer = document.querySelector(".composer-body textarea");
+      return composer?.value.includes(text) && document.activeElement === composer;
+    }, originalText.trim());
     assert.equal(rounds.length, requestCount, "editing only restores the draft and must not invoke a model");
+    assert.match(await page.locator(".composer-model-chip").innerText(), /fixture-edit-before/);
+    assert.equal(await thinking.innerText(), "中");
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/context"));
+    await page.evaluate(() => window.streamFixture.sources.at(-1).dispatchEvent(new MessageEvent("message", {
+      data: JSON.stringify({ type: "connected", eventStreamId: "edit-reconnect", replayReset: true }),
+    })));
+    assert.equal((await refreshed).status(), 200);
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.match(await page.locator(".composer-model-chip").innerText(), /fixture-edit-before/);
+    assert.equal(await thinking.innerText(), "中");
+    await selectModel("fixture-edit-send");
+    await selectThinking("高");
+    await draft.fill("branch uses the selected configuration");
+    const sent = page.waitForRequest(request => request.method() === "POST" && request.url().includes("/api/agent/")
+      && request.postDataJSON()?.type === "prompt");
+    await page.locator(".send-button").click();
+    const command = (await sent).postDataJSON();
+    assert.deepEqual([command.promptProvider, command.promptModelId, command.promptThinkingLevel], ["fixture", "fixture-edit-send", "high"]);
+    await page.locator(".streaming-message").filter({ hasText: `round-${requestCount + 1}-first` }).waitFor();
+    assert.equal(rounds.at(-1).model, "fixture-edit-send");
+    release(); release = undefined;
+    await page.locator(".streaming-message").filter({ hasText: `round-${requestCount + 1}-first-middle` }).waitFor();
+    release(); release = undefined;
+    await page.locator(".send-button").waitFor();
     capabilities.editAvailableWithoutReload = true;
+    capabilities.editUsesCurrentModelAndThinking = true;
   }
   if (process.argv.includes("--capabilities") || process.argv.includes("--capabilities-only")) {
     await page.getByRole("button", { name: "导入 / 导出", exact: true }).click();
@@ -619,10 +813,10 @@ try {
     const imported = await importedResponse;
     assert.equal(imported.status(), 200, await imported.text());
     assert.notEqual((await imported.json()).sessionId, lines[0].id);
-    await page.locator("article.assistant-message").filter({ hasText: `round-${roundCount}-first` }).waitFor();
+    await page.locator("article.assistant-message").filter({ hasText: `round-${roundCount + Number(messageActions)}-first` }).waitFor();
     capabilities.jsonlImport = true;
 
-    assert.equal(rounds.length, roundCount, "Session file operations must not invoke a model");
+    assert.equal(rounds.length, roundCount + Number(messageActions), "Session file operations must not invoke a model");
   }
   const screenshotDir = process.env.PINORY_WORKSPACE_SCREENSHOT_DIR;
   if (screenshotDir) {
@@ -641,7 +835,7 @@ try {
       await page.reload();
       await page.locator("textarea").waitFor();
       await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
-      await page.locator("article.assistant-message").filter({ hasText: `round-${roundCount}-first` }).waitFor();
+      await page.locator("article.assistant-message").filter({ hasText: `round-${roundCount + Number(messageActions)}-first` }).waitFor();
       await page.screenshot({ path: join(screenshotDir, `workspace-${width}-${theme}.png`) });
       if (width < 737) await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
       await page.getByRole("button", { name: "设置", exact: true }).click();
@@ -660,13 +854,65 @@ try {
   const reportPath = process.argv.find(arg => arg.endsWith(".json"));
   if (reportPath) writeFileSync(resolve(reportPath), JSON.stringify(report, null, 2) + "\n");
   console.log(JSON.stringify(report, null, 2));
+  }
+  }
 } finally {
+  continueAfterTool();
+  if (switchProject) for (const round of rounds) round.release?.();
   release?.(); await browser?.close();
   if (child?.exitCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
   upstream.closeAllConnections(); if (upstream.listening) await new Promise(done => upstream.close(done));
   const target = relative(base, home);
   if (!target || target.startsWith("..") || isAbsolute(target) || !target.startsWith("pinory-chat-stream-")) throw new Error("Unexpected cleanup path");
   rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+async function verifyConcurrentProjects(page, origin, first, errors) {
+  const theme = page.frameLocator("iframe.workspace-frontend").frameLocator("iframe");
+  const switchTo = async ({ id, name }) => {
+    await theme.getByRole("button", { name: "项目菜单", exact: true }).click();
+    const selected = page.waitForResponse(response => response.url() === `${origin}/api/active-project`
+      && response.ok() && response.request().postDataJSON()?.projectId === id);
+    await page.locator(".project-menu-item").filter({ has: page.getByText(name, { exact: true }) }).click();
+    await selected;
+  };
+  const send = async ({ id }, number) => {
+    const prompt = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.searchParams.get("projectId") === id && /^\/api\/agent\/[^/]+$/.test(url.pathname)
+        && response.request().method() === "POST" && response.request().postDataJSON()?.type === "prompt";
+    });
+    const draft = page.locator(".composer-body textarea");
+    await draft.fill(`Concurrent task ${number}`);
+    await draft.press("Enter");
+    await page.locator(".streaming-message").filter({ hasText: `round-${number}-first` }).waitFor();
+    const accepted = await prompt;
+    assert.ok(accepted.ok(), await accepted.text());
+    return new URL(accepted.url());
+  };
+  const streaming = async url => {
+    const response = await fetch(url.href, { signal: AbortSignal.timeout(5000) });
+    assert.equal(response.status, 200);
+    return (await response.json()).state?.isStreaming;
+  };
+  const finished = number => page.locator("article.assistant-message:not(.streaming-message)")
+    .filter({ hasText: `round-${number}-first-last` });
+  const a = await send(first, 1);
+  await switchTo(second);
+  const b = await send(second, 2);
+  assert.notEqual(a.searchParams.get("agentId"), b.searchParams.get("agentId"));
+  assert.deepEqual(await Promise.all([streaming(a), streaming(b)]), [true, true]);
+  await switchTo(first);
+  await page.locator(".streaming-message").filter({ hasText: "round-1-first" }).waitFor();
+  assert.equal(await streaming(b), true, "B remains active after leaving its page");
+  rounds[0].release(); rounds[1].release();
+  await finished(1).waitFor();
+  await switchTo(second);
+  await finished(2).waitFor();
+  assert.equal(await finished(1).count(), 0);
+  assert.equal(rounds.length, 2);
+  assert.deepEqual(errors, []);
+  console.log(JSON.stringify({ concurrentProjects: true, restoredLiveOutput: true, restoredBackgroundCompletion: true, paidRequests: 0 }));
 }
 
 async function verifyLargeHistory(origin, projectId) {

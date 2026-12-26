@@ -1,0 +1,21 @@
+{
+  "id": "pinory-wasi-worker-example",
+  "name": "Text Workbench",
+  "version": "1.0.0",
+  "runtimeEntries": [],
+  "apps": [{
+    "id": "editor",
+    "entry": "./ui/index.html",
+    "iconAsset": "icon.svg",
+    "connection": "page",
+    "fileOpenMode": "reference",
+    "fileTypes": [".txt"],
+    "instanceScope": "project",
+    "runtime": {
+      "contractVersion": "1.1",
+      "minimum": "web",
+      "preferred": ["web"],
+      "requiredCapabilities": ["wasm", "dedicatedWorker"]
+    }
+  }]
+}

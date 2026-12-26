@@ -102,6 +102,16 @@ export function restoreConversationPage(page: MessagePage, replay: readonly Chat
   return { ...page, total: page.total + tail.length, messages: [...page.messages, ...tail] };
 }
 
+/** Refresh the recent tail without throwing away previously fetched pages. */
+export function reconcileRecentHistory(current: readonly ChatMessage[], page: MessagePage,
+  earlier: Pick<MessagePage, "hasMoreBefore" | "nextCursor">): MessagePage {
+  const first = page.messages[0]?.entryId;
+  if (!first || !page.hasMoreBefore) return page;
+  const overlap = current.findIndex(message => message.entryId === first);
+  if (overlap <= 0) return page;
+  return { ...page, ...earlier, messages: [...current.slice(0, overlap), ...page.messages] };
+}
+
 export function upsertMessageById(messages: ChatMessage[], message: ChatMessage): ChatMessage[] {
   const index = messages.findIndex((item) => item.id === message.id);
   if (index < 0) return [...messages, message];

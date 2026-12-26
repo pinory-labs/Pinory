@@ -14,6 +14,7 @@ supportedCapabilityProtocolIds
 } from "../shared/model-capability-protocols.ts";
 import { resolveModelConnection } from '../shared/model-connections.ts';
 import { providerProfile,providerProfiles,recommendedCapabilityApi } from "../shared/provider-profiles.ts";
+import { modelCatalogReader } from "./model-catalog-cache.ts";
 import { readChatModelMetadata } from './chat-model-metadata.ts';
 import { readSettingsRecord } from "./extension-settings.ts";
 import { writeJsonAtomic } from "./json-file.ts";
@@ -483,8 +484,9 @@ export function readEffectiveModelConfiguration(projectDir?: string, preview?: M
     if (projectAuthTargetChanged || !credentials.get(path)!.has(name)) provider.connectionUnavailable = true;
   }
   const targetPath = scope === "project" && projectPath ? projectPath : globalModelsFile;
+  const readCatalog = modelCatalogReader();
   const configuredProviders = Object.entries(config.providers).map(([providerName, providerConfig]) => ({
-    ...toUiProvider(providerName, providerConfig, layers.scope[providerName] === 'account' ? undefined : config.pinory?.providerProfiles?.[providerName],
+    ...toUiProvider(providerName, providerConfig, readCatalog, layers.scope[providerName] === 'account' ? undefined : config.pinory?.providerProfiles?.[providerName],
       (layers.scope[providerName] === 'account' ? accountPreferences?.[providerName] : undefined) ?? config.pinory?.chatModelPreferences?.[providerName]),
     source: layers.scope[providerName]
   }));
@@ -927,7 +929,7 @@ function parseModelsConfig(parsed: ReturnType<typeof readRawModelsConfigFile>): 
   return result;
 }
 
-function toUiProvider(providerName: string, providerConfig: StoredProviderConfig, profile?: string, preferences?: NonNullable<StoredPinoryConfig['chatModelPreferences']>[string]): UiModelConfigProvider {
+function toUiProvider(providerName: string, providerConfig: StoredProviderConfig, readCatalog: ReturnType<typeof modelCatalogReader>, profile?: string, preferences?: NonNullable<StoredPinoryConfig['chatModelPreferences']>[string]): UiModelConfigProvider {
   const connection = { ...providerConfig, name: providerName, profile, baseUrl: providerConfig.baseUrl ?? '' };
   let key = '';
   try { key = resolveTemplateConfigValue(providerConfig.apiKey ?? '') ?? ''; } catch { /* Command credentials are resolved by the runtime only. */ }
@@ -945,7 +947,7 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
     developerRoleMode: readDeveloperRoleMode(providerConfig.compat),
     ...(providerConfig.modelOverrides ? { modelOverrides: publicOverrides(providerConfig.modelOverrides) } : {}),
     models: (providerConfig.models ?? []).filter(model => !model.type || model.type === "chat").map((model) => {
-      const catalog = readChatModelMetadata(resolveModelConnection(connection, model), model.id, key);
+      const catalog = readChatModelMetadata(resolveModelConnection(connection, model), model.id, key, readCatalog);
       const preference = preferences && Object.hasOwn(preferences, model.id) ? preferences[model.id] : undefined;
       const reasoningMode = preference?.reasoningMode ?? (model.reasoning === undefined ? 'auto' : model.reasoning ? 'supported' : 'unsupported');
       const visionMode = preference?.visionMode ?? (model.input === undefined ? 'auto' : model.input.includes('image') ? 'supported' : 'unsupported');

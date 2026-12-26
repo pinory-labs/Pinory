@@ -56,6 +56,8 @@ export class AppWorkspaceController {
   private catalogRetry?: ReturnType<typeof setTimeout>;
   private catalogRetries = 0;
   private catalogRequest = 0;
+  private catalogRevision?: string;
+  private observedCatalogRevision?: string;
   private catalogLoading?: { revision: number; promise: Promise<void>; controller: AbortController };
   private opening = new Map<string, Promise<boolean>>();
   private launchers = new Map<string, LauncherState>();
@@ -138,6 +140,7 @@ export class AppWorkspaceController {
     if (this.disposed || projectId === this.current.projectId) return;
     ++this.revision;
     this.catalogLoading?.controller.abort();
+    this.catalogRevision = this.observedCatalogRevision = undefined;
     clearTimeout(this.catalogRetry); this.catalogRetries = 0;
     this.viewOperation = undefined;
     for (const tab of this.current.appTabs) void this.closeApp(tab.definition.key, true);
@@ -212,6 +215,26 @@ export class AppWorkspaceController {
     const ordered = [...new Set([...this.current.appOrderKeys, ...keys])].map(item => visible.has(item) ? keys[next++]! : item);
     return this.changeLauncher({ type: "order", keys: ordered });
   };
+  observeCatalogRevision = (projectId: string, revision: string) => {
+    if (this.disposed || projectId !== this.current.projectId || revision === this.observedCatalogRevision) return;
+    this.observedCatalogRevision = revision;
+    void this.refreshApps(projectId, revision);
+  };
+  refreshApps = async (projectId: string, expectedRevision?: string): Promise<void> => {
+    if (this.disposed || projectId !== this.current.projectId) return;
+    if (!expectedRevision) {
+      // A caller without a committed revision cannot trust a previously issued read.
+      this.catalogLoading?.controller.abort();
+      this.catalogLoading = undefined;
+      return this.loadApps(projectId);
+    }
+    if (this.catalogRevision === expectedRevision) return;
+    const projectView = this.revision;
+    const pending = this.catalogLoading;
+    await this.loadApps(projectId);
+    if (pending?.revision === projectView && this.revision === projectView &&
+        this.catalogRevision !== expectedRevision && !this.current.appCatalogError) await this.loadApps(projectId);
+  };
   loadApps = (projectId = this.current.projectId): Promise<void> => {
     if (this.disposed || projectId !== this.current.projectId) return Promise.resolve();
     if (!projectId) { this.update({ apps: [] }); return Promise.resolve(); }
@@ -226,9 +249,10 @@ export class AppWorkspaceController {
       try {
         const response = await this.request(`/api/apps/catalog?projectId=${encodeURIComponent(projectId)}`,
           { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]) });
-        const data = await response.json() as { apps?: AppDefinition[]; launcher?: AppLauncherPreferences; launcherError?: string; error?: string };
+        const data = await response.json() as { apps?: AppDefinition[]; revision?: string; launcher?: AppLauncherPreferences; launcherError?: string; error?: string };
         if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
         if (!current()) return;
+        this.catalogRevision = data.revision;
         const previous = this.current.apps, apps = data.apps ?? [];
         this.update({ apps, appCatalogError: "", appTabs: this.current.appTabs.map(tab => {
           const app = apps.find(item => item.key === tab.definition.key);

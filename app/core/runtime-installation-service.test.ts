@@ -18,6 +18,13 @@ test("runtime catalog and missing status use the project's execution target with
   assert.ok(catalog.components.some((item: any) => item.id === "node" && item.supported));
   assert.ok(catalog.components.some((item: any) => item.id === "tools/rg" && item.supported));
   assert.ok(catalog.components.some((item: any) => item.id === "browsers/obscura" && item.supported));
+  const rust = catalog.components.find((item: any) => item.id === "rust");
+  assert.deepEqual(rust.buildTargets, ["wasm32-unknown-unknown"]);
+  assert.equal(rust.supported, process.platform === "linux");
+  const wasm = await manageRuntime({ projectDir: root }, { action: "status", component: "rust",
+    version: "=0.0.0", buildTarget: "wasm32-unknown-unknown" }) as any;
+  assert.equal(wasm.status, "missing");
+  assert.equal(wasm.buildTarget, "wasm32-unknown-unknown");
   const browser = await manageRuntime({ projectDir: root }, { action: "status", component: "browsers/obscura", version: "=0.0.0" }) as any;
   assert.equal(browser.target.platform, "linux");
   assert.equal(browser.status, "missing");
@@ -34,6 +41,10 @@ test("runtime install rejects read-only and delegated callers before creating jo
     () => manageRuntime({ projectDir: root }, { action: "catalog" })), /仅供项目 Agent/);
   await assert.rejects(manageRuntime({ projectDir: root }, { action: "install", component: "arbitrary" }),
     /not in the Pinory allowlist/);
+  await assert.rejects(manageRuntime({ projectDir: root }, { action: "install", component: "rust", buildTarget: "other" }),
+    /Unsupported build target/);
+  await assert.rejects(manageRuntime({ projectDir: root }, { action: "install", component: "node", buildTarget: "wasm32-unknown-unknown" }),
+    /Unsupported build target/);
 });
 
 test("an installation request returns a project-scoped job ID and status reports its terminal failure", async () => {

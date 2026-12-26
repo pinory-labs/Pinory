@@ -17,6 +17,7 @@ import { markScopedServiceRead } from "../core/security/scoped-service-read.ts";
 import { PlatformActivityError } from "../core/platform-activity.ts";
 import { BotServiceError } from "../core/bots/failure.ts";
 import { HttpError } from "./http.ts";
+import { FileWriteConflict, ServerFilePathError } from "../../resources/extension-runtime/server-files.ts";
 type Options = { request: IncomingMessage; response: ServerResponse; url: URL; findProject: (id: string) => {id: string; path: string} | undefined; readBody: (req: IncomingMessage) => Promise<Record<string, unknown>> };
 export async function handlePlatformApi(options: Options) {
   const {request, response, url} = options;
@@ -118,6 +119,8 @@ export async function handlePlatformApi(options: Options) {
     else throw new HttpError(400, "不支持的平台操作");
   } catch (error) {
     if (error instanceof HttpError && error.statusCode < 500) json(error.statusCode, { error: error.message });
+    else if (error instanceof FileWriteConflict) json(409, { error: error.message });
+    else if (error instanceof ServerFilePathError) json(400, { error: error.message });
     else if (error instanceof PlatformActivityError) json(error.statusCode, { error: error.message });
     else if (error instanceof BotServiceError && error.status < 500) json(error.status, { error: error.message });
     else if (error instanceof ExecutionPolicyError) json(400, { error: error.message });

@@ -1,5 +1,74 @@
 export const conversationBottomThreshold = 48;
 
+function isConversationAtTop(top: number) { return top <= 1; }
+
+export function reachedConversationTop(top: number, previousTop: number) {
+  return isConversationAtTop(top) && !isConversationAtTop(previousTop);
+}
+
+/** At the top, further upward gestures may not produce a scroll event. */
+export function listenForConversationTopIntent(viewport: HTMLElement, onTop: () => void) {
+  let lastTouchY: number | undefined;
+  function wheel(event: WheelEvent) {
+    if (!event.ctrlKey && event.deltaY < -Math.abs(event.deltaX) && isConversationAtTop(viewport.scrollTop)) onTop();
+  }
+  function touchStart(event: TouchEvent) {
+    lastTouchY = event.touches.length === 1 ? event.touches[0]?.clientY : undefined;
+  }
+  function touchMove(event: TouchEvent) {
+    const previousY = lastTouchY;
+    touchStart(event);
+    if (previousY !== undefined && lastTouchY !== undefined && lastTouchY > previousY && isConversationAtTop(viewport.scrollTop)) onTop();
+  }
+  viewport.addEventListener("wheel", wheel, { passive: true });
+  viewport.addEventListener("touchstart", touchStart, { passive: true });
+  viewport.addEventListener("touchmove", touchMove, { passive: true });
+  return () => {
+    viewport.removeEventListener("wheel", wheel);
+    viewport.removeEventListener("touchstart", touchStart);
+    viewport.removeEventListener("touchmove", touchMove);
+  };
+}
+
+/** Keep a visible transcript row fixed even when projection merges that row away. */
+export function captureConversationAnchor(viewport: HTMLElement, mode: "prepend" | "refresh" = "prepend"): () => void {
+  const top = viewport.getBoundingClientRect().top;
+  const bottom = top + viewport.clientHeight;
+  const rows = viewport.querySelectorAll<HTMLElement>("[data-message-id]:not(.assistant-process-hidden-message)");
+  let low = 0, high = rows.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (rows[middle]!.getBoundingClientRect().bottom <= top) low = middle + 1;
+    else high = middle;
+  }
+  const anchors: Array<{ row: HTMLElement; offset: number }> = [];
+  for (let index = low; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    const rect = row.getBoundingClientRect();
+    if (rect.height > 0 && rect.bottom > top) {
+      anchors.push({ row, offset: rect.top - top });
+      if (rect.top >= bottom) break;
+    }
+  }
+  const initialScrollTop = viewport.scrollTop;
+  const initialScrollHeight = viewport.scrollHeight;
+  return () => {
+    for (const anchor of anchors) {
+      const row = viewport.contains(anchor.row) ? anchor.row
+        : viewport.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(anchor.row.dataset.messageId!)}"]`);
+      if (!row) continue;
+      const rect = row.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      const delta = rect.top - viewport.getBoundingClientRect().top - anchor.offset;
+      if (Math.abs(delta) > 1) viewport.scrollTop += delta;
+      return;
+    }
+    if (mode !== "prepend") return;
+    const heightDelta = viewport.scrollHeight - initialScrollHeight;
+    if (Math.abs(heightDelta) > 1) viewport.scrollTop = initialScrollTop + heightDelta;
+  };
+}
+
 export type ConversationScrollMetrics = {
   scrollHeight: number;
   scrollTop: number;
@@ -18,7 +87,7 @@ export function isConversationNearBottom(
 }
 
 /** DOM and follow state are owned independently of the rendering framework. */
-export function createConversationScroll() {
+export function createConversationScroll(onTop?: () => void) {
   let following = true;
   let viewport: HTMLElement | null = null;
   const listeners = new Set<() => void>();
@@ -33,6 +102,7 @@ export function createConversationScroll() {
   let resizeObserver: ResizeObserver | null = null;
   let followFrame: number | null = null;
   let settleFrame: number | null = null;
+  let removeTopIntent: (() => void) | undefined;
 
   function metricsFor(element: HTMLElement): ConversationScrollMetrics {
     return {
@@ -122,19 +192,23 @@ export function createConversationScroll() {
     const element = viewport;
     if (!element) return;
     const top = element.scrollTop;
-    if (isConversationNearBottom(metricsFor(element))) {
+    const reachedTop = reachedConversationTop(top, lastScrollTop);
+    if (isConversationNearBottom(metricsFor(element)) && !(reachedTop && onTop)) {
       setFollowing(true);
     } else if (top < lastScrollTop - 1) {
       setFollowing(false);
       cancelSettling();
     }
     lastScrollTop = top;
+    if (reachedTop) onTop?.();
   }
 
   function attach(element: HTMLElement | null, contentElement: HTMLElement | null) {
     viewport?.removeEventListener("scroll", handleScroll);
+    removeTopIntent?.();
     viewport = element;
     element?.addEventListener("scroll", handleScroll, { passive: true });
+    removeTopIntent = element && onTop ? listenForConversationTopIntent(element, onTop) : undefined;
     resizeObserver?.disconnect();
     resizeObserver = null;
     if (!element) return;
@@ -151,9 +225,7 @@ export function createConversationScroll() {
   }
 
   function dispose() {
-    viewport?.removeEventListener("scroll", handleScroll);
-    viewport = null;
-    resizeObserver?.disconnect(); resizeObserver = null;
+    attach(null, null);
     if (followFrame !== null) window.cancelAnimationFrame(followFrame);
     followFrame = null;
     cancelSettling();

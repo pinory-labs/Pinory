@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { artifactSources, resetSourceRankings } from "./download-sources.mjs";
 import defaults from "./download-sources.json" with { type: "json" };
+import { responseByteLength } from "./transfer-size.ts";
 
 // Only verified runtime archives can use mirrors. Resolver metadata and
 // checksums continue to come from the original distribution authority.
@@ -25,8 +26,7 @@ export async function fetchRuntimeArchive(asset, archive, language, download, po
         throw new Error(`Runtime download failed: ${response.status}`);
       }
       const hash = createHash(asset.sha512 ? "sha512" : "sha256");
-      const length = Number(response.headers.get("content-length"));
-      const total = !response.headers.has("content-encoding") && Number.isSafeInteger(length) && length > 0 ? length : undefined;
+      const total = responseByteLength(response.headers);
       let received = 0;
       await pipeline(response.body, async function* (chunks) {
         for await (const chunk of chunks) {

@@ -4,7 +4,7 @@ import {workspaceChatVisible} from '../app/workspace-view';
 import {clsx as cx} from 'clsx';
 import {workspaceRef} from './workspace-bindings';
 import {ConversationMessages,ComposerDraftInput,VoiceControls,ComposerToolStrip} from './workspace-components';
-import {useMemo,type ReactNode} from 'react';
+import {useLayoutEffect,useMemo,type ReactNode} from 'react';
 import type {ConversationActions} from '../app/conversation-view';
 import {CollaborationActivityProvider} from './CollaborationActivityProvider';
 import {BrandMark,useBrandName} from './BrandMark';
@@ -20,6 +20,7 @@ export const WorkspaceChat=observer(function WorkspaceChat({v, covered = false, 
 }) {
 const text=useUiText();
 const {combined:brandName}=useBrandName();
+useLayoutEffect(() => { v.restoreHistoryAfterCommit(); });
 const messageActions = useMemo<ConversationActions>(() => ({
   onFile: v.openChatFile,
   onImage: block => v.openMessageImage(block, v.activeProjectId, v.activeProject.path),
@@ -140,7 +141,7 @@ rx="1.5" />
 <span >{text(v.isStoppingGeneration ? "stopping" : "stop")}
 </span>
 </button>) : (<button type="submit"
-disabled={v.isSubmittingPrompt || v.isUploadingAttachments}
+disabled={v.isSubmittingPrompt || v.isUploadingAttachments || v.modelLoadState === "loading"}
 className={cx("send-button")}>{text(v.isSubmittingPrompt ? "preparing" : "send")}
 </button>)}
 </div>;

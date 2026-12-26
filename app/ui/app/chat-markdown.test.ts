@@ -2,6 +2,24 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { renderChatMarkdown } from "./chat-markdown.ts";
 import { chatFileLink } from "../../shared/chat-file-link.ts";
+import { createSharedFileReference } from "../../../resources/extension-runtime/file-references.mjs";
+
+test("composer references keep the literal name and the original folder identity", () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const name = "\u6296\u97f3\u5f85\u53d1\u8d27 [2] #%20.xlsx";
+  const local = `Attachments/${name}`, shared = createSharedFileReference(id, local);
+  const source = `See these files\n@${local}\n@${shared}`;
+  const html = renderChatMarkdown(source, true);
+  assert.equal(html.match(/data-chat-file=/g)?.length, 2);
+  assert.ok(html.includes(`data-chat-file="@${local}"`));
+  assert.ok(html.includes(`data-chat-file="@${shared}"`));
+  for (const path of [local, shared]) {
+    const link = chatFileLink(`@${path}`, "/data/project", "project-isolated");
+    assert.equal(link.kind, "file");
+    assert.equal(link.path, path);
+  }
+  assert.doesNotMatch(renderChatMarkdown(`\`\`\`\n@${local}\n\`\`\``, true), /data-chat-file=/);
+});
 
 test("authored links, bare paths and inline paths share file actions; fenced examples and URLs do not", () => {
   const source = 'See dist/site.css, `E:\\sample\\index.html` and `https://example.com`.\n\n' +

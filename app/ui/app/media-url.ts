@@ -33,7 +33,9 @@ export function mediaProjectRelativePath(url: string, projectPath?: string): str
 }
 
 /** Use a server-inspected file reference or a validated project-relative path. */
-export function attachmentImageUrl(projectId: string, path: string, scope: "project" | "native" = "project"): string {
+export type AttachmentScope = "project" | "native" | "shared";
+
+export function attachmentImageUrl(projectId: string, path: string, scope: AttachmentScope = "project"): string {
   return "/api/attachments?operation=download&projectId=" + encodeURIComponent(projectId) + "&path=" + encodeURIComponent(path) + "&inline=1&scope=" + scope;
 }
 
@@ -47,6 +49,7 @@ export function attachmentFileReference(src: string, projectId: string) {
       path.split(/[\\/]/).includes("..") || /[\x00-\x1f]/.test(path)) return;
   const absolute = /^(?:[\\/]|[a-z]:)/i.test(path);
   const scope = params.get("scope") ?? (absolute ? "native" : "project");
+  if (/^pinory-share:\/\//i.test(path)) return scope === "shared" ? { path, scope } as const : undefined;
   if (scope === "project" && !absolute) return { path, scope } as const;
   if (scope === "native" && absolute) return { path, scope } as const;
 }

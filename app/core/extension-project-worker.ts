@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { appDir, buildDir } from "./paths.ts";
+import { appDir, buildDir, runningCompiledServer } from "./paths.ts";
 import { pathKey } from "./path-utils.ts";
 import { WorkerRpc, type RpcHandler } from "./security/worker-rpc.ts";
 import { terminateExtensionChildTree, type ExtensionChildEvent } from "./security/extension-child-processes.ts";
@@ -25,7 +25,7 @@ class ProjectProcess {
   constructor(key: string, cwd: string) {
     this.key = key;
     const source = join(appDir, "core/extension-project-worker-entry.ts");
-    const entry = existsSync(source) ? source : join(buildDir, "server/project-extension-worker.js");
+    const entry = !runningCompiledServer && existsSync(source) ? source : join(buildDir, "server/project-extension-worker.js");
     this.child = spawn(process.execPath, ["--experimental-strip-types", entry], {
       cwd, env: { ...process.env, PINORY_RUNNER_MANAGED: "1" }, windowsHide: true,
       detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"]

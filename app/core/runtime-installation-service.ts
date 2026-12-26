@@ -3,7 +3,8 @@ import { resolve } from "node:path";
 import { resolveRuntimeLayout } from "../../resources/extension-runtime/runtime-environment.mjs";
 import { executeProcess, fetchRuntimeDistribution, runtimeProxyEnvironment } from "../../resources/extension-runtime/runtime-manager.mjs";
 import { installRuntimeComponent, installedRuntimeComponent, resolveRuntimeComponentVersion,
-  runtimeComponent, runtimeComponents, runtimeComponentSupports } from "../../resources/extension-runtime/runtime-catalog.mjs";
+  runtimeComponent, runtimeComponentBuildTarget, runtimeComponentCanInstall, runtimeComponents,
+  runtimeComponentSupports } from "../../resources/extension-runtime/runtime-catalog.mjs";
 import { projectRoot, runtimeDir } from "./paths.ts";
 import { sourceSettings } from "./platform/download-sources.ts";
 import { readProjectRuntimeSettings } from "./project-settings.ts";
@@ -13,11 +14,11 @@ import { getSecurityRuntime } from "./security/runtime.ts";
 import { sandboxLayout } from "./security/runner.ts";
 
 type RuntimeAction = "catalog" | "status" | "install";
-export type RuntimeManagementRequest = { action: RuntimeAction; component?: string; version?: string; jobId?: string };
+export type RuntimeManagementRequest = { action: RuntimeAction; component?: string; version?: string; buildTarget?: string; jobId?: string };
 type RuntimeTarget = { platform: string; arch: string; backend: string };
 type JobStatus = "authorizing" | "resolving" | "installing" | "ready" | "failed";
 type RuntimeInstallJob = {
-  id: string; projectDir: string; component: string; requirement: string; target: RuntimeTarget;
+  id: string; projectDir: string; component: string; requirement: string; target: RuntimeTarget; buildTarget?: string;
   status: JobStatus; createdAt: number; updatedAt: number; version?: string; error?: string;
   progress?: { received: number; total?: number };
 };
@@ -51,7 +52,8 @@ function runtimeCatalog(projectDir: string) {
   const target = resolveRuntimeTarget(projectDir);
   return { target: { platform: target.platform, arch: target.arch }, components: runtimeComponents.map(component => ({
     id: component.id, name: component.description, category: component.category,
-    supported: runtimeComponentSupports(component.id, target.platform, target.arch),
+    supported: runtimeComponentCanInstall(component.id, target.platform, target.arch),
+    ...(component.buildTargets ? { buildTargets: component.buildTargets } : {}),
   })) };
 }
 
@@ -61,25 +63,29 @@ function runtimeStatus(projectDir: string, request: RuntimeManagementRequest) {
     if (!job || resolve(job.projectDir) !== resolve(projectDir)) throw new Error("Runtime installation job not found");
     return snapshotJob(job);
   }
-  const { component, target, requirement } = parseRequest(projectDir, request);
-  const installed = installedRuntimeComponent(component, runtimeDir, target.platform, target.arch, requirement);
-  const job = latestJob(projectDir, component, requirement, target);
+  const { component, target, requirement, buildTarget } = parseRequest(projectDir, request);
+  const installed = installedRuntimeComponent(component, runtimeDir, target.platform, target.arch, requirement, buildTarget);
+  const job = latestJob(projectDir, component, requirement, target, buildTarget);
   return { component, requirement, target: { platform: target.platform, arch: target.arch },
+    ...(buildTarget ? { buildTarget } : {}),
     status: installed ? "ready" : job && job.status !== "ready" ? job.status : "missing", ...(installed ? { version: installed.version } : {}),
     ...(job ? { job: snapshotJob(job) } : {}) };
 }
 
 function requestRuntimeInstall(caller: Caller, request: RuntimeManagementRequest,
   parent: ReturnType<typeof currentSecurityContext>) {
-  const { component, target, requirement } = parseRequest(caller.projectDir, request);
-  const installed = installedRuntimeComponent(component, runtimeDir, target.platform, target.arch, requirement);
-  if (installed) return { component, requirement, version: installed.version, target: { platform: target.platform, arch: target.arch }, status: "ready" };
+  const { component, target, requirement, buildTarget } = parseRequest(caller.projectDir, request);
+  const installed = installedRuntimeComponent(component, runtimeDir, target.platform, target.arch, requirement, buildTarget);
+  if (installed) return { component, requirement, version: installed.version, target: { platform: target.platform, arch: target.arch },
+    ...(buildTarget ? { buildTarget } : {}), status: "ready" };
+  if (!runtimeComponentCanInstall(component, target.platform, target.arch))
+    throw new Error(`Runtime component ${component} requires a Pinory host running ${target.platform}-${target.arch} for installation`);
   pruneJobs();
-  const key = jobKey(caller.projectDir, component, requirement, target);
+  const key = jobKey(caller.projectDir, component, requirement, target, buildTarget);
   const activeId = registry.active.get(key);
   const active = activeId ? registry.jobs.get(activeId) : undefined;
   if (active && !isTerminal(active.status)) return { ...snapshotJob(active), reused: true };
-  const job: RuntimeInstallJob = { id: randomUUID(), projectDir: caller.projectDir, component, requirement, target,
+  const job: RuntimeInstallJob = { id: randomUUID(), projectDir: caller.projectDir, component, requirement, target, buildTarget,
     status: "authorizing", createdAt: Date.now(), updatedAt: Date.now() };
   registry.jobs.set(job.id, job);
   registry.active.set(key, job.id);
@@ -105,18 +111,19 @@ async function runInstallJob(job: RuntimeInstallJob, key: string) {
   const download = createWhitelistedDownload([...component.origins, ...mirrors]);
   await authorizeRuntimeCatalogDownload(job.projectDir, job.component);
   job.status = "resolving"; job.updatedAt = Date.now();
-  job.version = await resolveRuntimeComponentVersion({ id: job.component, requirement: job.requirement,
+  const existingToolchain = job.buildTarget && installedRuntimeComponent(job.component, runtimeDir, job.target.platform, job.target.arch, job.requirement);
+  job.version = existingToolchain ? existingToolchain.version : await resolveRuntimeComponentVersion({ id: job.component, requirement: job.requirement,
     platform: job.target.platform, arch: job.target.arch, download });
-  if (installedRuntimeComponent(job.component, runtimeDir, job.target.platform, job.target.arch, `=${job.version}`)) {
+  if (installedRuntimeComponent(job.component, runtimeDir, job.target.platform, job.target.arch, `=${job.version}`, job.buildTarget)) {
     finishReady(job, key);
     return;
   }
   await authorizeRuntimeCatalogInstallation(job.projectDir, job.component, job.version, job.target.platform, job.target.arch);
   job.status = "installing"; job.updatedAt = Date.now();
-  await installRuntimeComponent({ id: job.component, version: job.version, platform: job.target.platform, arch: job.target.arch,
+  await installRuntimeComponent({ id: job.component, version: job.version, platform: job.target.platform, arch: job.target.arch, buildTarget: job.buildTarget,
     layout: resolveRuntimeLayout(projectRoot, process.env), env: process.env, run: executeProcess, download, policy,
     onProgress: progress => { job.progress = progress; job.updatedAt = Date.now(); } });
-  const installed = installedRuntimeComponent(job.component, runtimeDir, job.target.platform, job.target.arch, `=${job.version}`);
+  const installed = installedRuntimeComponent(job.component, runtimeDir, job.target.platform, job.target.arch, `=${job.version}`, job.buildTarget);
   if (!installed) throw new Error("Runtime installation did not publish a verified ready manifest");
   finishReady(job, key);
 }
@@ -145,7 +152,7 @@ function parseRequest(projectDir: string, request: RuntimeManagementRequest) {
   const requirement = request.version ?? "*";
   if (typeof requirement !== "string" || !requirement.trim() || requirement.length > 64)
     throw new Error("Runtime version requirement must be a short version or compatible range");
-  return { component: component.id, target, requirement };
+  return { component: component.id, target, requirement, buildTarget: runtimeComponentBuildTarget(component.id, request.buildTarget) };
 }
 
 function resolveRuntimeTarget(projectDir: string): RuntimeTarget {
@@ -181,14 +188,14 @@ export function createWhitelistedDownload(origins: readonly string[],
   };
 }
 
-function latestJob(projectDir: string, component: string, requirement: string, target: RuntimeTarget) {
+function latestJob(projectDir: string, component: string, requirement: string, target: RuntimeTarget, buildTarget?: string) {
   return [...registry.jobs.values()].filter(job => resolve(job.projectDir) === resolve(projectDir) && job.component === component
-    && job.requirement === requirement && job.target.platform === target.platform && job.target.arch === target.arch)
+    && job.requirement === requirement && job.target.platform === target.platform && job.target.arch === target.arch && job.buildTarget === buildTarget)
     .sort((left, right) => right.createdAt - left.createdAt)[0];
 }
 
-function jobKey(projectDir: string, component: string, requirement: string, target: RuntimeTarget) {
-  return JSON.stringify([resolve(projectDir), component, requirement, target.platform, target.arch]);
+function jobKey(projectDir: string, component: string, requirement: string, target: RuntimeTarget, buildTarget?: string) {
+  return JSON.stringify([resolve(projectDir), component, requirement, target.platform, target.arch, buildTarget]);
 }
 
 function pruneJobs() {
@@ -203,6 +210,6 @@ function isTerminal(status: JobStatus) {
 function snapshotJob(job: RuntimeInstallJob) {
   return { id: job.id, component: job.component, requirement: job.requirement, target: { platform: job.target.platform, arch: job.target.arch },
     status: job.status, createdAt: job.createdAt, updatedAt: job.updatedAt,
-    ...(job.version ? { version: job.version } : {}), ...(job.error ? { error: job.error } : {}),
+    ...(job.buildTarget ? { buildTarget: job.buildTarget } : {}), ...(job.version ? { version: job.version } : {}), ...(job.error ? { error: job.error } : {}),
     ...(job.progress ? { progress: { ...job.progress } } : {}) };
 }

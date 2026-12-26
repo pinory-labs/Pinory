@@ -6,9 +6,9 @@ import { observeLayout } from "./observe-layout.ts";
 const hoverPreviewDelay = 150, swipePreviewInterval = 160, swipeStep = 72;
 
 export type AgentNavigationEntry = { key: string; name: string; description: string; bot?: { kind: "external" | "own" } };
-export function AgentNavigation({ projectId, loading, entries, activeKey, mobile, showProjects, projectName, openMenu, onOpenMenu, onSelect, text }: {
+export function AgentNavigation({ projectId, loading, entries, activeKey, mobile, showProjects, showAgentMenu = true, projectName, openMenu, onOpenMenu, onSelect, text }: {
   projectId: string; loading: boolean; mobile: boolean; showProjects: boolean; projectName: string;
-  openMenu?: "agents" | "projects"; onOpenMenu: (menu: "agents" | "projects") => void;
+  showAgentMenu?: boolean; openMenu?: "agents" | "projects"; onOpenMenu: (menu: "agents" | "projects") => void;
   entries: readonly AgentNavigationEntry[]; activeKey: string;
   onSelect: (key: string) => void | Promise<void>;
   text: (key: "agentsAndProjects" | "switchAgent" | "switchNamedAgent" | "externalBot" | "ownedBot" |
@@ -132,8 +132,8 @@ export function AgentNavigation({ projectId, loading, entries, activeKey, mobile
         {!entries.length && <span className="agent-navigation-empty">{loading ? text("agentsLoading") : "Agent"}</span>}
       </div>
       <div className="agent-navigation-actions">
-        <button type="button" className="agent-navigation-action" aria-label={text("agentMenu")} title={text("agentMenu")}
-          aria-expanded={openMenu === "agents"} onClick={() => onOpenMenu("agents")}><UsersRound size={16} /></button>
+        {showAgentMenu && <button type="button" className="agent-navigation-action" aria-label={text("agentMenu")} title={text("agentMenu")}
+          aria-expanded={openMenu === "agents"} onClick={() => onOpenMenu("agents")}><UsersRound size={16} /></button>}
         {showProjects && <button type="button" className="agent-navigation-action" aria-label={text("projectMenu")} title={text("projectMenuPrefix") + projectName}
           aria-expanded={openMenu === "projects"} onClick={() => onOpenMenu("projects")}><PanelsTopLeft size={16} /></button>}
       </div>

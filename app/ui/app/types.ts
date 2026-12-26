@@ -332,14 +332,6 @@ export type ConfigSummary = {
   hasModels: boolean;
 };
 
-export type PromptFile = {
-  label: string;
-  path: string;
-  scope: "builtin" | "global" | "project";
-  exists: boolean;
-  content: string;
-};
-
 export type Model = {
   id: string;
   label: string;
@@ -696,7 +688,8 @@ export type BootstrapData = {
   projects: Project[];
   projectId: string;
   sessions: Session[];
-  files: ProjectFile[];
+  presentation?: import("../../shared/workspace-presentation.ts").WorkspaceBoot | null;
+  interfacePreference?: import("../../shared/interface-locales.ts").InterfacePreferenceState;
   messages: ChatMessage[];
   messagePage: MessagePage;
 };

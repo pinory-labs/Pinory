@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { requestedAgentTools } from "./agent-tool-policy.ts";
-import { ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
+import { loadPiCodingAgent, loadRpcManager, loadSessionReader } from "./runtime-loader.ts";
+import { loadPiSessionStore } from "./pi-session-store.ts";
 import { agentDir } from "./paths.ts";
 import { modelRuntimeOptions } from "./model-config.ts";
-import { configureProjectChatModels } from "./project-chat-models.ts";
 import { pathKey } from "./path-utils.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import type { AgentRequestOptions, AgentSessionTarget, AgentWork } from "../../resources/extension-runtime/agent-contract.ts";
@@ -26,6 +26,10 @@ export async function generateExtensionText(projectDir: string, options: Extensi
   options.signal?.throwIfAborted();
   if (typeof options.prompt !== "string" || !options.prompt.trim() || options.prompt.length > 100_000) throw new Error("Invalid inference prompt");
   if (Boolean(options.provider) !== Boolean(options.modelId)) throw new Error("provider and modelId must be selected together");
+  const [{ ModelRuntime }, { configureProjectChatModels }] = await Promise.all([
+    loadPiCodingAgent(), import("./project-chat-models.ts"),
+  ]);
+  options.signal?.throwIfAborted();
   const runtime = await ModelRuntime.create(modelRuntimeOptions(projectDir));
   const { models, defaultModel } = await configureProjectChatModels(runtime, projectDir);
   const model = options.provider && options.modelId
@@ -182,8 +186,7 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
     work.controller.signal.throwIfAborted();
     const { agentWorkLimits } = await import("./agent-work-limits.ts");
     await agentWorkLimits.run(projectDir, work.controller.signal, async () => {
-    const { startRpcSession, getRpcSession } = await import("./rpc-manager.ts");
-    const { resolveSessionPath } = await import("./session-reader.ts");
+    const [{ startRpcSession, getRpcSession }, { resolveSessionPath }] = await Promise.all([loadRpcManager(), loadSessionReader()]);
     const sessionKey = `${pathKey(projectDir)}\0${agentId}\0${requested}`;
     if (activeSessions.has(sessionKey)) throw new Error("该会话已有 App 工作正在执行");
     activeSessions.add(sessionKey);
@@ -195,7 +198,7 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       const live = temporary ? undefined : getRpcSession(requested), file = temporary ? null : await resolveSessionPath(requested, projectDir);
       if (origin.binding && !file && !live?.isAlive() && appAgentSessionInitialized(origin.binding)) throw new Error("应用会话已删除，请使用新的业务会话标识");
       if (!file && !live?.isAlive() && !origin.createSession) throw new Error("目标会话不存在");
-      if ((file && pathKey(SessionManager.open(file).getCwd()) !== pathKey(projectDir)) ||
+      if ((file && pathKey((await loadPiSessionStore()).SessionManager.open(file).getCwd()) !== pathKey(projectDir)) ||
           (live?.isAlive() && pathKey(live.inner.sessionManager.getCwd()) !== pathKey(projectDir))) throw new Error("目标会话属于其它项目");
       work.controller.signal.throwIfAborted();
       const started = await startRpcSession(requested, file ?? "", projectDir, temporary && origin.tools === false ? [] : undefined, { newSessionId: requested, temporary, agentId });

@@ -22,9 +22,10 @@
       activated = e;
       setTimeout(() => { if (activated === e) activated = undefined; }, 0);
     };
-    for (const type of ["click", "keydown", "pointerup", "pointerover", "change", "input"]) addEventListener(type, activate, true);
+    for (const type of ["click", "keydown", "pointerup", "pointerover", "change", "input", "drop"]) addEventListener(type, activate, true);
     const invoke = (command, id = "", options) => {
-      if (!activated || (activated.type === "input" || activated.type === "pointerover") && command !== "sessions.browse") return false;
+      if (!activated || (activated.type === "input" || activated.type === "pointerover") && command !== "sessions.browse" ||
+          activated.type === "drop" && command !== "app.move") return false;
       activated = undefined;
       send({ type: "invoke", command, id, options });
       return true;
@@ -158,6 +159,16 @@
       settings: {
         pages: () => snapshot.settingsNavigation.pages, status: () => snapshot.settingsNavigation,
         open: page => invoke("settings", page ?? "account"), close: () => invoke("close", "settings"),
+      },
+      directory: {
+        state: () => snapshot.directoryControls,
+        append: () => invoke("sessions.append"),
+        menu: section => invoke("directory.menu", section),
+        dismiss: () => send({type:"release", domain:"directory-menu"}),
+        selectAgent: id => invoke("directory.agent", id),
+        editSession: (id, action) => invoke("directory.session.edit", id, { action }),
+        pinSession: (id, pinned) => invoke("directory.session.pin", id, { pinned }),
+        collapseSession: id => invoke("directory.session.collapse", id),
       },
       state: { get: key => snapshot.state[key], set: (key, value) => send({ type: "state", key, value }) },
       ready() { layout(); send({ type: "ready" }); },

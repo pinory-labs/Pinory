@@ -1,0 +1,41 @@
+.theme-directory { height: 100%; }
+.theme-directory > .sidebar {
+  height: 100%;
+  font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+.theme-directory[data-standalone=true] > .sidebar { padding-bottom: 4px; }
+.theme-directory[data-compact=true] .session-item { height: 42px; }
+
+.theme-directory .sidebar :is(.agent-navigation, .sessions-section, .apps-section) {
+  --ui-sidebar-surface: inherit;
+  --ui-sidebar-text: inherit;
+  --ui-sidebar-text-muted: inherit;
+  --ui-sidebar-hover: inherit;
+  --ui-sidebar-active: inherit;
+  --ui-sidebar-active-text: inherit;
+  color: var(--ui-sidebar-text);
+}
+.theme-directory .sidebar .agent-circle-copy > span { color: var(--ui-sidebar-text-muted); }
+.theme-directory .sidebar .session-icon-action { border-left: 1px solid var(--ui-border); border-radius: 0; line-height: 1; }
+.theme-directory .sidebar .session-icon-action svg { stroke-linecap: round; stroke-linejoin: round; }
+.theme-directory .sidebar .sessions-list { scrollbar-width: thin; scrollbar-color: #c4ccd8 transparent; }
+:root[data-theme] .theme-directory .sidebar .sessions-list {
+  scrollbar-color: light-dark(#c4ccd8, #3a4658) transparent;
+}
+
+.theme-directory .sidebar :is(.brand-button, .session-item strong, .sidebar-footer > button, .settings-nav > summary) {
+  color: var(--ui-sidebar-text);
+}
+.theme-directory .sidebar .session-item span { color: var(--ui-sidebar-text-muted); }
+.theme-directory .sidebar .session-item.active { color: var(--ui-sidebar-active-text); }
+.theme-directory .sidebar :is(.new-button, .refresh-button, .sidebar-close-button) {
+  color: var(--ui-text);
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+}
+.theme-directory .sidebar :is(.new-button, .refresh-button, .sidebar-close-button, .sidebar-footer > button):hover {
+  color: var(--ui-sidebar-text);
+  background: var(--ui-sidebar-hover);
+}

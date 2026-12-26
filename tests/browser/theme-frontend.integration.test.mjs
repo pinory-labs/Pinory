@@ -130,7 +130,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
       await web.listen();
     }
     const viewport={width:1366,height:880};
-    const launch=async (viewport,mobile=false,standalone=false,projectId="theme-test")=>{
+    const launch=async (viewport,mobile=false,standalone=false,projectId="theme-test",prepare)=>{
     const preference=await api(backend+"/api/interface-preference",{
       method:"PUT",headers:{"content-type":"application/json"},
       body:JSON.stringify({preference:"zh-CN",scope:"global"}),
@@ -146,7 +146,8 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     page.on("pageerror",error=>errors.push(error.message));
     page.on("console",message=>{ if(["error","warning"].includes(message.type())) t.diagnostic(message.text().slice(0,300)); });
     page.setDefaultTimeout(15000);
-    if(!mobile)await page.route("**/api/bootstrap*",route=>route.fulfill({status:503,json:{error:"Unavailable"}}),{times:1});
+    if(prepare) await prepare(page);
+    else if(!mobile)await page.route("**/api/bootstrap*",route=>route.fulfill({status:503,json:{error:"Unavailable"}}),{times:1});
     await page.goto(`http://127.0.0.1:${web.httpServer.address().port}/?projectId=${projectId}`,{waitUntil:"commit"});
     return page.frameLocator("iframe.workspace-frontend").frameLocator("iframe");
     };
@@ -156,6 +157,86 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     };
     const landscape=()=>rotatePhone({width:844,height:390},
       "--ui-safe-top:0px; --ui-safe-left:47px; --ui-safe-right:47px; --ui-safe-bottom:21px;");
+    const standardScript = /\/(?:resources\/themes\/standard\/main|assets\/main-[\w-]+)\.js(?:\?|$)/;
+    await t.test("the open sidebar refreshes after external App installation and removal", async () => {
+      const id = "sidebar-refresh", label = "Sidebar Refresh Fixture";
+      const sourcePath = join(project, id);
+      mkdirSync(sourcePath);
+      writeFileSync(join(sourcePath, "app.json"), JSON.stringify({ id, name: label, version: "1.0.0", dataScopes: ["project"],
+        apps: [{ id: "main", label, connection: "page", instanceScope: "project", entry: "index.html", iconAsset: "icon.svg", dataScopes: ["project"] }] }));
+      writeFileSync(join(sourcePath, "index.html"), "<!doctype html><title>Sidebar test</title>");
+      writeFileSync(join(sourcePath, "icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>');
+      const mutation = { projectId: "theme-test", kind: "app", scope: "project" };
+      const post = async (path, extra) => {
+        const response = await api(backend + path, { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...mutation, ...extra }) });
+        const data = await response.json();
+        assert.equal(response.status, 200, JSON.stringify(data));
+        return data;
+      };
+      try {
+        const requests = [];
+        const theme = await launch(viewport, false, false, "theme-test", async tab => {
+          tab.on("request", request => requests.push(request));
+        });
+        const launcher = theme.getByRole("region", { name: "常用应用" });
+        await launcher.getByRole("button", { name: "全部", exact: true }).click();
+        const button = launcher.getByRole("button", { name: `打开 ${label}`, exact: true });
+        assert.equal(await button.count(), 0);
+        const entry = requests.findIndex(request => request.resourceType() === "fetch" && standardScript.test(request.url()));
+        const catalog = requests.findIndex(request => new URL(request.url()).pathname === "/api/apps/catalog");
+        assert.ok(entry >= 0 && catalog > entry, "the theme entry should be requested before the project App catalog");
+
+        await post("/api/resources/import/apply", { sourcePath });
+        await button.waitFor();
+        const { plan } = await post("/api/resources/uninstall-plan", { packageId: id });
+        await post("/api/resources/uninstall", { packageId: id, resourceId: plan.resourceId });
+        await button.waitFor({ state: "detached" });
+        assert.equal(requests.filter(request => new URL(request.url()).pathname === "/api/bootstrap").length, 1);
+      } finally { await browser?.close(); }
+    });
+    await t.test("a reload keeps the startup screen until the theme layout is placed", async () => {
+      const held = Promise.withResolvers(), resume = Promise.withResolvers();
+      try {
+        const theme = await launch(viewport, false, false, "theme-test", async () => {});
+        await theme.locator(".theme-directory").waitFor();
+        await page.route(standardScript, async route => {
+          if (route.request().resourceType() !== "fetch") return route.continue();
+          held.resolve();
+          await resume.promise;
+          await route.continue();
+        });
+        await page.reload({ waitUntil: "commit" });
+        const cover = page.locator(".workspace-startup-cover");
+        await cover.getByRole("status").waitFor();
+        await held.promise;
+        await cover.getByText("正在加载工作区…").waitFor();
+        resume.resolve();
+        await cover.waitFor({ state: "detached" });
+        assert.ok(await page.locator('[data-surface="conversation"][data-placed]').isVisible(),
+          "the chat surface must be placed when the startup screen is removed");
+      } finally { resume.resolve(); await browser?.close(); }
+    });
+    await t.test("a failed signed-in entry download can be retried without resetting theme settings", async () => {
+      const entry = /\/(?:app\/ui\/react\/WorkspaceHost\.tsx|assets\/WorkspaceHost-[\w-]+\.js)(?:\?|$)/;
+      const actions = [];
+      try {
+        await launch(viewport, false, false, "theme-test", async tab => {
+          tab.on("request", request => {
+            if (new URL(request.url()).pathname === "/api/workspace-presentation" && request.method() === "POST")
+              actions.push(request.postDataJSON().action);
+          });
+          await tab.route(entry, route => route.abort(), { times: 1 });
+        });
+        const address = page.url();
+        const failure = page.locator(".boot-screen");
+        await failure.getByRole("alert").waitFor();
+        await failure.getByRole("button").click();
+        await page.locator('[data-surface="conversation"][data-placed]').waitFor();
+        assert.equal(page.url(), address);
+        assert.ok(!actions.includes("reset") && !actions.includes("reject"));
+      } finally { await browser?.close(); }
+    });
     await t.test("installed phone Web App has flush safe areas and working drawers", async () => {
       const phone=await launch({width:390,height:844},true,true);
       try {
@@ -191,7 +272,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
         await shot("phone-web-app");
         const editor=composer.locator("textarea");
         await editor.fill("Keep this draft");
-        const drawer=page.locator('[data-surface="directory"][data-placed]');
+        const drawer=phone.locator('.theme-directory');
         await phone.locator("#directory").tap();
         await drawer.waitFor();
         assert.equal((await drawer.boundingBox()).x,0);
@@ -201,6 +282,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
         await shot("phone-web-app-left");
         await page.locator('[data-placed-view="directory-backdrop"]').tap({position:{x:373,y:100}});
         await drawer.waitFor({state:"hidden"});
+        await page.locator('[data-placed-view="directory-backdrop"]').waitFor({state:"hidden"});
         const toggle=phone.locator("#toolbar-inspector");
         const inspector=page.locator('[data-surface="inspector"][data-placed]');
         assert.ok(await toggle.evaluate(node=>node===node.parentElement.lastElementChild));
@@ -245,7 +327,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
         await phone.locator("#directory").waitFor();
         assert.equal(await phone.locator("#toolbar-inspector").count(),0);
         await phone.locator("#directory").tap();
-        const sidebar=page.locator('[data-surface="directory"][data-placed]');
+        const sidebar=phone.locator('.theme-directory');
         await sidebar.locator(".settings-nav summary").tap();
         await sidebar.getByRole("button",{name:"主题",exact:true}).tap();
         const desktop=page.locator(".workspace-theme-library-item").filter({hasText:"元栖桌面"});
@@ -275,7 +357,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
           await page.reload();
           await page.locator('[data-workspace-preset="desktop"]').waitFor();
           await phone.locator(".mobile .workbench-toolbar #settings").waitFor();
-          assert.equal(await phone.locator("#directory").innerText(),"会话列表");
+          await phone.locator("#directory").filter({hasText:"会话列表"}).waitFor();
           assert.equal(await phone.locator("#apps,#conversation,#close").count(),0);
           await page.addStyleTag({content:":root { --ui-safe-top:47px; --ui-safe-bottom:34px; }"});
           const toolbar=phone.locator(".workbench-toolbar");
@@ -296,6 +378,8 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     await t.test("narrow settings use the navigation label without repeating it in the form", async () => {
       const phone=await launch({width:390,height:844},true);
       try {
+        await page.locator('[data-surface="conversation"][data-placed]').waitFor();
+        await page.waitForFunction(()=>document.documentElement.lang==="zh-CN");
         await phone.locator("button#settings").tap();
         const settingsNav=phone.getByRole("navigation",{name:"设置页面导航"});
         const panel=page.locator('[data-placed-view="settings-content"]');
@@ -328,11 +412,159 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
         provider:"fixture",model:"fixture",stopReason:"stop",timestamp:Date.now(),
         usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}});
     }
+    const switchPhoneConversation=async (phone,title)=>{
+      const directory=phone.locator('.theme-directory');
+      const row=directory.locator(".session-main").filter({hasText:title});
+      const history=page.locator('[data-surface="conversation"][data-placed]');
+      let resume;
+      const gate=new Promise(resolve=>{resume=resolve;});
+      const pending=/\/api\/sessions\/[^/?]+\?.*\bview=chat\b/;
+      const holdHistory=async route=>{await gate;await route.continue().catch(()=>{});};
+      await directory.waitFor({state:"hidden"});
+      await page.locator('[data-placed-view="directory-backdrop"]').waitFor({state:"hidden"});
+      await phone.locator('#directory[aria-expanded="false"]').tap();
+      await row.waitFor();
+      assert.equal(await row.getAttribute("aria-current"),null,"choose a different conversation");
+      const {width,height}=await row.boundingBox();
+      await page.route(pending,holdHistory);
+      try {
+        await Promise.all([page.waitForRequest(pending,{timeout:4000}),
+          row.tap({position:{x:width-12,y:height/2}})]);
+        await directory.waitFor({state:"hidden"});
+        await history.waitFor({timeout:3000});
+      } finally {
+        resume();
+        await page.unroute(pending,holdHistory);
+      }
+      await history.getByText(title,{exact:true}).waitFor();
+    };
+    await t.test("entry does not wait for language or history and reconnects without replacing the workspace", async () => {
+      const requests=[];
+      let unblock;
+      const gate=new Promise(resolve=>{unblock=resolve;});
+      const waitFor=async (route)=>{await gate;await route.continue().catch(()=>{});};
+      try {
+        const workbench=await launch(viewport,false,false,"theme-test",async page=>{
+          page.on("request",request=>{
+            const path=new URL(request.url()).pathname;
+            if(path.startsWith("/api/")) requests.push({path,method:request.method(),body:request.postData()});
+          });
+          await page.route("**/api/workspace/interface-locales?*",waitFor);
+          await page.route(/\/api\/sessions\/[^/?]+\?.*\bview=chat\b/,waitFor);
+          await page.route(/\/api\/models\?/,waitFor);
+          await page.route("**/api/auth/status",route=>route.fulfill({status:503}));
+          await page.unroute("**/api/auth/status");
+          await page.route("**/api/agent/*/events?*",route=>route.fulfill({status:503}));
+        });
+        const editor=page.locator(".composer-shell textarea").first();
+        await editor.waitFor({timeout:35000});
+        await page.getByText("Loading models…",{exact:true}).first().waitFor();
+        assert.equal(await page.locator("html").getAttribute("lang"),"en");
+        assert.equal(requests.filter(entry=>entry.path==="/api/bootstrap").length,1);
+        assert.ok(!requests.some(entry=>entry.path==="/api/workspace-presentation" && entry.body?.includes('"action":"boot"')));
+        assert.ok(!requests.some(entry=>entry.path==="/api/prompt-files" || entry.path==="/api/project-files" ||
+          entry.method==="POST" && /^\/api\/agent\/[^/]+$/.test(entry.path)));
+        const notice=page.locator(".workspace-connection-notice");
+        await notice.filter({hasText:"Chat updates paused. Reconnecting"}).waitFor();
+        await page.route("**/api/auth/status",route=>route.fulfill({status:503}));
+        await editor.fill("Keep this draft");
+        await page.evaluate(()=>{window.dispatchEvent(new Event("offline"));window.dispatchEvent(new Event("focus"));});
+        await notice.filter({hasText:"Connection to Pinory lost. Reconnecting"}).waitFor();
+        assert.equal(await editor.inputValue(),"Keep this draft");
+        await page.unroute("**/api/auth/status");
+        await page.unroute("**/api/agent/*/events?*");
+        unblock();
+        await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+        await notice.waitFor({state:"hidden"});
+        await page.waitForFunction(()=>document.documentElement.lang==="zh-CN");
+        assert.equal(await editor.inputValue(),"Keep this draft");
+        assert.equal(requests.filter(entry=>entry.path==="/api/bootstrap").length,1);
+        const launcher=workbench.getByRole("region",{name:"常用应用"});
+        const game=launcher.getByRole("button",{name:"打开 星环弹球",exact:true});
+        if(!await game.isVisible()) await launcher.getByRole("button",{name:"全部",exact:true}).click();
+        await game.click();
+        const app=page.locator('iframe[title="星环弹球"]');
+        await app.waitFor();
+        await app.evaluate(frame=>{frame.dataset.connectionTest="retained";});
+        await page.evaluate(()=>window.dispatchEvent(new Event("offline")));
+        await notice.waitFor();
+        assert.equal(await app.getAttribute("data-connection-test"),"retained");
+        await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+        await notice.waitFor({state:"hidden"});
+        assert.equal(await app.getAttribute("data-connection-test"),"retained");
+      } finally { unblock(); await browser?.close(); }
+    });
+    await t.test("the workbench keeps its columns and draft while a failed theme reconnects", async () => {
+      let unavailable=true, attempts=0;
+      let startupAsset, releaseAsset;
+      const assetGate=new Promise(resolve=>{releaseAsset=resolve;});
+      const script=standardScript;
+      try {
+        await launch(viewport,false,false,"theme-test",async page=>{
+          await page.clock.install();
+          await page.addInitScript(()=>{
+            window.themeTestHidden=true;
+            Object.defineProperty(document,"visibilityState",{get:()=>window.themeTestHidden?"hidden":"visible"});
+          });
+          startupAsset=page.waitForRequest(request=>request.resourceType()==="fetch"&&script.test(request.url()));
+          await page.route(script,async route=>{
+            if(route.request().resourceType()!=="fetch") return route.continue();
+            if(++attempts===1) await assetGate;
+            return unavailable ? route.fulfill({status:503}) : route.continue();
+          });
+        });
+        const fallback=page.locator('.workspace[data-workspace-layout="workbench"]');
+        await startupAsset;
+        await page.locator(".workspace-startup-cover").getByRole("status").waitFor();
+        await page.clock.fastForward(7000);
+        assert.equal(await fallback.count(),0,"a background tab must not time out while its theme cannot paint");
+        await page.evaluate(()=>{
+          window.themeTestHidden=false;
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        releaseAsset();
+        await fallback.waitFor();
+        assert.equal(await page.locator(".workspace-startup-cover").count(),0);
+        assert.equal(attempts,2,"retry the failed asset once before offering the workbench");
+        await fallback.locator(".session-main").filter({hasText:"整理下周的任务"}).click();
+        const chat=fallback.locator(".chat-panel");
+        const workbench=await fallback.boundingBox();
+        const left=await fallback.locator(".sidebar").boundingBox();
+        const fillsPrimary=async (locator,rightEdge=workbench.x+workbench.width)=>{
+          const middle=await locator.boundingBox();
+          assert.ok(middle && Math.abs(middle.x-left.x-left.width)<2 && Math.abs(middle.x+middle.width-rightEdge)<2,
+            `the workbench content must fill its column: ${JSON.stringify({left,middle,rightEdge})}`);
+        };
+        await fillsPrimary(chat);
+        await chat.getByText("已记录。",{exact:true}).waitFor();
+        await chat.getByRole("button",{name:"显示右侧栏",exact:true}).click();
+        const inspector=fallback.locator(".right-panel");
+        await inspector.waitFor();
+        const divider=await fallback.locator(".right-panel-resizer").boundingBox();
+        await fillsPrimary(chat,divider.x);
+        assert.equal((await inspector.boundingBox()).x,divider.x+divider.width);
+        await inspector.locator(".right-panel-tabs-close").click();
+        await fallback.locator(".sidebar .sidebar-footer").getByRole("button",{name:"模型",exact:true}).click();
+        const settings=fallback.locator(".pinory-settings");
+        await settings.waitFor();
+        await fillsPrimary(settings);
+        await settings.getByRole("button",{name:"关闭设置",exact:true}).click();
+        const editor=page.locator(".composer-shell textarea").first();
+        await editor.fill("Keep the workbench draft");
+        await page.evaluate(()=>window.dispatchEvent(new Event("offline")));
+        await page.locator(".workspace-connection-notice").waitFor();
+        unavailable=false;
+        await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+        await page.locator('[data-workspace-layout="frontend"] [data-surface="conversation"][data-placed]').waitFor();
+        assert.equal(attempts,3);
+        assert.equal(await editor.inputValue(),"Keep the workbench draft");
+      } finally { releaseAsset(); await browser?.close(); }
+    });
     const frame=await launch(viewport);
     await page.locator(".boot-screen [role=alert]").filter({hasText:"503"}).waitFor({timeout:35000});
     await page.locator(".boot-screen button").click();
     const editor=page.locator(".composer-shell textarea").first();
-    const sidebar=page.locator('[data-surface="directory"][data-placed]');
+    const sidebar=frame.locator('.theme-directory');
     await sidebar.waitFor({timeout:35000});
     const wideTitle=sidebar.locator(".session-title-line strong").filter({hasText:sidebarTitle});
     await wideTitle.waitFor();
@@ -348,23 +580,78 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     assert.equal(await row.evaluate(node=>node.offsetHeight),idleHeight);
     assert.equal(await wideTitle.evaluate(node=>getComputedStyle(node).textOverflow),"ellipsis");
     await page.mouse.move(800,120);
-    assert.ok(await fits());
+    await frame.locator(".sidebar-top .brand-button").hover();
+    assert.ok(await fits(), await row.evaluate(node=>JSON.stringify({hover:node.matches(":hover"),focus:node.matches(":focus-within"),
+      actions:getComputedStyle(node.querySelector(".session-hover-actions")).position})));
     await row.locator(".session-main").focus();
     await page.keyboard.press("Tab");
     assert.ok(await row.locator(".session-hover-actions").evaluate(node=>
       node.contains(document.activeElement) && getComputedStyle(node).opacity==="1"));
+    const sidebarSplit = sidebar.getByRole("separator", { name: "会话列表", exact: true });
+    const appSectionToggle = sidebar.locator(".apps-section-toggle");
+    if (await appSectionToggle.getAttribute("aria-expanded") === "false") await appSectionToggle.click();
+    const sessionSection = sidebar.locator(".sessions-section");
+    const beforeResize = await sessionSection.boundingBox();
+    const splitBox = await sidebarSplit.boundingBox();
+    const splitX = splitBox.x + splitBox.width / 2, splitY = splitBox.y + splitBox.height / 2;
+    await page.mouse.move(splitX, splitY);
+    await page.mouse.down();
+    await page.mouse.move(splitX, splitY + 56, { steps: 4 });
+    await page.mouse.up();
+    assert.ok((await sessionSection.boundingBox()).height > beforeResize.height + 30);
+    await sidebarSplit.press("Home");
+    assert.equal(await sidebarSplit.getAttribute("aria-valuenow"), "25");
+    await appSectionToggle.click();
+    await sidebarSplit.waitFor({ state: "detached" });
+    await appSectionToggle.click();
+    assert.equal(await sidebarSplit.getAttribute("aria-valuenow"), "25");
+    for (let i = 0; i < 5; i++) await sidebarSplit.press("ArrowDown");
+    assert.equal(await sidebarSplit.getAttribute("aria-valuenow"), "50");
+    const directoryMenu = page.locator('[data-surface="directory-menu"][data-placed]');
+    await sidebar.getByRole("button", {name:"项目菜单",exact:true}).click();
+    await directoryMenu.locator(".project-menu-item").filter({hasText:"Design"}).waitFor();
+    assert.ok((await directoryMenu.innerText()).includes(project));
+    assert.ok(!await sidebar.evaluate((_node,path)=>JSON.stringify(window.pinory.directory.state()).includes(path),project));
+    await directoryMenu.getByRole("button", {name:"使用指定目录添加项目",exact:true}).click();
+    await directoryMenu.getByPlaceholder("工作目录路径").waitFor();
+    await directoryMenu.getByRole("button", {name:"取消",exact:true}).click();
+    await directoryMenu.locator(".project-menu-row").filter({hasText:"Isolated"}).getByRole("button", {name:"删除项目",exact:true}).click();
+    await directoryMenu.getByRole("button", {name:"保留数据",exact:true}).waitFor();
+    await directoryMenu.getByRole("button", {name:"取消",exact:true}).click();
+    await sidebar.getByRole("button", {name:"Agent 菜单",exact:true}).click();
+    await directoryMenu.getByRole("button", {name:"新建 Agent",exact:true}).click();
+    await directoryMenu.getByLabel("职责", {exact:true}).waitFor();
+    await directoryMenu.getByRole("button", {name:"取消",exact:true}).click();
+    await sidebar.getByRole("button", {name:"Agent 菜单",exact:true}).click();
+    await directoryMenu.waitFor({state:"hidden"});
+    await row.hover();
+    await row.getByRole("button", {name:"固定会话",exact:true}).click();
+    await sidebar.locator(".workspace-pinned-sessions").getByText(sidebarTitle, {exact:true}).waitFor();
+    await row.getByRole("button", {name:"取消固定会话",exact:true}).click();
+    await row.getByRole("button", {name:"改名",exact:true}).click();
+    const sessionEditor = page.locator('[data-surface="directory-session-editor"][data-placed]');
+    const renameInput = sessionEditor.getByRole("textbox");
+    await renameInput.waitFor();
+    assert.equal(await renameInput.inputValue(), sidebarTitle);
+    const editorBox = await sessionEditor.boundingBox();
+    const rowBox = await sidebar.locator('.session-item:has([data-pinory-view="directory-session-editor"])').boundingBox();
+    assert.equal(editorBox.y, rowBox.y);
+    assert.equal(editorBox.height, rowBox.height);
+    assert.ok(editorBox.x >= rowBox.x && editorBox.x + editorBox.width === rowBox.x + rowBox.width);
+    await renameInput.press("Escape");
+    await sessionEditor.waitFor({state:"hidden"});
     const empty=await page.context().newPage();
     await empty.route("**/api/bootstrap*",async route=>{
       const response=await route.fetch();
       await route.fulfill({response,json:{...await response.json(),projectId:"",projects:[],sessions:[],agents:[],files:[]}});
     });
     await empty.goto(page.url());
-    await empty.locator('[data-surface="directory"][data-placed] .project-picker-section').waitFor({timeout:10000});
+    await empty.frameLocator('.workspace-frontend').frameLocator('iframe').locator('.theme-directory .project-picker-section').waitFor({timeout:10000});
     await empty.close();
     await page.bringToFront();
     const conversation=sidebar.locator(".session-main").filter({hasText:"整理下周的任务"});
     await conversation.click();
-    await page.locator('.session-main[aria-current="true"]').filter({hasText:"整理下周的任务"}).waitFor();
+    await sidebar.locator('.session-main[aria-current="true"]').filter({hasText:"整理下周的任务"}).waitFor();
     await page.getByText("已记录。",{exact:true}).first().waitFor();
     const layoutSaved=()=>page.waitForResponse(res=>res.url().includes("workspace-presentation/data")&&
       res.request().postDataJSON()?.action==="save"&&res.ok(),{timeout:5000});
@@ -382,9 +669,9 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
       let host=false;
       try { host=!!parent.document; } catch {}
       return [host,JSON.stringify(window.pinory.snapshot()).includes("Private draft"),window.pinory.sessions.create(),
-        window.pinory.projects.list(), window.pinory.sessions.list()];
+        window.pinory.projects.list().some(project=>"path" in project),window.pinory.sessions.list().some(row=>"file" in row)];
     });
-    assert.deepEqual(isolation,[false,false,false,[],[]]);
+    assert.deepEqual(isolation,[false,false,false,false,false]);
     const attempted=[];
     await page.route("https://offline.invalid/**",route=>{attempted.push(route.request().url());return route.abort();});
     assert.equal(await frame.locator("body").evaluate(async()=>{
@@ -1047,7 +1334,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     await page.addStyleTag({content:":root { --ui-safe-top: 47px; --ui-safe-bottom: 34px; }"});
     await page.waitForFunction(()=>document.querySelector('[data-surface="conversation"]').getBoundingClientRect().y===47);
     await pwa.locator("#directory").tap();
-    const launcher=page.getByRole("region",{name:"常用应用"});
+    const launcher=pwa.getByRole("region",{name:"常用应用"});
     const launchGame=launcher.getByRole("button",{name:"打开 星环弹球",exact:true});
     if (!await launchGame.isVisible()) await launcher.getByRole("button",{name:"全部",exact:true}).tap();
     await launchGame.tap();
@@ -1132,9 +1419,9 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     await inlineGame.waitFor();
     assert.ok(await gameHandle.evaluate(node=>node.isConnected));
     await pwa.locator("#directory").tap();
-    await page.locator('[data-surface="directory"][data-placed]').waitFor();
-    await page.locator(".sidebar-close-button").tap();
-    await page.locator('[data-surface="directory"][data-placed]').waitFor({state:"hidden"});
+    await pwa.locator('.theme-directory').waitFor();
+    await pwa.locator(".sidebar-close-button").tap();
+    await pwa.locator('.theme-directory').waitFor({state:"hidden"});
     await inlineGame.waitFor();
     assert.ok(await gameHandle.evaluate(node=>node.isConnected && node.clientWidth>300));
     await pwa.locator("#close").tap();
@@ -1155,12 +1442,26 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     assert.ok(await wideHandle.evaluate(node=>node.isConnected && node.clientWidth>300));
     await browser.close();
     const phone=await launch({width:390,height:844},true);
-    await phone.locator("nav:not([hidden])").waitFor();
-    assert.ok(await phone.locator("nav").evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+    await phone.locator(".workbench-toolbar").waitFor();
+    assert.ok(await phone.locator(".workbench-toolbar").evaluate(node=>node.scrollWidth<=node.clientWidth+1));
     await phone.locator("button#directory").tap();
-    await page.locator('[data-surface="directory"][data-placed]').waitFor();
+    const phoneDirectory = phone.locator('.theme-directory');
+    await phoneDirectory.waitFor();
+    const phoneSplit = phoneDirectory.getByRole("separator", { name: "会话列表", exact: true });
+    const phoneAppSectionToggle = phoneDirectory.locator(".apps-section-toggle");
+    if (await phoneAppSectionToggle.getAttribute("aria-expanded") === "false") await phoneAppSectionToggle.tap();
+    const phoneSplitBox = await phoneSplit.boundingBox();
+    const touchX = phoneSplitBox.x + phoneSplitBox.width / 2, touchY = phoneSplitBox.y + phoneSplitBox.height / 2;
+    const touchSession = await page.context().newCDPSession(page);
+    try {
+      await touchSession.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: touchX, y: touchY }] });
+      await touchSession.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: touchX, y: touchY - 56 }] });
+      await touchSession.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } finally { await touchSession.detach(); }
+    assert.ok((await phoneSplit.boundingBox()).y < phoneSplitBox.y - 30);
     await shot("mobile-directory");
-    await phone.locator("button#conversation").tap();
+    await phone.locator(".sidebar-close-button").tap();
+    await switchPhoneConversation(phone,sidebarTitle);
     const mobileEditor=page.locator(".composer-shell textarea").first();
     await mobileEditor.waitFor();
     await shot("mobile");
@@ -1181,7 +1482,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     await page.locator('[data-placed-view="inspector"]').waitFor();
     await phone.locator("#directory").tap();
     await page.locator('[data-placed-view="inspector"]').waitFor({state:"hidden"});
-    await page.locator(".sidebar-close-button").tap();
+    await phone.locator(".sidebar-close-button").tap();
     assert.equal(await mobileEditor.inputValue(),"Mobile draft");
     await phone.locator("#pins").getByTitle("任务",{exact:true}).tap();
     const tasks=page.locator(".workspace-app-view iframe").contentFrame();
@@ -1194,7 +1495,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     await phone.locator("#close").waitFor();
     await shot("mobile-yuanqi");
     await phone.locator("#directory").tap();
-    await page.locator(".sidebar-close-button").tap();
+    await phone.locator(".sidebar-close-button").tap();
     await tasks.getByRole("button",{name:"新建任务",exact:true}).waitFor();
     await phone.locator("#conversation").tap();
     await mobileEditor.waitFor();
@@ -1213,7 +1514,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     await rotatePhone({width:390,height:844},"--ui-safe-bottom:0px");
     await page.waitForFunction(()=>document.querySelector('[data-app-surface][data-placed]')?.clientWidth===390);
     await phone.locator("#directory").tap();
-    const phoneApps=page.getByRole("region",{name:"常用应用"});
+    const phoneApps=phone.getByRole("region",{name:"常用应用"});
     await phoneApps.getByRole("button",{name:"取消固定 任务",exact:true}).tap();
     const phoneGame=phoneApps.getByRole("button",{name:"打开 星环弹球",exact:true});
     if (!await phoneGame.isVisible()) await phoneApps.getByRole("button",{name:"全部",exact:true}).tap();
@@ -1242,6 +1543,9 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     await backgroundTask.tap();
     await phone.locator('#pins [aria-pressed="true"][title="任务"]').waitFor();
     assert.ok(await game.evaluate(node=>node.isConnected));
+    await switchPhoneConversation(phone,"整理下周的任务");
+    await phone.locator("#conversation").tap();
+    await mobileEditor.waitFor({state:"hidden"});
     await phone.locator("#close").tap();
     await backgroundTask.waitFor({state:"detached"});
     assert.deepEqual(errors,[]);

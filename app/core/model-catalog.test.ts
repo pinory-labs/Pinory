@@ -102,6 +102,11 @@ test('catalog metadata persists without additional network reads and remains iso
     assert.deepEqual(provider.models[0]!.input, ['text', 'image']);
     assert.equal(provider.models[0]!.catalog?.contextWindow, 96000);
     assert.equal(readModelsConfig().providers[0]!.models[0]!.reasoningMode, 'auto');
+    cacheModelCatalog('https://catalog.example/v1', 'key-a', 'openai-completions', {
+      ...catalog, chatModelMetadata: { 'catalog-model': { ...catalog.chatModelMetadata!['catalog-model']!, contextWindow: 128000 } },
+    });
+    assert.equal(readModelsConfig().providers[0]!.models[0]!.catalog?.contextWindow, 128000,
+      'a catalog refreshed after the first read is visible to the next request');
     assert.equal(calls, 1);
     const explicit = saveProviderConfig({ ...provider, models: provider.models.map(model => ({ ...model, reasoningMode: 'unsupported', visionMode: 'supported' })) });
     assert.equal(explicit.providers[0]!.models[0]!.reasoning, false);

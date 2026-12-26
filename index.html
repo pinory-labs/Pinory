@@ -9,13 +9,27 @@
         const retryKey = "pinory.entry-retry";
         const entry = target => target instanceof HTMLScriptElement && target.type === "module"
           && target.hasAttribute("src") && target.getAttribute("src") !== "/@vite/client";
+        const failedStyles = new Set();
+        let entryFailed = false;
         const offerRetry = () => {
           const button = document.querySelector("[data-boot-retry]");
           if (!button) return;
           button.hidden = false;
-          button.onclick = () => location.reload();
+          button.onclick = () => {
+            if (entryFailed || failedStyles.size === 0) return location.reload();
+            clearTimeout(slow);
+            button.hidden = true;
+            // A failed preload can survive a reload in WebKit's resource cache.
+            for (const link of failedStyles) {
+              const url = new URL(link.href);
+              url.searchParams.set("retry", Date.now());
+              link.href = url.href;
+            }
+            failedStyles.clear();
+            slow = setTimeout(offerRetry, 15000);
+          };
         };
-        const slow = setTimeout(offerRetry, 15000);
+        let slow = setTimeout(offerRetry, 15000);
         const recover = async () => {
           try {
             if (sessionStorage.getItem(retryKey)) return offerRetry();
@@ -34,17 +48,33 @@
           } catch { /* Storage can be unavailable. Never reload without a loop guard. */ }
           offerRetry();
         };
-        const settled = event => {
-          if (!entry(event.target)) return;
+        let entryLoaded = false;
+        const finish = () => {
+          clearTimeout(slow);
           document.removeEventListener("load", settled, true);
           document.removeEventListener("error", settled, true);
+          try { sessionStorage.removeItem(retryKey); } catch {}
+        };
+        const settled = event => {
+          const target = event.target;
+          if (target instanceof HTMLLinkElement && target.hasAttribute("data-workspace-style")) {
+            if (event.type === "error") {
+              failedStyles.add(target);
+              offerRetry();
+              return;
+            }
+            target.media = "all";
+            if (entryLoaded && !document.querySelector('link[data-workspace-style][media="print"]')) finish();
+            return;
+          }
+          if (!entry(target)) return;
           if (event.type === "load") {
-            clearTimeout(slow);
-            try { sessionStorage.removeItem(retryKey); } catch {}
-          } else if (document.readyState === "loading") {
-            document.addEventListener("DOMContentLoaded", recover, { once: true });
-          } else {
-            void recover();
+            entryLoaded = true;
+            if (!document.querySelector('link[data-workspace-style][media="print"]')) finish();
+          } else if (!entryFailed) {
+            entryFailed = true;
+            if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", recover, { once: true });
+            else void recover();
           }
         };
         // Resource load events stop at the document and do not reach window.
@@ -59,7 +89,7 @@
     <meta name="apple-mobile-web-app-title" content="Pinory" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="/manifest.json" />
-    <link rel="stylesheet" href="/boot-screen.css" />
+    <style data-boot-style></style>
     <link rel="icon" type="image/svg+xml" href="/icons/pinory.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
     <title>Pinory</title>
@@ -69,12 +99,10 @@
       <main class="boot-screen">
         <img src="/icons/pinory.svg" width="44" height="44" alt="Pinory" />
         <p role="status" data-boot-message>Opening Pinory…</p>
-        <button type="button" data-boot-retry hidden>Retry</button>
+        <div class="boot-screen-actions"><button type="button" data-boot-retry hidden>Retry</button></div>
       </main>
     </div>
-    <style>
-      html, body { margin: 0; min-height: 100%; background: var(--ui-surface, #f7f8fa); }
-    </style>
+    <script data-startup-copy></script>
     <script type="module" src="/app/ui/main.ts"></script>
   </body>
 </html>

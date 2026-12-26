@@ -1,11 +1,11 @@
-import type { SessionEntry,Skill } from "@earendil-works/pi-coding-agent";
+import type { Skill } from "@earendil-works/pi-coding-agent";
 import { createHash,randomUUID } from "node:crypto";
 import { createReadStream,existsSync,mkdirSync,readdirSync,readFileSync,statSync,writeFileSync } from "node:fs";
 import { createServer,type IncomingMessage,type OutgoingHttpHeaders,type ServerResponse } from "node:http";
 import { handleServiceAccountsApi } from './service-accounts-api.ts';
 import { interfaceLocaleStore } from "../core/interface-locales.ts";
 import { InterfacePreferenceStore, validateInterfaceLanguagePreference } from "../core/interface-preferences.ts";
-import { interfaceLocaleEndpoint, interfacePreferenceEndpoint, preferredLanguage, workspaceLocaleEndpoint } from "../shared/interface-locales.ts";
+import { interfaceLocaleEndpoint, interfacePreferenceEndpoint, preferredLanguage, workspaceLocaleEndpoint, type InterfacePreferenceState } from "../shared/interface-locales.ts";
 import { hostConnection } from '../core/platform/hosts.ts';
 import { handlePlatformLogin } from './platform-login.ts';
 import { OnlineOwnerLogin } from './online-owner-login.ts';
@@ -29,6 +29,7 @@ import { agentResources } from "../core/agent-resources.ts";
 import { readFileAssociations,updateFileAssociations } from "../core/apps/file-associations.ts";
 import { decorateAppLaunchHtml } from "../core/apps/launch.ts";
 import { discoverApps } from "../core/apps/registry.ts";
+import { appCatalogChanges } from "../core/apps/catalog-changes.ts";
 import { getAppConnectionById,invalidateAppConnections,revokeSessionAppConnections } from "../core/apps/service.ts";
 import { appUiNavigation,appUiScope,withAppUiOrigin } from "../core/apps/ui-navigation.ts";
 import { collectCapabilityCatalog,publicCapability,type CapabilityCatalogEntry } from "../core/capability-catalog.ts";
@@ -107,11 +108,11 @@ import {
 loadedRpcManager,
 loadPiAi,
 loadPiCodingAgent,
+loadPiModelRuntime,
 loadResourcePolicy,
 loadRpcManager,
 loadSessionReader,
-preloadFoundationReady,
-preloadRuntime
+readyRpcManager
 } from "../core/runtime-loader.ts";
 import { configureSecretBroker,SecretBroker,secretBroker,SecretBrokerError } from "../core/secret-broker.ts";
 import { SecretProviderRegistry } from "../core/secret-provider-registry.ts";
@@ -165,11 +166,11 @@ import { handleResourceUninstallApi } from "./resource-uninstall-api.ts";
 import { createMessagePage,prepareSessionPathMessageProjection,projectSessionPathMessagePage,type SessionPathMessageProjection } from "./session-message-projection.ts";
 import { transcriptThreshold } from "../core/transcript-index.ts";
 import { TranscriptReader } from "./transcript-reader.ts";
+import { loadPiSessionStore } from "../core/pi-session-store.ts";
 import { SessionReadCache } from "./session-read-cache.ts";
 import { recordedSystemPrompt } from "../core/recorded-system-prompt.ts";
-import { handleSpeechApi } from "./speech-api.ts";
 import { SseWriter } from "./sse-writer.ts";
-import { publishWorkspacePolicy, subscribeWorkspacePolicy } from "./workspace-policy-events.ts";
+import { publishWorkspacePolicy, subscribeWorkspacePolicy, upgradeWorkspaceUpdates, workspaceUpdatesSocketPath } from "./workspace-policy-events.ts";
 import { assertSameOrigin,rejectDisallowedWebHost,rejectDisallowedWebUpgrade } from "./web-host-policy.ts";
 
 const host = process.env.PINORY_HOST ?? "127.0.0.1";
@@ -184,9 +185,7 @@ const maxMessageLimit = 1000;
 const sessionReadCache = new SessionReadCache<SessionReadCacheValue>(8, 64 * 1024 * 1024);
 const transcriptReader = new TranscriptReader();
 const piPackageVersion = readPiPackageVersion();
-const runtimePreloadDelayMs = 1200;
 const projectPluginStartupDelayMs = 5000;
-let runtimePreloadScheduled = false;
 const availableModelsRequests = new Map<string, Promise<ModelsResponse>>();
 const skillCatalogRequests = new Map<string, Promise<UiSkillItem[]>>();
 
@@ -355,12 +354,15 @@ server.on("upgrade", (request, socket, head) => {
   const upgrade = () => {
     const current = ownerAuth.authenticate(request);
     if (!current || socket.destroyed) { socket.destroy(); return; }
+    let route: URL;
     try {
-      const route = new URL(request.url ?? "/", "http://localhost");
+      route = new URL(request.url ?? "/", "http://localhost");
       if(current.access?.delivery && !deliveryRoute("GET",route.pathname,true)){socket.destroy();return;}
-      ownerAuth.track(current, socket, extensionRouteProjectId(route.pathname));
+      ownerAuth.track(current, socket, route.pathname === workspaceUpdatesSocketPath
+        ? route.searchParams.get("projectId") ?? undefined : extensionRouteProjectId(route.pathname));
     } catch { socket.destroy(); return; }
     withRequestIdentity({ ...current, ownerSessionId: current.sessionId }, () => {
+      if (route.pathname === workspaceUpdatesSocketPath) return upgradeWorkspaceUpdates(request, socket, head, route, findProject);
       if (!upgradeAppEvents(request, socket, head)
         && !upgradeExtensionBusiness(request, socket, head, { findProject, authenticated: request => Boolean(ownerAuth.authenticate(request)) })) socket.destroy();
     });
@@ -393,13 +395,6 @@ server.listen(port, host, () => {
   });
   if (!ownerAuth.identity.initialized) console.log(`[Pinory] 请设置本机所有者。远程初始化码保存在 ${join(hostStateDir, "owner-setup-code")}`);
   else startOwnerServices();
-  // Warm only the shared runtime modules. This is asynchronous and does not
-  // scan projects or start extensions; the first browser request can reuse
-  // the same import promises instead of paying the cold-load cost. It also
-  // runs before first-owner setup so the first real workspace is not cold.
-  void preloadFoundationReady().catch(error => {
-    console.warn(`[Pinory] runtime foundation preload failed: ${error instanceof Error ? error.message : String(error)}`);
-  });
 });
 
 function startOwnerServices(): void {
@@ -429,27 +424,15 @@ function scheduleWslEnginePrewarm(): void {
   timer.unref();
 }
 
-function scheduleRuntimePreload(delayMs = runtimePreloadDelayMs): void {
-  if (shuttingDown || runtimePreloadScheduled) return;
-  runtimePreloadScheduled = true;
-  const timer = setTimeout(() => {
-    if (!shuttingDown) preloadRuntime();
-  }, delayMs);
-  timer.unref();
-}
-
 function scheduleStartupProjectPluginServices(): void {
   const timer = setTimeout(() => {
     if (shuttingDown) return;
-    void preloadFoundationReady()
-      .catch(() => {})
-      .then(async () => {
-        if (shuttingDown) return;
-        const projects = listProjects();
-        const { recoverProjectDependencyInstalls } = await import("../core/extension-dependency-lifecycle.ts");
-        await recoverProjectDependencyInstalls(projects);
-        if (!shuttingDown) scheduleProjectPluginServicesReconcile(projects, "startup");
-      });
+    void import("../core/extension-dependency-lifecycle.ts").then(async ({ recoverProjectDependencyInstalls }) => {
+      if (shuttingDown) return;
+      const projects = listProjects();
+      await recoverProjectDependencyInstalls(projects);
+      if (!shuttingDown) scheduleProjectPluginServicesReconcile(projects, "startup");
+    }).catch(error => console.warn("Project services recovery unavailable", error));
   }, projectPluginStartupDelayMs);
   timer.unref();
 }
@@ -491,6 +474,13 @@ async function getLoadedRpcSession(sessionId: string) {
   return readRpcSession(sessionId);
 }
 
+function interfacePreferenceSnapshot(identity: NonNullable<ReturnType<typeof currentRequestIdentity>>, projectId?: string,
+  state = interfacePreferences.read(identity.userId, projectId)): InterfacePreferenceState {
+  return { ...state, projectId: projectId ?? null,
+    ...(projectId && !identity.access?.delivery && { extensions: interfacePreferences.extensions(identity.userId, projectId) }),
+  };
+}
+
 async function handleInterfacePreferenceRequest(request: IncomingMessage, response: ServerResponse, url: URL): Promise<void> {
   const identity = currentRequestIdentity();
   if (!identity) throw new HttpError(401, "Unauthorized");
@@ -501,9 +491,7 @@ async function handleInterfacePreferenceRequest(request: IncomingMessage, respon
   if (projectId && !findProject(projectId)) throw new HttpError(404, "项目不存在或无访问权");
   const { userId } = identity;
   const send = (state: ReturnType<InterfacePreferenceStore["read"]>) =>
-    sendJson(response, 200, { ...state, projectId: projectId ?? null,
-      ...(projectId && !identity.access?.delivery && { extensions: interfacePreferences.extensions(userId, projectId) }),
-    }, noStoreHeaders());
+    sendJson(response, 200, interfacePreferenceSnapshot(identity, projectId, state), noStoreHeaders());
   if (request.method === "GET") {
     return send(interfacePreferences.read(userId, url.searchParams.get("scope") === "global" ? undefined : projectId));
   }
@@ -556,7 +544,7 @@ async function route(request: IncomingMessage, response: ServerResponse): Promis
     const requested = url.searchParams.getAll("language").slice(0, 8);
     const data = await interfaceLocaleStore.read(requested);
     sendJsonNegotiated(request, response, 200, { ...data, selected: preferredLanguage(requested, data.names) },
-      { "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" });
+      { "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" }, { revalidate: true });
     return;
   }
   // The public login shell must boot even when the managed session needs renewal.
@@ -614,7 +602,10 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
     if (!project) throw new HttpError(404, "Project not found");
     const requested = url.searchParams.getAll("language").slice(0, 8);
     const data = await interfaceLocaleStore.read(requested, { projectDir: project.path });
-    sendJsonNegotiated(request, response, 200, data, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    sendJsonNegotiated(request, response, 200, data, {
+      "Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff",
+      "Vary": "Accept-Encoding, Cookie, X-Pinory-Session",
+    }, { revalidate: true });
     return;
   }
   if (pathname === workspacePresentationApi || pathname === workspaceThemeDataApi) {
@@ -645,6 +636,9 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
   }
 
   if (pathname === "/api/bootstrap" && request.method === "GET") {
+    const caller = currentRequestIdentity();
+    const session = request.headers["x-pinory-session"];
+    if (session !== undefined && session !== caller?.ownerSessionId) throw new HttpError(409, "Session changed");
     const projects = listProjects();
     const requestedProjectId = url.searchParams.get("projectId");
     const activeProject = requestedProjectId
@@ -657,17 +651,30 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
     const health = await getHealth();
     const agents = activeProject ? listProjectAgents(activeProject.path) : [];
     const requestedAgentId = url.searchParams.get("agentId");
-    if (requestedAgentId && !agents.some(agent => agent.id === requestedAgentId)) throw new HttpError(404, "Agent 不存在或已删除");
+    if (requestedAgentId && !agents.some(agent => agent.id === requestedAgentId) && url.searchParams.get("rememberedAgent") !== "1")
+      throw new HttpError(404, "Agent 不存在或已删除");
     const activeAgentId = agents.find(agent => agent.id === requestedAgentId)?.id ?? agents.find(agent => agent.isDefault)?.id;
     const sessions = activeProject ? inProjectAgent(activeProject.path, activeAgentId, () => listSessions(activeProject.id)) : [];
-    const files = activeProject ? listProjectFiles(activeProject.id) : [];
+    let presentation: import("../shared/workspace-presentation.ts").WorkspaceBoot | null | undefined;
+    if (activeProject && request.headers["x-pinory-workspace-device"]) {
+      presentation = null;
+      try {
+        const { bootWorkspacePresentation } = await import("./workspace-presentation-api.ts");
+        presentation = bootWorkspacePresentation(request, activeProject.id);
+      } catch (error) {
+        if (error instanceof HttpError && [401, 403, 409].includes(error.statusCode)) throw error;
+        console.error("[Pinory] Could not load project theme during startup", error);
+      }
+    }
     if (activeProject) {
       scheduleProjectEntryServices(activeProject, "startup");
     }
     const messagePage = createMessagePage([], undefined, defaultMessageLimit, maxMessageLimit);
-    const bootstrap: BootstrapResponse = { health, projects, projectId: activeProject?.id ?? "", sessions, files, messages: messagePage.messages, messagePage };
-    sendJson(response, 200, { ...bootstrap, agents, agentId: activeAgentId, shellPolicy: workspaceShellPolicy() });
-    scheduleRuntimePreload();
+    const bootstrap: BootstrapResponse = { health, projects, projectId: activeProject?.id ?? "", sessions, messages: messagePage.messages, messagePage };
+    let interfacePreference: InterfacePreferenceState | undefined;
+    try { if (caller) interfacePreference = interfacePreferenceSnapshot(caller, activeProject?.id); }
+    catch (error) { console.error("[Pinory] Could not load interface preference during startup", error); }
+    sendJson(response, 200, { ...bootstrap, agents, agentId: activeAgentId, shellPolicy: workspaceShellPolicy(), presentation, interfacePreference }, noStoreHeaders());
     return;
   }
 
@@ -941,7 +948,10 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
     else throw new HttpError(405, "Method not allowed");
     return;
   }
-  if (await handleSpeechApi({ request, response, url, findProject })) return;
+  if (pathname.startsWith("/api/speech/")) {
+    const { handleSpeechApi } = await import("./speech-api.ts");
+    if (await handleSpeechApi({ request, response, url, findProject })) return;
+  }
 
   if (pathname === "/api/project-files" && request.method === "GET") {
     sendJson(response, 200, { files: listProjectFiles(url.searchParams.get("projectId") ?? "") });
@@ -1112,7 +1122,8 @@ async function authenticatedRoute(request: IncomingMessage, response: ServerResp
       transaction: applied.transaction,
       mcpToolCache: applied.mcpToolCache,
       resources: await listResources(project.path),
-      skills: await listSkills(project.path)
+      skills: await listSkills(project.path),
+      appCatalogRevision: importOptions.kind === "app" ? appCatalogChanges.revision(project.path) : undefined,
     });
     return;
   }
@@ -2076,7 +2087,7 @@ function isDirectLoopbackRequest(request: IncomingMessage): boolean {
 }
 
 async function createModelRuntime(projectDir?: string, scope?: ModelConfigScope) {
-  const { ModelRuntime } = await loadPiCodingAgent();
+  const { ModelRuntime } = await loadPiModelRuntime();
   return ModelRuntime.create(modelRuntimeOptions(projectDir, scope));
 }
 
@@ -2427,7 +2438,8 @@ async function handleSessionContextRequest(request: IncomingMessage, url: URL, r
   if (!project) throw new HttpError(404, "Project not found");
   const filePath = await resolveSessionPath(sessionId, project.path);
   if (!filePath) throw new HttpError(404, "Session not found");
-  const leafId = url.searchParams.has("leafId") ? url.searchParams.get("leafId") : undefined;
+  const leaf = url.searchParams.get("leafId");
+  const leafId = leaf === null ? undefined : leaf || null;
   const cursor = url.searchParams.get("cursor") ?? undefined;
   const limit = readIntegerQuery(url, "limit");
   const chatView = url.searchParams.get("view") === "chat";
@@ -2440,7 +2452,7 @@ async function handleSessionContextRequest(request: IncomingMessage, url: URL, r
 }
 
 async function readSessionData(sessionId: string, filePath: string, includeState: boolean, view?: string | null, limit = defaultMessageLimit, includeTree = true): Promise<Record<string, JsonValue>> {
-  const runningSession = await getLoadedRpcSession(sessionId);
+  const runningSession = includeState ? await getLoadedRpcSession(sessionId) : readyRpcManager()?.getRpcSession(sessionId);
   const liveLeaf = runningSession?.getSelectedHistoryLeaf(filePath);
   if (view === "tree") {
     const treeSnapshot = await readSessionTreeSnapshot(filePath);
@@ -2531,7 +2543,7 @@ async function readSessionProjection(filePath: string, leafId?: string | null, i
 
 async function readSessionTreeSnapshot(filePath: string): Promise<Extract<SessionReadCacheValue, { kind: "tree" }>> {
   const value = await sessionReadCache.get(filePath, "tree", async () => {
-    const { SessionManager } = await loadPiCodingAgent();
+    const { SessionManager } = await loadPiSessionStore();
     const manager = SessionManager.open(filePath, dirname(filePath));
     const entries = manager.getEntries();
     return {
@@ -2566,13 +2578,13 @@ async function createSessionProjection(
   requestedLeafId: string | null | undefined,
   includeTree: boolean
 ): Promise<Extract<SessionReadCacheValue, { kind: "messages" }>> {
-  const { SessionManager } = await loadPiCodingAgent();
+  const { SessionManager, buildSessionContext } = await loadPiSessionStore();
   const activeManager = SessionManager.open(filePath, dirname(filePath));
   const entries = activeManager.getEntries();
   const leafId = requestedLeafId === undefined
     ? activeManager.getLeafId() ?? entries[entries.length - 1]?.id ?? null
     : requestedLeafId;
-  const context = await buildSessionContextFromEntries(entries, leafId);
+  const context = buildSessionContext(entries, leafId);
   const pathProjection = prepareSessionPathMessageProjection(entries, leafId, context.messages);
   const header = activeManager.getHeader();
   return {
@@ -2588,13 +2600,6 @@ async function createSessionProjection(
     },
     pathProjection
   };
-}
-
-async function buildSessionContextFromEntries(entries: SessionEntry[], leafId: string | null | undefined) {
-  const { buildSessionContext } = await loadPiCodingAgent();
-  const byId = new Map<string, SessionEntry>();
-  for (const entry of entries) byId.set(entry.id, entry);
-  return buildSessionContext(entries, leafId, byId);
 }
 
 function cloneJsonValue(value: unknown): JsonValue {
@@ -2819,7 +2824,8 @@ function acceptsGzip(request: IncomingMessage): boolean {
   return Boolean(gzip && Number(gzip[1] ?? "1") > 0);
 }
 
-function sendJsonNegotiated(request: IncomingMessage, response: ServerResponse, statusCode: number, data: unknown, headers: OutgoingHttpHeaders = {}): void {
+function sendJsonNegotiated(request: IncomingMessage, response: ServerResponse, statusCode: number, data: unknown,
+  headers: OutgoingHttpHeaders = {}, { revalidate = false } = {}): void {
   const body = Buffer.from(JSON.stringify(data), "utf8");
   const baseHeaders: OutgoingHttpHeaders = {
     "Content-Type": "application/json; charset=utf-8",
@@ -2827,6 +2833,17 @@ function sendJsonNegotiated(request: IncomingMessage, response: ServerResponse, 
     "Vary": "Accept-Encoding",
     ...headers
   };
+  if (revalidate) {
+    const tag = `"${createHash("sha256").update(body).digest("base64url")}"`;
+    baseHeaders.ETag = `W/${tag}`;
+    if (request.headers["if-none-match"]?.split(",").some(value => {
+      const candidate = value.trim().replace(/^W\//, "");
+      return candidate === tag || candidate === "*";
+    })) {
+      response.writeHead(304, baseHeaders).end();
+      return;
+    }
+  }
   if (acceptsGzip(request) && body.length >= 1024) {
     const compressed = gzipSync(body, { level: 6 });
     response.writeHead(statusCode, { ...baseHeaders, "Content-Encoding": "gzip", "Content-Length": compressed.length });

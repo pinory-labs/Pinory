@@ -24,3 +24,15 @@ test("declared external sockets remain explicit without widening the App's busin
   assert.ok(connects.includes("wss://pinory.example/api/apps/view/current/_api/"));
   assert.ok(!connects.includes("wss://pinory.example"));
 });
+
+test("computation permissions are independent and do not grant URL workers or JS eval", () => {
+  const base = "https://pinory.example/assets/app/";
+  for (const requiredCapabilities of [[], ["wasm"], ["dedicatedWorker"], ["wasm", "dedicatedWorker"]] as const) {
+    const html = renderAppResource("<head></head>", base, {}, base, {
+      contractVersion: "1.1", minimum: "web", preferred: ["web"], requiredCapabilities: [...requiredCapabilities], optionalCapabilities: [],
+    });
+    assert.equal(html.includes("'wasm-unsafe-eval'"), requiredCapabilities.some(capability => capability === "wasm"));
+    assert.equal(html.match(/; worker-src ([^"&]+)"/)?.[1], requiredCapabilities.some(capability => capability === "dedicatedWorker") ? "blob:" : "'none'");
+    assert.doesNotMatch(html, /'unsafe-eval'|allow-same-origin/);
+  }
+});

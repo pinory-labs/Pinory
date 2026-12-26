@@ -26,14 +26,14 @@ export function AppPreparationStatus({ preparation }: { preparation: DependencyP
     : progress?.stage === "checking" ? text("dependencyChecking")
     : text(phase === "approval" ? "dependencyApproval" : phase === "offline" ? "dependencyOffline" : "dependencyOnline");
   const download = progress?.stage === "packages" || progress?.stage === "runtime" ? progress : undefined;
-  const value = download?.stage === "packages" ? download.completed : download?.received;
-  const total = download?.total;
+  const total = download?.stage === "packages" ? download.totalBytes : download?.total;
+  const percent = download && total ? Math.min(100, Math.floor(download.received / total * 100)) : undefined;
   return <div className="app-host-status app-preparation" role="status">
     <span>{title}</span>
-    {download && <progress aria-label={title} max={total} value={total ? value : undefined} />}
+    {download && <progress aria-label={title} max={100} value={percent} />}
     <span className="app-preparation-details" aria-live="off">
       {download?.stage === "packages" && <span>{text("dependencyVerified", { count: download.completed, total: download.total })}</span>}
-      {download && <span>{formatBytes(download.received)}{download.stage === "runtime" && total ? ` / ${formatBytes(total)}` : ""}</span>}
+      {download && <span>{formatBytes(download.received)}{total ? ` / ${formatBytes(total)} (${percent}%)` : ""}</span>}
       <span>{text("dependencyElapsed", { seconds: elapsed })}</span>
     </span>
   </div>;

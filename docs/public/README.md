@@ -45,6 +45,7 @@ Agents preparing a marketplace release should build a **light package** unless e
 | [Scheduled Agent work](examples/scheduled-agent-plugin/README.md) | Start Agent work under the project identity |
 | [Standalone web app](examples/standalone-web-app/README.md) | Package an existing web frontend |
 | [WebAssembly worker](examples/wasm-worker-app/README.md) | Run work in a browser worker |
+| [WASI worker editor](examples/wasi-worker-app/README.md) | Reuse a WASI reactor and edit authorized project files |
 | [Read-only browser provider](examples/browser-provider/README.md) | Check provider routing without launching a browser |
 
 ## Host reference

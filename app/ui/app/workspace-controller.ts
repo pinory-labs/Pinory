@@ -17,7 +17,7 @@ import { parseTurnPlanResult,turnPlanToolName } from "../../shared/turn-plan";
 import { AgentAppNavigation } from "./agent-app-navigation.ts";
 import { pendingToolActivity,transitionAgentPhase,type AgentPhase } from "./agent-phase";
 import { currentInterfaceText, type InterfaceNotice } from "./interface-messages";
-import { currentInterfaceLanguage } from "./interface-language";
+import { currentInterfaceLanguage, refreshAccountInterfaceLanguage, setWorkspaceLocaleScope } from "./interface-language";
 import { extensionLanguage } from "./extension-language";
 import { presentApps, presentResource } from "./extension-display";
 import { mcpDisplayNames } from "./mcp-display";
@@ -36,7 +36,7 @@ import { cloneComposerDraft,hasComposerDraft,mergeRejectedComposerDraft,type Com
 import { shouldExpandComposer } from "./composer-layout";
 import { thinkingLevels } from "./constants";
 import { ConversationEventsController } from "./conversation-events-controller.ts";
-import { createConversationScroll } from './conversation-scroll';
+import { captureConversationAnchor, createConversationScroll } from './conversation-scroll';
 import { assistantSnapshotIdentity,buildAssistantRenderProjection,buildConversationTurnProjection,formatTurnDuration,isSettledMessagePageReady,persistedUserEntryId,projectLiveAssistant,reconcileConversationTurnKeys,unpersistedUserClientMessageIds,type AssistantRenderProjection,type ConversationTurnMeta } from "./conversation-turn";
 import { userMessageBlockViews, type ConversationBlockView, type ConversationItemView, type ConversationMessageView } from "./conversation-view";
 import { conversationPartPageSize,fullConversationPartBudget,fullyRenderedRecentTurnCount,idsOutsideRecentTurns,selectRecentConversationTurns } from "./conversation-window";
@@ -45,9 +45,9 @@ import { refreshExtensionDrafts,type ExtensionDraft } from "./extension-drafts";
 import { ExtensionSettingsController } from "./extension-settings-controller.ts";
 import { readLocalStorage } from "./local-storage";
 import { isImageMediaPath,isVideoMediaPath } from "./markdown-media";
-import { attachmentFileReference,attachmentImageUrl,chatImageUrl,mediaProjectRelativePath,resolveMediaUrl } from "./media-url";
+import { attachmentFileReference,attachmentImageUrl,chatImageUrl,mediaProjectRelativePath,resolveMediaUrl,type AttachmentScope } from "./media-url";
 import { isChatFileHref } from "../../shared/chat-file-link.ts";
-import { restoreConversationPage, type ClientTurnIds } from "./message-flow";
+import { reconcileRecentHistory, restoreConversationPage, type ClientTurnIds } from "./message-flow";
 import { activeMediaTasks,appendRuntimeMessageToList,applyMessagePageToList,createClientTurnIds as createMessageFlowClientTurnIds,filterResolvedPendingMessages,hasMatchingPendingMessage as hasMatchingPendingMessageInQueue,hasMatchingRealMessageFrom as hasMatchingRealMessageFromList,mediaTaskCustomType,mergeDisplayAndPendingMessages,mergeToolResultMediaBlocks,messageKey } from "./message-flow";
 import { createMobileAppNavigation } from "./mobile-app-navigation";
 import { capabilityManagerTabs } from "./model-capabilities";
@@ -72,7 +72,7 @@ import { StreamingTextProjection } from "./streaming-text-projection";
 import { estimateTokenBreakdown } from "./token-breakdown";
 import { assistantConversationPartCount,assistantFinalReplyBlocks,buildAssistantTurnProcessLayout,collaborationActivity,displayToolActivityName,groupAssistantDisplayBlocks,shouldShowAssistantReplyDivider as shouldShowAssistantReplyDividerForItems,toolActivityPreview,toolActivityStatus,type AssistantDisplayItem,type AssistantProcessViewEntry,type AssistantTurnProcessLayout,type ToolActivityItem,type ToolActivityState } from "./tool-activity";
 import { externalBotActivity, toolResultState } from "./tool-activity";
-import type { AgentHealth,AgentState,AppDefinition,Attachment,BootstrapData,CapabilityItem,ChatMessage,ChatMessageBlock,ChatMessageContent,ChatMessageUsage,ConfigSummary,DialogKey,ForkMessage,TurnReviewSummary,McpServerConfig,MessagePage,Model,PreparedCapability,Project,ProjectFile,PromptFile,ResourceImportKind,ResourceImportPreview,ResourceImportScope,ResourceItem,Session,SessionStats,SessionTreeNode,SettingsPageKey,SkillItem,ThinkingLevelId,ThinkingLevelMap,ToolEntry,TopPanelKey } from "./types";
+import type { AgentHealth,AgentState,AppDefinition,Attachment,BootstrapData,CapabilityItem,ChatMessage,ChatMessageBlock,ChatMessageContent,ChatMessageUsage,ConfigSummary,DialogKey,ForkMessage,TurnReviewSummary,McpServerConfig,MessagePage,Model,PreparedCapability,Project,ResourceImportKind,ResourceImportPreview,ResourceImportScope,ResourceItem,Session,SessionStats,SessionTreeNode,SettingsPageKey,SkillItem,ThinkingLevelId,ThinkingLevelMap,ToolEntry,TopPanelKey } from "./types";
 import { ComposerUploadQueue, hasDraggedFiles, openAttachmentPicker, readAttachmentUploadError } from './workspace-attachments';
 import { downloadBlob,readDownloadFileName } from './workspace-downloads';
 import { createCapabilityModelPatternOptions,createModelPatternOptions,pluginConfigGroups,pluginFieldRoot,pluginModelOptionsForField,pluginSchemaFields } from './workspace-extension-fields';
@@ -118,6 +118,8 @@ function eventStreamUrl(sessionId: string, projectId?: string, afterSeq = 0, str
 
 export function createWorkspaceController(props: {
   initialAuthStatus: AuthStatus;
+  workspaceDevice?: string;
+  onInitialPresentation?: (projectId: string, selection: import("../../shared/workspace-presentation").WorkspaceBoot | null) => void;
   settingsShareWorkspace?: (narrow: boolean) => boolean;
 }) {
 const lifecycle = new WorkspaceLifecycle();
@@ -162,6 +164,8 @@ isChatDrawerOpen: (false) as boolean,
 intendedAppLaunch: (undefined) as AppLaunch | undefined,
 appLaunchLoading: (Boolean(currentLaunchId())),
 appLaunchError: ("") as string,
+chatEventsReconnecting: false,
+modelLoadState: "loading" as "loading" | "ready" | "failed",
 clearAppSessionConfirm: (false) as boolean,
 clearingAppSession: (false) as boolean,
 workspaceWidth: (window.innerWidth),
@@ -180,7 +184,6 @@ fileAssociationsError: ("") as string,
 fileOpenError: ("") as string,
 failedDocument: (undefined) as import("../../shared/apps").AppDocumentOpen | undefined,
 isImmersiveAppMenuOpen: (false) as boolean,
-projectFiles: ([]) as ProjectFile[],
 gitReviewSummary: (null) as TurnReviewSummary | null,
 isGitReviewLoading: (false) as boolean,
 gitReviewError: ("") as string,
@@ -190,7 +193,6 @@ secretApprovalStatus: ({ requiresUnlock: false }) as SecretApprovalStatus,
 secretApprovalBusy: (false) as boolean,
 secretApprovalError: ("") as string,
 secretApprovalNotice: ("") as string,
-promptFiles: ([]) as PromptFile[],
 configSummary: (null) as ConfigSummary | null,
 tools: ([]) as ToolEntry[],
 activeModelId: ("") as string,
@@ -222,9 +224,7 @@ sessionNameDraft: ("") as string,
 expandedProjectFilePaths: ({}) as Record<string, boolean>,
 fileTreeRefreshKey: (0),
 isRefreshingAll: (false) as boolean,
-isRefreshingFiles: (false) as boolean,
 refreshAllDone: (false) as boolean,
-refreshFilesDone: (false) as boolean,
 isMobileLayout: (mobileLayoutMediaQuery?.matches ?? window.innerWidth <= 980),
 isStandaloneMode: (readStandaloneMode()),
 isSidebarVisible: (true) as boolean,
@@ -287,7 +287,7 @@ sessionTree: ([]) as SessionTreeNode[],
 carryBranchSummary: (false) as boolean,
 navigatingBranch: (false) as boolean,
 activeLeafId: (null) as string | null,
-pendingEditTargetId: (null) as string | null,
+pendingEditTargetId: undefined as string | null | undefined,
 systemPrompt: (null) as string | null,
 activeSessionId: ("") as string,
 isBlankSession: (false) as boolean,
@@ -332,7 +332,6 @@ eventSource: (null) as EventSource | null,
 messageList: (null) as HTMLElement | null,
 messageContent: (null) as HTMLElement | null,
 initialMessageScrollDone: (false) as boolean,
-isPreservingMessageScroll: (false) as boolean,
 conversationPartBudget: (fullConversationPartBudget),
 draft: ("") as string,
 isDraftComposing: (false) as boolean,
@@ -419,7 +418,10 @@ const { loadApps, setMobileDisplayMode, openApp: openWorkspaceApp, navigateApp: 
 lifecycle.react(() => workspace.activeProjectId, projectId => {
   appWorkspace.setProject(projectId);
   void appWorkspace.loadApps(projectId);
+  const sessionId = props.initialAuthStatus.session?.id;
+  setWorkspaceLocaleScope(projectId && sessionId ? {projectId, sessionId} : undefined);
 }, false);
+lifecycle.cleanup(() => setWorkspaceLocaleScope());
 const fileAssociationsDirty = computed(() => JSON.stringify(workspace.fileAssociations) !== JSON.stringify(workspace.savedFileAssociations));
 lifecycle.react(() => workspace.activeProjectId, () => {
       workspace.fileAssociations = {};
@@ -480,10 +482,14 @@ function cancelAppShareRequest(requestId: string) { settleAppShareRequest(reques
 function openChatFile(href: string) {
       return openChatFileReference(workspace.activeProjectId, { href });
     }
-async function openChatFileReference(projectId: string, reference: { href: string } | { path: string; scope: "project" | "native" }) {
+async function openChatFileReference(projectId: string, reference: { href: string } | { path: string; scope: AttachmentScope }) {
       if (!projectId || projectId !== workspace.activeProjectId) return;
       const request = projectRequests.begin("openChatFile");
       workspace.fileOpenError = ""; workspace.failedDocument = undefined;
+      let address = "path" in reference ? reference.path : reference.href.replace(/^@/, "");
+      if ("href" in reference && (!reference.href.startsWith("@") || /^pinory-share:/i.test(address))) {
+        try { address = decodeURI(address); } catch { /* Display the address as written. */ }
+      }
       try {
         const response = await fetch("/api/attachments?" + new URLSearchParams({ operation: "inspect", projectId, ...reference }), { signal: AbortSignal.timeout(20_000) });
         if (response.status === 404) throw new Error(currentInterfaceText()("chatFileMissing"));
@@ -496,7 +502,11 @@ async function openChatFileReference(projectId: string, reference: { href: strin
           const src = attachmentImageUrl(projectId, file.path, file.scope);
           openImageViewer({ src, downloadUrl: src, name: file.name, path: file.path, size: file.size, mimeType: file.mimeType });
         } else await openDocument({ ...file, intent:"preview" });
-      } catch (error) { if (request.current() && projectId === workspace.activeProjectId) workspace.fileOpenError = error instanceof Error ? error.message : String(error); }
+      } catch (error) {
+        if (request.current() && projectId === workspace.activeProjectId) workspace.fileOpenError = currentInterfaceText()("chatFileOpenDetail", {
+          detail: error instanceof Error ? error.message : String(error), address
+        });
+      }
     }
 async function openDocument(file: import("../../shared/apps").AppDocumentOpen, signal = AbortSignal.timeout(120_000), ownPreviewKey?:string) {
       const projectId = workspace.activeProjectId;
@@ -809,6 +819,8 @@ let reconcilingEvents: string | null = null;
 
 
 let runtimeViewRevision = 0;
+let earlierMessageRequest: AbortController | undefined;
+let restoreReadingPosition: (() => void) | undefined;
 let stopGenerationTimer: number | null = null;
 let stopGenerationRevision = 0;
 const submissionView = () => ({ projectId: workspace.activeProjectId, agentId: agentWorkspace.activeId, sessionId: conversation.activeSessionId, revision: runtimeViewRevision });
@@ -820,10 +832,13 @@ const conversationEvents = new ConversationEventsController({
   received: () => { lastEventReceivedAt = Date.now(); },
   opened: () => { lastEventReceivedAt = Date.now(); lastRuntimeProgressAt = Date.now(); },
   sourceChanged: source => { conversation.eventSource = source; },
-  disconnected: streaming => { agentAppNavigation.cancel(); if (!streaming) workspace.notice = currentInterfaceText()("eventChannelClosed"); }
+  reconnecting: value => { workspace.chatEventsReconnecting = value; },
+  disconnected: () => { agentAppNavigation.cancel(); }
 });
 lifecycle.cleanup(() => { conversationEvents.dispose(); promptSubmissions.dispose(); });
-const conversationScroll = createConversationScroll();
+const conversationScroll = createConversationScroll(() => {
+  if (conversation.initialMessageScrollDone && !conversation.isLoadingMessages) showEarlierConversationMessages();
+});
 const scrollState = observable({ following: conversationScroll.getSnapshot() });
 lifecycle.cleanup(conversationScroll.subscribe(() => { scrollState.following = conversationScroll.getSnapshot(); }));
 lifecycle.cleanup(conversationScroll.dispose);
@@ -839,7 +854,7 @@ const sessionComposerDrafts = new Map<string,ComposerDraftSnapshot>();
 lifecycle.react(()=>sessionViewKey(conversation.activeSessionId||"draft"), (key,previous)=>{
       attachmentUploadQueue.reset();
       if(previous) {const snapshot=captureComposerDraft(false);if(hasComposerDraft(snapshot))sessionComposerDrafts.set(previous,snapshot);else sessionComposerDrafts.delete(previous);}
-      let next=sessionComposerDrafts.get(key)??{text:"",attachments:[],editTargetId:null,capabilities:[]};
+      let next=sessionComposerDrafts.get(key)??{text:"",attachments:[],capabilities:[]};
       const rejected=deferredComposerDrafts.get(key);if(rejected){next=mergeRejectedComposerDraft(rejected,next);deferredComposerDrafts.delete(key);}
       applyComposerDraft(next);
       while(sessionComposerDrafts.size>64)sessionComposerDrafts.delete(sessionComposerDrafts.keys().next().value!);
@@ -847,7 +862,10 @@ lifecycle.react(()=>sessionViewKey(conversation.activeSessionId||"draft"), (key,
     }, false);
 const deferredComposerDrafts = new Map<string, ComposerDraftSnapshot>();
 const fallbackProject: Project = { id: "", get name() { return currentInterfaceText()("noProjectSelected"); }, path: "", summary: "" };
-const fallbackModel: Model = { id: "", get label() { return currentInterfaceText()("noModelConfigured"); }, provider: "", providerLabel: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {}, input: ["text"] };
+const fallbackModel: Model = { id: "", get label() {
+  return currentInterfaceText()(workspace.modelLoadState === "loading" ? "workspaceModelsLoading"
+    : workspace.modelLoadState === "failed" ? "workspaceModelsUnavailable" : "noModelConfigured");
+}, provider: "", providerLabel: "", modelId: "", api: "", note: "", reasoning: false, thinkingLevelMap: {}, input: ["text"] };
 const apiOptions = [
       { id: "openai-completions", label: "OpenAI Chat Completions" },
       { id: "openai-responses", label: "OpenAI Responses" },
@@ -1357,43 +1375,10 @@ const isComposerPopoverOpen = computed(() =>
         workspace.isCapabilityQuickOpen ||
         workspace.isCapabilityPickerOpen
     );
-const workspaceStyle = computed(() => {
-      if (workspace.isMobileLayout) {
-        return {
-          gridTemplateColumns: "minmax(0, 1fr)"
-        };
-      }
-      if (workspace.activeSettingsPage) return { gridTemplateColumns: workspace.isSidebarVisible ? `${workspace.sidebarWidth}px 6px minmax(0, 1fr)` : "minmax(0, 1fr)" };
-      if (hasWorkspaceContent.get()) {
-        if (isAppDrawerMode.get() || (!workspace.isChatDrawerOpen && !workspace.isRightPanelVisible)) return { gridTemplateColumns: workspace.isSidebarVisible ? `${workspace.sidebarWidth}px 6px minmax(0, 1fr)` : "minmax(0, 1fr)" };
-        if (workspace.isSidebarVisible) {
-          return {
-            gridTemplateColumns: `${workspace.sidebarWidth}px 6px minmax(0, 1fr) 6px ${workspace.rightPanelWidth}px`
-          };
-        }
-        return {
-          gridTemplateColumns: `minmax(0, 1fr) 6px ${workspace.rightPanelWidth}px`
-        };
-      }
-      if (workspace.isSidebarVisible && workspace.isRightPanelVisible) {
-        return {
-          gridTemplateColumns: `${workspace.sidebarWidth}px 6px minmax(0, 1fr) 6px ${workspace.rightPanelWidth}px`
-        };
-      }
-      if (workspace.isSidebarVisible) {
-        return {
-          gridTemplateColumns: `${workspace.sidebarWidth}px 6px minmax(0, 1fr)`
-        };
-      }
-      if (workspace.isRightPanelVisible) {
-        return {
-          gridTemplateColumns: `minmax(0, 1fr) 6px ${workspace.rightPanelWidth}px`
-        };
-      }
-      return {
-        gridTemplateColumns: "minmax(0, 1fr)"
-      };
-    });
+const workspaceStyle = computed(() => ({
+  "--workbench-directory-width": `${workspace.sidebarWidth}px`,
+  "--workbench-inspector-width": `${workspace.rightPanelWidth}px`,
+}));
 const thinkingLabel = computed(
       () => availableSendThinkingLevels.get().find((level) => level.id === workspace.sendThinkingLevel)?.label
         ?? currentInterfaceText()("thinkingMedium")
@@ -1539,9 +1524,11 @@ const tokenBreakdownRows = computed(() => {
       ];
     });
 const modelSetupHint = computed(() => {
+      const text = currentInterfaceText();
+      if (workspace.modelLoadState === "loading") return text("workspaceModelsLoading");
+      if (workspace.modelLoadState === "failed") return text("workspaceModelsUnavailable");
       if (modelSettings.models.length > 0) return "";
       const providers = modelSettings.modelsConfig?.providers ?? [];
-      const text = currentInterfaceText();
       if (providers.length === 0) return text("noProvidersConfiguredHint");
       const unresolvedEnvKeys = providers
         .map((provider) => provider.apiKey.trim())
@@ -1722,36 +1709,23 @@ async function refreshAll() {
             return;
           }
         }
-        if (projectId) {
-          await fetch("/api/active-project", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ projectId })
-          });
-        }
         // Project IDs can remain unchanged during a manual refresh, so the
         // project watcher is not guaranteed to reload the App catalog.
         if (!request.current()) return;
-        await loadApps(projectId);
-        if (!request.current()) return;
-        await refreshHealth();
-        if (!request.current()) return;
-        await loadProjectDetails(projectId);
+        await Promise.all([loadApps(projectId), refreshHealth(), loadProjectDetails(projectId)]);
         if (!request.current() || settingsPageDirty.get() || settingsPageBusy.get()) return;
         await Promise.all([
-          loadModels(),
+          loadModels().then(async () => { if (request.current()) await loadRuntimeState(); }),
           loadModelsConfig(),
           loadResources(),
           loadSkills(),
           loadTools(),
           loadConfigSummary(),
-          loadPromptFiles(),
-          loadRuntimeState(),
           loadSessionTree()
         ]);
         if (!request.current()) return;
         workspace.notice = currentInterfaceText()("workspaceRefreshed");
-        markRefreshDone("all");
+        markRefreshDone();
       } catch (error) {
         if (request.current()) workspace.notice = currentInterfaceText()("workspaceRefreshFailed", { detail: error instanceof Error ? error.message : String(error) });
       } finally {
@@ -1775,14 +1749,22 @@ async function loadBootstrap() {
         const linkedProject = new URLSearchParams(window.location.search).get("projectId") || undefined;
         const requestedProjectId = intendedLaunch?.projectId ?? linkedProject ?? readLocalStorage(activeProjectStorageKey);
         const rememberedAgent = intendedLaunch?.agentId ?? (requestedProjectId ? readLocalStorage(`pinory.agent.${requestedProjectId}`) : null);
-        const bootstrapUrl = requestedProjectId
-          ? `/api/bootstrap?projectId=${encodeURIComponent(requestedProjectId)}${rememberedAgent ? `&agentId=${encodeURIComponent(rememberedAgent)}` : ""}`
-          : "/api/bootstrap";
-        let response = await fetch(bootstrapUrl, { signal: AbortSignal.timeout(30_000) });
-        if (response.status === 404 && requestedProjectId && !intendedLaunch) {
-          if (rememberedAgent) response = await fetch(`/api/bootstrap?projectId=${encodeURIComponent(requestedProjectId)}`, { signal: AbortSignal.timeout(30_000) });
-          if (response.status === 404 && !linkedProject) response = await fetch("/api/bootstrap", { signal: AbortSignal.timeout(30_000) });
+        const params = new URLSearchParams();
+        if (requestedProjectId) params.set("projectId", requestedProjectId);
+        if (rememberedAgent) {
+          params.set("agentId", rememberedAgent);
+          if (!intendedLaunch) params.set("rememberedAgent", "1");
         }
+        const authSessionId = props.initialAuthStatus.session?.id;
+        const load = (query = "") => fetch(`/api/bootstrap${query ? `?${query}` : ""}`, {
+          signal: AbortSignal.timeout(15_000), cache: "no-store",
+          headers: {
+            ...(props.workspaceDevice && !isExclusiveApp && { "X-Pinory-Workspace-Device": props.workspaceDevice }),
+            ...(authSessionId && { "X-Pinory-Session": authSessionId }),
+          },
+        });
+        let response = await load(params.toString());
+        if (response.status === 404 && requestedProjectId && !intendedLaunch && !linkedProject) response = await load();
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as BootstrapData;
         conversation.agentHealth = data.health;
@@ -1790,21 +1772,24 @@ async function loadBootstrap() {
         // Use the project bound to this bootstrap response. Re-reading local
         // storage here lets another tab change the selection mid-request.
         const initialProjectId = intendedLaunch?.projectId ?? data.projectId;
+        if (data.presentation !== undefined && initialProjectId === data.projectId)
+          props.onInitialPresentation?.(initialProjectId, data.presentation);
+        if (initialProjectId && authSessionId && data.interfacePreference?.projectId === initialProjectId)
+          setWorkspaceLocaleScope({ projectId: initialProjectId, sessionId: authSessionId }, data.interfacePreference);
         workspace.activeProjectId = initialProjectId;
         agentWorkspace.adopt(initialProjectId, data.agents ?? [], data.agentId, data.shellPolicy);
         storeActiveProjectId(initialProjectId);
         const bootstrapMatchesProject = Boolean(initialProjectId && initialProjectId === data.projectId);
         workspace.sessions = bootstrapMatchesProject ? data.sessions : [];
-        workspace.projectFiles = bootstrapMatchesProject ? data.files : [];
         workspace.bootstrapState = { status: "ready" };
-        if (!initialProjectId) return;
+        if (!initialProjectId) { refreshAccountInterfaceLanguage(data.interfacePreference); return; }
         conversation.activeSessionId = intendedLaunch?.sessionId ?? (bootstrapMatchesProject ? data.sessions[0]?.id ?? "" : "");
         applyMessagePage({ messages: [], total: 0, limit: 0, hasMoreBefore: false });
-        const catalog = loadApps(initialProjectId);
+        const catalog = intendedLaunch ? loadApps(initialProjectId) : undefined;
         // Menus and Apps do not depend on the selected conversation. Start
         // their requests before reading history or preparing an Agent runtime.
-        const menus = Promise.allSettled([loadResources(), loadConfigSummary(), loadPromptFiles()]);
-        const composer = Promise.allSettled([loadModels(), loadModelsConfig(false)]);
+        const modelsReady = loadModels();
+        void Promise.allSettled([loadResources(), loadConfigSummary(), loadModelsConfig(false)]);
         if (intendedLaunch) {
           if (!bootstrapMatchesProject) {
             const response = await fetch(`/api/sessions?projectId=${encodeURIComponent(initialProjectId)}`);
@@ -1823,9 +1808,12 @@ async function loadBootstrap() {
         workspace.notice = data.health.ok
           ? currentInterfaceText()("workspaceConnected", { version: data.health.piVersion ?? "", directory: data.health.agentDir })
           : currentInterfaceText()("workspaceStatus", { status: data.health.status });
-        void menus;
-        void composer;
-        void loadRuntimeState().then(() => loadTools()).catch(() => {});
+        const sessionId = conversation.activeSessionId, viewRevision = runtimeViewRevision;
+        void modelsReady.then(async () => {
+          if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
+          const state = await loadRuntimeState({ sessionId, viewRevision });
+          if (state && isCurrentRuntimeView(sessionId, viewRevision)) await loadTools();
+        }).catch(() => {});
       } catch (error) {
         workspace.notice = currentInterfaceText()("workspaceStartupFailed", { detail: error instanceof Error ? error.message : String(error) });
         workspace.bootstrapState = { status: "failed", message: workspace.notice };
@@ -1849,7 +1837,6 @@ async function loadInitialProjectDetails(projectId: string, bootstrapMatchesProj
 async function loadProjectDetails(projectId: string, backgroundMessages = false) {
       if (!projectId) return;
       const requestViewRevision = runtimeViewRevision;
-      const filesPromise = loadProjectFiles(projectId);
       const targetSession = await loadProjectSessions(projectId, false);
       if (runtimeViewRevision !== requestViewRevision || workspace.activeProjectId !== projectId) return;
       if (!targetSession) {
@@ -1859,7 +1846,6 @@ async function loadProjectDetails(projectId: string, backgroundMessages = false)
         if (backgroundMessages) loadMessagesInBackground(targetSession);
         else await loadMessages(targetSession, { viewRevision: requestViewRevision });
       }
-      await filesPromise;
     }
 function refreshGitReview() {
   const projectId = workspace.activeProjectId, agentId = agentWorkspace.activeId;
@@ -1895,51 +1881,18 @@ function refreshGitReview() {
   turnReviewRequest = { key, promise, controller };
   return promise;
 }
-async function loadProjectFiles(projectId: string, announce = false) {
-      if (!projectId) return;
-      workspace.isRefreshingFiles = true;
-      try {
-        const response = await fetch(`/api/project-files?projectId=${encodeURIComponent(projectId)}`);
-        if (!response.ok) {
-          const data = (await response.json()) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        const data = (await response.json()) as { files: ProjectFile[] };
-        if (workspace.activeProjectId === projectId) {
-          workspace.projectFiles = data.files;
-          if (announce) {
-            workspace.notice = currentInterfaceText()("directoryRefreshed");
-            markRefreshDone("files");
-          }
-        }
-      } catch (error) {
-        if (workspace.activeProjectId === projectId) {
-          workspace.notice = currentInterfaceText()("directoryRefreshFailed", { detail: error instanceof Error ? error.message : String(error) });
-        }
-      } finally {
-        if (workspace.activeProjectId === projectId) {
-          workspace.isRefreshingFiles = false;
-        }
-      }
-    }
-function markRefreshDone(kind: "all" | "files") {
-      if (kind === "all") {
-        workspace.refreshAllDone = true;
-      } else {
-        workspace.refreshFilesDone = true;
-      }
+function markRefreshDone() {
+      workspace.refreshAllDone = true;
       if (workspace.refreshFeedbackTimer !== null) {
         window.clearTimeout(workspace.refreshFeedbackTimer);
       }
       workspace.refreshFeedbackTimer = window.setTimeout(() => {
         workspace.refreshAllDone = false;
-        workspace.refreshFilesDone = false;
         workspace.refreshFeedbackTimer = null;
       }, 1500);
     }
 function clearRefreshFeedback() {
       workspace.refreshAllDone = false;
-      workspace.refreshFilesDone = false;
       if (workspace.refreshFeedbackTimer !== null) {
         window.clearTimeout(workspace.refreshFeedbackTimer);
         workspace.refreshFeedbackTimer = null;
@@ -1976,7 +1929,6 @@ async function loadProjectSessions(projectId: string, loadMessagesAfter = true, 
 async function loadMessages(session?: Session, options: {
       guard?: () => boolean;
       restoreView?: boolean;
-      preserveDisplayIds?: boolean;
       deferApply?: boolean;
       viewRevision?: number;
       signal?: AbortSignal;
@@ -1991,7 +1943,11 @@ async function loadMessages(session?: Session, options: {
       }
       const requestProjectId = session?.projectId ?? workspace.activeProjectId;
       const requestModelSelectionRevision = composerModelSelectionRevision;
-      const url = apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat&limit=${messagePageLimit()}&tree=0`, requestProjectId);
+      const requestContextRevision = contextLoadRevision;
+      const editTarget = conversation.pendingEditTargetId;
+      const url = editTarget === undefined
+        ? apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat&limit=${messagePageLimit()}&tree=0`, requestProjectId)
+        : buildContextUrl(sessionId, editTarget, undefined, messagePageLimit());
       const response = await fetch(url, { signal: options.signal });
       if (!response.ok) {
         if (!options.deferApply && !options.signal?.aborted && (!options.guard || options.guard())
@@ -2011,12 +1967,15 @@ async function loadMessages(session?: Session, options: {
         runtimeViewRevision !== requestViewRevision
         || conversation.activeSessionId !== sessionId
         || workspace.activeProjectId !== requestProjectId
+        || contextLoadRevision !== requestContextRevision
+        || conversation.pendingEditTargetId !== editTarget
+        || conversation.navigatingBranch
       ) return null;
       if (data.leafId !== undefined) conversation.activeLeafId = data.leafId;
       conversation.systemPrompt = data.context?.systemPrompt ?? null;
       if (workspace.activeTopPanel === "branches") void loadSessionTree(sessionId, requestViewRevision);
       else conversation.sessionTree = [];
-      if (composerModelSelectionRevision === requestModelSelectionRevision) {
+      if (canRestoreComposerSelection(requestModelSelectionRevision)) {
         pendingSessionComposerContext = { sessionId, context: data.context ?? {}, selectionRevision: requestModelSelectionRevision };
         syncModelSelectionFromSessionContext(data.context);
       }
@@ -2024,7 +1983,7 @@ async function loadMessages(session?: Session, options: {
       const restoring = options.restoreView && conversation.isStreaming;
       const page = restoring ? restoreConversationPage(history, conversation.messages) : history;
       if (!options.deferApply) {
-        applyMessagePage(page, "replace", restoring || options.preserveDisplayIds === true);
+        applyMessagePage(page, "refresh");
         clearResolvedPendingMessages();
       }
       return page;
@@ -2042,9 +2001,13 @@ function syncModelSelectionFromSessionContext(context: SessionComposerContext | 
         clampSendThinkingLevel();
       }
     }
+function canRestoreComposerSelection(revision: number) {
+      return composerModelSelectionRevision === revision && conversation.pendingEditTargetId === undefined;
+    }
 function restorePendingSessionComposerContext() {
       const pending = pendingSessionComposerContext;
-      if (!pending || pending.sessionId !== conversation.activeSessionId || pending.selectionRevision !== composerModelSelectionRevision) return;
+      if (!pending || pending.sessionId !== conversation.activeSessionId || conversation.navigatingBranch
+        || !canRestoreComposerSelection(pending.selectionRevision)) return;
       syncModelSelectionFromSessionContext(pending.context);
     }
 function loadMessagesInBackground(session?: Session) {
@@ -2096,7 +2059,7 @@ async function loadContext(sessionId: string, leafId: string | null, options: { 
       ) return;
       conversation.activeLeafId = leafId;
       conversation.systemPrompt = data.context?.systemPrompt ?? null;
-      if (options.syncModelSelection !== false && composerModelSelectionRevision === requestModelSelectionRevision) {
+      if (options.syncModelSelection !== false && canRestoreComposerSelection(requestModelSelectionRevision)) {
         pendingSessionComposerContext = { sessionId, context: data.context ?? {}, selectionRevision: requestModelSelectionRevision };
         syncModelSelectionFromSessionContext(data.context);
       }
@@ -2104,38 +2067,32 @@ async function loadContext(sessionId: string, leafId: string | null, options: { 
       clearResolvedPendingMessages();
     }
 async function loadEarlierMessages() {
-      if (conversation.isLoadingEarlierMessages || !hasEarlierMessages.get()) return;
+      const cursor = conversation.messageWindowCursor;
+      if (!cursor || conversation.isLoadingEarlierMessages || !hasEarlierMessages.get()) return;
       const requestSessionId = conversation.activeSessionId;
       const requestViewRevision = runtimeViewRevision;
+      const requestContextRevision = contextLoadRevision;
+      const controller = earlierMessageRequest = new AbortController();
       conversation.isLoadingEarlierMessages = true;
       try {
-        const cursor = conversation.messageWindowCursor;
-        if (!cursor) return;
-        const response = await fetch(buildContextUrl(requestSessionId, conversation.activeLeafId, cursor, messagePageLimit()));
+        const response = await fetch(buildContextUrl(requestSessionId, conversation.activeLeafId, cursor, messagePageLimit()), { signal: controller.signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as { messagePage?: MessagePage };
-        if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return;
-        const container = conversation.messageList;
-        const previousScrollHeight = container?.scrollHeight ?? 0;
-        const previousScrollTop = container?.scrollTop ?? 0;
-        pauseMessageFollowing();
-        conversation.isPreservingMessageScroll = true;
-        conversation.conversationPartBudget += conversationPartPageSize;
-        applyMessagePage(data.messagePage ?? { messages: [], total: 0, limit: 0, hasMoreBefore: false }, "prepend");
-        scrollAfterRender(() => {
-          const currentContainer = conversation.messageList;
-          if (container && currentContainer === container) {
-            const heightDelta = currentContainer.scrollHeight - previousScrollHeight;
-            currentContainer.scrollTo({ top: Math.max(previousScrollTop + heightDelta, 0), behavior: "instant" });
-          }
-          conversation.isPreservingMessageScroll = false;
+        if (!isCurrentRuntimeView(requestSessionId, requestViewRevision) || contextLoadRevision !== requestContextRevision || conversation.messageWindowCursor !== cursor) return;
+        const page = data.messagePage;
+        if (!page || page.hasMoreBefore && (!page.nextCursor || page.nextCursor === cursor)) throw new Error("Invalid history page");
+        updateHistoryAtReadingPosition(() => {
+          conversation.conversationPartBudget += conversationPartPageSize;
+          applyMessagePage(page, "prepend");
         });
       } catch (error) {
-        if (!isCurrentRuntimeView(requestSessionId, requestViewRevision)) return;
-        conversation.isPreservingMessageScroll = false;
+        if (controller.signal.aborted || !isCurrentRuntimeView(requestSessionId, requestViewRevision)) return;
         workspace.notice = currentInterfaceText()("earlierMessagesFailed", { detail: error instanceof Error ? error.message : String(error) });
       } finally {
-        if (runtimeViewRevision === requestViewRevision) conversation.isLoadingEarlierMessages = false;
+        if (earlierMessageRequest === controller) {
+          earlierMessageRequest = undefined;
+          conversation.isLoadingEarlierMessages = false;
+        }
       }
     }
 function mergeSessionLists(localSessions: Session[], remoteSessions: Session[], projectId: string): Session[] {
@@ -2158,37 +2115,51 @@ function mergeSessionLists(localSessions: Session[], remoteSessions: Session[], 
       return merged;
     }
 function showEarlierConversationMessages() {
+      if (conversation.isLoadingEarlierMessages || restoreReadingPosition) return;
       if (!hasBudgetedEarlierMessages.get()) {
         void loadEarlierMessages();
         return;
       }
+      updateHistoryAtReadingPosition(() => { conversation.conversationPartBudget += conversationPartPageSize; });
+    }
+function updateHistoryAtReadingPosition(update: () => void, mode: "prepend" | "refresh" = "prepend") {
       const container = conversation.messageList;
-      const previousScrollHeight = container?.scrollHeight ?? 0;
-      const previousScrollTop = container?.scrollTop ?? 0;
       pauseMessageFollowing();
-      conversation.isPreservingMessageScroll = true;
-      conversation.conversationPartBudget += conversationPartPageSize;
-      scrollAfterRender(() => {
-        const currentContainer = conversation.messageList;
-        if (container && currentContainer === container) {
-          const heightDelta = currentContainer.scrollHeight - previousScrollHeight;
-          currentContainer.scrollTo({ top: Math.max(previousScrollTop + heightDelta, 0), behavior: "instant" });
-        }
-        conversation.isPreservingMessageScroll = false;
-      });
+      if (!restoreReadingPosition && container?.clientHeight) {
+        const restore = captureConversationAnchor(container, mode);
+        restoreReadingPosition = () => {
+          if (container === conversation.messageList) restore();
+        };
+      }
+      update();
+    }
+function restoreHistoryAfterCommit() {
+      const restore = restoreReadingPosition;
+      restoreReadingPosition = undefined;
+      restore?.();
     }
 function buildContextUrl(sessionId: string | undefined, leafId: string | null | undefined, cursor: string | undefined, limit: number) {
       if (!sessionId) return apiUrl("/api/sessions//context", workspace.activeProjectId);
       const params = new URLSearchParams({ limit: String(limit) });
       params.set("view", "chat");
-      if (leafId) params.set("leafId", leafId);
+      if (leafId !== undefined) params.set("leafId", leafId ?? "");
       if (cursor !== undefined) params.set("cursor", cursor);
       return apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/context?${params.toString()}`, projectIdForSession(sessionId));
     }
-function applyMessagePage(page: MessagePage, mode: "replace" | "prepend" = "replace", preserveDisplayIds = false) {
+function applyMessagePage(page: MessagePage, mode: "replace" | "prepend" | "refresh" = "replace") {
+      if (mode === "refresh") {
+        page = reconcileRecentHistory(conversation.messages, page, {
+          hasMoreBefore: conversation.messageWindowHasMoreBefore, nextCursor: conversation.messageWindowCursor ?? undefined,
+        });
+      }
+      const update = () => commitMessagePage(page, mode);
+      if (mode === "refresh" && !scrollState.following && conversation.messages.length) updateHistoryAtReadingPosition(update, mode);
+      else update();
+    }
+function commitMessagePage(page: MessagePage, mode: "replace" | "prepend" | "refresh") {
       const stateKeys = Object.keys(conversation.expandedCompletedProcessTurns);
       const previous = stateKeys.length > 0 ? { messages: conversation.messages, turns: conversationTurnProjection.get() } : null;
-      conversation.messages = applyMessagePageToList(conversation.messages, page, mode, preserveDisplayIds);
+      conversation.messages = applyMessagePageToList(conversation.messages, page, mode === "prepend" ? mode : "replace", mode === "refresh");
       if (previous) {
         const aliases = reconcileConversationTurnKeys(previous.messages, conversation.messages, previous.turns, conversationTurnProjection.get(), stateKeys);
         for (const [before, after] of aliases) {
@@ -2205,7 +2176,7 @@ function applyMessagePage(page: MessagePage, mode: "replace" | "prepend" = "repl
           }
         }
       }
-      conversation.messageWindowTotal = page.total;
+      conversation.messageWindowTotal = mode === "prepend" ? Math.max(conversation.messageWindowTotal, page.total) : page.total;
       conversation.messageWindowCursor = page.nextCursor ?? null;
       conversation.messageWindowHasMoreBefore = page.hasMoreBefore;
       if (mode === "replace") conversation.conversationPartBudget = fullConversationPartBudget;
@@ -2214,6 +2185,7 @@ function resetMessageWindow() {
       conversation.messageWindowTotal = 0;
       conversation.messageWindowCursor = null;
       conversation.messageWindowHasMoreBefore = false;
+      conversation.conversationPartBudget = fullConversationPartBudget;
     }
 function appendRuntimeMessage(message: ChatMessage) {
       const nextMessages = appendRuntimeMessageToList(conversation.messages, message);
@@ -2688,7 +2660,13 @@ function hasCompletedAssistantProcess(message: ChatMessage): boolean {
       // An async dispatch tool can finish while its work is still running.
       // Keep this live turn's process available until Pi actually settles.
       if (liveDelegationTurnKey.get() === conversationTurnMeta(message)?.key) return false;
-      return (assistantTurnProcessLayout(message)?.finalIndex ?? -1) > 0;
+      const layout = assistantTurnProcessLayout(message);
+      if (layout?.latestTool && isLiveAssistantTurn(message)) return false;
+      return (layout?.finalIndex ?? -1) > 0;
+    }
+function isLiveAssistantTurn(message: ChatMessage): boolean {
+      return conversation.isStreaming && completedAssistantProcessKey(message) ===
+        (streamingAssistantTurnKey.get() ?? activeSettledTurnMeta.get()?.key);
     }
 function shouldShowCompletedAssistantProcess(message: ChatMessage): boolean {
       const layout = assistantTurnProcessLayout(message);
@@ -2837,9 +2815,12 @@ function conversationMessageView(message: ChatMessage): ConversationMessageView 
         if (item.kind === "toolGroup") return { ...common, kind: "toolGroup", items: toolActivityItems(message, item.blocks) };
         if (item.kind === "processGroup") {
           const active = isStreamingConversationMessage(message) && items.at(-1)?.key === item.key;
+          const latestTool = isLiveAssistantTurn(message) ? assistantTurnProcessLayout(message)?.latestTool : null;
+          const liveToolEntryKey = latestTool?.messageId === message.id && latestTool.itemKey === item.key
+            ? latestTool.entryKey ?? undefined : undefined;
           return { ...common, kind: "processGroup", active,
             expanded: conversation.expandedAssistantProcessGroups[assistantProcessGroupKey(message, index)],
-            entries: assistantProcessEntries(message, item, active) };
+            entries: assistantProcessEntries(message, item, active), liveToolEntryKey };
         }
         return { ...common, kind: "block", content: conversationBlockView(message, item.block, item.index) };
       });
@@ -2953,8 +2934,11 @@ function limitToolPanelText(value: string, originalLength?: number) {
 async function loadModels() {
       const projectId = workspace.activeProjectId;
       const request = projectRequests.begin("loadModels");
-      const response = await fetch(`/api/models?projectId=${encodeURIComponent(projectId)}`);
-      if (!response.ok) return;
+      const current = () => workspace.activeProjectId === projectId && request.current();
+      if (!modelSettings.models.length) workspace.modelLoadState = "loading";
+      try {
+      const response = await fetch(`/api/models?projectId=${encodeURIComponent(projectId)}`, { signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await response.json()) as {
         modelList?: Array<{
           id: string;
@@ -2987,7 +2971,7 @@ async function loadModels() {
           input: normalizeModelInput(model.input)
         };
       });
-      if (workspace.activeProjectId !== projectId || !request.current()) return;
+      if (!current()) return;
       modelSettings.models = nextModels;
       workspace.projectDefaultModelId = data.defaultModel
         ? `${data.defaultModel.provider}:${data.defaultModel.modelId}`
@@ -2995,6 +2979,10 @@ async function loadModels() {
       clampActiveThinkingLevel();
       clampSendThinkingLevel();
       restorePendingSessionComposerContext();
+      workspace.modelLoadState = "ready";
+      } catch {
+        if (current()) workspace.modelLoadState = "failed";
+      }
     }
 async function refreshServiceModels() {
       await Promise.allSettled([loadModels(), loadModelsConfig()]);
@@ -3084,15 +3072,6 @@ async function loadConfigSummary() {
         applyExecutionPolicy(data);
       });
     }
-async function loadPromptFiles() {
-      const request = projectRequests.begin("loadPromptFiles");
-      if (!workspace.activeProjectId) return;
-      const response = await fetch(`/api/prompt-files?projectId=${encodeURIComponent(workspace.activeProjectId)}`);
-      if (!response.ok) return;
-      const data = (await response.json()) as { files?: PromptFile[] };
-      if (!request.current()) return;
-      workspace.promptFiles = data.files ?? [];
-    }
 
 
 
@@ -3120,6 +3099,8 @@ async function loadRuntimeState(options: {
         return null;
       }
       const requestModelSelectionRevision = composerModelSelectionRevision;
+      const requestContextRevision = contextLoadRevision;
+      const requestedLiveContext = !conversation.navigatingBranch && conversation.pendingEditTargetId === undefined;
       const stateResponse = await fetch(apiUrl(`/api/agent/${encodeURIComponent(requestSessionId)}`, projectIdForSession(requestSessionId)), { signal: AbortSignal.timeout(15_000) });
       if (!stateResponse.ok) {
         if (options.deferStreamingState) throw new Error(`Runtime state unavailable: HTTP ${stateResponse.status}`);
@@ -3138,23 +3119,26 @@ async function loadRuntimeState(options: {
       }
       const data = agent.state;
       conversation.agentState = data;
-      if (data.leafId !== undefined) conversation.activeLeafId = data.leafId;
+      const liveContext = requestedLiveContext && contextLoadRevision === requestContextRevision
+        && !conversation.navigatingBranch && conversation.pendingEditTargetId === undefined;
+      if (data.leafId !== undefined && liveContext) conversation.activeLeafId = data.leafId;
       workspace.contextPruningStats = workspace.compressOldToolResults ? readContextPruningStats(data.contextPruning) : null;
       conversation.sessionStats = data.sessionStats ?? null;
       const preserveSendModel = conversation.isStreaming || data.isStreaming;
+      const restoreSelection = liveContext && canRestoreComposerSelection(requestModelSelectionRevision);
       if (!options.deferStreamingState) {
         conversation.isStreaming = data.isStreaming;
         conversation.isCompacting = data.isCompacting;
       }
       if (isThinkingLevelId(data.thinkingLevel)) {
         workspace.activeThinkingLevel = data.thinkingLevel;
-        if (composerModelSelectionRevision === requestModelSelectionRevision && !preserveSendModel) {
+        if (restoreSelection && !preserveSendModel) {
           workspace.sendThinkingLevel = data.thinkingLevel;
         }
       }
       if (data.model?.id) {
         const model = modelSettings.models.find((item) => item.provider === data.model?.provider && item.modelId === data.model?.id);
-        if (model && composerModelSelectionRevision === requestModelSelectionRevision) {
+        if (model && restoreSelection) {
           const selection = reconcileRuntimeModelSelection({
             activeModelId: workspace.activeModelId,
             sendModelId: workspace.sendModelId
@@ -3169,6 +3153,8 @@ async function loadRuntimeState(options: {
     }
 function resetRuntimeView(): void {
       agentAppNavigation.cancel();
+      earlierMessageRequest?.abort();
+      earlierMessageRequest = undefined;
       compactionOperation = null;
       clearCompactError();
       setCompactStatus(undefined, "success");
@@ -3186,7 +3172,8 @@ function resetRuntimeView(): void {
       conversation.sessionStats = null;
       conversation.sessionTree = [];
       conversation.activeLeafId = null;
-      conversation.pendingEditTargetId = null;
+      conversation.pendingEditTargetId = undefined;
+      conversation.navigatingBranch = false;
       conversation.carryBranchSummary = false;
       conversation.systemPrompt = null;
       conversation.agentPhase = null;
@@ -3196,7 +3183,7 @@ function resetRuntimeView(): void {
       conversation.isStreaming = false;
       conversation.isCompacting = false;
       conversation.isLoadingEarlierMessages = false;
-      conversation.isPreservingMessageScroll = false;
+      restoreReadingPosition = undefined;
       conversation.expandedCompletedProcessTurns = {};
       conversation.expandedAssistantProcessGroups = {};
       conversation.completedTurnDurations = {};
@@ -3254,7 +3241,7 @@ async function reconcileChatEvents(sessionId = conversation.activeSessionId, vie
         });
         if (!current()) return;
         if (!page) { cooldownMs = 2000; return; }
-        applyMessagePage(page, "replace", true); clearResolvedPendingMessages();
+        applyMessagePage(page, "refresh"); clearResolvedPendingMessages();
         const lifecycleKey = conversationEvents.lifecycle(sessionViewKey(sessionId));
         if (lifecycleKey) conversationEvents.finalize(sessionViewKey(sessionId), lifecycleKey);
         conversation.agentPhase = null; conversation.isCompacting = false;
@@ -3498,14 +3485,13 @@ async function refreshRuntimeAfterAgentEnd(
       const targetSession = workspace.sessions.find((session) => session.id === sessionId);
       for (let attempt = 0; attempt < 5; attempt += 1) {
         const page = await loadMessages(targetSession, {
-          preserveDisplayIds: true,
           deferApply: true,
           viewRevision,
           guard: current
         });
         if (!current()) return;
         if (isSettledMessagePageReady(page, minimumMessageCount, expectedPersistedUserClientIds, fallbackMessages)) {
-          applyMessagePage(page, "replace", true);
+          applyMessagePage(page, "refresh");
           clearResolvedPendingMessages();
           return;
         }
@@ -3547,7 +3533,6 @@ async function refreshActiveRuntime(options: {
       } else if (shouldReloadMessages) {
         const targetSession = workspace.sessions.find((session) => session.id === requestSessionId);
         const page = await loadMessages(targetSession, {
-          preserveDisplayIds: options.mergeMessages === true,
           viewRevision: requestViewRevision,
           guard: () => isCurrentRuntimeView(requestSessionId, requestViewRevision)
         });
@@ -3588,7 +3573,7 @@ async function selectRuntimeSession(sessionId: string, sessionFile?: string) {
       conversation.blankSessionId = "";
       conversation.activeSessionId = sessionId;
       resetComposerModelSelection();
-      conversation.pendingEditTargetId = null;
+      conversation.pendingEditTargetId = undefined;
       conversation.messages = [];
       resetMessageWindow();
       conversation.pendingMessages = [];
@@ -3625,6 +3610,7 @@ async function selectProject(projectId: string) {
       workspace.configSummary = null;
       workspace.projectDefaultModelId = "";
       modelSettings.models = [];
+      workspace.modelLoadState = "loading";
       resetComposerModelSelection();
       conversation.selectedCapabilities = [];
       workspace.capabilities = [];
@@ -3639,7 +3625,6 @@ async function selectProject(projectId: string) {
       conversation.blankSessionId = "";
       conversation.activeSessionId = "";
       conversation.pendingMessages = [];
-      workspace.projectFiles = [];
       workspace.sessions = [];
       conversation.messages = [];
       resetMessageWindow();
@@ -3663,7 +3648,6 @@ async function selectProject(projectId: string) {
         await agentWorkspace.load(projectId);
         if (!isCurrentProjectView(projectId, viewRevision)) return;
         resetComposerModelSelection();
-        const filesPromise = loadProjectFiles(projectId);
         const targetSession = await loadProjectSessions(projectId, false);
         if (!isCurrentProjectView(projectId, viewRevision)) return;
         if (!targetSession) {
@@ -3671,15 +3655,12 @@ async function selectProject(projectId: string) {
         }
         await Promise.all([
           refreshHealth(),
-          loadModels(),
+          loadModels().then(async () => { if (isCurrentProjectView(projectId, viewRevision)) await loadRuntimeState(); }),
           loadModelsConfig(false),
           loadResources(),
           loadSkills(),
           loadTools(),
           loadConfigSummary(),
-          loadPromptFiles(),
-          loadRuntimeState(),
-          filesPromise,
           targetSession && !conversation.isBlankSession ? loadMessages(targetSession) : Promise.resolve()
         ]);
         if (workspace.activeProjectId !== projectId) return;
@@ -3771,12 +3752,6 @@ async function openDefaultProject() {
           workspace.customProjectInput?.select();
         });
       }
-    }
-async function refreshProjectFiles() {
-      if (!workspace.activeProjectId) return;
-      if (workspace.isRefreshingFiles) return;
-      await loadProjectFiles(workspace.activeProjectId, true);
-      workspace.fileTreeRefreshKey += 1;
     }
 function handleFileWorkspaceChanged(reloaded = false) {
       workspace.fileTreeRefreshKey += 1;
@@ -3904,7 +3879,6 @@ async function confirmDeleteProject(projectId: string, mode: ProjectDeleteMode) 
             resetRuntimeView();
             conversation.activeSessionId = "";
             workspace.sessions = [];
-            workspace.projectFiles = [];
             conversation.messages = [];
             resetMessageWindow();
           }
@@ -4015,9 +3989,7 @@ async function renameProject(projectId:string,name:string) {
         if (workspace.activeProjectId!==permissionProjectId) return false;
         workspace.projects = data.projects;
         if (projectId === workspace.activeProjectId) {
-          await loadPromptFiles();
-          await loadConfigSummary();
-          await loadRuntimeState();
+          await Promise.all([loadConfigSummary(), loadRuntimeState()]);
         }
         workspace.notice = currentInterfaceText()("assistantRenamed");
         return true;
@@ -4040,8 +4012,7 @@ async function refreshRuntimeAfterFileReload() {
         loadModels(),
         loadResources(),
         loadSkills(),
-        loadConfigSummary(),
-        loadPromptFiles()
+        loadConfigSummary()
       ]);
       if (conversation.activeSessionId && !conversation.isBlankSession) {
         connectEvents(conversation.activeSessionId);
@@ -4067,9 +4038,11 @@ function wait(ms: number) {
         window.setTimeout(resolve, ms);
       });
     }
-async function selectSession(sessionId: string) {
+async function selectSession(sessionId: string, onSelected?: () => void) {
       if (inlineSettingsOpen() && !await closeSettingsPage()) return;
       if (isExclusiveApp && workspace.intendedAppLaunch && sessionId !== workspace.intendedAppLaunch.sessionId) { workspace.notice = currentInterfaceText()("exclusiveBoundSession"); return; }
+      const session = workspace.sessions.find((item) => item.id === sessionId);
+      if (!session) return;
       closeMobileDrawers();
       cancelBackgroundMessageLoad();
       resetRuntimeView();
@@ -4078,18 +4051,17 @@ async function selectSession(sessionId: string) {
       conversation.isBlankSession = false;
       conversation.blankSessionId = "";
       conversation.activeSessionId = sessionId;
-      conversation.pendingEditTargetId = null;
+      conversation.pendingEditTargetId = undefined;
       conversation.pendingMessages = [];
       conversation.messages = [];
       resetMessageWindow();
       workspace.renamingSessionId = null;
       workspace.deletingSessionId = null;
-      const session = workspace.sessions.find((item) => item.id === sessionId);
-      if (!session) return;
       const viewRevision = runtimeViewRevision;
       conversation.isLoadingMessages = true;
       connectEvents(sessionId);
       try {
+        onSelected?.();
         const page = await loadMessages(session, { viewRevision, restoreView: true });
         if (!isCurrentRuntimeView(sessionId, viewRevision)) return;
         await loadRuntimeState({ sessionId, viewRevision });
@@ -4751,6 +4723,7 @@ async function copyCodeBlock(message: ChatMessage, block: Extract<ChatMessageBlo
       }
     }
 async function editFromMessage(message: ChatMessage) {
+      if (conversation.navigatingBranch || conversation.isStreaming || conversation.isSubmittingPrompt) return;
       pauseMessageFollowing();
       const editableText = stripPromptMetadataBlocks(message.text);
       const targetId = persistedUserEntryId(message);
@@ -4760,27 +4733,38 @@ async function editFromMessage(message: ChatMessage) {
         await focusDraftInput();
         return;
       }
+      const sid = conversation.activeSessionId;
+      if (!sid || conversation.isBlankSession) return;
+      const viewRevision = runtimeViewRevision;
+      const current = () => isCurrentRuntimeView(sid, viewRevision);
+      conversation.navigatingBranch = true;
+      ++contextLoadRevision;
       workspace.notice = currentInterfaceText()("chatEditing");
       try {
-        const sid = conversation.activeSessionId;
-        if (!sid) throw new Error("No active session");
         const data = await sendAgentCommand<{ cancelled?: boolean; editorText?: string; leafId: string | null }>(sid, { type: "navigate_tree", targetId });
+        if (!current()) return;
         if (data.cancelled) {
           workspace.notice = currentInterfaceText()("chatEditCancelled");
           return;
         }
+        ++composerModelSelectionRevision;
+        pendingSessionComposerContext = null;
         conversation.activeLeafId = data.leafId;
         conversation.pendingEditTargetId = data.leafId;
         conversation.draft = stripPromptMetadataBlocks(data.editorText ?? message.text);
         conversation.pendingMessages = [];
-        await loadContext(sid, data.leafId);
-        await loadSessionTree();
+        await loadContext(sid, data.leafId, { syncModelSelection: false });
+        if (!current()) return;
+        void loadSessionTree(sid, viewRevision);
         await focusDraftInput();
-        workspace.notice = currentInterfaceText()("chatEditReady");
+        if (current()) workspace.notice = currentInterfaceText()("chatEditReady");
       } catch (error) {
+        if (!current()) return;
         conversation.draft = editableText;
         await focusDraftInput();
-        workspace.notice = currentInterfaceText()("chatEditFailed", { detail: error instanceof Error ? error.message : String(error) });
+        if (current()) workspace.notice = currentInterfaceText()("chatEditFailed", { detail: error instanceof Error ? error.message : String(error) });
+      } finally {
+        if (current()) conversation.navigatingBranch = false;
       }
     }
 async function focusDraftInput() {
@@ -4792,33 +4776,36 @@ function canEditFromMessage(message: ChatMessage) {
       return persistedUserEntryId(message) !== null;
     }
 async function selectBranchLeaf(leafId: string) {
-      if (conversation.navigatingBranch || conversation.isStreaming) return;
+      if (conversation.navigatingBranch || conversation.isStreaming || conversation.isSubmittingPrompt) return;
       if (leafId === conversation.activeLeafId) {
         workspace.activeTopPanel = null;
         return;
       }
+      const sid = conversation.activeSessionId;
+      if (!sid || conversation.isBlankSession) return;
+      const viewRevision = runtimeViewRevision;
+      const current = () => isCurrentRuntimeView(sid, viewRevision);
       workspace.notice = currentInterfaceText()("chatBranchSwitching");
       conversation.navigatingBranch = true;
+      ++contextLoadRevision;
       try {
-        const sid = conversation.activeSessionId;
-        if (!sid) throw new Error("No active session");
         const data = await sendAgentCommand<{ cancelled?: boolean; leafId?: string | null; editorText?: string }>(sid, { type: "navigate_tree", targetId: leafId, summarize: conversation.carryBranchSummary });
+        if (!current()) return;
         if (data.cancelled) {
           workspace.notice = currentInterfaceText()("chatBranchCancelled");
           return;
         }
         workspace.activeTopPanel = null;
-        conversation.pendingEditTargetId = null;
+        conversation.pendingEditTargetId = undefined;
         conversation.pendingMessages = [];
         conversation.activeLeafId = data.leafId !== undefined ? data.leafId : leafId;
         if (data.editorText !== undefined) conversation.draft = stripPromptMetadataBlocks(data.editorText);
         await loadContext(sid, conversation.activeLeafId);
-        await loadSessionTree();
-        workspace.notice = currentInterfaceText()("chatBranchChanged");
+        if (current()) workspace.notice = currentInterfaceText()("chatBranchChanged");
       } catch (error) {
-        workspace.notice = currentInterfaceText()("chatBranchFailed", { detail: error instanceof Error ? error.message : String(error) });
+        if (current()) workspace.notice = currentInterfaceText()("chatBranchFailed", { detail: error instanceof Error ? error.message : String(error) });
       } finally {
-        conversation.navigatingBranch = false;
+        if (current()) conversation.navigatingBranch = false;
       }
     }
 async function abortBranchSummary() {
@@ -5181,7 +5168,7 @@ async function processAttachmentFiles(files: File[], projectId: string, signal: 
           failures.push(currentInterfaceText()("uploadFileError", { name: file.name || currentInterfaceText()("unnamedUpload"), detail: error instanceof Error ? error.message : String(error) }));
         }
       }
-      if (uploadedCount > 0) void refreshProjectFiles();
+      if (uploadedCount > 0) workspace.fileTreeRefreshKey += 1;
       if (failures.length > 0) {
         const detail = new Intl.ListFormat(currentInterfaceLanguage()).format(failures.slice(0, 3));
         const remaining = failures.length > 3 ? currentInterfaceText()("uploadMoreErrors", { count: failures.length - 3 }) : "";
@@ -5547,10 +5534,7 @@ async function saveExecutionPolicySettings() {
           if (!await agentWorkspace.save()) { workspace.settingsSaveError = agentWorkspace.error; return; }
           const promptsChanged = await promptSettings.save(projectId);
           if (projectId !== workspace.activeProjectId) return;
-          if (promptsChanged) {
-            conversation.systemPrompt = null;
-            void loadPromptFiles();
-          }
+          if (promptsChanged) conversation.systemPrompt = null;
           workspace.notice = promptsChanged ? currentInterfaceText()("rulesSaved") : currentInterfaceText()("workspaceSaved");
           return;
         }
@@ -5737,7 +5721,8 @@ async function previewResourceImport() {
       }
     }
 async function applyResourceImport() {
-      if (!workspace.activeProjectId || !extensionSettings.resourceImportPreview) return;
+      const projectId = workspace.activeProjectId;
+      if (!projectId || !extensionSettings.resourceImportPreview) return;
       if (extensionSettings.resourceImportPreview.exists && !extensionSettings.resourceImportOverwrite) {
         extensionSettings.resourceImportError = currentInterfaceText()("confirmImportOverwrite");
         return;
@@ -5749,7 +5734,7 @@ async function applyResourceImport() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            projectId: workspace.activeProjectId,
+            projectId,
             kind: extensionSettings.resourceImportPreview.kind,
             scope: extensionSettings.resourceImportPreview.scope,
             sourcePath: extensionSettings.resourceImportPreview.sourcePath,
@@ -5762,16 +5747,20 @@ async function applyResourceImport() {
           skills?: SkillItem[];
           error?: string;
           transaction?: PluginTransactionSummary;
+          appCatalogRevision?: string;
         };
         if (!response.ok || !data.preview) {
           throw new Error(formatPluginTransactionError(data.error ?? `HTTP ${response.status}`, data.transaction));
         }
+        if (projectId !== workspace.activeProjectId) return;
         extensionSettings.resources = data.resources ?? extensionSettings.resources;
         extensionSettings.skills = data.skills ?? extensionSettings.skills;
         resetExtensionDrafts();
         if (data.preview.kind === "app") {
           extensionSettings.extensionTab = "apps"; extensionSettings.skillPluginMode = false; extensionSettings.skillAddMode = false;
-          await loadApps(); extensionSettings.selectedAppKey = appWorkspaceState.snapshot.apps.find(app => app.packageId === data.preview?.id)?.key ?? "";
+          await appWorkspace.refreshApps(projectId, data.appCatalogRevision);
+          if (projectId !== workspace.activeProjectId) return;
+          extensionSettings.selectedAppKey = appWorkspaceState.snapshot.apps.find(app => app.packageId === data.preview?.id)?.key ?? "";
         } else if (data.preview.kind === "plugin") {
           extensionSettings.extensionTab = "plugins";
           extensionSettings.skillPluginMode = true;
@@ -5972,11 +5961,12 @@ const selectedSkillUninstallResource = computed(() => {
 function isSameDisplayPath(left: string, right: string) {
       return isSameOrChildDisplayPath(left, right) && isSameOrChildDisplayPath(right, left);
     }
-async function handleUninstallCompleted(request: ExtensionUninstallRequest, warning: string) {
+async function handleUninstallCompleted(request: ExtensionUninstallRequest, warning: string, appCatalogRevision?: string) {
       extensionSettings.uninstallRequest = null;
       workspace.notice = warning || currentInterfaceText()("resourceRemoved", { kind: { app: currentInterfaceText()("app"), plugin: currentInterfaceText()("plugin"), skill: "Skill" }[request.kind], name: request.name });
       if (request.projectId !== workspace.activeProjectId) return;
-      await Promise.all([loadResources(), loadApps(request.projectId), loadSkills(), loadTools(), loadRuntimeState()]);
+      await Promise.all([loadResources(), request.kind === "app" && appWorkspace.refreshApps(request.projectId, appCatalogRevision), loadSkills(), loadTools(), loadRuntimeState()]);
+      if (request.projectId !== workspace.activeProjectId) return;
       resetExtensionDrafts();
       if (!extensionResources.get().some(item => item.path === extensionSettings.selectedExtensionPath)) extensionSettings.selectedExtensionPath = extensionResources.get()[0]?.path ?? "";
     }
@@ -6205,19 +6195,20 @@ async function stopGeneration() {
       }
     }
 async function submitPrompt() {
-  if (isUploadingAttachments.get()) return;
+  if (isUploadingAttachments.get() || conversation.navigatingBranch) return;
   if (conversation.isStreaming) { await sendSteer(); return; }
   if (conversation.isSubmittingPrompt) return;
   const rawMessage = buildPromptMessage();
   if ((!rawMessage && !conversation.selectedCapabilities.length) || !ensureModelReady()) return;
   const view = submissionView(), model = snapshotPromptModelSelection(sendModel.get());
+  const editTarget = conversation.pendingEditTargetId;
   const clientIds = createClientTurnIds();
   await promptSubmissions.submit({
     view, rawMessage, model, draft: captureComposerDraft(), thinking: workspace.sendThinkingLevel,
     cwd: activeProject.get().path, blank: conversation.isBlankSession,
     clientSessionId: view.sessionId || conversation.blankSessionId || createClientSessionId(),
-    targetId: !conversation.isBlankSession ? conversation.pendingEditTargetId ?? conversation.activeLeafId : null,
-    contextTargetId: conversation.pendingEditTargetId !== conversation.activeLeafId ? conversation.pendingEditTargetId : null,
+    targetId: conversation.isBlankSession ? null : editTarget === undefined ? conversation.activeLeafId : editTarget,
+    contextTargetId: editTarget !== undefined && editTarget !== conversation.activeLeafId ? editTarget : null,
     compressOldToolResults: workspace.compressOldToolResults
   }, {
     prepare: { message: preparePromptMessageForSend, capabilities: prepareCapabilitiesForSend,
@@ -6269,7 +6260,7 @@ async function submitPrompt() {
       },
       connect: connectEvents,
       sent(prepared) {
-        conversation.pendingEditTargetId = null; conversation.isSubmittingPrompt = false;
+        conversation.pendingEditTargetId = undefined; conversation.isSubmittingPrompt = false;
         if (!conversation.isStoppingGeneration) workspace.notice = formatPreparedPromptNotice(prepared, currentInterfaceText()("sentViaModel", { name: model.label || currentInterfaceText()("notConfigured") }));
       },
       failed(request, sessionId, optimisticId, error, current) {
@@ -6282,6 +6273,8 @@ async function submitPrompt() {
   });
 }
 function ensureModelReady() {
+      if (workspace.modelLoadState === "loading") return false;
+      if (!sendModel.get().modelId && workspace.modelLoadState === "failed") { void loadModels(); return false; }
       if (sendModel.get().provider && sendModel.get().modelId) return true;
       workspace.notice = modelSetupHint.get() || currentInterfaceText()("configureModelFirst");
       openDialog("modelManager");
@@ -6320,11 +6313,6 @@ lifecycle.react(()=>[workspace.activeProjectId,conversation.activeSessionId] as 
       loadSessionContextPruningPreference(projectId, sessionId);
     }, true);
 lifecycle.react(()=>conversation.activeSessionId, (nextSessionId, previousSessionId) => {
-      if (nextSessionId && !conversation.isBlankSession) {
-        void sendAgentCommand(nextSessionId, { type: "set_context_pruning", enabled: workspace.compressOldToolResults }).catch(() => {
-          // Every prompt also carries this choice, allowing the runtime to resync when it is recreated.
-        });
-      }
       if (nextSessionId !== previousSessionId) {
         resetSessionReviewTab();
         if (workspace.activeProjectId) void refreshGitReview();
@@ -6338,7 +6326,7 @@ lifecycle.react(()=>conversation.activeSessionId, (nextSessionId, previousSessio
       });
     }, false);
 lifecycle.react(() => visibleMessages.get().length, () => {
-        if (conversation.isPreservingMessageScroll) return;
+        if (restoreReadingPosition) return;
         void lifecycle.afterRender(syncMessageScroll);
       }, false);
 function syncMessageScroll() {
@@ -6553,12 +6541,13 @@ lifecycle.cleanup(() => {
     });
 const view = composeView(
 { agentWorkspace, previews, dismissReviewTab, get reviewTabOpen(){return !workspace.reviewTabDismissed && gitReviewChangeCount.get()>0;}, get hasWorkspaceContent(){return hasWorkspaceContent.get();} },
+{ observeAppCatalog: appWorkspace.observeCatalogRevision },
 computedFields({ canEditGlobalSettings, canManageHost, projectDefaultModel, projectSessionsDirectory, availableCapabilities, turnPlanCompletedCount, canRefreshWorkspace }),
 stateFields(conversation, ["turnPlan", "isTurnPlanExpanded", "attachments", "collapsedSessionIds", "compactError", "compactStatus", "compactStatusKind", "selectedCapabilities", "activeSessionId", "draft", "isBlankSession", "isCompacting", "copiedMessageId", "isLoadingMessages", "isStreaming", "isSubmittingPrompt", "isStoppingGeneration", "messages", "isLoadingEarlierMessages", "messageList", "messageContent", "carryBranchSummary", "navigatingBranch", "systemPrompt", "copiedCodeBlockId"]),
 stateFields(extensionSettings, ["appAdvancedOpen", "appSaveStatus", "extensionTab", "extensionDetailTab", "appAvailabilityBusy", "isLoadingSkills", "skills", "selectedSkillPath", "skillPluginMode", "skillError", "skillTogglePath", "skillAddMode", "skillAddSource", "skillInstallScope", "skillSearchQuery", "skillSearchResults", "skillSearchError", "resourceImportKind", "resourceImportScope", "resourceImportPath", "resourceImportPreview", "resourceImportOverwrite", "resourceImportError", "isPreviewingResourceImport", "isApplyingResourceImport", "isSearchingSkills", "installingSkillPackage", "isSavingExtensions", "extensionError", "extensionSaveStatus", "selectedExtensionPath", "extensionAdvancedOpen", "uninstallRequest", "projectServiceStatus"]),
 readFields(() => appWorkspaceState.snapshot, ["appDirty", "appConfirmAction", "appBusy", "openingAppKey", "apps", "appTabs", "activeAppTab", "appListView", "availableApps", "pinnedApps", "pinnedAppKeys", "appError", "appCatalogError", "appPreferencesError"]),
 stateFields(workspace, ["appLaunchLoading", "appLaunchError", "clearAppSessionConfirm", "clearingAppSession", "isImmersiveAppMenuOpen", "secretApprovalRequest", "secretApprovalStatus", "secretApprovalBusy", "secretApprovalError", "secretApprovalNotice", "activeDialog", "activeSettingsPage", "pendingSettingsLeave", "apiKeyInput", "topPanelTriggerGroup", "topPanelPopover", "tokenDetails", "activeProjectId", "isChatDrawerOpen", "fileAssociations", "fileAssociationsLoaded", "fileAssociationsError", "promptSettingsState", "fileOpenError", "failedDocument", "activeTopPanel", "isAttachmentDragActive", "pendingAttachmentUploadCount", "customProjectError", "customProjectMode", "customProjectPath", "customProjectInput", "projectPicker", "deletingSessionId", "voiceController", "draftInput", "composerForm", "composerStatusStack", "isComposerExpanded", "fileInput", "editingProjectId", "fileTreeRefreshKey", "isCustomProjectOpen", "isDarkMode", "isCreatingDefaultProject", "isProjectMenuOpen", "isModelDropdownOpen", "isCapabilityQuickOpen", "isCapabilityPickerOpen", "isCapabilitiesLoading", "isRefreshingAll", "refreshAllDone", "gitReviewSummary", "gitReviewError", "isGitReviewLoading", "isRightPanelVisible", "rightPanelTab", "isMobileLayout", "isMobilePlatform", "composerPopoverAnchor", "isSidebarVisible", "isThinkingDropdownOpen", "imageViewer", "imageViewerViewport", "imageViewerImage", "deletingProjectId", "projectNameDraft", "projects", "renamingSessionId", "sendModelId", "sendThinkingLevel", "sessionNameDraft", "executionMode", "approvalMode", "approvalTimeoutMs", "compressOldToolResults", "isSavingExecutionPolicy", "executionPolicyDirty", "tools", "forkMessages", "settingsNav", "newProjectName"]),
-stateFields(workspace, ["settingsSaveError", "bootstrapState"]),
+stateFields(workspace, ["settingsSaveError", "bootstrapState", "chatEventsReconnecting", "modelLoadState"]),
 stateFields(identity, ["authStatus", "isAuthChecking", "isLoggingIn", "authSetupCode", "authUsername", "authPassword", "authError"]),
 stateFields(modelSettings, ["modelsConfig", "isLoadingModelScope", "capabilitySearch", "providerCatalogError", "hasFetchedProviderModels", "isFetchingProviderModels", "isSavingModelProvider", "isDeletingModelProvider", "isSavingCapabilityModels", "models", "activeModelManagerTab", "showModelDefaults", "modelManagerFilter", "modelConfigScope", "defaultChatModelDraft", "providerModelSearch", "providerCatalogStatus", "capabilityModelSearch", "capabilityCatalogStatus", "modelTestKind", "capabilityModelDrafts", "selectedCapabilityModelIndex", "providerProfileDraft", "capabilityFetchingKey", "activeCapabilityPickerKey", "modelDrafts", "modelSaveStatus", "pendingModelNavigation", "modelAuthOperation", "modelAuthPromptValue", "modelAuthBusy", "modelAuthError", "modelTestResult", "providerApiKey", "providerApiType", "providerAuthHeader", "providerBaseUrl", "providerDeveloperRoleMode", "providerDisplayNameDraft", "providerNameDraft", "selectedModelIndex", "selectedProviderName", "showApiKey", "testingModelKey"]),
 computedFields({visibleAppFields, selectedAppFields, hiddenAppFieldCount, hasAppDraftChanges, selectedApp, isAppDrawerMode, isMobileAppImmersive, isImmersiveAppOverlayOpen, secretApprovalPluginLabel, securityApprovalNotice, hasWorkspacePage, settingsReturnLabel, settingsPageBusy, authRequired, authAuthenticated, authSetup, authModeLabel, turnPlanProgressLabel, turnPlanCurrentLabel, activeProject, activeAppSharePrompt, fileAssociationsDirty, promptSettingsDirty, isUploadingAttachments, availableSendThinkingLevels, visibleCapabilities, selectedCapabilityIds, selectedCapabilityButtonLabel, speechInputAvailable, speechOutputAvailable, canAutoVoiceSend, latestAssistantSpeech, activeSpeechKey, composerStatusClearance, hasEarlierConversationMessages, isBlankSessionStart, isChatModelConfigDirty, isCapabilityModelConfigDirty, gitReviewChangeCount, gitReviewAdditions, gitReviewDeletions, rightExtensionPanels, activeRightExtensionPanel, extensionPanelSourceUrl, isRightPanelBackdropVisible, isSidebarBackdropVisible, isStandaloneNavigationVisible, isComposerPopoverOpen, routedModelLabel, isSidebarOpen, messageWindowSummary, visibleProviderTreeItems, canEditGlobalModels, canManageProjects, modelConfigReadOnly, selectedModelProviderSource, standaloneCapabilityNodes, defaultChatModelOptions, fetchedProviderModelIds, filteredFetchedProviderModels, selectedModelConnection, selectedModelCapabilityState, selectedModelAvailability, activeChatProviderKey, activeCapabilityGroup, activeCapabilityKind, activeCapabilityLabel, activeCapabilityDescription, selectedCapabilityModel, providerSupportsChat, capabilityProviderOptions, capabilityQuickItems, modelSetupHint, modelSaveFeedback, selectedProviderAuth, modelAuthProviderId, modelAuthEvents, extensionResources, branchRows, branchEmptyText, imageViewerStyle, imageViewerZoomLabel, imageViewerMeta, rightPanelToggleLabelKey, sendModel, selectedModelDraft, selectedModelInputCounting, selectedModelUsesOpenAICompat, selectedModelUsesOpenAICompletions, selectedModelThinkingSummary, selectedFetchedModelCount, editingModelTypes, selectedProviderDisplayName, sidebarToggleLabelKey, selectedSkill, thinkingLabel, contextPruningTooltip, topbarStats, tokenBreakdownRows, conversationMessageViews, visibleStreamingMessage, visibleMessages, visibleSessions, workspaceStyle, securityPendingCount, securityPlugins, hasExtensionDraftChanges, selectedExtension, visibleExtensionFields, hiddenExtensionFieldCount, selectedExtensionHasConfig, selectedSkillUninstallResource, streamElapsedSeconds, liveStreamStatusLabel, streamingTokenStats, activeBackgroundMediaTask, activeBackgroundMediaTaskLabel}),
@@ -6657,6 +6646,7 @@ isActiveUserMessage,
 isCollapsibleUserMessage,
 isUserMessageExpanded,
 showEarlierConversationMessages,
+restoreHistoryAfterCommit,
 handleFileWorkspaceChanged,
 openImageViewer,
 get showJumpToBottom(){return !scrollState.following;},

@@ -85,6 +85,8 @@ export function createRequestTimeline(model: Model<string>, sessionId?: string) 
   };
   return {
     payload: () => mark("payload_ready"),
+    acceptedWithoutEvent: () => status !== undefined && status >= 200 && status < 300
+      && providerEvents === 0 && !("normalized_first_delta" in timing),
     httpResponse: (code: number, tools: ReturnType<typeof summarizeHttpTools>) => {
       status = code;
       httpTools = tools;

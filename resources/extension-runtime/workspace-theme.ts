@@ -12,7 +12,7 @@ export const workspaceThemeZipLimit = workspaceThemeAssetsLimit + 128 * 1024 + t
 const image = z.string().max(120).regex(/^assets\/(?:[a-z0-9]+(?:[-_][a-z0-9]+)*\/)*[a-z0-9]+(?:[-_][a-z0-9]+)*\.png$/);
 export const themeWebPath = /^(?:(?!node_modules\/|locales\/)[a-z][a-z0-9_-]*\/){0,3}[a-z][a-z0-9_-]*\.(?:html|css|js|mjs)$/;
 const webFile = z.string().max(120).regex(themeWebPath);
-const navigation = z.enum(["apps","agents","sessions","projects","models","chat","capabilities","panels","previews","system","management"]);
+const navigation = z.enum(["apps","agents","sessions","projects","models","chat","capabilities","panels","previews","system","management","directory"]);
 const frontend = z.strictObject({
   sdk: z.literal(1),
   html: webFile.regex(/\.html$/),

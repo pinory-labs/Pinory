@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { DefaultPackageManager, loadSkills, SettingsManager, type Skill } from "@earendil-works/pi-coding-agent";
+import type { Skill } from "@earendil-works/pi-coding-agent";
+import { loadPiCodingAgent } from "./runtime-loader.ts";
 import { agentAllowsCapability, type AgentExtensionPreference } from "../shared/agents.ts";
 import type { ExtensionResource } from "./extension-discovery.ts";
 import type { ExtensionSettingsDocuments } from "./extension-settings.ts";
@@ -48,6 +49,7 @@ export async function resolveAgentSkillFiles(cwd: string, agentDir: string, reso
   documents: ExtensionSettingsDocuments;
 }, preference?: AgentExtensionPreference) {
   if (preference?.mode === "select" && !preference.extensionIds.length) return [];
+  const { DefaultPackageManager, loadSkills, SettingsManager } = await loadPiCodingAgent();
   const settingsManager = SettingsManager.fromStorage({
     withLock(scope, fn) { fn(JSON.stringify(resources.documents[scope])); },
   }, { projectTrusted: true });

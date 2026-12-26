@@ -24,6 +24,7 @@ import { currentRequestIdentity } from "../core/request-identity.ts";
 import { HttpError } from "./http.ts";
 import { ExecutionPolicyError } from "../core/execution-policy.ts";
 import { AppPreparationBlocked } from "../core/extension-preparation-events.ts";
+import { appCatalogChanges } from "../core/apps/catalog-changes.ts";
 
 export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global"; backgroundOnly?: boolean };
 
@@ -125,9 +126,10 @@ export async function handleAppApi(options: {
           return { body: capability.version.read(file.filePath), contentType: file.contentType };
         } catch { throw new AppUnavailable("App asset changed or unavailable"); }
       })();
-      const cacheControl = asset && !/\.html?$/i.test(asset) ? "public, max-age=31536000, immutable" : "no-store";
+      const cacheControl = asset && !/\.html?$/i.test(asset) ? "private, max-age=31536000, immutable" : "no-store";
       const commonHeaders = { "Cache-Control": cacheControl, "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer", "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "Content-Encoding",
         "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; font-src 'self'; connect-src ${connectSources}; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-downloads` };
       sendAsset(body, contentType, commonHeaders); return true;
     }
@@ -162,11 +164,11 @@ export async function handleAppApi(options: {
     if (url.pathname === "/api/apps/catalog" && request.method === "GET") {
       const project = options.findProject(url.searchParams.get("projectId") ?? "");
       if (!project) { json(404, { error: "Project not found" }); return true; }
-      const apps = discoverApps(project.path);
-      try { json(200, { apps, launcher: readAppLauncherPreferences(project.path) }); }
+      const apps = discoverApps(project.path), revision = appCatalogChanges.revision(project.path);
+      try { json(200, { apps, revision, launcher: readAppLauncherPreferences(project.path) }); }
       catch (error) {
         console.error(`[Pinory] App launcher preferences failed for ${project.path}`, error);
-        json(200, { apps, launcherError: "常用应用设置读取失败" });
+        json(200, { apps, revision, launcherError: "常用应用设置读取失败" });
       }
       return true;
     }

@@ -6,7 +6,7 @@ test("the send pipeline restores rejected drafts to their origin and never mutat
   let view: SubmissionView = { projectId: "p", agentId: "a", sessionId: "", revision: 1 };
   const owner = new PromptSubmissionController(() => view);
   const request: PromptSubmissionRequest = { view, rawMessage: "hello", model: { id: "m", provider: "p", modelId: "m", input: ["text"], label: "m" },
-    draft: { text: "hello", attachments: [], editTargetId: null, capabilities: [] }, thinking: "auto", cwd: ".", blank: true, clientSessionId: "new", targetId: null, contextTargetId: null, compressOldToolResults: false };
+    draft: { text: "hello", attachments: [], capabilities: [] }, thinking: "auto", cwd: ".", blank: true, clientSessionId: "new", targetId: null, contextTargetId: null, compressOldToolResults: false };
   let create!: (value: { sessionId: string }) => void;
   const events: string[] = [];
   const ports: PromptSubmissionPorts = {

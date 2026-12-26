@@ -24,6 +24,8 @@ import { useThemeSessions } from "./theme-sessions";
 import { useThemeCapabilities } from "./theme-capabilities";
 import { ThemeActionCancelled, useThemeActions } from "./ThemeActions";
 import { ThemeWorkspace } from "./theme-workspace";
+import { ThemeDirectory } from "./theme-directory";
+import type { WorkspaceSidebarProps } from "./WorkspaceSidebar";
 import { ManagedBrandContext, useBrandName } from "./BrandMark";
 import "./workspace-frontend.css";
 
@@ -58,6 +60,7 @@ function sandboxDocument(key: string) {
 
 type Props = {
   v: WorkspaceView; navigation: WorkspaceNavigationModel;
+  directory?: { controls: WorkspaceSidebarProps; compact: boolean; menu: "agents" | "projects"; setMenu: (menu: "agents" | "projects") => void };
   theme: WorkspaceTheme; preferences?: WorkspaceThemePreferences; colors: object;
   load: LoadWorkspaceResource; ready: () => void; fail: (transient:boolean) => void;
   visible: (ids:ReadonlySet<string>)=>void;
@@ -70,7 +73,7 @@ class ThemePage {
   private readonly abort = new AbortController();
   private readonly compositor: ThemeCompositor;
   private readonly port: MessagePort;
-  private readonly timeout: number;
+  private timeout?: number;
   private readonly icons = new Map<string, string>();
   private readonly requested = new Set<string>();
   private loaded = false;
@@ -106,7 +109,23 @@ class ThemePage {
       if (import.meta.env.DEV) console.warn("Theme failed",props.theme.id,cause);
       this.dispose(); props.fail(transient);
     };
-    this.timeout = window.setTimeout(()=>fail("timeout",!this.loaded), 6500);
+    // The guest reports its geometry on animation frames, which may be
+    // suspended entirely while a restored tab is in the background.
+    const armTimeout = () => {
+      clearTimeout(this.timeout);
+      if (document.visibilityState === "visible") this.timeout = window.setTimeout(() => {
+        if (document.visibilityState === "visible") fail("timeout", !this.loaded);
+      }, 6500);
+    };
+    document.addEventListener("visibilitychange", armTimeout, { signal });
+    armTimeout();
+    const presentWhenReady = () => {
+      if (!this.confirmed || !this.arranged || this.presented || signal.aborted) return;
+      this.presented = true;
+      clearTimeout(this.timeout);
+      document.removeEventListener("visibilitychange", armTimeout);
+      props.ready();
+    };
     const web = props.theme.frontend;
     const key = nonce();
     this.port.onmessage = ({ data }) => {
@@ -116,11 +135,16 @@ class ThemePage {
         if (now - this.period > 1000) { this.period = now; this.messages = this.invokes = 0; }
         if (++this.messages > 240 || !data || typeof data !== "object") return fail();
         switch (data.type) {
-          case "ready": this.confirmed = true; break;
+          case "ready":
+            this.confirmed = true;
+            presentWhenReady();
+            break;
           case "layout":
-            this.compositor.arrange(data.boxes);
+            this.compositor.arrange(data.boxes, this.presented ? undefined : () => {
+              this.arranged = true;
+              presentWhenReady();
+            });
             this.syncInteractionBoundary();
-            this.arranged = true;
             break;
           case "images":
             if (!Array.isArray(data.keys) || data.keys.length > 64) return fail();
@@ -146,11 +170,6 @@ class ThemePage {
           case "release": if (typeof data.domain==="string") read().release(data.domain); break;
           case "state": if (this.presented && web.state?.includes(data.key)) read().save(data.key, data.value); break;
           default: return fail(data.type);
-        }
-        if (this.confirmed && this.arranged && !this.presented) {
-          this.presented = true;
-          clearTimeout(this.timeout);
-          props.ready();
         }
       } catch (error) { fail(error); }
     };
@@ -276,7 +295,7 @@ function LayoutNotice({ error }: { error: NonNullable<State>["error"] }) {
 }
 
 function pageState(props: Props, language: string, messages: Record<string,string>, state: State, text: ReturnType<typeof useUiText>,
-  workspace: ThemeWorkspace) {
+  workspace: ThemeWorkspace, directory?: ThemeDirectory) {
   const { v, navigation: nav, theme } = props;
   const artwork = workspace.launcher.artwork;
   if (workspace.brandIcon) artwork.set("brand", workspace.brandIcon);
@@ -305,6 +324,7 @@ function pageState(props: Props, language: string, messages: Record<string,strin
     preview: !!v.previews.workspace, hasPreviews: v.previews.tabs.some(item => item.placement === "workspace"),
     immersive: v.isMobileAppImmersive, standalone: v.isStandaloneNavigationVisible,
     ...workspace.snapshot(),
+    directoryControls: directory?.snapshot(),
   };
   const exclusiveSurface = activeSettings
     ? hasTrustedChrome(theme) ? undefined : "settings"
@@ -314,10 +334,24 @@ function pageState(props: Props, language: string, messages: Record<string,strin
     save(key: string, value: unknown) {
       if (state?.ready && theme.frontend.state?.includes(key)) state.set(key, value);
     },
-    release:(domain?:string)=>workspace.release(domain),
+    release:(domain?:string)=>domain === "directory-menu" ? directory?.dismiss() : workspace.release(domain),
     async invoke(command: string, id: string, options?:Record<string,unknown>) {
       if (workspace.blocked) return false;
       switch (command) {
+        case "directory.menu":
+        case "directory.agent":
+        case "directory.session.edit":
+        case "directory.session.pin":
+        case "directory.session.collapse":
+          return directory?.invoke(command,id,options) ?? false;
+        case "sessions.append":
+          return directory?.append() ?? false;
+        case "session":
+          if (directory && v.isSidebarOpen && directory.selectSession(id)) return true;
+          return workspace.invoke(command,id,options ?? {});
+        case "new":
+          if (directory && v.isSidebarOpen && directory.createSession()) return true;
+          return workspace.invoke(command,id,options ?? {});
         case "settings": {
           const page = settings.find(item => item.id === id);
           if (!page || settingsNavigation.busy) return false;
@@ -343,7 +377,7 @@ function pageState(props: Props, language: string, messages: Record<string,strin
           else if (id === "settings" && activeSettings && !settingsNavigation.busy) return v.closeSettingsPage();
           else if (id === "conversation" && v.isChatDrawerOpen) v.closeChatDrawer();
           else if (id === "inspector") v.closeRightPanel();
-          else if (id === "directory" && v.isSidebarOpen) v.toggleSidebar();
+          else if (id === "directory" && v.isSidebarOpen) { directory?.dismiss(); v.toggleSidebar(); }
           else return false;
           break;
         default: return workspace.invoke(command,id,options ?? {});
@@ -376,7 +410,10 @@ export const WorkspaceFrontend = observer(function WorkspaceFrontend(props: Prop
   const brand = useBrandName();
   const custom = useContext(ManagedBrandContext);
   const workspace = new ThemeWorkspace(props.v,props.navigation,scopes,sessions,capabilities,actions,text,brand.combined,custom?.logo);
-  const next = pageState(props, language, messages, state, text,workspace);
+  const directory = props.directory && scopes.includes("directory")
+    ? new ThemeDirectory(props.v, props.navigation, props.directory, text, scopes, hasTrustedChrome(theme))
+    : undefined;
+  const next = pageState(props, language, messages, state, text,workspace,directory);
   const latest = useRef(next);
   const callbacks=useRef(props);
   useLayoutEffect(() => { callbacks.current=props; latest.current = next; actions.workspace.current=workspace; page.current?.sync(next); });

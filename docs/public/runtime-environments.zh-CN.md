@@ -43,7 +43,9 @@ Node、Python、Go、Rust、.NET、rg 和 fd 共用安装清单与版本选择�
 
 当没有兼容的已安装版本时，本机模式先判断共享 runtime 的安装权限，允许或可以正常申请授权时，优先安装到共享 runtime。隔离进程不能直接写共享 `runtime/`；项目 Agent 可以通过 Pinory 宿主的运行组件管理器请求安装白名单中的组件。宿主按官方来源、版本、目标平台和精确目录执行安装，隔离进程仍以只读方式挂载 runtime。本机模式也使用同一个管理器。两种模式都先查找共享组件，再复用本扩展的已安装组件；确实缺失才按所选存储申请写入与下载权限。不捕获用户拒绝、网络失败或已安装组件的执行故障来换目的地重试。
 
-Agent 可用 `manage_runtime` 查看当前执行目标支持的组件、检查安装状态或请求安装缺少的组件。内置白名单包括 Node.js、Python、Go、.NET Runtime、ASP.NET Core Runtime、.NET SDK、ripgrep 和 fd；具体系统与架构支持范围由各上游分发包决定。省略 `version` 时选择最新受支持版本，也可指定精确版本或兼容范围。Pinory 自行选择官方来源和目标目录、校验上游摘要，并立即返回任务 ID；随后用 `status` 和任务 ID 查询 `authorizing`、`resolving`、`installing`、`ready` 或 `failed` 状态。联网权限与精确 runtime 目录写入权限分别检查。扩展不能通过此工具传入下载地址、目标平台或安装目录。
+Agent 可用 `manage_runtime` 查看当前执行目标支持的组件、检查安装状态或请求安装缺少的组件。内置白名单包括 Node.js、Python、Go、Rust、.NET Runtime、ASP.NET Core Runtime、.NET SDK、ripgrep 和 fd；具体系统与架构支持范围由各上游分发包决定。省略 `version` 时选择最新受支持版本，也可指定精确版本或兼容范围。Pinory 自行选择官方来源和目标目录、校验上游摘要，并立即返回任务 ID；随后用 `status` 和任务 ID 查询 `authorizing`、`resolving`、`installing`、`ready` 或 `failed` 状态。联网权限与精确 runtime 目录写入权限分别检查。扩展不能通过此工具传入下载地址、目标平台或安装目录。
+
+Rust 构建 WebAssembly 时，请求 `{"action":"install","component":"rust","buildTarget":"wasm32-unknown-unknown"}`。源码锁定了 Rust 版本时，传入精确的 `version`；没有合适的已安装版本且没指定精确版本时，使用官方稳定版。只装 `rust` 不会附带 WASM 标准库。指定构建目标后，Pinory 会复用合适的 Rust 工具链，只补齐缺少的目标，并验证能编译和链接后才报告 `ready`。安装要求 Pinory 宿主与项目执行环境的系统和架构一致。就绪后先检查 `cargo --version`，再按源码的方式构建，例如 `cargo build --locked --release --target wasm32-unknown-unknown`。项目专用构建工具和原生链接器仍按源码要求单独准备。随包交付编译好的 WASM 和所需资源后，运行应用不需要安装 Rust。
 
 浏览器组件同样在白名单中：`browsers/chromium`、`browsers/fingerprint-chromium`（App 支持的版本）和 `browsers/obscura`。例如，在 Windows 的隔离项目中，项目 Agent 可通过 `manage_runtime` 请求 `{"action":"install","component":"browsers/obscura","version":"0.2.9"}`，宿主会准备 Linux 版本。返回 `ready` 即可使用；否则用 `{"action":"status","jobId":"返回的任务 ID"}` 查询。这不会切换账号、重启会话或授予浏览器 App 写权限。
 
@@ -185,7 +187,7 @@ Windows 的 Python 私有环境使用扩展长度路径，数据仍在原分配�
 
 商城默认推荐[轻量包](marketplace-offline-dependencies.zh-CN.md)，本机和隔离环境都按实际运行目标准备项目依赖。不在宿主根目录为某个扩展安装包。
 
-从 Linux 隔离环境切换到 Windows 本机时，需要单独准备 Windows 依赖。App 会显示当前步骤、已用时间和下载量。依赖包进度按本次缺少的包中已有多少通过校验计算，下载后还要安装和检查。若校验值不符，作者应核对目标平台和 Python 版本，重新生成对应的锁文件。
+从 Linux 隔离环境切换到 Windows 本机时，需要单独准备 Windows 依赖。App 会显示当前步骤、已用时间和已下载的字节数。能确定总量时，进度条按字节前进；已通过校验的包数单独显示。下载后还要安装和检查。若校验值不符，作者应核对目标平台和 Python 版本，重新生成对应的锁文件。
 
 授权后，只要 Pinory 仍在运行，关闭 App 不会中断安装。重新打开可查看同一任务的进度，安装完成后直接复用。关闭最后一个窗口后，不会为已取消的请求启动业务后端。后台安装失败可在工作台的活动记录中查看。
 

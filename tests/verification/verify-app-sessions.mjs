@@ -1,4 +1,4 @@
-import { ownerClient, provisionProjects } from "./control-plane.mjs";
+import { ownerClient, provisionProjects, saveVerificationLanguage } from "./control-plane.mjs";
 let fetch = globalThis.fetch;
 import { verificationReport, verificationBrowserLaunchOptions } from "./context.mjs";
 import assert from "node:assert/strict";
@@ -64,6 +64,7 @@ async function post(path, body, status = 200, token) {
 try {
   await wait(async () => { try { return (await fetch(origin + "/api/auth/status")).ok; } catch { return false; } }, "server health");
   fetch = await ownerClient(origin);
+  await saveVerificationLanguage(origin, fetch, "zh-CN");
   const policy = await fetch(origin + "/api/project-runtime-settings", { method: "PATCH", headers: { "content-type": "application/json" },
     body: JSON.stringify({ projectId, approvalMode: "trusted" }) });
   assert.equal(policy.status, 200, await policy.text());
@@ -146,7 +147,9 @@ try {
   await page.getByRole("button", { name: "打开 会话测试", exact: true }).click();
   const workspace = page.locator(".workspace");
   await workspace.waitFor({ state: "visible" });
-  await wait(() => workspace.evaluate(element => element.classList.contains("sidebar-hidden") && element.classList.contains("chat-drawer-open")), "App opens with the left sidebar collapsed and chat on the right");
+  if (await workspace.getAttribute("data-workspace-layout") === "workbench") {
+    await page.locator(".workspace.sidebar-hidden.chat-drawer-open").waitFor();
+  }
   assert.equal(await page.locator(".chat-panel").isVisible(), true, "opening an App shows chat in the right column");
   let frame = await (await page.locator('.app-host-frame[title="会话测试"]').elementHandle()).contentFrame();
   await wait(async () => {
@@ -203,7 +206,12 @@ try {
   async function createNewChat() {
     const button = page.locator(".new-button");
     if (!await button.isVisible()) {
-      await page.locator(".app-workspace-panel .app-nav-action").first().click();
+      const theme = page.frameLocator("iframe.workspace-frontend").frameLocator("iframe");
+      if (await workspace.getAttribute("data-workspace-layout") === "frontend") {
+        await theme.getByRole("button", { name: "显示侧边栏", exact: true }).click();
+      } else {
+        await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
+      }
     }
     await button.click();
   }
@@ -267,7 +275,7 @@ try {
   await wait(async () => !(await post(`/api/agent/${secondId}?projectId=${encodeURIComponent(projectId)}`, { type: "get_state" })).data.isStreaming, "closed-view Agent completion");
   assert.match(JSON.stringify(await history(secondId)), /hold-agent/);
   await page.locator(".sidebar").waitFor({ state: "visible" });
-  await wait(() => workspace.evaluate(element => !element.classList.contains("app-open") && !element.classList.contains("sidebar-hidden") && element.classList.contains("right-panel-hidden")), "closing the last App restores the left sidebar and collapses the right sidebar");
+  await page.locator('.app-host-frame[title="会话测试"]').waitFor({ state: "hidden" });
   assert.equal(await page.locator(".right-panel").isVisible(), false, "closing the last App collapses the right panel");
   assert.equal(await page.locator(".message-list article.message").count(), 0);
   assert.equal(await page.locator(".composer-body textarea").isVisible(), true);
@@ -285,7 +293,7 @@ try {
   assert.equal(enableFiles.status, 200, await enableFiles.text());
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("button", { name: "打开方式", exact: true }).click();
-  await page.getByRole("heading", { name: "默认打开方式", exact: true }).waitFor();
+  await page.getByText("尚未设置默认打开方式。", { exact: true }).waitFor();
   await page.getByRole("button", { name: "关闭设置", exact: true }).click();
   writeFileSync(join(project, "analysis.txt"), "File context belongs to this operation.");
   // Closing the last App returns to the compact launcher; expand it before
@@ -295,8 +303,9 @@ try {
   await page.getByRole("button", { name: "打开 文件", exact: true }).click();
   const filesFrame = await (await page.locator('.app-host-frame[title="文件"]').elementHandle()).contentFrame();
   await filesFrame.getByText("analysis.txt", { exact: true }).dblclick();
-  await page.getByRole("dialog", { name: "打开方式", exact: true }).locator(".app-share-target").filter({ hasText: "文件" }).click();
-  await page.getByRole("dialog", { name: "打开方式", exact: true }).waitFor({ state: "hidden" });
+  const chooser = page.getByRole("dialog", { name: "选择应用", exact: true });
+  await chooser.getByRole("button", { name: "Files", exact: true }).click();
+  await chooser.waitFor({ state: "hidden" });
   await page.screenshot({ path: join(reportDir, "files-before-analysis.png") });
   await filesFrame.getByRole("button", { name: "分析此文件", exact: true }).click();
   await filesFrame.getByText("分析已完成，可在会话中查看结果。", { exact: true }).waitFor();

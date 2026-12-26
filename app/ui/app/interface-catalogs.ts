@@ -14,8 +14,7 @@ export function isInterfaceLanguage(value: unknown): value is InterfaceLanguage 
 const translations = new Map<string, UiText>();
 function register(catalogs: Record<string, LocaleCatalog>) {
   for (const locale of Object.keys(catalogs)) {
-    if (!translations.has(locale))
-      translations.set(locale, createLocaleText({ locale, defaults: catalogs.en, packaged: catalogs }));
+    translations.set(locale, createLocaleText({ locale, defaults: catalogs.en, packaged: catalogs }));
   }
 }
 register(initialCatalogs.catalogs);

@@ -45,6 +45,7 @@ release/
 /scripts/cleanup-nas-images.sh
 /scripts/deploy-nas.ps1
 /scripts/nas-compose.mjs
+/scripts/nas-docker-transport.sh
 /scripts/nas-runtime.sh
 /scripts/rename-nas-directory.sh
 /scripts/update-nas.ps1

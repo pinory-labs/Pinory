@@ -129,6 +129,7 @@
   "sendAfterEnabling": "Enable before sending",
   "chatImageUnavailable": "Cannot display image: {name}",
   "chatFileMissing": "This file is no longer available at the linked location.",
+  "chatFileOpenDetail": "{detail} Address: {address}",
   "chatFileOutsideProject": "This file is outside the isolated project. Save a copy in the project to open it from chat.",
   "contextSummarized": "Context summarized",
   "messagesAppearAfterLoading": "Messages will appear when the conversation loads.",

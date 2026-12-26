@@ -17,6 +17,8 @@ import { sendChatImagePreview } from "./chat-image-preview.ts";
 import { chatFileLink } from "../shared/chat-file-link.ts";
 import type { ExecutionMode } from "../shared/execution-mode.ts";
 import { readByteRange } from "./file-range.ts";
+import { workspaceAccess } from "../core/workspace-access.ts";
+import { parseSharedFileReference } from "../../resources/extension-runtime/file-references.mjs";
 
 /** Chat attachment transport remains usable when every App is uninstalled. */
 export async function handleAttachmentApi(options: {
@@ -48,19 +50,12 @@ export async function handleAttachmentApi(options: {
     if (link && link.kind !== "file") throw new HttpError(400, link.kind === "invalid" ? link.message : "Expected a file link");
     const path = link?.path ?? String(body?.path ?? url.searchParams.get("path") ?? "");
     assertFileScope(project.executionMode, link?.scope ?? url.searchParams.get("scope"), path);
-    let actual: string;
-    try { actual = serverFilePath(root, path); }
-    catch (error) {
-      if (error instanceof ServerFilePathError || ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? ""))
-        throw new HttpError(404, "File not available");
-      throw error;
-    }
-    assertAttachmentPathVisible(root, actual);
-    await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-read", operation: "file.inspect", resourceKind: "path", resource: actual });
+    const shared = isSharedAttachment(path);
+    const actual = await readAttachmentPath(project.path, root, path, "file.inspect");
     const stats = statSync(actual);
     if (!stats.isFile() && !stats.isDirectory()) throw new HttpError(400, "这个路径不是普通文件或文件夹");
     const name = basename(actual), mimeType = contentType(actual).split(";")[0]!;
-    const relativePath = fileReference(root, actual);
+    const relativePath = shared ? path : fileReference(root, actual);
     if (operation === "handoff") {
       const handoff = await createFileHandoff({ projectDir: project.path, sourceInstanceId, targetKey: readString(body!, "targetKey"), origin: "project", path: relativePath, name, mimeType });
       sendJson(response, 200, handoff); return true;
@@ -69,7 +64,7 @@ export async function handleAttachmentApi(options: {
     const targets = discoverApps(project.path).filter(app => app.enabled && app.available && appOpensFile(app, file));
     const associations = readFileAssociations(project.path);
     const associationType = fileAssociationType(file, [...Object.keys(associations), ...targets.flatMap(app => app.fileTypes ?? [])]);
-    sendJson(response, 200, { path: relativePath, scope: isAbsolute(relativePath) ? "native" : "project",
+    sendJson(response, 200, { path: relativePath, scope: shared ? "shared" : isAbsolute(relativePath) ? "native" : "project",
       fragment: link?.fragment, line: link?.line, siteEntry: link?.siteEntry, name, mimeType, size: stats.size, type: file.type,
       targets: targets.map(({ key, label }) => ({ key, label })), associationType, defaultKey: associations[associationType] }); return true;
   }
@@ -79,18 +74,10 @@ export async function handleAttachmentApi(options: {
     const root = realpathSync(project.path);
     const path = url.searchParams.get("path") ?? "";
     assertFileScope(project.executionMode, url.searchParams.get("scope"), path);
-    let file: string;
-    try { file = serverFilePath(root, path); }
-    catch (error) {
-      if (error instanceof ServerFilePathError || ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? ""))
-        throw new HttpError(404, "文件不存在");
-      throw error;
-    }
-    assertAttachmentPathVisible(root, file);
+    const file = await readAttachmentPath(project.path, root, path, "attachment.download");
     const stats = statSync(file);
     if (!stats.isFile()) throw new HttpError(400, "请选择普通文件");
-    await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-read", operation: "attachment.download", resourceKind: "path", resource: file });
-    if (url.searchParams.get("variant") === "chat") {
+    if (url.searchParams.get("variant") === "chat" && !isSharedAttachment(path)) {
       await sendChatImagePreview(request, response, root, fileReference(root, file), stats);
       return true;
     }
@@ -149,11 +136,38 @@ export async function handleAttachmentApi(options: {
 
 // Scope can narrow an ordinary attachment read, never grant one. In particular
 // an old native link cannot be used after the project switches execution modes.
+function isSharedAttachment(path: string) {
+  return /^pinory-share:\/\//i.test(path);
+}
+
 function assertFileScope(mode: ExecutionMode, scope: string | null, path: string) {
+  if (isSharedAttachment(path)) {
+    try { parseSharedFileReference(path); }
+    catch { throw new HttpError(400, "Invalid shared file reference"); }
+    if (scope === "shared" || scope === null) return;
+    throw new HttpError(403, "File reference unavailable in this environment");
+  }
   if (scope === null) return;
   if (scope === "project" && !/^(?:[/\\]|[a-z]:)/i.test(path) && !path.split(/[\\/]/).includes("..")) return;
   if (scope === "native" && isAbsolute(path) && mode === "host-unrestricted") return;
   throw new HttpError(403, "File reference unavailable in this environment");
+}
+
+async function readAttachmentPath(projectDir: string, root: string, path: string, operation: string) {
+  const shared = isSharedAttachment(path);
+  const resolvePath = () => {
+    try { return shared ? workspaceAccess.resolveFileReference(projectDir, path) : serverFilePath(root, path); }
+    catch (error) {
+      if (shared || error instanceof ServerFilePathError || ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? ""))
+        throw new HttpError(404, "File not available");
+      throw error;
+    }
+  };
+  const actual = resolvePath();
+  assertAttachmentPathVisible(root, actual);
+  await enforceExecutionAsync({ projectDir, source: "system", capability: "file-read", operation, resourceKind: "path", resource: actual });
+  if (shared && resolvePath() !== actual) throw new HttpError(404, "File location changed");
+  return actual;
 }
 
 function assertAttachmentPathVisible(projectDir: string, target: string): void {

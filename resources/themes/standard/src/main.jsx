@@ -3,6 +3,7 @@ import { PanelLeft, PanelRight, Settings } from "lucide-react";
 import { Navigation, PhoneLayout, SettingsPane, WorkspacePages, sdk } from "@pinory/theme-ui";
 import "./theme.css";
 import "@pinory/theme-ui/style.css";
+import { Sidebar } from "./sidebar.jsx";
 
 const defaults = { left: 264, middle: 340, right: 330 };
 
@@ -89,7 +90,7 @@ function TabBar({ page }) {
 }
 
 function Layout({ page }) {
-  if (page.mobile) return <PhoneLayout page={page}/>;
+  if (page.mobile) return <PhoneLayout page={page} directory={<Sidebar page={page}/>}/>;
   const s = page.snapshot;
   const immersive = s.immersive && !s.settings;
   const current = immersive ? "applications" : page.selection;
@@ -104,7 +105,7 @@ function Layout({ page }) {
   const divider = (edge,visible) => <Divider page={page} edge={edge} visible={visible} limit={limit} width={size(edge)}/>;
   return <>
     <main>
-      {directory && <aside data-pinory-view="directory" style={{width:size("left")}}/>}
+      {directory && <div style={{width:size("left")}}><Sidebar page={page}/></div>}
       {divider("left",directory)}
       {center && <section className="center">
         {!immersive && <TabBar page={page}/>}

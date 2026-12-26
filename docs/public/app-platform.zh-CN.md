@@ -21,7 +21,19 @@
 
 App 页面另可调用 `client.runtimeCapabilities()` 查询 Web 运行能力。这和平台服务的 `capabilities()` 是两份不同合同：前者检查浏览器、iframe 沙箱、设备及页面策略，后者检查 Pinory 提供的服务。使用前在 `app.json` 的 `runtime.contractVersion: "1.1"` 中把能力放进 `requiredCapabilities` 或 `optionalCapabilities`；宿主只探测声明过的项目，并把同一份快照放进初始化上下文的 `pinory.runtime.snapshot`。`runtimeCapabilities()` 只读取该快照，不会启动后台或重复探测。必需能力在 App 页面脚本运行前检查，缺少时整组报告并阻止打开；可选能力缺少时 App 根据 `available` 选择降级实现。
 
-目前可声明 `viewport`、`pauseResume`、`wasm`、`dedicatedWorker`、`webgl2`、`webgpu`、`persistentBrowserStorage` 和 `crossOriginIsolated`。运行快照每项含 `supported`、`available`，以及可选的 `reason`、`reasonCode` 和 `limits`。Blob Dedicated Worker 会分别检查经典与模块形式；`limits` 标出实际通过的形式，并说明外部 Worker URL 不开放。WebGPU 会创建并释放测试设备，IndexedDB 会写入并读回随机测试值后删除临时数据库。iframe 使用不透明来源，浏览器原生持久存储和跨源隔离可能不可用；应按快照处理，不能把浏览器 API 名称存在当成可用证明。
+目前可声明 `viewport`、`pauseResume`、`wasm`、`dedicatedWorker`、`webgl2`、`webgpu`、`persistentBrowserStorage` 和 `crossOriginIsolated`。运行快照每项含 `supported`、`available`，以及可选的 `reason`、`reasonCode` 和 `limits`。WebGPU 会创建并释放测试设备，IndexedDB 会写入并读回随机测试值后删除临时数据库。iframe 使用不透明来源，浏览器原生持久存储和跨源隔离可能不可用；应按快照处理，不能把浏览器 API 名称存在当成可用证明。
+
+## 浏览器计算
+
+要在专用 Worker 中运行单线程 WebAssembly，在视图的 `runtime` 同时声明 `wasm` 与 `dedicatedWorker`。宿主 CSP 分别放行 WebAssembly 编译和 Blob Worker；不会放行 JavaScript `eval`、URL Worker 或访问宿主同源页面。
+
+用 `await client.runtimeCapabilities()` 查询 `capabilities.dedicatedWorker.limits.wasmBlobClassic`。同时声明两项时，宿主会在同一沙箱里验证 Worker 能启动，以及能否在其中实际执行 WASM 函数。`blobClassic` 和 `blobModule` 仅表示启动；`wasmBlobClassic` 和 `wasmBlobModule` 表示执行结果，失败时可查对应的 `wasmBlobClassicFailure` 或 `wasmBlobModuleFailure`。必需能力仍分别检查，启动引擎前应查看组合结果，无法运行时提供降级或清楚的报错。
+
+发行时把 Worker 构建成自包含的经典脚本，从 App 的资源地址加载包内脚本和 `.wasm`，单独报告 HTTP 加载错误，再把二进制交给 Worker。不再使用时终止 Worker、释放 Blob URL。需要 WASI 的 App 自带匹配的 shim；它的虚拟文件不能直接访问项目原件。不能假定模块 Worker、共享内存、浏览器持久存储，或视图关闭后的后台运行可用。可参考 [WASI Worker 示例](examples/wasi-worker-app/README.zh-CN.md)。
+
+加载较大的包内文件时，可将 `resources/extension-runtime/app-assets.ts` 中的 `loadAppAsset()` 一起打包。它读取包内相对地址并返回 `ArrayBuffer`。通过 `onProgress({ received, total })` 显示进度：知道总量时显示百分比，否则显示已下载的字节数。传入视图的 `AbortSignal`，关闭时即可停止读取。下载完成后单独显示初始化阶段；加载失败时提供重试。App 也可以保留自己的加载器，宿主不会自动为 App 的每次下载添加进度条。
+
+加载器通过工作台复用浏览器 HTTP 缓存，但不会让 App 沙箱获得工作台接口的访问权限。Pinory 重启后，同一项目、同一 App 视图和同一登录会话重新打开未更新的包，会继续用原来的缓存地址。更新后换地址；缓存空间和清理由浏览器负责。App 如果在沙箱内直接下载，不能保证不同窗口之间复用缓存。这不缓存项目业务文件，也不代表可以离线打开工作台。
 
 用户授权由宿主管理：权限页按类别列出 App / 插件，扩展详情和权限页修改同一份开关。宿主按真实能力请求记录权限，无需在包清单中另填权限列表。普通来源权限选「允许」或「不允许」会在当前项目记住；「本次忽略」结束本次请求，下次仍可询问。后台缺权暂停，用户可点开待审批入口处理。App 不应自行维护第二套系统授权弹窗。文件范围关闭时可访问项目业务文件及自己的已分配数据；其余 `.pi` 内容需要单独的“修改项目配置”授权，其他扩展的私有数据不随项目文件权限开放。文件范围开启时可跟随当前 Agent 的项目外范围，但不能超过 Agent 上限，也不能借此绕过上述私有目录限制。账号登录、保险库管理等业务设置仍由对应插件负责。详见[安全](security.zh-CN.md#按来源设置操作权限)。
 
@@ -98,7 +110,7 @@ App 通过 `client.getContext()?.exclusive`（或初始化/布局回调中的同
 - `client.fileLocations()` 读取当前来源可用的项目、自有数据和已接受共享位置，包含共享来源身份。位置选择不授权。共享业务表单由文件 App 或其他 App 自己实现；其后端申请 `file-sharing` 权限后调用通用 `context.pinory.files.sources()`，不调用宿主私有管理页面。SDK 可选 `fileSourcesChanged` 回调只通知登记变化。普通文件仍通过 `files.request()` 使用统一范围、版本读写和短锁；具体操作见[共享文件与 Agent 合作](collaboration.zh-CN.md)。
 - `client.scheduleDelivery({ action: "list" })` 读取当前项目和登录账号可用的 Bot 任务及目标。`conversations` 按 Bot 查询可用会话，`save` 创建或修改计划，`change` 启停或删除计划。宿主按 App 身份检查权限，账号系统按当前账号验证 Bot 和收件会话。
 - 文件接口的 `path` 是文件引用：项目内使用相对路径，项目根输出 `.`；`data/result.csv` 和 `./data/result.csv` 输入等价，宿主统一输出前者。扩展数据和已授权共享位置使用 `pinory-data://`、`pinory-share://` 引用。页面和跨 App 交接保留引用，不保存容器路径。App、插件、Skill 和 Agent 对项目文件采用同一基准：默认工作目录是项目根，无需按运行模式改写代码或拼接 `PINORY_PROJECT_DIR`。以 `/` 开头的路径仍是当前执行系统的绝对路径。Host 文件接口接收引用并按实际扩展身份授权；只有需要将数据引用绑定到当前进程目录，或把当前绝对路径转成稳定引用时，才调用 `pinory.files.path({ direction, paths })`。共享只能通过 `files.request()` 操作来源原件，不能用 `direction: "native"` 将共享变成原生磁盘路径。转换不增加权限；跨 Core 的 `files.request()` 传稳定引用。完整合同见[扩展合同](extension-contract.zh-CN.md)。
-- `client.readFile(path)` 读取原文件及版本；`client.saveFile(file)` 在存在 `path` 和 `version` 时直接保存原件，不再弹保存框。保存成功后用返回的 `version` 更新编辑状态。
+- `client.readFile(path)` 读取原文件及版本；`client.saveFile(file)` 在存在 `path` 和 `version` 时直接保存原件，不再弹保存框。保存成功后用返回的 `version` 更新编辑状态。原件已变化时，宿主拒绝覆盖并报告冲突，App 应保留草稿。另存只有收到 `status: "saved"` 后才绑定返回的新路径和版本，取消或下载不改变绑定。
 - `client.saveFileAs(file)` 明确选择新位置、确认替换已有文件；取消或保存失败保留 App 草稿。服务器文件可传项目相对路径或服务器绝对路径，读写由宿主以实际 App 身份授权。允许项目外访问时，App 可打开服务器其他获准访问的文件；默认关联不增加权限，也不恢复 App 自己的目录权限。
 - `client.shareFile(file)` 是明确的“发送副本”，不是打开原件。接收方声明 `acceptsFiles: true` 并通过 `onFile` 接收，导入数据库和修改副本由目标 App 自己决定。
 

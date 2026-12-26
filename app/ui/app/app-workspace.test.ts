@@ -197,6 +197,39 @@ test("concurrent catalog loads share one request, while later loads refresh the 
   } finally { workspace.dispose(); }
 });
 
+test("App catalog notifications reuse fresh reads but refresh after an older in-flight read", async t => {
+  const requests: Array<(response: Response) => void> = [];
+  t.mock.method(globalThis, "fetch", () => new Promise<Response>(resolve => requests.push(resolve)));
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} });
+  const catalog = (revision: string, keys: string[] = []) => Response.json({ revision, apps: keys.map(key => ({ key })) });
+  try {
+    const initial = workspace.loadApps();
+    workspace.observeCatalogRevision("one", "initial");
+    requests[0]!(catalog("initial"));
+    await initial;
+    assert.equal(requests.length, 1);
+
+    const stale = workspace.loadApps();
+    workspace.observeCatalogRevision("one", "installed");
+    const localInstall = workspace.refreshApps("one", "installed");
+    requests[1]!(catalog("initial"));
+    await stale;
+    assert.equal(requests.length, 3);
+    requests[2]!(catalog("installed", ["new-app"]));
+    await localInstall;
+    assert.deepEqual(workspace.getSnapshot().apps.map(app => app.key), ["new-app"]);
+
+    workspace.observeCatalogRevision("one", "installed");
+    workspace.observeCatalogRevision("two", "another-project");
+    await workspace.refreshApps("one", "installed");
+    assert.equal(requests.length, 3);
+    workspace.observeCatalogRevision("one", "removed");
+    requests[3]!(catalog("removed"));
+    await workspace.loadApps();
+    assert.deepEqual(workspace.getSnapshot().apps, []);
+  } finally { workspace.dispose(); }
+});
+
 for (const returnToFirst of [false, true]) {
   test(`catalog responses stay with their project after switching${returnToFirst ? " back" : ""}`, async t => {
     const pending = new Map<string, Array<(response: Response) => void>>();

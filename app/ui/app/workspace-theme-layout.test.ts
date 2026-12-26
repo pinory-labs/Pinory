@@ -5,6 +5,33 @@ import type { ThemeDataSnapshot } from "../../shared/workspace-theme-data.ts";
 import { WorkspacePresentationError } from "./workspace-presentation.ts";
 import { WorkspaceThemeLayout } from "./workspace-theme-layout.ts";
 
+test("layout recovers from one temporary failure and never retries a changed login", async () => {
+  let reads = 0;
+  const recovered = new WorkspaceThemeLayout("one", async () => {
+    if (!reads++) throw new WorkspacePresentationError(503, "Unavailable");
+    return { revision: "saved", data: { width: 42 } };
+  });
+  const recoveredUpdate = new Promise<void>(resolve => recovered.subscribe(resolve));
+  const disconnect = recovered.connect();
+  await recoveredUpdate;
+  assert.equal(reads, 2);
+  assert.equal(recovered.snapshot().ready, true);
+  assert.deepEqual(recovered.snapshot().data, { width: 42 });
+  disconnect();
+
+  reads = 0;
+  const rejected = new WorkspaceThemeLayout("one", async () => {
+    reads++;
+    throw new WorkspacePresentationError(409, "Session changed");
+  });
+  const rejectedUpdate = new Promise<void>(resolve => rejected.subscribe(resolve));
+  const disconnectRejected = rejected.connect();
+  await rejectedUpdate;
+  assert.equal(reads, 1);
+  assert.equal(rejected.snapshot().error, "themeLayoutReadFailed");
+  disconnectRejected();
+});
+
 test("rapid changes coalesce and finish against their original project on switch", async () => {
   const writes: ThemeDataSnapshot[] = [];
   let release!: () => void;

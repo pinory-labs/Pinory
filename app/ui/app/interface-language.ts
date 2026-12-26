@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { observable, runInAction } from "mobx";
-import { fetchCatalogs, initialCatalogs, initialInterfacePreference } from "#interface-source";
+import { fetchCatalogs, initialCatalogs } from "#interface-source";
 import { LanguagePreferences, type LanguageScope } from "./language-preferences.ts";
+import { previewStartupLocale, publishStartupCopy } from "./startup-copy.ts";
 import { defaultInterfaceLanguage, interfaceLanguages, interfaceText, scopedInterfaceText, type InterfaceLanguage } from "./interface-catalogs.ts";
 import { interfaceLanguageSignalKey, isInterfaceLocaleTag, preferredLanguage, type InterfacePreferenceState,
   type InterfaceLanguagePreferenceScope } from "../../shared/interface-locales.ts";
@@ -10,8 +11,8 @@ export type InterfaceLanguagePreference = "system" | InterfaceLanguage;
 export type { InterfaceLanguagePreferenceScope };
 const changes = new EventTarget();
 
-let preference = initialInterfacePreference ? preferenceFromServer(initialInterfacePreference) : defaultInterfaceLanguage;
-let preferenceScope: InterfaceLanguagePreferenceScope = initialInterfacePreference?.source === "project" ? "project" : "global";
+let preference = defaultInterfaceLanguage as InterfaceLanguagePreference;
+let preferenceScope: InterfaceLanguagePreferenceScope = "global";
 const candidates = (value: InterfaceLanguagePreference) => value === "system" ? globalThis.navigator?.languages ?? [] : [value];
 const resolveLanguage = (value = preference): InterfaceLanguage => preferredLanguage(candidates(value), interfaceLanguages);
 const initialLanguage = resolveLanguage();
@@ -23,6 +24,7 @@ let scope: LanguageScope | undefined;
 const preferences = observable.box(new LanguagePreferences(), { deep: false });
 export const currentLanguagePreferences = () => preferences.get();
 let controller: AbortController | undefined;
+let preferenceController: AbortController | undefined;
 let preferenceRequest = 0;
 let loadState: "loading" | "ready" | "failed" = "ready";
 function setLoadState(state: typeof loadState) {
@@ -46,22 +48,23 @@ function publish(locale: string, nextNames = interfaceLanguages, nextTexts?: Ret
   });
   if (typeof document !== "undefined") {
     document.documentElement.lang = locale;
-    // The initial HTML remains usable if JavaScript fails. Once it is running,
-    // update the fallback while React is still loading.
-    const message = document.querySelector<HTMLElement>("[data-boot-message]");
-    if (message) message.textContent = systemText(message.dataset.bootMessage === "openingSafeMode" ? "openingSafeMode" : "opening");
-    if (message?.dataset.bootMessage === "openingSafeMode") document.title = systemText("safeTitle");
   }
   changes.dispatchEvent(new Event("change"));
 }
 if (typeof window !== "undefined") {
   publish(initialLanguage, initialCatalogs.names, initialTexts, initialCatalogs.globalNames);
-  window.addEventListener("languagechange", () => { if (preference === "system") void switchLanguage(preference); });
+  window.addEventListener("languagechange", () => {
+    if (publicLanguage) void loadPublicInterfaceLanguage();
+    else if (loadState !== "loading" && preference === "system") void switchLanguage(preference);
+  });
   window.addEventListener("storage", event => {
-    if (event.key === interfaceLanguageSignalKey) void refreshPreference(scope);
+    if (!publicLanguage && event.key === interfaceLanguageSignalKey) void refreshPreference(scope);
   });
   window.addEventListener("online", () => {
-    if (loadState === "failed") void refreshPreference(scope);
+    if (loadState === "failed") {
+      if (publicLanguage) void loadPublicInterfaceLanguage();
+      else void refreshPreference(scope);
+    }
   });
 }
 let revision = 0;
@@ -73,12 +76,12 @@ type LoadedLanguage = {
   request: number;
 };
 
-async function loadLanguage(value: InterfaceLanguagePreference): Promise<LoadedLanguage> {
+async function loadLanguage(value: InterfaceLanguagePreference, signal?: AbortSignal): Promise<LoadedLanguage> {
   if (value !== "system" && !isInterfaceLocaleTag(value)) throw new Error("Unsupported interface language");
   const request = ++revision;
   controller?.abort();
   controller = new AbortController();
-  const data = await fetchCatalogs(candidates(value), scope, controller.signal);
+  const data = await fetchCatalogs(candidates(value), scope, signal ? AbortSignal.any([signal, controller.signal]) : controller.signal);
   if (request !== revision) throw new Error(trusted.get()("languageUnavailable"));
   const nextNames = data.names;
   const nextGlobalNames = data.globalNames ?? data.names;
@@ -91,6 +94,7 @@ function applyLanguage(value: InterfaceLanguagePreference, loaded: LoadedLanguag
   if (loaded.request !== revision) return false;
   preference = value;
   publish(loaded.locale, loaded.names, loaded.texts, loaded.globalNames);
+  publishStartupCopy(loaded.locale, trusted.get(), !publicLanguage ? { id: scope?.projectId ?? "", projectOverride: preferenceScope === "project" } : undefined);
   return true;
 }
 
@@ -149,14 +153,18 @@ export async function setInterfaceLanguageScope(target: InterfaceLanguagePrefere
   }
 }
 
-async function refreshPreference(next: LanguageScope | undefined) {
+async function refreshPreference(next: LanguageScope | undefined, initial?: InterfacePreferenceState) {
   const request = ++preferenceRequest;
+  preferenceController?.abort();
+  const read = preferenceController = new AbortController();
   if (loadState === "failed") setLoadState("loading");
   try {
-    const data = await preferences.get().read();
+    const stored = preferences.get();
+    const data = initial && initial.projectId === (next?.projectId ?? null) ? stored.adopt(initial) : await stored.read(read.signal);
     if (next !== scope || request !== preferenceRequest) return;
     const nextPreference = preferenceFromServer(data);
     const nextScope = data.source === "project" ? "project" : "global";
+    previewStartupLocale(candidates(nextPreference));
     if (loadState === "ready" && preference === nextPreference) {
       if (preferenceScope !== nextScope) {
         preferenceScope = nextScope;
@@ -164,32 +172,60 @@ async function refreshPreference(next: LanguageScope | undefined) {
       }
       return;
     }
-    const loaded = await loadLanguage(nextPreference);
+    const loaded = await loadLanguage(nextPreference, read.signal);
     if (next !== scope || request !== preferenceRequest || loaded.request !== revision) return;
     loadState = "ready";
     preferenceScope = nextScope;
     applyLanguage(nextPreference, loaded);
   } catch {
     if (next === scope && request === preferenceRequest) setLoadState("failed");
+  } finally {
+    if (preferenceController === read) preferenceController = undefined;
   }
 }
 
-export function refreshAccountInterfaceLanguage() {
-  void refreshPreference(scope);
+export function refreshAccountInterfaceLanguage(initial?: InterfacePreferenceState) {
+  publicLanguage = false;
+  setLoadState("loading");
+  void refreshPreference(scope, initial);
 }
 
-export function setWorkspaceLocaleScope(next?: LanguageScope) {
+let publicLanguage = false;
+export async function loadPublicInterfaceLanguage() {
+  publicLanguage = true;
+  const request = ++preferenceRequest;
+  preferenceController?.abort();
+  setLoadState("loading");
+  try {
+    const loaded = await loadLanguage("system");
+    if (request !== preferenceRequest || !publicLanguage) return;
+    loadState = "ready";
+    applyLanguage("system", loaded);
+  } catch {
+    if (request === preferenceRequest && publicLanguage) setLoadState("failed");
+  }
+}
+
+export function setWorkspaceLocaleScope(next?: LanguageScope, initial?: InterfacePreferenceState) {
   if (scope?.projectId === next?.projectId && scope?.sessionId === next?.sessionId) return;
   ++revision;
   ++preferenceRequest;
+  preferenceController?.abort();
   controller?.abort();
-  if (!next || scope && next.sessionId !== scope.sessionId) preference = defaultInterfaceLanguage;
+  publicLanguage = false;
+  const reset = !next || scope && next.sessionId !== scope.sessionId;
+  if (reset) preference = defaultInterfaceLanguage;
   scope = next;
   loadState = next ? "loading" : "ready";
   preferenceScope = "global";
   runInAction(() => preferences.set(new LanguagePreferences(next)));
-  publish(resolveLanguage());
-  if (next) void refreshPreference(next);
+  // Keep the last trusted strings visible, but never carry a project overlay into another project.
+  if (reset) publish(defaultInterfaceLanguage, initialCatalogs.names, initialTexts, initialCatalogs.globalNames);
+  else {
+    const language = currentInterfaceLanguage(), text = trusted.get();
+    publish(language, globalNames, { workspace: text, trusted: text });
+  }
+  if (next) void refreshPreference(next, initial);
 }
 export const setInterfaceLanguage = async (value: InterfaceLanguagePreference, target: InterfaceLanguagePreferenceScope = preferenceScope) => {
   if (value !== "system" && (!isInterfaceLocaleTag(value) || !Object.hasOwn(target === "global" ? globalNames : names, value)))

@@ -29,8 +29,23 @@ function readCache(): Record<string, ModelCatalog> {
     return Object.fromEntries(Object.entries(parsed).filter(([, value]) => isCatalog(value)));
   } catch { return {}; }
 }
+/** Read a single disk snapshot for one batch of model metadata lookups. */
+export function modelCatalogReader(): typeof readCachedModelCatalog {
+  let snapshot: ReturnType<typeof readCache> | undefined;
+  const keys = new Map<string, string>();
+  return (baseUrl, apiKey, api, allowStale) => {
+    const connection = api + '\0' + baseUrl + '\0' + apiKey;
+    let key = keys.get(connection);
+    if (!key) { key = keyFor(baseUrl, apiKey, api); keys.set(connection, key); }
+    return cachedCatalog((snapshot ??= readCache())[key], allowStale);
+  };
+}
+
 export function readCachedModelCatalog(baseUrl: string, apiKey: string, api: string, allowStale = false): ModelCatalog | undefined {
-  const result = readCache()[keyFor(baseUrl, apiKey, api)];
+  return cachedCatalog(readCache()[keyFor(baseUrl, apiKey, api)], allowStale);
+}
+
+function cachedCatalog(result: ModelCatalog | undefined, allowStale = false): ModelCatalog | undefined {
   if (!result || !Array.isArray(result.models) || !Number.isFinite(Date.parse(result.fetchedAt))) return undefined;
   if (!allowStale && Date.now() - Date.parse(result.fetchedAt) > ttl) return undefined;
   return { ...result, catalogSource: 'cache' };

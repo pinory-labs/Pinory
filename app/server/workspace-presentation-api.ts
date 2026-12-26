@@ -29,23 +29,31 @@ const isThemeKey = (value: unknown): value is string =>
   typeof value === "string" && /^(?:system|global|project)\/[a-z][a-z0-9-]{0,47}$/.test(value);
 let activeUploads = 0;
 
-export async function handleWorkspacePresentation(request: IncomingMessage, response: ServerResponse, url: URL) {
-  response.setHeader("Cache-Control", "no-store");
-  if (request.method !== "POST" && request.method !== "GET") throw new HttpError(405, "不支持此操作");
+function authorizedPresentation(request: IncomingMessage, projectId: unknown) {
   assertSameOrigin(request);
   const identity = currentRequestIdentity();
   if (!identity?.ownerSessionId) throw new HttpError(401, "请先登录");
   if (request.headers["x-pinory-session"] !== identity.ownerSessionId) throw new HttpError(409, "登录已改变，请重新打开页面");
   const deviceId = request.headers["x-pinory-workspace-device"];
   if (typeof deviceId !== "string" || !deviceIdPattern.test(deviceId)) throw new HttpError(400, "无法识别当前浏览器");
-  const projectId = request.headers["x-pinory-workspace-project"];
   if (typeof projectId !== "string" || !/^[\w-]{1,128}$/.test(projectId)) throw new HttpError(400, "无法识别当前项目");
   const project = findProject(projectId);
   if (!project) throw new HttpError(404, "项目不存在或无访问权");
   const access = resolveWorkspaceThemeAccess(controlPlane().identity.managed, identity, project.executionMode);
-  const { canManageGlobalThemes } = access;
   const store = workspacePresentationForProject({ userId: identity.userId, deviceId: `project:${project.id}` },
     project.path, access);
+  return { project, access, store };
+}
+
+export function bootWorkspacePresentation(request: IncomingMessage, projectId: string) {
+  return authorizedPresentation(request, projectId).store.boot();
+}
+
+export async function handleWorkspacePresentation(request: IncomingMessage, response: ServerResponse, url: URL) {
+  response.setHeader("Cache-Control", "no-store");
+  if (request.method !== "POST" && request.method !== "GET") throw new HttpError(405, "不支持此操作");
+  const { project, access, store } = authorizedPresentation(request, request.headers["x-pinory-workspace-project"]);
+  const { canManageGlobalThemes } = access;
   if (url.pathname === workspaceThemeDataApi) {
     if (request.method !== "POST" || readRequestMimeType(request) !== "application/json") throw new HttpError(405, "不支持此操作");
     const body = await readJsonBody(request, workspaceThemeDataBytes + 2048);

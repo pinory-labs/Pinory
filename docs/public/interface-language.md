@@ -26,6 +26,8 @@ Pinory reads host translations from disk, including in an installed release. Add
 
 Copy `language.json` from `resources/locales/en/`, set `language` to `de` and `name` to `Deutsch`, and keep the same `sourceVersion`. Copy the JSON files for the strings you need, or provide one file with just the keys you are translating. Preserve placeholders and the shape of plural messages. Reload the page after adding, editing or removing a catalog; no build or service restart is needed.
 
+The server reuses its language directory snapshot for up to two seconds. The browser reuses unchanged dictionaries after checking with the server, and project dictionaries still require a valid session and project access. If you reload immediately after changing files, give the server a moment and reload again.
+
 Within a language tag, an allowed project entry takes precedence over a global entry, then the system entry. Lookup then tries the parent language tag, and finally English. Project files can translate everyday workbench labels, such as `chat` and `draftPlaceholder`; they cannot rename security actions. Sign-in, recovery and security approvals use installation translations. Raw diagnostics do not all have translations.
 
 Themes and extensions own their own translations. They follow Pinory by default, can use an independent language when they offer one, and fall back to English for missing strings. A Pinory language pack does not automatically translate a theme or extension. Theme files live in the theme's `locales/`; the App or plugin package format is described below.

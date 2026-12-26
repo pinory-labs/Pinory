@@ -1,6 +1,6 @@
 // Editor support for the injected window.pinory. No runtime import or framework required.
 export type ThemeScope = "apps" | "agents" | "sessions" | "projects" | "models" | "chat" |
-  "capabilities" | "panels" | "previews" | "system" | "management";
+  "capabilities" | "panels" | "previews" | "system" | "management" | "directory";
 export type SettingsId = "account" | "agent" | "permissions" | "skillManager" | "modelManager" |
   "projectStorage" | "applications" | "appearance";
 export type ChatAction = "branches" | "system" | "transfer" | "fork" | "compact" | "cancelBranch" |
@@ -48,6 +48,19 @@ export type ThemeSnapshot = ReadonlyData<{
     botBudget?: { min: number; max: number }; agentsLoading: boolean; botUnavailable: boolean;
   };
   sessions: Choice[];
+  directoryControls?: {
+    compact: boolean; labels: Labels; project: string; localPicker: boolean; agentsLoading: boolean;
+    canOpenAgentMenu: boolean; canOpenProjectMenu: boolean; menu?: "agents" | "projects";
+    apps: { key: string; label: string; packageId: string; packageName: string }[];
+    activeApp?: string; openingApp?: string;
+    sessions?: {
+      items: { id: string; title: string; depth: number; description: string; collapsible: boolean; collapsed: boolean }[];
+      pinned: { id: string; title: string; depth: number }[];
+      active?: string; loading: boolean; failed: boolean; pinFailed: boolean; cleanupPending: boolean;
+      more: boolean; loadingMore: boolean; canPin: boolean; canRename: boolean; canDelete: boolean;
+      renaming?: string | null; deleting?: string | null;
+    };
+  };
   directory?: {
     owner: string; query: string; page: number; previous: boolean; more: boolean;
     loading: boolean; loadingMore: boolean; failed: boolean; pinFailed: boolean;
@@ -185,6 +198,16 @@ export interface ThemeSDK {
     status(): ThemeSnapshot["settingsNavigation"];
     open(page?: SettingsId): boolean;
     close(): boolean;
+  };
+  directory: {
+    state(): ThemeSnapshot["directoryControls"];
+    append(): boolean;
+    menu(section: "agents" | "projects"): boolean;
+    dismiss(): void;
+    selectAgent(id: string): boolean;
+    editSession(id: string, action: "rename" | "delete"): boolean;
+    pinSession(id: string, pinned: boolean): boolean;
+    collapseSession(id: string): boolean;
   };
   state: {
     get(key: string): LayoutValue | undefined;

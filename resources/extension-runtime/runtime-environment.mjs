@@ -185,7 +185,7 @@ function ensureRuntimeCommands(layout) {
   const resources = join(layout.root, "resources", "extension-runtime");
   const source = existsSync(join(resources, "runtime-command.mjs")) ? resources : dirname(fileURLToPath(import.meta.url));
   const node = resolveRuntimeInstallation(layout.runtime, "node")?.executable ?? process.execPath;
-  for (const name of ["download-sources.json", "download-sources.mjs", "runtime-archive.mjs", "linux-release.ts",
+  for (const name of ["download-sources.json", "download-sources.mjs", "runtime-archive.mjs", "transfer-size.ts", "linux-release.ts",
     "dependency-install.mjs", "runtime-lock.mjs", "package-fingerprint.mjs", "execution-paths.mjs", "dependency-layout.mjs",
     "runtime-environment.mjs", "toolchain-manager.mjs", "runtime-manager.mjs", "runtime-command.mjs"])
     update(name, readFileSync(join(source, name), "utf8"));
