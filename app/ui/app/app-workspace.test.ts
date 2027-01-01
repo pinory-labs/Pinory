@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { AppWorkspaceController } from "./app-workspace-controller.ts";
+import { AppWorkspaceController, type AppDraftView } from "./app-workspace-controller.ts";
 import type { AppConnection, AppDefinition } from "./types.ts";
 import { applyAppLauncherChanges, defaultAppLauncherPreferences, type AppLauncherChange, type AppLauncherPreferences } from "../../shared/app-launcher.ts";
 import { defaultAppCallTimeoutMs } from "../../../resources/extension-runtime/app-operation.ts";
 import { WorkspaceLifecycle } from "./workspace-lifecycle.ts";
+import type { AppUiCloseEvent } from "../../shared/app-ui-navigation.ts";
 
 test("manual and Agent close report actual state, preserve dirty drafts and keep background lifetime independent", async t => {
   const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
@@ -34,6 +35,99 @@ test("manual and Agent close report actual state, preserve dirty drafts and keep
     await workspace.openApp(app);
     assert.equal(await workspace.closeApp(app.key), "closed"); assert.equal(empty, 2);
   } finally { workspace.dispose(); }
+});
+
+async function versionedDraftFixture(t: TestContext) {
+  const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
+  const requests: string[] = [], releases: string[] = [];
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} }, async (url, init) => {
+    if (String(url).endsWith("/open")) return Response.json({ token: "view", instanceId: "instance", definition: app });
+    if (String(url).endsWith("/close")) releases.push((init!.headers as Record<string, string>)["x-pinory-app-connection"]!);
+    return Response.json({});
+  });
+  t.after(() => workspace.dispose());
+  assert.equal(await workspace.openApp(app), true);
+  workspace.markAppReady("view");
+  const tab = workspace.getSnapshot().activeAppTab!, signal = new AbortController().signal;
+  const request: AppUiCloseEvent = { type: "app_ui_close", requestId: "one", mode: "save", agentId: "agent", sessionId: "chat",
+    target: { projectId: "one", packageId: "fixture", viewId: "main" }, expiresAt: Date.now() + 10_000 };
+  const bridge = (prepare: AppDraftView["prepare"]): AppDraftView => ({ signal, prepare, release: id => { requests.push(id); } });
+  return { workspace, tab, app, signal, request, bridge, releases, requests };
+}
+
+test("Agent saves only through the current App and closes only after that revision becomes clean", async t => {
+  const { workspace, app, request, signal, bridge, requests, releases } = await versionedDraftFixture(t);
+  let finishSave!: (status: "ready") => void;
+  const view = bridge(async request => {
+    assert.equal(request.mode, "save");
+    assert.equal(request.revision, 1);
+    return new Promise(resolve => { finishSave = resolve; });
+  });
+  assert.equal(await workspace.closeFromAgent(app.key, request, signal), "save_unsupported");
+  workspace.setAppDraft("view", 0, { revision: 1, dirty: true }, view);
+  const saving = workspace.closeFromAgent(app.key, request, signal);
+  assert.equal(await workspace.closeFromAgent(app.key, { ...request, requestId: "two" }, signal), "busy");
+  assert.deepEqual(releases, []);
+  workspace.setAppDraft("view", 0, { revision: 1, dirty: false }, view);
+  finishSave("ready");
+  assert.equal(await saving, "closed");
+  assert.deepEqual(releases, ["view"]);
+  assert.deepEqual(requests, [], "the App stays frozen through teardown on success");
+});
+
+test("failed saves release the reservation and keep dirty content in its view", async t => {
+  const { workspace, tab, app, request, signal, bridge, releases } = await versionedDraftFixture(t);
+  for (const status of ["save_failed", "conflict", "needs_save_as", "cancelled", "save_unsupported"] as const) {
+    workspace.setAppDraft("view", 0, { revision: 1, dirty: true }, bridge(async () => status));
+    assert.equal(await workspace.closeFromAgent(app.key, request, signal), status);
+    assert.equal(workspace.getSnapshot().appDirty[tab.id], true);
+  }
+  assert.deepEqual(releases, []);
+});
+
+test("new edits, replacement and cancellation cannot turn a stale save into a close", async t => {
+  const { workspace, tab, app, request, signal, bridge, requests, releases } = await versionedDraftFixture(t);
+  let finishSave!: (status: "ready") => void;
+  const view = bridge(async () => new Promise(resolve => { finishSave = resolve; }));
+  workspace.setAppDraft("view", 0, { revision: 1, dirty: true }, view);
+  const first = workspace.closeFromAgent(app.key, request, signal);
+  workspace.setAppDraft("view", 0, { revision: 2, dirty: true }, view);
+  finishSave("ready");
+  assert.equal(await first, "draft_changed");
+  const abort = new AbortController();
+  const second = workspace.closeFromAgent(app.key, { ...request, requestId: "two" }, abort.signal);
+  abort.abort(); finishSave("ready");
+  await assert.rejects(second, { name: "AbortError" });
+  const third = workspace.closeFromAgent(app.key, { ...request, requestId: "three" }, signal);
+  const replacement = { ...tab.connection!, token: "replacement" };
+  assert.equal(workspace.replaceAppConnection(tab.connection!, replacement), true);
+  workspace.markAppReady("replacement");
+  finishSave("ready");
+  assert.equal(await third, "view_changed");
+  assert.equal(workspace.getSnapshot().activeAppTab?.connection?.token, "replacement");
+  assert.deepEqual(releases, ["view"]);
+  assert.deepEqual(requests, ["one", "two", "three"]);
+});
+
+test("discard requires the recorded draft; unapproved discard opens the ordinary dialog", async t => {
+  const { workspace, tab, app, request, signal, bridge } = await versionedDraftFixture(t);
+  let prepared = 0;
+  const view = bridge(async request => { prepared++; assert.equal(request.mode, "discard"); return "ready"; });
+  const discard = { ...request, mode: "discard" as const };
+  workspace.setAppDraft("view", 0, { revision: 1, dirty: true }, view);
+  const authorized = workspace.captureDiscardDraft(app.key);
+  assert.ok(authorized);
+  assert.equal(await workspace.closeFromAgent(app.key, discard, signal), "confirmation_required");
+  workspace.dismissCloseConfirmation();
+  workspace.setAppDraft("view", 0, { revision: 2, dirty: true }, view);
+  assert.equal(await workspace.closeFromAgent(app.key, discard, signal, authorized), "draft_changed");
+  const beforeRecovery = workspace.captureDiscardDraft(app.key);
+  assert.equal(workspace.replaceAppConnection(tab.connection!, { ...tab.connection!, token: "resumed" }), true);
+  assert.equal(await workspace.closeFromAgent(app.key, discard, signal, beforeRecovery), "draft_changed");
+  assert.equal(prepared, 0);
+  assert.equal(await workspace.closeFromAgent(app.key, discard, signal, workspace.captureDiscardDraft(app.key)), "closed");
+  assert.equal(prepared, 1);
+  assert.equal(workspace.getSnapshot().closeConfirmAppKey, "");
 });
 
 test("Agent opening reuses manual activation and waits for the matching AppHost document", async t => {
@@ -369,6 +463,90 @@ for (const failReplacement of [false, true]) {
     } finally { workspace.dispose(); }
   });
 }
+
+test("Agent reload handles a revoked lease before its event and waits for the replacement page", async t => {
+  const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
+  const tokens = ["old", "temporary", "replacement"];
+  const reloaded: string[] = [], released: string[] = [];
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} }, async (url, init) => {
+    const token = new Headers(init?.headers).get("x-pinory-app-connection")!;
+    if (String(url).endsWith("/open")) {
+      const token = tokens.shift();
+      return Response.json({ token, instanceId: token, definition: app });
+    }
+    if (String(url).endsWith("/reload")) {
+      reloaded.push(token);
+      if (token === "old") return Response.json({ code: "APP_CONNECTION_UNAVAILABLE", error: "Old lease" }, { status: 410 });
+    }
+    if (String(url).endsWith("/close")) released.push(token);
+    return Response.json({});
+  });
+  t.after(() => workspace.dispose());
+  await workspace.openApp(app);
+  workspace.markAppReady("old");
+  const tabId = workspace.getSnapshot().activeAppTab!.id;
+  const replaced = new Promise<void>(resolve => {
+    const stop = workspace.subscribe(() => {
+      const snapshot = workspace.getSnapshot();
+      if (snapshot.appBusy || snapshot.activeAppTab?.connection?.token !== "replacement") return;
+      stop(); resolve();
+    });
+  });
+  let received = false;
+  const reloading = workspace.reloadFromAgent(app.key, new AbortController().signal).then(value => { received = true; return value; });
+  await replaced;
+  assert.equal(workspace.viewState(app.key).status, "starting");
+  assert.equal(received, false);
+  assert.equal(workspace.getSnapshot().activeAppTab!.id, tabId);
+  assert.deepEqual(reloaded, ["old", "temporary"], "only retry a reload that was not admitted");
+  assert.deepEqual(released.sort(), ["old", "temporary"]);
+  workspace.markAppReady("replacement", 1);
+  assert.deepEqual(await reloading, { instanceId: "replacement" });
+  assert.deepEqual(workspace.viewState(app.key), { status: "ready", dirty: false, busy: false });
+});
+
+test("Agent reload discards the target draft in place even if it is reported while reloading", async t => {
+  const app = { key: "fixture:main", enabled: true, available: true } as AppDefinition;
+  let opens = 0, complete!: (response: Response) => void;
+  const released: string[] = [], reloadRequests: unknown[] = [];
+  const workspace = new AppWorkspaceController({ projectId: "one", onActivate() {}, onEmpty() {} }, async (url, init) => {
+    if (String(url).endsWith("/open")) {
+      if (++opens === 1) return Response.json({ token: "old", instanceId: "old", definition: app });
+      return new Promise(resolve => { complete = resolve; });
+    }
+    if (String(url).endsWith("/reload")) reloadRequests.push(JSON.parse(String(init?.body)));
+    if (String(url).endsWith("/close")) released.push(new Headers(init?.headers).get("x-pinory-app-connection")!);
+    return Response.json({});
+  });
+  t.after(() => workspace.dispose());
+  await workspace.openApp(app);
+  workspace.markAppReady("old");
+  const tabId = workspace.getSnapshot().activeAppTab!.id;
+  const signal = new AbortController().signal;
+  const reloading = workspace.reloadFromAgent(app.key, signal);
+  while (!complete) await Promise.resolve();
+  assert.equal(workspace.viewState(app.key).status, "reloading");
+  assert.deepEqual(reloadRequests, [{ discardDirty: true }]);
+  assert.deepEqual(await workspace.reloadFromAgent(app.key, signal), { status: "busy" });
+  workspace.setAppDirty(tabId, true);
+  assert.equal(workspace.getSnapshot().activeAppTab?.discardOnReload, true);
+  const replaced = new Promise<void>(resolve => {
+    const stop = workspace.subscribe(() => {
+      if (workspace.getSnapshot().appBusy || workspace.getSnapshot().activeAppTab?.connection?.token !== "replacement") return;
+      stop(); resolve();
+    });
+  });
+  complete(Response.json({ token: "replacement", instanceId: "replacement", definition: app }));
+  await replaced;
+  const snapshot = workspace.getSnapshot();
+  assert.equal(snapshot.activeAppTab?.id, tabId);
+  assert.equal(snapshot.activeAppTab?.discardOnReload, undefined);
+  assert.equal(snapshot.closeConfirmAppKey, "");
+  assert.equal(workspace.viewState(app.key).dirty, false);
+  assert.deepEqual(released, ["old"]);
+  workspace.markAppReady("replacement", 1);
+  assert.deepEqual(await reloading, { instanceId: "replacement" });
+});
 
 for (const disposal of ["switch", "dispose", "close"] as const) {
   test(`late refresh cannot resurrect a tab after ${disposal}`, async (t) => {

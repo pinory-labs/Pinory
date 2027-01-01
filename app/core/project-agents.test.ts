@@ -50,7 +50,7 @@ test("same session ID in different Agents never shares path, history, event repl
     const dir = projectSessionDir(root); mkdirSync(dir, { recursive: true }); const manager = SessionManager.create(root, dir, { id: "same-id" });
     manager.appendMessage({ role: "user", content: agentId, timestamp: Date.now() }); manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "done" }], api: "openai-completions", provider: "test", model: "test", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: Date.now() });
     cacheSessionPath("same-id", manager.getSessionFile()!); notifySessionRuntimeEvent({ sessionId: "same-id", event: { type: "custom", text: agentId } });
-    assert.equal(listSessions(project.id)[0].agentId, agentId); assert.equal(await resolveSessionPath("same-id", root), manager.getSessionFile());
+    assert.equal((await listSessions(project.id))[0].agentId, agentId); assert.equal(await resolveSessionPath("same-id", root), manager.getSessionFile());
     const replay = getSessionReplayEvents("same-id"); assert.equal(replay.length, 1); assert.equal(replay[0].event.agentId, agentId); assert.equal(replay[0].event.text, agentId);
   });
   await inProjectAgent(root, first, async () => { clearSessionReplayEvents("same-id"); indexAgentSession(root, first, "same-id", "collaboration", "task"); });

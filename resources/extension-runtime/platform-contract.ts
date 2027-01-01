@@ -25,8 +25,6 @@ export type ActivityInput = {
 };
 export type PlatformOwner = { projectId: string; packageId: string; kind: "app" | "plugin" };
 export type ActivityItem = ActivityInput & PlatformOwner & { key: string; updatedAt: number; unread: boolean; cancellable: boolean };
-export type PlatformFile = { name: string; mimeType: string; size: number; contentBase64: string; path?: string; version?: string };
-export type FileSelection = { cancelled: true } | { cancelled: false; file: PlatformFile };
 export type FileSaveResult = { status: "saved"; path: string; version: string } | { status: "cancelled" } | { status: "download-started"; name: string };
 export type BadgeResult = { status: "updated" | "unsupported" | "not-enabled" | "failed"; reason?: string };
 export type AppLaunch = { id: string; projectId: string; packageId: string; viewId: string; name: string; url: string; agentId: string; sessionId: string; sessionPending: boolean };

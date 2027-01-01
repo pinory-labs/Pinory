@@ -26,7 +26,7 @@ export function installCollaborationLifecycle(pi: ExtensionAPI, manager: Collabo
     boundaryReceipts = [];
     pending.clear();
     delivered.clear();
-    for (const entry of ctx.sessionManager.getBranch()) {
+    for (const entry of ctx.sessionManager.getBranchView("collaboration")) {
       if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "collaborate") ingest(entry.message.details, ctx.sessionManager.getSessionId());
       else if (entry.type === "custom_message" && entry.customType === resultType) ingest(entry.details, ctx.sessionManager.getSessionId());
     }

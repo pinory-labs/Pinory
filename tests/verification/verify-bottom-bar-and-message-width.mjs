@@ -19,13 +19,13 @@ import {ConversationMessages} from '${source('app/ui/react/ConversationMessages.
 import '${source('app/ui/styles.css')}';
 const no=()=>{};
 function App(){
- const compact={message:{id:'compaction-one',role:'system',time:'14:14',text:''},className:'message system-message compact-marker-message',compact:true,compactText:'已总结上下文及项目文件位置 '+('reports/very-long-path-name/').repeat(30)};
+ const summary={kind:'compaction',key:'summary',time:'14:14',detail:'Summary details '+('reports/very-long-path-name/').repeat(30)};
  const path='reports/'+('very-long-file-name').repeat(30)+'.csv';
  const code={type:'code',language:'typescript',code:'const path = "'+path+'";'};
- const plain={message:{id:'long',role:'assistant',time:'14:15',text:''},className:'message assistant-message',compact:false,header:null,items:[{key:'path',kind:'block',visible:true,content:{index:0,block:{type:'text',text:path}}},{key:'code',kind:'block',visible:true,content:{index:1,block:code,language:'typescript',copied:false}}]};
+ const plain={message:{id:'long',role:'assistant',time:'14:15',text:''},className:'message assistant-message',header:null,items:[{key:'process',kind:'processGroup',visible:true,expanded:true,entries:[summary]},{key:'path',kind:'block',visible:true,content:{index:0,block:{type:'text',text:path}}},{key:'code',kind:'block',visible:true,content:{index:1,block:code,language:'typescript',copied:false}}]};
  return <main className="app-shell">
   <section className="chat-panel" style={{height:400,display:'flex',flexDirection:'column'}}><div className="message-list"><div className="message-list-content">
-   <ConversationMessages rows={[compact,plain]} hasEarlier={false} loadingEarlier={false} summary="" empty={false} loading={false} blankSession={false} onEarlier={no} actions={{onCopy:no,onCopyCode:no,onToggleTool:no,onExpandProcess:no}}/>
+   <ConversationMessages rows={[plain]} hasEarlier={false} loadingEarlier={false} summary="" empty={false} loading={false} blankSession={false} onEarlier={no} actions={{onCopy:no,onCopyCode:no,onToggleTool:no,onExpandProcess:no,onExpandProcessGroup:no}}/>
    <div className="tool-activity-details"><pre>{path}</pre></div>
   </div></div></section>
  </main>;
@@ -37,14 +37,15 @@ try{
  browser=await chromium.launch(verificationBrowserLaunchOptions({width:390,height:844}));
  page=await browser.newPage({viewport:{width:390,height:844}});page.on('pageerror',e=>report.errors.push(e.message));
  await page.goto('http://127.0.0.1:'+web.httpServer.address().port,{waitUntil:'commit'});
- await page.locator('.compact-marker-pill').waitFor();
+ await page.locator('.assistant-process-summary').waitFor();
  for(const width of [320,390,768]){
   await page.setViewportSize({width,height:844});
   const bounds=await page.evaluate(()=>{
-   const list=document.querySelector('.message-list'),pill=document.querySelector('.compact-marker-pill'),span=pill.querySelector('span'),code=document.querySelector('.message-code-body'),tool=document.querySelector('.tool-activity-details pre');
-   return {viewport:innerWidth,page:document.documentElement.scrollWidth,list:list.clientWidth,listScroll:list.scrollWidth,pill:pill.getBoundingClientRect().width,pillText:span.clientWidth,pillTextScroll:span.scrollWidth,ellipsis:getComputedStyle(span).textOverflow,nowrap:getComputedStyle(span).whiteSpace,code:code.clientWidth,codeScroll:code.scrollWidth,codeWrap:getComputedStyle(code).whiteSpace,tool:tool.clientWidth,toolScroll:tool.scrollWidth};
+   const list=document.querySelector('.message-list'),summary=document.querySelector('.assistant-process-summary'),label=summary.querySelector('.assistant-process-summary-label'),detail=summary.querySelector('.assistant-process-summary-detail'),code=document.querySelector('.message-code-body'),tool=document.querySelector('.tool-activity-details pre');
+   return {viewport:innerWidth,page:document.documentElement.scrollWidth,list:list.clientWidth,listScroll:list.scrollWidth,labelHeight:label.offsetHeight,labelLineHeight:parseFloat(getComputedStyle(label).lineHeight),labelWeight:Number(getComputedStyle(label).fontWeight),detail:detail.clientWidth,detailScroll:detail.scrollWidth,ellipsis:getComputedStyle(detail).textOverflow,nowrap:getComputedStyle(detail).whiteSpace,code:code.clientWidth,codeScroll:code.scrollWidth,codeWrap:getComputedStyle(code).whiteSpace,tool:tool.clientWidth,toolScroll:tool.scrollWidth};
   });
-  assert.ok(bounds.page<=width,JSON.stringify(bounds));assert.ok(bounds.listScroll<=bounds.list+1,JSON.stringify(bounds));assert.ok(bounds.pillTextScroll>bounds.pillText);assert.equal(bounds.ellipsis,'ellipsis');assert.equal(bounds.nowrap,'nowrap');assert.equal(bounds.codeWrap,'pre-wrap');assert.ok(bounds.codeScroll<=bounds.code+1);assert.ok(bounds.toolScroll<=bounds.tool+1);
+  assert.ok(bounds.page<=width,JSON.stringify(bounds));assert.ok(bounds.listScroll<=bounds.list+1,JSON.stringify(bounds));assert.ok(bounds.detailScroll>bounds.detail);assert.equal(bounds.ellipsis,'ellipsis');assert.equal(bounds.nowrap,'nowrap');assert.equal(bounds.codeWrap,'pre-wrap');assert.ok(bounds.codeScroll<=bounds.code+1);assert.ok(bounds.toolScroll<=bounds.tool+1);
+  assert.ok(bounds.labelHeight<=bounds.labelLineHeight+1 && bounds.labelWeight>=600,JSON.stringify(bounds));
   report.measurements.push({width,...bounds});
   await page.screenshot({path:join(reports,width+'-message-width.png')});
  }

@@ -102,7 +102,7 @@ const attach = (handle: FilesHandle | null) => {
 };
 const Root = observer(() => (
   <main className={`app-shell${state.dark ? " dark" : ""}`}>
-    {state.ready && (
+    {state.ready ? (
       <>
         <Files
           ref={attach}
@@ -138,7 +138,7 @@ const Root = observer(() => (
           </div>
         )}
       </>
-    )}
+    ) : <div className="file-workspace-status" role="status">{text("loadingList")}</div>}
   </main>
 ));
 const root = createRoot(document.getElementById("app")!);

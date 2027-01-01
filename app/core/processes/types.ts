@@ -6,6 +6,7 @@ export type ProcessUsage = {
   rssBytes?: number;
   cpuTimeMs?: number;
   processes?: Array<{ pid: number; parentPid?: number; name: string; rssBytes?: number; cpuTimeMs?: number }>;
+  rootPid?: number;
   totalProcesses?: number;
   truncated?: boolean;
   sharedWithOtherWorkers?: boolean;
@@ -39,10 +40,13 @@ export type ProcessRegistration = ProcessDescriptor & {
   projectDir: string;
   target: ProcessTarget;
   startedAt?: number;
+  sessionId?: string;
+  timeoutMs?: number;
+  background?: boolean;
   activity: () => ProcessActivity;
   checkActivity?: () => Promise<ProcessActivity>;
   stop: () => Promise<void>;
 };
 /** An owner may update activity/cleanup, but cannot retarget an existing handle. */
-export type ProcessUpdate = Partial<Pick<ProcessDescriptor, "kind" | "label" | "extension"> & Pick<ProcessRegistration, "activity" | "checkActivity" | "stop">>;
-export type ProcessControl = { readonly id: string; update(patch: ProcessUpdate): void; unregister(): void };
+export type ProcessUpdate = Partial<Pick<ProcessDescriptor, "kind" | "label" | "extension"> & Pick<ProcessRegistration, "activity" | "checkActivity" | "stop" | "background" | "timeoutMs">>;
+export type ProcessControl = { readonly id: string; update(patch: ProcessUpdate): void; unregister(): void; cleanupFailed(): void };

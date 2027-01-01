@@ -3,6 +3,7 @@ export const resultAreas = ["mcp-results", "tool-results"] as const;
 export type ResultArea = typeof resultAreas[number];
 export const resultDay = 86_400_000;
 export const resultRetention = 7 * resultDay;
+export const binaryTransferDirectoryName = "binary-transfers";
 const uuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const formats = {
   "mcp-results": { result: new RegExp(`^mcp-result-${uuid}\\.json$`), partial: new RegExp(`^\\.mcp-result-${uuid}\\.json\\.\\d+\\.tmp$`) },

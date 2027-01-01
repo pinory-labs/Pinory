@@ -26,6 +26,7 @@ export const permissionCategories = {
   "mcp.connect": "external-tools", "mcp.invoke": "external-tools",
   "plugin.load": "extensions", "app.load": "extensions",
   "agent.invoke": "agent-use",
+  "resource.uninstall": "resource-uninstall",
   "system.modify": "system"
 } as const;
 export type PermissionCategory = typeof permissionCategories[keyof typeof permissionCategories];
@@ -37,7 +38,7 @@ export function permissionCategoryLabel(category: string): string {
     "files-read": "读取文件", "files-write": "修改文件", "file-sharing": "管理文件共享", "project-config": "修改项目配置", execution: "运行命令与代码",
     network: "调用在线服务", "network-listen": "提供网络服务", credentials: "使用受保护的凭据", browser: "调用应用与工具", "agent-cooperation": "Agent 合作",
     "external-tools": "调用应用与工具", extensions: "运行应用与插件",
-    "agent-use": "使用 Agent 与模型", system: "修改系统"
+    "agent-use": "使用 Agent 与模型", "resource-uninstall": "卸载扩展", system: "修改系统"
   };
   return labels[category as PermissionCategory] ?? category;
 }
@@ -62,5 +63,6 @@ export const permissionDescriptions: Record<PermissionCategory,string> = {
   "external-tools":"通过宿主连接和调用 MCP 等外部工具。",
   extensions:"通过宿主运行其他应用与插件。",
   "agent-use":"让当前项目的 Agent 处理工作，或使用 Pinory 配置的模型，会产生模型用量。",
+  "resource-uninstall":"卸载应用、插件或 Skill；授权区分安装范围与是否删除数据。",
   system:"修改系统设置；安装级禁止和隔离限制仍然有效。",
 };

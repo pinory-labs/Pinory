@@ -25,6 +25,7 @@ import { mergeCapabilityRequestDefaults, speechAudioFormats, type CapabilityRequ
 import { speechParameterRules, openRouterVideoCapabilities, adaptMediaInputParameters } from "../../../shared/provider-capabilities.ts";
 import type { MediaModelCapabilities } from "../../../shared/media-capabilities.ts";
 import { resolveModelConnection } from '../../../shared/model-connections.ts';
+import { modelRequestTransport, redactModelSecrets, sameModelConnection } from "../../model-request-boundary.ts";
 import { requestResponsesImage } from "./responses-image.ts";
 import { registerPiImageModel, requestPiImage } from "./pi-images.ts";
 import { readMediaUsage, type MediaUsage } from "../../media-usage.ts";
@@ -433,6 +434,8 @@ function resolveCapabilityModel(kind: ExecutableCapabilityKind, requested: strin
     { ...model, apiKey: declaration?.apiKey }, kind);
   const baseUrl = connection.baseUrl;
   if (!baseUrl) throw new Error(`${capabilityKindLabel(kind)} 模型缺少 API 地址：${capabilityModelKey(model)}`);
+  if (connection.apiKey && connection.credentialInherited && !sameModelConnection(baseUrl, owner?.baseUrl ?? ""))
+    throw new Error("This media endpoint requires its own API key");
 
   return {
     key: capabilityModelKey(model),
@@ -603,7 +606,7 @@ async function requestOpenAiImage(
   if (options.inputImages.length > 0) {
     return requestOpenAiImageEdit(resolved, options);
   }
-  const response = await fetchWithTimeout(`${resolved.baseUrl}/images/generations`, {
+  const response = await modelFetch(resolved, `${resolved.baseUrl}/images/generations`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -632,7 +635,7 @@ async function requestOpenAiImageEdit(
   applyOpenAiImageResponseModeToForm(form, resolved.model);
   await appendOpenAiEditImages(form, resolved, options.inputImages, options.signal);
 
-  const response = await fetchWithTimeout(`${resolved.baseUrl}/images/edits`, {
+  const response = await modelFetch(resolved, `${resolved.baseUrl}/images/edits`, {
     method: "POST",
     headers: authHeaders(resolved.apiKey),
     body: form,
@@ -661,7 +664,7 @@ async function requestAgnesImage(resolved: ResolvedCapabilityModel, options: Par
     else body.return_base64 = true;
   }
   if (Object.keys(extra).length) body.extra_body = extra;
-  const response = await fetchWithTimeout(`${resolved.baseUrl}/images/generations`, {
+  const response = await modelFetch(resolved, `${resolved.baseUrl}/images/generations`, {
     method: "POST", headers: { "Content-Type": "application/json", ...authHeaders(resolved.apiKey) },
     body: JSON.stringify(body), signal: options.signal
   }, resolved.timeoutMs, "图片生成");
@@ -759,7 +762,7 @@ async function requestGeminiImage(
     if (imagePart) parts.push(imagePart);
   }
 
-  const response = await fetchWithTimeout(`${baseUrl}/v1beta/models/${encodeURIComponent(modelId)}:generateContent`, {
+  const response = await modelFetch(resolved, `${baseUrl}/v1beta/models/${encodeURIComponent(modelId)}:generateContent`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -913,7 +916,7 @@ async function requestAgnesVideo(resolved: ResolvedCapabilityModel, options: Vid
   if (options.firstFrame) body.first_frame = images[options.inputImages.length];
   if (options.lastFrame) body.last_frame = images[options.inputImages.length + Number(Boolean(options.firstFrame))];
   if (options.inputImages.length) body.images = images.slice(0, options.inputImages.length);
-  const response = await fetchWithTimeout(`${resolved.baseUrl}/videos`, {
+  const response = await modelFetch(resolved, `${resolved.baseUrl}/videos`, {
     method: "POST", headers: { "Content-Type": "application/json", ...authHeaders(resolved.apiKey) },
     body: JSON.stringify(body), signal: options.signal
   }, options.timeoutMs, "视频生成");
@@ -921,7 +924,9 @@ async function requestAgnesVideo(resolved: ResolvedCapabilityModel, options: Vid
   const videoId = readStringField(parsed, "video_id");
   if (!videoId) throw new Error("Agnes 视频创建响应缺少 video_id，不能使用 task_id 代替查询");
   const url = `${trimVersionSuffix(resolved.baseUrl)}/agnesapi?video_id=${encodeURIComponent(videoId)}&model_name=${encodeURIComponent(resolved.model.id)}`;
-  return pollVideoTask(resolved, videoId, options.timeoutMs, options.signal, [url]);
+  // This protocol defines its status route next to the versioned API, not below it.
+  const statusPath = new URL(url).pathname;
+  return pollVideoTask(resolved, videoId, options.timeoutMs, options.signal, [url], undefined, path => path === statusPath);
 }
 
 async function requestStandardOpenAiVideo(resolved: ResolvedCapabilityModel, options: VideoRequestOptions): Promise<GeneratedAsset> {
@@ -935,7 +940,7 @@ async function requestStandardOpenAiVideo(resolved: ResolvedCapabilityModel, opt
       normalizePositiveInteger(resolved.model.limits?.maxInputBytes) ?? mediaInputDefaultMaxBytes);
     form.set("input_reference", new Blob([Uint8Array.from(upload.bytes)], { type: upload.mimeType }), upload.fileName);
   }
-  const response = await fetchWithTimeout(`${resolved.baseUrl}/videos`, {
+  const response = await modelFetch(resolved, `${resolved.baseUrl}/videos`, {
     method: "POST", headers: authHeaders(resolved.apiKey), body: form, signal: options.signal
   }, options.timeoutMs, "视频生成");
   const parsed = await readJsonResponse(response, { capabilityLabel: "视频生成" });
@@ -958,7 +963,7 @@ async function requestVideoCreate(
       : ["/videos", "/videos/generations"];
   for (let index = 0; index < paths.length; index += 1) {
     const path = paths[index] ?? "/videos";
-    const response = await fetchWithTimeout(`${resolved.baseUrl}${path}`, {
+    const response = await modelFetch(resolved, `${resolved.baseUrl}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -980,7 +985,8 @@ async function pollVideoTask(
   timeoutMs: number,
   signal: AbortSignal | undefined,
   queryUrls?: string[],
-  contentUrl?: string
+  contentUrl?: string,
+  allowQueryPath?: (path: string) => boolean
 ): Promise<GeneratedAsset> {
   const startedAt = Date.now();
   const urls = queryUrls ?? [
@@ -996,11 +1002,11 @@ async function pollVideoTask(
     let unavailableEndpoints = 0;
     for (const url of urls) {
       try {
-        const response = await fetchWithTimeout(url, {
+        const response = await modelFetch(resolved, url, {
           method: "GET",
           headers: authHeaders(resolved.apiKey),
           signal
-        }, Math.max(1, Math.min(30000, timeoutMs - (Date.now() - startedAt))), "视频任务查询");
+        }, Math.max(1, Math.min(30000, timeoutMs - (Date.now() - startedAt))), "视频任务查询", allowQueryPath);
         if (urls.length > 1 && isEndpointFallbackStatus(response.status)) {
           await discardCapabilityResponse(response);
           unavailableEndpoints++;
@@ -1017,7 +1023,7 @@ async function pollVideoTask(
         }
         if (!status || isSuccessfulStatus(status)) {
           if (contentUrl && isSuccessfulStatus(status)) {
-            const download = await fetchWithTimeout(contentUrl, { headers: authHeaders(resolved.apiKey), signal }, Math.max(1, timeoutMs - (Date.now() - startedAt)), "视频下载");
+            const download = await modelFetch(resolved, contentUrl, { headers: authHeaders(resolved.apiKey), signal }, Math.max(1, timeoutMs - (Date.now() - startedAt)), "视频下载");
             return { bytes: await readBinaryResponse(download, { capabilityLabel: "视频下载" }), mimeType: "video/mp4", extension: "mp4" };
           }
           const asset = await tryResolveGeneratedAsset(resolved, parsed, signal, "mp4", { capabilityLabel: "视频生成" });
@@ -1056,7 +1062,7 @@ async function requestOpenAiSpeech(
   if (formatMode === "always" || (formatMode === "auto" && options.requestedFormat)) {
     body.response_format = options.format;
   }
-  const response = await fetchWithTimeout(`${resolved.baseUrl}/audio/speech`, {
+  const response = await modelFetch(resolved, `${resolved.baseUrl}/audio/speech`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -1084,7 +1090,7 @@ async function requestOpenAiTranscription(
   }
   if (options.prompt) form.set("prompt", options.prompt);
 
-  const response = await fetchWithTimeout(`${resolved.baseUrl}/audio/transcriptions`, {
+  const response = await modelFetch(resolved, `${resolved.baseUrl}/audio/transcriptions`, {
     method: "POST",
     headers: authHeaders(resolved.apiKey),
     body: form,
@@ -1113,7 +1119,7 @@ async function requestProviderTranscription(resolved: ResolvedCapabilityModel, o
     if (options.diarize !== undefined) form.set("diarize", String(options.diarize));
     form.set("format", String(options.textNormalization ?? true));
   }
-  const response = await fetchWithTimeout(`${resolved.baseUrl}/${elevenlabs ? "speech-to-text" : "stt"}`, {
+  const response = await modelFetch(resolved, `${resolved.baseUrl}/${elevenlabs ? "speech-to-text" : "stt"}`, {
     method: "POST", headers: elevenlabs ? { "xi-api-key": resolved.apiKey } : authHeaders(resolved.apiKey), body: form, signal: options.signal
   }, resolved.timeoutMs, "语音转文字");
   const parsed = await readJsonResponse(response, { capabilityLabel: "语音转文字" });
@@ -1133,14 +1139,14 @@ async function withAdapterHttp<T>(resolved: ResolvedCapabilityModel, signal: Abo
   });
   const http: AdapterHttp = {
     async json(path, body, custom) {
-      const response = await fetchWithTimeout(url(path), { method: body === undefined ? "GET" : "POST",
+      const response = await modelFetch(resolved, url(path), { method: body === undefined ? "GET" : "POST",
         headers: headers({ ...(body === undefined ? {} : { "Content-Type": "application/json", "x-idempotency-key": randomUUID() }), ...custom }),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: merged.signal
       }, remaining(), "功能模型请求");
       return readJsonResponse(response, { capabilityLabel: "功能模型" });
     },
     async binary(path, init) {
-      const response = await fetchWithTimeout(url(path), { ...init, headers: headers(init?.headers as Record<string, string>), signal: merged.signal }, remaining(), "生成结果下载");
+      const response = await modelFetch(resolved, url(path), { ...init, headers: headers(init?.headers as Record<string, string>), signal: merged.signal }, remaining(), "生成结果下载");
       return readBinaryResponse(response, { capabilityLabel: "功能模型" });
     },
     asset: (payload, extension) => resolveGeneratedAsset({ ...resolved, timeoutMs: remaining() }, payload, merged.signal, extension),
@@ -1297,11 +1303,20 @@ function formatTimeoutDuration(timeoutMs: number): string {
   return seconds === 0 ? `${minutes} 分钟` : `${minutes} 分 ${seconds} 秒`;
 }
 
+const mediaResponseCredentials = new WeakMap<Response, string>();
+
+function modelFetch(resolved: ResolvedCapabilityModel, url: string, init: RequestInit, timeoutMs: number, operation?: string,
+  allowPath?: (path: string) => boolean) {
+  return fetchWithTimeout(url, init, timeoutMs, operation, resolved, allowPath);
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs: number,
-  operation = "功能模型请求"
+  operation = "功能模型请求",
+  connection?: ResolvedCapabilityModel,
+  allowPath?: (path: string) => boolean
 ): Promise<Response> {
   const controller = new AbortController();
   const responseContext: CapabilityResponseContext = {
@@ -1323,13 +1338,22 @@ async function fetchWithTimeout(
   let response: Response | undefined;
   try {
     const runtime = await capabilityHttpRuntime();
-    const fetchImplementation = capabilityFetchOverride ?? runtime.fetch;
-    response = await fetchImplementation(url, {
+    const implementation = capabilityFetchOverride ?? runtime.fetch;
+    let send: CapabilityFetch = implementation;
+    if (connection) {
+      const base = new URL(connection.baseUrl);
+      const googlePath = new Headers(init.headers).has("x-goog-api-key")
+        ? base.pathname.replace(/\/v1(?:beta)?\/?$/i, "").replace(/\/+$/, "") + "/v1beta/models/" : undefined;
+      send = modelRequestTransport(connection.baseUrl, implementation as typeof fetch,
+        path => allowPath?.(path) === true || !!googlePath && path.startsWith(googlePath));
+    }
+    response = await send(url, {
       ...init,
       signal: merged.signal,
       dispatcher: runtime.dispatcher
     });
     capabilityResponseContexts.set(response, responseContext);
+    if (connection?.apiKey) mediaResponseCredentials.set(response, connection.apiKey);
     return response;
   } catch (error) {
     if (responseContext.timedOut && !init.signal?.aborted) {
@@ -1479,7 +1503,7 @@ async function readBinaryResponse(response: Response, context: CapabilityRespons
 }
 
 async function readJsonResponse(response: Response, context: CapabilityResponseErrorContext = {}): Promise<unknown> {
-  const text = await readCapabilityResponseText(response);
+  const text = redactModelSecrets(await readCapabilityResponseText(response), [mediaResponseCredentials.get(response)]);
   if (!response.ok) throw new CapabilityUpstreamResponseError(formatResponseErrorText(response.status, text, context), response.status);
   try {
     return JSON.parse(text) as unknown;
@@ -1490,7 +1514,7 @@ async function readJsonResponse(response: Response, context: CapabilityResponseE
 
 async function formatResponseError(response: Response, context: CapabilityResponseErrorContext = {}): Promise<string> {
   const text = await readCapabilityResponseText(response);
-  return formatResponseErrorText(response.status, text, context);
+  return formatResponseErrorText(response.status, redactModelSecrets(text, [mediaResponseCredentials.get(response)]), context);
 }
 
 async function resolveImageAssets(resolved: ResolvedCapabilityModel, parsed: unknown, signal: AbortSignal | undefined, extension: string, context: CapabilityResponseErrorContext): Promise<GeneratedAsset> {
@@ -1544,6 +1568,7 @@ async function downloadAsset(
   fallbackExtension: string,
   context: CapabilityResponseErrorContext = {}
 ): Promise<GeneratedAsset> {
+  if (redactModelSecrets(url, [resolved.apiKey]) !== url) throw new Error("Refusing to reveal a model credential in an asset URL");
   let publiclyAccessible = true;
   let response = await fetchWithTimeout(url, {
     method: "GET",
@@ -1553,7 +1578,7 @@ async function downloadAsset(
   if ((response.status === 401 || response.status === 403) && resolved.apiKey && new URL(url).origin === new URL(resolved.baseUrl).origin) {
     publiclyAccessible = false;
     await discardCapabilityResponse(response);
-    response = await fetchWithTimeout(url, {
+    response = await modelFetch(resolved, url, {
       method: "GET",
       headers: authHeaders(resolved.apiKey),
       signal

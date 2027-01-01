@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   buildAssistantRenderProjection,
   assistantSnapshotIdentity,
+  assistantTimelineBlocks,
   projectLiveAssistant,
   reconcileConversationTurnKeys,
   buildConversationTurnProjection,
@@ -12,6 +13,8 @@ import {
   persistedUserEntryId,
   unpersistedUserClientMessageIds
 } from "./conversation-turn.ts";
+import { applyMessagePageToList } from "./message-flow.ts";
+import { assistantFinalReplyBlocks, buildAssistantTurnProcessLayout, groupAssistantDisplayBlocks } from "./tool-activity.ts";
 import type { ChatMessage } from "./types.ts";
 
 const message = (id: string, role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMessage => ({
@@ -19,6 +22,10 @@ const message = (id: string, role: ChatMessage["role"], extra: Partial<ChatMessa
   role,
   text: "",
   ...extra
+});
+
+const compaction = (id: string, tokensBefore = 1000) => message(`compaction-${id}`, "system", {
+  entryId: id, compaction: { tokensBefore }
 });
 
 test("identifies persisted user messages independently of streaming state", () => {
@@ -232,6 +239,56 @@ test("live tool continuation retains the settled bubble anchor and block order",
   assert.deepEqual(active.blocks, complete.blocksByAssistantId.get("a"));
   assert.equal(projection.blocksByAssistantId.get("a")?.length, 2, "cached history is not mutated by a delta");
   assert.equal(projectLiveAssistant([...history, message("next", "user")], projection, live), live);
+});
+
+test("repeated compaction stays in the tool loop across streaming, settlement, and older history", () => {
+  const before = message("a1", "assistant", {
+    blocks: [{ type: "toolCall", toolCallId: "first", toolName: "read", input: {} }]
+  });
+  const middle = message("a2", "assistant", {
+    blocks: [{ type: "thinking", thinking: "check" }, { type: "toolCall", toolCallId: "second", toolName: "read", input: {} }]
+  });
+  const reply = message("a3", "assistant", { blocks: [{ type: "text", text: "Done.", phase: "final_answer" }] });
+  const first = compaction("first");
+  const second = compaction("second", 2000);
+  const history = [message("u", "user"), before, first, middle, second];
+  const projection = buildAssistantRenderProjection(history);
+  const live = projectLiveAssistant(history, projection, reply)!;
+  const settled = buildAssistantRenderProjection([...history, reply]);
+  assert.equal(live.id, before.id);
+  assert.equal(settled.renderAnchorByAssistantId.get(reply.id), before.id);
+  assert.deepEqual([...settled.hiddenEventIds], [first.id, second.id]);
+  const items = groupAssistantDisplayBlocks(assistantTimelineBlocks(live.blocks!, projection.eventsByRowId.get(live.id)));
+  assert.deepEqual(items, groupAssistantDisplayBlocks(assistantTimelineBlocks(settled.blocksByAssistantId.get(before.id)!, settled.eventsByRowId.get(before.id))));
+  assert.equal(items.length, 2);
+  assert.equal(items[0]?.kind, "processGroup");
+  if (items[0]?.kind !== "processGroup") return;
+  assert.deepEqual(items[0].entries.map(entry => entry.kind), ["toolGroup", "compaction", "thinkingGroup", "toolGroup", "compaction"]);
+  const layout = buildAssistantTurnProcessLayout([{ messageId: before.id, items }]);
+  assert.equal(layout.finalIndex, 1);
+  assert.equal(layout.latestTool?.entryKey, "tools:second");
+  assert.deepEqual(assistantFinalReplyBlocks(items), reply.blocks);
+
+  const paged = applyMessagePageToList([middle, second, reply], { messages: [history[0]!, before, first], total: 6, limit: 3, hasMoreBefore: false }, "prepend");
+  const restored = buildAssistantRenderProjection(paged);
+  assert.deepEqual(restored.eventsByRowId, settled.eventsByRowId);
+  assert.deepEqual(restored.blocksByAssistantId, settled.blocksByAssistantId);
+});
+
+test("keeps summaries before the first reply and groups standalone summaries without crossing turns", () => {
+  const leading = compaction("leading"), trailing = compaction("trailing"), repeat = compaction("repeat");
+  const answer = message("answer", "assistant", { blocks: [{ type: "text", text: "Reply." }] });
+  const history = [message("u", "user"), leading, answer, trailing, repeat];
+  const projection = buildAssistantRenderProjection(history);
+  assert.deepEqual([...projection.hiddenEventIds], [leading.id, repeat.id]);
+  assert.equal(projection.trailingEventRowId, trailing.id);
+  assert.deepEqual(projection.eventsByRowId.get(trailing.id)?.map(item => item.block.message.id), [trailing.id, repeat.id]);
+  const items = groupAssistantDisplayBlocks(assistantTimelineBlocks(answer.blocks!, projection.eventsByRowId.get(answer.id)));
+  assert.deepEqual(items.map(item => item.kind), ["processGroup", "block"]);
+  assert.deepEqual(assistantFinalReplyBlocks(items), answer.blocks);
+  const laterTurn = buildAssistantRenderProjection([...history, message("next-user", "user"), { ...answer, id: "next-answer" }]);
+  assert.equal(laterTurn.trailingEventRowId, undefined);
+  assert.equal(laterTurn.eventsByRowId.has("next-answer"), false);
 });
 
 test("replayed partial identity is independent of content and persisted entry id", () => {

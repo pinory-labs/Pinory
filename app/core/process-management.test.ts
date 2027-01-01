@@ -20,7 +20,8 @@ const { clearSecurityRuntime, getSecurityRuntime } = await import("./security/ru
 const { writeSourcePermission } = await import("./security/source-permissions.ts");
 const { flushSecurityAuditLogs } = await import("./security/audit.ts");
 const { default: processManagement } = await import("./pi-extensions/process-management/index.ts");
-after(async () => { clearSecurityRuntime(); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); });
+const { closeControlPlane } = await import("./control-plane/index.ts");
+after(async () => { clearSecurityRuntime(); await flushSecurityAuditLogs(); closeControlPlane(); rmSync(root, { recursive: true, force: true }); });
 
 function fixture(t: test.TestContext) {
   const projectDir = join(root, t.name.replace(/[^a-zA-Z0-9]/g, "-"));

@@ -394,7 +394,7 @@ await client.shareFile({ path: selected.relativePath });
 
 `shareFile()` 在目标 `onFile` 完成后返回成功；取消选择返回 `{ cancelled: true }`，打开失败、不支持接收或导入失败会抛出错误。接收端应等待导入或保存完成后再结束 `onFile`，并在无法处理时抛出用户能看懂的错误。SDK 顺序交付文件，避免并发导入互相覆盖。调用可传 `{ signal, timeout }`；取消或超时无法撤销目标已经完成的保存。
 
-每次分享最多 15 MB，临时内容最长保留 5 分钟，交付结束后释放。目标只得到当前文件的内容、名称和类型，不会获得宿主路径或其它文件的访问权。内置文件 App 将收到的文件保存为项目 `Attachments` 中的副本，重名时自动更名，不覆盖原文件；存在未完成的编辑时会拒绝接收。
+每次分享最多 15 MiB，临时内容最长保留 5 分钟，交付结束后释放。目标只得到当前文件的内容、名称和类型，不会获得宿主路径或其它文件的访问权。内置文件 App 将收到的文件保存为项目 `Attachments` 中的副本，重名时自动更名，不覆盖原文件；存在未完成的编辑时会拒绝接收。
 
 `shareFile()` 面板标明发送副本，并提供下载；只有副本交付给目标 App 后，调用才返回接收成功，选择下载不会向 App 交付文件。服务器文件可传项目相对路径或绝对路径，来源 App 仍需通过宿主读取授权。
 
@@ -418,24 +418,27 @@ const client = createAppClient({
   onOpenDocument: async (document, signal) => {
     // { path, type: "file" | "folder", fragment?, line? }
     if (editor.dirty) throw new Error("请先保存当前草稿");
-    const file = await client.readFile(document.path, { signal });
+    if (document.type !== "file") throw new Error("请选择文件");
+    const file = await client.files.read(document.path, {}, { signal });
+    const content = await new Response(file.body).blob();
     signal.throwIfAborted();
-    editor.open(file, document);
+    editor.open({ content, path: document.path, version: file.version }, document);
   }
 });
 
-const result = await client.saveFile(editor.file); // path + version，保存原件
+const result = await client.files.save(editor.file); // Blob + path + version，保存原件
 if (result.status === "saved") editor.file.version = result.version;
-const other = await client.saveFileAs(editor.file); // 明确另存，成功后绑定新 path / version
+const other = await client.files.saveAs({ name: editor.name, content: editor.file.content });
+if (other.status === "saved") editor.file = { ...editor.file, path: other.path, version: other.version };
 ```
 
 `fileTypes` 只声明处理能力，不是权限。支持小写扩展名（`.md`）、MIME 类型（`application/pdf`）、MIME 大类（`image/*`）、确切文件名（`name:makefile`）、文件名前缀（`name:dockerfile*`）及 `inode/directory`；不支持无条件的 `*`。未声明支持的格式不会进入原件打开列表。仅接收副本的 App 无需 `fileTypes`；`onOpenDocument` 与 `onFile` 独立，同时支持时分别实现。文件夹处理器应浏览目录，而非调用整文件读取接口。
 
 宿主先以来源 App 身份检查读取，再以所选目标身份检查读取，通过 MCP Apps 的本地 UI 桥 `pinory/document-open` 传引用，等待 `onOpenDocument` 成功才记录默认关联。UI 桥不要求后台 MCP Server 已连接，不调用 Agent。原件打开和副本交付顺序处理；关闭、拒绝、取消和超时会报告失败，不把“标签已出现”当作成功。取消不能撤销目标已经完成的修改。
 
-`path` 是当前服务器的项目相对路径或绝对路径。允许项目外访问时可操作服务器其他获准目录；项目范围和严格隔离仍限制每次读写，默认关联不授权。目录选择器及文件 App 的“路径”入口支持服务器绝对目录。整文件 SDK 读写和发送副本限制 15 MB；原件按引用打开不受此传输上限约束，App 自行限制预览大小。
+`path` 是文件引用。打开引用本身不传输文件内容，也不授予访问权。文件 App 的“路径”入口可以浏览获准访问的服务器目录；标准浏览器 App 读写原件使用[受管二进制接口](app-platform.zh-CN.md#大文件)及该接口支持的引用，不传服务器绝对路径。App 可根据实际渲染或编辑能力另设预览限制。
 
-保存原件必须携带读取时的 `version`；`saveFile` 成功后更新版本。`saveFileAs` 总显示保存框，新位置存在文件时确认替换，取消不改变当前绑定。冲突、失败时保留草稿，不自动覆盖。文件 App 也使用版本校验、同目录暂存替换。浏览器上传的手机本地文件只能导入内容、下载或明确另存到服务器，不能承诺写回设备源文件。
+保存原件必须携带读取时的 `version`；`files.save` 成功后更新版本。`files.saveAs` 显示保存框，新位置存在文件时确认替换，取消不改变当前绑定。冲突、失败时保留草稿，不自动覆盖。浏览器上传的手机本地文件只能导入内容、下载或明确另存到服务器，不能承诺写回设备源文件。
 
 App 之间的 `shareFile()` 继续通过 `onFile` 交付内容，即使接收方声明 `reference` 也不改变分享副本的行为。这样，文件查看器既可以打开聊天中的项目原文件，也可以接收其它 App 生成的文件；需要接收分享的查看器仍应实现 `onFile`。
 
@@ -503,6 +506,8 @@ window.addEventListener("pagehide", () => { void app.close(); });
 
 UI 运行在不允许同源访问的 iframe 内。SDK 与脚本、样式随包发布，界面不能读取宿主 DOM、认证信息或存储。Pinory 的连接凭据留在宿主。
 
+Core 在转发 HTTP 和 WebSocket 业务请求前完成身份检查。浏览器 Cookie 和保留的 `X-Pinory-*` 请求头不转交给扩展；请求中需要宿主权限的操作使用该请求的 Host API。业务 HTTP 响应不能在 Pinory 域名下设置 Cookie。
+
 UI 工具是可选能力，与 App 后端提供的工具独立。只调用后端工具的界面可以使用 `new App(info, {})`，无需实现 UI 的 `tools/list` 或提供占位工具。需要让 Agent 操作界面时，UI 声明 `tools` 能力并实现工具列表和调用；宿主仅在 UI 声明该能力时通过标准 `tools/list` 发现、通过 `tools/call` 执行。工具应在真实界面应用操作后返回回执，目标不存在或草稿阻止操作时报告失败。
 
 HTML 资源的 `_meta.ui.csp` 可声明 `resourceDomains`、`connectDomains`、`frameDomains`、`baseUriDomains`。宿主在 srcdoc 内应用 CSP，默认只允许当前视图资产、当前视图 `_api/` 下的 HTTP/WebSocket 业务地址和 data/blob 媒体；WebSocket 随公开地址使用 `ws` 或 `wss`，不开放宿主其它路径或内部端口。额外来源必须声明，不能通过修改 HTML base 绕过。inline 模块由宿主 nonce 允许；不默认开放 unsafe-eval。
@@ -520,15 +525,29 @@ app_ui({ action: "open", packageId: "pinory-files", viewId: "main" })
 // 界面实际就绪后返回：
 // { status: "ready", instanceId: "…", packageId: "pinory-files", viewId: "main" }
 
+app_ui({ action: "status", packageId: "pinory-files", viewId: "main" })
+// { status: "reload_required", dirty: false, busy: false, packageId: "pinory-files", viewId: "main" }
+
+app_ui({ action: "reload", packageId: "pinory-files", viewId: "main" })
+// { status: "ready", instanceId: "…", packageId: "pinory-files", viewId: "main" }
+
 app_ui({ action: "close", packageId: "pinory-files", viewId: "main" })
 // { status: "closed", packageId: "pinory-files", viewId: "main" }
 ```
 
 打开使用用户手动点击的宿主导航：桌面收起左栏、App 占据主工作区、会话进入右栏；手机沿用原有 App 导航。已有视图直接选中并保留草稿，未打开的视图按需创建；不会重载、在任务完成后自动关闭或重放业务操作。可选 `data` 是最多 8 KiB 的 JSON 对象，通过既有 App 导航上下文交付；仅打开时不改写已有导航内容。仍沿用离开未保存设置的确认行为。
 
-关闭同样复用手动关闭标签的宿主操作，仅处理发起窗口中指定的 `packageId` / `viewId`，不要求 App 声明 UI 工具。返回 `closed` 表示已关闭，`already_closed` 表示该窗口未打开该视图；重复关闭不会启动 App、创建连接或影响其它窗口。有未保存修改时，宿主显示既有确认框，立即返回 `confirmation_required`：视图和草稿继续保留，Agent 不能声称已经关闭或绕过确认；不确认就保持打开，返回应用可取消，用户确认放弃后才关闭。工具不会占用等待或轮询确认框。关闭最后一个视图后的布局与手动操作一致；关闭 UI 不等于停止后台任务、浏览器进程或删除登录数据，进程回收沿用各自生命周期。独占入口不能关闭当前 App；正在打开的目标应等待打开完成再关闭。
+`status` 只读发起窗口，不打开 App，也不影响其他窗口。状态包括 `closed`（未打开）、`starting`（启动中）、`ready`（就绪）、`refreshing`（刷新中）、`reloading`（重载中）、`reload_required`（标签还在，但连接已失效）、`failed`（启动失败）。`dirty` 反映页面已向宿主报告的未保存修改；`busy` 反映前台是否忙碌，不代表后台整个包一定空闲。要区分「未打开」和「连接失效」，用 `status`，不要只看 `list`。
 
-Core 将打开和关闭请求投递给发起该轮对话的已认证窗口，按账号登录、项目、Agent、会话和窗口匹配；其它同时查看会话的设备不切换界面。请求不写入历史重放，刷新页面不会再次执行。后台任务、通道消息及没有前台对话来源的调用返回明确原因，不抢占当前界面。用户切换会话、窗口断开、调用取消、界面操作失败或超时会结束等待，不自动重试；未收到回执不能假定成功。取消后已打开的界面保留，由用户决定是否关闭。
+用 `packageId` / `viewId` 调用 `reload` 会在原标签替换页面，不刷新整个 Pinory 工作区。用户明确要求重载，或 Agent 判断需要重载以恢复应用时，都可以直接调用。重载不保存该标签的修改；如果宿主已收到草稿状态，只显示提示，不等用户点击。手动点击「重载应用」仍会先确认是否放弃修改。其他标签已报告的草稿或正在执行的工作可以阻止整包重载。等新页面就绪才返回 `ready` 和新 `instanceId`；标签没打开则返回 `not_open`，超时或失败不会自动重做。只传 `instanceId` 的老用法仍只重载后台，不能放弃草稿。
+
+关闭同样复用手动关闭标签的宿主操作，仅处理发起窗口中指定的 `packageId` / `viewId`，不会启动 App 或停止后台任务。只有 `closed` 和 `already_closed` 表示该窗口已没有此视图。不传 `closeMode` 时走普通关闭：有未保存修改则显示确认框并立即返回 `confirmation_required`，不占用 Agent 等待。传 `closeMode: "save"` 表示**保存并关闭**，由 App 确认保存的是同一版草稿；冲突、需要另存、取消或不支持保存时，保留视图。
+
+要**放弃并关闭**且免去二次确认，用户在工作区 Agent 输入框单独发送 `/discard-and-close <packageId>:<viewId>`，例如 `/discard-and-close pinory-notes-example:notes`。Agent 用 `closeMode: "discard"` 请求关闭。授权仅对当前窗口的这版草稿有效，限一次、两分钟内使用；修改草稿或换窗口不会继承授权。模型输出、App 填入的文字都不能授权。未授权或旧 App 无法校验草稿版本时，有未保存修改仍走确认框。参见[草稿生命周期](app-platform.zh-CN.md#草稿生命周期)。独占入口不能关闭当前 App；正在打开的目标应等待打开完成。
+
+Core 将状态、打开、关闭和前台重载请求投递给发起该轮对话的已认证窗口，按账号登录、项目、Agent、会话和窗口匹配；其它同时查看会话的设备不切换界面。请求不写入历史重放，刷新页面不会再次执行。后台任务、通道消息及没有前台对话来源的调用返回明确原因，不抢占当前界面。用户切换会话、窗口断开、调用取消、界面操作失败或超时会结束等待，不自动重试；未收到回执不能假定成功。取消后已打开的界面保留，由用户决定是否关闭。
+
+服务端更新后，已打开的 Pinory 网页可能不支持新增的 App 操作。Core 会在投递前明确拒绝。请先保存修改，再刷新 Pinory 工作区网页本身，然后重试。Pinory 不会自动刷新网页或重放操作。
 
 只有收到实际界面回执才返回 `ready`：MCP App 已完成 UI 握手；普通 `connection: "page"` 页面已触发 iframe 加载。此回执表示宿主界面就绪，不代表业务数据全部加载、登录成功或业务操作完成。打开沿用 App 操作的总超时上限，MCP UI 初始化另有 30 秒上限。Core 不新增关键字匹配、网站判断、轮询或额外常驻进程。
 
@@ -676,13 +695,13 @@ SDK 界面加载后，需要在 30 秒内完成与宿主的界面初始化；脚
 
 Pinory 的主窗口始终以对话和应用使用为主，不提供常驻开发面板。应用菜单提供“刷新界面”“重载应用”和“查看详情”；版本、请求耗时和连接标识只在详情中显示。错误先用简明状态提示，不把堆栈或开发日志铺在工作区。
 
-刷新界面只重新建立当前视图，不停止项目后台服务。重载应用检查未保存修改和正在执行的工作，停止该包业务实例、清理模块依赖并失效工具缓存；MCP 由下一次真实调用按需启动，不为刷新元数据而探测所有项目。显式开启的该包项目后台服务单独恢复，后台权限请求不阻塞重载响应。包修订未变化时保留其它设备的页面连接、资源地址和内容；后台恢复后派发新请求，不重放已发送写操作。包内容变化、停用或卸载仍会使旧页面失效，处理草稿后再刷新。Agent 重载不自动打开界面；共享包重载可能影响其它项目的后台实例。
+刷新界面只重新建立当前视图，不停止项目后台服务。重载应用检查未保存修改和正在执行的工作，停止该包业务实例、清理模块依赖并失效工具缓存；MCP 由下一次真实调用按需启动，不为刷新元数据而探测所有项目。显式开启的该包项目后台服务单独恢复，后台权限请求不阻塞重载响应。包修订未变化时保留其它设备的页面连接、资源地址和内容；后台恢复后派发新请求，不重放已发送写操作。包内容变化、停用或卸载仍会使旧页面失效，处理草稿后再刷新。共享包重载可能影响其它项目的后台实例。Agent 在窗口中恢复已有标签的接口见[上文](#agent-打开-app)。
 
 把浏览器资源放进扩展构建后的界面目录，不要从 `node_modules` 或已安装的运行环境目录直接加载。包修订未变时，Pinory 会复用资源网址；旧网址不会返回替换后的文件。更改已安装 App 的界面后，重载应用获得新网址。
 
 当前视图主动刷新或重载时显示进行中状态，关闭旧连接属于正常替换过程；替换失败才显示操作失败。事件通道连接期间，视图不会因没有点击、输入或业务请求而失效。最后一个事件通道断开后保留 90 秒重连窗口；失联视图遗弃的请求不能无限延长回收期限，超期清理仍保留前端页面供用户处理草稿。停用、卸载或包绑定改变会立即使连接失效，不受重连窗口影响。重连恢复原页面的读取、通知和上下文，不重放写操作。
 
-App 应通过 MCP Apps `ui/update-model-context` 的 `structuredContent.dirty` 报告未保存修改。宿主不会在失效、更新或重载时默默关闭含草稿的界面，也不会自动重放进行中的调用。未保存时，刷新需要用户明确选择放弃；整包重载还要求其他视图没有未保存修改、包没有正在执行的请求。开发者修改源码后执行重载即可，不需要用 Proxy、随机查询参数或自行管理宿主模块缓存。
+App 应通过 MCP Apps `ui/update-model-context` 的 `structuredContent.dirty` 报告未保存修改。失效或更新不会关闭含草稿的界面，宿主也不会自动重放进行中的调用。未保存时，手动刷新或重载需要用户确认放弃；Agent 直接重载仅放弃目标标签的修改。整包重载还要求其他视图没有已报告的未保存修改、包没有正在执行的请求。开发者修改源码后执行重载即可，不需要用 Proxy、随机查询参数或自行管理宿主模块缓存。
 
 包内 MCP、JSON、HTTP handler 和项目服务在相同项目、安装包路径、扩展类型及执行约束内，共用一个可销毁的 Worker 与模块依赖图；插件和 App 使用同一机制。执行位置、工作目录、目录范围、网络策略或数据作用域不同，可以使用不同 Worker。不能依赖跨项目、跨执行边界的模块全局变量共享业务状态，应把需要持久保存或跨边界共享的数据写入自己的存储。
 

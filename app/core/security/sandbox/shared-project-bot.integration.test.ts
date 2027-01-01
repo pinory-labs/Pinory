@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { deflateRawSync } from "node:zlib";
 import { botRetainedFilesTarget } from "../../bots/storage-paths.ts";
 import { botRuntimeDataRoot } from "../../bots/workspace-contract.ts";
+import { appFileStagingLocation } from "../../project-storage-location.ts";
+import { WorkspaceBinaryFiles } from "../../workspace-binary-files.ts";
 import { createSystemPrincipal } from "../broker.ts";
 import { containerInvocation, resolveContainerEngineAsync } from "./container-engine.ts";
 import { runContainerCommand } from "./container-command.ts";
@@ -34,10 +36,14 @@ test("one Docker can run author and caller tasks concurrently with private files
   const node = containerNodeRuntime().target;
   const payload = deflateRawSync(containerTaskSupervisor).toString("base64");
   const bootstrap = "eval(require('node:zlib').inflateRawSync(Buffer.from(process.argv.splice(1,1)[0],'base64')).toString('utf8'))";
+  const nested = join(project, "allowed", "nested-project"), home = join(fixture, "home");
+  const appStage = join(home, ...appFileStagingLocation(nested, home).parts);
   try {
     mkdirSync(join(project, ".pi", "data", "private"), { recursive: true });
     mkdirSync(join(project, ".pi", "data", "shared"), { recursive: true });
     mkdirSync(join(project, "allowed"), { recursive: true });
+    mkdirSync(nested);
+    mkdirSync(home);
     writeFileSync(join(project, "allowed", "public.txt"), "approved");
     writeFileSync(join(project, "private.txt"), "author secret");
     writeFileSync(join(project, ".pi", "data", "private", "secret.txt"), "private extension data");
@@ -125,7 +131,7 @@ test("one Docker can run author and caller tasks concurrently with private files
         'test "$(cat private.txt)" = "author secret"', "echo unchanged > author-proof",
       ], reverseChecks),
     });
-    const botPolicy = (caller: typeof callers[number], other: typeof callers[number]) => {
+    const botPolicy = (caller: typeof callers[number], other: typeof callers[number], uploadPending = false) => {
       const sourceMounts = [
         { source: join(project, "allowed"), target: "/workspace/source/folder-1" },
         { source: join(project, ".pi", "data", "shared"), target: "/workspace/extension-data/shared" },
@@ -152,6 +158,8 @@ test("one Docker can run author and caller tasks concurrently with private files
           ...reverseChecks.filter(line => !line.endsWith(`/delivery-${own}.txt`) && !line.endsWith(`/state-${own}.txt`)),
           "test ! -e /workspace/private.txt",
           "test ! -e /workspace/.pi/data/private/secret.txt",
+          "test -d /workspace/source/folder-1/nested-project",
+          ...(uploadPending ? ["test -z \"$(ls -A /workspace/source/folder-1/nested-project)\""] : []),
           "test ! -e /proc/1/root/workspace/private.txt",
           "test ! -e /workspace/author-proof",
           `test ! -e /workspace/input/attachment-${other.name}.txt`,
@@ -166,13 +174,28 @@ test("one Docker can run author and caller tasks concurrently with private files
       return policy;
     };
     const [a, b] = callers as [typeof callers[number], typeof callers[number]];
-    const tasks = await Promise.all([ownerPolicy(), ownerPolicy(true), botPolicy(a, b), botPolicy(b, a)].map(execute));
+    const tasks = await Promise.all([ownerPolicy(), ownerPolicy(true), botPolicy(a, b, true), botPolicy(b, a, true)].map(execute));
     await Promise.all(tasks.map(task => task.ready)); // All views are live at the same time.
-    for (const task of tasks) task.continue();
-    const results = await Promise.all(tasks.map(task => task.finished));
+    let continueUpload!: () => void, uploadEntered!: () => void;
+    const begun = new Promise<void>(resolve => { uploadEntered = resolve; });
+    const proceed = new Promise<void>(resolve => { continueUpload = resolve; });
+    const body = (async function* () { uploadEntered(); await proceed; yield Buffer.from("App document"); })();
+    const destination = join(nested, "app-document.txt");
+    const upload = new WorkspaceBinaryFiles(home).save({
+      projectDir: nested, path: destination, signal, authorize: async () => () => {},
+    }, { body });
+    let results: Awaited<(typeof tasks)[number]["finished"]>[];
+    try {
+      await Promise.race([begun, upload]);
+      assert.equal(readdirSync(appStage).length, 1);
+      for (const task of tasks) task.continue();
+      results = await Promise.all(tasks.map(task => task.finished));
+    } finally { continueUpload(); await upload; }
     assert.deepEqual(results.map(result => [result.code, result.stdout]), Array.from({ length: 4 }, () => [0, "ready\ndone\n"]), JSON.stringify(results));
     assert.equal(readFileSync(join(project, "allowed", "public.txt"), "utf8"), "approved");
     assert.equal(readFileSync(join(project, ".pi", "data", "shared", "rule.txt"), "utf8"), "shared extension data");
+    assert.equal(readFileSync(destination, "utf8"), "App document");
+    assert.deepEqual(readdirSync(appStage), []);
     assert.equal(readFileSync(join(retained, a.key, "initial-a.txt"), "utf8"), "retained a");
     assert.equal(readFileSync(join(retained, a.runtime, "runtime-a.txt"), "utf8"), "private state a");
 

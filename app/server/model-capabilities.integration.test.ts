@@ -72,7 +72,7 @@ test("HTTP functional-model save preserves capabilities, removes preferences and
     const cleared = await (await fetch(`${origin}/api/models-config`)).json();
     assert.equal(cleared.capabilityModels.textToSpeech.models[0].defaults, undefined);
     const saved = readFileSync(modelsPath, "utf8");
-    assert.deepEqual(JSON.parse(saved).providers, JSON.parse(old).providers);
+    assert.deepEqual(JSON.parse(saved).providers, { fixture: { models: [] } });
     assert.deepEqual(JSON.parse(saved).other, { keep: true });
     const backups = readdirSync(dirname(modelsPath)).filter(name => name.includes("before-capability-v2"));
     assert.equal(backups.length, 0);

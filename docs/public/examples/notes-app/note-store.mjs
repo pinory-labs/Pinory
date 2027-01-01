@@ -19,7 +19,8 @@ export function readNote(context) {
 }
 export function saveNote(context, input) {
   if (typeof input.text !== "string" || input.text.length > 100000 || typeof input.expectedRevision !== "string") throw new Error("Invalid note input");
-  if (input.expectedRevision !== readNote(context).revision) throw new Error("笔记已有更新，请保留草稿并重新读取。");
+  if (input.expectedRevision !== readNote(context).revision)
+    throw Object.assign(new Error("笔记已有更新，请保留草稿并重新读取。"), { code: "NOTE_CONFLICT" });
   const value = { text: input.text, revision: randomUUID() }, path = file(context);
   mkdirSync(context.pinory.data.project, { recursive: true });
   const stage = join(context.pinory.data.project, `${randomUUID()}.tmp`);

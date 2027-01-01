@@ -9,7 +9,8 @@ import { appCatalogChanges } from "./apps/catalog-changes.ts";
 export type ManagedResourceKind = ExtensionKind | "skill";
 export type ManagedResourceScope = "global" | "project";
 
-export type ExtensionMutation = { projectDir: string; scope: ManagedResourceScope; extensionId: string; extensionKind: ExtensionKind; extensionPath: string; reason?: "reload" };
+export type ExtensionMutation = { projectDir: string; scope: ManagedResourceScope; extensionId: string; extensionKind: ExtensionKind; extensionPath: string; reason?: "reload";
+  initiatingSessionId?: string; discardDraftForViewId?: string };
 export type ExtensionLifecycleCoordinator = {
   stop: (options: ExtensionMutation) => Promise<void>;
   refresh: (options: ExtensionMutation) => Promise<void | McpToolCacheRefreshResult[]>;
@@ -99,7 +100,7 @@ export async function removeManagedResource(options: {
   projectDir: string; kind: ManagedResourceKind; scope: ManagedResourceScope;
   resourceId: string; targetPath: string; dataPaths: string[]; validate: () => void;
   reserveRemoval?: () => () => void;
-  beforeCommit?: () => Promise<void>;
+  beforeCommit?: () => void | Promise<void>;
 }): Promise<PluginTransactionResult> {
   const lifecycleOptions: ExtensionMutation = { projectDir: options.projectDir, scope: options.scope,
     extensionId: options.resourceId, extensionKind: options.kind === "app" ? "app" : "plugin", extensionPath: options.targetPath };

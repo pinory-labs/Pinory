@@ -1,6 +1,6 @@
 import type { ExtensionKind } from "../shared/extension-runtime.ts";
 import { clearFileHandoffs } from "./apps/file-handoffs.ts";
-import { assertAppPackageReloadable, invalidateAppConnections, reloadAppConnections, suspendProjectAppRuntimes } from "./apps/service.ts";
+import { AppConnectionBusy, assertAppPackageReloadable, invalidateAppConnections, reloadAppConnections, suspendProjectAppRuntimes } from "./apps/service.ts";
 import { browserService } from "./browser-service-port.ts";
 import { controlPlane } from "./control-plane/index.ts";
 import { hasActiveExtensionWork } from "./extension-ai.ts";
@@ -40,11 +40,12 @@ export function initializeExecutionLifecycle(value: ExtensionLifecyclePorts): vo
   restoreHosting();
   setExtensionLifecycleCoordinator({
     async assertReloadable(options) {
-      assertAppPackageReloadable(options.extensionPath);
-      if (hasActiveExtensionWork(options.extensionId, options.extensionKind, options.scope === "project" ? options.projectDir : undefined)) throw new Error("扩展发起的 Agent 工作尚未结束");
       const projects = options.scope === "global" ? listProjects() : [controlPlane().projects.findByPath(options.projectDir)].filter(project => project !== undefined);
       const { hasBusyRpcSessions } = await loadRpcManager();
-      if (hasBusyRpcSessions(projects.map(project => project.path), currentSecurityContext()?.sessionId)) throw new Error("相关项目有正在运行的对话或任务，请完成后重载");
+      if (hasBusyRpcSessions(projects.map(project => project.path), options.initiatingSessionId ?? currentSecurityContext()?.sessionId))
+        throw new AppConnectionBusy("相关项目有正在运行的对话或任务，请完成后重载");
+      assertAppPackageReloadable(options.extensionPath, { discardDraftForViewId: options.reason === "reload" ? options.discardDraftForViewId : undefined });
+      if (hasActiveExtensionWork(options.extensionId, options.extensionKind, options.scope === "project" ? options.projectDir : undefined)) throw new AppConnectionBusy("扩展发起的 Agent 工作尚未结束");
     },
     stop: (options) => stopExtensionResourcesForMutation(options.projectDir, options.scope, options.extensionId, options.extensionPath, options.extensionKind, options.reason),
     async refresh(options) {
@@ -249,7 +250,7 @@ export async function stopExtensionResourcesForMutation(
   reason?: "reload" | "storage-clear"
 ): Promise<void> {
   if (reason === "storage-clear") {
-    assertAppPackageReloadable(pluginPath, projectDir);
+    assertAppPackageReloadable(pluginPath, { projectDir });
     if (hasActiveExtensionWork(pluginId, extensionKind, projectDir)) throw new Error("扩展的任务尚未结束，请稍后清理");
   }
   if (extensionKind === "app") {

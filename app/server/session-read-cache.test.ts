@@ -92,3 +92,19 @@ test("cache admission uses the retained projection weight", async t => {
   await cache.get(file, "tree", load, weight);
   assert.equal(reads, 2);
 });
+
+test("an invalidated in-flight projection cannot replace the new projection", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "pinory-session-cache-invalidate-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, "session.jsonl");
+  writeFileSync(file, "same file revision\n");
+  const cache = new SessionReadCache<string>();
+  let finish!: (value: string) => void;
+  const pending = cache.get(file, "tree", () => new Promise(resolve => { finish = resolve; }));
+  await Promise.resolve();
+  cache.invalidate(file);
+  assert.equal(await cache.get(file, "tree", async () => "new"), "new");
+  finish("old");
+  assert.equal(await pending, "old");
+  assert.equal(await cache.get(file, "tree", async () => "unexpected miss"), "new");
+});

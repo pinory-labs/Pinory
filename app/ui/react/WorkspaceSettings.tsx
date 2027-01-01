@@ -47,8 +47,9 @@ export const WorkspaceSettings = observer(function WorkspaceSettings({ v, inWind
       {page === "modelManager" && <>
         {v.modelSaveFeedback && <span className={cx("dialog-status", { error: v.modelSaveFeedback.tone === "error" })}>{text(v.modelSaveFeedback.key, v.modelSaveFeedback.args)}</span>}
         <button type="button" disabled={!v.modelsConfig || v.isLoadingModelScope || v.isDeletingModelProvider
-          || v.isSavingModelProvider || v.isSavingCapabilityModels || (v.modelsConfig.activeScope === v.modelConfigScope && (v.editingModelTypes ? !v.isChatModelConfigDirty && !v.isCapabilityModelConfigDirty : !v.showModelDefaults && v.activeModelManagerTab === 'chat' ? !v.isChatModelConfigDirty : !v.isCapabilityModelConfigDirty))}
-          onClick={() => { v.editingModelTypes ? void v.saveTypedModels() : v.isChatModelConfigDirty && !v.showModelDefaults && v.activeModelManagerTab === 'chat' ? void v.saveModelProvider() : void v.saveCapabilityModels(); }}
+          || v.isSavingModelProvider || v.isSavingCapabilityModels
+          || (v.modelsConfig.activeScope === v.modelConfigScope && !v.isChatModelConfigDirty && !v.isCapabilityModelConfigDirty)}
+          onClick={() => { void v.saveTypedModels(); }}
           className="primary dialog-save-button">{text(v.isSavingModelProvider || v.isSavingCapabilityModels ? "savingSettings" : "saveSettings")}</button>
       </>}
       {page === "skillManager" && <>

@@ -13,7 +13,11 @@ export function projectImageMimeType(path: string): string | undefined {
 }
 
 export function isProjectImagePath(path: string): boolean {
-  return !!projectImageMimeType(path) && !/[:\\<>\u0000-\u001f]/.test(path)
+  return !!projectImageMimeType(path) && isPublicProjectImagePath(path);
+}
+
+export function isPublicProjectImagePath(path: string): boolean {
+  return !/[:\\<>\u0000-\u001f]/.test(path)
     && path.split("/").every(part => part && part !== "." && part !== ".." && part.toLowerCase() !== ".pi");
 }
 

@@ -148,9 +148,18 @@ async function run(operation) {
 function action(button, operation) {
   button.onclick = () => void run(operation).catch(error => { status.textContent = error.message; });
 }
-function load(file) {
-  draft.value = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(file.contentBase64), c => c.charCodeAt(0)));
-  source = { name: file.name, path: file.path, version: file.version };
+async function load(reference, signal) {
+  const file = await client.files.read(reference.path, {}, { signal, onprogress: ({ progress, total }) => {
+    status.textContent = total ? `Opening (${Math.floor(progress * 100 / total)}%)...` : "Opening...";
+  } });
+  if (file.size > maxBytes) {
+    await file.body.cancel();
+    throw new Error("This text editor cannot edit more than 15 MiB");
+  }
+  const value = new TextDecoder("utf-8", { fatal: true }).decode(await new Response(file.body).arrayBuffer());
+  signal?.throwIfAborted();
+  draft.value = value;
+  source = { name: reference.name, path: reference.path, version: file.version };
   savedText = draft.value;
   status.textContent = "Opened";
   markDraft();
@@ -168,17 +177,15 @@ const client = createAppClient({
   onOpenDocument: (document, signal) => run(async () => {
     requireCleanDraft();
     if (document.type !== "file") throw new Error("Choose a text file");
-    const file = await client.readFile(document.path, { signal });
-    signal.throwIfAborted();
-    load(file);
+    await load(document, signal);
   }),
 });
 addEventListener("pagehide", event => { if (!event.persisted) closeView(); });
 
 action(open, async () => {
   requireCleanDraft();
-  const result = await client.openFile(".txt,text/plain");
-  if (result.file) load(result.file);
+  const result = await client.files.select();
+  if (!result.cancelled) await load(result.file);
 });
 action(uppercase, async () => {
   draft.value = await worker.uppercase(draft.value);
@@ -186,14 +193,13 @@ action(uppercase, async () => {
   status.textContent = "Converted";
 });
 async function persist(asNew) {
-  const bytes = new TextEncoder().encode(draft.value);
-  if (bytes.length > maxBytes) throw new Error("File exceeds 15 MB");
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  }
-  const file = { name: source?.name ?? "untitled.txt", mimeType: "text/plain", size: bytes.length, contentBase64: btoa(binary) };
-  const result = asNew ? await client.saveFileAs(file) : await client.saveFile({ ...file, path: source.path, version: source.version });
+  const content = new Blob([draft.value], { type: "text/plain" });
+  if (content.size > maxBytes) throw new Error("This text editor cannot edit more than 15 MiB");
+  const options = { onprogress: ({ progress, total }) => {
+    status.textContent = total ? `Saving (${Math.floor(progress * 100 / total)}%)...` : "Saving...";
+  } };
+  const result = asNew ? await client.files.saveAs({ name: source?.name ?? "untitled.txt", content }, options)
+    : await client.files.save({ content, path: source.path, version: source.version }, options);
   if (result.status === "cancelled") { status.textContent = "Save cancelled"; return; }
   if (result.status === "download-started") { status.textContent = "Downloaded a copy"; return; }
   source = { name: result.path.split("/").at(-1), path: result.path, version: result.version };

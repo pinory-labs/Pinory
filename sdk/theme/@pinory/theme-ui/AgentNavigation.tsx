@@ -87,11 +87,16 @@ export function AgentNavigation({ projectId, loading, entries, activeKey, mobile
     if (cancel) showPreview(undefined);
     else if (drag.moved) { if (pendingPreview.current) showPreview(pendingPreview.current.id); }
     else if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) {
-      const hit = (event.target as HTMLElement).closest<HTMLElement>("[data-agent-index]");
+      const hit = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-agent-index]");
       // Touch browsers may omit their compatibility click after a swipe.
       // This recognizer owns touch taps as well as swipes; mouse/keyboard
       // still use the native button click. Never dispatch both for one tap.
-      if (drag.agentId && hit?.dataset.agentIndex === String(drag.index)) void select(drag.agentId);
+      if (drag.agentId && hit?.dataset.agentIndex === String(drag.index)) {
+        // The host checks the theme's focus before accepting its request.
+        // On touch, the browser's default focus can come after pointerup.
+        hit.focus({ preventScroll: true });
+        void select(drag.agentId);
+      }
     }
   };
   return <>

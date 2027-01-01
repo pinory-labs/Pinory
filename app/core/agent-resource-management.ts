@@ -3,16 +3,21 @@ import { basename, dirname, extname, join, relative } from "node:path";
 import { agentDir, resourceSkillsDir } from "./paths.ts";
 import { extensionInstallations } from "./extension-installations.ts";
 import { isPackageCodePath } from "./extension-code.ts";
-import { enforceExecutionAsync, previewExecution } from "./execution-policy.ts";
+import { authorizeExecutionAsync, enforceExecutionAsync, previewExecution, type ExecutionRequest } from "./execution-policy.ts";
 import { importManagedResource } from "./extension-lifecycle-coordinator.ts";
 import { previewResourceImport, type ResourceImportKind, type ResourceImportScope } from "./resource-import.ts";
 import { currentSecurityContext, withSecurityContext } from "./security/context.ts";
 import { canonicalPath, pathInside } from "./security/resources.ts";
+import { pathKey } from "./path-utils.ts";
+import { ExtensionUninstallConflictError, planExtensionUninstall, uninstallExtension } from "./extension-uninstall.ts";
+import { PluginTransactionError } from "./plugin-transaction.ts";
+import { resourceUninstallOperation, type ExtensionUninstallPlan } from "../shared/extension-uninstall.ts";
+import { liveExecutionPermission } from "./security/file-transfer-permission.ts";
 import { assertResourceScopeAllowed } from "./resource-scope.ts";
 import { serverFilePath } from "../../resources/extension-runtime/server-files.ts";
 
 export type AgentResourceOperation = {
-  action: "list" | "export" | "preview" | "install";
+  action: "list" | "export" | "preview" | "install" | "uninstall";
   kind?: ResourceImportKind;
   scope?: ResourceImportScope;
   sourcePath?: string;
@@ -22,8 +27,9 @@ export type AgentResourceOperation = {
   target?: string;
   offline?: boolean;
   overwrite?: boolean;
+  deleteData?: boolean;
 };
-type Caller = { projectDir: string; sessionId?: string; signal?: AbortSignal };
+type Caller = { projectDir: string; sessionId?: string; taskId?: string; signal?: AbortSignal };
 type Installation = { kind: ResourceImportKind; scope: "system" | ResourceImportScope; path: string };
 
 function request(caller: Caller, capability: "file-read" | "file-write", resource: string, logical = false) {
@@ -52,14 +58,15 @@ function installations(projectDir: string, kind?: ResourceImportKind): Installat
 /** Maintenance only: no scan, copy, package execution or model request at session startup. */
 export async function manageAgentResource(caller: Caller, args: AgentResourceOperation): Promise<unknown> {
   const parent = currentSecurityContext();
-  if (parent && canonicalPath(parent.projectDir) !== canonicalPath(caller.projectDir)) throw new Error("不能跨越当前授权项目安装扩展");
+  if (parent && canonicalPath(parent.projectDir) !== canonicalPath(caller.projectDir)) throw new Error("不能跨越当前授权项目管理扩展");
   if (parent?.extensionCallId || parent?.chain?.some(item => ["app", "plugin", "skill"].includes(item.kind))) {
-    throw new Error("安装与更新仅供项目 Agent 使用，App 和插件不能借此安装或替换代码");
+    throw new Error("扩展管理仅供项目 Agent 使用，App、插件和 Skill 不能借此安装、替换或卸载扩展");
   }
-  if (args.kind && !["app", "plugin", "skill"].includes(args.kind)) throw new Error("资源类型无效");
-  if (args.scope && !["project", "global"].includes(args.scope)) throw new Error("安装范围无效");
-  caller = { ...caller, signal: caller.signal && parent?.signal ? AbortSignal.any([caller.signal, parent.signal]) : caller.signal ?? parent?.signal };
-  return withSecurityContext({ ...parent, projectDir: caller.projectDir, sessionId: caller.sessionId ?? parent?.sessionId,
+  if (args.kind !== undefined && !["app", "plugin", "skill"].includes(args.kind)) throw new Error("资源类型无效");
+  if (args.scope !== undefined && !["project", "global"].includes(args.scope)) throw new Error("安装范围无效");
+  if (args.deleteData !== undefined && (args.action !== "uninstall" || typeof args.deleteData !== "boolean")) throw new Error("deleteData 仅用于卸载，必须是布尔值");
+  caller = { ...caller, sessionId: caller.sessionId ?? parent?.sessionId, taskId: parent?.taskId, signal: caller.signal && parent?.signal ? AbortSignal.any([caller.signal, parent.signal]) : caller.signal ?? parent?.signal };
+  return withSecurityContext({ ...parent, projectDir: caller.projectDir, sessionId: caller.sessionId, taskId: caller.taskId,
     signal: caller.signal }, async () => {
     caller.signal?.throwIfAborted();
     if (args.action === "list") {
@@ -68,6 +75,7 @@ export async function manageAgentResource(caller: Caller, args: AgentResourceOpe
       return { installations: values.slice(0, 200), total: values.length, truncated: values.length > 200 };
     }
     if (args.action === "export") return exportInstalled(caller, args);
+    if (args.action === "uninstall") return uninstallInstalled(caller, args);
     if (args.action !== "preview" && args.action !== "install") throw new Error("资源操作无效");
     if (!args.kind || !args.sourcePath?.trim()) throw new Error("请提供资源类型和项目中的来源路径");
     const sourcePath = serverFilePath(caller.projectDir, args.sourcePath);
@@ -94,6 +102,78 @@ export async function manageAgentResource(caller: Caller, args: AgentResourceOpe
       verification: { entry: "not-tested", services: "not-tested" },
       note: "安装完成；不会自动启用或扩大权限。请实际打开入口并验证声明的服务，再报告运行结果。" };
   });
+}
+
+async function uninstallInstalled(caller: Caller, args: AgentResourceOperation) {
+  if (!args.kind || typeof args.installedPath !== "string" || !args.installedPath.trim()) throw new Error("请提供资源类型及 list 返回的已安装路径");
+  const kind = args.kind, scope = args.scope ?? "project", deleteData = args.deleteData === true;
+  const constraints = currentSecurityContext()?.constraints;
+  const assertScope = () => {
+    caller.signal?.throwIfAborted();
+    if (constraints?.readOnly || constraints?.projectConfig === false) throw new Error("当前调用不允许修改项目配置或卸载扩展");
+    if (scope === "global" && constraints?.globalAccess && constraints.globalAccess !== "write") throw new Error("当前调用不能修改全局资源");
+    assertResourceScopeAllowed(caller.projectDir, scope, "扩展卸载");
+  };
+  assertScope();
+  const targetPath = serverFilePath(caller.projectDir, args.installedPath);
+  const listProjects = scope === "global" ? (await import("./project-store.ts")).listProjects : () => [];
+  const projects = listProjects();
+  const projectPaths = (items: readonly { path: string }[]) => [...new Set(items.map(item => pathKey(item.path)))].sort().join("\0");
+  const expectedProjects = projectPaths(projects);
+  const context = { projectDir: caller.projectDir, kind, targetPath, projects };
+  const plan = planExtensionUninstall(context);
+  if (plan.scope !== scope) throw new Error("携带与已安装资源一致的 scope；全局卸载必须指定 global");
+  if (kind === "skill" && lstatSync(targetPath).isDirectory() && !lstatSync(join(targetPath, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) {
+    throw new Error("只能卸载已安装的独立 Skill");
+  }
+  const selectedData = (value: ExtensionUninstallPlan) => deleteData ? value.dataDirectories.filter(item => !item.shared) : [];
+  const selected = selectedData(plan);
+  if (constraints?.roots && [targetPath, ...selected.map(item => item.path)].some(path => !constraints.roots!.some(root => pathInside(root, path)))) {
+    throw new Error("卸载目标超出本次调用的文件范围");
+  }
+  const targetIdentity = (path: string, trackChanges = false) => {
+    const stat = lstatSync(path, { bigint: true });
+    return `${pathKey(path)}:${stat.dev}:${stat.ino}:${stat.birthtimeNs}${trackChanges ? `:${stat.mtimeNs}:${stat.size}` : ""}`;
+  };
+  const removalIdentity = (value: ExtensionUninstallPlan) => {
+    const manifest = join(value.targetPath, kind === "skill" ? "SKILL.md" : `${kind}.json`);
+    return JSON.stringify([targetIdentity(value.targetPath, true),
+      lstatSync(value.targetPath).isDirectory() && lstatSync(manifest, { throwIfNoEntry: false }) ? targetIdentity(manifest, true) : null,
+      selectedData(value).map(item => targetIdentity(item.path)).sort()]);
+  };
+  const expected = removalIdentity(plan);
+  const label = (value: string) => value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, " ").slice(0, 200);
+  const summary = deleteData ? selected.map(item => `${label(item.label)}: ${label(item.path)}`).join("\n") : undefined;
+  const request: ExecutionRequest = { ...caller, source: "pi", capability: "resource-uninstall",
+    operation: resourceUninstallOperation(scope, deleteData), resourceKind: "generic",
+    resource: `${kind}/${label(plan.resourceId)} · ${label(plan.name)} · ${label(targetPath)}`, summary };
+  const approval = await authorizeExecutionAsync(request, { deferWhenUnapproved: false });
+  const permitted = liveExecutionPermission(request, approval);
+  const assertApproval = () => {
+    assertScope();
+    if (!permitted()) throw new ExtensionUninstallConflictError("卸载授权已失效，请重新发起卸载");
+  };
+  try {
+    const { transaction } = await uninstallExtension({ ...context, scope, resourceId: plan.resourceId, deleteDataPaths: selected.map(item => item.path),
+      validatePlan(current) {
+        assertApproval();
+        if (projectPaths(listProjects()) !== expectedProjects || removalIdentity(current) !== expected) {
+          throw new ExtensionUninstallConflictError("安装包、项目或待删除数据目录已变更，请重新发起卸载");
+        }
+      }, beforeCommit: assertApproval });
+    return { status: transaction.retainedBackupPaths?.length ? "uninstalled-with-retained-backups" : "uninstalled",
+      kind, scope, resourceId: plan.resourceId, deleteData, deletedDataPaths: selected.map(item => item.path).filter(path => transaction.removedPaths?.includes(path)),
+      ...(transaction.retainedBackupPaths?.length ? { retainedBackupPaths: transaction.retainedBackupPaths } : {}) };
+  } catch (error) {
+    if (!(error instanceof PluginTransactionError)) throw error;
+    if (error.transaction.retainedBackupPaths?.length) {
+      console.error("[Pinory] Agent extension uninstall needs recovery", error);
+      throw new Error(`卸载恢复未完成；请检查保留的备份：${error.transaction.retainedBackupPaths.join("、")}`);
+    }
+    if (error.cause instanceof ExtensionUninstallConflictError) throw error.cause;
+    console.error("[Pinory] Agent extension uninstall transaction failed", error);
+    throw new Error(error.transaction.rolledBack ? "扩展卸载未完成，已恢复安装包和数据。" : "扩展卸载未完成，请在扩展管理中检查状态。");
+  }
 }
 
 async function validateReadableSource(caller: Caller, path: string, kind: ResourceImportKind): Promise<void> {

@@ -1,4 +1,4 @@
-import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 
 export type InputCountRequest = {
   model: Model<Api>;
@@ -17,6 +17,19 @@ export async function sdkHttpCount(request: Request, body: Record<string, unknow
   const query = Object.fromEntries(url.searchParams);
   url.search = "";
   const options = { signal: request.signal, timeout: 20_000, maxRetries: 0 };
+  if (model.api === "google-generative-ai") {
+    if (body.cachedContent || body.systemInstruction || body.tools || !Array.isArray(body.contents)
+      || !url.pathname.endsWith(":streamGenerateContent"))
+      throw Object.assign(new Error("The counter cannot count this complete Gemini request"), { status: 501 });
+    url.pathname = url.pathname.slice(0, -":streamGenerateContent".length) + ":countTokens";
+    const response = await fetch(url, { method: "POST", headers, redirect: "error",
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(options.timeout)]), body: JSON.stringify({ contents: body.contents }) });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw Object.assign(new Error(`Gemini counter returned HTTP ${response.status}`), { status: response.status });
+    }
+    return ((await response.json()) as { totalTokens: number }).totalTokens;
+  }
   if (model.api === "openai-responses") {
     const { default: OpenAI } = await import("openai");
     const client = new OpenAI({ apiKey: "header-owned", baseURL: url.href.replace(/\/responses\/?$/, ""), defaultHeaders: headers, defaultQuery: query, fetch });
@@ -31,16 +44,4 @@ export async function sdkHttpCount(request: Request, body: Record<string, unknow
   // Return them to SDK parameters so countTokens preserves them when adding its feature.
   if (headers["anthropic-beta"]) payload.betas = headers["anthropic-beta"].split(",").map(value => value.trim()).filter(Boolean);
   return (await client.beta.messages.countTokens(payload as never, options)).input_tokens;
-}
-
-/** The Google adapter has no fetch injection; its SDK counter supports only a subset of complete requests. */
-export async function sdkGoogleCount(model: Model<Api>, body: Record<string, any>, options?: SimpleStreamOptions): Promise<number> {
-  if (body.config?.cachedContent || body.config?.systemInstruction || body.config?.tools?.length)
-    throw Object.assign(new Error("The SDK cannot count the complete Gemini request"), { status: 501 });
-  if (!options?.apiKey) throw Object.assign(new Error("No resolved authentication for the counter"), { status: 501 });
-  const { GoogleGenAI } = await import("@google/genai");
-  const client = new GoogleGenAI({ apiKey: options.apiKey, httpOptions: { baseUrl: model.baseUrl, apiVersion: "",
-    headers: { ...model.headers, ...options.headers } as Record<string, string> } });
-  return (await client.models.countTokens({ model: body.model, contents: body.contents,
-    config: { abortSignal: options.signal, httpOptions: { timeout: Math.min(options.timeoutMs ?? 20_000, 20_000) } } })).totalTokens!;
 }

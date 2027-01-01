@@ -1,7 +1,9 @@
 import { APP_RUNTIME_CONTRACT_VERSION, type AppRuntimeDeclaration } from "../../resources/extension-runtime/app-runtime-contract.ts";
 import { appAssetTransport } from "../../resources/extension-runtime/app-assets.ts";
+import { appBinaryFileEndpoint } from "../../resources/extension-runtime/app-binary-file-contract.ts";
 
 type ResourceCsp = { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
+type AppResourceHost = { assetTransport?: boolean; fileTransfers?: boolean };
 const escapeAttribute = (value: string) => value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 function origins(value: unknown): string[] {
   if (value === undefined) return [];
@@ -13,7 +15,7 @@ function origins(value: unknown): string[] {
   });
 }
 /** Render resource metadata in the sandboxed document, including srcdoc views. */
-export function renderAppResource(html: string, baseUrl: string, metadata: { csp?: ResourceCsp } = {}, apiBaseUrl = baseUrl, runtime?: AppRuntimeDeclaration, assetTransport = false): string {
+export function renderAppResource(html: string, baseUrl: string, metadata: { csp?: ResourceCsp } = {}, apiBaseUrl = baseUrl, runtime?: AppRuntimeDeclaration, host: AppResourceHost = {}): string {
   const base = new URL(baseUrl); base.search = ""; base.hash = "";
   const apiBase = new URL(apiBaseUrl); apiBase.search = ""; apiBase.hash = "";
   if (!["http:", "https:"].includes(base.protocol) || !["http:", "https:"].includes(apiBase.protocol)) throw new Error("Invalid App asset base");
@@ -23,7 +25,9 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
   const businessSocket = new URL(business);
   businessSocket.protocol = businessSocket.protocol === "https:" ? "wss:" : "ws:";
   const resources = [directory, ...origins(metadata.csp?.resourceDomains)].join(" ");
-  const connects = [directory, business, businessSocket.href, ...origins(metadata.csp?.connectDomains)].join(" ");
+  const connects = [directory, business, businessSocket.href,
+    ...(host.fileTransfers ? [new URL(appBinaryFileEndpoint, apiBase).href] : []),
+    ...origins(metadata.csp?.connectDomains)].join(" ");
   const frames = ["blob:", ...origins(metadata.csp?.frameDomains)].join(" ");
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
   const requested = new Set([...(runtime?.requiredCapabilities ?? []), ...(runtime?.optionalCapabilities ?? [])]);
@@ -48,7 +52,7 @@ export function renderAppResource(html: string, baseUrl: string, metadata: { csp
     window.confirm = guard('confirm', false);
     window.prompt = guard('prompt', null);
   })();</script>`;
-  const prefix = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><base href="${escapeAttribute(base.href)}">${assetTransport ? `<meta name="${appAssetTransport}">` : ""}${blockedDialogs}`;
+  const prefix = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}"><meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"><base href="${escapeAttribute(base.href)}">${host.assetTransport ? `<meta name="${appAssetTransport}">` : ""}${blockedDialogs}`;
   // Mobile Safari and Chrome zoom a focused form control when its computed
   // font is below 16px. App resources have their own styles, so this guard is
   // injected after the resource head and uses a high-specificity important

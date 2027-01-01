@@ -9,7 +9,6 @@ import type { McpServerPlan } from "../../mcp-plan.ts";
 import { SecretBroker, configureSecretBroker } from "../../secret-broker.ts";
 import {
   limitMcpResultForModel,
-  MCP_SINGLE_RESULT_MAX_BYTES,
   MCP_TURN_RESULT_MAX_BYTES
 } from "./index.ts";
 import mcpBridge from "./index.ts";
@@ -360,7 +359,9 @@ test("a project stdio worker receives broker identity without a SecretRef declar
 test("large MCP results are saved as artifacts and removed from the model payload", () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-mcp-result-limit-"));
   try {
-    const originalText = "begin\n" + "x".repeat(MCP_SINGLE_RESULT_MAX_BYTES + 4096) + "\nend";
+    const prefix = "begin\n";
+    const serializedTextOffset = '{"content":[{"type":"text","text":"begin\\n'.length;
+    const originalText = prefix + "x".repeat(1024 * 1024 - serializedTextOffset - 1) + "\u{1f600}\u4f60\nend";
     const result: Parameters<typeof limitMcpResultForModel>[0] = {
       content: [{ type: "text" as const, text: originalText }],
       details: { structuredContent: { originalText } }
@@ -380,11 +381,43 @@ test("large MCP results are saved as artifacts and removed from the model payloa
     assert.equal(typeof artifactPath, "string");
     assert.match(artifactPath as string, /^\.pi\/tmp\/mcp-results\/mcp-result-[^/]+\.json$/);
     assert.equal(JSON.stringify(limited).includes(originalText), false);
-    const artifact = JSON.parse(readFileSync(join(root, artifactPath as string), "utf8")) as {
+    const rawArtifact = readFileSync(join(root, artifactPath as string), "utf8");
+    const artifact = JSON.parse(rawArtifact) as {
       result?: { content?: Array<{ text?: string }> };
     };
     assert.equal(artifact.result?.content?.[0]?.text, originalText);
+    const { result: stored, ...metadata } = artifact;
+    assert.deepEqual(stored, result);
+    assert.equal(rawArtifact, `${JSON.stringify(metadata).slice(0, -1)},"result":${JSON.stringify(result)}}\n`);
     assert.equal(budget.usedBytes <= budget.maxBytes, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("bounded UTF-8 preview matches the full-buffer preview at every boundary", () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-mcp-preview-parity-"));
+  try {
+    const text = "\u4f60\u{1f600}\ud800X\udc00\u00e9".repeat(50);
+    const source = Buffer.from(text, "utf8");
+    const notice = "\n... excerpt shortened ...\n";
+    const allowance = 300;
+    for (let remaining = 0; remaining < allowance; remaining++) {
+      const limited = limitMcpResultForModel({ content: [{ type: "text", text }], details: {} }, {
+        cwd: root, pluginId: "demo", serverName: "worker", toolName: "preview",
+        budget: { usedBytes: allowance - remaining, maxBytes: allowance },
+      });
+      const actual = resultText(limited);
+      const suffix = "\n\nUse read on the full result path for targeted inspection.";
+      const prefixEnd = actual.indexOf("\n\n");
+      assert.ok(prefixEnd > 0 && actual.endsWith(suffix));
+      const bytes = remaining - Buffer.byteLength(actual.slice(0, prefixEnd) + suffix, "utf8");
+      const head = Math.ceil((bytes - notice.length) / 2), tail = bytes - notice.length - head;
+      const expected = bytes <= 0 ? "" : bytes <= notice.length
+        ? source.subarray(0, bytes).toString("utf8")
+        : `${source.subarray(0, head).toString("utf8")}${notice}${source.subarray(source.length - tail).toString("utf8")}`;
+      assert.equal(actual.slice(prefixEnd + 2, -suffix.length), expected);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

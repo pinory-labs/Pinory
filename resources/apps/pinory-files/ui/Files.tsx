@@ -438,20 +438,22 @@ function createFilesController(
     const target = ui.preview;
     if (!target || target.kind !== "text" || target.truncated || ui.saving)
       return;
-    const content = ui.draft,
-      bytes = new TextEncoder().encode(content);
+    const content = ui.draft;
     ui.saving = true;
     try {
-      let binary = "";
-      for (let i = 0; i < bytes.length; i += 0x8000)
-        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      const result = await filesClient().saveFileAs({
+      const result = await filesClient().files.saveAs({
         name: target.name,
-        size: bytes.length,
-        mimeType: target.mime,
-        contentBase64: btoa(binary),
+        content: new Blob([content], { type: target.mime }),
+      }, {
+        signal: controller.signal,
+        onprogress: ({ progress, total }) => {
+          if (!alive || !total) return;
+          ui.failed = false;
+          ui.status = text("fileSaveProgress", { percent: Math.min(100, Math.floor(progress * 100 / total)) });
+        },
       });
-      if (result.status !== "saved" || !alive) return;
+      if (!alive) return;
+      if (result.status !== "saved") { ui.status = ""; return; }
       const response = await fetch(fileUrl("preview", { path: result.path }), {
         signal: controller.signal,
       });
@@ -468,8 +470,10 @@ function createFilesController(
       ui.failed = false;
       ui.status = text("fileSavedAs", { path: result.path });
     } catch (error) {
-      ui.failed = true;
-      ui.status = String(error);
+      if (alive) {
+        ui.failed = true;
+        ui.status = text("saveFailed", { v1: error instanceof Error ? error.message : String(error) });
+      }
     } finally {
       ui.saving = false;
     }

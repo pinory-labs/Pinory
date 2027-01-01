@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { open, opendir, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import type * as PiCodingAgentModule from "@earendil-works/pi-coding-agent";
 import { projectSessionDir } from "./paths.ts";
 import { pathInside } from "./security/resources.ts";
@@ -9,87 +9,144 @@ import { inProjectAgent } from "./project-agents.ts";
 import { sessionLocation } from "./session-location.ts";
 import { loadPiSessionStore } from "./pi-session-store.ts";
 
-declare global {
-  var __piSessionPathCache: Map<string, string> | undefined;
-}
-
 type SessionManager = PiCodingAgentModule.SessionManager;
 type SessionEntry = ReturnType<SessionManager["getEntries"]>[number];
-type ProjectSessions = Awaited<ReturnType<typeof PiCodingAgentModule.SessionManager.listAll>>;
-const sessionScans = new Map<string, Promise<ProjectSessions>>();
-const maxCachedSessionPaths = 4096;
+export type SessionIdentity = { id: string; cwd?: string; path: string };
+const headerScanLimit = 64 * 1024;
+const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
-function getPathCache(): Map<string, string> {
-  if (!globalThis.__piSessionPathCache) globalThis.__piSessionPathCache = new Map();
-  return globalThis.__piSessionPathCache;
-}
+class SessionLookup {
+  private readonly paths = new Map<string, string>();
+  private readonly scans = new Map<string, Promise<Map<string, SessionIdentity>>>();
+  private readonly counters = { hits: 0, scans: 0, headers: 0, bytes: 0 };
 
-export function listProjectSessions(projectDir: string): Promise<ProjectSessions> {
-  if (!currentProjectAgent(projectDir)) return inProjectAgent(projectDir, undefined, () => listProjectSessions(projectDir));
-  const key = pathKey(projectSessionDir(projectDir));
-  const existing = sessionScans.get(key);
-  if (existing) return existing;
-  const scanning = readProjectSessions(projectDir).finally(() => {
-    if (sessionScans.get(key) === scanning) sessionScans.delete(key);
-  });
-  sessionScans.set(key, scanning);
-  return scanning;
-}
-
-function rememberSessionPath(key: string, file: string): void {
-  const cache = getPathCache();
-  cache.delete(key); cache.set(key, file);
-  while (cache.size > maxCachedSessionPaths) cache.delete(cache.keys().next().value!);
-}
-
-async function readProjectSessions(projectDir: string): Promise<ProjectSessions> {
-  const { SessionManager } = await loadPiSessionStore();
-  const directory = projectSessionDir(projectDir);
-  if (!existsSync(directory)) return [];
-  const piSessions = await SessionManager.listAll(directory);
-  for (const session of piSessions) {
-    rememberSessionPath(cacheKey(projectDir, session.id), session.path);
+  stats() {
+    return { ...this.counters, paths: this.paths.size, activeScans: this.scans.size };
   }
-  return piSessions;
+
+  remember(directory: string, id: string, file: string) {
+    const key = this.key(directory, id);
+    this.paths.delete(key);
+    this.paths.set(key, file);
+    if (this.paths.size > 4096) this.paths.delete(this.paths.keys().next().value!);
+  }
+
+  forget(directory: string, id: string) {
+    this.paths.delete(this.key(directory, id));
+  }
+
+  async find(directory: string, id: string, allowFilename: boolean): Promise<SessionIdentity | null> {
+    if (!id || isAbsolute(id) || /[\\/\0]/.test(id) || id === "." || id === "..") return null;
+    const name = id.endsWith(".jsonl") ? id : `${id}.jsonl`;
+    const direct = join(directory, name), cached = this.paths.get(this.key(directory, id));
+    for (const file of new Set([cached, direct])) {
+      if (!file || !pathInside(directory, file)) continue;
+      if (allowFilename && file === direct) {
+        if (!(await stat(file).catch(error => { if (!missing(error)) throw error; }))?.isFile()) continue;
+        this.remember(directory, id, file);
+        this.counters.hits++;
+        return { path: file, id };
+      }
+      const identity = await this.header(file);
+      if (identity?.id !== id) continue;
+      this.remember(directory, id, file);
+      this.counters.hits++;
+      return identity;
+    }
+    this.forget(directory, id);
+    const scope = pathKey(directory);
+    let scan = this.scans.get(scope);
+    if (!scan) {
+      this.counters.scans++;
+      scan = this.discover(directory).finally(() => this.scans.delete(scope));
+      this.scans.set(scope, scan);
+    }
+    const found = (await scan).get(id);
+    if (found && pathInside(directory, found.path)) {
+      this.remember(directory, id, found.path);
+      return found;
+    }
+    return null;
+  }
+
+  private key(directory: string, id: string) { return `${pathKey(directory)}\0${id}`; }
+
+  private async discover(directory: string) {
+    const found = new Map<string, SessionIdentity>();
+    const entries = await opendir(directory).catch(error => { if (!missing(error)) throw error; });
+    if (!entries) return found;
+    for await (const item of entries) {
+      if (!item.isFile() || !item.name.endsWith(".jsonl")) continue;
+      const identity = await this.header(join(directory, item.name)).catch(error => {
+        if (!["EACCES", "EPERM", "EISDIR"].includes((error as NodeJS.ErrnoException)?.code ?? "")) throw error;
+      });
+      if (identity && !found.has(identity.id)) {
+        found.set(identity.id, identity);
+        this.remember(directory, identity.id, identity.path);
+      }
+    }
+    return found;
+  }
+
+  async header(file: string): Promise<SessionIdentity | undefined> {
+    const fd = await open(file, "r").catch(error => { if (!missing(error)) throw error; });
+    if (!fd) return;
+    this.counters.headers++;
+    try {
+      const first = Buffer.allocUnsafe(4096);
+      let data = first, position = 0, start = 0;
+      while (position < headerScanLimit) {
+        if (position === data.length) {
+          data = Buffer.allocUnsafe(headerScanLimit);
+          first.copy(data);
+        }
+        const { bytesRead } = await fd.read(data, position, Math.min(4096, data.length - position), position);
+        this.counters.bytes += bytesRead;
+        const end = position + bytesRead;
+        const bytes = data.subarray(0, end);
+        for (let newline = bytes.indexOf(10, position); newline !== -1 || !bytesRead && start < end;
+          newline = bytes.indexOf(10, start)) {
+          if (newline === -1) newline = end;
+          let record: { type?: unknown; id?: unknown; cwd?: unknown } | null = null;
+          try { record = JSON.parse(bytes.toString("utf8", start, newline)); } catch { /* Ignore blank or malformed prefix lines. */ }
+          if (record != null) return record.type === "session" && typeof record.id === "string" && record.id
+            ? { id: record.id, cwd: typeof record.cwd === "string" ? record.cwd : undefined, path: file } : undefined;
+          start = newline + 1;
+        }
+        if (!bytesRead) return;
+        position = end;
+      }
+    } finally { await fd.close(); }
+  }
+}
+
+const sessionLookup = new SessionLookup();
+export const sessionLookupStats = () => sessionLookup.stats();
+
+export function readSessionHeader(file: string): Promise<SessionIdentity | undefined> {
+  return sessionLookup.header(file);
+}
+
+function lookup(sessionId: string, projectDir: string, allowFilename: boolean): Promise<SessionIdentity | null> {
+  const read = () => sessionLookup.find(projectSessionDir(projectDir), sessionId, allowFilename);
+  return currentProjectAgent(projectDir) ? read() : inProjectAgent(projectDir, undefined, read);
+}
+
+export function resolveSessionIdentity(sessionId: string, projectDir: string): Promise<SessionIdentity | null> {
+  return lookup(sessionId, projectDir, false);
 }
 
 export async function resolveSessionPath(sessionId: string, projectDir: string): Promise<string | null> {
-  if (!currentProjectAgent(projectDir)) return inProjectAgent(projectDir, undefined, () => resolveSessionPath(sessionId, projectDir));
-  if (!sessionId || isAbsolute(sessionId) || /[\\/]/.test(sessionId) || sessionId === "." || sessionId === "..") return null;
-  const directory = projectSessionDir(projectDir);
-  const key = cacheKey(projectDir, sessionId);
-  const cached = getPathCache().get(key);
-  if (cached && isSessionPath(cached, projectDir) && existsSync(cached)) return cached;
-  if (cached) getPathCache().delete(key);
-
-  // An explicit filename needs no expensive scan of every session transcript.
-  const name = sessionId.endsWith(".jsonl") ? sessionId : `${sessionId}.jsonl`;
-  const fallback = join(directory, name);
-  if (isSessionPath(fallback, projectDir) && existsSync(fallback)) {
-    rememberSessionPath(key, fallback);
-    return fallback;
-  }
-
-  const sessions = await listProjectSessions(projectDir);
-  // A large project may have more sessions than the bounded path cache.
-  const matched = sessions.find(session => session.id === sessionId || basename(session.path) === name);
-  const scanned = matched?.path ?? getPathCache().get(key);
-  if (matched) rememberSessionPath(key, matched.path);
-  if (scanned && isSessionPath(scanned, projectDir) && existsSync(scanned)) return scanned;
-
-  return null;
+  return (await lookup(sessionId, projectDir, true))?.path ?? null;
 }
 
 export function cacheSessionPath(sessionId: string, filePath: string): void {
-  if (!isSessionPath(filePath)) throw new Error("Session path is outside the session directory");
-  const owner = sessionLocation(filePath)!;
-  const key = (id: string) => `${pathKey(owner.projectDir)}\0${owner.agentId}\0${id}`;
-  rememberSessionPath(key(sessionId), filePath);
-  rememberSessionPath(key(basename(filePath, ".jsonl")), filePath);
+  if (!filePath.toLowerCase().endsWith(".jsonl") || !sessionLocation(filePath)) throw new Error("Session path is outside the session directory");
+  sessionLookup.remember(dirname(filePath), sessionId, filePath);
 }
 
 export function invalidateSessionPathCache(sessionId: string, projectDir: string): void {
-  getPathCache().delete(cacheKey(projectDir, sessionId));
+  sessionLookup.forget(projectSessionDir(projectDir), sessionId);
 }
 
 export async function getSessionEntries(filePath: string): Promise<SessionEntry[]> {
@@ -105,14 +162,4 @@ export async function buildSessionContext(entries: SessionEntry[], leafId?: stri
 export function getLeafId(entries: SessionEntry[]): string | null {
   if (entries.length === 0) return null;
   return entries[entries.length - 1]?.id ?? null;
-}
-
-function cacheKey(projectDir: string, sessionId: string): string {
-  return `${pathKey(resolve(projectDir))}\0${currentProjectAgent(projectDir)?.agentId ?? "default"}\0${sessionId}`;
-}
-
-function isSessionPath(filePath: string, projectDir?: string): boolean {
-  if (!filePath.toLowerCase().endsWith(".jsonl")) return false;
-  if (projectDir) return pathInside(projectSessionDir(projectDir), filePath);
-  return Boolean(sessionLocation(filePath));
 }

@@ -1,8 +1,9 @@
 import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { join } from "node:path";
+import { browserImageMimeType } from "../../resources/extension-runtime/browser-image-formats.ts";
 import { projectImageReadLimit } from "../shared/media-policy.ts";
-import { isProjectImagePath } from "../shared/session-image-reference.ts";
+import { isProjectImagePath, isPublicProjectImagePath } from "../shared/session-image-reference.ts";
 import { pathsEqual } from "./path-utils.ts";
 
 function sameFile(first: Stats, second: Stats): boolean {
@@ -10,12 +11,23 @@ function sameFile(first: Stats, second: Stats): boolean {
     && first.mtimeMs === second.mtimeMs && first.ctimeMs === second.ctimeMs;
 }
 
-/** Read an ordinary project image, with the same boundary for prompt, history, and preview. */
-export async function readProjectImage(cwd: string, path: string, budget: number, options: {
+type ReadOptions = {
   authorize?: (file: string) => Promise<void>;
   expected?: Stats;
-} = {}): Promise<Buffer> {
+};
+
+export async function readProjectImage(cwd: string, path: string, budget: number, options: ReadOptions = {}): Promise<Buffer> {
   if (!isProjectImagePath(path)) throw new Error("图片不在当前项目的文件范围内");
+  return readOrdinaryProjectImage(cwd, path, budget, options);
+}
+
+export async function readProjectPreviewImage(cwd: string, path: string, budget: number, expected: Stats): Promise<Buffer> {
+  if (!browserImageMimeType(path) || !isPublicProjectImagePath(path)) throw new Error("图片不在当前项目的文件范围内");
+  return readOrdinaryProjectImage(cwd, path, budget, { expected });
+}
+
+/** Both format lists use the same file identity and byte checks. */
+async function readOrdinaryProjectImage(cwd: string, path: string, budget: number, options: ReadOptions): Promise<Buffer> {
   const file = join(await realpath(cwd), path);
   if (!pathsEqual(await realpath(file), file)) throw new Error("无法通过链接读取图片");
   const before = await lstat(file);

@@ -169,7 +169,7 @@ overrides:
   '@earendil-works/pi-coding-agent>minimatch': 11.0.12
 
 patchedDependencies:
-  '@earendil-works/pi-coding-agent@1.9.0': 28586b371b0d16619797321756316ef21fc4747984a86d6de50e541a7dc44531
+  '@earendil-works/pi-coding-agent@1.9.0': 72ae38c09d2f83415306408e8208b80702361bb8028e6b8f6c6ec62b15d516f0
 
 importers:
 
@@ -189,7 +189,7 @@ importers:
         version: 1.9.0
       '@earendil-works/pi-coding-agent':
         specifier: 1.9.0
-        version: 1.9.0(patch_hash=28586b371b0d16619797321756316ef21fc4747984a86d6de50e541a7dc44531)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.7.0)(ws@8.23.1)(zod@4.6.7)
+        version: 1.9.0(patch_hash=72ae38c09d2f83415306408e8208b80702361bb8028e6b8f6c6ec62b15d516f0)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.7.0)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-mcp':
         specifier: 1.9.0
         version: 1.9.0
@@ -2545,7 +2545,7 @@ snapshots:
     dependencies:
       quickjs-wasi: 3.6.2
 
-  '@earendil-works/pi-coding-agent@1.9.0(patch_hash=28586b371b0d16619797321756316ef21fc4747984a86d6de50e541a7dc44531)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.7.0)(ws@8.23.1)(zod@4.6.7)':
+  '@earendil-works/pi-coding-agent@1.9.0(patch_hash=72ae38c09d2f83415306408e8208b80702361bb8028e6b8f6c6ec62b15d516f0)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.7.0)(ws@8.23.1)(zod@4.6.7)':
     dependencies:
       '@earendil-works/pi-agent-core': 1.9.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.7.0)(undici@8.14.1)(ws@8.23.1)(zod@4.6.7)
       '@earendil-works/pi-ai': 1.9.0(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.4)(google-auth-library@10.7.0)(undici@8.14.1)(ws@8.23.1)(zod@4.6.7)

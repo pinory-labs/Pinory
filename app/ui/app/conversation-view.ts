@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatMessageBlock } from "./types";
 import type { AssistantProcessViewEntry, ToolActivityItem } from "./tool-activity";
+import type { ModelFailureDetail } from "./model-failure";
 
 // A presentation snapshot, separate from the session and connection owners.
 // Renderers never call the controller to derive state while rendering a row.
@@ -49,7 +50,7 @@ export type ConversationItemView = {
 } & (
   | { kind: "block"; content: ConversationBlockView }
   | { kind: "toolGroup"; items: ToolActivityItem[] }
-  | { kind: "processGroup"; active: boolean; expanded: boolean | undefined; entries: AssistantProcessViewEntry[]; liveToolEntryKey?: string }
+  | { kind: "processGroup"; active: boolean; expanded: boolean | undefined; inline?: boolean; entries: AssistantProcessViewEntry[]; liveToolEntryKey?: string }
 );
 
 export type ConversationMessageView = {
@@ -57,12 +58,11 @@ export type ConversationMessageView = {
   className: string;
   blocks: ConversationBlockView[];
   items: ConversationItemView[];
-  compact: boolean;
-  compactText: string;
+  standaloneProcess: boolean;
   header: string | null;
   toolItems: ToolActivityItem[];
   completedProcess: { expanded: boolean; label: string } | null;
-  error: { title: string; detail: string } | null;
+  error: { title: string; attempts: ModelFailureDetail[] } | null;
   footer: { label: string; speech: boolean; speaking: boolean } | null;
   copied: boolean;
   editable: boolean;

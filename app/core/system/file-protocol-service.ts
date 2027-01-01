@@ -7,6 +7,7 @@ import { WorkerRpc } from '../security/worker-rpc.ts';
 import { LinuxFileProtocols, validateSource, type ProtocolSource, type ProtocolCredential, type NativeSourceLease } from './file-protocol.ts';
 import { nativeSourceOwnerPath } from './native-source-view.ts';
 import { MountedFileOperations } from './mounted-file-operations.ts';
+import { ProtocolDownloads } from './protocol-downloads.ts';
 
 const run = promisify(execFile);
 const command = async (name: string, args: string[]) => { await run(name, args, { timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 8192 }); };
@@ -14,19 +15,16 @@ const [mode] = process.argv.slice(2);
 
 if (mode === 'serve') {
   const files=new MountedFileOperations();
-  const credentials = new Map<string, ProtocolCredential>();
   const leases = new Map<string, { lease: NativeSourceLease; source: ProtocolSource }>();
   const pending = new Map<string, Promise<void>>(), retiring = new Set<string>();
   const operations=new Map<string,Set<{controller:AbortController;task:Promise<unknown>}>>();
-  const protocols = new LinuxFileProtocols({ root: '/tmp/pinory-protocol-manager-' + process.pid, allowInsecure: true, allowOther: true, credentials: async ref => {
-    const credential = credentials.get(ref);
-    if (!credential) throw new Error('Source credential is unavailable');
-    return credential;
-  }});
+  const protocols = new LinuxFileProtocols({ root: '/tmp/pinory-protocol-manager-' + process.pid, allowInsecure: true, allowOther: true });
+  const downloads = new ProtocolDownloads(protocols);
   let rpc: WorkerRpc;
   async function release(owner: string) {
     const root = nativeSourceOwnerPath(owner);
     retiring.add(owner);
+    await downloads.release(owner);
     for(const operation of operations.get(owner)??[])operation.controller.abort(new Error('Execution owner is stopping'));
     await Promise.allSettled([...(operations.get(owner)??[])].map(operation=>operation.task));
     await files.release(owner);
@@ -40,6 +38,18 @@ if (mode === 'serve') {
   }
   rpc = new WorkerRpc(process.stdin, process.stdout, async (method, { value, signal }) => {
     if (method === 'hello') return { pid: process.pid };
+    if (method.startsWith('download.')) {
+      const { owner, id } = value;
+      nativeSourceOwnerPath(owner);
+      nativeSourceOwnerPath(id);
+      if (method === 'download.close') return await downloads.close(owner, id);
+      if (retiring.has(owner)) throw new Error('Execution owner is stopping');
+      if (method === 'download.open')
+        return await downloads.open(owner, id, value.source, value.path, readCredential(value.source, value.credential), signal);
+      if (method === 'download.read') return await downloads.read(owner, id, value.position, value.length, signal);
+      if (method === 'download.verify') return await downloads.verify(owner, id, signal);
+      throw new Error('Unknown download operation');
+    }
     if(method==='files'){
       const root=nativeSourceOwnerPath(value.owner),item=leases.get(value.owner+':'+value.id);
       if(!item||item.source.revision!==value.revision||retiring.has(value.owner))throw new Error('共享目录未授权或已经断开');
@@ -64,16 +74,11 @@ if (mode === 'serve') {
       const operation = pending.get(key);
       if (operation) { await operation; return; }
       const task = (async () => {
-        const reference = source.credentialRef;
-        if (reference) {
-          const credential = value.credential;
-          if (!credential || typeof credential.username !== 'string' || typeof credential.password !== 'string') throw new Error('Invalid source credential');
-          credentials.set(reference, credential);
-        }
+        const credential = readCredential(source, value.credential);
         let lease: NativeSourceLease | undefined, staged = false, published = false;
         const stage = root + '-stage-' + source.id, target = root + '/' + source.id;
         try {
-          lease = await protocols.acquire(source, { stop: async () => { await rpc.call('owner.stop', { owner }, { timeoutMs: 15_000 }); } }, signal);
+          lease = await protocols.acquire(source, { stop: async () => { await rpc.call('owner.stop', { owner }, { timeoutMs: 15_000 }); } }, signal, credential);
           signal.throwIfAborted();
           if (retiring.has(owner)) throw new Error('Execution owner is stopping');
           await mkdir(stage, { mode: 0o700 }); await mkdir(target, { mode: 0o755 });
@@ -91,7 +96,7 @@ if (mode === 'serve') {
           await rm(stage, { recursive: true, force: true });
           await lease?.release();
           throw error;
-        } finally { if (reference) credentials.delete(reference); }
+        }
       })();
       pending.set(key, task);
       try { await task; } finally { if (pending.get(key) === task) pending.delete(key); }
@@ -131,3 +136,10 @@ if (mode === 'serve') {
     break;
   }
 } else throw new Error('Invalid file protocol service mode');
+
+function readCredential(source: ProtocolSource, credential?: ProtocolCredential) {
+  if (!source.credentialRef) return undefined;
+  if (!credential || typeof credential.username !== 'string' || typeof credential.password !== 'string')
+    throw new Error('Invalid source credential');
+  return credential;
+}

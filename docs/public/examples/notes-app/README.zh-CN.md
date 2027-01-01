@@ -32,13 +32,15 @@ app_ui({ action: "call", instanceId: "<同一实例 ID>",
   tool: "set_draft", arguments: { text: "待人工保存的草稿", expectedDraft: "<实际读取的 draft>" } });
 ```
 
-普通数据读写使用 HTTP；Agent 操作可见草稿通过页面声明的 UI 工具及其处理器执行。无需为 `set_draft` 增加后台 MCP 工具。隐藏视图或切换聊天保留实例；关闭撤销工具，重新打开需要重新发现新的实例 ID。示例不持久化未保存草稿，关闭前按宿主提示处理；保存后的笔记才通过 HTTP 从文件恢复。工具列表变化时应发出 `notifications/tools/list_changed`，此示例工具列表固定。
+普通数据读写使用 HTTP；Agent 操作可见草稿通过页面声明的 UI 工具及其处理器执行。无需为 `set_draft` 增加后台 MCP 工具。隐藏视图或切换聊天保留实例；关闭撤销工具，重新打开需要重新发现新的实例 ID。示例不持久化未保存草稿；重新打开只读取已保存笔记。工具列表变化时应发出 `notifications/tools/list_changed`，此示例工具列表固定。
+
+请 Agent 保存并关闭笔记。Agent 用 `closeMode: "save"` 调用 `app_ui`，示例复用保存按钮的 HTTP 操作。重开后检查笔记；再用另一个视图更改已经保存的笔记，检查冲突时是否保留当前草稿。要放弃未保存修改，在 Agent 输入框单独发送 `/discard-and-close pinory-notes-example:notes`；重开应只看到上次保存的内容。接入方法见[草稿生命周期](../../app-platform.zh-CN.md#草稿生命周期)。
 
 ## 构建与安装
 
 清单明确使用 `presentation.mobile: "workspace"` 和 `presentation.layout: "safe"`，由宿主预留安全区域，页面不另留胶囊高度。若改为背景铺满的手机应用，需同时调整清单和页面布局，见[布局与手机安全区](../../app-platform.zh-CN.md#布局与手机安全区)。
 
-1. 将此目录复制到 Pinory 仓库外，在副本中运行 `npm ci` 和 `npm run build`。包的 `package.json` 声明自己的运行依赖，UI 构建输出 `ui/client.js`；不要改为导入 Pinory 的 `resources` 或 `app/core`。
+1. 安装 Pinory 仓库的开发依赖后，在此示例目录运行 `npm ci` 和 `npm run build`。在仓库外构建副本时，先把 `PINORY_SDK_ROOT` 指向 Pinory 源码根目录。构建把草稿接口打包进 `ui/client.js`；安装后不从 Pinory 源码路径加载任何文件。
 2. 在已装开发依赖的 Pinory 源码根目录运行 `node scripts/package-app.mjs C:/work/notes-app C:/work/notes-package`。换成自己的路径，输出目录不要放在源码目录里面。[预览并安装](../../extension-contract.zh-CN.md#构建安装与验收)输出目录，不导入开发目录或 `node_modules`。
 3. 在扩展的应用分类启用安装成品，从应用栏打开笔记。页面通过 HTTP 读取和保存笔记，Agent 可用 `notes.read`、`notes.save`。两种写入都会通知同项目的打开视图，刷新内容时保留已有草稿；页面读写无需先连上后台 MCP。后端使用宿主注入的 `packageDir` 读取包内 HTML，使用 `pinory.data.project` 保存笔记。
 4. 点击“请 Agent 分析”捕获当前会话和草稿，再提交完整 Agent 工作；随后切换或新建聊天，结果仍回到发起会话。界面显示异步状态，并补读回执对应的工作以接收快速完成的结果。界面草稿变化仅更新上下文，不自动调用模型。

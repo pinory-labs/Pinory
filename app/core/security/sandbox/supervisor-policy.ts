@@ -2,7 +2,9 @@ import { dependencyBuildRoot } from "./dependency-images.ts";
 import type { PrincipalContext } from "../types.ts";
 import type { SandboxMount, SandboxStartContext } from "./types.ts";
 import { resolve, relative } from "node:path";
-import { agentDir } from "../../paths.ts";
+import { agentDir, hostStateDir } from "../../paths.ts";
+import { canonicalPath, nativeCanonicalPath, pathInside } from "../resources.ts";
+import { isHostPrivatePath } from "../host-private-files.ts";
 import { packageMountTarget } from "./mount-identity.ts";
 import { dependencyImageSourceRoot, extensionDependencyTargetRoot } from "./extension-data-storage.ts";
 import { dependencyStorage } from "./dependency-storage.ts";
@@ -71,6 +73,10 @@ function isPrivateBotPath(path: string): boolean {
  */
 export function createSupervisorPolicy(context: SandboxStartContext, options: SupervisorPolicyOptions = {}): SupervisorPolicy {
   if (!context.projectDir || !context.projectTarget) throw new Error("Supervisor requires a project boundary");
+  const projectRoot = nativeCanonicalPath(context.projectDir);
+  const hostRoot = nativeCanonicalPath(agentDir);
+  if (context.workspace?.kind !== "bot" && (canonicalPath(projectRoot) === canonicalPath(hostRoot) || pathInside(hostStateDir, projectRoot)))
+    throw new Error("The host private state directory cannot be a workspace");
   if (!context.executable || context.executable.includes("\0")) throw new Error("Supervisor requires an executable");
   const projectTarget = context.projectTarget;
   const source = options.mountSource ?? ((mount: SandboxMount) => mount.source);
@@ -106,6 +112,10 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
   }
   for (const [entries, access] of [[context.readOnlyMounts ?? [], "read"], [context.writableMounts ?? [], "write"]] as const) {
     for (const mount of entries) {
+      // Bot sources already pass the detached workspace allowlist, including
+      // immutable program views stored in host state.
+      if (!context.workspace && isHostPrivatePath(mount.source))
+        throw new Error("Supervisor does not mount host-private state");
       if (isHostRootPath(mount.source) || isHostRootPath(mount.target))
         throw new Error("Supervisor does not accept host-root mounts; use the Core shared-file API");
       if (isSharedMountPath(mount.source) || isSharedMountPath(mount.target))
@@ -154,12 +164,13 @@ export function createSupervisorPolicy(context: SandboxStartContext, options: Su
   // These backing roots are for the trusted Supervisor, including when the
   // outer Docker happens to serve author tasks as well as Bot tasks.
   const hiddenPaths = ["/pinory/userdata", "/pinory/global-agent", ...privateBotRoots];
+  hiddenPaths.push(`${projectTarget}/.pi/auth.json`);
   if (context.workspace?.kind === 'bot') hiddenPaths.push(
     '/pinory/global-skills', '/pinory/docs', '/pinory/resources',
     '/pinory/worker', '/pinory/sdk', '/pinory/extension-runtime', '/pinory/shared',
   );
-  if (isSameOrInsideDirectory(context.projectDir, agentDir)) {
-    const alias = relative(context.projectDir, agentDir).replaceAll("\\", "/");
+  if (pathInside(projectRoot, hostRoot)) {
+    const alias = relative(projectRoot, hostRoot).replaceAll("\\", "/");
     if (alias) hiddenPaths.push(`${projectTarget}/${alias}`);
   }
   if (isSameOrInsideDirectory(context.projectDir, managedStorageRoot)) {

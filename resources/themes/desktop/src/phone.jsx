@@ -20,7 +20,7 @@ function PhoneBar({page,current}) {
       : <ShortcutButton id="close" name={sdk.t("close")} icon={<X/>} onClick={()=>sdk.views.close(current)}/>}
     {app && <ShortcutButton id="conversation" name={sdk.t("current-conversation")} icon={<MessageCircle/>}
       aria-expanded={s.companion} onClick={()=>s.companion ? sdk.views.close("conversation") : sdk.views.show("conversation")}/>}
-    {(s.inspectorAvailable || s.inspector) && <ShortcutButton id="toolbar-inspector" icon={<PanelRight/>}
+    {app && !s.standalone && (s.inspectorAvailable || s.inspector) && <ShortcutButton id="toolbar-inspector" icon={<PanelRight/>}
       name={sdk.t("auxiliary")} aria-label={sdk.t(s.inspector ? "hide-right-panel" : "show-right-panel")}
       aria-expanded={s.inspector} onClick={()=>s.inspector ? sdk.views.close("inspector") : sdk.views.show("inspector")}/>}
   </nav>;

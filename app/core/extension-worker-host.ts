@@ -52,7 +52,7 @@ import { workspaceAccess } from './workspace-access.ts';
 export type ExtensionWorkerStartup = { backend: string; totalMs: number; dependencyPreparationMs: number; processStartMs: number; initializationMs: number;
   initializationStages?: Array<{ stage: string; durationMs: number }>;
   preparationStages?: Array<{ stage: string; durationMs: number }> };
-export type ExtensionServiceWorker = { rpc: ExtensionWorkerClient; pid: number | undefined; processControl?: ProcessControl; startup?: ExtensionWorkerStartup; retain?: () => () => void; onclose?: (error?: Error) => void; start: () => Promise<{ idle?: boolean; tools?: import("./security/pi-runtime-worker.ts").IsolatedPiTool[];
+export type ExtensionServiceWorker = { rpc: ExtensionWorkerClient; pid: number | undefined; nativeSources?: import("./system/native-source-view.ts").NativeExecutionSources; processControl?: ProcessControl; startup?: ExtensionWorkerStartup; retain?: () => () => void; onclose?: (error?: Error) => void; start: () => Promise<{ idle?: boolean; tools?: import("./security/pi-runtime-worker.ts").IsolatedPiTool[];
   events?: import('../../resources/extension-runtime/pi-runtime-contract.ts').IsolatedPiEventDeclaration[];
   commands?: import('../../resources/extension-runtime/pi-runtime-contract.ts').IsolatedPiCommand[] } | void>; stop: (reason: "reload" | "shutdown", options?: { signal?: AbortSignal }) => Promise<void> };
 
@@ -595,6 +595,7 @@ export async function createExtensionServiceWorker(options: {
       rpc: worker.rpc,
       get processControl() { return processControl; },
       get pid() { return worker.pid; },
+      get nativeSources() { return worker instanceof RunnerWorker ? worker.nativeSources : undefined; },
       startup,
       retain: () => worker instanceof ProjectExtensionWorker ? worker.retain() : () => {},
       start: () => worker.rpc.call("extension.start"),
@@ -620,7 +621,7 @@ export async function createExtensionServiceWorker(options: {
       target: { kind: "native", pid: worker.pid, sharedWithOtherWorkers: true }, threadId: worker.threadId,
       extension: { kind: extensionKind, id: pluginId }, activity: () => ({ busy: true }),
       stop: () => serviceWorker!.stop("shutdown") });
-    processControl?.update({ kind: "extension-worker", label: `${pluginId}/${serviceId}`,
+    processControl?.update({ kind: "extension-worker", label: `${pluginId}/${serviceId}`, background: !options.managedModule && !options.piRuntimeEntries,
       extension: { kind: extensionKind, id: pluginId }, stop: () => serviceWorker!.stop("shutdown") });
     return serviceWorker;
   } catch (error) {

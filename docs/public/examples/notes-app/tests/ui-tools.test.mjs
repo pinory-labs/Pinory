@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { draftSdk } from "../build.mjs";
 
 // Bundle the actual page entry and validation; mock only the host SDK and DOM.
 const bundle = await build({
   entryPoints: [fileURLToPath(new URL("../ui/client.mjs", import.meta.url))],
-  bundle: true, write: false, format: "esm", platform: "browser",
+  bundle: true, write: false, format: "esm", platform: "browser", alias: { "pinory-app-draft": draftSdk },
   plugins: [{ name: "mock-host", setup(build) {
     build.onResolve({ filter: /^@modelcontextprotocol\/ext-apps$/ }, () => ({ path: "host", namespace: "mock" }));
     build.onLoad({ filter: /.*/, namespace: "mock" }, () => ({ contents: `
@@ -23,6 +24,8 @@ const bundle = await build({
         }
         async callServerTool() { throw Error('UI draft tools must not call backend or Agent tools'); }
         setNotificationHandler(name, schema, handler) { globalThis.handlers[name] = handler; }
+        setRequestHandler(name, schema, handler) { globalThis.handlers[name] = handler; }
+        async notification(value) { globalThis.notifications[value.method] = value.params; }
         async close() {}
       }
     ` }));
@@ -42,7 +45,7 @@ async function fixture({ delayRead = false } = {}) {
   let delaySave = false;
   let finishSave;
   const scope = vm.createContext({
-    URL, console, structuredClone, handlers: {},
+    URL, console, structuredClone, setTimeout, clearTimeout, AbortController, AbortSignal, handlers: {}, notifications: {},
     document: { querySelector: id => elements.get(id), body: { classList: { toggle() {} } } },
     window: { addEventListener() {} },
     async fetch(url, options) {
@@ -62,6 +65,11 @@ async function fixture({ delayRead = false } = {}) {
     scope, requests, elements, reads,
     stored: () => stored,
     delaySave() { delaySave = true; }, finishSave() { finishSave(); },
+    prepare(mode, signal = new AbortController().signal) {
+      const { revision } = scope.notifications["pinory/notifications/draft"];
+      return scope.handlers["pinory/prepare-close"]({ mode, revision, requestId: "close", expiresAt: Date.now() + 1500 }, { mcpReq: { signal } });
+    },
+    release() { scope.handlers["pinory/notifications/release-close"]({ requestId: "close" }); },
     async call(name, args = {}) { return JSON.parse(JSON.stringify(await scope.app.oncalltool({ name, arguments: args }))); },
   };
 }
@@ -133,4 +141,32 @@ test("rejects UI edit during save; only the save button persists text", async ()
   await saving;
   assert.equal(f.stored().text, "To save");
   assert.equal(f.scope.published.dirty, false);
+});
+
+test("save and close uses the note's versioned write and freezes the prepared revision", async () => {
+  const f = await fixture();
+  await f.call("set_draft", { text: "Saved by close", expectedDraft: "Stored note" });
+  assert.equal((await f.prepare("save")).status, "ready");
+  assert.equal(f.stored().text, "Saved by close");
+  assert.equal(f.elements.get("textarea").readOnly, true);
+  assert.equal((await f.call("set_draft", { text: "Too late", expectedDraft: "Saved by close" })).isError, true);
+  f.release();
+  assert.equal(f.elements.get("textarea").readOnly, false);
+});
+
+test("discard only reserves the draft; a new edit during save leaves the view unreserved", async () => {
+  const f = await fixture();
+  const textarea = f.elements.get("textarea");
+  await f.call("set_draft", { text: "Unsaved", expectedDraft: "Stored note" });
+  assert.equal((await f.prepare("discard")).status, "ready");
+  assert.equal(f.requests.some(request => request.action === "save"), false);
+  f.release();
+  f.delaySave();
+  const saving = f.prepare("save");
+  textarea.value = "A newer edit"; textarea.input();
+  f.finishSave();
+  assert.equal((await saving).status, "draft_changed");
+  assert.equal(f.stored().text, "Unsaved");
+  assert.equal(textarea.value, "A newer edit");
+  assert.equal(textarea.readOnly, false);
 });

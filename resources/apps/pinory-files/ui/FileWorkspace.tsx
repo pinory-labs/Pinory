@@ -125,7 +125,7 @@ function createFileWorkspaceController(
       selectedPath: "",
       selectedPaths: new Set<string>(),
       selectionAnchorPath: "",
-      loading: false,
+      loading: true,
       searching: false,
       uploading: false,
       error: "",
@@ -897,7 +897,7 @@ function createFileWorkspaceController(
       if (!ui.compactNavigation) ui.navigationOpen = false;
     });
     if (ui.workspaceElement) navigationObserver.observe(ui.workspaceElement);
-    void filesClient().withLoading(restoreLocation);
+    void restoreLocation();
   });
   disposers.push(() => {
     directoryRequestSeq++;
@@ -1525,7 +1525,7 @@ function createFileWorkspaceController(
               <button type="button" className="file-manage-locations" onClick={()=>{closeNavigation();props.onConnectServer?.();}}>{text("connectServerAction")}</button>
               </div>
             </aside>
-            <section className={appClasses("file-list-pane")}>
+            <section className={appClasses("file-list-pane")} aria-busy={ui.loading || ui.searching}>
               <div className={appClasses("file-list-head")}>
                 <input
                   type="checkbox"
@@ -1549,7 +1549,7 @@ function createFileWorkspaceController(
                 <span />
               </div>
               {ui.loading || ui.searching ? (
-                <div className={appClasses("file-workspace-status")}>
+                <div className={appClasses("file-workspace-status")} role="status">
                   {text("loadingList")}
                 </div>
               ) : ui.error ? (

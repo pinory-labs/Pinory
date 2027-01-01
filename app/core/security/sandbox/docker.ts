@@ -23,7 +23,9 @@ import type { RunContainerCommand } from "./container-command.ts";
 import { createSupervisorPolicy, encodeSupervisorInput } from "./supervisor-policy.ts";
 import { invalidateWslEngine } from "./wsl-engine.ts";
 import { DockerNativeSources } from '../../system/docker-native-sources.ts';
-import { nativeSourceOwnerPath } from '../../system/native-source-view.ts';
+import { nativeSourceOwnerPath, type NativeSourceBinding } from '../../system/native-source-view.ts';
+import type { BinaryReader } from '../binary-storage.ts';
+import { runProjectTask } from '../../project-execution-gate.ts';
 import { assertDetachedWorkspace, botContainerCpuCores, botContainerSourcePath, botWorkspaceRoot, botWorkspaceStagingTarget } from './task-workspace.ts';
 import { botRetainedFilesTarget } from '../../bots/storage-paths.ts';
 
@@ -150,6 +152,50 @@ function isMissingImage(stderr: string): boolean {
   return /no such (?:image|object)|image .* (?:not found|does not exist)|image not known/i.test(stderr);
 }
 
+async function prepareContainerEngine() {
+  const engine = process.platform === "win32"
+    ? await (await import("./wsl-engine.ts")).prepareWslEngine()
+    : resolveContainerRuntime();
+  if (!engine) throw new RunnerUnavailableError("container", "找不到可用的容器引擎，请准备环境");
+  return engine;
+}
+
+async function prepareContainerRuntime(engine: ContainerEngine, image: string, signal?: AbortSignal) {
+  await ensureContainerImage(engine, image);
+  if (!existsSync(containerNodeRuntime().executable)) throw new RunnerUnavailableError("container", "runtime 中缺少 Linux Node，请先准备环境并检测");
+  // Windows has already verified the engine when preparing the WSL socket.
+  if (process.platform !== "win32") await assertContainerEngineReady(engine);
+  signal?.throwIfAborted();
+}
+
+/** Core holds the existing project container while serving an admitted read.
+ * No package handler, dependency preparation or task mount is involved. */
+export function withDockerFileDownload<T>(projectDir: string, source: NativeSourceBinding, path: string,
+  signal: AbortSignal, use: (reader: BinaryReader) => Promise<T>, verify: () => void) {
+  return runProjectTask(projectDir, async () => {
+    verify();
+    const image = resolveContainerImage({});
+    if (!image) throw new RunnerUnavailableError("container", "未配置容器镜像");
+    const engine = await prepareContainerEngine();
+    await prepareContainerRuntime(engine, image, signal);
+    const owner = randomUUID(), stop = new AbortController();
+    const combined = AbortSignal.any([signal, stop.signal]);
+    const constraints: ExecutionConstraints = { network: "allow", containerImage: image };
+    const executable = containerNodeRuntime().target;
+    const command = prepareContainerCommand({ projectDir, cwd: projectDir, executable, constraints, env: {}, requestId: owner },
+      projectDir, constraints, engine);
+    const lease = await projectContainers.acquire(projectDir, engine, command.specification, combined);
+    const sources = new DockerNativeSources({ engine, container: lease.name, node: executable, image,
+      owner, hostPath: hostDockerSourceMapper(), stop: async () => stop.abort() });
+    try {
+      verify();
+      return await use(await sources.download(source, path, combined));
+    } finally {
+      try { await sources.close(); } finally { lease.release(); }
+    }
+  }, signal);
+}
+
 export const dockerAdapter: SandboxAdapter = {
   id: "container", label: process.platform === "win32" ? "WSL / Docker Engine" : "Docker / Podman",
   platforms: ["win32", "darwin", "linux"], isolation: "sandbox", priority: 10, requiresCwd: true,
@@ -173,20 +219,12 @@ export const dockerAdapter: SandboxAdapter = {
     let engine: ContainerEngine | undefined, image: string | undefined;
     try {
     assertDetachedWorkspace(context);
-    engine = process.platform === "win32"
-      ? await (await import("./wsl-engine.ts")).prepareWslEngine()
-      : resolveContainerRuntime();
-    if (!engine) throw new RunnerUnavailableError("container", "找不到可用的容器引擎，请准备环境");
+    engine = await prepareContainerEngine();
     if (resolveContainerUser(context.constraints).split(":", 1)[0] === "0" && context.constraints.maxProcesses !== undefined)
       throw new RunnerUnavailableError("container", "当前宿主 socket 部署支持项目级进程总上限，不支持单任务进程上限");
     image = resolveContainerImage(context.constraints);
     if (!image) throw new RunnerUnavailableError("container", "未配置容器镜像");
-    await ensureContainerImage(engine, image);
-    if (!existsSync(containerNodeRuntime().executable)) throw new RunnerUnavailableError("container", "runtime 中缺少 Linux Node，请先准备环境并检测");
-    // prepareWslEngine already verifies the WSL Docker socket. Avoid a second
-    // daemon round-trip for each isolated task on Windows.
-    if (process.platform !== "win32") await assertContainerEngineReady(engine);
-    context.signal?.throwIfAborted();
+    await prepareContainerRuntime(engine, image, context.signal);
     const command = prepareContainerCommand(context, context.cwd, context.constraints, engine);
     // The project container is the stable outer boundary. Every workload gets
     // a fresh Supervisor policy inside it, so changing an App's files/network

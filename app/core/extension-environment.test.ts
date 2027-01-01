@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -314,5 +314,39 @@ test("prepared Linux Node receipts can be reused only while lock, package and ru
 
     rmSync(join(packageCopy, "node_modules"), { recursive: true });
     assert.equal(readPreparedNodePackage(options), undefined, "a missing modules tree falls back to normal preparation");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("native Node receipt reuse rejects missing dependencies, an interrupted install, and a different executable", () => {
+  const root = mkdtempSync(join(tmpdir(), "pinory-native-node-receipt-"));
+  const packageRoot = join(root, "app"), dependencyRoot = join(root, "dependencies");
+  const { platform, arch } = process;
+  const runtimeVersion = "22.21.1", executable = join(root, "runtime", "node");
+  const packageHash = "a".repeat(64), dependencyInputsHash = "b".repeat(64), lockFile = "package-lock.json";
+  const lockBytes = Buffer.from("{}");
+  const nodeRoot = join(dependencyRoot, dependencyPlatformKey(platform, arch), "node"), packageCopy = join(nodeRoot, "package");
+  const dependencyModulesRoot = join(packageCopy, "node_modules");
+  const library = join(dependencyModulesRoot, "library");
+  const lockHash = nodeDependencyLockHash(lockBytes, dependencyInputsHash, { executable, version: runtimeVersion }, platform, arch);
+  const packageFingerprint = createHash("sha256").update(JSON.stringify([lockHash, packageHash])).digest("hex");
+  const options = { packageRoot, dependencyRoot, packageHash, dependencyInputsHash, lockFile, runtimeVersion, arch,
+    nativeRuntime: { platform, executable } };
+  try {
+    mkdirSync(packageRoot, { recursive: true });
+    mkdirSync(library, { recursive: true });
+    writeFileSync(join(packageRoot, lockFile), lockBytes);
+    writeFileSync(join(packageCopy, lockFile), lockBytes);
+    writeFileSync(join(packageCopy, ".pinory-package-ready"), packageFingerprint);
+    writeFileSync(join(nodeRoot, ".ready"), JSON.stringify({ schema: 1, runtime: { executable, version: runtimeVersion },
+      lockHash, packageHash, nodeInputs: dependencyInputsHash, inventory: { root: join("package", "node_modules"), entries: ["library"] } }));
+    assert.deepEqual(readPreparedNodePackage(options), { packageRoot: packageCopy, dependencyModulesRoot, packageFingerprint });
+    assert.equal(readPreparedNodePackage({ ...options, nativeRuntime: { platform, executable: executable + "-new" } }), undefined);
+    for (const path of [`${nodeRoot}.lock`, `${nodeRoot}.previous`, join(nodeRoot, ".install"), join(nodeRoot, "command", ".install")]) {
+      mkdirSync(path, { recursive: true });
+      assert.equal(readPreparedNodePackage(options), undefined);
+      rmdirSync(path);
+    }
+    rmdirSync(library);
+    assert.equal(readPreparedNodePackage(options), undefined);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

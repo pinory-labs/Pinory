@@ -12,10 +12,12 @@ import {WorkspaceTopBar,type WorkspaceTopBarProps} from './WorkspaceTopBar';
 import {WorkspaceComposerLayout} from './WorkspaceComposerLayout';
 import {ComposerQueueButtons} from './ComposerToolStrip';
 import {useUiText} from '../app/interface-messages';
+import type {ThemeProcesses} from './theme-processes';
 
-export const WorkspaceChat=observer(function WorkspaceChat({v, covered = false, composed, onOpenReview, companionTabs}:{
+export const WorkspaceChat=observer(function WorkspaceChat({v, covered = false, composed, processes, onOpenReview, companionTabs}:{
   v:WorkspaceView; covered?:boolean;
-  composed?:{showDirectory:()=>void;showInspector:()=>void;directoryVisible:boolean;customTools:boolean};
+  composed?:{showDirectory:()=>void;showInspector:()=>void;directoryVisible:boolean;customTools:boolean;processManager:boolean};
+  processes?:ThemeProcesses;
   onOpenReview:()=>void; companionTabs?:ReactNode;
 }) {
 const text=useUiText();
@@ -46,6 +48,8 @@ const bar:WorkspaceTopBarProps={
   onToggleTopPanel:v.toggleTopPanel, onToggleRightPanel:composed?.showInspector ?? v.toggleRightPanel,
   onExportSession:v.exportHtml,onImportSession:v.importSession,
   onTopPanelTriggerGroup:workspaceRef(v,"topPanelTriggerGroup"),onTokenDetails:workspaceRef(v,"tokenDetails"),
+  processLauncher: !covered && !composed?.processManager && !v.isExclusiveApp && v.activeProjectId && processes
+    ? { processes, projectId: v.activeProjectId } : undefined,
 };
 const details=<div className="chat-header-content">
 {(v.activeTopPanel) ? (<div ref={workspaceRef(v,"topPanelPopover")}
@@ -114,7 +118,7 @@ onPaste={v.handleAttachmentPaste}
 onRemoveCapability={v.removeSelectedCapability}
 onRemoveAttachment={v.removeAttachment}
 onTextarea={workspaceRef(v,"draftInput")}
-onValueChange={value => { v.draft=value; }} />
+onValueChange={v.setComposerInput} />
 </div>;
 const submit=<div className={cx("composer-submit-column")}>{!covered && <VoiceControls ref={workspaceRef(v,"voiceController")}
 projectId={v.activeProjectId}
@@ -266,8 +270,8 @@ onDragEnter={event => { event.preventDefault();v.handleAttachmentDragEnter((even
 onDragOver={event => { event.preventDefault();v.handleAttachmentDragOver((event as unknown as DragEvent)); }}
 onDragLeave={event => { v.handleAttachmentDragLeave((event as unknown as DragEvent)); }}
 onDrop={event => { event.preventDefault();void v.handleAttachmentDrop((event as unknown as DragEvent)); }}
-onSubmit={event => { event.preventDefault();v.submitPrompt(); }}
-className={cx("composer",{ expanded: v.isComposerExpanded, 'drag-active': v.isAttachmentDragActive })}>{(v.compactError || v.compactStatus) ? (<div role="status"
+onSubmit={event => { event.preventDefault();void v.submitPrompt(event.nativeEvent.isTrusted); }}
+className={cx("composer",{ expanded: v.isComposerExpanded, 'drag-active': v.isAttachmentDragActive })}>{(v.compactError || v.compactStatus && !(v.isStreaming && v.compactStatusKind === "working")) ? (<div role="status"
 className={cx("composer-compact-feedback",`compact-status-${v.compactError ? 'error' : v.compactStatusKind}`)}>{v.compactError || (v.compactStatus && text(v.compactStatus.key, v.compactStatus.args))}
 </div>) : (null)}
 <input ref={workspaceRef(v,"fileInput")}

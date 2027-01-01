@@ -16,6 +16,7 @@ export type WorkspaceAppViewInput = {
 export type WorkspaceAppViewProps = WorkspaceAppViewInput & {
   style?: CSSProperties;
   onReady?: () => void; onClose?: () => void; onCompose?: (text: string) => void; onDirty?: (value: boolean) => void;
+  onDraft?: Parameters<typeof ReactAppHost>[0]["onDraft"];
   onStartupError?: (message: string) => void;
   onInvalidated?: (message: string) => void; onConnectionRecovered?: (previous: AppConnection, replacement: AppConnection) => void;
   onDetails?: (message?: string) => void; onAgentWork?: (work: Record<string, unknown>) => void;
@@ -34,7 +35,7 @@ export function WorkspaceAppView(props: WorkspaceAppViewProps) {
         sessionId={props.sessionId} agentId={props.agentId} sessionPending={props.sessionPending}
         navigation={props.tab.navigation} dark={props.dark} themeRevision={props.themeRevision} active={props.active}
         refreshKey={props.refreshKey} unavailable={props.tab.unavailable}
-        operationError={props.tab.operationError} transition={props.tab.transition}
+        operationError={props.tab.operationError} transition={props.tab.transition} discardOnReload={props.tab.discardOnReload}
         platform={props.mobile ? "mobile" : "desktop"}
         presentation={props.tab.definition.presentation} runtime={props.tab.definition.runtime}
         mobileImmersive={props.mobileImmersive} overlayOpen={props.overlayOpen}
@@ -43,7 +44,7 @@ export function WorkspaceAppView(props: WorkspaceAppViewProps) {
         onRequestDisplayMode={props.requestDisplayMode}
         onOpenDocument={props.openDocument} onOpenTarget={props.openTarget}
         onOpenAgent={props.openAgent} onOpenFileHandoff={props.openFileHandoff}
-        onReady={props.onReady} onStartupError={props.onStartupError} onClose={props.onClose} onCompose={props.onCompose} onDirty={props.onDirty}
+        onReady={props.onReady} onStartupError={props.onStartupError} onClose={props.onClose} onCompose={props.onCompose} onDirty={props.onDirty} onDraft={props.onDraft}
         onInvalidated={props.onInvalidated} onConnectionRecovered={props.onConnectionRecovered}
         onDetails={props.onDetails} onAgentWork={props.onAgentWork} onShareFile={props.onShareFile}
         onShareFileCancel={props.onShareFileCancel} onChat={props.onChat} onReload={props.onReload}

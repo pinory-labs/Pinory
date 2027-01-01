@@ -9,6 +9,10 @@ import { botContainerRoot, botWorkspaceStagingTarget, botWorkspaceWorker } from 
 import { createSupervisorPolicy, encodeSupervisorInput, validateSupervisorPolicy } from "./supervisor-policy.ts";
 import { createSupervisorSeccompProgram } from "./supervisor-seccomp.ts";
 import { botRetainedFilesTarget } from "../../bots/storage-paths.ts";
+import { agentDir, hostStateDir } from "../../paths.ts";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 
 const hostProject = "/host/userdata/project-a";
 const cashierStore = dependencyStorage(hostProject, "container").extension("cashier", "app");
@@ -69,6 +73,20 @@ test("project tasks cannot mount private Bot backing stores directly or through 
     context.readOnlyMounts = [{ source: "/host/fixture", target: `${root}/other-caller` }];
     assert.throws(() => createSupervisorPolicy(context), /private Bot storage/);
   }
+});
+
+test("project tasks reject the model vault and its workspace or mount aliases", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "pinory-model-vault-alias-"));
+  const modelVault = join(hostStateDir, "model-connections");
+  const alias = join(temporary, "vault");
+  mkdirSync(modelVault, { recursive: true });
+  try {
+    symlinkSync(modelVault, alias, "junction");
+    for (const projectDir of [agentDir, modelVault, alias])
+      assert.throws(() => createSupervisorPolicy({ ...base(), projectDir }), /cannot be a workspace/);
+    for (const source of [modelVault, alias])
+      assert.throws(() => createSupervisorPolicy({ ...base(), readOnlyMounts: [{ source, target: "/workspace/alias" }] }), /host-private state/);
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
 
 test("extension policies hide project and global state while preserving the extension's allocated data mount", () => {

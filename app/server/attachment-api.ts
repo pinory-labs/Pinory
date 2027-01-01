@@ -1,13 +1,17 @@
 import { streamProjectFile, UploadLimitError, projectUploadFolder } from '../core/project-file-upload.ts';
 import { projectStorageFailure } from '../core/project-storage-policy.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createReadStream, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, relative } from "node:path";
-import { enforceExecutionAsync } from "../core/execution-policy.ts";
+import { constants, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { open, type FileHandle } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { authorizeExecutionAsync, type ExecutionRequest } from "../core/execution-policy.ts";
 import { agentDir } from "../core/paths.ts";
 import { extensionInstallations } from "../core/extension-installations.ts";
 import { isPackageCodePath } from "../core/extension-code.ts";
-import { HttpError, contentType, readJsonBody, readString, sendJson } from "./http.ts";
+import { HttpError, contentType, readJsonBody, readString, sendJson, svgImageResponseHeaders } from "./http.ts";
+import { svgImageMimeType, svgImagePreviewMaxBytes } from "../../resources/extension-runtime/browser-image-formats.ts";
 import { createFileHandoff, releaseFileHandoff } from "../core/apps/file-handoffs.ts";
 import { serverFilePath, fileReference, ServerFilePathError } from "../../resources/extension-runtime/server-files.ts";
 import { discoverApps } from "../core/apps/registry.ts";
@@ -19,6 +23,10 @@ import type { ExecutionMode } from "../shared/execution-mode.ts";
 import { readByteRange } from "./file-range.ts";
 import { workspaceAccess } from "../core/workspace-access.ts";
 import { parseSharedFileReference } from "../../resources/extension-runtime/file-references.mjs";
+import { fileTransferPermission } from "../core/security/file-transfer-permission.ts";
+import { verifiedFileChunks } from "../core/security/verified-file-chunks.ts";
+import { AnchoredDirectory } from "../core/security/anchored-files.ts";
+import { assertProjectRunnable, currentProjectExecutionGeneration } from "../core/project-execution-gate.ts";
 
 /** Chat attachment transport remains usable when every App is uninstalled. */
 export async function handleAttachmentApi(options: {
@@ -51,7 +59,7 @@ export async function handleAttachmentApi(options: {
     const path = link?.path ?? String(body?.path ?? url.searchParams.get("path") ?? "");
     assertFileScope(project.executionMode, link?.scope ?? url.searchParams.get("scope"), path);
     const shared = isSharedAttachment(path);
-    const actual = await readAttachmentPath(project.path, root, path, "file.inspect");
+    const { file: actual } = await readAttachmentPath(project.path, root, path, "file.inspect");
     const stats = statSync(actual);
     if (!stats.isFile() && !stats.isDirectory()) throw new HttpError(400, "这个路径不是普通文件或文件夹");
     const name = basename(actual), mimeType = contentType(actual).split(";")[0]!;
@@ -74,27 +82,16 @@ export async function handleAttachmentApi(options: {
     const root = realpathSync(project.path);
     const path = url.searchParams.get("path") ?? "";
     assertFileScope(project.executionMode, url.searchParams.get("scope"), path);
-    const file = await readAttachmentPath(project.path, root, path, "attachment.download");
-    const stats = statSync(file);
-    if (!stats.isFile()) throw new HttpError(400, "请选择普通文件");
+    const { file, verify } = await readAttachmentPath(project.path, root, path, "attachment.download");
     if (url.searchParams.get("variant") === "chat" && !isSharedAttachment(path)) {
+      const stats = statSync(file);
+      if (!stats.isFile()) throw new HttpError(400, "请选择普通文件");
       await sendChatImagePreview(request, response, root, fileReference(root, file), stats);
       return true;
     }
     const disposition = url.searchParams.get("inline") === "1" ? "inline" : "attachment";
-    const size = stats.size;
-    const range = request.method === "GET" && !request.headers["if-range"] ? readByteRange(request.headers.range, size) : undefined;
-    if (range === false) {
-      response.writeHead(416, { "Content-Range": "bytes */" + size, "Accept-Ranges": "bytes", "Content-Length": 0 });
-      response.end(); return true;
-    }
-    const stream = request.method === "HEAD" ? undefined : createReadStream(file, range || undefined);
-    response.writeHead(range ? 206 : 200, { "Content-Type": contentType(file), "Content-Length": range ? range.end - range.start + 1 : size,
-      "Accept-Ranges": "bytes", ...(range ? { "Content-Range": "bytes " + range.start + "-" + range.end + "/" + size } : {}),
-      "Content-Disposition": `${disposition}; filename*=UTF-8''${encodeURIComponent(basename(file))}`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-    if (!stream) { response.end(); return true; }
-    response.on("close", () => stream.destroy());
-    stream.on("error", error => response.destroy(error)); stream.pipe(response); return true;
+    await sendAttachmentDownload(request, response, file, disposition, verify);
+    return true;
   }
   if (operation === "upload" && request.method === "POST") {
     if (!url.searchParams.has('name')) throw new HttpError(400,'Upload requires a raw body and name query');
@@ -103,7 +100,11 @@ export async function handleAttachmentApi(options: {
     const root = realpathSync(project.path);
     const segments = [projectUploadFolder];
     const directory = join(root, ...segments);
-    await enforceExecutionAsync({ projectDir: project.path, source: "system", capability: "file-write", operation: "attachment.upload", resourceKind: "path", resource: directory });
+    const verify = await verifyAttachmentPermission({
+      projectDir: project.path, source: "system", capability: "file-write",
+      operation: "attachment.upload", resourceKind: "path", resource: directory
+    });
+    verify();
     let current = root;
     for (const segment of segments) {
       current = join(current, segment);
@@ -118,9 +119,15 @@ export async function handleAttachmentApi(options: {
     const controller = new AbortController();
     const disconnected = () => { if (!response.writableFinished) controller.abort(); };
     response.once('close', disconnected);
+    let lastCheck = performance.now();
+    const validate = () => {
+      verify();
+      if (realpathSync(root) !== root || lstatSync(directory).isSymbolicLink()) throw new HttpError(403, "Attachment directory changed");
+    };
     try { await streamProjectFile(project.path, file, request, {
       signal: controller.signal, contentLength: request.headers['content-length'] === undefined ? undefined : Number(request.headers['content-length']),
-      validate: () => { for (let current = directory; current !== root;) { if (lstatSync(current).isSymbolicLink()) throw new HttpError(403,'Attachment directory changed'); current = join(current,'..'); } }
+      checkpoint: () => { if (performance.now() - lastCheck >= 1_000) { validate(); lastCheck = performance.now(); } },
+      validate
     }); } catch(error) {
       if(error instanceof UploadLimitError) throw new HttpError(413,error.message);
       const storage = projectStorageFailure(error);
@@ -165,9 +172,81 @@ async function readAttachmentPath(projectDir: string, root: string, path: string
   };
   const actual = resolvePath();
   assertAttachmentPathVisible(root, actual);
-  await enforceExecutionAsync({ projectDir, source: "system", capability: "file-read", operation, resourceKind: "path", resource: actual });
-  if (shared && resolvePath() !== actual) throw new HttpError(404, "File location changed");
-  return actual;
+  const checkPermission = await verifyAttachmentPermission({
+    projectDir, source: "system", capability: "file-read", operation, resourceKind: "path", resource: actual
+  });
+  const verify = () => {
+    if (resolvePath() !== actual) throw new HttpError(404, "File location changed");
+    checkPermission();
+  };
+  verify();
+  return { file: actual, verify };
+}
+
+async function verifyAttachmentPermission(request: ExecutionRequest): Promise<() => void> {
+  const generation = currentProjectExecutionGeneration(request.projectDir);
+  const allowed = fileTransferPermission(request, await authorizeExecutionAsync(request));
+  return () => {
+    assertProjectRunnable(request.projectDir);
+    if (generation !== currentProjectExecutionGeneration(request.projectDir) || !allowed())
+      throw new HttpError(403, "File access changed");
+  };
+}
+
+async function sendAttachmentDownload(request: IncomingMessage, response: ServerResponse, path: string,
+  disposition: "inline" | "attachment", verify: () => void) {
+  const controller = new AbortController();
+  const abort = () => { if (!response.writableFinished) controller.abort(); };
+  response.once("close", abort);
+  if (response.destroyed) abort();
+  let directory: AnchoredDirectory | undefined;
+  let opened: FileHandle | undefined;
+  try {
+    if (process.platform === "linux") directory = await AnchoredDirectory.open(dirname(path), controller.signal, "download");
+    const name = basename(path);
+    const entry = () => directory ? directory.stat(name) : lstatSync(path, { bigint: true });
+    const before = entry();
+    if (!before?.isFile() || before.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new HttpError(400, "请选择普通文件");
+    const handle = opened = await (directory ? directory.openFile(name) : open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)));
+    const check = async () => {
+      const actual = await handle.stat({ bigint: true });
+      controller.signal.throwIfAborted();
+      verify();
+      directory?.assertCurrent();
+      for (const current of [actual, entry()]) {
+        if (!current?.isFile() || current.dev !== before.dev || current.ino !== before.ino || current.size !== before.size
+          || current.mtimeNs !== before.mtimeNs || current.ctimeNs !== before.ctimeNs)
+          throw new HttpError(409, "File changed during download");
+      }
+    };
+    await check();
+    const size = Number(before.size), mimeType = contentType(path);
+    if (disposition === "inline" && mimeType === svgImageMimeType && size > svgImagePreviewMaxBytes)
+      throw new HttpError(413, "SVG 超过预览大小，请下载后查看。");
+    const range = request.method === "GET" && !request.headers["if-range"] ? readByteRange(request.headers.range, size) : undefined;
+    if (range === false) {
+      response.writeHead(416, { "Content-Range": "bytes */" + size, "Accept-Ranges": "bytes", "Content-Length": 0 });
+      response.end(); return;
+    }
+    const length = range ? range.end - range.start + 1 : size;
+    response.writeHead(range ? 206 : 200, { "Content-Type": mimeType, "Content-Length": length,
+      "Accept-Ranges": "bytes", ...(range ? { "Content-Range": `bytes ${range.start}-${range.end}/${size}` } : {}),
+      "Content-Disposition": `${disposition}; filename*=UTF-8''${encodeURIComponent(basename(path))}`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+      ...(mimeType.startsWith("text/html") ? { "Content-Security-Policy": "sandbox; default-src 'none'" } : {}),
+      ...svgImageResponseHeaders(mimeType) });
+    if (request.method === "HEAD" || length === 0) { response.end(); return; }
+    const offset = range ? range.start : 0;
+    const chunks = verifiedFileChunks(handle, offset, offset + length, controller.signal, check,
+      () => new HttpError(409, "File changed during download"));
+    await pipeline(Readable.from(chunks, { objectMode: false }), response, { signal: controller.signal });
+  } catch (error) {
+    if (response.headersSent || response.destroyed) { response.destroy(); return; }
+    throw error;
+  } finally {
+    response.off("close", abort);
+    try { await opened?.close(); }
+    finally { await directory?.close(); }
+  }
 }
 
 function assertAttachmentPathVisible(projectDir: string, target: string): void {

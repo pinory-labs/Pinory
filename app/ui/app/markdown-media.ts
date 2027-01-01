@@ -1,6 +1,12 @@
 import type { ChatMessageBlock } from "./types";
-
+import { browserImageMimeTypes } from "../../../resources/extension-runtime/browser-image-formats.ts";
 import { chatMarkdownImages } from "./chat-markdown.ts";
+
+export const imageMimeTypesByExtension: Readonly<Record<string, string>> = {
+  ...browserImageMimeTypes,
+  heic: "image/heic", heif: "image/heif", tif: "image/tiff", tiff: "image/tiff"
+};
+const imageMediaPath = new RegExp(`\\.(?:${Object.keys(imageMimeTypesByExtension).join("|")})(?:[?#].*)?$`, "i");
 
 export function splitMarkdownMediaBlocks(text: string): ChatMessageBlock[] {
   if (!text.includes("![")) return [{ type: "text", text }];
@@ -56,7 +62,7 @@ export function isVideoMediaPath(value: string): boolean {
 }
 
 export function isImageMediaPath(value: string): boolean {
-  return /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif|avif)(?:[?#].*)?$/i.test(value.trim());
+  return imageMediaPath.test(value.trim());
 }
 
 function imageBlock(url: string): ChatMessageBlock {

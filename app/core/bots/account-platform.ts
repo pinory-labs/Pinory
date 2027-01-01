@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { hostConnection } from "../platform/hosts.ts";
 import { serviceAccounts } from "../platform/index.ts";
-import { readServiceJson } from "../platform/http.ts";
+import { readServiceJson, retryServiceRead } from "../platform/http.ts";
+import { waitFor } from "../security/abortable-wait.ts";
 import { trustedEndpoint } from "../platform/addresses.ts";
 import { currentRequestIdentity } from "../request-identity.ts";
 import { controlPlane } from "../control-plane/index.ts";
@@ -107,12 +108,14 @@ export class BotAccountPlatform {
       origin + "/api/v1" + path.replace("{host}", hostId ?? ""),
       origin,
     );
+    signal.throwIfAborted();
+    const token = await waitFor(serviceAccounts().token(accountId), signal);
     return fetch(endpoint, {
       method,
       redirect: "error",
       signal,
       headers: {
-        authorization: `Bearer ${await serviceAccounts().token(accountId)}`,
+        authorization: `Bearer ${token}`,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -124,16 +127,15 @@ export class BotAccountPlatform {
     body?: unknown,
     identity = this.resolveAccount(),
     signal?: AbortSignal,
+    retryRead = false,
   ) {
     const timeout = AbortSignal.timeout(10_000);
-    const response = await this.userRequest(
-      path,
-      method,
-      body,
-      identity,
-      signal ? AbortSignal.any([signal, timeout]) : timeout,
-    );
-    const data = await readServiceJson(response);
+    const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const read = async () => {
+      const response = await this.userRequest(path, method, body, identity, deadline);
+      return { response, data: await readServiceJson(response) };
+    };
+    const { response, data } = retryRead ? await retryServiceRead(method, read, deadline) : await read();
     if (!response.ok)
       throw new Error(data.error?.message ?? "账号系统暂不可用");
     return data;
@@ -203,16 +205,17 @@ export class BotAccountPlatform {
   private async entries(
     identity: ReturnType<BotAccountPlatform["resolveAccount"]>,
     product?: string,
+    signal?: AbortSignal,
   ) {
     const path = product ? `/account/bots?${new URLSearchParams({ product })}` : "/account/bots";
     return z
       .object({ items: z.array(availableBot).max(200) })
-      .parse(await this.asUser(path, "GET", undefined, identity))
+      .parse(await this.asUser(path, "GET", undefined, identity, signal, true))
       .items;
   }
-  async directory(product?: string) {
+  async directory(product?: string, signal?: AbortSignal) {
     const identity = this.resolveAccount(),
-      entries = await this.entries(identity, product);
+      entries = await this.entries(identity, product, signal);
     const profiles = this.aliases.profiles(identity.issuer, identity.subject);
     return entries.map((item) => displayBot(item, profiles.get(item.id)));
   }
@@ -432,7 +435,7 @@ export class BotAccountPlatform {
       signal,
     );
   }
-  taskCatalog(scope: string, method = "GET", body?: Record<string, unknown>) {
+  async taskCatalog(scope: string, method = "GET", body?: Record<string, unknown>, signal?: AbortSignal) {
     const identity = this.resolveAccount();
     return this.asUser(
       `/account/bot-tasks/${scope}`,
@@ -444,6 +447,8 @@ export class BotAccountPlatform {
           : {}),
       },
       identity,
+      signal,
+      true,
     );
   }
   pushAddress(product: string, conversation: string, label?: string) {

@@ -1,7 +1,7 @@
 import { flushSecurityAuditLogs } from "./security/audit.ts";
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -275,4 +275,180 @@ test("native Pi completes four maintenance tool rounds with an unchanged system/
   assert.equal(results.length, 4);
   assert.equal(faux.state.callCount, 8, "maintenance itself adds no model calls");
   assert.equal(new Set(prefixes).size, 1, "installed paths and operation state must not rewrite the cached prefix");
+});
+
+async function waitForUninstall(projectDir: string, operation: Promise<unknown>) {
+  const queue = getSecurityRuntime(projectDir).approvals;
+  const deadline = Date.now() + 3000;
+  return Promise.race([operation.then(() => { throw new Error("Uninstall completed without approval"); }), (async () => {
+    for (let pending; ; ) {
+      pending = queue.list().find(item => item.request.capability === "resource.uninstall");
+      if (pending) return pending;
+      assert.ok(Date.now() < deadline, "No uninstall approval appeared");
+      await new Promise<void>(resolve => setTimeout(resolve, 10));
+    }
+  })()]);
+}
+
+function installUninstallFixture(f: ReturnType<typeof fixture>, id = "editable") {
+  const target = join(dirname(f.target), id);
+  const data = join(f.projectDir, ".pi", "data", `${f.kind}.${id}`);
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, f.kind === "skill" ? "SKILL.md" : `${f.kind}.json`), f.kind === "skill"
+    ? `---\nname: ${id}\ndescription: Example\n---\n` : JSON.stringify({ id, name: id }));
+  mkdirSync(data, { recursive: true });
+  writeFileSync(join(data, "state.db"), "keep until user authorizes deletion");
+  return { target, data, args: { action: "uninstall", kind: f.kind, installedPath: target } as const };
+}
+
+test("routine mode requires uninstall approval even after file-write permission; once does not survive a second uninstall", async t => {
+  const f = fixture(t, "skill"), a = installUninstallFixture(f), b = installUninstallFixture(f, "other");
+  writeSourcePermission(f.projectDir, { kind: "agent", id: "project-agent" }, "files-write", "allow");
+  const { approvals, broker } = getSecurityRuntime(f.projectDir);
+  broker.addGrant({ effect: "allow", capability: "*", scope: "project", projectId: f.projectDir, principalId: "*" });
+  const first = f.run(a.args);
+  const pending = await waitForUninstall(f.projectDir, first);
+  assert.equal(pending.onceOnly, undefined, "the UI offers remembered scopes");
+  assert.equal(pending.request.principal.sessionId, "updater");
+  assert.match(pending.request.operation, /project\.keep-data$/);
+  assert.ok(existsSync(a.target));
+  assert.deepEqual(f.events, []);
+  assert.equal(approvals.approve(pending.id, "once").effect, "allow");
+  assert.equal((await first).status, "uninstalled");
+  assert.equal(existsSync(a.target), false);
+  assert.ok(existsSync(a.data));
+  const second = f.run(b.args);
+  const next = await waitForUninstall(f.projectDir, second);
+  const denied = assert.rejects(second, /用户拒绝/);
+  approvals.deny(next.id);
+  await denied;
+  assert.ok(existsSync(b.target)); assert.ok(existsSync(b.data));
+});
+
+test("project grants reuse the same uninstall mode, require a separate data grant, and can be revoked", async t => {
+  const f = fixture(t, "app"), a = installUninstallFixture(f), b = installUninstallFixture(f, "other");
+  const other = fixture(t, "app"), sibling = installUninstallFixture(other, "other");
+  const { approvals, broker } = getSecurityRuntime(f.projectDir);
+  const first = f.run(a.args);
+  approvals.approve((await waitForUninstall(f.projectDir, first)).id, "project");
+  await first;
+  assert.ok(existsSync(a.data));
+  const inOtherProject = other.run(sibling.args);
+  const foreign = await waitForUninstall(other.projectDir, inOtherProject);
+  const foreignDenied = assert.rejects(inOtherProject, /用户拒绝/);
+  getSecurityRuntime(other.projectDir).approvals.deny(foreign.id);
+  await foreignDenied;
+  assert.equal((await manageAgentResource({ projectDir: f.projectDir, sessionId: "another" }, b.args) as { status: string }).status, "uninstalled");
+  assert.ok(existsSync(b.data));
+  installUninstallFixture(f);
+  const removeData = f.run({ ...a.args, deleteData: true });
+  const deletion = await waitForUninstall(f.projectDir, removeData);
+  assert.match(deletion.request.operation, /project\.delete-data$/);
+  assert.ok(deletion.request.summary?.includes(a.data));
+  assert.ok(existsSync(a.data));
+  approvals.approve(deletion.id, "project");
+  assert.deepEqual((await removeData).deletedDataPaths, [a.data]);
+  assert.equal(existsSync(a.data), false);
+  const deleteGrant = broker.listGrants().find(grant => grant.operation === deletion.request.operation)!;
+  assert.ok(broker.revokeGrant(deleteGrant.id));
+  installUninstallFixture(f, "other");
+  const revoked = f.run({ ...b.args, deleteData: true });
+  const needsApproval = await waitForUninstall(f.projectDir, revoked);
+  const rejected = assert.rejects(revoked, /用户拒绝/);
+  approvals.deny(needsApproval.id);
+  await rejected;
+  assert.ok(existsSync(b.target)); assert.ok(existsSync(b.data));
+});
+
+test("uninstall remembers a task only in its context and rejects out-of-scope or delegated callers", async t => {
+  const f = fixture(t), a = installUninstallFixture(f), b = installUninstallFixture(f, "other");
+  const { approvals } = getSecurityRuntime(f.projectDir);
+  await assert.rejects(withSecurityContext({ projectDir: f.projectDir, chain: [{ kind: "plugin", id: "caller" }] }, () => f.run(a.args)), /仅供项目 Agent/);
+  await assert.rejects(withSecurityContext({ projectDir: f.projectDir, constraints: { readOnly: true } }, () => f.run(a.args)), /不允许修改/);
+  await assert.rejects(f.run({ ...a.args, scope: "global" }), /项目外访问/);
+  await assert.rejects(f.run({ ...a.args, installedPath: f.sourcePath }), /Only installed/);
+  assert.equal(approvals.list().length, 0);
+  const inTask = (args: AgentResourceOperation) => withSecurityContext({ projectDir: f.projectDir, taskId: "task-uninstall" }, () => f.run(args));
+  const first = inTask(a.args);
+  const pending = await waitForUninstall(f.projectDir, first);
+  assert.equal(pending.request.principal.taskId, "task-uninstall");
+  approvals.approve(pending.id, "task");
+  await first;
+  const outsideTask = f.run(b.args);
+  const needsApproval = await waitForUninstall(f.projectDir, outsideTask);
+  const denied = assert.rejects(outsideTask, /用户拒绝/);
+  approvals.deny(needsApproval.id);
+  await denied;
+  assert.equal((await inTask(b.args)).status, "uninstalled");
+});
+
+test("uninstall keeps shared data and rejects changes to selected data during approval", async t => {
+  const f = fixture(t), a = installUninstallFixture(f), b = installUninstallFixture(f, "other");
+  const global = join(agentDir, "extensions", "editable");
+  mkdirSync(global, { recursive: true });
+  writeFileSync(join(global, "plugin.json"), '{"id":"editable"}');
+  t.after(() => rmSync(global, { recursive: true, force: true }));
+  const { approvals } = getSecurityRuntime(f.projectDir);
+  const shared = f.run({ ...a.args, deleteData: true });
+  approvals.approve((await waitForUninstall(f.projectDir, shared)).id, "once");
+  assert.deepEqual((await shared).deletedDataPaths, []);
+  assert.ok(existsSync(global)); assert.ok(existsSync(a.data)); assert.equal(existsSync(a.target), false);
+  const pending = f.run({ ...b.args, deleteData: true });
+  const approval = await waitForUninstall(f.projectDir, pending);
+  const changed = assert.rejects(pending, /已变更/);
+  renameSync(b.data, `${b.data}.original`);
+  mkdirSync(b.data);
+  writeFileSync(join(b.data, "new.db"), "new data");
+  approvals.approve(approval.id, "once");
+  await changed;
+  assert.ok(existsSync(b.target)); assert.ok(existsSync(join(b.data, "new.db")));
+});
+
+test("session grants do not cross into another session or into global uninstall", async t => {
+  const f = fixture(t), a = installUninstallFixture(f), b = installUninstallFixture(f, "other");
+  const global = join(agentDir, "extensions", "global-uninstall-fixture");
+  mkdirSync(global, { recursive: true });
+  writeFileSync(join(global, "plugin.json"), '{"id":"global-uninstall-fixture"}');
+  t.after(() => rmSync(global, { recursive: true, force: true }));
+  writeProjectRuntimeSettings(f.projectDir, { executionMode: "host-unrestricted" });
+  const { approvals } = getSecurityRuntime(f.projectDir);
+  const first = f.run(a.args);
+  approvals.approve((await waitForUninstall(f.projectDir, first)).id, "session");
+  await first;
+  const other = manageAgentResource({ projectDir: f.projectDir, sessionId: "another" }, b.args);
+  const otherPending = await waitForUninstall(f.projectDir, other);
+  const otherDenied = assert.rejects(other, /用户拒绝/);
+  approvals.deny(otherPending.id);
+  await otherDenied;
+  assert.equal((await f.run(b.args)).status, "uninstalled");
+  const globalRemoval = f.run({ ...a.args, installedPath: global, scope: "global" });
+  const globalPending = await waitForUninstall(f.projectDir, globalRemoval);
+  assert.match(globalPending.request.operation, /global\.keep-data$/);
+  assert.ok(existsSync(global));
+  approvals.approve(globalPending.id, "once");
+  assert.equal((await globalRemoval).status, "uninstalled");
+  assert.equal(existsSync(global), false);
+});
+
+test("authorization revoked during uninstall restores the package and data", async t => {
+  const f = fixture(t), a = installUninstallFixture(f);
+  const { broker, approvals } = getSecurityRuntime(f.projectDir);
+  setExtensionLifecycleCoordinator({ async stop() {}, async refresh() {
+    const grant = broker.listGrants().find(item => item.capability === "resource.uninstall")!;
+    assert.ok(broker.revokeGrant(grant.id));
+  }, async restore() {} });
+  const removal = f.run({ ...a.args, deleteData: true });
+  const ref = await waitForUninstall(f.projectDir, removal);
+  const rejected = assert.rejects(removal, /授权已失效/);
+  approvals.approve(ref.id, "project");
+  await rejected;
+  assert.ok(existsSync(a.target)); assert.ok(existsSync(join(a.data, "state.db")));
+});
+
+test("off mode leaves an unapproved uninstall untouched", async t => {
+  const f = fixture(t), a = installUninstallFixture(f);
+  writeProjectRuntimeSettings(f.projectDir, { approvalMode: "off" });
+  await assert.rejects(f.run(a.args), /没有匹配的已保存授权/);
+  assert.ok(existsSync(a.target)); assert.ok(existsSync(a.data));
+  assert.equal(getSecurityRuntime(f.projectDir).approvals.list().length, 0);
 });

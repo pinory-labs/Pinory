@@ -7,8 +7,8 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { provisionProjects } from "../../tests/fixtures/control-plane.ts";
 import { saveVerificationLanguage } from "../../tests/verification/control-plane.mjs";
-import { resizeVerificationWindow, verificationBrowserExecutable, verificationTemp } from "../../tests/verification/context.mjs";
-import { hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
+import { resizeVerificationWindow, verificationBrowserExecutable, verificationBrowserLaunchOptions, verificationTemp } from "../../tests/verification/context.mjs";
+import { hostUiBuildOptions, hostUiPlugins } from "../../scripts/host-ui-plugins.mjs";
 import { openControlPlane } from "../core/control-plane/index.ts";
 import { BotRepository } from "../core/bots/repository.ts";
 import { defaultRunnerConfig } from "../core/security/runner-config.ts";
@@ -144,23 +144,38 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
 
   const browserExecutable = verificationBrowserExecutable();
   if (!browserExecutable) { t.diagnostic("Browser unavailable: API checks completed; browser checks not run"); return; }
-  const { createServer } = await import("vite");
-  const web = await createServer({ configFile: false, root: resolve("."), cacheDir: join(root, "vite-cache"), plugins: hostUiPlugins(), server: { host: "127.0.0.1", port: 0, cors: false, strictPort: true, proxy: { "/api": { target: origin, ws: true } }, watch: { ignored: ["**/userdata/**"] } } });
-  await web.listen(); closeUi = async () => { await web.close(); };
+  const { build, preview } = await import("vite");
+  const buildConfig = { configFile: false as const, root: resolve("."), cacheDir: join(root, "vite-cache"),
+    plugins: hostUiPlugins(), logLevel: "warn" as const,
+    build: { ...hostUiBuildOptions(resolve(".")), outDir: join(root, "dist"), emptyOutDir: true } };
+  await build(buildConfig);
+  const web = await preview({ ...buildConfig,
+    preview: { host: "127.0.0.1", port: 0, cors: false, strictPort: true, proxy: { "/api": { target: origin, ws: true } } } });
+  closeUi = async () => { await web.close(); };
   const webOrigin = `http://127.0.0.1:${(web.httpServer!.address() as { port: number }).port}`;
   const { chromium } = await import("playwright");
-  const browser = await chromium.launch({ executablePath: browserExecutable, headless: true });
+  const desktopViewport = { width: 1366, height: 900 };
+  const browser = await chromium.launch(verificationBrowserLaunchOptions(desktopViewport));
   closeUi = async () => { await browser.close(); await web.close(); };
-  const context = await browser.newContext({ locale: "zh-CN", hasTouch: true, viewport: { width: 1366, height: 900 } });
+  const context = await browser.newContext({ locale: "zh-CN", hasTouch: true, viewport: desktopViewport });
   await context.addCookies([{ name: cookie.slice(0, cookie.indexOf("=")), value: cookie.slice(cookie.indexOf("=") + 1), url: webOrigin, httpOnly: true, sameSite: "Lax" }]);
   const page = await context.newPage(), errors: string[] = [];
+  page.setDefaultTimeout(15_000);
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(webOrigin, { waitUntil: "commit", timeout: 120_000 }); await page.getByRole("button", { name: "Agent 菜单", exact: true }).waitFor({ timeout: 90_000 });
-  await page.getByRole("button", { name: "Agent 菜单", exact: true }).click();
-  assert.equal(await page.locator(".agent-project-link").count(), 0, "Agent menu no longer nests project navigation");
-  const retainedBot = page.getByRole("button", { name: "核对助手 自用 Bot", exact: true });
+  // The theme owns the sidebar; its menu slot places host-owned controls over it.
+  const theme = page.frameLocator("iframe.workspace-frontend").frameLocator('iframe[title="Pinory"]');
+  const sidebar = theme.locator(".theme-directory .sidebar");
+  const directoryMenu = page.locator('[data-surface="directory-menu"][data-placed]');
+  const agentMenu = sidebar.getByRole("button", { name: "Agent 菜单", exact: true });
+  const projectMenu = sidebar.getByRole("button", { name: "项目菜单", exact: true });
+  await page.goto(webOrigin, { waitUntil: "commit", timeout: 120_000 });
+  await agentMenu.waitFor({ timeout: 90_000 });
+  await agentMenu.click();
+  await directoryMenu.waitFor();
+  assert.equal(await directoryMenu.locator(".agent-project-link").count(), 0, "Agent menu no longer nests project navigation");
+  const retainedBot = directoryMenu.getByRole("button", { name: "核对助手 自用 Bot", exact: true });
   await retainedBot.waitFor();
-  assert.equal(await page.getByRole("button", { name: "创建 Bot", exact: true }).count(), 0);
+  assert.equal(await directoryMenu.getByRole("button", { name: "创建 Bot", exact: true }).count(), 0);
   await retainedBot.click();
   const selfBot = page.getByRole("region", { name: "核对助手" });
   await selfBot.getByText("自用 Bot", { exact: true }).waitFor();
@@ -200,9 +215,9 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   await page.getByRole("button", { name: "关闭设置", exact: true }).click();
   await selfBot.getByRole("button", { name: "返回 Agent", exact: true }).click();
   await selfBot.waitFor({ state: "detached" });
-  const circle = page.getByRole("button", { name: "切换到 自用 Bot 核对助手", exact: true });
+  const circle = sidebar.getByRole("button", { name: "切换到 自用 Bot 核对助手", exact: true });
   const botTouch = await context.newCDPSession(page);
-  const agentBox = await page.locator(".agent-circle.selected").boundingBox();
+  const agentBox = await sidebar.locator(".agent-circle.selected").boundingBox();
   assert.ok(agentBox);
   const cardX = agentBox.x + agentBox.width - 10, cardY = agentBox.y + 20;
   await botTouch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: cardX, y: cardY }] });
@@ -210,31 +225,38 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   await botTouch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: cardX - 78, y: cardY }] });
   await circle.getByText("检查业务结果", { exact: true }).waitFor();
   await botTouch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await botTouch.detach();
   assert.equal(await circle.getAttribute("aria-pressed"), "false", "Swipe previews without opening the Bot");
   await circle.tap();
   await selfBot.waitFor();
-  assert.equal(await circle.getAttribute("aria-pressed"), "true");
-  await page.getByRole("button", { name: "Agent 菜单", exact: true }).click();
-  const entry = page.getByRole("button", { name: "核对助手 自用 Bot", exact: true });
+  await circle.and(sidebar.locator('[aria-pressed="true"]')).waitFor();
+  await agentMenu.click();
+  const entry = directoryMenu.getByRole("button", { name: "核对助手 自用 Bot", exact: true });
   await entry.getByText("检查业务结果", { exact: true }).waitFor();
   await entry.locator("..").getByRole("button", { name: "改名 核对助手", exact: true }).click();
-  await page.getByLabel("名称", { exact: true }).fill("我的核对 Bot");
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await directoryMenu.getByLabel("名称", { exact: true }).fill("我的核对 Bot");
+  await directoryMenu.getByRole("button", { name: "保存", exact: true }).click();
   const renamed = page.getByRole("region", { name: "我的核对 Bot", exact: true });
   await renamed.waitFor();
-  await page.getByRole("button", { name: "切换到 自用 Bot 我的核对 Bot", exact: true }).waitFor();
+  await sidebar.getByRole("button", { name: "切换到 自用 Bot 我的核对 Bot", exact: true }).waitFor();
   assert.equal((await call(item)).value.agent.name, "核对助手");
-  await page.getByRole("button", { name: "核对助手 检查业务结果", exact: true }).click();
+  await directoryMenu.getByRole("button", { name: "核对助手 检查业务结果", exact: true }).click();
   await renamed.waitFor({ state: "detached" });
-  if (!(await page.getByRole("button", { name: "新建 Agent", exact: true }).isVisible())) {
-    await page.getByRole("button", { name: "Agent 菜单", exact: true }).click();
+  if (await agentMenu.getAttribute("aria-expanded") === "false") {
+    await agentMenu.click();
   }
-  await page.getByRole("button", { name: "新建 Agent", exact: true }).click();
-  await page.getByLabel("名称", { exact: true }).fill("写作助手"); await page.getByLabel("职责", { exact: true }).fill("撰写和整理文稿");
-  await page.getByRole("button", { name: "创建", exact: true }).click();
-  await page.locator(".agent-circle.selected strong").filter({ hasText: "写作助手" }).waitFor();
-  await page.getByRole("button", { name: "设置", exact: true }).click();
-  await page.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: "Agent", exact: true }).click();
+  await directoryMenu.getByRole("button", { name: "新建 Agent", exact: true }).click();
+  await directoryMenu.getByLabel("名称", { exact: true }).fill("写作助手");
+  await directoryMenu.getByLabel("职责", { exact: true }).fill("撰写和整理文稿");
+  await directoryMenu.getByRole("button", { name: "创建", exact: true }).click();
+  await sidebar.locator(".agent-circle.selected strong").filter({ hasText: "写作助手" }).waitFor();
+  const settingsNav = sidebar.locator(".settings-nav");
+  const openSidebarSettings = async (name: string) => {
+    // External headless Chromium may clip pointer input near the iframe's footer.
+    if (await settingsNav.getAttribute("open") === null) await settingsNav.locator("summary").press("Enter");
+    await settingsNav.getByRole("button", { name, exact: true }).press("Enter");
+  };
+  await openSidebarSettings("Agent");
   await page.getByRole("region", { name: "Agent 设置" }).waitFor();
   const writer = (await call(base)).value.agents.find((agent: any) => agent.name === "写作助手");
   assert.ok(writer);
@@ -260,18 +282,16 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   assert.equal(saved.instructions, "简练清楚，先检查文件再动笔。"); assert.equal(saved.extensions.mode, "select");
   // Exercise the production navigation, not a separate mockup component.
   const navigationShots = process.env.PINORY_SCREENSHOT_DIR;
-  const shot = async (name: string) => { if (navigationShots) await page.locator(".project-picker-section").screenshot({ path: join(navigationShots, name + ".png") }); };
+  const shot = async (name: string) => { if (navigationShots) await sidebar.locator(".project-picker-section").screenshot({ path: join(navigationShots, name + ".png") }); };
   const openMobileDirectory = async () => {
-    const button = page.frameLocator("iframe.workspace-frontend").frameLocator('iframe[title="Pinory"]')
-      .getByRole("button", { name: "项目与会话", exact: true });
+    const button = theme.getByRole("button", { name: "项目与会话", exact: true });
     if (await button.getAttribute("aria-expanded") === "false") await button.click();
-    await page.locator('.agent-navigation[data-mobile="true"]').waitFor();
+    await sidebar.locator('.agent-navigation[data-mobile="true"]').waitFor();
   };
   const reloadWorkspace = async () => {
     await page.reload({ waitUntil: "commit" });
     if (page.viewportSize()!.width < 800) await openMobileDirectory();
-    await page.locator(".agent-navigation").waitFor();
-    await page.locator(".agent-circle.selected").waitFor();
+    await sidebar.locator(".agent-circle.selected").waitFor();
   };
   await page.setViewportSize({ width: 1366, height: 900 });
   await page.getByRole("button", { name: "关闭设置", exact: true }).click();
@@ -280,31 +300,41 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   await composerModel.click();
   await page.getByRole("button", { name: "会话自选模型 验收供应商", exact: true }).click();
   await composerModel.getByText("会话自选模型", { exact: true }).waitFor();
-  const sidebar = page.locator(".sidebar");
-  if (!await sidebar.isVisible()) await page.getByRole("button", { name: "显示侧边栏", exact: true }).click();
+  if (!await sidebar.isVisible()) await page.getByRole("button", { name: "项目与会话", exact: true }).click();
   await sidebar.getByTitle("新会话", { exact: true }).click();
   await composerModel.getByText("验收文字模型", { exact: true }).waitFor();
   await shot("agent-navigation-desktop-fits");
   for (let index = 0; index < 7; index++) assert.equal((await call(base, "POST", { name: "资料助手" + index, description: "整理项目资料" })).status, 201);
   await reloadWorkspace();
-  assert.equal(await page.locator(".agent-circle-overflow").count(), 0);
+  assert.equal(await sidebar.locator(".agent-circle-overflow").count(), 0);
   await shot("agent-navigation-desktop-day");
-  const nav = page.locator(".agent-navigation");
+  const nav = sidebar.locator(".agent-navigation");
+  const rail = nav.locator(".agent-navigation-rail");
+  const selected = rail.locator(".agent-circle.selected");
+  const expanded = rail.locator(".agent-circle.expanded");
+  const waitForExpandedAgent = (index: string | number | null) =>
+    rail.locator(`.agent-circle.expanded[data-agent-index="${index}"]`).waitFor();
   const bounds = await nav.evaluate(nav => { const box = nav.getBoundingClientRect(); return { right:box.right, actions:[...nav.querySelectorAll(".agent-navigation-action")].map(button=>button.getBoundingClientRect().right) }; });
   assert.ok(bounds.actions.every(right=>right<=bounds.right+1));
-  assert.ok(await page.locator(".agent-circle:not(.expanded)").count()>0);
-  const selectedId=await page.locator(".agent-circle.selected").getAttribute("data-agent-index");
-  const hit=await page.locator(".agent-navigation-rail").evaluate(rail=>{const box=rail.getBoundingClientRect(); for(let x=box.left+1;x<box.right;x+=2){const button=document.elementFromPoint(x,box.y+23)?.closest<HTMLElement>(".agent-circle:not(.expanded)");if(button)return {x,y:box.y+23,index:button.dataset.agentIndex};}return null;});
-  assert.ok(hit); await page.mouse.move(hit.x,hit.y);
-  await page.waitForFunction(index=>document.querySelector(".agent-circle.expanded")?.getAttribute("data-agent-index")===index,hit.index);
-  await shot("agent-navigation-desktop-preview");
-  assert.equal(await page.locator(".agent-circle.selected").getAttribute("data-agent-index"),selectedId,"Hover previews without changing Agent");
-  await page.mouse.move(600,300);
-  await page.waitForFunction(() => {
-    const selected = document.querySelector(".agent-circle.expanded.selected");
-    return selected && getComputedStyle(selected).backgroundColor !== "rgba(0, 0, 0, 0)";
+  assert.ok(await rail.locator(".agent-circle:not(.expanded)").count()>0);
+  const selectedId = await selected.getAttribute("data-agent-index");
+  const hit = await rail.evaluate(element => {
+    const box = element.getBoundingClientRect(), y = box.top + 23;
+    for (let x = box.left + 1; x < box.right; x += 2) {
+      const button = document.elementFromPoint(x, y)?.closest<HTMLElement>(".agent-circle:not(.expanded)");
+      if (button?.dataset.agentIndex) return { x: x - box.left, y: y - box.top, index: button.dataset.agentIndex };
+    }
+    return null;
   });
-  const appearance = await page.locator(".agent-circle.selected").evaluate(selected => ({
+  const railBox = await rail.boundingBox();
+  assert.ok(hit && railBox);
+  await page.mouse.move(railBox.x + hit.x, railBox.y + hit.y);
+  await waitForExpandedAgent(hit.index);
+  await shot("agent-navigation-desktop-preview");
+  assert.equal(await selected.getAttribute("data-agent-index"), selectedId, "Hover previews without changing Agent");
+  await agentMenu.hover();
+  await waitForExpandedAgent(selectedId);
+  const appearance = await selected.evaluate(selected => ({
     fill: getComputedStyle(selected).backgroundColor,
     avatarFill: getComputedStyle(selected.querySelector(".agent-circle-avatar")!).backgroundColor,
     avatarRadius: getComputedStyle(selected.querySelector(".agent-circle-avatar")!).borderRadius,
@@ -312,71 +342,74 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   assert.notEqual(appearance.fill, "rgba(0, 0, 0, 0)", JSON.stringify(appearance));
   assert.notEqual(appearance.avatarFill, "rgba(0, 0, 0, 0)", JSON.stringify(appearance));
   assert.equal(appearance.avatarRadius, "50%");
-  await page.locator('.agent-circle.selected').click();
-  assert.equal(await page.locator('.agent-circle.selected strong').innerText(), "写作助手");
-  await page.getByRole("button", { name: "Agent 菜单", exact: true }).click();
-  await page.getByRole("button", { name: "改名 写作助手", exact: true }).click();
-  await page.getByLabel("名称", { exact: true }).fill("文稿助手");
-  await page.getByRole("button", { name: "保存", exact: true }).click();
-  await page.locator(".agent-circle.selected strong").filter({ hasText: "文稿助手" }).waitFor();
-  await page.getByRole("button", { name: "删除 资料助手6", exact: true }).click();
-  await page.getByRole("button", { name: "确认删除", exact: true }).click();
-  await page.getByRole("button", { name: "删除 资料助手6", exact: true }).waitFor({ state: "detached" });
-  await page.getByRole("button", { name: "项目菜单", exact: true }).click();
-  assert.equal(await page.locator(".agent-switcher-menu").count(), 0);
-  assert.equal(await page.getByRole("button", { name: "Agent 菜单", exact: true }).getAttribute("aria-expanded"), "false");
-  await page.getByRole("button", { name: "添加项目", exact: true }).click();
-  await page.getByPlaceholder("项目名称", { exact: true }).fill("导航临时项目");
-  await page.getByRole("button", { name: "添加", exact: true }).click();
-  await page.locator(".project-menu").waitFor({ state: "detached" });
+  await selected.click();
+  assert.equal(await selected.locator("strong").innerText(), "写作助手");
+  await agentMenu.click();
+  await directoryMenu.getByRole("button", { name: "改名 写作助手", exact: true }).click();
+  await directoryMenu.getByLabel("名称", { exact: true }).fill("文稿助手");
+  await directoryMenu.getByRole("button", { name: "保存", exact: true }).click();
+  await selected.locator("strong").filter({ hasText: "文稿助手" }).waitFor();
+  const removeAgent = directoryMenu.getByRole("button", { name: "删除 资料助手6", exact: true });
+  await removeAgent.click();
+  await directoryMenu.getByRole("button", { name: "确认删除", exact: true }).click();
+  await removeAgent.waitFor({ state: "detached" });
+  assert.equal((await call(base)).value.agents.some((agent: any) => agent.name === "资料助手6"), false);
+  await projectMenu.click();
+  await directoryMenu.locator(".project-menu").waitFor();
+  assert.equal(await directoryMenu.locator(".agent-switcher-menu").count(), 0);
+  assert.equal(await agentMenu.getAttribute("aria-expanded"), "false");
+  await directoryMenu.getByRole("button", { name: "添加项目", exact: true }).click();
+  await directoryMenu.getByPlaceholder("项目名称", { exact: true }).fill("导航临时项目");
+  await directoryMenu.getByRole("button", { name: "添加", exact: true }).click();
+  await directoryMenu.locator(".project-menu").waitFor({ state: "detached" });
   const createdProject = (await call("/api/bootstrap")).value.projects.find((entry: any) => entry.name === "导航临时项目");
   assert.ok(createdProject);
   createdPaths.add(createdProject.path);
   mkdirSync(join(createdProject.path, ".pi"), { recursive: true });
   writeFileSync(join(createdProject.path, ".pi/models.json"), projectModels);
   writeFileSync(join(createdProject.path, ".pi/settings.json"), JSON.stringify({ defaultProvider: "fixture", defaultModel: "another-model" }));
-  await page.getByRole("button", { name: "项目菜单", exact: true }).click();
-  await page.locator(".project-menu-item").filter({ hasText: "验收项目" }).click();
+  await projectMenu.click();
+  const projectItem = (name: string) => directoryMenu.locator(".project-menu-item").filter({ hasText: name });
+  await projectItem("验收项目").click();
   await composerModel.getByText("验收文字模型", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "项目菜单", exact: true }).click();
-  await page.locator(".project-menu-item").filter({ hasText: "导航临时项目" }).click();
+  await projectMenu.click();
+  await projectItem("导航临时项目").click();
   await composerModel.getByText("会话自选模型", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "项目菜单", exact: true }).click();
-  await page.locator(".project-menu-item").filter({ hasText: "验收项目" }).click();
+  await projectMenu.click();
+  await projectItem("验收项目").click();
   await composerModel.getByText("验收文字模型", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "项目菜单", exact: true }).click();
-  const projectRow = page.locator(".project-menu-row").filter({ hasText: "导航临时项目" });
+  await projectMenu.click();
+  const projectRow = directoryMenu.locator(".project-menu-row").filter({ hasText: "导航临时项目" });
   await projectRow.getByRole("button", { name: "改名", exact: true }).click();
-  await page.locator(".project-rename-input").fill("导航项目二");
-  await page.locator(".project-rename-input").press("Enter");
-  await page.locator(".project-menu-row").filter({ hasText: "导航项目二" }).getByRole("button", { name: "删除项目", exact: true }).click();
+  const projectRename = directoryMenu.locator(".project-rename-input");
+  await projectRename.fill("导航项目二");
+  await projectRename.press("Enter");
+  const renamedProjectRow = directoryMenu.locator(".project-menu-row").filter({ hasText: "导航项目二" });
+  await renamedProjectRow.getByRole("button", { name: "删除项目", exact: true }).click();
   const deletion = page.waitForResponse(response => new URL(response.url()).pathname === '/api/project-delete' && response.request().method() === 'POST').catch(async error => {
     t.diagnostic('Project deletion server output: ' + output.slice(-8_000));
     t.diagnostic('Page errors: ' + JSON.stringify(errors));
-    t.diagnostic('Current project menu: ' + await page.locator('.project-menu').innerText().catch(() => '(closed)'));
+    t.diagnostic('Current project menu: ' + await directoryMenu.locator('.project-menu').innerText({ timeout: 1000 }).catch(() => '(closed)'));
     throw error;
   });
-  await page.getByRole("button", { name: "保留数据", exact: true }).click();
+  await directoryMenu.getByRole("button", { name: "保留数据", exact: true }).click();
   const deleted = await deletion; assert.equal(deleted.status(), 200, await deleted.text());
-  await page.locator(".project-menu-row").filter({ hasText: "导航项目二" }).waitFor({ state: "detached" });
-  await page.getByRole("button", { name: "项目菜单", exact: true }).click();
-  const settingsNav = page.locator(".sidebar .settings-nav");
-  await settingsNav.getByRole("button", { name: "设置", exact: true }).click();
-  await settingsNav.getByRole("button", { name: "主题", exact: true }).click();
+  await renamedProjectRow.waitFor({ state: "detached" });
+  if (await projectMenu.getAttribute("aria-expanded") === "true") await projectMenu.click();
+  await openSidebarSettings("主题");
   await page.getByRole("group", { name: "配色方案" }).getByRole("button", { name: "深暮紫", exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
   await page.getByRole("button", { name: "关闭设置", exact: true }).click();
   await shot("agent-navigation-desktop-night");
   await resizeVerificationWindow(page, { width: 390, height: 844 });
   await openMobileDirectory();
-  const rail = page.locator(".agent-navigation-rail");
-  assert.equal(await page.locator(".agent-circle-overflow").count(), 0);
+  assert.equal(await sidebar.locator(".agent-circle-overflow").count(), 0);
   await shot("agent-navigation-mobile-night");
   const touch=await page.context().newCDPSession(page), box=await rail.boundingBox(); assert.ok(box);
-  const original=await page.locator(".agent-circle.selected").getAttribute("data-agent-index");
-  const initialPreview=Number(await page.locator(".agent-circle.expanded").getAttribute("data-agent-index"));
+  const original=await selected.getAttribute("data-agent-index");
+  const initialPreview=Number(await expanded.getAttribute("data-agent-index"));
   const agentCount=(await call(base)).value.agents.length;
-  const expandedBox=await page.locator(".agent-circle.expanded").boundingBox();assert.ok(expandedBox);
+  const expandedBox=await expanded.boundingBox();assert.ok(expandedBox);
   const x=expandedBox.x+expandedBox.width/2,y=box.y+23;
   await touch.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
   await touch.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x:x-45,y}]});
@@ -384,27 +417,32 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
   // Raw CDP input dispatch does not wait for React to commit the new preview.
   // Observe the last move before comparing it with the selection on release.
   // The navigation advances one card per 72px to keep touch previews deliberate.
-  await page.waitForFunction(index=>document.querySelector(".agent-circle.expanded")?.getAttribute("data-agent-index")===String(index),Math.min(agentCount-1,initialPreview+1));
-  assert.equal(await page.locator(".agent-circle.selected").getAttribute("data-agent-index"),original,"Dragging only previews");
-  const target=await page.locator(".agent-circle.expanded").getAttribute("data-agent-index"); assert.notEqual(target,original);
+  await waitForExpandedAgent(Math.min(agentCount-1,initialPreview+1));
+  assert.equal(await selected.getAttribute("data-agent-index"),original,"Dragging only previews");
+  const target=await expanded.getAttribute("data-agent-index"); assert.notEqual(target,original);
   await touch.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
-  assert.equal(await page.locator(".agent-circle.selected").getAttribute("data-agent-index"),original,"Releasing a swipe must not select or open an Agent");
-  assert.equal(await page.getByRole("button",{name:"Agent 菜单",exact:true}).isVisible(),true,"Preview leaves navigation open");
+  assert.equal(await selected.getAttribute("data-agent-index"),original,"Releasing a swipe must not select or open an Agent");
+  assert.equal(await agentMenu.isVisible(),true,"Preview leaves navigation open");
   await shot("agent-navigation-mobile-preview");
   // A real pointerup can arrive without the browser's compatibility click
   // after swiping. Suppress that click deliberately and verify the tap itself
   // selects once. Desktop and keyboard clicks are covered earlier above.
-  const compatibilityClick = await page.evaluateHandle(() => {
+  const documentRoot = theme.locator("html");
+  const compatibilityClick = await documentRoot.evaluateHandle(owner => {
     const stop = (event: Event) => { if ((event.target as Element).closest('.agent-circle')) event.stopImmediatePropagation(); };
-    document.addEventListener('click', stop, true);
+    owner.addEventListener('click', stop, true);
     return stop;
   });
-  await page.locator(".agent-circle.expanded").tap();
-  const targetAgent=(await call(base)).value.agents[Number(target)].id;
-  try { await page.waitForFunction(({projectId,agentId})=>localStorage.getItem(`pinory.agent.${projectId}`)===agentId,{projectId:"ui-project",agentId:targetAgent}); }
-  finally { await page.evaluate(stop => document.removeEventListener('click', stop, true), compatibilityClick); await compatibilityClick.dispose(); }
+  try {
+    await expanded.tap();
+    const targetAgent = (await call(base)).value.agents[Number(target)].id;
+    await page.waitForFunction(({projectId,agentId})=>localStorage.getItem(`pinory.agent.${projectId}`)===agentId,{projectId:"ui-project",agentId:targetAgent});
+  } finally {
+    await compatibilityClick.evaluate(stop => document.documentElement.removeEventListener('click', stop, true));
+    await compatibilityClick.dispose();
+  }
   await openMobileDirectory();
-  await page.waitForFunction(index=>document.querySelector(".agent-circle.selected")?.getAttribute("data-agent-index")===index,target);
+  await rail.locator(`.agent-circle.selected[data-agent-index="${target}"]`).waitFor();
   await touch.detach();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await shot("agent-navigation-mobile-selected");
@@ -416,8 +454,8 @@ test("real multi-Agent APIs and React menus/settings preserve identity, permissi
       await route.fulfill({ response, json: { ...data, shellPolicy: { deploymentKind, projectNavigation: "managed" } } });
     });
     await reloadWorkspace();
-    assert.equal(await page.getByRole("button", { name: "项目菜单", exact: true }).count(), 0);
-    assert.equal(await page.getByRole("button", { name: "Agent 菜单", exact: true }).count(), 1);
+    assert.equal(await projectMenu.count(), 0);
+    assert.equal(await agentMenu.count(), 1);
     await page.unroute("**/api/bootstrap*");
   }
   if (navigationShots) writeFileSync(join(navigationShots, "agent-navigation-result.json"), JSON.stringify({ passed: true, checks: ["Real Agent create, rename, remove and settings save", "Desktop hover preview without activation and bounded positional stacking", "Independent Agent and project menus without overflow entry", "Real project create, switch, rename and remove", "Day and night screenshots", "Mobile swipes preview and release does not select; click selects", "Enterprise and cloud policy hide project navigation"], errors }, null, 2));

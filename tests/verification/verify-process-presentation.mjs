@@ -18,16 +18,27 @@ const cooperation = process.argv.includes("--cooperation");
 const cancelCooperation = process.argv.includes("--cancel-cooperation");
 const workTools = process.argv.includes("--work-tools");
 const manualProcess = process.argv.includes("--manual-process");
+const compactionHistory = process.argv.includes("--compaction-history");
+const modelFailureHistory = process.argv.includes("--model-failure-history");
+const modelRetry = process.argv.includes("--model-retry");
 const observations = [], gates = [], errors = [];
 let child, browser, page, logs = "", calls = 0, parentCalls = 0, workerCalls = 0;
 const upstream = createServer(async (request, response) => {
   const buffers = []; for await (const part of request) buffers.push(part);
   const body = JSON.parse(Buffer.concat(buffers).toString());
   const number = ++calls;
+  if (modelRetry && (number === 1 || number === 3)) {
+    const code = number === 1 ? "service_unavailable" : "insufficient_user_quota";
+    response.writeHead(number === 1 ? 503 : 403, { "content-type": "application/json" });
+    return response.end(JSON.stringify({ error: { code, message: `${code} (request id: live-${number})` } }));
+  }
   response.writeHead(200, { "content-type": "text/event-stream" });
   const chunk = (delta, finish_reason = null) => response.write(`data: ${JSON.stringify({ id: `process-${number}`, object: "chat.completion.chunk", model: "fixture", created: 1,
     choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
-  if (cooperation) {
+  if (modelRetry) {
+    await new Promise(done => gates.push(done));
+    chunk({ role: "assistant", content: "RETRY-FINAL" }); chunk({}, "stop");
+  } else if (cooperation) {
     const user = body.messages.filter(message => message.role === "user").at(-1);
     const isWork = JSON.stringify(user?.content).includes("[项目内合作]");
     const phase = isWork ? ++workerCalls : ++parentCalls;
@@ -102,7 +113,112 @@ try {
   await page.addInitScript(() => {
     localStorage.setItem("pinory.activeProjectId", "process-project");
   });
-  await page.goto(origin); await page.locator(".new-button").click();
+  if (compactionHistory || modelFailureHistory) {
+    const timestamp = new Date().toISOString();
+    const saved = [{ type: "session", version: 3, id: "compaction-fixture", timestamp, cwd: project }];
+    const append = (id, entry) => saved.push({ id, parentId: saved.length > 1 ? saved.at(-1).id : null, timestamp, ...entry });
+    const message = (id, role, content, extra = {}) => append(id, { type: "message", message: { role, content, timestamp: Date.parse(timestamp), ...extra } });
+    message("user", "user", "Read two files.");
+    for (const [id, toolName, args, tokensBefore] of [
+      ["first", "read", { path: "check.txt" }, 1100],
+      ["second", "bash", { command: "pwd" }, 2200],
+    ]) {
+      message(`call-${id}`, "assistant", [{ type: "toolCall", id, name: toolName, arguments: args }], { provider: "fixture", model: "fixture", stopReason: "toolUse" });
+      message(`result-${id}`, "toolResult", [{ type: "text", text: "ok" }], { toolCallId: id, toolName, isError: false });
+      append(`summary-${id}`, { type: "compaction", firstKeptEntryId: "user", tokensBefore, summary: "Do not display this summary body." });
+      if (modelFailureHistory && id === "first") message("retry", "assistant", [],
+        { provider: "fixture", model: "fixture", stopReason: "error", errorMessage: "Model stream idle timeout: 120 (request id: recovered-test)" });
+    }
+    message("final", "assistant", [{ type: "text", text: "COMPACTION-FINAL", phase: "final_answer" }], { stopReason: "stop" });
+    if (modelFailureHistory) {
+      message("next-user", "user", "Run a final check.");
+      message("call-third", "assistant", [{ type: "toolCall", id: "third", name: "read", arguments: { path: "check.txt" } }],
+        { provider: "fixture", model: "fixture", stopReason: "toolUse" });
+      message("result-third", "toolResult", [{ type: "text", text: "SAVED-COMPLETED-RESULT" }], { toolCallId: "third", toolName: "read", isError: false });
+      message("error-first", "assistant", [], { provider: "fixture", model: "fixture", stopReason: "error", errorMessage: "invalid_prompt (request id: failed-first)" });
+      message("error-last", "assistant", [], { provider: "fixture", model: "fixture", stopReason: "error", errorMessage: "insufficient_user_quota (request id: failed-last)" });
+    }
+    const response = await request(origin + "/api/sessions/import", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projectId: "process-project", content: saved.map(entry => JSON.stringify(entry)).join("\n") }) });
+    assert.equal(response.status, 200, await response.text());
+    await page.goto(origin);
+    const chat = page.locator(".message-list");
+    const final = chat.getByText("COMPACTION-FINAL", { exact: true });
+    const completed = chat.locator(".assistant-completed-process");
+    const process = chat.locator(".assistant-process-row").first();
+    const summaries = chat.locator(".assistant-process-summary");
+    const recovered = chat.locator(".assistant-process-recovery");
+    const failure = chat.locator(".assistant-error-block");
+    for (const restored of [false, true]) {
+      if (restored) await page.reload();
+      await final.waitFor();
+      assert.equal(await chat.locator("article.assistant-message").count(), modelFailureHistory ? 3 : 1, "timeline events do not split the tool loop");
+      assert.equal(await summaries.count(), 0, "collapsed process hides every summary");
+      assert.equal(await recovered.count(), 0, "collapsed process hides recovered errors");
+      if (modelFailureHistory) {
+        assert.equal(await failure.count(), 1, "a failed turn shows one error disclosure");
+        assert.match(await failure.locator("summary").innerText(), /本轮未完成：模型额度不足/);
+        await failure.locator("summary").click();
+        assert.equal(await failure.locator("li").count(), 2);
+        for (const id of ["failed-first", "failed-last"]) await failure.getByText(new RegExp(id)).waitFor();
+        await chat.locator(".assistant-process-row").last().click();
+        const lastTool = chat.locator(".tool-activity-row").last();
+        await lastTool.click();
+        await chat.getByText("SAVED-COMPLETED-RESULT", { exact: true }).waitFor();
+        await chat.locator(".assistant-process-row").last().click();
+      }
+      await completed.click();
+      await process.click();
+      await summaries.nth(1).waitFor();
+      const entries = await chat.locator(".assistant-process-details").first().evaluate(details =>
+        [...details.children].map(entry => entry.matches(".assistant-process-summary, .assistant-process-recovery") ? entry.innerText : "tool"));
+      assert.equal(entries.length, modelFailureHistory ? 5 : 4);
+      assert.equal(entries[0], "tool");
+      assert.match(entries[1], /1,100/);
+      if (modelFailureHistory) {
+        assert.match(entries[2], /已恢复/);
+        await recovered.locator("summary").click();
+        await recovered.getByText(/recovered-test/).waitFor();
+      }
+      assert.equal(entries.at(-2), "tool");
+      assert.match(entries.at(-1), /2,200/);
+      assert.equal(await chat.getByText("Do not display this summary body.", { exact: true }).count(), 0);
+      await completed.click();
+      await summaries.nth(1).waitFor({ state: "hidden" });
+      assert.equal(await final.isVisible(), true);
+    }
+    assert.equal(calls, 0, "viewing summary history never invokes a model");
+    observations.push({ compactionHistory: "two summaries folded into one ordered process after import and reload",
+      modelFailureHistory: modelFailureHistory ? "recovery stayed in sequence; terminal attempts and completed tool result survived reload" : undefined });
+  } else if (modelRetry) {
+    await page.goto(origin);
+    await page.locator(".composer-footer").filter({ hasText: "fixture" }).waitFor();
+    const draft = page.locator(".composer-body textarea");
+    const chat = page.locator(".message-list");
+    const failure = chat.locator(".assistant-error-block");
+    const recovered = chat.locator(".assistant-process-recovery");
+    await draft.fill("Retry after one temporary error."); await draft.press("Enter");
+    await page.getByText(/重试.*1/).first().waitFor();
+    assert.equal(await failure.count(), 0);
+    await expectGate();
+    assert.equal(await failure.count(), 0, "undecided retries stay out of chat");
+    gates.shift()();
+    await chat.getByText("RETRY-FINAL", { exact: true }).waitFor();
+    assert.equal(await recovered.count(), 0, "settled recovery is collapsed by default");
+    await chat.locator(".assistant-completed-process").click();
+    await recovered.getByText("已恢复", { exact: true }).waitFor();
+    await recovered.locator("summary").click();
+    await recovered.getByText(/live-1/).waitFor();
+    await draft.fill("Report the failure."); await draft.press("Enter");
+    await failure.locator("summary").waitFor();
+    await failure.locator("summary").click();
+    await failure.getByText(/live-3/).waitFor();
+    assert.equal(await failure.locator("li").count(), 1, "the final event does not duplicate the failed attempt");
+    assert.equal(calls, 3);
+    observations.push({ modelRetry: "live retry stayed out of chat, recovered in process, and final failure appeared once" });
+  } else {
+  await page.goto(origin);
+  await page.locator(".new-button").click();
   await page.locator(".composer-footer").filter({ hasText: "fixture" }).waitFor();
   const draft = page.locator(".composer-body textarea");
   await draft.fill("Read check.txt, then confirm completion."); await draft.press("Enter");
@@ -273,6 +389,7 @@ try {
   observations.push({ manualProcess, completedExpanded: await completed.getAttribute("aria-expanded"), groupExpanded: await process.getAttribute("aria-expanded") });
   assert.equal(calls, 2, "read executes once; reload does not invoke a model"); assert.deepEqual(errors, []);
   }
+  }
   assert.deepEqual(errors, []);
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify({ passed: true, observations, modelCalls: calls, paidRequests: 0, errors }, null, 2));
@@ -284,4 +401,9 @@ finally {
   upstream.closeAllConnections(); if (upstream.listening) await new Promise(done => upstream.close(done));
   const target = relative(base, root); if (!target || isAbsolute(target) || target.startsWith("..") || !target.startsWith("pinory-process-view-")) throw Error("Unexpected cleanup target");
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+}
+
+async function expectGate() {
+  const deadline = Date.now() + 10000;
+  while (!gates.length) { assert.ok(Date.now() < deadline, "model retry reached the second call"); await delay(10); }
 }

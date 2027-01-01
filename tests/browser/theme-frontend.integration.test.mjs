@@ -67,7 +67,10 @@ async function reactTheme() {
     [["index.html", Buffer.from('<div id="root"></div>')], ["main.js", Buffer.from(result.outputFiles[0].contents)]]);
 }
 
-test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async t=>{
+test("sandboxed theme pages compose live workspaces", { timeout: 180000 }, t => verifyWorkspaces(t));
+test("project task manager on desktop and mobile", { timeout: 120000 }, t => verifyWorkspaces(t, true));
+
+async function verifyWorkspaces(t, taskManagerOnly = false) {
   const dir=mkdtempSync(join(verificationTemp(),"pinory-frontend-"));
   const env=isolatedEnvironment(dir);
   const project=join(dir,"project");
@@ -75,6 +78,10 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
   const plugin=join(project,".pi","extensions","test-inspector");
   mkdirSync(plugin,{recursive:true});
   mkdirSync(join(isolated,".pi"),{recursive:true});
+  writeFileSync(join(project,"drawer-note.txt"),"A file in the phone drawer.");
+  writeFileSync(join(project,"drawer-image.png"),Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=","base64"));
+  writeFileSync(join(project,"drawer-vector.svg"),'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 16"><rect width="24" height="16" fill="#008866"/></svg>');
   writeFileSync(join(isolated,".pi","settings.json"),JSON.stringify({
     apps:{entries:{"pinory-tasks":{enabled:false,backgroundEnabled:false}}},
   }));
@@ -158,6 +165,107 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     const landscape=()=>rotatePhone({width:844,height:390},
       "--ui-safe-top:0px; --ui-safe-left:47px; --ui-safe-right:47px; --ui-safe-bottom:21px;");
     const standardScript = /\/(?:resources\/themes\/standard\/main|assets\/main-[\w-]+)\.js(?:\?|$)/;
+    if (taskManagerOnly) {
+      const endpoint = "/api/workspace/processes?projectId=theme-test";
+      assert.equal((await fetch(backend + endpoint)).status, 401);
+      assert.equal((await api(backend + endpoint)).status, 200);
+      assert.equal((await api(backend + "/api/workspace/processes?projectId=missing")).status, 404);
+      const { session } = await api(backend + "/api/auth/status").then(r => r.json());
+      const presentation = async payload => {
+        const result = await api(backend + "/api/workspace-presentation", { method: "POST", headers: {
+          "Content-Type": "application/json", "X-Pinory-Session": session.id,
+          "X-Pinory-Workspace-Device": "37c8c06f4e904920a8947ddc4a3d810a", "X-Pinory-Workspace-Project": "theme-test"
+        }, body: JSON.stringify(payload) });
+        assert.equal(result.status, 200, await result.clone().text());
+        return result.json();
+      };
+      const start = await presentation({ action: "boot" });
+      const setPreset = async preset => {
+        const current = await presentation({ action: "boot" });
+        if (current.preset !== preset) await presentation({ action: "activate", scope: "global", preset, revision: current.revision });
+      };
+      try {
+        for (const preset of ["standard", "desktop"]) {
+          await setPreset(preset);
+          for (const mobile of [false, true]) {
+            const first = "c6bf1ee3-414e-440e-b4d7-93a825254b12", second = "c6bf1ee3-414e-440e-b4d7-93a825254b13";
+            const base = { kind: "command", namespace: "host", startedAt: Date.now(), state: "running" };
+            const tasks = [{ ...base, id: first, label: "Command A" }, { ...base, id: second, label: "Command B" }];
+            const stops = [];
+            let samples = 0;
+            try {
+              const theme = await launch(mobile ? { width: 390, height: 844 } : viewport, mobile, mobile, "theme-test", tab =>
+                tab.route("**/api/workspace/processes?*", async route => {
+                  assert.equal(new URL(route.request().url()).searchParams.get("projectId"), "theme-test");
+                  const body = route.request().postDataJSON();
+                  if (!body) return route.fulfill({ json: { processes: tasks } });
+                  if (body.action === "stop") {
+                    stops.push(body);
+                    tasks.splice(tasks.findIndex(task => task.id === body.id), 1);
+                    return route.fulfill({ json: { id: body.id, status: "stopped" } });
+                  }
+                  samples++;
+                  return route.fulfill({ json: { samples: tasks.map(task => ({ id: task.id, sampledAt: Date.now(),
+                    cpuTimeMs: 100 * samples, rssBytes: 32 * 1048576, membership: "stable", processCount: 2,
+                    ...(body.expanded.includes(task.id) && { children: [{ pid: 720, parentPid: 700, name: "child.exe", rssBytes: 1048576 }] })
+                  })) } });
+                }));
+              await page.locator(`[data-workspace-preset="${preset}"]`).waitFor();
+              if (!mobile && preset === "desktop") await theme.locator("#agents .person-open").first().click();
+              const hostLauncher = preset === "standard" || mobile;
+              const managerSurface = page;
+              const launcher = (hostLauncher ? page : theme).getByRole("button", { name: "项目任务管理器", exact: true });
+              if (mobile) {
+                assert.equal(await theme.getByRole("button", { name: "项目任务管理器", exact: true }).count(), 0,
+                  "the phone Web App theme navigation should not add a process-manager button");
+              }
+              assert.equal(samples, 0);
+              await launcher.click();
+              const panel = managerSurface.getByRole("dialog", { name: "项目任务管理器" });
+              const group = panel.getByRole("row", { name: /Command A/ }).first();
+              await group.getByText("32 MiB").waitFor();
+              assert.equal(await managerSurface.locator(".theme-process-manager").count(), 1,
+                "the shared manager should be rendered in the host layer");
+              assert.equal(await theme.locator(".theme-process-manager").count(), 0,
+                "the same manager must not render in both the host and theme");
+              assert.equal(await panel.evaluate(node => {
+                const probe = document.createElement("div");
+                probe.style.backgroundColor = "var(--surface, var(--ui-surface, #fff))";
+                node.parentElement.append(probe);
+                const expected = getComputedStyle(probe).backgroundColor;
+                probe.remove();
+                return getComputedStyle(node).backgroundColor === expected;
+              }), true, "the optional panel should take its surface color from the active theme");
+              const rect = await panel.boundingBox();
+              await shot(`${preset}-${mobile ? "phone" : "wide"}-task-manager`);
+              if (mobile) assert.equal(rect.y + rect.height, 844, JSON.stringify({
+                panel: rect, themeFrame: await page.locator("iframe.workspace-frontend").boundingBox(),
+                viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight })),
+              }));
+              assert.ok(rect.x >= 0 && rect.width <= (mobile ? 390 : viewport.width));
+              await group.getByRole("button", { name: /Command A/ }).click();
+              const child = panel.getByRole("row", { name: /child.exe/ });
+              await child.waitFor();
+              assert.equal(await child.getByRole("button").count(), 0);
+              assert.ok((await child.boundingBox()).y > (await group.boundingBox()).y);
+              await group.getByRole("button", { name: /Command A/ }).click();
+              await child.waitFor({ state: "detached" });
+              await group.getByRole("button", { name: "停止本次" }).click();
+              await panel.getByRole("button", { name: "停止本次" }).filter({ hasText: "停止本次" }).click();
+              await group.waitFor({ state: "detached" });
+              await panel.getByText("Command B").waitFor();
+              assert.deepEqual(stops, [{ action: "stop", id: first, cancelActive: true }]);
+              await panel.getByRole("button", { name: "关闭", exact: true }).click();
+              const stoppedSamplingAt = samples;
+              await panel.waitFor({ state: "detached" });
+              await delay(3200);
+              assert.equal(samples, stoppedSamplingAt);
+            } finally { await browser?.close(); }
+          }
+        }
+      } finally { await setPreset(start.preset ?? "standard"); }
+      return;
+    }
     await t.test("the open sidebar refreshes after external App installation and removal", async () => {
       const id = "sidebar-refresh", label = "Sidebar Refresh Fixture";
       const sourcePath = join(project, id);
@@ -269,6 +377,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
         const surface=await toolbar.evaluate(node=>getComputedStyle(node).backgroundColor);
         const shell=await page.locator(".app-shell").evaluate(node=>getComputedStyle(node).backgroundColor);
         assert.equal(shell,surface);
+        assert.equal(await phone.locator("#toolbar-inspector:visible").count(),0);
         await shot("phone-web-app");
         const editor=composer.locator("textarea");
         await editor.fill("Keep this draft");
@@ -283,17 +392,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
         await page.locator('[data-placed-view="directory-backdrop"]').tap({position:{x:373,y:100}});
         await drawer.waitFor({state:"hidden"});
         await page.locator('[data-placed-view="directory-backdrop"]').waitFor({state:"hidden"});
-        const toggle=phone.locator("#toolbar-inspector");
         const inspector=page.locator('[data-surface="inspector"][data-placed]');
-        assert.ok(await toggle.evaluate(node=>node===node.parentElement.lastElementChild));
-        await toggle.tap();
-        await inspector.getByRole("button",{name:"Fixture panel",exact:true}).waitFor();
-        const right=await inspector.boundingBox();
-        assert.equal(right.x+right.width,390);
-        assert.equal(await toggle.getAttribute("aria-expanded"),"true");
-        assert.ok(await chatTop.isVisible());
-        await shot("phone-web-app-right");
-        await toggle.tap();
         await inspector.waitFor({state:"hidden"});
         assert.equal(await editor.inputValue(),"Keep this draft");
         await page.setViewportSize({width:320,height:680});
@@ -310,22 +409,90 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
         const rotatedMenu=await phone.locator("#directory").boundingBox();
         assert.equal(rotatedMenu.y+rotatedMenu.height,390-20);
         await shot("phone-web-app-landscape");
-        await toggle.tap();
-        await inspector.waitFor();
-        const rotated=await inspector.boundingBox();
-        assert.equal(rotated.x+rotated.width,797);
-        await toggle.tap();
-        await inspector.waitFor({state:"hidden"});
+        assert.equal(await phone.locator("#toolbar-inspector:visible").count(),0);
         assert.equal(await editor.inputValue(),"Keep this draft");
       } finally {
         await browser.close();
+      }
+    });
+    await t.test("both phone Web App themes open file and image previews in the chat drawer", async phoneTest => {
+      const {session}=await api(backend+"/api/auth/status").then(r=>r.json());
+      const presentation=async payload=>{
+        const result=await api(backend+"/api/workspace-presentation",{method:"POST",headers:{
+          "Content-Type":"application/json","X-Pinory-Session":session.id,
+          "X-Pinory-Workspace-Device":"37c8c06f4e904920a8947ddc4a3d810a","X-Pinory-Workspace-Project":"theme-test",
+        },body:JSON.stringify(payload)});
+        assert.equal(result.status,200,await result.clone().text());
+        return result.json();
+      };
+      const initial=await presentation({action:"boot"});
+      const initialPreset=initial.preset??"standard";
+      try {
+        for (const preset of ["standard","desktop"]) {
+          phoneTest.diagnostic(`Checking the ${preset} phone layout`);
+          if(preset!==initialPreset)await presentation({action:"activate",scope:"global",preset,revision:(await presentation({action:"boot"})).revision});
+          const phone=await launch({width:390,height:844},true,true);
+          try {
+            await page.locator(`[data-workspace-preset="${preset}"]`).waitFor();
+            await phone.locator("#directory").tap();
+            const apps=phone.getByRole("region",{name:"常用应用"});
+            await apps.waitFor();
+            const openFiles=apps.getByRole("button",{name:"打开 文件",exact:true});
+            if(!await openFiles.isVisible())await apps.getByRole("button",{name:"全部",exact:true}).tap();
+            await openFiles.tap();
+            const files=page.locator("[data-app-surface][data-placed] iframe").contentFrame();
+            const chat=page.locator('[data-surface="conversation"][data-placed]');
+            const inspector=page.locator('[data-surface="inspector"][data-placed]');
+            const backdrop=page.locator('[data-placed-view="inspector-backdrop"]');
+            const chatButton=phone.locator("#conversation");
+            await chatButton.waitFor();
+            assert.equal(await phone.locator("#toolbar-inspector:visible").count(),0);
+            const openPreview=async name=>{
+              await files.getByText(name,{exact:true}).tap();
+              await backdrop.waitFor();
+              await inspector.locator('.right-panel-tab-select[aria-pressed="true"]').getByText(name,{exact:true}).waitFor();
+              const bounds=await inspector.boundingBox();
+              assert.ok(bounds.x>0);
+              assert.equal(bounds.x+bounds.width,390);
+              return page.frameLocator(`iframe.document-preview-frame[title="${name}"]`);
+            };
+            const note=await openPreview("drawer-note.txt");
+            await note.getByText("A file in the phone drawer.",{exact:true}).waitFor();
+            await backdrop.tap({position:{x:15,y:100}});
+            await inspector.waitFor({state:"hidden"});
+            const image=await openPreview("drawer-image.png");
+            await image.locator("img").waitFor();
+            assert.ok(await image.locator("img").evaluate(async img=>{await img.decode();return img.naturalWidth>0;}));
+            await backdrop.tap({position:{x:15,y:100}});
+            await inspector.waitFor({state:"hidden"});
+            const vector=await openPreview("drawer-vector.svg");
+            assert.ok(await vector.locator("img").evaluate(async img=>{await img.decode();return img.naturalWidth>0;}));
+            await shot(`${preset}-phone-preview`);
+            await inspector.locator('button[title="打开会话"]').tap();
+            const draft=chat.locator(".composer-shell textarea").first();
+            await draft.fill("Keep this draft");
+            await chat.getByRole("button",{name:"Fixture panel",exact:true}).tap();
+            await inspector.locator('.right-panel-tab-select[aria-pressed="true"]').getByText("Fixture panel").waitFor();
+            await inspector.getByRole("button",{name:"drawer-image.png",exact:true}).tap();
+            await inspector.locator('.right-panel-tab-select[aria-pressed="true"]').getByText("drawer-image.png").waitFor();
+            await inspector.locator('button[title="打开会话"]').tap();
+            assert.equal(await draft.inputValue(),"Keep this draft");
+            await chatButton.tap();
+            await chat.waitFor({state:"hidden"});
+            await chatButton.tap();
+            assert.equal(await draft.inputValue(),"Keep this draft");
+          } finally { await browser.close(); }
+        }
+      } finally {
+        const current=await presentation({action:"boot"});
+        if((current.preset??"standard")!==initialPreset)await presentation({action:"activate",scope:"global",preset:initialPreset,revision:current.revision});
       }
     });
     await t.test("installed phone Web App saves a shared theme from a personal isolated project", async () => {
       const phone=await launch({width:390,height:844},true,true,"theme-isolated");
       try {
         await phone.locator("#directory").waitFor();
-        assert.equal(await phone.locator("#toolbar-inspector").count(),0);
+        assert.equal(await phone.locator("#toolbar-inspector:visible").count(),0);
         await phone.locator("#directory").tap();
         const sidebar=phone.locator('.theme-directory');
         await sidebar.locator(".settings-nav summary").tap();
@@ -380,6 +547,8 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
       try {
         await page.locator('[data-surface="conversation"][data-placed]').waitFor();
         await page.waitForFunction(()=>document.documentElement.lang==="zh-CN");
+        await phone.locator(".workbench-toolbar").waitFor();
+        await phone.locator("#toolbar-inspector").waitFor({state:"hidden"});
         await phone.locator("button#settings").tap();
         const settingsNav=phone.getByRole("navigation",{name:"设置页面导航"});
         const panel=page.locator('[data-placed-view="settings-content"]');
@@ -685,6 +854,9 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     await settingsTab.waitFor();
     const settingsPane=page.locator('[data-surface="settings"][data-placed]');
     await settingsPane.locator(".workspace-theme-library-item").first().waitFor();
+    const settingsRegion=settingsPane.locator("section.settings-page");
+    assert.equal(await settingsRegion.evaluate(element=>document.activeElement===element),true);
+    assert.equal(await settingsRegion.evaluate(element=>getComputedStyle(element).outlineStyle),"none");
     const workbenchSettingsNav=frame.getByRole("navigation",{name:"设置页面导航"});
     await workbenchSettingsNav.getByRole("button",{name:"主题",exact:true}).waitFor();
     assert.equal(await settingsPane.locator("nav.settings-page-navigation").count(),0);
@@ -1465,6 +1637,7 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     const mobileEditor=page.locator(".composer-shell textarea").first();
     await mobileEditor.waitFor();
     await shot("mobile");
+    assert.equal(await phone.locator("#toolbar-inspector:visible").count(),0,"The auxiliary shortcut is hidden while no App page is open");
     assert.ok((await mobileEditor.boundingBox()).width>150);
     await phone.locator("button#settings").tap();
     await page.locator('[data-surface="settings"][data-placed]').waitFor();
@@ -1478,16 +1651,18 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
     await mobileEditor.waitFor();
     assert.equal(await phone.locator("article,#tasks").count(),0);
     await mobileEditor.fill("Mobile draft");
+    assert.equal(await phone.locator("#toolbar-inspector:visible").count(),0,"The desktop theme also hides the shortcut on the conversation page");
+    await phone.locator("#pins").getByTitle("任务",{exact:true}).tap();
+    const tasks=page.locator(".workspace-app-view iframe").contentFrame();
+    await tasks.getByRole("button",{name:"新建任务",exact:true}).waitFor();
+    await tasks.getByText("暂无任务。",{exact:true}).first().waitFor();
+    await phone.locator("#toolbar-inspector").waitFor({state:"visible"});
     await phone.locator("#toolbar-inspector").tap();
     await page.locator('[data-placed-view="inspector"]').waitFor();
     await phone.locator("#directory").tap();
     await page.locator('[data-placed-view="inspector"]').waitFor({state:"hidden"});
     await phone.locator(".sidebar-close-button").tap();
     assert.equal(await mobileEditor.inputValue(),"Mobile draft");
-    await phone.locator("#pins").getByTitle("任务",{exact:true}).tap();
-    const tasks=page.locator(".workspace-app-view iframe").contentFrame();
-    await tasks.getByRole("button",{name:"新建任务",exact:true}).waitFor();
-    await tasks.getByText("暂无任务。",{exact:true}).first().waitFor();
     assert.equal(await page.locator(".app-workspace-tabs:visible").count(),0);
     assert.equal(await phone.locator("#directory").innerText(),"会话列表");
     assert.equal(await phone.locator("#conversation").innerText(),"当前对话");
@@ -1557,9 +1732,9 @@ test("sandboxed theme pages compose live workspaces", { timeout: 180000 },async 
         const {narrow,immersive,settings,sidebar,tabs,companion}=window.pinory.snapshot();
         return {narrow,immersive,settings,sidebar,tabs,companion,slots:[...document.querySelectorAll("[data-pinory-view]:not([hidden])")].map(n=>n.dataset.pinoryView)};
       }).catch(()=>null)));
-      t.diagnostic((await page.locator("body").innerText()).slice(-650));
+      t.diagnostic((await page.locator("body").innerText().catch(() => "<page closed before diagnostics>")).slice(-650));
     }
     t.diagnostic(JSON.stringify(errors));
     throw error;
   }
-});
+}

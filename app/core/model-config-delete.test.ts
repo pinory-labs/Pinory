@@ -48,13 +48,16 @@ test("deletes a provider with all nested models and overrides while preserving o
 
   const result = deleteProviderConfig("remove");
   const stored = JSON.parse(readFileSync(modelsFile, "utf8"));
+  const { apiKey, ...publicSurvivor } = survivor;
   assert.deepEqual(stored, {
-    providers: { keep: survivor },
+    providers: { keep: publicSurvivor },
     pinory: { ...pinory, providerProfiles: { keep: "openai" }, chatModelPreferences: { keep: { defaultModel: "shared-model" } },
       capabilityModels: { ...pinory.capabilityModels, embedding: { defaultModel: "", models: [{ provider: "keep", id: "surviving-embedding" }] }, transcription: { defaultModel: "" } } },
     customTopLevelOption: { untouched: true }
   });
   assert.deepEqual(result.providers.map((provider) => provider.name), ["keep"]);
+  assert.equal(result.providers[0].credentialConfigured, true);
+  assert.equal(result.providers[0].apiKey, "");
   assert.equal(result.providers[0].models[0].id, "shared-model");
   assert.equal(result.capabilityModels.embedding.models.length, 1);
 });

@@ -4,6 +4,7 @@ import { groupPermissionGrants } from "../app/permission-groups";
 import { useInterfaceLanguage } from "../app/interface-language";
 import { permissionCategory, permissionOwnerFromChain, type PermissionCategory } from "../../shared/permission-categories";
 import { extensionPermission } from "../../shared/permission-settings";
+import { resourceUninstallCapability, resourceUninstallOperation } from "../../shared/extension-uninstall";
 import { useTrustedUiText, type InterfaceMessage, type UiText } from "../app/interface-messages";
 import type { SecurityApprovalError } from "../app/security-approvals-controller";
 import "./security-approval-panel.css";
@@ -37,7 +38,7 @@ const categoryMessages: Record<PermissionCategory, InterfaceMessage> = {
   "files-read":"readFilesPermission", "files-write":"writeFilesPermission", "file-sharing":"fileSharingPermission", "project-config":"projectConfigPermission",
   execution:"executionPermission", network:"networkPermission", "network-listen":"listenPermission", credentials:"credentialPermission",
   browser:"toolsPermission", "external-tools":"toolsPermission", "agent-cooperation":"agentCooperationPermission",
-  extensions:"extensionsPermission", "agent-use":"agentPermission", system:"systemPermission",
+  extensions:"extensionsPermission", "resource-uninstall":"uninstallPermission", "agent-use":"agentPermission", system:"systemPermission",
 };
 const ownerMessages = new Map<string, InterfaceMessage>([["app","app"],["plugin","plugin"],["runtime","runtime"],
   ["user","user"],["channel-worker","channel"],["principal","policyPrincipal"]]);
@@ -63,7 +64,18 @@ function sourceLabel(text: UiText, request: RequestSummary, approvals: Approval[
   return `${ownerKindLabel(text, owner.kind)} · ${label}`;
 }
 
+function uninstallLabel(text: UiText, operation?: string) {
+  for (const scope of ["project", "global"] as const) for (const deleteData of [false, true]) {
+    if (operation === resourceUninstallOperation(scope, deleteData)) {
+      return text(deleteData ? "approveUninstallDeleteData" : "approveUninstallKeepData", {
+        scope: text(scope === "global" ? "uninstallScopeGlobal" : "uninstallScopeProject")
+      });
+    }
+  }
+}
+
 function actionLabel(text: UiText, request: RequestSummary) {
+  if (request.capability === resourceUninstallCapability) return uninstallLabel(text, request.operation) ?? text("uninstallPermission");
   switch (request.operation) {
     case "service.start": return text(request.capability === "app.load" ? "startAppService" : "startPluginService");
     case "plugin.service.network": return text("pluginServiceNetwork");
@@ -152,7 +164,7 @@ export function SecurityApprovalPanel(props: SecurityApprovalPanelProps) {
   };
   const grantLabel = (grant: Grant, category: string) => {
     if (grant.credentialAction) return text("namedCredentialQuery", { name: grant.credentialAction.definition.name });
-    const name = categoryLabel(text, category);
+    const name = (grant.capability === resourceUninstallCapability && uninstallLabel(text, grant.operation)) || categoryLabel(text, category);
     return grant.effect === "deny" ? text("deniedPermission", { name }) : name;
   };
   const selectedScope = scopes.find(item => item.value === approvalScope);
@@ -192,7 +204,7 @@ export function SecurityApprovalPanel(props: SecurityApprovalPanelProps) {
           <div><dt>{text("approvalReason")}</dt><dd>{reasonLabel(text, selected)}</dd></div>
           {(selected.request.principal.taskId || selected.request.principal.sessionId !== props.activeSessionId) && <div><dt>{text("requestOwner")}</dt><dd>{ownershipLabel(text, selected.request, props.activeSessionId, props.sessions)}</dd></div>}
         </dl>
-        {selected.request.summary && (selected.onceOnly
+        {selected.request.summary && (selected.onceOnly || selected.request.capability === resourceUninstallCapability
           ? <pre className="security-resource" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{selected.request.summary}</pre>
           : <details className="approval-operation"><summary>{text("operationDetails")}</summary><p>{selected.request.summary}</p></details>)}
         <div className="security-approval-actions">
@@ -205,7 +217,7 @@ export function SecurityApprovalPanel(props: SecurityApprovalPanelProps) {
         </div>
         {rememberedPermission
           ? <p className="scope-note">{text("approvalRemembered")}</p>
-          : approvalScope !== "once" && <p className="scope-note">{selected.request.capability === "secret.use" ? text("credentialScopeNote") : `${selectedScope ? text(selectedScope.description) : ""} ${text("scopedApprovalNote", { name: capabilityLabel(text, selected.request.capability) })}`}</p>}
+          : approvalScope !== "once" && <p className="scope-note">{selected.request.capability === "secret.use" ? text("credentialScopeNote") : selected.request.capability === resourceUninstallCapability ? text("uninstallApprovalScopeNote") : `${selectedScope ? text(selectedScope.description) : ""} ${text("scopedApprovalNote", { name: capabilityLabel(text, selected.request.capability) })}`}</p>}
       </article>
     </div>}
 
@@ -225,7 +237,7 @@ export function SecurityApprovalPanel(props: SecurityApprovalPanelProps) {
                     grant.sessionId && text("namedSession", { name: props.sessions?.find(session => session.id === grant.sessionId)?.title || grant.sessionId }),
                     grant.taskId && text("namedTask", { name: grant.taskId }),
                     grant.resourcePattern && text("namedTarget", { name: grant.resourcePattern }),
-                    grant.credentialAction?.definition.url ?? grant.operation,
+                    grant.credentialAction?.definition.url ?? (grant.capability === resourceUninstallCapability ? uninstallLabel(text, grant.operation) : grant.operation),
                   ].filter(Boolean).join(" · ")}</p>)}
                 </div>}
               </>}

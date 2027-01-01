@@ -8,7 +8,7 @@ Pinory 锁定 `@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai`、`p
 
 ## 当前集成
 
-- 模型和认证统一通过异步 `ModelRuntime` 创建，继续读取 `.pi/auth.json` 和 `.pi/models.json`。不再直接创建或兼容旧 `AuthStorage` / `ModelRegistry.create()`。
+- 模型和认证统一通过异步 `ModelRuntime` 创建。Pinory 读取项目模型定义，并向 Pi 提供宿主持有的凭据；项目可编辑的文件不是 Pi 凭据来源。参见[模型配置](model-configuration.zh-CN.md)。
 - 内置系统插件同样必须使用 `ModelRuntime`。
 - 会话内模型查找统一使用 `AgentSession.modelRuntime.getModel(provider, modelId)`；新建会话、发送时绑定模型和显式切换模型共用当前会话的 `ModelRuntime`。
 - `TranscriptContext` 在 system message 中携带系统提示和工具声明。模型测试与 Responses guard 按原生结构读取，不重建旧式上下文。
@@ -73,6 +73,12 @@ Codemode 使用 Pi 的进程内共享 Worker 限流，默认最多两个，排�
 | Prompt cache miss notice | 不显示为聊天消息 | 只增加可观测性和界面噪音，不减少 Token；现有用量统计已覆盖缓存读。 |
 
 ## 会话资源回收
+
+恢复大会话时，Pinory 按需读取旧回复、工具结果和总结。原始 JSONL 保留完整历史，切换分支、编辑和导出时仍可读取。模型上下文的选择和总结时机仍由 Pi 决定；节省内存不会缩短发给模型的内容，也不会改变提示词缓存键。当前上下文需要的内容仍会读取。
+
+Agent 首次恢复时建立本地索引。文件版本匹配时，即使宿主重启，也不需要重新扫描整份会话。Pi 正常写入的记录会在回合结束或运行时回收时增量更新索引。文件被外部修改或索引不可用时，会从原始会话恢复。只打开聊天页面不会启动 Agent，也不会构建这份运行时索引。
+
+历史文件达到 16 MiB 的 Agent 会话空闲两分钟后可释放运行时，小会话保留十分钟。读取状态不会延长空闲时间。空闲回收不会停止正在执行、排队或等待用户输入的任务，也不会删除对话记录。
 
 Core 的会话所有者持有第三方 Pi Worker 的退出责任，不依赖某个包的最后一个 `session_shutdown` 回调才能清理。原生 Pi 仍按自己的顺序运行回调；Core 不增加第二个事件调度器，也不将回调代码放回宿主执行。会话关闭先拒绝新的普通调用并取消仍在运行的调用，关闭回调使用独立的退出信号。
 

@@ -64,18 +64,40 @@ export async function handlePlatformApi(options: Options) {
       let target: {agentId: string; sessionId: string; sessionPending: boolean} | undefined;
       if (body.sessionId !== undefined) {
         if (typeof body.sessionId !== "string" || !/^[\w-]{1,128}$/.test(body.sessionId)) throw new HttpError(400, "应用会话无效");
-        const { listProjectSessions } = await import("../core/session-reader.ts");
+        const { resolveSessionIdentity } = await import("../core/session-reader.ts");
         const { pathKey } = await import("../core/path-utils.ts");
         const { inProjectAgent, resolveProjectAgent } = await import("../core/project-agents.ts");
         const agent = resolveProjectAgent(connection.projectDir, typeof body.agentId === "string" ? body.agentId : undefined);
-        const session = await inProjectAgent(connection.projectDir, agent.agentId, async () => (await listProjectSessions(connection.projectDir)).find(item => item.id === body.sessionId));
-        if (session ? pathKey(session.cwd) !== pathKey(connection.projectDir) : body.sessionPending !== true) throw new HttpError(404, "目标会话不存在或不属于此项目");
+        const sessionId = body.sessionId;
+        const session = await inProjectAgent(connection.projectDir, agent.agentId, () => resolveSessionIdentity(sessionId, connection.projectDir));
+        if (session ? !session.cwd || pathKey(session.cwd) !== pathKey(connection.projectDir) : body.sessionPending !== true) throw new HttpError(404, "目标会话不存在或不属于此项目");
         target = { agentId: agent.agentId, sessionId: body.sessionId, sessionPending: !session };
       }
       json(200, createAppLaunch(connection.projectId, connection.projectDir, connection.key, target));
     }
     else if (body.action === "page") { if (definition.connection !== "page" && definition.uiSource !== "entry") throw new HttpError(400, "应用界面需要从 MCP 资源读取"); json(200, {html: readFileSync(connection.view.entryPath, "utf8")}); }
-    else if (body.action === "files") json(200, await appProjectFiles({projectDir: connection.projectDir, definition, action: body.operation, path:body.path, contentBase64:body.contentBase64, expectedVersion:body.expectedVersion}, combined));
+    else if (body.action === "files") {
+      if (body.operation !== "locations" && body.operation !== "list" && body.operation !== "inspect") throw new HttpError(400, "不支持的文件操作");
+      json(200, await appProjectFiles({ projectDir: connection.projectDir, definition, action: body.operation, path: body.path }, combined));
+    }
+    else if (body.action === "files.binary") {
+      const { appFileAccess, BinaryFileError } = await import("../core/apps/binary-file-access.ts");
+      try { json(200, appFileAccess.issue(connection, { mode: body.operation, path: body.path, version: body.version })); }
+      catch (error) {
+        if (!(error instanceof BinaryFileError)) throw error;
+        json(error.status, { code: error.code, error: error.message });
+      }
+    }
+    else if (body.action === "files.destination") {
+      const { inspectAppFileDestination } = await import("./app-binary-file-api.ts");
+      const result = await inspectAppFileDestination(connection, body.path, combined);
+      json(result.status, result.value);
+    }
+    else if (body.action === "files.stat") {
+      const { inspectAppFileStat } = await import("./app-binary-file-api.ts");
+      const result = await inspectAppFileStat(connection, body.path, combined);
+      json(result.status, result.value);
+    }
     else if (body.action === "delivery.schedule") {
       if (connection.ownerSessionId !== currentRequestIdentity()?.ownerSessionId
         || options.findProject(connection.projectId)?.path !== connection.projectDir)
@@ -93,7 +115,8 @@ export async function handlePlatformApi(options: Options) {
         operation: `delivery.schedule.${input.action}`, resourceKind: "generic" as const, resource: "bot-delivery", signal: combined };
       await authorize(read ? markScopedServiceRead(request) : request);
       combined.throwIfAborted();
-      json(200, await taskCatalog(connection.projectId, input));
+      const catalog = await taskCatalog(connection.projectId, input, combined);
+      if (!combined.aborted) json(200, catalog);
     }
     else if (typeof body.action==="string" && body.action.startsWith("collaboration.")) {
       const host=(await import("../core/extension-host-api.ts")).createExtensionHostApi({extensionId:connection.packageId,extensionKind:"app",cwd:connection.projectDir});
@@ -118,6 +141,7 @@ export async function handlePlatformApi(options: Options) {
     else if (body.action === "activity.cancel") { await cancelPlatformActivity(connection.projectDir, String(body.key), owner); json(200,{}); }
     else throw new HttpError(400, "不支持的平台操作");
   } catch (error) {
+    if (response.destroyed) return true;
     if (error instanceof HttpError && error.statusCode < 500) json(error.statusCode, { error: error.message });
     else if (error instanceof FileWriteConflict) json(409, { error: error.message });
     else if (error instanceof ServerFilePathError) json(400, { error: error.message });

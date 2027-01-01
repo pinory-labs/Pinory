@@ -25,7 +25,7 @@ The SDK exposes only the data and operations allowed by the theme manifest. `@pi
 
 ## Using the built-ins
 
-The built-in themes use the same SDK. Pinory Default keeps Settings, apps and previews in tabs in the center. Switching tabs preserves drafts. On phones, both themes let you swipe the bottom bar to browse pinned and running apps. In the installed Web App, the directory opens from the left; app chat and auxiliary panels open from the right. Immersive apps hide the bar until you return to the workspace.
+The built-in themes use the same SDK. Pinory Default keeps Settings, apps and previews in tabs in the center. Switching tabs preserves drafts. On phones, both themes let you swipe the bottom bar to browse pinned and running apps. In the installed Web App, the directory opens from the left. While using an app, use the chat button to open the right drawer and switch there between chat, previews, review and extension panels when available. Immersive apps hide the bar until you return to the workspace.
 
 On Pinory Desktop, click the project name at the top left to switch or manage projects when permitted. Click the assistant's row to resume the last conversation. Click the history icon at the end of the row to browse, search or page through conversations without switching assistants.
 
@@ -35,7 +35,7 @@ When windows cover the assistants, click **Desktop** in the Dock to hide floatin
 
 Selecting a conversation docks chat on the right. Chat, previews and extension panels each have their own tab. Drag the divider to resize chat, pop it out into a window, or drag that window to the right edge to dock it again. Double-click a window title bar to maximize or restore it. Click the foreground app in the Dock to minimize it, then click again to restore. Minimizing chat leaves its assistant in the Dock; closing the chat window removes it.
 
-Pin an app from **Apps**, then drag its shortcut to an empty spot on the desktop. With the shortcut focused, press `Alt` and an arrow key to start moving it. Use the arrows to adjust, `Enter` to save or `Esc` to cancel. On phones, tap **Conversation list** to open the left drawer, where you can also browse and pin apps. Tap **Current chat** while using an app to open chat on the right.
+Pin an app from **Apps**, then drag its shortcut to an empty spot on the desktop. With the shortcut focused, press `Alt` and an arrow key to start moving it. Use the arrows to adjust, `Enter` to save or `Esc` to cancel. On phones, tap **Conversation list** to open the left drawer, where you can also browse and pin apps.
 
 React is a good default for a complex workbench with many interactive components. Use plain HTML, CSS and JavaScript for a small theme that does not benefit from a component framework. The SDK is the same in both cases, and a theme never shares the host's React instance.
 
@@ -108,6 +108,8 @@ All component imports come from one package entry, `@pinory/theme-ui`. The optio
 | `SidebarDivider` | Optional vertical resizing between stacked sidebar sections. Pass a translated `label`, a `share` from 25 to 75 and an `onResize(share)` handler. It supports dragging and keyboard controls; the theme applies and, if desired, saves the returned share. |
 | `DirectoryBrand`, `directoryControls(snapshot)`, `useDirectoryMenus(menu)` | Optional helpers for composing a sidebar. `DirectoryBrand` displays the SDK brand image. `directoryControls` adapts the sidebar snapshot into props for the workspace controls, or returns `undefined` before that data is available. `useDirectoryMenus` handles dismissal for the bundled controls and returns a ref for the settings menu's `<details>` element. |
 | `WorkspaceTabs`, `PanelTabs`, `ChatToolbar`, `ChatStatistics` | Optional app, auxiliary-panel and chat controls. Transfer UI can be supplied as a React child. |
+| `ProjectProcessManagerControl` | Optional ready-made process button and panel. It defaults to `presentation="host"` so the panel reliably sits above host-rendered chat and App surfaces and uses the active theme palette. Set `presentation="theme"` when you want the shared panel inside the theme frame, where the theme CSS applies but host surfaces can still cover it. |
+| `ProjectProcessManager` | Optional controlled panel for themes that want the SDK layout but provide their own labels, controls or state wiring. |
 
 The package stylesheet also includes baseline presentation rules for these workspace controls. Override or replace them in your theme; importing the stylesheet does not require using any component.
 
@@ -172,7 +174,20 @@ Use these namespaces on `window.pinory`. None requires React or an official widg
 | `panels` | `panels.list()`, `select(id)`, `close(id)` for closable items. Preview entries also require `previews`. |
 | `previews` | `previews.list()`, `select(id)`, `close(id)`, `retry(id)`, `move(id,"workspace" \| "auxiliary")`. Names and loading state, never file contents or paths. |
 | `system` | `system.status()`, `image("brand")`, `system.refresh()`, `system.homeScreen()`, `system.approvals()`. The last opens the trusted review panel; it cannot grant permission. |
+| `processes` | Declare this scope to receive `snapshot.processes` and use `processes.state()`, `open(presentation?)`, `close()`, `toggle(id)`, `stop(id)`, `next()` and `first()`. `open()` starts data sampling for a theme-owned view; `open("host")` asks the host to show the shared manager above other workspace surfaces. Sampling stops on close or when the browser page is hidden. The host scopes every request to the active project and validates stop handles. |
 | Always present | `settings.pages()`, `settings.status()`, `settings.open(id)`, `settings.close()`, `views.show(id)` and `views.close(id)`. |
+
+`snapshot.processes` contains manager state, process rows, resource samples and expanded group IDs. It does not expose host paths or raw process handles. A theme can call `open()` and build its own interface, or use `ProjectProcessManagerControl` for the shared optional UI. The default `presentation="host"` keeps the panel above host-rendered surfaces and follows the active theme palette. `presentation="theme"` renders the shared panel in the theme frame, where theme CSS applies, but host-rendered surfaces can cover it. A fully custom panel can use the process data and operations directly. The host never imports arbitrary theme CSS into its document.
+
+```jsx
+import { ProjectProcessManagerControl, sdk } from "@pinory/theme-ui";
+
+function ProcessManagerButton({ page }) {
+  return <ProjectProcessManagerControl sdk={sdk} state={page.snapshot.processes}
+    sessionId={page.snapshot.sessions.find(item => item.active)?.id}
+    className="process-manager-trigger" presentation="host" />;
+}
+```
 
 To draw your own sidebar, declare `directory` plus the data scopes you use, then subscribe to `snapshot.directoryControls` (also available via `directory.state()`). It contains neither project paths, edit drafts nor raw errors. To reuse the React controls, pass the snapshot to `directoryControls` and use only the returned `sidebar`, `agents`, `conversations` or `apps` props you need. Your theme decides their layout and interactions. The `directory` surface remains available when you want the complete host sidebar instead.
 

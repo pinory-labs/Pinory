@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AppWindow, ChevronsUpDown, CircleAlert, Ellipsis, Folder, History, LayoutGrid,
   MessageCircle, Monitor, PanelRight, Pin, PinOff, Plus, Search, Settings, ShieldCheck, UsersRound, X } from "lucide-react";
-import { AppIcon, sdk } from "@pinory/theme-ui";
+import { AppIcon, ProjectProcessManagerControl, sdk } from "@pinory/theme-ui";
 import { Desktop, Window, Auxiliary } from "./windows.jsx";
 import { Shortcuts } from "./shortcuts.jsx";
 import { Phone } from "./phone.jsx";
@@ -135,6 +135,10 @@ function Dock({ page }) {
       aria-pressed={front==="settings"} onClick={()=>page.toggle("settings")}>
       <Settings/><span>{sdk.t("settings")}</span>
     </button>
+    <ProjectProcessManagerControl sdk={sdk} state={page.snapshot.processes}
+      sessionId={page.snapshot.sessions.find(item=>item.active)?.id} id="process-manager"
+      className="process-manager-trigger" presentation="host" showLabel
+      onManageExtensions={()=>sdk.settings.open("skillManager")}/>
     {system.approvals>0 && <button id="approvals" title={`${sdk.t("approvals")} (${system.approvals})`} onClick={sdk.system.approvals}>
       <ShieldCheck/><span>{sdk.t("approvals")}</span><b className="badge">{system.approvals}</b>
     </button>}

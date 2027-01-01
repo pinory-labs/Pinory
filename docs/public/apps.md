@@ -52,6 +52,8 @@ After a successful installation or uninstallation, open workspaces update their 
 
 The package `id` identifies the installation; `apps[].id` identifies a view in that package. Omit `label` when the view should use the package name. For real project persistence add a business HTTP endpoint; for Agent operations that must work without an open view add a backend tool. These do not require switching away from `connection: "page"` unless the view itself needs a backend MCP connection.
 
+Core authenticates business HTTP and WebSocket requests before dispatch. Browser cookies and reserved `X-Pinory-*` request headers are not forwarded; use the request's Host API for authorized operations. A business HTTP response cannot set cookies on the Pinory origin.
+
 ## Manifest and package
 
 Keep UI framework dependencies in the App's own build manifest and lockfile. Shared UI components must use the same renderer as their consuming page. Do not rely on a copy of React installed in the host. During a cold start, the App window reports dependency approval and package or network preparation before the page is ready.
@@ -163,9 +165,25 @@ app_ui({ action: "open", packageId: "pinory-files", viewId: "main" })
 // Returned once the view is ready:
 // { status: "ready", instanceId: "…", packageId: "pinory-files", viewId: "main" }
 
+app_ui({ action: "status", packageId: "pinory-files", viewId: "main" })
+// { status: "reload_required", dirty: false, busy: false, packageId: "pinory-files", viewId: "main" }
+
+app_ui({ action: "reload", packageId: "pinory-files", viewId: "main" })
+// { status: "ready", instanceId: "…", packageId: "pinory-files", viewId: "main" }
+
 app_ui({ action: "close", packageId: "pinory-files", viewId: "main" })
 // { status: "closed", packageId: "pinory-files", viewId: "main" }
 ```
+
+`status` reads the initiating window without opening the App or affecting another window. Status is `closed`, `starting`, `ready`, `refreshing`, `reloading`, `reload_required`, or `failed`. `dirty` reflects edits reported to Pinory by the page; `busy` reflects foreground work, not a guarantee that the package is idle. Use `status`, not `list`, to distinguish a closed tab from a tab whose connection no longer exists.
+
+`reload` with `packageId` and `viewId` replaces the page in its existing tab without refreshing the Pinory workspace. The Agent can request a reload when the user asks or when it needs to recover the view. The reload discards unsaved edits in that tab without saving. If Pinory knows about the edits, it shows a notice without waiting for a click. The manual **Reload App** button still asks before discarding edits. Other tabs' reported edits and work in progress can block the package reload. The tool returns `ready` with a new `instanceId` only when the replacement view starts, or `not_open` if the tab is closed. A timed-out or failed operation is not replayed. Ordinary `open` does not reload an existing view. The older `reload` form with `instanceId` alone still reloads only the backend and cannot discard edits.
+
+After a server update, a Pinory workspace already open in the browser may not support newer App actions. Core refuses those actions before sending them. Save any edits, refresh the Pinory workspace itself, then retry. Pinory does not automatically refresh the workspace or replay the action.
+
+`close` affects only the requesting window and does not stop background work. An omitted `closeMode` uses ordinary closure: a dirty App stays open and Pinory returns `confirmation_required` while showing its confirmation dialog. Use `closeMode: "save"` for **save and close**; the App must confirm that the same draft was saved. A conflict, missing destination, cancellation, or unsupported save leaves it open. Only `closed` and `already_closed` mean the view is no longer open.
+
+For **discard and close** without a second confirmation, the user sends `/discard-and-close <packageId>:<viewId>` as the entire message in the workspace Agent composer, for example `/discard-and-close pinory-notes-example:notes`. The Agent calls `close` with `closeMode: "discard"`. The command grants one use for the current draft in that window and expires after two minutes; editing the draft or changing windows does not transfer the grant. Model output and text inserted by an App cannot grant permission. Without a valid grant or a version-aware App, unsaved changes still require confirmation. See [draft lifecycle](app-platform.md#draft-lifecycle).
 
 For a delegated Agent request, capture the originating session before dispatch. Follow its receipt, even when the user switches to another chat. Capture and navigation are separate from sending a message. See [app interfaces](app-platform.md) and the [Notes walkthrough](examples/notes-app/README.md).
 
@@ -189,7 +207,7 @@ Declare `hostCapabilities.optional: ["theme"]` on the **view** to opt in. `creat
 
 When delivering a file in chat, use an explicit Markdown link. Paths mentioned in prose or inline code remain text. See [Document previews](document-previews.md) for how Pinory resolves a file link and its static resources.
 
-Declare `fileOpenMode: "reference"` and `fileTypes` on a view that opens originals. Examples of supported selectors include `.md`, `image/*`, `name:makefile`, `name:dockerfile*` and `inode/directory`. An association identifies a handler; it never grants access. Implement `onOpenDocument(document, signal)`, open the exact path and resolve only when the document is ready. Use `readFile` for files and directory browsing for folders. On save, include the version read from the original; keep the draft if a concurrent edit causes a conflict. `saveFileAs` explicitly selects a new destination. For copies, implement `onFile`: sharing does not silently become an edit of the original. Whole-file SDK transfers are limited to 15 MB; opening a reference does not transfer the entire file.
+Declare `fileOpenMode: "reference"` and `fileTypes` on a view that opens originals. Examples of supported selectors include `.md`, `image/*`, `name:makefile`, `name:dockerfile*` and `inode/directory`. An association identifies a handler; it never grants access. Implement `onOpenDocument(document, signal)`, open the exact reference and resolve only when the document is ready. Browsing a folder or opening a reference does not read an entire file. Use [`client.files`](app-platform.md#large-files) to read document bytes, save with the version returned from `files.read`, or let the user choose a destination with `files.saveAs`. Keep the draft on conflict. For copies, implement `onFile`: sharing does not silently become an edit of the original.
 
 ## Reply to the originating chat
 

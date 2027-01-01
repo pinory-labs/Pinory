@@ -3,8 +3,8 @@ export type CacheCoverage = { reported: number; missing: number; input: number; 
 type CacheUsage = { input?: number; cacheRead?: number; cacheWrite?: number; cacheStatus?: unknown; cacheCoverage?: CacheCoverage };
 
 /** Only reported requests contribute to the cache-rate denominator. */
-export function aggregateCacheCoverage(usages: readonly CacheUsage[]): CacheCoverage {
-  const result: CacheCoverage = { reported: 0, missing: 0, input: 0, cacheRead: 0, cacheWrite: 0 };
+export function aggregateCacheCoverage(usages: Iterable<CacheUsage>, initial?: CacheCoverage): CacheCoverage {
+  const result: CacheCoverage = initial ? { ...initial } : { reported: 0, missing: 0, input: 0, cacheRead: 0, cacheWrite: 0 };
   for (const usage of usages) {
     if (usage.cacheCoverage) {
       for (const key of Object.keys(result) as Array<keyof CacheCoverage>) result[key] += usage.cacheCoverage[key];
@@ -66,8 +66,11 @@ export function sessionCacheStatus(entries: readonly unknown[]): CacheStatus {
   return coverageStatus(sessionCacheCoverage(entries));
 }
 
-export function sessionCacheCoverage(entries: readonly unknown[]): CacheCoverage {
-  const usages: CacheUsage[] = [];
+export function sessionCacheCoverage(entries: Iterable<unknown>, initial?: CacheCoverage): CacheCoverage {
+  return aggregateCacheCoverage(sessionCacheUsages(entries), initial);
+}
+
+function* sessionCacheUsages(entries: Iterable<unknown>): IterableIterator<CacheUsage> {
   for (const value of entries) {
     const entry = record(value);
     if (!entry) continue;
@@ -75,7 +78,6 @@ export function sessionCacheCoverage(entries: readonly unknown[]): CacheCoverage
     const usage = entry.type === "usage" || entry.type === "branch_summary" || entry.type === "compaction"
       ? record(entry.usage)
       : entry.type === "message" && (message?.role === "assistant" || message?.role === "toolResult") ? record(message.usage) : undefined;
-    if (usage) usages.push(usage as CacheUsage);
+    if (usage) yield usage as CacheUsage;
   }
-  return aggregateCacheCoverage(usages);
 }

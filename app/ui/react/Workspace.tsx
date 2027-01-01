@@ -8,6 +8,7 @@ import {ConnectedSecurityApprovalPanel,ConnectedUserInputDialog,ConnectedPlatfor
 import {WorkspaceSidebar,WorkspaceSessionEditor,type WorkspaceSidebarProps} from './WorkspaceSidebar';
 import {ProjectPicker,type ProjectPickerProps} from './ProjectPicker';
 import {WorkspaceChat} from './WorkspaceChat';
+import {ThemeProcesses} from './theme-processes';
 import {AuthBrand} from './AuthBrand';
 import {workspaceChatVisible} from '../app/workspace-view';
 import {watchWorkspaceUpdates} from '../app/workspace-updates';
@@ -60,6 +61,8 @@ const appearance=useMemo(()=>resolveWorkspaceAppearance(mode,baseColors,override
 const userId=v.authStatus?.user?.userId;
 const presentationReady=v.isExclusiveApp || presentationProject===v.activeProjectId;
 const activeMode=v.activeProject.executionMode ?? defaultExecutionMode;
+const processes=useMemo(()=>new ThemeProcesses(v.activeProjectId),[v.activeProjectId]);
+useEffect(()=>()=>processes.dispose(),[processes]);
 useEffect(()=>{
   if(!v.isExclusiveApp && (v.activeProjectId || v.bootstrapState.status==="ready"))onActiveProjectChange?.(v.activeProjectId,activeMode);
 },[v.activeProjectId,activeMode,v.bootstrapState.status,v.isExclusiveApp,onActiveProjectChange]);
@@ -84,7 +87,11 @@ const workspacePreviews=v.previews.tabs.filter(t=>t.placement==="workspace");
 const auxPreview=v.previews.tabs.find(t=>t.id===v.previews.auxiliary);
 const inspectorTabs=[...v.rightExtensionPanels,...v.previews.tabs.filter(t=>t.placement==="auxiliary").map(t=>({key:t.id,label:t.file.name,extensionName:v.apps.find(a=>a.key===t.key)?.label??"",kind:"preview" as const,icon:t.icon}))];
 const tabbed=web&&visible.has("tabs");
-const companion=web?tabbed:v.hasWorkspaceContent;
+// The built-in phone drawers pair chat with the inspector even without a host App tab strip.
+const phoneCompanion=web&&isNarrow&&!v.isMobileAppImmersive&&hasTrustedChrome(theme)
+  &&(v.isStandaloneNavigationVisible||theme===builtinWorkspaceThemes.desktop)
+  &&(visible.has("applications")||[...visible].some(id=>id.startsWith("app:")));
+const companion=web?tabbed||phoneCompanion:v.hasWorkspaceContent;
 const dockedInspector=!web&&!v.activeSettingsPage&&!isNarrow&&(companion
   ? !v.isAppDrawerMode&&(v.isChatDrawerOpen||v.isRightPanelVisible) : v.isRightPanelVisible);
 const openReviewTab=()=>{v.selectRightPanelTab("review");requestView.current?.("inspector");};
@@ -207,7 +214,7 @@ const bot=!selectedAllowed||listed?.shortcut===false ? undefined : listed ?? (se
 const reviewOpened=!bot&&v.reviewTabOpen;
 const selectedTool=v.rightPanelTab==="chat"||v.rightPanelTab==="review"?"":v.rightPanelTab;
 const inspectorTab=selectedTool||(reviewOpened?"review":"");
-const companionTabs=companion && <RightPanelTabs activeTab="chat" showChat showReview={reviewOpened}
+const companionTabs=companion && (!phoneCompanion||inspectorTabs.length>0||reviewOpened) && <RightPanelTabs activeTab="chat" showChat showReview={reviewOpened}
   panels={inspectorTabs} closableTabs={["review",...v.previews.tabs.filter(t=>t.placement==="auxiliary").map(t=>t.id)]}
   onSelect={selectInspectorTab} onCloseTab={closeInspectorTab} onClose={v.closeRightPanel}/>;
 const mayReview=!v.isAuthChecking&&(!v.authRequired||v.authAuthenticated);
@@ -501,7 +508,7 @@ style={{...(!web ? v.workspaceStyle : {}),...appearance.styles,
 <div className="workspace-desktop-stage">
 {web&&presentationReady&&loadResource&&<WorkspaceFrontend key={JSON.stringify([workspaceScope,theme.id])} dispatch={requestView} v={v} navigation={navigationModel}
   directory={themeDirectory?{controls:sidebarProps,compact:variant.density==='compact',menu:directoryMenu,setMenu:setDirectoryMenu}:undefined}
-  load={loadResource} theme={theme} preferences={preferences} colors={appearance.colors}
+  load={loadResource} theme={theme} preferences={preferences} colors={appearance.colors} processes={processes}
   visible={setVisible} ready={()=>setReadyFrontend(frontendScope)} fail={transient=>{
     setReadyFrontend(undefined);
     setVisible(new Set());
@@ -518,8 +525,9 @@ style={{...(!web ? v.workspaceStyle : {}),...appearance.styles,
 <button type="button" data-surface="inspector-backdrop" className="workspace-surface-slot workspace-drawer-backdrop"
   aria-label={text("hideRightSidebar")} onClick={v.closeRightPanel}/></>}
 <div className="workspace-surface-slot" data-surface="conversation" inert={drawerOpen && !v.isChatDrawerOpen}>
-<WorkspaceChat v={v} companionTabs={companionTabs} covered={Boolean(bot)} onOpenReview={openReviewTab}
-  composed={web?{directoryVisible:v.isSidebarOpen,showDirectory:toggleSidebar,showInspector,customTools:visible.has("conversation-editor")}:undefined}/>
+<WorkspaceChat v={v} companionTabs={companionTabs} covered={Boolean(bot)} processes={processes} onOpenReview={openReviewTab}
+  composed={web?{directoryVisible:v.isSidebarOpen,showDirectory:toggleSidebar,showInspector,customTools:visible.has("conversation-editor"),
+    processManager:theme.id==="desktop"&&!isNarrow&&(theme.frontend.navigation?.includes("processes")??false)}:undefined}/>
 {bot && <BotConversation key={`${v.activeProjectId}:${userId}:${bot.kind}:${bot.id}`} ref={botComposer} projectId={v.activeProjectId} bot={bot} userId={userId}
   conversationId={botSessions.active} focusDraft={Boolean(botSessions.active && focusBotSession.current===botSessions.active)}
   onSent={botSessions.refresh} onSaveProfile={patch=>botDirectory.updateProfile(bot,patch)} refreshBot={botDirectory.refresh}

@@ -29,7 +29,7 @@ const ProviderCatalog = observer(function ProviderCatalog({v}: {v: WorkspaceView
       <div className="manager-title-actions">
         <button type="button" className="manager-primary" disabled={v.isFetchingProviderModels || !v.providerSupportsChat}
           onClick={() => void fetchModels()}>{text(v.isFetchingProviderModels ? 'fetchingModels' : 'fetchModels')}</button>
-        <select aria-label={text('addManualModel')} value=""
+        <select aria-label={text('addManualModel')} value="" disabled={v.modelConfigReadOnly}
           onChange={event => v.addManualModel(event.currentTarget.value as ModelManagerTab)}>
           <option value="" disabled>{text('addManualModel')}</option>
           {options(true)}
@@ -44,11 +44,11 @@ const ProviderCatalog = observer(function ProviderCatalog({v}: {v: WorkspaceView
         <div className="model-catalog-toolbar">
           <input type="search" placeholder={text('searchModelCatalog')} aria-label={text('searchModelCatalog')}
             value={v.providerModelSearch} onChange={event => { v.providerModelSearch = event.currentTarget.value; }} />
-          <button type="button" disabled={!rows.some(row => !row.kind)}
+          <button type="button" disabled={v.modelConfigReadOnly || !rows.some(row => !row.kind)}
             onClick={() => v.selectFilteredFetchedModels(true)}>{text('selectModelMatches')}</button>
-          <button type="button" disabled={!selected.length}
+          <button type="button" disabled={v.modelConfigReadOnly || !selected.length}
             onClick={() => v.selectFilteredFetchedModels(false)}>{text('clearModelMatches')}</button>
-          <select aria-label={text('batchModelType')} value="" disabled={!selected.length}
+          <select aria-label={text('batchModelType')} value="" disabled={v.modelConfigReadOnly || !selected.length}
             onChange={event => v.changeCatalogModelType(event.currentTarget.value as ModelManagerTab)}>
             <option value="" disabled>{text('batchModelType')}{selected.length ? ` (${selected.length})` : ''}</option>
             {options(selected.every(row => row.canChat))}
@@ -57,12 +57,12 @@ const ProviderCatalog = observer(function ProviderCatalog({v}: {v: WorkspaceView
         <div className="fetched-model-list">
           {rows.map(({id, kind, pending, canChat}) => <div key={id} className={cx('fetched-model-row', {pending})}>
             <label>
-              <input type="checkbox" checked={!!kind} disabled={!!kind && !pending}
+              <input type="checkbox" checked={!!kind} disabled={v.modelConfigReadOnly || !!kind && !pending}
                 onChange={event => v.setFetchedModelSelected(id, event.currentTarget.checked)} />
               <span title={id}>{id}</span>
             </label>
             <small>{kind && text(pending ? 'catalogModelPending' : 'catalogModelConfigured')}</small>
-            <select aria-label={text('catalogModelType', {id})} value={kind ?? 'chat'}
+            <select aria-label={text('catalogModelType', {id})} value={kind ?? 'chat'} disabled={v.modelConfigReadOnly}
               onChange={event => v.changeCatalogModelType(event.currentTarget.value as ModelManagerTab, id)}>
               {options(canChat)}
             </select>
@@ -82,7 +82,8 @@ const accountModel = v.selectedModelProviderSource === 'account';
 const showingChatModel = !v.showModelDefaults && v.activeModelManagerTab === 'chat' && !!selectedModelDraft;
 const typeSelector = (kind: ModelManagerTab) => <select aria-label={text('modelType')}
   value={kind} disabled={v.modelConfigReadOnly} onChange={event => v.editModelType(event.currentTarget.value as ModelManagerTab)}>
-  <option value="chat" disabled={!v.providerSupportsChat || !!selectedCapabilityModel && (!selectedCapabilityModel.provider || !!selectedCapabilityModel.apiKey)}>{text('chatLabel')}</option>
+  <option value="chat" disabled={!v.providerSupportsChat || !!selectedCapabilityModel && (!selectedCapabilityModel.provider || !!selectedCapabilityModel.apiKey
+    || selectedCapabilityModel.credentialConfigured && !selectedCapabilityModel.clearApiKey)}>{text('chatLabel')}</option>
   {v.capabilityManagerTabs.map(tab => <option key={tab.id} value={tab.id}>{text(capabilityWords[tab.id][0])}</option>)}
 </select>;
 return (<div inert={v.isDeletingModelProvider || v.isSavingModelProvider || v.isSavingCapabilityModels}
@@ -208,7 +209,7 @@ className={cx("manager-secondary")}>{text("configureModel")}
 </strong>
 </span>
 <span className={cx("manager-title-actions")}>{(v.selectedProviderName) ? (<button type="button"
-disabled={v.isDeletingModelProvider || v.isSavingModelProvider || v.isFetchingProviderModels || !!v.testingModelKey || v.selectedModelProviderSource !== v.modelConfigScope || v.modelsConfig?.activeScope !== v.modelConfigScope}
+disabled={v.modelConfigReadOnly || v.isDeletingModelProvider || v.isSavingModelProvider || v.isFetchingProviderModels || !!v.testingModelKey || v.selectedModelProviderSource !== v.modelConfigScope || v.modelsConfig?.activeScope !== v.modelConfigScope}
 onClick={() => { void v.deleteModelProvider(); }}
 className={cx("manager-danger")}>{v.isDeletingModelProvider ? text("deletingProvider") : text("deleteProvider")}
 </button>) : (null)}
@@ -218,7 +219,7 @@ className={cx("manager-danger")}>{v.isDeletingModelProvider ? text("deletingProv
 </section>) : (null)}
 {(!v.providerSupportsChat) ? (<p className={cx("settings-note")}>{text("capabilityProviderHint")}
 </p>) : (null)}
-<section className={cx("model-auth-card")}><div className={cx("provider-grid")}><label className={cx("field-line")}>{text("providerType")}
+<fieldset className={cx("model-auth-card", "model-settings-fields")} disabled={v.modelConfigReadOnly}><div className={cx("provider-grid")}><label className={cx("field-line")}>{text("providerType")}
 <select aria-label={text("providerType")}
 value={typeof v.providerProfileDraft==='boolean'?String(v.providerProfileDraft):v.providerProfileDraft ?? ''}
 onChange={event => {const currentValue=v.providerProfileDraft;v.providerProfileDraft=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;(() => { v.applyProviderProfile(); })();}}>{(v.providerProfiles).map((profile) => (<option key={profile.id}
@@ -238,12 +239,14 @@ placeholder="http://127.0.0.1:8090/v1"
 value={typeof v.providerBaseUrl==='boolean'?String(v.providerBaseUrl):v.providerBaseUrl ?? ''}
 onChange={event => {const currentValue=v.providerBaseUrl;v.providerBaseUrl=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 </label>
-<label className={cx("field-line secret-field")}>{" API Key "}
+<div className={cx("field-line secret-field")}>{" API Key "}
 <span className={cx("secret-input")}><input ref={workspaceRef(v,"apiKeyInput")}
+aria-label="API Key"
 type={v.showApiKey ? 'text' : 'password'}
-placeholder={text("apiKeyExample")}
+placeholder={text(v.modelsConfig?.providers.some(item => item.name === v.selectedProviderName && item.credentialConfigured)
+  ? "keepSavedModelKey" : "apiKeyExample")}
 value={typeof v.providerApiKey==='boolean'?String(v.providerApiKey):v.providerApiKey ?? ''}
-onChange={event => {const currentValue=v.providerApiKey;v.providerApiKey=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
+onChange={event => { v.providerApiKey = event.currentTarget.value; }} />
 <button type="button"
 title={v.showApiKey ? text("hideApiKey") : text("showApiKey")}
 onClick={() => { v.showApiKey = !v.showApiKey; }}>{(v.showApiKey) ? (<svg viewBox="0 0 24 24"
@@ -266,7 +269,7 @@ r="3" />
   return <small key={provider.name} className="model-scope-status">{text(!inherited || !sameTarget ? "modelAuthenticationPending"
     : provider.connectionUnavailable ? "globalConnectionUnavailable" : "usingGlobalConnection")}</small>;
 })}
-</label>
+</div>
 </div>
 <div className={cx("provider-grid")}><label className={cx("field-line")}>{text("providerIdentifier")}
 <input type="text"
@@ -310,7 +313,7 @@ onChange={event => {const currentValue=v.providerDeveloperRoleMode;v.providerDev
 </label>) : (null)}
 </div>
 </details>
-</section>
+</fieldset>
 {(v.selectedProviderAuth?.oauthSupported) ? (<section className={cx("model-oauth-card")}><div className={cx("model-oauth-head")}><div ><strong >{"Pi OAuth"}
 </strong>
 <span >{v.selectedProviderAuth?.oauthName || text("piManagedProviderLogin")}
@@ -322,11 +325,11 @@ onChange={event => {const currentValue=v.providerDeveloperRoleMode;v.providerDev
 <p className={cx("settings-note")}>{text("piOAuthHint")}
 </p>
 <div className={cx("model-oauth-actions")}>{(!v.selectedProviderAuth.oauthConfigured || v.selectedProviderAuth.inherited) ? (<button type="button"
-disabled={v.modelAuthBusy || v.isSavingModelProvider || !v.modelAuthProviderId || v.modelsConfig?.activeScope !== v.modelConfigScope}
+disabled={v.modelConfigReadOnly || v.modelAuthBusy || v.isSavingModelProvider || !v.modelAuthProviderId || v.modelsConfig?.activeScope !== v.modelConfigScope}
 onClick={() => { void v.startModelOAuthLogin(); }}
 className={cx("manager-primary")}>{v.modelAuthBusy ? text("providerSignInPending") : v.selectedProviderAuth.inherited ? text("projectOAuthLogin") : (v.selectedProviderAuth.oauthLoginLabel || text("signInWithPiOAuth"))}
 </button>) : (<button type="button"
-disabled={v.modelAuthBusy || v.modelsConfig?.activeScope !== v.modelConfigScope}
+disabled={v.modelConfigReadOnly || v.modelAuthBusy || v.modelsConfig?.activeScope !== v.modelConfigScope}
 onClick={() => { void v.logoutModelOAuth(); }}
 className={cx("manager-secondary")}>{v.modelAuthBusy ? text("workingApproval") : text("signOutOfOAuth")}
 </button>)}
@@ -725,7 +728,7 @@ onChange={event => {const currentValue=selectedCapabilityModel.dimensions;select
 {v.capabilityProtocolTitle(v.capabilityConnection(selectedCapabilityModel, activeCapabilityKind).api, activeCapabilityKind)}
 {" · "}
 {v.capabilityConnection(selectedCapabilityModel, activeCapabilityKind).addressInherited ? text("inheritProviderUrl") : text("customModelUrl")}
-{(selectedCapabilityModel.provider && (selectedCapabilityModel.protocolMode !== 'auto' || selectedCapabilityModel.baseUrl || selectedCapabilityModel.apiKey)) ? (<button type="button"
+{(selectedCapabilityModel.provider && (selectedCapabilityModel.protocolMode !== 'auto' || selectedCapabilityModel.baseUrl || selectedCapabilityModel.apiKey || selectedCapabilityModel.credentialConfigured)) ? (<button type="button"
 onClick={() => { v.resetCapabilityConnection(selectedCapabilityModel, activeCapabilityKind); }}>{text("resetToInherited")}
 </button>) : (null)}
 </p>
@@ -760,12 +763,13 @@ placeholder={text("leaveBlankToInheritProviderUrl")}
 value={typeof selectedCapabilityModel.baseUrl==='boolean'?String(selectedCapabilityModel.baseUrl):selectedCapabilityModel.baseUrl ?? ''}
 onChange={event => {const currentValue=selectedCapabilityModel.baseUrl;selectedCapabilityModel.baseUrl=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
 </label>
-<label className={cx("field-line")}>{" API Key "}
+<div className={cx("field-line")}>{" API Key "}
 <input type="password"
-placeholder={text("inheritProviderKeyHint")}
+aria-label="API Key"
+placeholder={text(selectedCapabilityModel.credentialConfigured && !selectedCapabilityModel.clearApiKey ? "keepSavedModelKey" : "inheritProviderKeyHint")}
 value={typeof selectedCapabilityModel.apiKey==='boolean'?String(selectedCapabilityModel.apiKey):selectedCapabilityModel.apiKey ?? ''}
-onChange={event => {const currentValue=selectedCapabilityModel.apiKey;selectedCapabilityModel.apiKey=(typeof currentValue==='boolean'?event.currentTarget.value==='true':(event.currentTarget.value)) as typeof currentValue;}} />
-</label>
+onChange={event => { selectedCapabilityModel.apiKey = event.currentTarget.value; selectedCapabilityModel.clearApiKey = false; }} />
+</div>
 <label className={cx("field-line")}>{text("timeoutSeconds")}
 <input type="number"
 min="1"

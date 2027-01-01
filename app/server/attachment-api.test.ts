@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 import { uploadPreparedAttachment } from "../ui/app/attachment-upload.ts";
 import { attachmentImageUrl, chatImageUrl, resolveMediaUrl } from "../ui/app/media-url.ts";
+import { svgImagePreviewMaxBytes } from "../../resources/extension-runtime/browser-image-formats.ts";
 import { encodePngRgba, readImageMetadataFromHeader } from "rastermill";
 import { isolatedEnvironment } from "../../tests/verification/context.mjs";
 
@@ -68,6 +69,25 @@ test("the composer uploads images and files through the attachment endpoint", as
   }
 });
 
+test("workspace browser attachments stream a file larger than the App copy limit", async t => {
+  const origin = await serve(t);
+  const content = new Uint8Array(24 * 1024 * 1024).fill(73);
+  content.set([19, 21, 27], content.length - 3);
+  const result = await uploadPreparedAttachment(`${origin}/api/attachments?operation=upload`, {
+    name: "large-attachment.bin", mimeType: "application/octet-stream", content: new Blob([content]),
+  }, "p");
+  assert.equal(result.status, 200, await result.clone().text());
+  const { relativePath } = await result.json();
+  const download = await fetch(origin + "/api/attachments?" + new URLSearchParams({
+    operation: "download", projectId: "p", path: relativePath,
+  }));
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get("content-length"), String(content.length));
+  const digest = createHash("sha256");
+  for await (const chunk of download.body! as unknown as AsyncIterable<Uint8Array>) digest.update(chunk);
+  assert.equal(digest.digest("hex"), createHash("sha256").update(content).digest("hex"));
+});
+
 test("chat preview shrinks a large upload without writing a second image", async t => {
   const origin = await serve(t);
   const pixels = Buffer.alloc(1800 * 1800 * 4, 255);
@@ -120,7 +140,7 @@ test("a path-only user attachment loads the original PNG in both project modes",
 
 test("internal image paths are unavailable through all attachment views in both project modes", async t => {
   const origin = await serve(t);
-  const paths = [`.pi/media-cache/${"a".repeat(24)}.png`, ".pi/private/internal.png"];
+  const paths = [`.pi/media-cache/${"a".repeat(24)}.png`, ".pi/private/internal.png", ".pi/private/internal.svg"];
   for (const path of paths) {
     mkdirSync(join(directory, path, ".."), { recursive: true });
     writeFileSync(join(directory, path), "private");
@@ -140,6 +160,45 @@ test("internal image paths are unavailable through all attachment views in both 
   const missing = await fetch(origin + resolveMediaUrl("missing.png", "p", directory));
   assert.equal(missing.status, 404);
   assert.ok(!(await missing.text()).includes(directory));
+});
+
+test("old SVG messages retain vector previews, private revalidation and exact downloads", async t => {
+  const origin = await serve(t);
+  const path = "history figure.SVG";
+  const source = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 16"><rect width="24" height="16"/></svg>';
+  writeFileSync(join(directory, path), source);
+  const found = new Set<string>();
+  for (const message of [
+    { role: "assistant", content: `![Figure](<${path}>)` },
+    { role: "user", content: `<file name="${path}">Figure</file>` }
+  ]) {
+    const history = extractMessage(message);
+    assert.ok(history);
+    const images = messageDisplayBlocks(history).filter(block => block.type === "image");
+    assert.equal(images.length, 1);
+    found.add(messageImageSrc(images[0]!, "p", directory));
+  }
+  assert.deepEqual([...found], [attachmentImageUrl("p", path)]);
+  const inline = origin + [...found][0]!;
+  const preview = chatImageUrl(inline.slice(origin.length));
+  for (const url of [inline, origin + preview]) {
+    const response = await fetch(url);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "image/svg+xml");
+    assert.match(response.headers.get("content-security-policy") ?? "", /^sandbox; default-src 'none'/);
+    assert.equal(await response.text(), source);
+    if (url.endsWith("variant=chat")) {
+      const etag = response.headers.get("etag");
+      assert.ok(etag);
+      assert.equal((await fetch(url, { headers: { "If-None-Match": etag } })).status, 304);
+    }
+  }
+  const original = await fetch(inline.replace("&inline=1", ""));
+  assert.match(original.headers.get("content-disposition") ?? "", /^attachment;/);
+  assert.equal(await original.text(), source);
+  const largePath = "large.svg";
+  writeFileSync(join(directory, largePath), Buffer.alloc(svgImagePreviewMaxBytes + 1));
+  assert.equal((await fetch(origin + chatImageUrl(attachmentImageUrl("p", largePath)))).status, 413);
 });
 
 test("chat clicks inspect and open an authorized native screenshot or an isolated project file", async t => {
@@ -237,6 +296,37 @@ test("opening a folder reference reads the authorized original, not a same-named
   assert.equal((await download()).status, 404);
 });
 
+test("a single-file share never admits a sibling and revocation interrupts a download", async t => {
+  const origin = await serve(t);
+  const ownerDir = join(root, "single-share-owner");
+  mkdirSync(ownerDir);
+  const owner = addProject(ownerDir), recipient = addProject(directory);
+  writeProjectRuntimeSettings(directory, { executionMode: "project-isolated", approvalMode: "trusted" });
+  const file = join(ownerDir, "large.bin"), size = 32 * 1024 * 1024;
+  writeFileSync(file, Buffer.alloc(size, 23));
+  writeFileSync(join(ownerDir, "private.bin"), "sibling");
+  const share = await workspaceAccess.save(owner.path, { name: "one file", path: file,
+    participants: [{ projectId: recipient.id, projectPath: directory, access: "read" }] });
+  await workspaceAccess.respond(directory, share.id, share.revision, "accepted");
+  const accepted = workspaceAccess.owned(owner.path).find(item => item.id === share.id)!;
+  const download = (relativePath = "", headers?: HeadersInit) => fetch(origin + "/api/attachments?" + new URLSearchParams({
+    operation: "download", projectId: "p", path: createSharedFileReference(share.id, relativePath), scope: "shared",
+  }), { headers });
+  assert.equal((await download("private.bin")).status, 404);
+  const tail = await download("", { Range: "bytes=-2" });
+  assert.equal(tail.status, 206);
+  assert.deepEqual(new Uint8Array(await tail.arrayBuffer()), new Uint8Array([23, 23]));
+
+  const started = await download();
+  assert.equal(started.status, 200);
+  const reader = started.body!.getReader();
+  const first = await reader.read();
+  assert.ok(first.value && first.value.length > 0 && first.value.length < size);
+  await workspaceAccess.remove(owner.path, share.id, accepted.revision);
+  await assert.rejects(async () => { while (!(await reader.read()).done) { /* Consume until the transfer is cut off. */ } });
+  assert.equal((await download()).status, 404);
+});
+
 test('old base64 upload envelopes are rejected instead of silently retained', async t => {
   const origin = await serve(t);
   const response=await fetch(origin+'/api/attachments?operation=upload',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:'p',name:'legacy.txt',contentBase64:'eA=='})});
@@ -266,6 +356,19 @@ test("inline video supports Safari byte requests and HEAD without downloading th
     assert.equal(response.headers.get("content-range"), "bytes */1000");
     await response.arrayBuffer();
   }
+});
+
+test("inline HTML attachments cannot execute as the workspace origin", async t => {
+  const origin = await serve(t);
+  const name = "inline-attachment.html";
+  const html = "<!doctype html><title>Attachment</title>";
+  writeFileSync(join(directory, name), html);
+  const response = await fetch(origin + "/api/attachments?" + new URLSearchParams({
+    operation: "download", projectId: "p", path: name, inline: "1",
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-security-policy"), "sandbox; default-src 'none'");
+  assert.equal(await response.text(), html);
 });
 
 test("file action metadata resolves project files and rejects missing/outside paths", async t => {

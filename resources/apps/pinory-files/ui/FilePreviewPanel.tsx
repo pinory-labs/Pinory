@@ -3,11 +3,13 @@ import {
 compareStructural,
 observable,
 observableRef,
-reaction
+reaction,
+runInAction
 } from "mobx";
 import { Observer } from "mobx-react-lite";
 import { resolveFileLink } from "../../../extension-runtime/file-links";
 import { renderFileMarkdown } from "../../../extension-runtime/file-markdown";
+import { svgImageMimeType } from "../../../extension-runtime/browser-image-formats";
 import {
 afterAppLayout,
 appClasses,
@@ -70,6 +72,7 @@ function createFilePreviewPanelController(
     {
       moreMenu: undefined as HTMLDetailsElement | undefined,
       previewContent: undefined as HTMLElement | undefined,
+      failedImage: undefined as string | undefined,
     },
     { moreMenu: observableRef, previewContent: observableRef },
   );
@@ -96,17 +99,20 @@ function createFilePreviewPanelController(
         props.preview.canWrite !== false
       );
     },
-    get previewTooLarge() {
+    get imageKey() {
+      return `${props.sourceUrl}\n${props.preview.revision ?? ""}`;
+    },
+    get imageFailed(): boolean {
+      return ui.failedImage === derived.imageKey;
+    },
+    get imageUnavailable(): boolean {
       const { preview } = props;
-      return (
-        preview.kind === "image" &&
-        (preview.imagePreviewBlocked ||
-          preview.size > fileImagePreviewMaxBytes ||
-          !preview.width ||
-          !preview.height ||
-          preview.width * preview.height > fileImagePreviewMaxPixels ||
-          Math.max(preview.width, preview.height) > fileImagePreviewMaxSide)
-      );
+      if (preview.kind !== "image") return false;
+      if (derived.imageFailed || preview.imagePreviewBlocked) return true;
+      if (preview.mime === svgImageMimeType) return false;
+      return preview.size > fileImagePreviewMaxBytes || !preview.width || !preview.height ||
+        preview.width * preview.height > fileImagePreviewMaxPixels ||
+        Math.max(preview.width, preview.height) > fileImagePreviewMaxSide;
     },
     get meta() {
       const { preview } = props;
@@ -490,13 +496,10 @@ function createFilePreviewPanelController(
               </pre>
             ) : props.preview.kind === "docx" ? (
               <pre>{props.preview.content || props.preview.message}</pre>
-            ) : props.preview.kind === "image" && derived.previewTooLarge ? (
+            ) : derived.imageUnavailable ? (
               <div className={appClasses("preview-large-file")}>
                 <strong>{text("imagePreviewUnavailable")}</strong>
-                <span>
-                  {props.preview.message ||
-                    text("imagePreviewMemory")}
-                </span>
+                {!derived.imageFailed && <span>{props.preview.message || text("imagePreviewMemory")}</span>}
                 <a href={props.downloadUrl} download={props.preview.name}>
                   {text("downloadImage")}
                 </a>
@@ -513,10 +516,12 @@ function createFilePreviewPanelController(
                 }}
               >
                 <img
+                  key={derived.imageKey}
                   src={props.sourceUrl}
                   alt={props.preview.name}
                   loading="lazy"
                   decoding="async"
+                  onError={() => runInAction(() => { ui.failedImage = derived.imageKey; })}
                 />
               </button>
             ) : props.preview.kind === "video" && props.active ? (

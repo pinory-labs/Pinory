@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp,mkdir,writeFile,readFile,rm,chmod } from 'node:fs/promises';
 import { join,dirname } from 'node:path';
 import { tmpdir } from 'node:os';
-import { randomUUID,randomInt } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { controlPlane,closeControlPlane } from '../control-plane/index.ts';
 import { globalSettingsFile } from '../paths.ts';
@@ -11,21 +11,27 @@ import { writeProjectRuntimeSettings } from '../project-settings.ts';
 import { manageFileSources } from '../file-source-management.ts';
 import { listFileConnections,setFileConnectionCredentialResolver,invalidateFileConnectionCredentials } from '../file-connections.ts';
 import { callExtensionModuleJson,disposeExtensionModules,extensionModuleStatus } from '../extension-module-host.ts';
+import { FileConnectionAuthority } from '../file-connection-execution.ts';
+import { workspaceBinaryFiles } from '../workspace-binary-files.ts';
 import { projectContainers,projectContainerName } from '../security/sandbox/project-containers.ts';
 import { resolveContainerEngine } from '../security/sandbox/container-engine.ts';
+import { withDockerFileDownload } from '../security/sandbox/docker.ts';
 import { runContainerCommand } from '../security/sandbox/container-command.ts';
 import { setSourcePermission } from '../security/permission-settings.ts';
 import { getSecurityRuntime } from '../security/runtime.ts';
 import { nativeFileSourceResourceCounts,closeNativeFileSources } from './docker-native-sources.ts';
+import { startFileProtocolServer, testFileProtocols } from '../../../tests/fixtures/file-protocol-server.ts';
 
 const image=process.env.PINORY_TEST_NATIVE_IMAGE;
 const smbImage=process.env.PINORY_TEST_SMB_IMAGE;
-for(const protocol of ['webdav','smb','sftp'] as const)test('real external '+protocol+' through ordinary Worker: saved metadata, native and managed access, read-only, offline and disconnect',{
+for(const protocol of testFileProtocols)test('real external '+protocol+' through ordinary Worker: saved metadata, native and managed access, read-only, offline and disconnect',{
   skip:process.platform!=='linux'||!image||(protocol==='smb'&&!smbImage),timeout:160_000
 },async t=>{
   const root=await mkdtemp(join(tmpdir(),'pinory-external-acceptance-')),project=join(root,'receiver'),original=join(root,'external-server');
   await mkdir(project);await mkdir(original);await writeFile(join(original,'report.txt'),'external original');
-  const server='pinory-external-'+randomUUID(),engine=resolveContainerEngine()!;let published=false,credentialReads=0;
+  const large = 'large download.bin', size = 16 * 1024 * 1024;
+  await writeFile(join(original, large), Buffer.alloc(size, 82));
+  const engine=resolveContainerEngine()!;let fixture:Awaited<ReturnType<typeof startFileProtocolServer>>|undefined,credentialReads=0;
   try{
     controlPlane().projects.create({id:randomUUID(),name:'External receiver',path:project,summary:'',executionMode:'project-isolated'});
     await mkdir(dirname(globalSettingsFile),{recursive:true});await writeFile(globalSettingsFile,'{}');
@@ -48,46 +54,21 @@ for(const protocol of ['webdav','smb','sftp'] as const)test('real external '+pro
       }
     },25);
     t.after(()=>clearInterval(approve));
-    const call=(body:Record<string,unknown>)=>callExtensionModuleJson({projectDir:project,packagePath,entry,extensionId:'external-fixture',extensionKind:'plugin',handler:'run',mode:'json',context:{projectDir:project}},body);
+    const operation={projectDir:project,packagePath,entry,extensionId:'external-fixture',extensionKind:'plugin' as const,handler:'run',mode:'json' as const,context:{projectDir:project}};
+    const call=(body:Record<string,unknown>)=>callExtensionModuleJson(operation,body);
     assert.deepEqual(await call({kind:'ping'}),{ok:true});
     const info=await runContainerCommand(engine,['inspect','--format','{{json .NetworkSettings.Networks}}',projectContainerName(project)],5000);assert.equal(info.code,0);
-    const gateway=(Object.values(JSON.parse(info.stdout!))[0] as {Gateway:string}).Gateway,port=randomInt(32768,61000),password=randomUUID();
-    let hostKey:string|undefined,wrongHostKey:string|undefined;
-    if(protocol==='smb'){
-      await chmod(original,0o777);await chmod(join(original,'report.txt'),0o666);
-      const config=join(root,'smb.conf');
-      await writeFile(config,['[global]','server role = standalone server','security = user','server min protocol = SMB2',
-        'passdb backend = smbpasswd:/tmp/smb/passwd','private dir = /tmp/smb/private','lock directory = /tmp/smb/lock',
-        'state directory = /tmp/smb/state','cache directory = /tmp/smb/cache','pid directory = /tmp/smb','ncalrpc dir = /tmp/smb/ncalrpc',
-        'log file = /tmp/smb/log','load printers = no','disable spoolss = yes','smb ports = '+port,
-        'interfaces = '+gateway,'bind interfaces only = yes','[documents]','path = /export','read only = no',
-        'valid users = pinory','follow symlinks = no','wide links = no',''].join('\n'));
-      const script='mkdir -p /tmp/smb/private /tmp/smb/lock /tmp/smb/state /tmp/smb/cache && '
-        +'printf "%s\\n%s\\n" "$PINORY_TEST_SMB_PASSWORD" "$PINORY_TEST_SMB_PASSWORD" | smbpasswd -c /fixture/smb.conf -s -a pinory && '
-        +'exec smbd --foreground --no-process-group --debug-stdout --configfile=/fixture/smb.conf';
-      const started=await runContainerCommand(engine,['run','--detach','--name',server,'--user','0:0','--network','host','--read-only',
-        '--cap-drop=ALL','--cap-add=SETUID','--cap-add=SETGID','--cap-add=DAC_OVERRIDE','--cap-add=CHOWN',
-        '--pids-limit','32','--memory','128m','--cpus','1','--tmpfs','/tmp:rw,nosuid,nodev',
-        '--mount','type=bind,source='+original+',target=/export','--mount','type=bind,source='+config+',target=/fixture/smb.conf,readonly',
-        '--env','PINORY_TEST_SMB_PASSWORD='+password,'--entrypoint','/bin/sh',smbImage!,'-c',script],10_000);
-      assert.equal(started.code,0,started.stderr);published=true;
-      const until=performance.now()+10000;
-      for(;;){const ready=await runContainerCommand(engine,['exec',server,'bash','-c','exec 3<>/dev/tcp/'+gateway+'/'+port],2000);
-        if(ready.code===0)break;assert.ok(performance.now()<until,ready.stderr);await new Promise(done=>setTimeout(done,100));}
-    }else{
-      if(protocol==='sftp'){
-        for(const name of ['host','wrong-host'])execFileSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',join(root,name)]);
-        hostKey=(await readFile(join(root,'host.pub'),'utf8')).trim();
-        wrongHostKey=(await readFile(join(root,'wrong-host.pub'),'utf8')).trim();
-      }
-      const start=await runContainerCommand(engine,['run','--detach','--rm','--name',server,'--user',`${process.getuid!()}:${process.getgid!()}`,'--network','host','--read-only','--cap-drop=ALL','--pids-limit','32','--memory','128m','--cpus','1',
-        '--tmpfs','/tmp:rw,nosuid,nodev','--mount','type=bind,source='+original+',target=/export',
-        ...(hostKey?['--mount','type=bind,source='+join(root,'host')+',target=/fixture/host,readonly']:[]),
-        '--env','RCLONE_USER=fixture','--env','RCLONE_PASS='+password,'--entrypoint','/usr/bin/rclone',image!,
-        'serve',protocol,'/export','--addr',gateway+':'+port,'--config','/dev/null','--log-level','ERROR',...(hostKey?['--key','/fixture/host']:[])],10_000);assert.equal(start.code,0,start.stderr);published=true;
+    const gateway=(Object.values(JSON.parse(info.stdout!))[0] as {Gateway:string}).Gateway;
+    if(protocol==='smb'){await chmod(original,0o777);await chmod(join(original,'report.txt'),0o666);}
+    fixture=await startFileProtocolServer({engine,protocol,image:image!,smbImage,gateway,fixtureDir:root,exportDir:original});
+    const {name:server,hostKey,username,password,url}=fixture;
+    let wrongHostKey:string|undefined;
+    if(hostKey){
+      execFileSync('ssh-keygen',['-q','-t','ed25519','-N','','-f',join(root,'wrong-host')]);
+      wrongHostKey=(await readFile(join(root,'wrong-host.pub'),'utf8')).trim();
     }
-    setFileConnectionCredentialResolver(async(_project,ref)=>{assert.equal(ref.id,'fixture-record');credentialReads++;return {username:protocol==='smb'?'WORKGROUP\\pinory':'fixture',password};});
-    const input={action:'connect' as const,name:'External documents',url:(protocol==='webdav'?'http':protocol)+'://'+gateway+':'+port+(protocol==='smb'?'/documents/':'/'),access:'edit' as const,credentialRef:{source:'provider' as const,provider:'local',id:'fixture-record'},...(hostKey?{hostKey}:{})};
+    setFileConnectionCredentialResolver(async(_project,ref)=>{assert.equal(ref.id,'fixture-record');credentialReads++;return {username,password};});
+    const input={action:'connect' as const,name:'External documents',url,access:'edit' as const,credentialRef:{source:'provider' as const,provider:'local',id:'fixture-record'},...(hostKey?{hostKey}:{})};
     if(wrongHostKey){
       await assert.rejects(manageFileSources(project,{...input,hostKey:undefined}),/公钥/);
       await manageFileSources(project,{...input,hostKey:wrongHostKey});
@@ -109,7 +90,8 @@ for(const protocol of ['webdav','smb','sftp'] as const)test('real external '+pro
       assert.equal((await call({path:reference}) as any).text,'native changed external');
       assert.equal(credentialReads,1,'Transport pool expiry does not rebuild the mount or unlock credentials');
     }
-    const page=await call({kind:'managed',input:{action:'list',path:'pinory-share://'+source.id+'/',limit:2}}) as any;assert.equal(page.entries[0].name,'report.txt');assert.equal(page.entries[0].path,reference);
+    const page=await call({kind:'managed',input:{action:'list',path:'pinory-share://'+source.id+'/',limit:2}}) as any;
+    assert.ok(page.entries.some((entry: {path: string}) => entry.path === reference));
     const content=await call({kind:'managed',input:{action:'read',path:reference}}) as any;assert.equal(content.text,'native changed external');
     await call({kind:'managed',input:{action:'commit',path:reference,text:'managed changed external',expectedVersion:content.version}});assert.equal(await readFile(join(original,'report.txt'),'utf8'),'managed changed external');
     const sharedRoot='pinory-share://'+source.id+'/';
@@ -131,6 +113,23 @@ for(const protocol of ['webdav','smb','sftp'] as const)test('real external '+pro
     await manageFileSources(project,{...input,id:source.id,revision:source.revision,access:'read'});assert.equal(extensionModuleStatus(packagePath,project).instances.length,0);
     assert.equal((await call({path:reference}) as any).text,'managed changed external');await assert.rejects(call({path:reference,text:'forbidden'}),/EROFS|read.only|只读/);
     const updated=listFileConnections(project)[0]!;
+    const signal = new AbortController().signal;
+    const check = new FileConnectionAuthority(project, updated, signal);
+    await workspaceBinaryFiles.download({projectDir:project,path:large,signal,authorize:async()=>check.assertCurrent},
+      async (use,verify)=>{
+        const binding = await check.bind('read', false, verify);
+        return withDockerFileDownload(project,binding,large,signal,use,verify);
+      }, async file=>{
+        assert.equal(file.size,size);
+        assert.equal('version' in file,false,'A protocol download does not claim resumability');
+        let received=0;
+        for await(const block of file.chunks()){
+          assert.ok(block.length<=128*1024&&block.every(byte=>byte===82));
+          received+=block.length;
+        }
+        assert.equal(received,size);
+      });
+    t.diagnostic('Read-only 16 MiB browser transport from the real '+protocol+' server passed');
     // Self-management must return its committed result before its own owner stops.
     const oldInstance=extensionModuleStatus(packagePath,project).instances[0]!.id;
     const disconnecting=call({kind:'source',hold:200,input:{action:'disconnect',id:source.id,revision:updated.revision}});
@@ -146,15 +145,7 @@ for(const protocol of ['webdav','smb','sftp'] as const)test('real external '+pro
   }finally{
     const errors:unknown[]=[];
     const cleanup=async(run:()=>unknown|Promise<unknown>)=>{try{await run();}catch(error){errors.push(error);}};
-    if(published)await cleanup(async()=>{
-      if(protocol==='smb'){
-        const log=await runContainerCommand(engine,['logs','--tail','30',server],5000);
-        t.diagnostic('SMB fixture: '+(log.stdout??'')+(log.stderr??''));
-      }
-      await runContainerCommand(engine,['unpause',server],5000);
-      const removed=await runContainerCommand(engine,['rm','--force',server],10000);
-      assert.equal(removed.code,0,removed.stderr);
-    });
+    if(fixture)await cleanup(fixture.close);
     await cleanup(()=>disposeExtensionModules());
     await cleanup(()=>closeNativeFileSources());
     await cleanup(()=>projectContainers.removeProject(project));

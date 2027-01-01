@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { observer } from "mobx-react-lite";
 import sdk from "../../../resources/extension-runtime/theme-sdk.js?raw";
 import { themeSourceText, type WorkspaceTheme, type WorkspaceThemePreferences } from "../../../resources/extension-runtime/workspace-theme";
@@ -24,6 +24,8 @@ import { useThemeSessions } from "./theme-sessions";
 import { useThemeCapabilities } from "./theme-capabilities";
 import { ThemeActionCancelled, useThemeActions } from "./ThemeActions";
 import { ThemeWorkspace } from "./theme-workspace";
+import { ThemeProcesses } from "./theme-processes";
+import WorkspaceProcessPanel from "./WorkspaceProcessPanel";
 import { ThemeDirectory } from "./theme-directory";
 import type { WorkspaceSidebarProps } from "./WorkspaceSidebar";
 import { ManagedBrandContext, useBrandName } from "./BrandMark";
@@ -60,6 +62,7 @@ function sandboxDocument(key: string) {
 
 type Props = {
   v: WorkspaceView; navigation: WorkspaceNavigationModel;
+  processes: ThemeProcesses;
   directory?: { controls: WorkspaceSidebarProps; compact: boolean; menu: "agents" | "projects"; setMenu: (menu: "agents" | "projects") => void };
   theme: WorkspaceTheme; preferences?: WorkspaceThemePreferences; colors: object;
   load: LoadWorkspaceResource; ready: () => void; fail: (transient:boolean) => void;
@@ -409,7 +412,9 @@ export const WorkspaceFrontend = observer(function WorkspaceFrontend(props: Prop
   const actions = useThemeActions();
   const brand = useBrandName();
   const custom = useContext(ManagedBrandContext);
-  const workspace = new ThemeWorkspace(props.v,props.navigation,scopes,sessions,capabilities,actions,text,brand.combined,custom?.logo);
+  const processes = props.processes;
+  const processState = useSyncExternalStore(processes.subscribe, processes.getSnapshot, processes.getSnapshot);
+  const workspace = new ThemeWorkspace(props.v,props.navigation,scopes,sessions,capabilities,actions,text,brand.combined,custom?.logo,processes);
   const directory = props.directory && scopes.includes("directory")
     ? new ThemeDirectory(props.v, props.navigation, props.directory, text, scopes, hasTrustedChrome(theme))
     : undefined;
@@ -433,6 +438,11 @@ export const WorkspaceFrontend = observer(function WorkspaceFrontend(props: Prop
   return <>
     <iframe ref={frame} className="workspace-frontend" title={text("appearance")}
       referrerPolicy="no-referrer" allow="camera 'none'; microphone 'none'; geolocation 'none'; display-capture 'none'; clipboard-read 'none'; clipboard-write 'none'" />
+    {processState.open && processState.hostPanel && <WorkspaceProcessPanel state={processState}
+      sessionId={props.navigation.activeSession ?? ""} mobile={props.v.isMobileLayout}
+      close={() => processes.close()} toggle={id => processes.toggle(id)} stop={id => void processes.stop(id)}
+      next={() => processes.next()} first={() => processes.first()}
+      openExtensions={() => { void props.v.openSettingsPage(workspacePageKey("extensions")); }}/>}
     <LayoutNotice error={state?.error} />
     {actions.dialog}
   </>;

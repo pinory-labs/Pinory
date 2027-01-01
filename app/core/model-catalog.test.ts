@@ -132,9 +132,10 @@ test('omitted capability choices retain automatic modes', () => {
   const modelsPath = join(home, '.pi', 'models.json');
   const original = readFileSync(modelsPath, 'utf8');
   try {
-    writeFileSync(modelsPath, JSON.stringify({ providers: { fixture: { baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key',
+    const existing = JSON.parse(original).providers;
+    writeFileSync(modelsPath, JSON.stringify({ providers: { ...existing, fixture: { baseUrl: 'https://fixture.example/v1', apiKey: 'fixture-key',
       api: 'openai-completions', models: [{ id: 'unknown' }, { id: 'explicit', reasoning: false, input: ['text'] }] } } }));
-    const models = readModelsConfig().providers[0]!.models;
+    const models = readModelsConfig().providers.find(item => item.name === "fixture")!.models;
     assert.equal(models[0]!.reasoningMode, 'auto');
     assert.equal(models[0]!.visionMode, 'auto');
     assert.equal(models[1]!.reasoningMode, 'unsupported');
@@ -167,12 +168,12 @@ test('default chat selection preserves other settings and follows a supplier ren
   const provider = readModelsConfig().providers[0]!;
   saveProviderConfig({ ...provider, name: 'renamed', originalName: provider.name });
   assert.deepEqual(readModelsConfig().defaultChatModel, { provider: 'renamed', modelId: 'catalog-model' });
-  assert.equal(readModelsConfig().providers.find(item => item.name === 'renamed')?.apiKey, 'key-a',
+  assert.equal(readModelsConfig().providers.find(item => item.name === 'renamed')?.credentialConfigured, true,
     'renaming a provider without changing its endpoint must keep its connection credentials');
   const renamed = readModelsConfig().providers.find(item => item.name === 'renamed')!;
   saveProviderConfig({ ...renamed, name: 'renamed-again', originalName: renamed.name, apiKey: '' });
   assert.deepEqual(readModelsConfig().defaultChatModel, { provider: 'renamed-again', modelId: 'catalog-model' });
-  assert.equal(readModelsConfig().providers.find(item => item.name === 'renamed-again')?.apiKey, 'key-a',
+  assert.equal(readModelsConfig().providers.find(item => item.name === 'renamed-again')?.credentialConfigured, true,
     'an omitted credential on the same endpoint does not revoke the existing connection');
   saveDefaultChatModel('', '');
   assert.equal(readModelsConfig().defaultChatModel, null);

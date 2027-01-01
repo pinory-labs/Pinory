@@ -98,8 +98,11 @@ export function supervisorMountPlan(
     // Native Linux projects need no temporary image view. An absent
     // private root exposes nothing; creating it would write into the sealed
     // container root. Resolve through the selected mount, not the outer view.
-    if (!filesystem.existsSync(source) && !mounts.some(mount => mount.target.startsWith(target + "/"))) continue;
-    masks.set(target, "directory");
+    const exists = filesystem.existsSync(source);
+    if (!exists && !mounts.some(mount => mount.target.startsWith(target + "/"))) continue;
+    const stat = exists ? filesystem.lstatSync(source) : undefined;
+    if (stat?.isSymbolicLink()) throw new Error("Invalid protected mount target: " + target);
+    masks.set(target, stat && !stat.isDirectory() ? "file" : "directory");
   }
   const paths = [...masks.keys()];
   const dynamicRoots = ["/pinory/packages", "/pinory/data"];

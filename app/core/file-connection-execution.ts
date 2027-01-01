@@ -11,19 +11,54 @@ type Options={projectDir:string;sources?:NativeExecutionSources;signal:AbortSign
 const unavailable=()=>Object.assign(new Error('此执行环境未绑定原生服务器连接，请在隔离项目中使用受管执行'),{code:'SOURCE_UNSUPPORTED'});
 function fresh(options:Options,source:FileConnection){const current=findFileConnection(options.projectDir,source.id);
   if(!current||current.revision!==source.revision){void revokeNativeFileSource(source.id).catch(()=>{});throw new Error('服务器连接已改变或已经断开');}options.signal.throwIfAborted();}
+type ConnectionPermission = Required<Pick<ExecutionRequest,'capability'|'resourceKind'|'resource'|'operation'>> & Pick<ExecutionRequest,'networkHost'>;
+export function fileConnectionPermissions(source: FileConnection, write: boolean): ConnectionPermission[] {
+  const resource=createSharedFileReference(source.id,'');
+  const requests: ConnectionPermission[] = [{capability:'file-read',resourceKind:'generic',resource,operation:'files.connection.native'}];
+  if (write) requests.push({capability:'file-write',resourceKind:'generic',resource,operation:'files.connection.native'});
+  requests.push({capability:'network-access',resourceKind:'network',resource:source.url,networkHost:source.url,operation:'files.connection.connect'});
+  if (source.credentialRef) requests.push({capability:'credential-use',resourceKind:'generic',resource:source.credentialRef.provider+':'+source.credentialRef.id,operation:'files.connection.credential'});
+  return requests;
+}
+
+export class FileConnectionAuthority {
+  private readonly projectDir: string;
+  private readonly source: FileConnection;
+  private readonly signal: AbortSignal;
+  private readonly provider?: string;
+  private readonly generation: number;
+  constructor(projectDir: string, source: FileConnection, signal: AbortSignal) {
+    this.projectDir = projectDir;
+    this.source = source;
+    this.signal = signal;
+    this.provider = source.credentialRef?.provider;
+    this.generation = this.provider ? fileConnectionCredentialGeneration(this.provider) : 0;
+  }
+  assertCurrent = () => {
+    this.signal.throwIfAborted();
+    if (findFileConnection(this.projectDir, this.source.id)?.revision !== this.source.revision)
+      throw new Error('服务器连接已改变或已经断开');
+    if (this.provider && fileConnectionCredentialGeneration(this.provider) !== this.generation)
+      throw new Error('共享凭据已失效，请重新连接');
+  };
+  async bind(access: 'read'|'edit', alreadyMounted = false, verify = this.assertCurrent): Promise<NativeSourceBinding> {
+    verify();
+    const credential = alreadyMounted ? undefined : await fileConnectionCredential(this.projectDir, this.source, this.signal);
+    verify();
+    const { id, revision, url, hostKey } = this.source;
+    return { id, revision, root: '', access, protocol: { url, hostKey, assertCurrent: this.assertCurrent,
+      credentialProvider: this.provider, credentialGeneration: this.generation, ...(credential && { credential }) } };
+  }
+}
+
 async function binding(options:Options,source:FileConnection,write=false):Promise<NativeSourceBinding>{
   if(!options.sources)throw unavailable();
   if(write&&source.access!=='edit')throw new Error('共享目录只读');
-  const resource=createSharedFileReference(source.id,'');
-  for(const capability of ['file-read',...(source.access==='edit'?['file-write']:[])] as const){
-    const grant=await options.authorize({capability:capability as 'file-read'|'file-write',resourceKind:'generic',resource,operation:'files.connection.native'},options.signal);options.bindGrant(grant);
+  const authority = new FileConnectionAuthority(options.projectDir, source, options.signal);
+  for (const request of fileConnectionPermissions(source, source.access === 'edit')) {
+    options.bindGrant(await options.authorize(request, options.signal));
   }
-  const network=await options.authorize({capability:'network-access',resourceKind:'network',resource:source.url,networkHost:source.url,operation:'files.connection.connect'},options.signal);options.bindGrant(network);
-  if(source.credentialRef){const grant=await options.authorize({capability:'credential-use',resourceKind:'generic',resource:source.credentialRef.provider+':'+source.credentialRef.id,operation:'files.connection.credential'},options.signal);options.bindGrant(grant);}
-  const provider=source.credentialRef?.provider,generation=provider?fileConnectionCredentialGeneration(provider):0;
-  const assertCurrent=()=>{fresh(options,source);if(provider&&fileConnectionCredentialGeneration(provider)!==generation)throw new Error('共享凭据已失效，请重新连接');};
-  const credential=options.sources.contains?.(source.id,source.revision)?undefined:await fileConnectionCredential(options.projectDir,source,options.signal);assertCurrent();
-  return {id:source.id,revision:source.revision,root:'',access:source.access,protocol:{url:source.url,hostKey:source.hostKey,assertCurrent,...(provider?{credentialProvider:provider,credentialGeneration:generation}:{}),...(credential?{credential}:{})}};
+  return authority.bind(source.access, options.sources.contains?.(source.id, source.revision));
 }
 /** Undefined means a different domain owns this reference. No probing is done. */
 export async function connectionNativePath(options:Options,path:string):Promise<string|undefined>{

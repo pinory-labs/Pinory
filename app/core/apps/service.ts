@@ -291,10 +291,13 @@ export async function suspendProjectAppRuntimes(projectDir: string): Promise<voi
   })).map(([id, runtime]) => releaseAppRuntime(id, runtime)));
 }
 
-export function assertAppPackageReloadable(packagePath: string, projectDir?: string): void {
+export function assertAppPackageReloadable(packagePath: string, { projectDir, discardDraftForViewId }: {
+  projectDir?: string; discardDraftForViewId?: string;
+} = {}): void {
   for (const view of connections.values()) if (pathKey(view.installedPath) === pathKey(packagePath) && (!projectDir || pathKey(view.projectDir) === pathKey(projectDir))) {
-    if ((view.context.structuredContent as Record<string, unknown> | undefined)?.dirty) throw new Error("应用有未保存的修改，请先保存或放弃修改");
-    if (view.activeRequests || view.calls.size) throw new Error("应用正在执行操作，请等待完成后重载");
+    if (view.id !== discardDraftForViewId && (view.context.structuredContent as Record<string, unknown> | undefined)?.dirty)
+      throw new AppConnectionBusy("应用有未保存的修改，请先保存或放弃修改");
+    if (view.activeRequests || view.calls.size) throw new AppConnectionBusy("应用正在执行操作，请等待完成后重载");
   }
 }
 export function beginAppOperation(token: string, stage: "mcp" | "http" = "mcp") {
@@ -367,20 +370,20 @@ function publishAppMcpRuntimeDiagnostic(slot: AppRuntime, stage: string, status:
   }
 }
 
-export async function reloadAppInstance(projectDir: string, instanceId: string, discardDirty = false) {
+export async function reloadAppInstance(projectDir: string, instanceId: string, discardDirty = false, initiatingSessionId?: string) {
   const view = getAppConnectionById(instanceId); if (pathKey(view.projectDir) !== pathKey(projectDir)) throw new AppUnavailable("App view belongs to another project");
   const current = appView(instanceId);
-  const previousContext = view.context;
-  if (discardDirty) view.context = { ...view.context, structuredContent: { ...(view.context.structuredContent as Record<string, unknown>), dirty: false } };
+  const discardDraftForViewId = discardDirty ? view.id : undefined;
   const done = beginExtensionDiagnostic(projectDir, view.installedPath, "reload", extensionRevision(view.installedPath), view.id);
   try {
-    assertAppPackageReloadable(view.installedPath);
-    if (hasActiveExtensionWork(view.packageId, "app", current.resource.scope === "project" ? projectDir : undefined)) throw new Error("应用发起的 Agent 工作尚未结束");
-    await reloadManagedExtension({ projectDir, scope: current.resource.scope === "project" ? "project" : "global", extensionId: view.packageId, extensionKind: "app", extensionPath: view.installedPath });
+    assertAppPackageReloadable(view.installedPath, { discardDraftForViewId });
+    if (hasActiveExtensionWork(view.packageId, "app", current.resource.scope === "project" ? projectDir : undefined)) throw new AppConnectionBusy("应用发起的 Agent 工作尚未结束");
+    await reloadManagedExtension({ projectDir, scope: current.resource.scope === "project" ? "project" : "global",
+      extensionId: view.packageId, extensionKind: "app", extensionPath: view.installedPath, initiatingSessionId, discardDraftForViewId });
     for (const peer of connections.values()) if (pathKey(peer.installedPath) === pathKey(view.installedPath))
       notifyApp(peer, { type: "notification", notification: { method: "pinory/notifications/data-changed", params: {} } });
     done("succeeded"); return { status: "reloaded", packageId: view.packageId };
-  } catch (error) { view.context = previousContext; done("failed"); throw error; }
+  } catch (error) { done("failed"); throw error; }
 }
 export function subscribeApp(token: string, listener: (event: AppHostEvent) => void) {
   const connection = getViewLease(token); connection.listeners.add(listener); connection.detachedAt = undefined;

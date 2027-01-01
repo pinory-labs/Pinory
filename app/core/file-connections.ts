@@ -13,11 +13,22 @@ import { fileSourceHostKey } from './system/file-source-trust.ts';
 export type FileConnection = { id: string; projectId: string; name: string; url: string; access: 'read'|'edit'; credentialRef?: SecretRef; hostKey?: string; revision: number };
 let credentialResolver: ((projectDir: string, reference: SecretRef, signal?: AbortSignal) => Promise<ProtocolCredential>) | undefined;
 const credentialGenerations=new Map<string,number>();
+const activeDownloads = new Map<AbortController, FileConnection>();
+export function trackFileConnectionDownload(source: FileConnection, controller: AbortController) {
+  activeDownloads.set(controller, source);
+  return () => { activeDownloads.delete(controller); };
+}
+function stopDownloads(matches: (source: FileConnection) => boolean) {
+  for (const [controller, source] of activeDownloads) {
+    if (matches(source)) controller.abort(new Error('服务器连接或凭据已失效'));
+  }
+}
 export function fileConnectionCredentialGeneration(provider:string){return credentialGenerations.get(provider)??0;}
 /** Called by the existing Secret Provider invalidation hook. No vault contents,
  * filesystem scan or remote probe is needed to retire active credential holders. */
 export function invalidateFileConnectionCredentials(provider:string){
   credentialGenerations.set(provider,fileConnectionCredentialGeneration(provider)+1);
+  stopDownloads(source => source.credentialRef?.provider === provider);
   return revokeNativeFileCredentialProvider(provider);
 }
 /** Trusted host integration; no App may supply a resolver or secret value. */
@@ -84,5 +95,8 @@ export async function changeFileConnection(projectDir:string,input:Extract<FileS
     }
     if(changed)plane.database.audit('files.connection.'+input.action,id);
   });
-  if(changed){await revokeNativeFileSource(id!);notifyFileSourcesChanged([projectDir]);}
+  if(changed){
+    stopDownloads(source => source.id === id && source.projectId === project);
+    await revokeNativeFileSource(id!);notifyFileSourcesChanged([projectDir]);
+  }
 }

@@ -11,6 +11,8 @@ import { serveAppHostAsset } from "./app-host-assets.mjs";
 import { chromium } from "playwright";
 import { buildAppUis } from "../../scripts/build-apps.mjs";
 import { interfaceLocaleEndpoint } from "../../app/shared/interface-locales.ts";
+import { appBinaryFileEndpoint } from "../../resources/extension-runtime/app-binary-file-contract.ts";
+import { provisionProjects } from "../fixtures/control-plane.ts";
 
 const workspace = resolve(import.meta.dirname, "../..");
 const root = mkdtempSync(join(tmpdir(), "pinory-app-capabilities-"));
@@ -36,11 +38,20 @@ const { installExtensionHostApi } = await import("../../app/core/extension-host-
 const { listAppViews, callAppUi, invalidateAppConnections } = await import("../../app/core/apps/service.ts");
 const { disposeExtensionModules } = await import("../../app/core/extension-module-host.ts");
 const { interfaceLocaleStore } = await import("../../app/core/interface-locales.ts");
-const { closeControlPlane } = await import("../../app/core/control-plane/index.ts");
+const { closeControlPlane, controlPlane } = await import("../../app/core/control-plane/index.ts");
 const { closeAgentStates } = await import("../../app/core/agent-state.ts");
+const { withRequestIdentity } = await import("../../app/core/request-identity.ts");
+let ownerAuth, handleAppBinaryFile;
 if (wasiWorker) {
-  const { addProject } = await import("../../app/core/project-store.ts");
-  addProject(project, "WASI verification");
+  provisionProjects(appHomeDir, [{ id: "test", name: "WASI verification", path: project, summary: "",
+    executionMode: hostUnrestricted ? "host-unrestricted" : "project-isolated" }]);
+  const { OwnerAuthentication } = await import("../../app/server/owner-auth.ts");
+  ownerAuth = new OwnerAuthentication(controlPlane().identity, join(appHomeDir, ".pi", "pinory", "owner-setup-code"), () => {});
+  ({ handleAppBinaryFile } = await import("../../app/server/app-binary-file-api.ts"));
+}
+function asOwner(request, action) {
+  const session = ownerAuth?.authenticate(request);
+  return withRequestIdentity(session && { ...session, ownerSessionId: session.sessionId }, action);
 }
 installExtensionHostApi();
 const errors = [];
@@ -52,6 +63,8 @@ const holdWasmFailure = new Promise(resolve => { releaseWasmFailure = resolve; }
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, origin);
+    if (handleAppBinaryFile && url.pathname === appBinaryFileEndpoint) return await handleAppBinaryFile(request, response);
+    if (ownerAuth && await ownerAuth.handle(request, response, url.pathname)) return;
     response.setHeader("Access-Control-Allow-Origin", "*");
     if (wasiWorker && /\/api\/apps\/assets\/[^/]+\/uppercase\.wasm$/.test(url.pathname) && ++wasmRequests === 1) {
       await holdWasmFailure;
@@ -63,13 +76,13 @@ const server = createServer(async (request, response) => {
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(catalogs));
       return;
     }
-    if (await handleAppApi({ request, response, url, findProject: id => id === "test" ? { id, path: project } : undefined,
-      readBody: readJsonBody })) return;
+    if (await asOwner(request, () => handleAppApi({ request, response, url, findProject: id => id === "test" ? { id, path: project } : undefined,
+      readBody: readJsonBody }))) return;
     if (url.pathname === "/") { response.writeHead(200, { "content-type": "text/html" }).end('<link rel="stylesheet" href="/host.css"><div id="root"></div><script type="module" src="/host.js"></script>'); return; }
     serveAppHostAsset(response, join(root, "host"), url.pathname);
   } catch (error) { response.writeHead(500).end(String(error)); }
 });
-server.on("upgrade", (request, socket, head) => { if (!upgradeAppEvents(request, socket, head)) socket.destroy(); });
+server.on("upgrade", (request, socket, head) => { if (!asOwner(request, () => upgradeAppEvents(request, socket, head))) socket.destroy(); });
 try {
   if (!runtimeOnly) await buildAppUis();
   await buildHost({ configFile: false, plugins: hostUiPlugins(), build: { outDir: join(root, "host"), emptyOutDir: true,
@@ -111,6 +124,12 @@ export function handleMcp(request,context) {
   browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
   // This fixture stacks up to three App surfaces; each must fit the host viewport.
   page = await browser.newPage({ viewport: { width: 1280, height: 2800 } }); page.on("pageerror", error => errors.push(error.message));
+  if (ownerAuth) {
+    const login = await page.request.post(origin + "/api/auth/setup", {
+      data: { username: "verification-owner", password: "temporary verification password" },
+    });
+    assert.ok(login.ok(), await login.text());
+  }
   await page.addInitScript(() => {
     window.appEventStreams = {};
     const Native = window.WebSocket;
@@ -506,6 +525,7 @@ export function handleMcp(request,context) {
     catch (error) { console.warn("Temporary App verification container could not be removed: " + project + ": " + String(error)); }
   }
   closeAgentStates();
+  ownerAuth?.dispose();
   closeControlPlane();
   try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
   catch (error) { console.warn("Temporary App verification directory could not be removed: " + root + ": " + String(error)); }

@@ -141,7 +141,7 @@
           "$ref": "#/$defs/__schema8"
         },
         "navigation": {
-          "maxItems": 12,
+          "maxItems": 13,
           "type": "array",
           "items": {
             "$ref": "#/$defs/__schema9"
@@ -188,7 +188,8 @@
         "previews",
         "system",
         "management",
-        "directory"
+        "directory",
+        "processes"
       ]
     },
     "__schema10": {

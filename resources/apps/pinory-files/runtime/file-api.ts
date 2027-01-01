@@ -8,14 +8,16 @@ import { normalizeRelativePathForCompare } from "../../../extension-runtime/path
 import { assertProjectPathWritable, listProjectDirectory, projectFileFromPath, resolveExistingProjectPath } from "./project-files.ts";
 import { appDirectoryPages } from './directory-pages.ts';
 import { sourceEntry, sourceFileEntry, createEmptyFile } from './source-entry.ts';
-import type { WorkspaceFileListing, WorkspaceFileSearch } from '../../../extension-runtime/workspace-contract.ts';
+import type { WorkspaceFileListing, WorkspaceFileSearch, WorkspaceFileStat } from '../../../extension-runtime/workspace-contract.ts';
 import type { JsonValue, PinoryHostApi } from "../../../extension-runtime/pinory-host.ts";
 
 type UiProject = { id: string; path: string };
 import { createFilePathClient } from "../../../extension-runtime/file-path-client.ts";
 import { createSharedFileReference, parseSharedFileReference } from "../../../extension-runtime/file-references.mjs";
-import { readFileImageMetadata } from "./file-image-preview.ts";
+import { readFileImageBufferMetadata, readFileImageMetadata } from "./file-image-preview.ts";
+import { browserImageMimeType, svgImageMimeType, svgImagePreviewMaxBytes } from "../../../extension-runtime/browser-image-formats.ts";
 import { HttpError, readJsonBody, readString, readOptionalString, readStringArray, readIntegerQuery, readRequiredQueryString, readRequestMimeType, sendJson, contentType } from "../../../extension-runtime/http.ts";
+import { downloadMimeType, fileDisposition, fileDownloadSafetyHeaders, mediaMimeTypes, rasterMimeTypeFromHeader } from "../../../extension-runtime/file-download.ts";
 
 /** File transport belongs to the Files App; the host owns runtime invalidation. */
 type FileApiOptions = {
@@ -91,8 +93,9 @@ async function routeFileApi(options: FileApiOptions): Promise<boolean> {
   if(operation==="revision"&&request.method==="GET"){
     const path=await queryPath();
     if(sharedEntry(path)) {
-      const result=await files.request({action:"readBinary",path}) as {version:string};
-      const [grant]=await capabilities([{path}]);sendJson(response,200,{revision:result.version,canWrite:grant?.canWrite===true});return true;
+      const entry = await sharedStat(files, path);
+      const revision = sharedEditableText(entry) ? (await sharedPreviewBytes(files, path)).version : sharedMetadataVersion(entry);
+      sendJson(response, 200, { revision, canWrite: entry.canWrite }); return true;
     }
     await access(path);const file=resolveExistingProjectPath(project.path,path),stat=statSync(file);const revision=isTextPreviewPath(file)?readTextPrefix(file,textPreviewMaxBytes,true).version:`${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;const [grant]=await capabilities([{path}]);sendJson(response,200,{revision,canWrite:grant?.canWrite===true});return true;
   }
@@ -244,8 +247,7 @@ async function routeFileApi(options: FileApiOptions): Promise<boolean> {
   if (operation === "download" && request.method === "GET") {
     const path=await queryPath();
     if(sharedEntry(path)) {
-      const file=await files.request({action:"readBinary",path}) as {name:string;size:number;contentBase64:string};
-      sendSharedFileDownload(response,file.name,Buffer.from(file.contentBase64,"base64"),url.searchParams.get("inline")==="1");return true;
+      throw new HttpError(501, "共享原件下载需要使用已打开的文件 App 视图");
     }
     await access(path);
     sendFileDownload(
@@ -333,13 +335,18 @@ export function sendFileDownload(
 ): void {
   const stats = statSync(filePath);
   const inline = disposition === "inline";
+  const mimeType = downloadMimeType(filePath, readFileHeader(filePath));
+  if (inline && mimeType === svgImageMimeType && stats.size > svgImagePreviewMaxBytes) {
+    throw new HttpError(413, "SVG 超过预览大小，请下载后查看。");
+  }
   const etag = `"${stats.size.toString(16)}-${Math.trunc(stats.mtimeMs).toString(16)}"`;
   const headers: OutgoingHttpHeaders = {
-    "Content-Type": downloadMimeType(filePath, readFileHeader(filePath)),
-    "Content-Disposition": getContentDisposition(disposition, basename(filePath)),
+    "Content-Type": mimeType,
+    "Content-Disposition": fileDisposition(disposition, basename(filePath)),
     "Content-Length": stats.size,
     "Cache-Control": inline ? "private, no-cache" : "no-store",
-    ...(inline ? { ETag: etag, "Last-Modified": stats.mtime.toUTCString() } : {})
+    ...(inline ? { ETag: etag, "Last-Modified": stats.mtime.toUTCString() } : {}),
+    ...fileDownloadSafetyHeaders(mimeType)
   };
 
   if (inline && request.headers["if-none-match"] === etag) {
@@ -356,65 +363,17 @@ export function sendFileDownload(
   stream.pipe(response);
 }
 
-function getContentDisposition(disposition: "attachment" | "inline", fileName: string): string {
-  return `${disposition}; ${getDispositionFileName(fileName)}`;
-}
-
-export function getAttachmentDisposition(fileName: string): string {
-  return getContentDisposition("attachment", fileName);
-}
-
-
-function getDispositionFileName(fileName: string): string {
-  const fallback = fileName.replace(/[^\x20-\x7e]|["\\;\r\n]/g, "_") || "session.html";
-  return `filename="${fallback}"; filename*=UTF-8''${encodeHeaderValue(fileName)}`;
-}
-
-function encodeHeaderValue(value: string): string {
-  return encodeURIComponent(value).replace(/[!'()*]/g, (character) =>
-    `%${character.charCodeAt(0).toString(16).toUpperCase()}`
-  );
-}
-
 const textPreviewMaxBytes = 256 * 1024;
-
 const binaryPreviewMaxBytes = 10 * 1024 * 1024;
+const managedPreviewReadMaxBytes = 15 * 1024 * 1024;
 
-
-const previewMimeTypes: Record<string, string> = {
-  ".avif": "image/avif",
-  ".bmp": "image/bmp",
-  ".gif": "image/gif",
-  ".ico": "image/x-icon",
-  ".jpeg": "image/jpeg",
-  ".jpg": "image/jpeg",
-  ".png": "image/png",
-  ".svg": "image/svg+xml",
-  ".webp": "image/webp",
-  ".aac": "audio/aac",
-  ".flac": "audio/flac",
-  ".m4a": "audio/mp4",
-  ".mp3": "audio/mpeg",
-  ".oga": "audio/ogg",
-  ".ogg": "audio/ogg",
-  ".opus": "audio/ogg",
-  ".wav": "audio/wav",
-  ".weba": "audio/webm",
-  ".m4v": "video/mp4",
-  ".mov": "video/quicktime",
-  ".mp4": "video/mp4",
-  ".ogv": "video/ogg",
-  ".webm": "video/webm",
-  ".pdf": "application/pdf",
-  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-};
-
-function downloadMimeType(filePath: string, data: Buffer): string {
-  return mediaMimeTypeFromBytes(data) ?? previewMimeTypes[extname(filePath).toLowerCase()] ?? contentType(filePath);
-}
 
 function filePreviewMimeType(filePath: string): string {
-  return mediaMimeTypeFromBytes(readFileHeader(filePath)) ?? previewMimeTypes[extname(filePath).toLowerCase()] ?? textMimeType(filePath);
+  return previewMimeType(filePath, readFileHeader(filePath));
+}
+
+function previewMimeType(path: string, header: Buffer): string {
+  return rasterMimeTypeFromHeader(header) ?? browserImageMimeType(path) ?? mediaMimeTypes[extname(path).toLowerCase()] ?? textMimeType(path);
 }
 
 function readFileHeader(filePath: string, length = 64): Buffer {
@@ -426,28 +385,6 @@ function readFileHeader(filePath: string, length = 64): Buffer {
   } finally {
     closeSync(fd);
   }
-}
-
-function mediaMimeTypeFromBytes(data: Buffer): string | undefined {
-  if (startsWithBytes(data, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
-  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
-  if (startsWithAscii(data, "GIF87a") || startsWithAscii(data, "GIF89a")) return "image/gif";
-  if (data.length >= 12 && startsWithAscii(data, "RIFF") && data.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
-  if (startsWithAscii(data, "BM")) return "image/bmp";
-  if (startsWithBytes(data, [0x00, 0x00, 0x01, 0x00])) return "image/x-icon";
-  if (data.length >= 12 && data.subarray(4, 8).toString("ascii") === "ftyp") {
-    const brand = data.subarray(8, Math.min(data.length, 32)).toString("ascii");
-    if (brand.includes("avif") || brand.includes("avis")) return "image/avif";
-  }
-  return undefined;
-}
-
-function startsWithBytes(data: Buffer, prefix: number[]): boolean {
-  return data.length >= prefix.length && prefix.every((byte, index) => data[index] === byte);
-}
-
-function startsWithAscii(data: Buffer, prefix: string): boolean {
-  return data.length >= prefix.length && data.subarray(0, prefix.length).toString("ascii") === prefix;
 }
 
 const previewLanguages: Record<string, string> = {
@@ -495,26 +432,37 @@ function resolveProjectFilePath(projectDir: string, relativePath: string): strin
   return resolveExistingProjectPath(projectDir, relativePath);
 }
 
+const sharedStat = (files: PinoryHostApi["files"], path: string) => files.request({ action: "stat", path }) as Promise<WorkspaceFileStat>;
+const sharedPreviewBytes = (files: PinoryHostApi["files"], path: string) =>
+  files.request({ action: "readBinary", path }) as Promise<{ contentBase64: string; version: string }>;
+const sharedMetadataVersion = (entry: WorkspaceFileStat) => `${entry.modifiedAt}:${entry.size}`;
+const sharedEditableText = (entry: WorkspaceFileStat) => !entry.directory && isTextPreviewPath(entry.name) && entry.size <= textPreviewMaxBytes;
+
 export async function readFilePreview(projectDir: string, relativePath: string, files?:PinoryHostApi["files"]): Promise<JsonValue> {
   const shared = parseSharedFileReference(relativePath);
   if (shared) {
     if(!files)throw new Error("读取共享文件需要经过 Pinory Core 文件接口");
-    const result=await files.request({action:"readBinary",path:relativePath}) as {name:string;size:number;contentBase64:string;version:string};
-    const bytes=Buffer.from(result.contentBase64,"base64"),name=result.name,ext=extname(name).toLowerCase();
-    const mime=mediaMimeTypeFromBytes(bytes.subarray(0,64))??previewMimeTypes[ext]??textMimeType(name);
-    const base={revision:result.version,path:relativePath,name,size:result.size,mime,language:previewLanguage(name)};
-    if(mime.startsWith("image/"))return{...base,kind:"image",...(result.size>binaryPreviewMaxBytes?{imagePreviewBlocked:true,message:"图片超过预览大小，请下载后查看。"}:{imagePreviewBlocked:false})};
-    if(mime.startsWith("video/"))return{...base,kind:"video"};
-    if(mime.startsWith("audio/"))return{...base,kind:"audio"};
-    if(mime==="application/pdf")return{...base,kind:"pdf"};
+    const entry = await sharedStat(files, relativePath);
+    const { name, size } = entry, ext = extname(name).toLowerCase();
+    const base = { revision: sharedMetadataVersion(entry), path: relativePath, name, size, language: previewLanguage(name) };
+    const known = entry.directory ? "inode/directory" : previewMimeType(name, Buffer.alloc(0));
+    if (known.startsWith("video/") || known.startsWith("audio/") || known === "application/pdf")
+      return { ...base, mime: known, kind: known === "application/pdf" ? "pdf" : known.split("/")[0]! };
+    if (entry.directory || size > managedPreviewReadMaxBytes || ext === ".docx" && size > binaryPreviewMaxBytes)
+      return { ...base, mime: known, kind: "binary", message: "Preview unavailable" };
+    const result = await sharedPreviewBytes(files, relativePath);
+    const bytes = Buffer.from(result.contentBase64, "base64");
+    const mime=previewMimeType(name,bytes.subarray(0,64));
+    const metadata = { ...base, mime, revision: sharedEditableText(entry) ? result.version : base.revision };
+    if(mime.startsWith("image/"))return{...metadata,kind:"image",...await readFileImageBufferMetadata(bytes,mime)};
     if(ext===".docx"){
-      if(result.size>binaryPreviewMaxBytes)return{...base,kind:"binary",message:"Preview unavailable"};
-      try{const mammoth=(await import("mammoth")).default;const converted=await mammoth.convertToHtml({buffer:bytes},{convertImage:mammoth.images.dataUri});const message=converted.messages.map(item=>item.message).filter(Boolean).join("\n");return{...base,kind:"docx",content:converted.value,...(message?{message}:{})};}
-      catch{return{...base,kind:"binary",message:"Preview unavailable"};}
+      if(bytes.length>binaryPreviewMaxBytes)return{...metadata,kind:"binary",message:"Preview unavailable"};
+      try{const mammoth=(await import("mammoth")).default;const converted=await mammoth.convertToHtml({buffer:bytes},{convertImage:mammoth.images.dataUri});const message=converted.messages.map(item=>item.message).filter(Boolean).join("\n");return{...metadata,kind:"docx",content:converted.value,...(message?{message}:{})};}
+      catch{return{...metadata,kind:"binary",message:"Preview unavailable"};}
     }
-    if(!isTextPreviewPath(name))return{...base,kind:"binary",message:"Preview unavailable"};
+    if(!isTextPreviewPath(name))return{...metadata,kind:"binary",message:"Preview unavailable"};
     const truncated=bytes.length>textPreviewMaxBytes;
-    return{...base,kind:"text",content:bytes.subarray(0,textPreviewMaxBytes).toString("utf8"),...(truncated?{truncated:true}:{})};
+    return{...metadata,kind:"text",content:bytes.subarray(0,textPreviewMaxBytes).toString("utf8"),...(truncated?{truncated:true}:{})};
   }
   const filePath = resolveProjectFilePath(projectDir, relativePath);
   const stats = statSync(filePath);
@@ -541,7 +489,7 @@ export async function readFilePreview(projectDir: string, relativePath: string, 
     language
   };
   if (mime.startsWith("image/")) {
-    return { ...base, kind: "image", ...await readFileImageMetadata(filePath, stats.size) };
+    return { ...base, kind: "image", ...await readFileImageMetadata(filePath, stats.size, mime) };
   }
   if (mime.startsWith("video/")) {
     return { ...base, kind: "video" };
@@ -646,11 +594,6 @@ function getAvailableUploadNameFromNames(existing: string[], name: string): stri
   const extension=extname(name),stem=extension?name.slice(0,-extension.length):name;
   for(let index=1;index<10_000;index++){const candidate=`${stem}-${index}${extension}`;if(!names.has(candidate))return candidate;}
   return `${stem}-${randomUUID().slice(0,8)}${extension}`;
-}
-
-function sendSharedFileDownload(response: ServerResponse,fileName: string,bytes: Buffer,inline: boolean): void {
-  const headers:OutgoingHttpHeaders={"Content-Type":downloadMimeType(fileName,bytes),"Content-Disposition":getContentDisposition(inline?"inline":"attachment",fileName),"Content-Length":bytes.length,"Cache-Control":inline?"private, no-cache":"no-store"};
-  response.writeHead(200,headers);response.end(bytes);
 }
 
 function shouldReloadAfterProjectTextFileSave(relativePath: string): boolean {

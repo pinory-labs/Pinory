@@ -45,6 +45,7 @@ const defaultEffects: Record<Capability, PermissionEffect> = {
   "codemode.run": "ask",
   "agent.invoke": "ask",
   "fs.share": "ask",
+  "resource.uninstall": "ask",
   "system.modify": "deny"
 };
 
@@ -116,6 +117,12 @@ export function evaluateCapabilityRequest(
     reason = "调用来源已被禁止使用这项能力，后续工具不能扩大权限";
   } else if (policy.approvalMode !== "trusted" && (rules.some(rule => rule.effect === "deny") || applicableGrants.some(grant => grant.effect === "deny"))) {
     reason = resolveDecision(policy, rules, applicableGrants, request).reason;
+  } else if (request.capability === "resource.uninstall" && policy.approvalMode !== "trusted") {
+    // Only an explicit grant for this installation scope and data mode can allow removal.
+    const decision = resolveDecision(policy, rules.filter(rule => rule.effect === "deny"),
+      applicableGrants.filter(grant => grant.effect === "deny" || grant.capability === request.capability && grant.operation === request.operation),
+      { ...request, approvalRequired: true }, preference === "deny" ? "deny" : undefined);
+    effect = decision.effect; reason = decision.reason;
   } else if (request.capability === "secret.use") {
     // An enabled credential category permits requesting a binding, not every account.
     // Neither trusted mode nor a bundled helper can manufacture the user's binding.

@@ -1,7 +1,7 @@
 // Opt-in: measures the real Bot workspace with a controlled model response.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { isolatedEnvironment, verificationTemp } from "./context.mjs";
@@ -32,7 +32,7 @@ try {
   assert.ok(selected.every(name => scenarios.some(scenario => scenario.name === name)));
   const [{ resolveBotLoadout }, { executeBotAgent }, { IsolatedBotWorkspace }, { getSandboxAdapter },
     { projectContainers }, { defaultAgentPreferences }, { writeProjectRuntimeSettings }, { closeControlPlane },
-    { resolveContainerEngineAsync }, { runContainerCommand }, { botContainerRoot }] = await Promise.all([
+    { resolveContainerEngineAsync }, { runContainerCommand }, { botContainerRoot, botTaskPath }] = await Promise.all([
     import("../../app/core/bots/capabilities.ts"), import("../../app/core/bots/agent-execution.ts"),
     import("../../app/core/bots/workspace.ts"), import("../../app/core/security/sandbox/registry.ts"),
     import("../../app/core/security/sandbox/project-containers.ts"), import("../../app/shared/agents.ts"),
@@ -48,6 +48,7 @@ try {
     const marks = timings.getStore();
     assert.ok(marks);
     marks.taskStarts = (marks.taskStarts ?? 0) + 1;
+    marks.taskId = args[0].requestId;
     marks.adapterStart = performance.now();
     const execution = await start.apply(this, args);
     marks.adapterReady = performance.now();
@@ -139,6 +140,11 @@ try {
         });
         assert.equal(output.text, "OK");
         assert.equal(marks.taskStarts ?? 0, useTool ? 1 : 0);
+        if (useTool) {
+          assert.ok(marks.taskId);
+          await assert.rejects(lstat(botTaskPath(marks.taskId)), { code: "ENOENT" },
+            "completed Bot tasks remove their staging directory");
+        }
         const elapsed = (start, end) => Number.isFinite(marks[start]) && Number.isFinite(marks[end])
           ? Math.round(marks[end] - marks[start]) : undefined;
         console.log(JSON.stringify({ scenario: name, operation: useTool ? "file-tools" : "plain-text",
@@ -164,9 +170,10 @@ try {
     }
     const pool = projectContainers.status().find(entry => entry.project.toLowerCase() === botContainerRoot(project).toLowerCase());
     assert.equal(Boolean(pool), useTool, "only file operations create an isolated task pool");
+    if (pool) assert.equal(pool.activeTasks, 0, "completed Bot tasks release their pool slots");
     if (engine && pool) {
       const report = await runContainerCommand(engine, ["exec", pool.name, "/bin/sh", "-ec",
-        `for file in memory.peak memory.max cpu.stat pids.peak pids.max; do
+        `for file in memory.current memory.peak memory.max cpu.stat pids.current pids.peak pids.max; do
           if test -r /sys/fs/cgroup/$file; then printf '%s: ' "$file"; cat /sys/fs/cgroup/$file; fi
         done`], 15_000);
       assert.equal(report.code, 0, report.stderr);

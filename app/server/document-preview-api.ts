@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { svgImageMimeType, svgImagePreviewMaxBytes } from "../../resources/extension-runtime/browser-image-formats.ts";
 import { ServerFilePathError } from "../../resources/extension-runtime/server-files.ts";
 import { SiteReferenceError } from "../../resources/extension-runtime/site-reference.ts";
 import { currentRequestIdentity } from "../core/request-identity.ts";
@@ -9,7 +10,7 @@ import { closeAppConnection } from "../core/apps/service.ts";
 import { previewResourceRoute } from "../shared/preview-route.ts";
 import { createRequestLifetime } from "./request-lifecycle.ts";
 import { readByteRange } from "./file-range.ts";
-import { HttpError, sendJson } from "./http.ts";
+import { HttpError, sendJson, svgImageResponseHeaders } from "./http.ts";
 
 type Options = { request:IncomingMessage; response:ServerResponse; url:URL; findProject:(id:string)=>{id:string;path:string}|undefined; readBody:(request:IncomingMessage)=>Promise<Record<string,unknown>> };
 export async function handleDocumentPreview({ request,response,url,findProject,readBody }: Options) {
@@ -45,6 +46,9 @@ export async function handleDocumentPreview({ request,response,url,findProject,r
       const s = await file.stat({bigint:true});
       if (!s.isFile() || !info.renderer && s.nlink!==1n || s.ino!==info.ino || s.dev!==info.dev) throw new Error("File changed");
       info.signal.throwIfAborted();
+      if (info.mime === svgImageMimeType && s.size > BigInt(svgImagePreviewMaxBytes)) {
+        sendJson(response,413,{error:"SVG exceeds the preview limit"});return true;
+      }
       let representation:Buffer|undefined;
       if((info.site || info.registerAsset) && (info.mime==="text/html" || info.mime==="text/css")) {
         const {mountSiteDocument,transformDocument}=await import("./site-document.mjs");
@@ -66,7 +70,7 @@ export async function handleDocumentPreview({ request,response,url,findProject,r
         ? `sandbox allow-scripts; default-src 'none'; script-src ${own}; style-src 'unsafe-inline' ${own}; img-src data: blob: ${own} ${files}; media-src blob: ${files}; font-src ${own}; connect-src ${own} ${files}; frame-src ${files}; object-src 'none'; base-uri 'none'; form-action 'none'`
         : `sandbox allow-scripts allow-forms allow-downloads; default-src 'none'; script-src ${files} http: https: blob: 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline' ${files} http: https:; img-src data: blob: ${files} http: https:; media-src data: blob: ${files} http: https:; font-src data: ${files} http: https:; connect-src ${files} http: https: ws: wss:; frame-src ${files} http: https:; worker-src blob: ${files} http: https:; object-src 'none'; base-uri 'none'; form-action http: https:`;
       response.writeHead(range ? 206 : 200,{"Content-Type":info.mime,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Access-Control-Allow-Origin":"*",
-        "Referrer-Policy":"no-referrer","Content-Security-Policy":csp,"Permissions-Policy":"camera=(), microphone=(), geolocation=(), display-capture=()",
+        "Referrer-Policy":"no-referrer","Content-Security-Policy":csp,...svgImageResponseHeaders(info.mime),"Permissions-Policy":"camera=(), microphone=(), geolocation=(), display-capture=()",
         "Accept-Ranges":"bytes","Content-Length":range ? range.end-range.start+1 : size,...(range && {"Content-Range":`bytes ${range.start}-${range.end}/${size}`})});
       if (request.method==="HEAD") response.end();
       else if(representation)response.end(range?representation.subarray(range.start,range.end+1):representation);

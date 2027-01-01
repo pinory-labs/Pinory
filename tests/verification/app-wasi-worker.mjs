@@ -10,7 +10,7 @@ export async function verifyWasiWorker({ page, project, releaseWasmFailure, wasm
   const key = `${id}:editor`;
   const source = "original.txt", copy = "copy.txt";
   const sourcePath = join(project, source), copyPath = join(project, copy);
-  writeFileSync(sourcePath, "first draft");
+  writeFileSync(sourcePath, "first draft", { mode: 0o600 });
   await buildExample(join(project, ".pi", "apps", id));
   const definition = discoverApps(project).find(app => app.key === key);
   assert.equal(definition?.fileOpenMode, "reference");
@@ -68,7 +68,7 @@ export async function verifyWasiWorker({ page, project, releaseWasmFailure, wasm
   writeFileSync(sourcePath, "someone else's edit");
   await draft.fill("local edit");
   await action("save");
-  await status.filter({ hasText: /文件已被修改/ }).waitFor();
+  await status.filter({ hasText: /文件或位置已变化/ }).waitFor();
   assert.equal(readFileSync(sourcePath, "utf8"), "someone else's edit");
   assert.equal(await draft.inputValue(), "local edit");
   assert.equal(await name.textContent(), source);
@@ -84,7 +84,7 @@ export async function verifyWasiWorker({ page, project, releaseWasmFailure, wasm
 
   await action("save-as");
   await dialog.waitFor();
-  await dialog.getByRole("textbox", { name: "File path on the server" }).fill(copy);
+  await dialog.getByRole("textbox", { name: "Path in this project" }).fill(copy);
   await dialog.getByRole("button", { name: "Save file", exact: true }).click();
   await wait("Saved");
   assert.equal(await name.textContent(), copy);

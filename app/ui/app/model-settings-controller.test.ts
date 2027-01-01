@@ -113,6 +113,33 @@ test("catalog refresh and failed writes preserve selections until canceled or sa
   assert.deepEqual(state.modelDrafts.map(model => model.id), ["saved", "batch-a"]);
 });
 
+test("saving from the defaults panel submits the global provider key together with the defaults", async t => {
+  const { controller, lifetime } = fixture(t);
+  const provider = { name: "fixture", displayName: "Fixture", profile: "custom", api: "openai-completions",
+    baseUrl: "https://fixture.invalid", authHeader: false, apiKey: "", models: [{ id: "chat", name: "Chat" }] };
+  const config = { scope: "global", activeScope: "global", canEditGlobalModels: true, providers: [provider] };
+  let writes = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.startsWith("/api/models-config?")) return Response.json(config);
+    assert.equal(url, "/api/models-config/typed-models");
+    const input = JSON.parse(String(init.body));
+    assert.equal(input.scope, "global");
+    assert.equal(input.providerDraft.apiKey, "fixture-rotated");
+    assert.deepEqual(input.defaultChatModel, { provider: "fixture", modelId: "chat" });
+    writes++;
+    return Response.json({ config: { ...config, defaultChatModel: input.defaultChatModel,
+      providers: [{ ...provider, credentialConfigured: true }] } });
+  });
+  lifetime.connect();
+  await controller.loadModelsConfig();
+  controller.modelSettings.providerApiKey = "fixture-rotated";
+  controller.openModelDefaults();
+  controller.modelSettings.defaultChatModelDraft = "fixture:chat";
+  assert.equal(await controller.saveTypedModels(), true);
+  assert.equal(writes, 1);
+  assert.equal(controller.modelSettings.providerApiKey, "");
+});
+
 test("a late catalog response cannot replace results from a newer fetch", async t => {
   const { controller, state } = await catalogFixture(t);
   let finish!: (value: Response) => void;

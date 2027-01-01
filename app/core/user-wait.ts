@@ -50,6 +50,12 @@ export function cancelUserWaits(identity: { projectDir?: string; sessionId: stri
     (!identity.projectDir || pathKey(wait.identity.projectDir) === pathKey(identity.projectDir))) wait.cancel?.();
 }
 
+export function hasUserWait(identity: { projectDir: string; sessionId: string }): boolean {
+  for (const wait of waits) if (wait.identity?.sessionId === identity.sessionId &&
+    pathKey(wait.identity.projectDir) === pathKey(identity.projectDir)) return true;
+  return false;
+}
+
 /** Execution time excludes time spent waiting for a human. */
 export function activeTimer(callback: () => void, timeoutMs: number | null, identity: Identity | undefined = currentSecurityContext()) {
   const observer = observers.getStore();
@@ -57,7 +63,8 @@ export function activeTimer(callback: () => void, timeoutMs: number | null, iden
   const update = () => {
     if (timer) { clearTimeout(timer); timer = undefined; remaining! -= performance.now() - started; }
     if (stopped || remaining === null) return;
-    const waiting = remoteWaiting || Boolean(observer?.count) || identity?.sessionId && [...waits].some(wait => wait.identity && wait.identity.sessionId === identity.sessionId && pathKey(wait.identity.projectDir) === pathKey(identity.projectDir));
+    const waiting = remoteWaiting || Boolean(observer?.count) || identity?.sessionId &&
+      hasUserWait({ projectDir: identity.projectDir, sessionId: identity.sessionId });
     if (!waiting) { started = performance.now(); timer = setTimeout(() => { dispose(); callback(); }, Math.max(0, remaining)); }
   };
   const dispose = () => { stopped = true; if (timer) clearTimeout(timer); listeners.delete(update); };

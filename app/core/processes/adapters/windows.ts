@@ -34,7 +34,7 @@ class WindowsProcessTable {
       // Stale parents can refer to an older process with the same PID.
       for (const child of this.children.get(row.pid) ?? []) if (child.created >= row.created) pending.push(child);
     }
-    return { created: root.created, usage: { state: "running", scope: "task-tree", rssBytes, cpuTimeMs, processes,
+    return { created: root.created, usage: { state: "running", scope: "task-tree", rootPid: root.pid, rssBytes, cpuTimeMs, processes,
       totalProcesses: seen.size, truncated: seen.size > processes.length } };
   }
 }

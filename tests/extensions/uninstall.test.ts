@@ -18,7 +18,9 @@ function fixture() {
   const projects = [{ path: project, name: "First" }, { path: other, name: "Second" }];
   const events: string[] = [];
   setExtensionLifecycleCoordinator({ stop: async item => { events.push(`stop:${item.extensionKind}:${item.scope}`); },
-    refresh: async item => { events.push(`refresh:${item.extensionKind}:${item.scope}`); }, restore: async item => { events.push(`restore:${item.extensionKind}:${item.scope}`); } });
+    refresh: async item => { events.push(`refresh:${item.extensionKind}:${item.scope}`); },
+    restore: async item => { events.push(`restore:${item.extensionKind}:${item.scope}`); },
+    refreshResourceCatalog: async item => { events.push(`catalog:${item.scope}`); } });
   const install = (owner: string, kind: UninstallResourceKind, id = "sample") => {
     const path = join(owner, ".pi", { app: "apps", plugin: "extensions", skill: "skills" }[kind], id);
     mkdirSync(path, { recursive: true });
@@ -48,6 +50,7 @@ test("apps, plugins and Skills preserve all data by default for both installatio
     }
     assert.ok(f.events.includes("stop:app:global")); assert.ok(f.events.includes("refresh:plugin:project"));
     assert.ok(!f.events.some(event => event.includes("skill")));
+    assert.deepEqual(f.events.filter(event => event.startsWith("catalog:")), ["catalog:global", "catalog:project"]);
   } finally { f.close(); }
 });
 

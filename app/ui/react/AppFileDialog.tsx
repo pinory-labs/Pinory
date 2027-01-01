@@ -1,13 +1,12 @@
 import { useUiText } from "../app/interface-messages";
-import { useEffect, useState, type ChangeEvent } from "react";
+import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import type { PlatformFile } from "../../../resources/extension-runtime/platform-contract";
+import { createExtensionDataReference, createSharedFileReference, isNativeAbsolutePath, parseExtensionDataReference, parseSharedFileReference } from "../../../resources/extension-runtime/file-references.mjs";
 import "./app-file-dialog.css";
 
 export type FileDialogRequest = {
   mode: "open" | "save";
-  file?: PlatformFile;
-  accept?: string;
+  suggestedName?: string;
   resolve: (value: unknown) => void;
 };
 
@@ -19,6 +18,11 @@ type AppFileDialogProps = {
 };
 
 function parentPath(path: string) {
+  const parent = (value: string) => value.split("/").slice(0, -1).join("/");
+  const shared = parseSharedFileReference(path);
+  if (shared) return createSharedFileReference(shared.id, parent(shared.relativePath));
+  const data = parseExtensionDataReference(path);
+  if (data) return createExtensionDataReference(data.kind, data.id, data.scope, parent(data.relativePath));
   const value = path.replace(/\\/g, "/");
   const prefix = /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i.exec(value)?.[0] ?? "";
   const parts = value.slice(prefix.length).split("/").filter(Boolean);
@@ -32,7 +36,6 @@ export function AppFileDialog({ request, api }: AppFileDialogProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [path, setPath] = useState("");
-  const [directoryInput, setDirectoryInput] = useState("");
   const [folder, setFolder] = useState("");
   const [listing, setListing] = useState(false);
   const [truncated, setTruncated] = useState(false);
@@ -41,13 +44,16 @@ export function AppFileDialog({ request, api }: AppFileDialogProps) {
 
   useEffect(() => {
     let active = true;
-    setPath(request?.file?.path ?? request?.file?.name ?? "");
+    setPath(request?.suggestedName ?? "");
     setError("");
     setBusy(false);
     setListing(false);
     setLocations([]);
-    if (request) void api({ operation: "locations" }).then(result => {
-      if (active) setLocations(result.locations ?? []);
+    if (request?.mode === "open") void api({ operation: "locations" }).then(result => {
+      if (!active) return;
+      const available: FileLocation[] = result.locations ?? [];
+      setLocations(available.filter(({ path }) => !isNativeAbsolutePath(path)
+        && (!path.includes("://") || /^pinory-(data|share):\/\//i.test(path))));
     }).catch(cause => {
       if (active) setError(cause instanceof Error ? cause.message : String(cause));
     });
@@ -55,6 +61,8 @@ export function AppFileDialog({ request, api }: AppFileDialogProps) {
   }, [request, api]);
 
   if (!request) return null;
+  const pickingDestination = request.mode === "save";
+  const title = text(pickingDestination ? "appSaveCopy" : "openFile");
   const finish = (value: unknown) => { if (!busy) request.resolve(value); };
   const list = async (value: string) => {
     setBusy(true);
@@ -63,84 +71,48 @@ export function AppFileDialog({ request, api }: AppFileDialogProps) {
       const result = await api({ operation: "list", path: value });
       setEntries(result.entries ?? []);
       setTruncated(result.truncated === true);
-      setFolder(value);
+      setFolder(result.path ?? value);
+      if (pickingDestination) {
+        const folder = result.path === "." ? "" : result.path ?? value;
+        if (!folder || !/^(?:\/|[a-z]:|[a-z][\w+.-]*:\/\/)/i.test(folder)) {
+          setPath(previous => [folder, previous.split(/[\\/]/).at(-1) || request.suggestedName].filter(Boolean).join("/"));
+        }
+      }
       setListing(true);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   };
-  const select = async (value: string) => {
-    if (request.mode === "save") { setPath(value); return; }
-    setBusy(true);
-    setError("");
-    try {
-      const result = await api({ operation: "read", path: value });
-      request.resolve({ cancelled: false, file: result.file });
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
-  };
-  const importFile = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    setBusy(true);
-    try {
-      if (file.size > 15 * 1024 * 1024) throw new Error(text("appFileSizeLimit"));
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      let binary = "";
-      for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-      request.resolve({ cancelled: false, file: { name: file.name, mimeType: file.type || "application/octet-stream", size: file.size, contentBase64: btoa(binary) } });
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
+  const select = (value: string, name: string) => {
+    if (pickingDestination) setPath(value);
+    else request.resolve({ cancelled: false, file: { path: value, name } });
   };
   const save = async () => {
-    if (!request.file) return;
     setBusy(true);
     setError("");
     try {
-      let expectedVersion: string | undefined;
-      let existing: PlatformFile | undefined;
-      try { existing = (await api({ operation: "read", path })).file; }
-      catch { /* Exclusive creation still rejects existing or inaccessible files. */ }
-      if (existing) {
-        if (!window.confirm(text("replaceExistingFile"))) return;
-        expectedVersion = existing.version;
-      }
-      request.resolve(await api({ operation: "save", path, contentBase64: request.file.contentBase64, expectedVersion }));
+      const target = await api({ action: "files.destination", path });
+      if (target.exists && !window.confirm(text("replaceExistingFile"))) return;
+      request.resolve({ status: "selected", path: target.path, ...(target.exists && { version: target.version }) });
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
-  };
-  const download = () => {
-    if (!request.file) return;
-    try {
-      if (request.file.size > 15 * 1024 * 1024) throw new Error(text("appFileSizeLimit"));
-      const bytes = Uint8Array.from(atob(request.file.contentBase64), character => character.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([bytes], { type: request.file.mimeType }));
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = request.file.name.replace(/[\/]/g, "_");
-      anchor.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      finish({ status: "download-started", name: request.file.name });
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
   };
 
   return createPortal(
     <div className="platform-shade" onKeyDown={event => {
       if (event.key === "Escape") { event.stopPropagation(); finish({ status: "cancelled" }); }
     }} onClick={event => { if (event.target === event.currentTarget) finish({ status: "cancelled" }); }}>
-      <section className="platform-file-dialog" role="dialog" aria-modal="true" aria-label={request.mode === "open" ? text("openFile") : text("saveFile")}>
-        <header><strong>{request.mode === "open" ? text("openFile") : text("saveFile")}</strong><button type="button" aria-label={text("closeAction")} disabled={busy} onClick={() => finish({ status: "cancelled" })}>×</button></header>
-        <p>{request.mode === "open" ? text("appOpenFileHint") : text("appSaveFileHint")}</p>
+      <section className="platform-file-dialog" role="dialog" aria-modal="true" aria-label={title}>
+        <header><strong>{title}</strong><button type="button" aria-label={text("closeAction")} disabled={busy} onClick={() => finish({ status: "cancelled" })}>×</button></header>
         <div className="platform-file-actions">
-          {request.mode === "open" ? <label className="platform-file-button">{text("chooseFromDevice")}<input type="file" accept={request.accept} disabled={busy} onChange={event => void importFile(event)} /></label> : <button type="button" disabled={busy} onClick={download}>{text("downloadToDevice")}</button>}
+          {pickingDestination && <button type="button" disabled={busy} onClick={() => finish({ status: "download" })}>{text("downloadToDevice")}</button>}
           <button type="button" disabled={busy} onClick={() => void list("")}>{text("browseProjectFiles")}</button>
         </div>
-        <div className="platform-file-actions">{locations.map(location => <button type="button" key={location.id} disabled={busy} onClick={() => location.type === "folder" ? void list(location.path) : void select(location.path)}>{location.name}</button>)}</div>
-        <details><summary>{text("goToServerPath")}</summary><form className="platform-file-actions" onSubmit={event => { event.preventDefault(); void list(directoryInput); }}><input value={directoryInput} onChange={event => setDirectoryInput(event.target.value)} aria-label={text("serverDirectory")} placeholder={text("serverDirectoryHint")} /><button disabled={busy}>{text("goToDirectory")}</button></form></details>
-        {listing && <div className="platform-file-list"><button type="button" disabled={busy} onClick={() => void list(parentPath(folder))}>{text("parentDirectory")}</button><small>{folder || text("projectRoot")}</small>
-          {entries.map(entry => <button type="button" key={entry.path} disabled={busy} onClick={() => entry.directory ? void list(entry.path) : void select(entry.path)}>{entry.directory ? "▸ " : ""}{entry.name}</button>)}
+        <div className="platform-file-actions">{locations.map(location => <button type="button" key={location.id} disabled={busy} onClick={() => location.type === "folder" ? void list(location.path) : void select(location.path, location.name)}>{location.name}</button>)}</div>
+        {listing && <div className="platform-file-list"><button type="button" disabled={busy || !folder || folder === "."} onClick={() => void list(parentPath(folder))}>{text("parentDirectory")}</button><small>{folder && folder !== "." ? folder : text("projectRoot")}</small>
+          {entries.map(entry => <button type="button" key={entry.path} disabled={busy} onClick={() => entry.directory ? void list(entry.path) : void select(entry.path, entry.name)}>{entry.directory ? "▸ " : ""}{entry.name}</button>)}
           {truncated && <small>{text("appDirectoryTruncated")}</small>}
         </div>}
-        {request.mode === "save" && <label>{text("serverFilePath")}<input value={path} onChange={event => setPath(event.target.value)} placeholder={text("serverFilePathHint")} disabled={busy} /></label>}
+        {pickingDestination && <label>{text("appProjectFilePath")}<input value={path} onChange={event => setPath(event.target.value)} disabled={busy} /></label>}
         {error && <p className="platform-file-error" role="alert">{error}</p>}
         <footer><button type="button" disabled={busy} onClick={() => finish({ status: "cancelled" })}>{text("cancel")}</button>{request.mode === "save" && <button type="button" disabled={busy || !path.trim()} onClick={() => void save()}>{busy ? text("savingFile") : text("saveFile")}</button>}</footer>
       </section>

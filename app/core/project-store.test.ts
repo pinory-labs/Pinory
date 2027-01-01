@@ -26,10 +26,10 @@ test("unknown project queries never fall back to another project's files or sess
       const { defaultProjectAgentId } = await import(${JSON.stringify(new URL("./project-agents.ts", import.meta.url).href)}); const directory = projectSessionDir(project.path, defaultProjectAgentId(project.path)); mkdirSync(directory, { recursive: true });
       writeFileSync(join(directory, 'fixture.jsonl'), JSON.stringify({type:'session',version:3,id:'fixture',cwd:project.path,timestamp:new Date().toISOString()}) + String.fromCharCode(10));
       assert.ok(listProjectFiles(project.id).some(file => file.name === 'business.txt'));
-      assert.equal(listSessions(project.id).length, 1);
+      assert.equal((await listSessions(project.id)).length, 1);
       for (const id of ['', 'deleted-or-unknown-project']) {
         assert.deepEqual(listProjectFiles(id), []);
-        assert.deepEqual(listSessions(id), []);
+        assert.deepEqual(await listSessions(id), []);
       }
     `;
     const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {

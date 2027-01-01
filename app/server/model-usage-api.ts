@@ -3,7 +3,6 @@ import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { readModelsConfig, saveAccountModelPreferences, type ModelConfigScope } from '../core/model-config.ts';
 import { testProviderModel, testSavedModel, type TestProviderModelInput } from '../core/model-connection-probe.ts';
 import { findProjectOrDefault } from '../core/project-store.ts';
-import { currentRequestIdentity } from '../core/request-identity.ts';
 import type { CapabilityMode } from '../shared/chat-model-capabilities.ts';
 import { HttpError, readJsonBody, readOptionalBoolean, readOptionalString, readString, sendJson } from './http.ts';
 
@@ -49,12 +48,11 @@ export async function handleModelUsageApi(request: IncomingMessage, response: Se
       if (!model) throw new HttpError(400, '已保存的模型连接不可用，请检查供应商配置');
       sendJson(response, 200, await testSavedModel(runtime, model, { testKind, strictTools: configured.strictTools }));
     } else {
-      const hosted = currentRequestIdentity()?.provider === 'oidc';
       if (provider.startsWith('account_')) throw new HttpError(400, '账号自带模型只能测试已保存的连接');
       const apiKey = readOptionalString(body, 'apiKey') ?? '';
-      if (hosted && !apiKey.trim()) throw new HttpError(400, '测试未保存的连接需要填写该连接自己的 API Key。测试已保存的连接可直接使用宿主凭据。');
+      if (!apiKey.trim()) throw new HttpError(400, '测试未保存的连接需要填写该连接自己的 API Key。测试已保存的连接可直接使用宿主凭据。');
       sendJson(response, 200, await testProviderModel({
-        testKind, provider, modelId, apiKey, literalCredential: hosted,
+        testKind, provider, modelId, apiKey,
         profile: readOptionalString(body, 'profile'),
         baseUrl: readString(body, 'baseUrl'),
         api: readOptionalString(body, 'api') ?? 'openai-completions',

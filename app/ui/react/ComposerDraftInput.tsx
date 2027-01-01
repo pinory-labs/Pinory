@@ -12,7 +12,7 @@ export type ComposerDraftInputProps = {
   selectedCapabilities: readonly CapabilityItem[];
   isUploadingAttachments: boolean;
   pendingAttachmentUploadCount: number;
-  onValueChange: (value: string) => void;
+  onValueChange: (value: string, trusted: boolean) => void;
   onInput: () => void;
   onCompositionStart: () => void;
   onCompositionEnd: () => void;
@@ -63,7 +63,7 @@ export function ComposerDraftInput(props: ComposerDraftInputProps) {
       enterKeyHint="enter"
       placeholder={text("draftPlaceholder")}
       onChange={event => {
-        props.onValueChange(event.currentTarget.value);
+        props.onValueChange(event.currentTarget.value, event.nativeEvent.isTrusted);
         props.onInput();
       }}
       onCompositionEnd={props.onCompositionEnd}

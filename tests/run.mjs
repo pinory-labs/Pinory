@@ -66,7 +66,7 @@ for (const [label, group, workers] of [["unit", ordinary, concurrency], ["integr
   try {
     const code = await new Promise((resolveCode, reject) => {
       const child = spawn(process.execPath, ["--import", new URL("./fixtures/control-plane-cleanup.mjs", import.meta.url).href, ...testOptions, "--test", `--test-concurrency=${workers}`, ...group], {
-        cwd: root, stdio: "inherit", env: isolatedEnvironment(testData)
+        cwd: root, stdio: "inherit", env: { ...isolatedEnvironment(testData), PINORY_TEST_ROOT: testData }
       });
       activeChild = child;
       child.once("error", reject);

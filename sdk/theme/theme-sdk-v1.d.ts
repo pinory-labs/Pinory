@@ -1,6 +1,6 @@
 // Editor support for the injected window.pinory. No runtime import or framework required.
 export type ThemeScope = "apps" | "agents" | "sessions" | "projects" | "models" | "chat" |
-  "capabilities" | "panels" | "previews" | "system" | "management" | "directory";
+  "capabilities" | "panels" | "previews" | "system" | "management" | "directory" | "processes";
 export type SettingsId = "account" | "agent" | "permissions" | "skillManager" | "modelManager" |
   "projectStorage" | "applications" | "appearance";
 export type ChatAction = "branches" | "system" | "transfer" | "fork" | "compact" | "cancelBranch" |
@@ -18,6 +18,24 @@ type Named = { id: string; name: string };
 type Choice = Named & { active: boolean };
 type Placement = "workspace" | "auxiliary";
 type ReadonlyData<T> = { readonly [K in keyof T]: ReadonlyData<T[K]> };
+export type ThemeProcess = {
+  id: string; label: string; kind: "command" | "extension-worker" | "service";
+  namespace: "host" | "container" | "runtime"; startedAt: number;
+  state: "running" | "stopping" | "stop_failed";
+  extension?: { kind: "app" | "plugin"; id: string }; sessionId?: string;
+  timeoutMs?: number; background?: boolean; sharedGroupId?: string;
+};
+export type ThemeProcessChild = { pid: number; parentPid?: number; name: string; rssBytes?: number; cpuTimeMs?: number };
+export type ThemeProcessSample = {
+  id: string; sampledAt: number; rssBytes?: number; cpuTimeMs?: number; membership?: string;
+  processCount?: number; children?: ThemeProcessChild[]; truncated?: boolean;
+  cpu?: number; childCpu?: { pid: number; percent: number }[];
+};
+export type ThemeProcessState = {
+  open: boolean; hostPanel?: boolean; loading: boolean; sampled: boolean; failed: boolean; stopFailed: boolean;
+  processes: ThemeProcess[]; samples: ThemeProcessSample[]; expanded: string[];
+  pendingStop?: string; paged: boolean; nextCursor?: string;
+};
 
 export type ThemeSnapshot = ReadonlyData<{
   theme: string; language: string; messages: Labels; mode: "light" | "dark"; colors: Labels;
@@ -84,6 +102,7 @@ export type ThemeSnapshot = ReadonlyData<{
     branches: { id: string; role: string | null; active: boolean; onPath: boolean; depth: number }[];
     changes: number; additions: number; deletions: number; pruning: boolean;
   };
+  processes?: ThemeProcessState;
   panels: (Choice & { kind: "review" | "extension" | "preview"; closable: boolean })[];
   previews: (Choice & { placement: Placement; loading: boolean; failed: boolean })[];
   system?: { brand: string; logo: "brand"; canRefresh: boolean; refreshing: boolean; refreshed: boolean;
@@ -174,6 +193,15 @@ export interface ThemeSDK {
     action(action: ChatAction): boolean;
     branch(id: string, summarize?: boolean): boolean;
     thinking(level: string): boolean;
+  };
+  processes: {
+    state(): ThemeSnapshot["processes"];
+    open(presentation?: "host" | "theme"): boolean;
+    close(): boolean;
+    toggle(id: string): boolean;
+    stop(id: string): boolean;
+    next(): boolean;
+    first(): boolean;
   };
   capabilities: {
     browse(): boolean;

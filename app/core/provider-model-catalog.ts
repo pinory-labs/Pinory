@@ -4,11 +4,12 @@ import type { MediaModelCapabilities } from "../shared/media-capabilities.ts";
 import { parseChatModelMetadata, type ChatModelMetadata } from "../shared/chat-model-capabilities.ts";
 import { cacheModelCatalog, readCachedModelCatalog, type ModelCatalog } from './model-catalog-cache.ts';
 import { resolveChatModelMetadata } from './chat-model-metadata.ts';
-import { personalizeOpenRouterCatalog } from '@earendil-works/pi-ai/providers/openrouter';
-import { isModelType, type Model } from '@earendil-works/pi-ai';
+import { modelRequestTransport, redactModelSecrets } from "./model-request-boundary.ts";
 
 export type ProviderModelCatalog = ModelCatalog & { modelCapabilities: Record<string, MediaModelCapabilities> };
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const modelJson = async (response: Response, key: string) =>
+  JSON.parse(redactModelSecrets(await response.text(), [key])) as unknown;
 
 export async function fetchProviderModelCatalog(baseUrl: string, apiKey: string, api: string): Promise<ProviderModelCatalog | undefined> {
   const staticIds = catalogModelIds(api);
@@ -16,9 +17,9 @@ export async function fetchProviderModelCatalog(baseUrl: string, apiKey: string,
   const route = api === "openrouter-images" ? "/images/models" : api === "openrouter-videos" ? "/videos/models" : api === "openrouter-image-chat" ? "/models" : api === "xai-images" ? "/image-generation-models" : undefined;
   if (!route) return undefined;
   try {
-    const response = await fetch(baseUrl.replace(/\/+$/, "") + route, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(10000) });
+    const response = await modelRequestTransport(baseUrl)(baseUrl.replace(/\/+$/, "") + route, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(10000) });
     if (!response.ok) throw new Error(`拉取模型目录失败：HTTP ${response.status}`);
-    const body = record(await response.json());
+    const body = record(await modelJson(response, apiKey));
     const entries = (Array.isArray(body.data) ? body.data : Array.isArray(body.models) ? body.models : []).map(record).filter(entry => typeof entry.id === "string" && entry.id);
     const filtered = entries.filter(entry => api === "openrouter-videos" ? Array.isArray(entry.supported_durations) && entry.supported_durations.length > 0
       : api !== "openrouter-image-chat" || (Array.isArray(record(entry.architecture).output_modalities) && (record(entry.architecture).output_modalities as unknown[]).includes("image") && !String(entry.id).startsWith("openrouter/auto")));
@@ -28,10 +29,10 @@ export async function fetchProviderModelCatalog(baseUrl: string, apiKey: string,
     return catalog;
   } catch (error) {
     const entries = api === "openrouter-images" ? Object.keys(openRouterImageCatalog) : api === "openrouter-videos" ? openRouterVideoCatalog.map(entry => entry.id) : undefined;
-    const warning = error instanceof Error ? error.message : String(error);
+    const warning = redactModelSecrets(error instanceof Error ? error.message : String(error), [apiKey]);
     const cached = readCachedModelCatalog(baseUrl, apiKey, api, true);
     if (cached) return { ...cached, modelCapabilities: cached.modelCapabilities ?? {}, warning };
-    if (!entries) throw error;
+    if (!entries) throw new Error(warning);
     return { models: entries, modelCapabilities: Object.fromEntries(entries.map(id => [id, providerMediaCapabilities(api, id)!])), catalogSource: "builtin", fetchedAt: new Date().toISOString(), warning };
   }
 }
@@ -45,9 +46,10 @@ export async function fetchChatModelCatalog(baseUrl: string, apiKey: string, api
   let returned = false;
   for (const url of urls) {
     try {
-      const response = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
+      const response = await modelRequestTransport(root, globalThis.fetch,
+        path => urls.some(candidate => new URL(candidate).pathname === path))(url, { headers, signal: AbortSignal.timeout(10000) });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const body = await response.json();
+      const body = await modelJson(response, apiKey);
       const raw = Array.isArray(body) ? body : record(body).data ?? record(body).models;
       if (!Array.isArray(raw)) throw new Error('服务器未返回有效模型目录');
       returned = true;
@@ -55,10 +57,10 @@ export async function fetchChatModelCatalog(baseUrl: string, apiKey: string, api
         const entry = record(item);
         const rawId = typeof item === 'string' ? item : entry.id ?? entry.name;
         if (typeof rawId !== 'string' || !rawId.trim()) continue;
-        const id = rawId.replace(/^models\//, '');
+        const id = redactModelSecrets(rawId.replace(/^models\//, ''), [apiKey]);
         metadata[id] = resolveChatModelMetadata({ baseUrl, api }, id, { ...parseChatModelMetadata(entry), source: 'live' })!;
       }
-    } catch (error) { firstFailure ||= error instanceof Error ? error.message : String(error); }
+    } catch (error) { firstFailure ||= redactModelSecrets(error instanceof Error ? error.message : String(error), [apiKey]); }
   }
   if (!returned) {
     const cached = readCachedModelCatalog(baseUrl, apiKey, api, true);
@@ -69,27 +71,26 @@ export async function fetchChatModelCatalog(baseUrl: string, apiKey: string, api
   const hostname = new URL(root).hostname;
   if (apiKey && (hostname === 'openrouter.ai' || hostname.endsWith('.openrouter.ai'))) {
     try {
-      // Only manual catalog refreshes contact the key-specific endpoint. Let Pi
-      // apply availability, regional limits and prices; generic proxies keep /models.
-      const snapshot: Model<'openai-completions'>[] = Object.entries(metadata).map(([id, item]) => ({
-        id, name: id, provider: 'openrouter', api: 'openai-completions', baseUrl: root,
-        reasoning: item.reasoning ?? false, input: item.vision ? ['text', 'image'] : ['text'],
-        contextWindow: item.contextWindow ?? 0, maxTokens: item.maxTokens ?? 0,
-        cost: item.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-      }));
-      const personalized = await personalizeOpenRouterCatalog(snapshot, {
-        credential: { type: 'api_key', key: apiKey }, baseUrl: root,
-        allowNetwork: true, signal: AbortSignal.timeout(15000), publish: async () => false
+      // Pi's catalog helper currently uses global fetch directly. Keep authenticated
+      // discovery on the same transport boundary as all other model requests.
+      const response = await modelRequestTransport(root)(root + "/models/user", {
+        headers: { accept: "application/json", authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15000)
       });
-      const allowed = new Set(personalized.map(model => model.id));
-      for (const id of Object.keys(metadata)) if (!allowed.has(id)) delete metadata[id];
-      for (const model of personalized) {
-        if (!isModelType(model, 'chat')) continue;
-        metadata[model.id] = { ...metadata[model.id],
-          ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
-          ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}), cost: model.cost };
+      if (response.ok) {
+        const body = record(await modelJson(response, apiKey));
+        if (!Array.isArray(body.data)) throw new Error("Invalid OpenRouter model list response");
+        const allowed = new Map(body.data.map(record).map(item => [item.id, item]));
+        for (const id of Object.keys(metadata)) {
+          const entry = allowed.get(id);
+          if (!entry) { delete metadata[id]; continue; }
+          metadata[id] = { ...metadata[id], ...parseChatModelMetadata(entry),
+            contextWindow: Number(record(entry.top_provider).context_length || entry.context_length) || metadata[id]?.contextWindow,
+            maxTokens: Number(record(entry.top_provider).max_completion_tokens) || metadata[id]?.maxTokens };
+        }
+      } else if (![401, 403, 404].includes(response.status)) {
+        throw new Error(`OpenRouter model list request failed: ${response.status}`);
       }
-    } catch (error) { firstFailure ||= error instanceof Error ? error.message : String(error); }
+    } catch (error) { firstFailure ||= redactModelSecrets(error instanceof Error ? error.message : String(error), [apiKey]); }
   }
   const catalog: ModelCatalog = { models: Object.keys(metadata).sort((a, b) => a.localeCompare(b)), chatModelMetadata: metadata,
     catalogSource: 'live', fetchedAt: new Date().toISOString(), ...(firstFailure ? { warning: `部分目录未能获取：${firstFailure}` } : {}) };

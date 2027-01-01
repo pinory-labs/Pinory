@@ -42,7 +42,7 @@
 | 自己的业务接口 | `httpUrl` 与 SDK 请求 | 访问该 App 声明的业务后端，不是任意宿主管理接口 |
 | Agent | `compose/ask/startAgent/captureAgent/readWork/subscribeWork/waitWork/cancelWork/openAgent` | 往输入框填内容、发起/跟踪工作、打开会话；是否实际调用模型按对应操作决定 |
 | 项目合作 | `startCollaboration/readCollaboration/dispatchCollaboration/waitCollaboration/cancelCollaboration` | 本项目内工作分工生命周期 |
-| 文件与来源 | `openFile/fileLocations/openDocument/readFile/saveFile/saveFileAs` | 文件选择、已接受共享位置及来源身份、打开原件、读取、保存；可选 `fileSourcesChanged` 回调通知来源登记变化 |
+| 文件与来源 | `files.select/stat/read/save/saveAs`、`fileLocations`、`openDocument` | 选择引用、仅读取元数据、读取原件和版本化保存；完整读取由 SDK 有界分段并提供累计进度与中断诊断；另含已接受共享位置及来源身份；可选 `fileSourcesChanged` 回调通知来源登记变化 |
 | App 间交接 | `shareFile/openApp/launch/shareApp/installApp` | 按宿主流程交接文件、打开或分享 App；文件交接和长期共享原件不是同一概念 |
 | 状态 | `updateActivity/listActivity/markActivityRead/cancelActivity`、`dirty` | 上报活动与未保存状态 |
 | 宿主通信 | `setTools/updateContext/openLink/close` | 暴露 UI 工具、更新模型上下文、打开链接、关闭视图 |

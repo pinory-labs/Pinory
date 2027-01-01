@@ -66,6 +66,12 @@ function fixture(name: string, kind: "app" | "plugin") {
     export async function media({context}) {
       const {request, response} = context;
       const file = join(context.projectDir, "binary.dat");
+      if (request.url.endsWith("?checkHeaders=1")) {
+        response.setHeader("Set-Cookie", "pinory_auth=synthetic; Path=/");
+        response.end(JSON.stringify({range:request.headers.range,
+          hasHostCredentials:Boolean(request.headers.cookie || request.headers["x-pinory-app-connection"])}));
+        return;
+      }
       if (request.method === "POST") {
         const chunks = []; for await (const chunk of request) chunks.push(chunk);
         writeFileSync(file, Buffer.concat(chunks)); response.end("saved");
@@ -141,6 +147,13 @@ for (const kind of ["app", "plugin"] as const) {
     const downloaded = await fetch(url, { signal: AbortSignal.timeout(3000) });
     assert.equal(downloaded.status, 200);
     assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), bytes);
+    const boundary = await fetch(url + "?checkHeaders=1", {
+      headers: { Cookie: "pinory_auth=fixture-session", "X-Pinory-App-Connection": "fixture-view", Range: "bytes=0-1" },
+      signal: AbortSignal.timeout(3000)
+    });
+    assert.equal(boundary.status, 200);
+    assert.equal(boundary.headers.has("set-cookie"), false);
+    assert.deepEqual(await boundary.json(), { range: "bytes=0-1", hasHostCredentials: false });
     assert.equal(getSecurityRuntime(projectDir).approvals.list().length, 0);
   });
 

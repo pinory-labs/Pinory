@@ -15,11 +15,40 @@ export type ConversationTurnMeta = {
 
 export type ConversationTurnProjection = Map<string, ConversationTurnMeta>;
 
+export type AssistantTimelineEvent =
+  | { type: "compaction"; message: ChatMessage }
+  | { type: "modelRecovery"; message: ChatMessage };
+
+export type AssistantTimelineBlock = ChatMessageBlock | AssistantTimelineEvent;
+
+type TimelinePlacement = { offset: number; block: AssistantTimelineEvent };
+
 export type AssistantRenderProjection = {
   blocksByAssistantId: Map<string, readonly ChatMessageBlock[]>;
   renderAnchorByAssistantId: Map<string, string>;
   hiddenAssistantIds: Set<string>;
+  eventsByRowId: Map<string, TimelinePlacement[]>;
+  hiddenEventIds: Set<string>;
+  trailingEventRowId?: string;
 };
+
+export function isCompactionMessage(message: ChatMessage): boolean {
+  return message.role === "system" && Boolean(message.compaction);
+}
+
+export function assistantTimelineBlocks(
+  blocks: readonly ChatMessageBlock[], events?: readonly TimelinePlacement[]
+): readonly AssistantTimelineBlock[] {
+  if (!events?.length) return blocks;
+  const timeline: AssistantTimelineBlock[] = [];
+  let offset = 0;
+  for (const placement of events) {
+    while (offset < placement.offset && offset < blocks.length) timeline.push(blocks[offset++]!);
+    timeline.push(placement.block);
+  }
+  while (offset < blocks.length) timeline.push(blocks[offset++]!);
+  return timeline;
+}
 
 /** Pi retains the assistant timestamp across partials, replay and persistence.
  * Never identify a partial by its text: equal replies can be separate calls. */
@@ -38,12 +67,15 @@ export function projectLiveAssistant(
   live: ChatMessage | null
 ): ChatMessage | null {
   if (!live) return null;
-  const previous = messages.at(-1);
+  let index = messages.length - 1;
+  while (index >= 0 && projection.hiddenEventIds.has(messages[index]!.id)) index--;
+  const previous = messages[index];
   if (!previous || previous.role !== "assistant" || !isSettledAssistant(previous)) return live;
   const anchor = projection.renderAnchorByAssistantId.get(previous.id) ?? previous.id;
   const blocks = projection.blocksByAssistantId.get(anchor) ?? storedMessageBlocks(previous);
   const liveBlocks = storedMessageBlocks(live);
-  if (![blocks, liveBlocks].some(items => items.some(block => block.type === "toolCall"))) return live;
+  const continuesProcessAfterEvent = index < messages.length - 1;
+  if (!continuesProcessAfterEvent && ![blocks, liveBlocks].some(items => items.some(block => block.type === "toolCall"))) return live;
   return { ...live, id: anchor, blocks: [...blocks, ...liveBlocks], content: undefined, displayBlocks: undefined };
 }
 
@@ -112,7 +144,8 @@ export function isSettledMessagePageReady(
 export function buildConversationTurnProjection(
   messages: readonly ChatMessage[],
   fallbackModelLabel = "",
-  renderAnchorByAssistantId: ReadonlyMap<string, string> = new Map()
+  renderAnchorByAssistantId: ReadonlyMap<string, string> = new Map(),
+  hiddenAssistantIds?: ReadonlySet<string>,
 ): ConversationTurnProjection {
   const projection: ConversationTurnProjection = new Map();
   let turn: ChatMessage[] = [];
@@ -122,7 +155,8 @@ export function buildConversationTurnProjection(
     if (turn.length === 0) return;
 
     const assistants = turn.filter((message) => message.role === "assistant");
-    const renderedAssistantIds = assistants.map((message) => renderAnchorByAssistantId.get(message.id) ?? message.id);
+    const renderedAssistantIds = assistants.filter(message => !hiddenAssistantIds?.has(message.id))
+      .map(message => renderAnchorByAssistantId.get(message.id) ?? message.id);
     const labels = orderedModelLabels(assistants);
     const usage = aggregateUsage(assistants);
     const durationMs = turnDurationMs(turn);
@@ -215,19 +249,58 @@ function validTimestamp(value: string | undefined): boolean {
 /**
  * Match the loaded-transcript projection: once an assistant bubble enters
  * a tool loop, later assistant iterations stay in that bubble until a visible
- * non-assistant boundary. Live, failed, and pending messages remain separate.
+ * non-assistant boundary. Process notices decorate the timeline rather than
+ * ending a process that is still being shown.
  */
 export function buildAssistantRenderProjection(
   messages: readonly ChatMessage[],
-  displayBlocks: (message: ChatMessage) => readonly ChatMessageBlock[] = storedMessageBlocks
+  displayBlocks: (message: ChatMessage) => readonly ChatMessageBlock[] = storedMessageBlocks,
+  failures?: { recovered: ReadonlySet<string>; hidden: ReadonlySet<string> },
 ): AssistantRenderProjection {
   const blocksByAssistantId = new Map<string, readonly ChatMessageBlock[]>();
   const renderAnchorByAssistantId = new Map<string, string>();
   const hiddenAssistantIds = new Set<string>();
-  let activeAssistant: { assistantId: string; hasToolCall: boolean; settled: boolean } | null = null;
+  const eventsByRowId = new Map<string, TimelinePlacement[]>();
+  const hiddenEventIds = new Set<string>();
+  let pendingEvents: AssistantTimelineEvent[] = [];
+  let activeAssistant: {
+    assistantId: string; hasToolCall: boolean; settled: boolean; endsWithProcess: boolean; hasTrailingEvent: boolean;
+  } | null = null;
+
+  const placeEvents = (rowId: string, offset: number, events: readonly AssistantTimelineEvent[]) => {
+    if (!events.length) return;
+    const placements = eventsByRowId.get(rowId) ?? [];
+    for (const block of events) {
+      placements.push({ offset, block });
+      if (block.message.id !== rowId) hiddenEventIds.add(block.message.id);
+    }
+    eventsByRowId.set(rowId, placements);
+  };
+  const flushStandaloneEvents = () => {
+    const rowId = pendingEvents[0]?.message.id;
+    if (rowId) placeEvents(rowId, 0, pendingEvents);
+    pendingEvents = [];
+    return rowId;
+  };
 
   for (const message of messages) {
+    if (failures?.hidden.has(message.id)) continue;
+    const eventType = isCompactionMessage(message) ? "compaction" : failures?.recovered.has(message.id) ? "modelRecovery" : null;
+    if (eventType) {
+      const notice: AssistantTimelineEvent = eventType === "compaction"
+        ? { type: "compaction", message } : { type: "modelRecovery", message };
+      if (activeAssistant?.settled && activeAssistant.endsWithProcess) {
+        const anchor = activeAssistant.assistantId;
+        placeEvents(anchor, blocksByAssistantId.get(anchor)?.length ?? 0, [notice]);
+        activeAssistant.hasTrailingEvent = true;
+      } else {
+        pendingEvents.push(notice);
+        activeAssistant = null;
+      }
+      continue;
+    }
     if (message.role !== "assistant") {
+      flushStandaloneEvents();
       activeAssistant = null;
       continue;
     }
@@ -235,9 +308,11 @@ export function buildAssistantRenderProjection(
     const settled = isSettledAssistant(message);
     const renderedBlocks = displayBlocks(message);
     const hasToolCall = storedMessageBlocks(message).some((block) => block.type === "toolCall");
+    const last = renderedBlocks.at(-1);
+    const endsWithProcess = last?.type === "thinking" || last?.type === "toolCall";
     const joinsActiveToolLoop = settled
       && activeAssistant?.settled
-      && (hasToolCall || activeAssistant.hasToolCall);
+      && (hasToolCall || activeAssistant.hasToolCall || activeAssistant.hasTrailingEvent);
 
     if (joinsActiveToolLoop && activeAssistant) {
       const anchorId = activeAssistant.assistantId;
@@ -246,15 +321,20 @@ export function buildAssistantRenderProjection(
       renderAnchorByAssistantId.set(message.id, anchorId);
       hiddenAssistantIds.add(message.id);
       activeAssistant.hasToolCall ||= hasToolCall;
+      activeAssistant.endsWithProcess = endsWithProcess;
+      activeAssistant.hasTrailingEvent = false;
       continue;
     }
 
+    placeEvents(message.id, 0, pendingEvents);
+    pendingEvents = [];
     blocksByAssistantId.set(message.id, renderedBlocks);
     renderAnchorByAssistantId.set(message.id, message.id);
-    activeAssistant = { assistantId: message.id, hasToolCall, settled };
+    activeAssistant = { assistantId: message.id, hasToolCall, settled, endsWithProcess, hasTrailingEvent: false };
   }
 
-  return { blocksByAssistantId, renderAnchorByAssistantId, hiddenAssistantIds };
+  const trailingEventRowId = flushStandaloneEvents();
+  return { blocksByAssistantId, renderAnchorByAssistantId, hiddenAssistantIds, eventsByRowId, hiddenEventIds, trailingEventRowId };
 }
 
 function orderedModelLabels(messages: readonly ChatMessage[]): string[] {

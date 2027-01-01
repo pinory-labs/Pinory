@@ -39,6 +39,14 @@ App 页面另可调用 `client.runtimeCapabilities()` 查询 Web 运行能力。
 
 ## App 页面能力
 
+### 草稿生命周期
+
+有编辑能力的 App 可在构建时一起打包 `resources/extension-runtime/app-client.ts` 的 `bindAppDraft`。在等待握手之前用 `client.app`（或 App 自己的 MCP `App`）绑定草稿；握手后以及每次状态变化时调用 `draft.publish()`。`read()` 返回 `{ revision, dirty }`：每次编辑、替换文档都递增整数版本，保存同一版时不递增。
+
+App 能保存到现有目标时才提供 `save({ revision, signal })`；复用保存按钮的业务逻辑和版本校验。写入确认且这版草稿已干净才可以关闭。回调根据结果返回 `saved`、`conflict`、`needs_save_as`、`cancelled`、`busy` 或 `save_failed`。遵守取消信号，不弹路径选择器、不覆盖冲突的文件，也不自动重试结果不明的写入。`freeze(true)` 必须同步阻止手动编辑、UI 工具及程序触发的修改；关闭未完成时 SDK 调用 `freeze(false)`。视图销毁时调用 `draft.dispose()`。这个协议只报告草稿版本和状态，不传草稿内容，也不是模型可以调用的 UI 工具。
+
+旧 App 可以继续用 `structuredContent.dirty` 支持普通关闭。参见[笔记示例](examples/notes-app/README.zh-CN.md)和 [Agent 关闭方式](apps.zh-CN.md#agent-打开-app)。
+
 ### 布局与手机安全区
 
 `createAppClient()` 的页面上下文提供 `viewport`：包括 iframe 内部尺寸、安全区、宿主操作胶囊的位置、键盘遮挡区域和当前布局模式。所有坐标均相对于 iframe。SDK 默认在初始化和上下文更新时调用 `applyAppLayout(viewport)`，将尺寸、安全区和可用区域写成 `--pinory-safe-top/right/bottom/left`、`--pinory-usable-x/y/width/height/right/bottom` 等 CSS 变量；设置 `layoutCss: false` 可关闭自动写入。CSS 变量已包含宿主测量的安全区，使用这些变量时不要再叠加浏览器的 `env(safe-area-inset-*)`。
@@ -106,17 +114,29 @@ App 通过 `client.getContext()?.exclusive`（或初始化/布局回调中的同
 ### 文件
 
 - `client.openDocument(path, { fragment?, line?, chooseApp? })` 按当前项目的默认打开方式打开服务器原文件；`chooseApp: true` 强制显示选择器。首次可选择“仅这次”或勾选以后默认使用；无支持的 App 时仍可下载。文件 App 与其他 App 使用相同规则，没有预置优先级。在「设置 → 打开方式」可更改或取消当前项目的关联；文件访问授权在「权限」中管理。
-- `client.openFile(accept?)` 选择服务器原文件或从设备导入内容；服务器选择结果包含 `path` 和 `version`，设备导入结果没有原路径。
+- 新 App 使用 `client.files` 选择、读取、保存和另存原件，不需要根据文件大小选择接口；具体操作见下方[大文件接口](#大文件)。从设备导入使用浏览器文件选择框；得到的 `File` 没有可写回的 Pinory 文件引用。
 - `client.fileLocations()` 读取当前来源可用的项目、自有数据和已接受共享位置，包含共享来源身份。位置选择不授权。共享业务表单由文件 App 或其他 App 自己实现；其后端申请 `file-sharing` 权限后调用通用 `context.pinory.files.sources()`，不调用宿主私有管理页面。SDK 可选 `fileSourcesChanged` 回调只通知登记变化。普通文件仍通过 `files.request()` 使用统一范围、版本读写和短锁；具体操作见[共享文件与 Agent 合作](collaboration.zh-CN.md)。
 - `client.scheduleDelivery({ action: "list" })` 读取当前项目和登录账号可用的 Bot 任务及目标。`conversations` 按 Bot 查询可用会话，`save` 创建或修改计划，`change` 启停或删除计划。宿主按 App 身份检查权限，账号系统按当前账号验证 Bot 和收件会话。
-- 文件接口的 `path` 是文件引用：项目内使用相对路径，项目根输出 `.`；`data/result.csv` 和 `./data/result.csv` 输入等价，宿主统一输出前者。扩展数据和已授权共享位置使用 `pinory-data://`、`pinory-share://` 引用。页面和跨 App 交接保留引用，不保存容器路径。App、插件、Skill 和 Agent 对项目文件采用同一基准：默认工作目录是项目根，无需按运行模式改写代码或拼接 `PINORY_PROJECT_DIR`。以 `/` 开头的路径仍是当前执行系统的绝对路径。Host 文件接口接收引用并按实际扩展身份授权；只有需要将数据引用绑定到当前进程目录，或把当前绝对路径转成稳定引用时，才调用 `pinory.files.path({ direction, paths })`。共享只能通过 `files.request()` 操作来源原件，不能用 `direction: "native"` 将共享变成原生磁盘路径。转换不增加权限；跨 Core 的 `files.request()` 传稳定引用。完整合同见[扩展合同](extension-contract.zh-CN.md)。
-- `client.readFile(path)` 读取原文件及版本；`client.saveFile(file)` 在存在 `path` 和 `version` 时直接保存原件，不再弹保存框。保存成功后用返回的 `version` 更新编辑状态。原件已变化时，宿主拒绝覆盖并报告冲突，App 应保留草稿。另存只有收到 `status: "saved"` 后才绑定返回的新路径和版本，取消或下载不改变绑定。
-- `client.saveFileAs(file)` 明确选择新位置、确认替换已有文件；取消或保存失败保留 App 草稿。服务器文件可传项目相对路径或服务器绝对路径，读写由宿主以实际 App 身份授权。允许项目外访问时，App 可打开服务器其他获准访问的文件；默认关联不增加权限，也不恢复 App 自己的目录权限。
+- 文件接口的 `path` 是文件引用：项目内使用相对路径，项目根输出 `.`；`data/result.csv` 和 `./data/result.csv` 输入等价，宿主统一输出前者。扩展数据和已授权共享位置使用 `pinory-data://`、`pinory-share://` 引用。页面和跨 App 交接保留引用，不保存容器路径。App、插件、Skill 和 Agent 对项目文件采用同一基准：默认工作目录是项目根，无需按运行模式改写代码或拼接 `PINORY_PROJECT_DIR`。以 `/` 开头的路径仍是当前执行系统的绝对路径。Host 文件接口接收引用并按实际扩展身份授权。浏览器页面不接收宿主或容器的原生路径；已授权的本机后端和绑定来源视图的 Docker Worker 可用 `pinory.files.path({ direction, paths })` 转换共享引用，结果只在当前执行内有效。转换不增加权限；跨 Core 的 `files.request()` 传稳定引用。适用条件见[文件来源](file-sources.zh-CN.md)。
 - `client.shareFile(file)` 是明确的“发送副本”，不是打开原件。接收方声明 `acceptsFiles: true` 并通过 `onFile` 接收，导入数据库和修改副本由目标 App 自己决定。
 
 聊天、文件列表、Markdown 文档链接统一调用原文件打开流程。原件查看器声明 `fileOpenMode: "reference"` 和支持的 `fileTypes`，通过 `onOpenDocument` 打开文件并返回完成回执；完整合同见 [原文件与默认打开方式](apps.zh-CN.md#原文件与默认打开方式)。`onFile` 接收副本与这个接口相互独立。
 
-选择、整文件读写和发送副本的单文件上限为 15 MB；按路径打开原件只传引用，不把整个文件装进消息，具体预览限制由 App 决定。文件 App 文本预览限 256 KB，截断文件不能直接编辑。用 `client.capabilities()` 检查能力与限制。服务器原件可直接保存；Web 上传的手机本地文件只能导入内容、下载或明确另存到服务器，不能假装写回手机源文件。
+按路径打开原件只传引用；文件 App 文本预览限 256 KB，截断文件不能直接编辑。使用浏览器选取设备本地文件时，App 可以导入内容、下载或明确另存到服务器，不能写回设备源文件。
+
+### 大文件
+
+- `client.files.select()` 打开宿主选择器，返回 `{ cancelled: true }` 或 `{ cancelled: false, file: { path, name } }`，不传文件内容。也可以直接使用「用 App 打开」交付的引用。
+- `client.files.stat(path, { signal })` 返回 `{ path, name, size, version, readable, limits }`，仅读取元数据。项目配置了单文件保存上限时，`limits.saveMaxBytes` 才会出现；这不保证写权限，也不估算项目剩余配额。
+- `client.files.read(path, {}, { signal, onprogress })` 返回 `{ version, size, body }`。完整读取会由 SDK 顺序请求，每段最多 4 MiB，且同一时间只进行一段；不会整文件缓冲或缓存。进度按累计字节报告。用完后读完或取消 `ReadableStream`。显式分段读取用 `{ range: { start, end }, version }`，起止均从零起算且包含该字节，并保持为单次范围请求。后续读取使用第一次读取的版本，不拼接不同版本。`size` 始终是原件的大小。失败时错误对象尽可能包含 `status`、`fileCode`、`transferId`、`bytesTransferred` 和 `failedOffset`。
+- `client.files.save({ path, content: blob, version }, { signal, onprogress })` 直接保存原件，不弹位置选择器。使用同一文件接口返回的版本。
+- `client.files.saveAs({ name, content: blob }, { signal, onprogress })` 打开宿主位置选择器。新建要求目标不存在；替换旧目标要确认且版本未变化。选择器只查目标元数据，不读取内容。「下载到设备」返回 `download-started`，不改变编辑绑定。
+
+进度按字节报告，传完不等于已保存。仅收到 `status: "saved"` 后使用返回的路径和版本重新绑定。取消、下载不改变绑定或草稿；版本冲突或写入结果不明时保留草稿，不自动重试，也不切换传输方式重新写入。
+
+受管传输用于标准 App 视图。Linux 在受支持的本地文件系统上可以读取已授权的项目文件、共享原件和 App 自有数据。Linux 仅覆盖由 Core 账号拥有且可写、没有组或其他用户权限或特殊模式位的文件。装有原生适配器的 Windows 可读取本地 NTFS 项目文件和 App 自有数据，并新建或覆盖普通项目原件。覆盖保留原件所有者、组和访问规则；遇到备用数据流等不支持的元数据时，可另存到新文件。Windows 不支持此接口访问已登记的本地共享根。写入限于与宿主私有暂存区位于同一可写卷的项目目标。版本检查能发现提交前的变化，但不能保证与外部编辑器进行原子版本比较。外部协议源和仅交付视图不属于此编辑接口；macOS 发行包未包含原生适配器。下载到设备是独立操作。`capabilities.files.limits.managedBinary` 是宿主能力提示，不代表具体文件已获授权或可覆盖。
+
+这个浏览器接口与[已授权后端的原生访问](file-sources.zh-CN.md)和 [Bot 文件及交付件](bots.zh-CN.md)分开。项目配额和文件系统限制照常生效，App 自己决定能渲染或编辑哪些文件。App 间 `shareFile()` 发送副本限 15 MiB，不用于读写原件。
 
 ### 工作进度与完成提醒
 

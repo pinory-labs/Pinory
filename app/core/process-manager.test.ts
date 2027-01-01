@@ -4,6 +4,7 @@ import { ProcessManager } from "./process-manager.ts";
 import { SystemProcessAdapters } from "./processes/platform.ts";
 import type { ProcessRegistration, ProcessUpdate } from "./processes/types.ts";
 import { parsePosixProcessTable } from "./processes/adapters/posix.ts";
+import { ContainerProcessSampler } from "./processes/adapters/container.ts";
 
 const projectDir = process.cwd();
 function registration(patch: Partial<ProcessRegistration> = {}): ProcessRegistration {
@@ -48,6 +49,23 @@ test("container targets never fall back to the native host adapter", async () =>
   const entry = manager.list(projectDir).processes[0]!;
   assert.equal(entry.namespace, "container"); assert.equal(entry.pid, undefined);
   await manager.stop(projectDir, handle.id); assert.equal(stopped, true);
+});
+
+test("container sampling batches concurrent identities and isolates an unavailable receipt", async () => {
+  const first = "67b0f22e-df7b-4a2b-865f-a5280808a5b0", missing = "67b0f22e-df7b-4a2b-865f-a5280808a5b1";
+  const target = { kind: "container" as const, engine: { name: "docker" as const, executable: "docker" },
+    container: "project-one", taskId: first, node: "/pinory/runtime/node", user: "1000:1000" };
+  const calls: string[][] = [];
+  const sampler = new ContainerProcessSampler(async (_engine, args) => {
+    calls.push(args);
+    return { code: 0, stderr: "", stdout: JSON.stringify({ [first]: { state: "running", rootPid: 12 }, [missing]: null }) };
+  });
+  const results = await Promise.allSettled([sampler.sample(target), sampler.sample({ ...target, taskId: missing }),
+    sampler.sample(target), sampler.sample({ ...target, container: "project-two" })]);
+  assert.deepEqual(calls.map(args => [args[3], ...args.slice(7)]), [["project-one", first, missing], ["project-two", first]]);
+  assert.deepEqual(results.map(row => row.status), ["fulfilled", "rejected", "fulfilled", "fulfilled"]);
+  await sampler.sample(target);
+  assert.equal(calls.length, 3, "no stale container accounting retained");
 });
 
 test("unknown remote runtimes explicitly omit sampling, while owned shutdown still works", async () => {
@@ -134,4 +152,35 @@ test("Windows shares a concurrent snapshot across owned trees and rejects PID re
   await Promise.resolve();
   complete("invalid sample");
   await assert.rejects(failed, SyntaxError);
+});
+
+test("workspace samples shared roots once and returns only expanded, project-owned children", async () => {
+  let samples = 0;
+  const manager = new ProcessManager(new SystemProcessAdapters("linux", async () => {
+    samples++;
+    return "42 1 4 00:00:01 /usr/bin/worker\n43 42 2 00:00:02 /usr/bin/child\n90 1 10 00:00:01 separate\n99 1 999 00:00:01 unrelated";
+  }));
+  const shared = { kind: "native" as const, pid: 42, sharedWithOtherWorkers: true };
+  const first = manager.register(registration({ target: shared, sessionId: "current", timeoutMs: 1500 }));
+  const second = manager.register(registration({ target: shared, background: true }));
+  const third = manager.register(registration({ target: { kind: "native", pid: 90 } }));
+  const other = manager.register(registration({ projectDir: "/elsewhere", target: { kind: "native", pid: 99 } }));
+  const inventory = manager.workspaceList(projectDir);
+  assert.equal(samples, 0);
+  assert.deepEqual(inventory.processes.map(row => row.sharedGroupId), [first.id, first.id, undefined]);
+  assert.equal(inventory.processes[0]?.timeoutMs, 1500);
+  assert.equal(inventory.processes[1]?.background, true);
+  assert.ok(!Object.hasOwn(inventory.processes[0]!, "pid"));
+  const result = await manager.sampleWorkspace(projectDir, [first.id, second.id, third.id, other.id], new Set([first.id, other.id]));
+  assert.equal(samples, 1, "a refresh starts one native sample, even with several roots");
+  assert.equal(result.length, 2);
+  const root = result.find(row => row.id === first.id)!;
+  assert.equal(root.rssBytes, 6144);
+  assert.equal(root.processCount, 2);
+  assert.deepEqual(root.children?.map(row => row.pid), [43]);
+  assert.equal(result.find(row => row.id === third.id)?.children, undefined);
+  const aborted = new AbortController();
+  aborted.abort();
+  assert.deepEqual(await manager.sampleWorkspace(projectDir, [first.id], new Set(), aborted.signal), []);
+  assert.equal(samples, 1);
 });

@@ -38,7 +38,7 @@ export type ExecutionSource = "pi" | "rpc" | "mcp" | "plugin" | "app" | "codemod
 
 export type ExecutionRequest = {
   projectDir: string;
-  capability: ExecutionCapability;
+  capability: ExecutionCapability | "resource-uninstall";
   source: ExecutionSource;
   operation?: string;
   resource?: string;
@@ -242,6 +242,8 @@ function evaluateRequest(request: ExecutionRequest, settings: ProjectRuntimeSett
       && workspaceAccess.sharedAccess(request.projectDir, resolved) !== "write") return { effect: "deny", reason: "这个共享只允许查看，不能修改原件" };
   }
 
+  if (request.capability === "resource-uninstall" && request.constraints?.projectConfig === false)
+    return { effect: "deny", reason: "此调用不能修改项目配置" };
   if (settings.approvalMode === "trusted") return { effect: "allow" };
   if (settings.approvalMode === "manual" && requiresApproval(request)) {
     return { effect: "ask", reason: "手动审批模式要求用户确认此操作" };
@@ -589,6 +591,7 @@ function isSystemResourceWriteCommand(command: string): boolean {
 function approvalRequiredForSettings(request: ExecutionRequest, settings: ProjectRuntimeSettings): boolean {
   if (isOwnDataOperation(request)) return false;
   if (settings.approvalMode === "trusted") return false;
+  if (request.capability === "resource-uninstall") return true;
   if (settings.approvalMode === "manual") return requiresApproval(request);
   return requiresBackgroundApproval(request);
 }
@@ -613,11 +616,12 @@ function requiresBackgroundApproval(request: ExecutionRequest): boolean {
   return !enabledServiceStart;
 }
 
-function mapCapability(capability: ExecutionCapability): Capability {
+function mapCapability(capability: ExecutionRequest["capability"]): Capability {
   switch (capability) {
     case "browser-control": return "browser.control";
     case "file-read": return "fs.read";
     case "file-sharing": return "fs.share";
+    case "resource-uninstall": return "resource.uninstall";
     case "file-write": return "fs.write";
     case "command-execute": return "process.exec";
     case "network-access": return "net.connect";
@@ -633,7 +637,7 @@ function mapCapability(capability: ExecutionCapability): Capability {
 }
 
 function requiresApproval(request: ExecutionRequest): boolean {
-  if (request.capability === "file-sharing") return true;
+  if (request.capability === "file-sharing" || request.capability === "resource-uninstall") return true;
   return request.capability === "browser-control" || request.usesSecret === true
     || request.capability === "file-write" || request.capability === "command-execute"
     || request.capability === "network-access" || request.capability === "mcp-start" || request.capability === "mcp-invoke"

@@ -18,7 +18,7 @@ export const windowsAdapter: SandboxAdapter = {
         try { return await startWindowsJob({ executable: command.executable, arguments: command.arguments,
           cwd: context.cwd, env: command.env ? { ...context.env, ...command.env } : context.env, maxProcesses: context.constraints.maxProcesses,
           maxMemoryBytes: context.constraints.maxMemoryBytes, signal: context.signal, readyToken: `PINORY_JOB_READY_${randomUUID()}` }); }
-        catch (error) { throw new RunnerUnavailableError("restricted-local", String(error)); }
+        catch (error) { throw new RunnerUnavailableError(context.constraints.runner ?? "restricted-local", String(error)); }
       },
       control: (child, targetPid) => ({ cleanup: async () => {
         if (child.exitCode === null && child.signalCode === null) child.kill();

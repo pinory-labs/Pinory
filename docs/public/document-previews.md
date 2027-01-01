@@ -4,13 +4,15 @@
 
 A preview belongs to a file, not to the window that opened it. Selecting a supported file for preview in Files opens a closable, read-only preview in the auxiliary panel. This covers images, audio/video, HTML, text and Markdown, CSV and logs, PDF, and DOCX. Double-clicking inside Files opens its full view and editing actions. Closing Files leaves the preview open.
 
-In the default theme on a wide screen, opening an app or moving a preview into the main workspace puts the current conversation beside it. You can keep typing the same draft. When the last app or preview leaves the main workspace, the conversation returns there. On a phone, open the conversation drawer when you need it.
+In the default theme on a wide screen, opening an app or moving a preview into the main workspace puts the current conversation beside it. You can keep typing the same draft. When the last app or preview leaves the main workspace, the conversation returns there. On a phone, tapping a previewable item in Files opens the right drawer and selects the preview automatically.
 
 If nothing else is selected in the auxiliary panel, it shows Review when the current conversation has file changes and “No content” otherwise. Changes do not interrupt an open preview or chat. You can close the Review tab and reopen it from the file change count in the conversation.
 
 In **Review → Current turn**, the undo arrow beside a file restores its contents from before the agent's first edit or write in that turn. Undo removes a file created in that turn. It works without Git and refuses to overwrite later edits. **Workspace** shows Git changes instead. Undo requires a complete restore point: only ordinary project files up to 1 MiB before and after writing qualify. Shell commands, files outside the project, and older conversations without restore points are not covered. Restore points are available for up to seven days and may expire sooner when the host’s 64 MiB undo cache fills.
 
 A chat file link uses the user's **Open with** choice. If its handler has no matching preview, Pinory delivers the file to the ordinary App instead. Without a default image handler, chat retains its image viewer.
+
+Files and chat history preview PNG, JPEG, GIF, WebP, BMP, SVG, AVIF and ICO in browsers that support those formats. For example, `![Diagram](Attachments/diagram.svg)` in an existing conversation displays the image when the original file is still accessible. SVG previews up to 4 MiB are shown as images without scripts or external resources. Downloading still returns the original file. Browser preview does not change which formats a model can read.
 
 ## Provide a renderer
 

@@ -6,10 +6,16 @@ import type { AppRuntimeLifecycleEvent, AppRuntimePauseReason } from "./app-runt
 import type { AppRuntimeSnapshot, AppRuntimeVersion } from "./app-runtime-contract.ts";
 export type * from "./app-runtime-contract.ts";
 import type { AgentRequestOptions, AgentWork } from "./agent-contract.ts";
-import type { AppLayout, PlatformCapabilities, AppOpenTarget, AppLaunch, FileSelection, FileSaveResult, PlatformFile, ActivityInput, ActivityItem } from "./platform-contract.ts";
+import type { AppLayout, PlatformCapabilities, AppOpenTarget, AppLaunch, ActivityInput, ActivityItem } from "./platform-contract.ts";
 import { applyAppLayout } from "./app-layout.ts";
 import { requestAppApi } from "./app-http-client.ts";
 import { canonicalLocale } from "./localization.mjs";
+import {
+  appBinaryFileEndpoint, type AppBinaryRead, type AppBinarySave, type AppFileReferenceSelection,
+  type AppBinaryStat, type AppFileDestination, type AppFileSaveAs, type AppFileSaveAsResult,
+} from "./app-binary-file-contract.ts";
+export type * from "./app-binary-file-contract.ts";
+export { bindAppDraft, type AppDraftOptions, type AppDraftState, type AppDraftSaveStatus } from "./app-draft.ts";
 export { applyAppLayout } from "./app-layout.ts";
 export type * from "./platform-contract.ts";
 export type { AgentRequestOptions, AgentSessionTarget, AgentWork, AgentToolCall, AgentWorkProgress } from "./agent-contract.ts";
@@ -245,7 +251,51 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     lifetime.signal.addEventListener("abort", stop, { once: true });
     return stop;
   }
+  const fileRequestOptions = (request: AppCallOptions) => ({ signal: request.signal, timeout: Math.min(request.timeout ?? 120_000, 120_000) });
+  async function writeOriginal(file: AppBinarySave, request: AppCallOptions & { signal: AbortSignal }) {
+    const fileClient = await import("./app-binary-file-client.ts");
+    const { ticket } = await call<{ ticket: string }>("pinory.files.binary", { mode: "write", path: file.path, version: file.version }, fileRequestOptions(request));
+    return fileClient.sendAppBinaryFile(new URL(appBinaryFileEndpoint, context!.httpBaseUrl).href, ticket, file.content, request);
+  }
+  const fileWriteTimeout = 30 * 60_000;
+  const files = {
+    select(options?: AppCallOptions) { return call<AppFileReferenceSelection>("pinory.files.selectReference", {}, options); },
+    stat(path: string, options?: AppCallOptions) {
+      return runAppCall(ready, request => call<AppBinaryStat>("pinory.files.stat", { path }, request), options, lifetime.signal);
+    },
+    async read(path: string, input: AppBinaryRead = {}, options?: AppCallOptions) {
+      if (input.range && (!Number.isSafeInteger(input.range.start) || !Number.isSafeInteger(input.range.end)
+        || input.range.start < 0 || input.range.end < input.range.start)) throw new RangeError("Invalid byte range");
+      return runAppCall(ready, async request => {
+        const fileClient = await import("./app-binary-file-client.ts");
+        const { ticket } = await call<{ ticket: string }>("pinory.files.binary", { mode: "read", path, version: input.version }, fileRequestOptions(request));
+        return fileClient.receiveAppBinaryFile(new URL(appBinaryFileEndpoint, context!.httpBaseUrl).href, ticket, input, request,
+          async next => {
+            const issued = await call<{ ticket: string }>("pinory.files.binary", { mode: "read", path, version: next.version }, fileRequestOptions(request));
+            return issued.ticket;
+          });
+      }, options, lifetime.signal);
+    },
+    async save(file: AppBinarySave & { version: string }, options?: AppCallOptions) {
+      if (!file.version) throw new TypeError("Saving an original requires its file version");
+      return runAppCall(ready, request => writeOriginal(file, request), { timeout: fileWriteTimeout, ...options }, lifetime.signal);
+    },
+    async saveAs(file: AppFileSaveAs, options?: AppCallOptions): Promise<AppFileSaveAsResult> {
+      return runAppCall(ready, async request => {
+        const target = await call<AppFileDestination>("pinory.files.selectDestination", { name: file.name }, fileRequestOptions(request));
+        request.signal.throwIfAborted();
+        if (target.status === "cancelled") return target;
+        if (target.status === "download") {
+          const fileClient = await import("./app-binary-file-client.ts");
+          request.signal.throwIfAborted();
+          return fileClient.downloadAppFile(file);
+        }
+        return writeOriginal({ content: file.content, path: target.path, version: target.version }, request);
+      }, { timeout: fileWriteTimeout, ...options }, lifetime.signal);
+    },
+  };
   return {
+    files,
     app, ready, call, withLoading,
     async request<T>(apiId: string, body: Record<string, unknown> = {}, options?: AppCallOptions): Promise<T> {
       const snapshot = json(body);
@@ -321,7 +371,6 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     async launch(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.get", {}, options); },
     async shareApp(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.share", {}, options); },
     async installApp(options?: AppCallOptions) { return call<AppLaunch>("pinory.launch.install", {}, options); },
-    async openFile(accept?: string, options?: AppCallOptions) { return call<FileSelection>("pinory.files.open", { accept }, options); },
     async fileLocations(options?:AppCallOptions){return call<{locations:Array<{id:string;name:string;path:string;type:string;access:string;originId?:string;originName?:string}>}>("pinory.files.locations",{},options);},
     async startCollaboration(input:{messageId:string;instruction:string;agents:import("./collaboration-contract.ts").CollaborationSelection["agents"]},options?:AppCallOptions){return call<import("./collaboration-contract.ts").CollaborationTask>("pinory.collaboration.start",input,options);},
     async readCollaboration(taskId:string,options?:AppCallOptions){return call<import("./collaboration-contract.ts").CollaborationTask>("pinory.collaboration.read",{taskId},options);},
@@ -332,12 +381,9 @@ export function createAppClient(options: { name: string; uiTools?: boolean; layo
     async previewDocument(path:string, location:{placement?:import("./document-preview.ts").PreviewPlacement;handler?:"self"|"association";fragment?:string;line?:number;siteEntry?:string}={}, options?:AppCallOptions) {
       return call("pinory.files.preview",{path,...location},options);
     },
-    async readFile(path: string, options?: AppCallOptions) { return (await call<{ file: PlatformFile }>("pinory.files.read", { path }, options)).file; },
     async scheduleDelivery<T>(input: Record<string, unknown>, options?: AppCallOptions) {
       return call<T>("pinory.delivery.schedule", input, options);
     },
-    async saveFile(file: PlatformFile, options?: AppCallOptions) { return call<FileSaveResult>("pinory.files.save", { file }, options); },
-    async saveFileAs(file: PlatformFile, options?: AppCallOptions) { return call<FileSaveResult>("pinory.files.saveAs", { file }, options); },
     async updateActivity(item: ActivityInput, options?: AppCallOptions) { return call<ActivityItem>("pinory.activity.update", { item }, options); },
     async listActivity(options?: AppCallOptions) { return (await call<{ items: ActivityItem[] }>("pinory.activity.list", {}, options)).items; },
     async markActivityRead(key: string, options?: AppCallOptions) { return call<ActivityItem>("pinory.activity.read", { key }, options); },

@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { statSync, type Stats } from "node:fs";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { agentDir, resourcesDir } from "./paths.ts";
@@ -265,6 +265,9 @@ export const workspaceAccess = new WorkspaceAccessStore();
 export function projectBusinessRoots(projectDir: string) { return [resolve(projectDir), ...workspaceAccess.roots(projectDir)]; }
 export function sharedLocationLabel(resource: SharedWorkspaceResource) { return resource.name || basename(resource.path); }
 function rootIdentity(path: string, folder: boolean) {
-  const stat = statSync(folder ? path : resolve(path, ".."));
+  return sharedRootIdentity(statSync(folder ? path : resolve(path, "..")));
+}
+
+export function sharedRootIdentity(stat: Pick<Stats, "dev" | "ino" | "birthtimeMs">) {
   return `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`;
 }

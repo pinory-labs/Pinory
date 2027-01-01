@@ -62,7 +62,7 @@ function createTasksController(_props: Props) {
     },
   });
   const targets = createTaskTargets(body => client.scheduleDelivery(body,
-    body.action === "list" ? { timeout: 4_000, maxTotalTimeout: 4_000 } : undefined));
+    body.action === "list" ? { timeout: 15_000, maxTotalTimeout: 15_000 } : undefined));
   const refreshProject = (silent: boolean) => manager.isLoadingPlan ? Promise.resolve() : manager.loadTasksConfig({ silent });
   const refresh = async (silent = false) => {
     await Promise.all([refreshProject(silent), targets.refresh()]);

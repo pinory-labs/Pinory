@@ -406,7 +406,7 @@ test("only per-call size applies to compatible image JSON and multipart", async 
 test("generated URLs requiring provider authentication are not reusable public references", async () => {
   let downloads = 0;
   await fixture((request, response, _bytes, origin) => {
-    if (request.method === "POST") json(response, { data: [{ url: `${origin}/private.png` }] });
+    if (request.method === "POST") json(response, { data: [{ url: `${origin}/v1/private.png` }] });
     else {
       downloads++;
       if (!request.headers.authorization) json(response, { error: { message: "authentication required" } }, 401);
@@ -418,6 +418,19 @@ test("generated URLs requiring provider authentication are not reusable public r
     assert.equal(result.sourceUrl, undefined);
   });
   assert.equal(downloads, 2);
+});
+
+test("generated asset URLs outside the connection path never receive its key", async () => {
+  await fixture((request, response, _bytes, origin) => {
+    if (request.method === "POST") json(response, { data: [{ url: `${origin}/another-connection/private.png` }] });
+    else {
+      assert.equal(request.headers.authorization, undefined);
+      json(response, { error: { message: "authentication required" } }, 401);
+    }
+  }, async origin => {
+    await assert.rejects(() => requestImage(model("agnes-images", `${origin}/v1`), { prompt: "p", inputImages: [] }),
+      /does not match its configured connection/);
+  });
 });
 
 test("a generated local image feeds a URL-only video through its original source", async () => {

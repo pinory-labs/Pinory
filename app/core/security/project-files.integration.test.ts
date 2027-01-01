@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -54,6 +54,12 @@ test("production Agent file tools keep references across native/Docker/native an
     assert.equal(themes.get(`global/${id}`), undefined);
   };
   const text = (result: any) => result.content.filter((block: any) => block.type === "text").map((block: any) => block.text).join("\n");
+  const largePath = "reports/large.txt";
+  const assertLargeRead = async () => {
+    const result = await tools().get("read")!.execute("large-read", { path: largePath, offset: 2, limit: 1 });
+    assert.match(text(result), /^second line\n/);
+    assert.ok(JSON.stringify(result).length < 1024);
+  };
   let identity: unknown;
   try {
     await call("host-unrestricted", async () => {
@@ -62,6 +68,9 @@ test("production Agent file tools keep references across native/Docker/native an
       identity = result.details.file;
       assert.equal(result.details.file.path, "reports/结果.csv");
       assert.match(text(result), /reports\/结果.csv/);
+      writeFileSync(join(root, largePath), "first line\nsecond line\n");
+      truncateSync(join(root, largePath), 40 * 1024 * 1024);
+      await assertLargeRead();
     });
     await call("project-isolated", async () => {
       const current = tools();
@@ -76,6 +85,7 @@ test("production Agent file tools keep references across native/Docker/native an
       assert.equal(translated.workspaceCatalogs?.de?.messages.safeTitle, undefined);
       assert.equal((await interfaceLocaleStore.read(["de"])).workspaceCatalogs, undefined);
       t.diagnostic("native and isolated Agent theme writes, edits and project-only translations passed");
+      await assertLargeRead();
       for (const path of ["reports/结果.csv", "./reports/结果.csv", "/workspace/reports/../reports/结果.csv"]) {
         const result = await current.get("read")!.execute("docker-read", { path });
         assert.match(text(result), /native first/);
@@ -95,7 +105,7 @@ test("production Agent file tools keep references across native/Docker/native an
       const worker = await runner.startFilesystem({ authorization, paths: new ExecutionPathContext(root) });
       try {
         const response = new Promise<any>(resolveResponse => worker.child.stdout.once("data", chunk => resolveResponse(JSON.parse(String(chunk)))));
-        worker.child.stdin.write(JSON.stringify({ id: 1, operation: "readFile", path: "/workspace/.pi/skills/fixture/private.env" }) + "\n");
+        worker.child.stdin.write(JSON.stringify({ id: 1, operation: "readText", path: "/workspace/.pi/skills/fixture/private.env" }) + "\n");
         const denied = await response;
         assert.equal(denied.ok, false);
         assert.equal(denied.error.code, "EACCES");

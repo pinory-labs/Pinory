@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { isolatedEnvironment } from "../verification/context.mjs";
-import { replaceFileAtomic, fileVersion } from "../../resources/extension-runtime/server-files.ts";
+import { FileWriteConflict, replaceFileAtomic, fileVersion } from "../../resources/extension-runtime/server-files.ts";
 import { appOpensFile, fileAssociationType } from "../../app/shared/file-associations.ts";
 const root = mkdtempSync(join(tmpdir(), "pinory-document-tests-"));
 Object.assign(process.env, isolatedEnvironment(root));
@@ -22,8 +22,9 @@ const { createExtensionHostApi }=await import("../../app/core/extension-host-api
 const { workspaceAccess } = await import("../../app/core/workspace-access.ts");
 const { workspaceFiles } = await import("../../app/core/workspace-files.ts");
 const { addProject } = await import("../../app/core/project-store.ts");
+const { closeControlPlane } = await import("../../app/core/control-plane/index.ts");
 const { setSourcePermission } = await import("../../app/core/security/permission-settings.ts");
-after(async () => { clearSecurityRuntime(); await flushSecurityAuditLogs(); rmSync(root, { recursive: true, force: true }); });
+after(async () => { clearSecurityRuntime(); await flushSecurityAuditLogs(); closeControlPlane(); rmSync(root, { recursive: true, force: true }); });
 function fixture() {
   const project = mkdtempSync(join(root, "project-")), appDir = join(project, ".pi/apps/document-test");
   mkdirSync(appDir, { recursive: true }); writeFileSync(join(appDir, "ui.html"), "<html></html>");
@@ -55,11 +56,11 @@ test("associations persist patches without replacing other settings and format d
   assert.equal(fileAssociationType({ name: "backup.TAR.GZ", mimeType: "application/gzip", type: "file" }, [".gz", ".tar.gz"]), ".tar.gz");
   assert.equal(fileAssociationType({ name: "backup.gz", mimeType: "application/gzip", type: "file" }, [".tar.gz"]), ".gz");
 });
-test("third-party and built-in Apps obey project scope; unrestricted allows the same original outside the project", async () => {
+test("third-party and built-in App document metadata obey project scope", async () => {
   const { project, definition } = fixture();
   const outside = join(root, "original.md"); writeFileSync(outside, "original");
   const builtin = discoverApps(project).find(app => app.key === "pinory-files:files")!;
-  for (const app of [definition, builtin]) await assert.rejects(appProjectFiles({ projectDir: project, definition: app, action: "read", path: outside }), /超出|权限|denied|根目录|当前项目/i);
+  for (const app of [definition, builtin]) await assert.rejects(appProjectFiles({ projectDir: project, definition: app, action: "inspect", path: outside }), /超出|权限|denied|根目录|当前项目/i);
   const projectFiles = await appProjectFiles({ projectDir: project, definition, action: "list" }) as { entries: Array<{ name: string }> };
   assert.equal(projectFiles.entries.some(entry => entry.name === ".pi"), false);
   writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
@@ -68,23 +69,25 @@ test("third-party and built-in Apps obey project scope; unrestricted allows the 
   setSourcePermission(project, { kind: "app", id: definition.packageId }, "project-config", "allow");
   const grantedFiles = await appProjectFiles({ projectDir: project, definition, action: "list" }) as { entries: Array<{ name: string }> };
   assert.equal(grantedFiles.entries.some(entry => entry.name === ".pi"), true);
-  const opened = await appProjectFiles({ projectDir: project, definition, action: "read", path: outside });
-  assert.ok("file" in opened && opened.file);
-  assert.equal(opened.file.mimeType, "text/markdown");
-  const saved = await appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: Buffer.from("changed original").toString("base64"), expectedVersion: opened.file.version });
-  assert.ok("status" in saved && saved.status === "saved"); assert.equal(readFileSync(outside, "utf8"), "changed original");
-  await assert.rejects(appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: "YWJj", expectedVersion: opened.file.version }), /已被修改/);
-  assert.equal(readFileSync(outside, "utf8"), "changed original");
+  const opened = await appProjectFiles({ projectDir: project, definition, action: "inspect", path: outside });
+  assert.ok("mimeType" in opened);
+  assert.equal(opened.mimeType, "text/markdown");
+  assert.equal(opened.size, Buffer.byteLength("original"));
+  assert.equal("contentBase64" in opened, false);
+  for (const action of ["open", "read", "save", "saveAs"]) {
+    await assert.rejects(appProjectFiles({ projectDir: project, definition, action, path: outside }), /不支持的文件操作/);
+  }
+  assert.equal(readFileSync(outside, "utf8"), "original");
   assert.equal(readdirSync(project).includes("Attachments"), false);
   writeProjectRuntimeSettings(project, { executionMode: "project-isolated" });
-  await assert.rejects(appProjectFiles({ projectDir: project, definition, action: "save", path: outside, contentBase64: "YWJj", expectedVersion: "version" in saved ? saved.version : undefined }), /超出|权限|denied|根目录|当前项目/i);
+  await assert.rejects(appProjectFiles({ projectDir: project, definition, action: "inspect", path: outside }), /超出|权限|denied|根目录|当前项目/i);
 });
 test("atomic saves reject stale versions and exclusive creation leaves both original and staged files intact on failure", () => {
   const file = join(root, "atomic.txt"), original = Buffer.from("first"); writeFileSync(file, original);
   const old = fileVersion(original); writeFileSync(file, "external edit");
   assert.throws(() => replaceFileAtomic(file, Buffer.from("lost update"), old), /已被修改/);
   assert.equal(readFileSync(file, "utf8"), "external edit");
-  assert.throws(() => replaceFileAtomic(file, Buffer.from("overwrite")), /已存在/);
+  assert.throws(() => replaceFileAtomic(file, Buffer.from("overwrite")), FileWriteConflict);
   assert.equal(readdirSync(root).some(name => name.endsWith(".partial")), false);
   let checks = 0;
   const current = fileVersion(Buffer.from("external edit"));

@@ -2,7 +2,8 @@ import type { Api, Model, ModelsSimpleStreamOptions } from "@earendil-works/pi-a
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { chatProtocolDefaults, resolveChatRequestHeaders } from "../shared/chat-protocol-defaults.ts";
 import { resolveModelConnection } from '../shared/model-connections.ts';
-import { resolveTemplateConfigValue, strictToolCompatKey, supportedApis } from "./model-config-values.ts";
+import { strictToolCompatKey, supportedApis } from "./model-config-values.ts";
+import { modelRequestTransport, redactModelSecrets } from "./model-request-boundary.ts";
 import type { UiModelConfigModel } from "./model-config.ts";
 const toolProbeMaxTokens = 512;
 
@@ -14,7 +15,6 @@ export type TestProviderModelInput = {
   provider: string;
   baseUrl: string;
   apiKey: string;
-  literalCredential?: boolean;
   modelId: string;
   api: string;
   authHeader: boolean;
@@ -35,10 +35,11 @@ export type TestProviderModelResult = {
 
 export async function testProviderModel(input: TestProviderModelInput): Promise<TestProviderModelResult> {
   const baseUrl = input.baseUrl.trim().replace(/\/+$/, "");
-  const apiKey = input.literalCredential ? input.apiKey.trim() : resolveTemplateConfigValue(input.apiKey.trim());
+  const apiKey = input.apiKey.trim();
   const modelId = input.modelId.trim();
   const api = input.api.trim();
   if (!baseUrl) throw new Error("baseUrl 不能为空");
+  if (!apiKey) throw new Error("An unsaved connection test requires its own API key");
   if (!modelId) throw new Error("模型 ID 不能为空");
   if (!supportedApis.has(api)) throw new Error(`api 必须是 ${Array.from(supportedApis).join(" / ")}`);
 
@@ -70,7 +71,8 @@ async function runProbe(model: Model<Api>, input: Pick<TestProviderModelInput, '
   const controller = new AbortController();
   let timedOut = false;
   let status: number | undefined;
-  const requestFetch = globalThis.fetch;
+  const requestFetch = modelRequestTransport(model.baseUrl);
+  const safe = (value: string) => trimForDisplay(redactModelSecrets(value, [auth?.apiKey]));
   const timeout = setTimeout(() => {
     timedOut = true;
     controller.abort();
@@ -122,7 +124,7 @@ async function runProbe(model: Model<Api>, input: Pick<TestProviderModelInput, '
         ok: false,
         status,
         latencyMs,
-        message: trimForDisplay(errorMessage)
+        message: safe(errorMessage)
       };
     }
     const assistantText = message.content
@@ -142,7 +144,7 @@ async function runProbe(model: Model<Api>, input: Pick<TestProviderModelInput, '
       latencyMs,
       message: testKind === 'tools'
         ? returnedToolCall ? `${input.strictTools ? '严格工具请求' : '工具调用'}成功，模型返回了有效参数；未执行工具` : '请求已被接受，但模型没有返回符合测试要求的工具参数'
-        : assistantText.trim() ? `文字生成成功：${trimForDisplay(assistantText)}` : '请求已被接受，但没有返回文字内容'
+        : assistantText.trim() ? `文字生成成功：${safe(assistantText)}` : '请求已被接受，但没有返回文字内容'
     };
   } catch (error) {
     status ??= extractProviderErrorStatus(error);
@@ -151,7 +153,7 @@ async function runProbe(model: Model<Api>, input: Pick<TestProviderModelInput, '
       ok: false,
       status,
       latencyMs: Date.now() - started,
-      message: timedOut ? "测试超时（30 秒）" : error instanceof Error ? trimForDisplay(error.message) : trimForDisplay(String(error))
+      message: timedOut ? "测试超时（30 秒）" : safe(error instanceof Error ? error.message : String(error))
     };
   } finally {
     clearTimeout(timeout);

@@ -13,6 +13,7 @@ import { forgetProjectSessions } from "./session-store.ts";
 import type { UiProject,UiProjectFile } from "./types.ts";
 import { currentRequestIdentity } from './request-identity.ts';
 import { BotRepository } from "./bots/repository.ts";
+import { removeProjectModelSecrets } from "./model-connection-secrets.ts";
 
 function visibleProject(project: UiProject): boolean { const identity = currentRequestIdentity();
   return identity?.provider !== 'oidc' || identity.projectIds?.includes(project.id) === true;
@@ -177,6 +178,7 @@ export function deleteProjectData(projectPath: string): void {
   if (existsSync(resolvedPath)) {
     throw new Error(`项目目录删除失败，目录仍然存在：${resolvedPath}`);
   }
+  removeProjectModelSecrets(resolvedPath);
 }
 
 function assertDeletableProjectPath(projectPath: string): void {

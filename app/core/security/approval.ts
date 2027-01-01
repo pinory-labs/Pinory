@@ -20,6 +20,7 @@ export function createApprovalGrant(request: CapabilityRequest, scope: GrantScop
     throw new ApprovalDecisionError("当前请求没有此授权范围的上下文");
   }
   const owner = permissionOwner(request);
+  const bindOperation = scope === "once" || request.capability === "secret.use" || request.capability === "resource.uninstall";
   return {
     effect: "allow", scope, capability: request.capability,
     category: scope === "once" ? undefined : permissionCategory(request.capability), owner,
@@ -28,7 +29,7 @@ export function createApprovalGrant(request: CapabilityRequest, scope: GrantScop
     projectId: ["once", "session", "task", "project"].includes(scope) ? request.principal.projectId : undefined,
     sessionId: scope === "session" ? request.principal.sessionId : undefined,
     taskId: scope === "task" ? request.principal.taskId : undefined,
-    operation: scope === "once" || request.capability === "secret.use" ? request.operation : undefined,
+    operation: bindOperation ? request.operation : undefined,
     resourceFingerprint: scope === "once" || request.capability === "secret.use" ? resourceFingerprint(request) : undefined,
     principalFingerprint: scope === "once" || request.capability === "secret.use" ? principalFingerprint(request) : undefined, reason
   };

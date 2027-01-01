@@ -2,7 +2,8 @@ import type { AppFileDelivery, AppNavigation, AppWorkspaceTab } from "../../shar
 import type { AppConnection, AppDefinition } from "./types";
 import { applyAppLauncherChanges, defaultAppLauncherPreferences, type AppLauncherChange, type AppLauncherPreferences } from "../../shared/app-launcher.ts";
 import { defaultAppCallTimeoutMs } from "../../../resources/extension-runtime/app-operation.ts";
-import type { AppUiCloseStatus } from "../../shared/app-ui-navigation.ts";
+import type { AppUiCloseEvent, AppUiCloseStatus, AppUiReloadOrigin, AppUiReloadResult, AppUiReloadStatus, AppUiViewState } from "../../shared/app-ui-navigation.ts";
+import type { AppDraftCloseRequest, AppDraftCloseStatus, AppDraftState } from "../../../resources/extension-runtime/app-draft.ts";
 import { currentInterfaceText, type InterfaceMessage } from "./interface-messages.ts";
 import { createClientId } from "./client-id.ts";
 
@@ -46,6 +47,14 @@ type LauncherState = {
   value: AppLauncherPreferences; revision: number; pending: AppLauncherChange[];
   saving?: Promise<void>; retry?: ReturnType<typeof setTimeout>; retries: number; error: string;
 };
+export type AppDraftView = {
+  signal: AbortSignal;
+  prepare: (request: AppDraftCloseRequest, signal: AbortSignal) => Promise<AppDraftCloseStatus>;
+  release: (requestId: string) => void;
+};
+export type AppDiscardDraft = { tabId: string; revision: number; binding: symbol };
+type DraftEntry = { state: AppDraftState; view: AppDraftView; token: string; viewRevision: number; binding: symbol };
+class AppLeaseUnavailable extends Error {}
 
 /** Own catalog, tabs and connection lifetimes; views only subscribe and send actions. */
 export class AppWorkspaceController {
@@ -62,6 +71,8 @@ export class AppWorkspaceController {
   private opening = new Map<string, Promise<boolean>>();
   private launchers = new Map<string, LauncherState>();
   private localErrors = new Map<string, string>();
+  private draftViews = new Map<string, DraftEntry>();
+  private pendingClose = new Set<string>();
   private viewOperation?: symbol;
   private options: AppWorkspaceOptions;
   private request: typeof fetch;
@@ -107,9 +118,10 @@ export class AppWorkspaceController {
     if (tab) this.patchTab(tab.id, { uiReady: !error, startupError: error });
   };
   /** Observe real AppHost readiness, without polling or retaining closed instances. */
-  waitForAppReady = (key: string, signal: AbortSignal): Promise<string> => {
+  waitForAppReady = (key: string, signal: AbortSignal, expected?: AppConnection): Promise<string> => {
     const tab = this.current.appTabs.find(tab => tab.definition.key === key);
     if (!tab?.connection) return Promise.reject(new Error(currentInterfaceText()("appNotOpen")));
+    if (expected && expected.token !== tab.connection.token) return Promise.reject(new Error(currentInterfaceText()("appViewLost")));
     const token = tab.connection.token, revision = tab.viewRevision ?? 0;
     return new Promise((resolve, reject) => {
       let stop = () => {};
@@ -130,9 +142,22 @@ export class AppWorkspaceController {
       check();
     });
   };
-  setAppDirty = (id: string, dirty: boolean) => {
+  private updateDirty(id: string, dirty: boolean) {
     if (this.current.appTabs.some(tab => tab.id === id) && this.current.appDirty[id] !== dirty)
       this.update({ appDirty: { ...this.current.appDirty, [id]: dirty } });
+  }
+  setAppDirty = (id: string, dirty: boolean) => {
+    if (!this.draftViews.has(id)) this.updateDirty(id, dirty);
+  };
+  setAppDraft = (token: string, viewRevision: number, state: AppDraftState, view: AppDraftView) => {
+    if (view.signal.aborted) return;
+    const tab = this.current.appTabs.find(tab => tab.connection?.token === token && (tab.viewRevision ?? 0) === viewRevision);
+    if (!tab || tab.unavailable || this.disposed) return;
+    const previous = this.draftViews.get(tab.id);
+    if (previous?.view === view && state.revision < previous.state.revision) return;
+    const binding = previous?.view === view ? previous.binding : Symbol();
+    this.draftViews.set(tab.id, { state, view, token, viewRevision, binding });
+    this.updateDirty(tab.id, state.dirty);
   };
   private withoutDirty(id: string) { const next = { ...this.current.appDirty }; delete next[id]; return next; }
 
@@ -330,8 +355,13 @@ export class AppWorkspaceController {
   closeApp = async (key: string, discard = false): Promise<AppUiCloseStatus> => {
     const tab = this.current.appTabs.find(tab => tab.definition.key === key); if (!tab) return "already_closed";
     if (this.current.appDirty[tab.id] && !discard) { this.update({ appConfirmAction: "close", closeConfirmAppKey: key }); return "confirmation_required"; }
+    return this.removeAppTab(tab);
+  };
+  private async removeAppTab(tab: AppWorkspaceTab): Promise<"closed"> {
+    const key = tab.definition.key;
     const index = this.current.appTabs.indexOf(tab), next = this.current.appTabs.filter(item => item.id !== tab.id);
     this.localErrors.delete(tab.id);
+    this.draftViews.delete(tab.id);
     this.update({ appTabs: next, appDirty: this.withoutDirty(tab.id),
       closeConfirmAppKey: this.current.closeConfirmAppKey === key ? "" : this.current.closeConfirmAppKey,
       activeAppKey: this.current.activeAppKey === key ? next[Math.min(index, next.length - 1)]?.definition.key ?? "" : this.current.activeAppKey });
@@ -339,11 +369,65 @@ export class AppWorkspaceController {
     if (!next.length) this.options.onEmpty();
     if (tab.connection) await this.releaseConnection(tab.connection);
     return "closed";
+  }
+  private draftFor(tab: AppWorkspaceTab) {
+    const draft = this.draftViews.get(tab.id);
+    return draft && !draft.view.signal.aborted && !tab.transition && !tab.unavailable && tab.uiReady &&
+      tab.connection?.token === draft.token && (tab.viewRevision ?? 0) === draft.viewRevision ? draft : undefined;
+  }
+  captureDiscardDraft = (key: string): AppDiscardDraft | undefined => {
+    const tab = this.current.appTabs.find(tab => tab.definition.key === key);
+    const draft = tab && this.draftFor(tab);
+    if (tab && draft?.state.dirty) return { tabId: tab.id, revision: draft.state.revision, binding: draft.binding };
+  };
+  closeFromAgent = async (key: string, request: AppUiCloseEvent, signal: AbortSignal, discard?: AppDiscardDraft): Promise<AppUiCloseStatus> => {
+    signal.throwIfAborted();
+    if (!request.mode || request.mode === "normal" || request.mode === "discard" && !discard) return this.closeApp(key);
+    const tab = this.current.appTabs.find(tab => tab.definition.key === key);
+    if (!tab) return "already_closed";
+    const draft = this.draftFor(tab);
+    if (discard && (discard.tabId !== tab.id || discard.binding !== draft?.binding || discard.revision !== draft.state.revision)) return "draft_changed";
+    if (!draft) return tab.unavailable || tab.transition || !tab.uiReady ? "view_changed" : "save_unsupported";
+    if (this.pendingClose.has(tab.id) || tab.fileDeliveries?.length) return "busy";
+    this.pendingClose.add(tab.id);
+    const { view } = draft;
+    const closeSignal = AbortSignal.any([signal, view.signal]);
+    let closing = false;
+    try {
+      const status = await view.prepare({ requestId: request.requestId, revision: draft.state.revision,
+        mode: request.mode, expiresAt: request.expiresAt }, closeSignal);
+      signal.throwIfAborted();
+      const current = this.current.appTabs.find(item => item.id === tab.id);
+      const latest = current && this.draftFor(current);
+      if (!current || !latest || latest.binding !== draft.binding) return "view_changed";
+      if (status !== "ready") return status;
+      if (Date.now() >= request.expiresAt) return "cancelled";
+      if (latest.state.revision !== draft.state.revision || request.mode === "save" && latest.state.dirty) return "draft_changed";
+      if (current.fileDeliveries?.length) return "busy";
+      closing = true;
+      return await this.removeAppTab(current);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (view.signal.aborted) return "view_changed";
+      return (error as { code?: number })?.code === -32601 ? "save_unsupported" : "save_failed";
+    } finally {
+      this.pendingClose.delete(tab.id);
+      if (!closing) view.release(request.requestId);
+    }
   };
   setMobileDisplayMode = (key: string, mode: "inline" | "fullscreen"): "inline" | "fullscreen" => {
     const tab = this.current.appTabs.find(tab => tab.definition.key === key);
     if (!tab || mode === "fullscreen" && tab.definition.presentation?.mobile !== "mobile-immersive") return "inline";
     this.patchTab(tab.id, { mobileDisplayMode: mode }); return mode;
+  };
+  viewState = (key: string): AppUiViewState => {
+    const tab = this.current.appTabs.find(tab => tab.definition.key === key);
+    const opening = this.opening.has(`${this.revision}:${key}`);
+    if (!tab) return { status: opening ? "starting" : "closed", dirty: false, busy: opening };
+    const status = tab.transition === "reload" ? "reloading" : tab.transition === "refresh" ? "refreshing"
+      : tab.unavailable || !tab.connection ? "reload_required" : tab.startupError ? "failed" : tab.uiReady ? "ready" : "starting";
+    return { status, dirty: Boolean(this.current.appDirty[tab.id]),
+      busy: this.current.appBusy || this.pendingClose.has(tab.id) || Boolean(tab.fileDeliveries?.length) || status === "starting" };
   };
   handleAppInvalidated = (connection: AppConnection, message: string) => {
     const tab = this.current.appTabs.find(tab => tab.connection?.token === connection.token); if (!tab) return;
@@ -357,50 +441,101 @@ export class AppWorkspaceController {
       void this.releaseConnection(replacement); return false;
     }
     this.localErrors.delete(tab.id);
+    const draft = this.draftViews.get(tab.id);
+    if (draft?.token === previous.token && previous.instanceId && replacement.instanceId === previous.instanceId) {
+      // A lease can recover without remounting the editor. Keep its draft, not old close authority.
+      this.draftViews.set(tab.id, { ...draft, token: replacement.token, binding: Symbol() });
+    } else this.draftViews.delete(tab.id);
     this.patchTab(tab.id, { connection: replacement, definition: replacement.definition, unavailable: false });
     void this.releaseConnection(previous); return true;
   };
-  private async appRequest(connection: AppConnection, route: string, body: unknown = {}) {
+  private async appRequest(connection: AppConnection, route: string, body: unknown = {}, signal?: AbortSignal) {
+    const timeout = AbortSignal.timeout(route === "reload" ? defaultAppCallTimeoutMs : 30_000);
     const response = await this.request(`/api/apps/${route}`, { method: "POST", headers: { "Content-Type": "application/json", "x-pinory-app-connection": connection.token },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(route === "reload" ? 120_000 : 30_000) });
+      body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     const data = await response.json();
+    if (response.status === 410 && data.code === "APP_CONNECTION_UNAVAILABLE") throw new AppLeaseUnavailable(data.error);
     if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`); return data;
   }
   changeAppView = async (action: "refresh" | "reload", discard = false) => {
-    const tab = this.current.activeAppTab; if (!tab || this.current.appBusy || this.disposed) return;
-    if (this.current.appDirty[tab.id] && !discard) { this.update({ appConfirmAction: action, closeConfirmAppKey: tab.definition.key }); return; }
+    const tab = this.current.activeAppTab; if (!tab) return;
+    try { await this.changeView(tab.definition.key, action, discard); }
+    catch { /* The shared view operation reports its failure in the workspace. */ }
+  };
+  reloadFromAgent = async (key: string, signal: AbortSignal, origin?: AppUiReloadOrigin): Promise<AppUiReloadResult> => {
+    const view = this.viewState(key);
+    if (view.busy) return { status: "busy" };
+    const result = await this.changeView(key, "reload", true, signal, origin);
+    return typeof result === "string" ? { status: result } : { instanceId: await this.waitForAppReady(key, signal, result) };
+  };
+  private async changeView(key: string, action: "refresh" | "reload", discard: boolean, signal?: AbortSignal, origin?: AppUiReloadOrigin): Promise<AppConnection | AppUiReloadStatus> {
+    signal?.throwIfAborted();
+    const tab = this.current.appTabs.find(tab => tab.definition.key === key);
+    if (!tab || this.disposed) return "not_open";
+    if (this.current.appBusy || this.pendingClose.has(tab.id) || signal && tab.fileDeliveries?.length) return "busy";
+    const confirmationRequired = () => {
+      if (discard || !this.current.appDirty[tab.id]) return false;
+      this.update({ appConfirmAction: action, closeConfirmAppKey: key }); return true;
+    };
+    if (confirmationRequired()) return "confirmation_required";
     const revision = this.revision, projectId = this.current.projectId, previous = tab.connection;
     const operation = this.viewOperation = Symbol();
     const current = () => !this.disposed && revision === this.revision && this.current.appTabs.some(item => item.id === tab.id);
+    const checkCurrent = () => {
+      signal?.throwIfAborted();
+      if (!current()) throw new Error(currentInterfaceText()("appViewLost"));
+    };
     let temporary: AppConnection | undefined, replacement: AppConnection | undefined;
-    this.update({ appBusy: true, appError: "", closeConfirmAppKey: "" });
-    this.patchTab(tab.id, { operationError: undefined, transition: action });
+    this.update({ appBusy: true, appError: "", ...(this.current.closeConfirmAppKey === key ? { closeConfirmAppKey: "" } : {}) });
+    this.patchTab(tab.id, { operationError: undefined, transition: action, discardOnReload: action === "reload" && discard });
     for (const delivery of tab.fileDeliveries ?? []) delivery.complete(new Error(currentInterfaceText()("appDeliveryReloaded")));
     try {
       if (action === "reload") {
-        const connection = !tab.unavailable && previous ? previous : (temporary = await this.requestConnection(projectId, tab.definition.key));
-        if (!current()) return;
-        await this.appRequest(connection, "reload", { discardDirty: discard });
+        const request = { discardDirty: discard, origin };
+        let needsLease = tab.unavailable || !previous;
+        if (!needsLease && previous) {
+          try { await this.appRequest(previous, "reload", request, signal); }
+          catch (error) {
+            // A 410 before admission proves no reload ran. An update can revoke the
+            // lease before its event arrives; do not retry an admitted operation.
+            if (!(error instanceof AppLeaseUnavailable)) throw error;
+            checkCurrent();
+            this.handleAppInvalidated(previous, error.message);
+            needsLease = true;
+          }
+        }
+        if (needsLease) {
+          temporary = await this.requestConnection(projectId, key, signal);
+          checkCurrent();
+          if (confirmationRequired()) return "confirmation_required";
+          await this.appRequest(temporary, "reload", request, signal);
+        }
       }
-      if (!current()) return;
-      replacement = await this.requestConnection(projectId, tab.definition.key);
-      if (!current()) return;
+      checkCurrent();
+      if (confirmationRequired()) return "confirmation_required";
+      replacement = await this.requestConnection(projectId, key, signal);
+      checkCurrent();
+      if (confirmationRequired()) return "confirmation_required";
       this.patchTab(tab.id, { connection: replacement, definition: replacement.definition, unavailable: false, uiReady: false, startupError: undefined, viewRevision: (tab.viewRevision ?? 0) + 1 });
+      this.draftViews.delete(tab.id);
       this.update({ appDirty: this.withoutDirty(tab.id) }); this.localErrors.delete(tab.id);
+      const connection = replacement;
       replacement = undefined;
       if (previous) await this.releaseConnection(previous);
+      return connection;
     } catch (error) {
-      if (current()) {
+      if (current() && !signal?.aborted) {
         const message = error instanceof Error ? error.message : String(error);
         this.update({ appError: message }); this.patchTab(tab.id, { operationError: message }); this.localErrors.set(tab.id, message);
       }
+      throw error;
     } finally {
       if (temporary) await this.releaseConnection(temporary);
       if (replacement) await this.releaseConnection(replacement);
-      if (current()) this.patchTab(tab.id, { transition: undefined });
+      if (current()) this.patchTab(tab.id, { transition: undefined, discardOnReload: undefined });
       if (this.viewOperation === operation) { this.viewOperation = undefined; this.update({ appBusy: false }); }
     }
-  };
+  }
   confirmAppAction = async () => {
     const { closeConfirmAppKey: key, appConfirmAction: action } = this.current;
     if (action === "close") await this.closeApp(key, true);

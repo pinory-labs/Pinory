@@ -103,24 +103,25 @@ function preparedPackageInvalidator(key: string, entry: PreparedWorkerPackageEnt
 }
 
 /**
- * Reuse a prepared Linux Node package without starting the preparation Runner.
+ * Reuse a prepared Node package without starting the preparation Runner.
  *
  * This is deliberately a bounded receipt check. It never traverses or imports
- * extension code; the Supervisor performs the same package receipt check again
- * immediately before the Worker starts. Image receipts are checked inside the Supervisor.
+ * extension code. Container launches verify the receipt again in the Supervisor.
  */
 export function readPreparedNodePackage(options: {
   packageRoot: string; dependencyRoot: string; packageHash: string; dependencyInputsHash: string;
   lockFile: string; runtimeVersion: string; arch: string;
+  nativeRuntime?: { platform: string; executable: string };
 }): PreparedWorkerPackage | undefined {
-  const platformKey = dependencyPlatformKey("linux", options.arch);
+  const platform = options.nativeRuntime?.platform ?? "linux";
+  const platformKey = dependencyPlatformKey(platform, options.arch);
   const platformRoot = join(options.dependencyRoot, platformKey);
   const nodeRoot = join(options.dependencyRoot, platformKey, "node");
   const packageCopy = join(nodeRoot, "package");
   const modules = join(packageCopy, "node_modules");
   const readyPath = join(nodeRoot, ".ready");
   const packageReadyPath = join(packageCopy, ".pinory-package-ready");
-  const expectedExecutable = runtimeExecutableTarget("node", options.runtimeVersion, "linux", options.arch);
+  const expectedExecutable = options.nativeRuntime?.executable ?? runtimeExecutableTarget("node", options.runtimeVersion, "linux", options.arch);
   let expectedLock: string, lockBytes: Buffer;
   try {
     expectedLock = packagePath(options.packageRoot, options.lockFile);
@@ -147,6 +148,8 @@ export function readPreparedNodePackage(options: {
   };
   if (!directory(options.dependencyRoot) || !directory(platformRoot) || !directory(nodeRoot)
     || !directory(packageCopy) || !directory(modules)) return;
+  if (options.nativeRuntime && [nodeRoot, join(nodeRoot, "command"), join(nodeRoot, "module")].some(root =>
+    existsSync(`${root}.lock`) || existsSync(`${root}.previous`) || existsSync(join(root, ".install")))) return;
   const ready = readJson(readyPath);
   if (!ready || ready.schema !== 1 || typeof ready.lockHash !== "string" || !/^[a-f0-9]{24}$/.test(ready.lockHash)
     || ready.packageHash !== options.packageHash || ready.nodeInputs !== options.dependencyInputsHash
@@ -156,11 +159,17 @@ export function readPreparedNodePackage(options: {
   let packageFingerprint: string, expectedLockHash: string;
   try {
     expectedLockHash = nodeDependencyLockHash(lockBytes, options.dependencyInputsHash,
-      { executable: expectedExecutable, version: options.runtimeVersion }, "linux", options.arch);
+      { executable: expectedExecutable, version: options.runtimeVersion }, platform, options.arch);
     if (ready.lockHash !== expectedLockHash) return;
     packageFingerprint = createHash("sha256").update(JSON.stringify([expectedLockHash, options.packageHash])).digest("hex");
     if (readFile(packageReadyPath, 128)?.toString("utf8") !== packageFingerprint
       || !readFile(join(packageCopy, "package-lock.json"), 4 * 1024 * 1024)?.equals(lockBytes)) return;
+    if (options.nativeRuntime) {
+      const inventory = ready.inventory as { root?: unknown; entries?: unknown } | undefined;
+      if (!inventory || inventory.root !== join("package", "node_modules") || !Array.isArray(inventory.entries)) return;
+      const present = new Set(readdirSync(modules));
+      if (!inventory.entries.every(name => typeof name === "string" && present.has(name))) return;
+    }
   } catch { return; }
   return { packageRoot: packageCopy, dependencyModulesRoot: modules, packageFingerprint };
 }
@@ -183,12 +192,13 @@ export async function prepareExtensionPackageForWorker(options: {
   const arch = await runnerArchitecture(backend === "container");
   const environment = options.environment ?? nodeExtensionEnvironment(options.packageRoot, platform, arch);
   if (!environment.dependencies) return { packageRoot: options.packageRoot };
+  const lockFile = resolveDependencyLockFile(environment.dependencies.lockFiles, platform, arch);
   const startedAt = performance.now();
   const [packageHash, dependencyInputsHash] = await Promise.all([hashExtensionPackage(options.packageRoot),
-    hashNodeDependencyInputs(options.packageRoot, resolveDependencyLockFile(environment.dependencies.lockFiles, platform, arch))]);
+    hashNodeDependencyInputs(options.packageRoot, lockFile)]);
   const fingerprintMs = performance.now() - startedAt;
-  const runtime = resolveRuntimeInstallation(runtimeDir, "node", platform, arch);
-  const executableStat = runtime ? statSync(runtime.executable) : undefined;
+  const runtime = resolveRuntimeInstallation(runtimeDir, "node", platform, arch, environment.version);
+  const executableStat = runtime ? statSync(runtime.executable, { throwIfNoEntry: false }) : undefined;
   const key = backend === "container" && !options.signal ? JSON.stringify([
     pathKey(options.projectDir), pathKey(options.packageRoot), options.extensionKind, options.extensionId, options.agentDir,
     backend, arch, packageHash, dependencyInputsHash, runtime?.executable, runtime?.version,
@@ -206,22 +216,26 @@ export async function prepareExtensionPackageForWorker(options: {
     preparedWorkerPackages.set(key, entry);
     if (preparedWorkerPackages.size > MAX_PREPARED_WORKER_PACKAGES) preparedWorkerPackages.delete(preparedWorkerPackages.keys().next().value!);
   }
-  // A host-readable receipt can avoid an extra Runner trip after a restart.
-  if (platform === "linux" && backend === "container"
-    && backendLayout.filesystem === "mapped" && options.extensionId) {
+  // The Worker still launches through the Runner. Only skip the separate
+  // preparation process for an ordinary Node module with committed dependencies.
+  const native = backendLayout.filesystem === "host" && (backend === "local" || backend === "restricted-local");
+  const mapped = platform === "linux" && backend === "container" && backendLayout.filesystem === "mapped";
+  if ((native || mapped) && options.extensionId && runtime && executableStat?.isFile() &&
+    environment.language === "node" && !environment.executable && !environment.distribution &&
+    !environment.target && !environment.probeArgs && !Object.keys(environment.subprocesses ?? {}).length) {
+    options.signal?.throwIfAborted();
     const dependency = dependencyStorage(options.projectDir, backend).extension(options.extensionId, options.extensionKind);
     const dependencyRoot = dependency.localDirectory();
     if (dependencyRoot) {
-      const lockFile = resolveDependencyLockFile(environment.dependencies.lockFiles, platform, arch);
-      const runtimeVersion = runtime?.version;
-      if (runtimeVersion) {
+      const uses = [captureDependencyUse(dependency.slot()), captureDependencyUse(dependency.slot(dependencyPlatformKey(platform, arch), "node"))];
+      if (uses.every(isDependencyUseCurrent)) {
         const reuseStartedAt = performance.now();
         const reused = readPreparedNodePackage({ packageRoot: options.packageRoot, dependencyRoot,
-          packageHash, dependencyInputsHash, lockFile, runtimeVersion, arch });
+          packageHash, dependencyInputsHash, lockFile, runtimeVersion: runtime.version, arch,
+          ...(native ? { nativeRuntime: { platform, executable: runtime.executable } } : {}) });
         if (reused) {
-          const storeUse = captureDependencyUse(dependency.slot());
-          const nodeUse = captureDependencyUse(dependency.slot(dependencyPlatformKey("linux", arch), "node"));
-          const result = { ...reused, dependencyUses: [storeUse, nodeUse],
+          if (native && options.extensionKind === "app") appEnvironmentPrepared(options.projectDir, options.extensionId, "worker");
+          const result = { ...reused, dependencyUses: uses,
             preparationStages: [{ stage: "package-fingerprints", durationMs: fingerprintMs },
               { stage: "disk-prepared-artifact-reuse", durationMs: performance.now() - reuseStartedAt }],
             ...(key ? { invalidate: preparedPackageInvalidator(key, entry) } : {}) };

@@ -39,8 +39,24 @@ Marketplace Apps and plugins can coexist with a local package of the same name a
 }
 ```
 
-## Permissions, background work and removal
+## Permissions and background work
 
-Enable background operation separately when the extension needs schedules or listeners. Permission decisions are made by the host for the current project, source and operation; another extension's grants do not carry over. A skill or delegated Agent cannot escape its parent's permissions. See [security](security.md), [data scopes](plugin-data-scopes.md) and [background work](extension-background.md).
+Turn on **Auto-run** separately when the extension needs schedules or listeners. Permission decisions are made by the host for the current project, source and operation; another extension's grants do not carry over. A skill or delegated Agent cannot escape its parent's permissions. See [security](security.md), [data scopes](plugin-data-scopes.md) and [background work](extension-background.md).
 
 Disable a package to stop its operations without treating its project files as disposable. Uninstall it through the package manager to release its runtime and remove the applicable package-owned files and dependencies. Use project storage to inspect or clear the selected package's data without uninstalling its code. Installed global or built-in program bodies are not charged to a project's private storage.
+
+## Uninstall
+
+In **Settings → Extensions**, you can uninstall project and global installations of Apps, plugins and standalone Skills. Built-in packages cannot be uninstalled. Uninstalling an App removes the whole package, including its views. Skills bundled inside an App or plugin are removed with that package.
+
+A project Agent can use `manage_resource`: call `list` first, then pass the returned `kind` and installed path. For example:
+
+```json
+{"action":"uninstall","kind":"plugin","installedPath":".pi/extensions/my-plugin","deleteData":false}
+```
+
+Omit `deleteData` or pass `false` to keep data for reinstallation. Pass `true` only when the user wants to remove the extension's non-shared data. A project removal can delete only this project's data. A global removal requires `"scope":"global"` and host access outside the project; it can delete global data and data in registered projects. Data still shared by another installation stays in place. Use the Extensions page to select individual data directories, including shared data when intended.
+
+Routine mode asks before uninstalling unless matching permission has already been saved. The approval panel offers a one-time approval or, when available, the current session, task or project. A saved approval applies to other extensions with the same installation scope and data option. Permission to keep data cannot authorize deleting it; permission to remove a project installation cannot authorize removing a global one. Review or revoke saved approvals in Permissions. Apps, plugins and their delegated work cannot use this Agent operation.
+
+The host stops the package and refreshes affected runtimes using the same uninstall transaction as the Extensions page. It reclaims dependencies that no other installation uses and restores the package and selected data if refresh fails. See [data scopes](plugin-data-scopes.md).

@@ -7,6 +7,7 @@ import type { WorkspaceNavigationModel } from "./WorkspaceFrontend";
 import type { useThemeSessions } from "./theme-sessions";
 import type { useThemeActions } from "./ThemeActions";
 import type { useThemeCapabilities } from "./theme-capabilities";
+import type { ThemeProcesses } from "./theme-processes";
 import { ThemeLauncher } from "./theme-launcher";
 
 type Scopes = NonNullable<WorkspaceTheme["frontend"]["navigation"]>;
@@ -29,17 +30,19 @@ export class ThemeWorkspace {
   private readonly brand:string;
   readonly sessions:ReturnType<typeof useThemeSessions>;
   private readonly capabilities:ReturnType<typeof useThemeCapabilities>;
+  private readonly processes?:ThemeProcesses;
   readonly launcher:ThemeLauncher;
 
   constructor(v:WorkspaceView, nav:WorkspaceNavigationModel, scopes:Scopes, sessions:ReturnType<typeof useThemeSessions>,
     capabilities:ReturnType<typeof useThemeCapabilities>, actions:ReturnType<typeof useThemeActions>,
-    text:ReturnType<typeof useUiText>, brand:string, logo?:string) {
+    text:ReturnType<typeof useUiText>, brand:string, logo?:string, processes?:ThemeProcesses) {
     this.v=v; this.nav=nav; this.scopes=scopes; this.sessions=sessions;
     this.actions=actions; this.text=text; this.brand=brand;
     this.project=v.activeProjectId;
     this.owner=nav.activeAgent;
     this.management=scopes.includes("management");
     this.capabilities=capabilities;
+    this.processes=processes;
     this.launcher=new ThemeLauncher(v,nav,scopes.includes("apps"));
     if (scopes.includes("system")) this.brandIcon=logo || "/icons/pinory.svg";
   }
@@ -55,6 +58,7 @@ export class ThemeWorkspace {
   release(domain?:string) {
     if (!domain || domain==="sessions") this.sessions.release();
     if (!domain || domain==="capabilities") this.capabilities.release();
+    if (!domain || domain==="processes") this.processes?.release();
   }
 
   private get isAgent() { return this.owner===agentPickerKey(this.v.agentWorkspace.activeId); }
@@ -136,12 +140,22 @@ export class ThemeWorkspace {
         changes:v.gitReviewChangeCount,additions:v.gitReviewChangeCount?v.gitReviewAdditions:0,
         deletions:v.gitReviewChangeCount?v.gitReviewDeletions:0,pruning:v.compressOldToolResults,
       } : undefined,
+      processes:scopes.includes("processes") ? this.processes?.snapshot() : undefined,
     };
   }
 
   async invoke(command:string,id:string,options:Options) {
     if (this.blocked || typeof options!=="object" || Array.isArray(options)) return false;
     const {v,nav,scopes}=this;
+    if (command.startsWith("processes.") && scopes.includes("processes") && this.processes) {
+      if (command==="processes.open") return this.processes.open(options.presentation==="host"?"host":"theme");
+      if (command==="processes.close") return this.processes.close();
+      if (command==="processes.toggle") return this.processes.toggle(id);
+      if (command==="processes.stop") return this.processes.stop(id);
+      if (command==="processes.next") return this.processes.next();
+      if (command==="processes.first") return this.processes.first();
+      return false;
+    }
     if (command==="app" || command==="pin" || command.startsWith("app.")) return this.launcher.invoke(command,id,options);
     if (command==="agent" && scopes.includes("agents")) {
       const entry=nav.agents.find(row=>row.key===id);

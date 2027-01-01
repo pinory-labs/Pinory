@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { requestedAgentTools } from "./agent-tool-policy.ts";
 import { loadPiCodingAgent, loadRpcManager, loadSessionReader } from "./runtime-loader.ts";
-import { loadPiSessionStore } from "./pi-session-store.ts";
 import { agentDir } from "./paths.ts";
 import { modelRuntimeOptions } from "./model-config.ts";
 import { pathKey } from "./path-utils.ts";
@@ -186,19 +185,22 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
     work.controller.signal.throwIfAborted();
     const { agentWorkLimits } = await import("./agent-work-limits.ts");
     await agentWorkLimits.run(projectDir, work.controller.signal, async () => {
-    const [{ startRpcSession, getRpcSession }, { resolveSessionPath }] = await Promise.all([loadRpcManager(), loadSessionReader()]);
+    const [{ startRpcSession, getRpcSession }, { resolveSessionIdentity }] = await Promise.all([loadRpcManager(), loadSessionReader()]);
     const sessionKey = `${pathKey(projectDir)}\0${agentId}\0${requested}`;
     if (activeSessions.has(sessionKey)) throw new Error("该会话已有 App 工作正在执行");
     activeSessions.add(sessionKey);
     let unsubscribe: (() => void) | undefined;
+    let releaseRuntime: (() => void) | undefined;
     let session: Awaited<ReturnType<typeof startRpcSession>>["session"] | undefined;
     let originalTools: string[] | undefined;
     try {
       work.controller.signal.throwIfAborted();
-      const live = temporary ? undefined : getRpcSession(requested), file = temporary ? null : await resolveSessionPath(requested, projectDir);
+      const live = temporary ? undefined : getRpcSession(requested);
+      const identity = temporary ? null : await resolveSessionIdentity(requested, projectDir);
+      const file = identity?.path;
       if (origin.binding && !file && !live?.isAlive() && appAgentSessionInitialized(origin.binding)) throw new Error("应用会话已删除，请使用新的业务会话标识");
       if (!file && !live?.isAlive() && !origin.createSession) throw new Error("目标会话不存在");
-      if ((file && pathKey((await loadPiSessionStore()).SessionManager.open(file).getCwd()) !== pathKey(projectDir)) ||
+      if ((identity && (!identity.cwd || pathKey(identity.cwd) !== pathKey(projectDir))) ||
           (live?.isAlive() && pathKey(live.inner.sessionManager.getCwd()) !== pathKey(projectDir))) throw new Error("目标会话属于其它项目");
       work.controller.signal.throwIfAborted();
       const started = await startRpcSession(requested, file ?? "", projectDir, temporary && origin.tools === false ? [] : undefined, { newSessionId: requested, temporary, agentId });
@@ -207,6 +209,7 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
       if (realSessionId !== requested) throw new Error("Agent session identity changed");
       if (pathKey(session.inner.sessionManager.getCwd()) !== pathKey(projectDir)) throw new Error("目标会话属于其它项目");
       if (session.inner.isStreaming || session.inner.isCompacting) throw new Error("会话正在执行，请等待完成后再发起 App 工作");
+      releaseRuntime = session.holdRuntime();
       work.controller.signal.throwIfAborted();
       if (origin.model) {
         const { provider, modelId } = origin.model;
@@ -279,7 +282,11 @@ export function startExtensionWork(options: ExtensionWorkOptions, notify: (work:
         }
       } finally {
         try { if (session && originalTools) session.inner.setActiveToolsByName(originalTools); }
-        finally { try { if (temporary) await session?.destroy(); } finally { activeSessions.delete(sessionKey); work.abort = undefined; } }
+        finally {
+          releaseRuntime?.();
+          try { if (temporary) await session?.destroy(); }
+          finally { activeSessions.delete(sessionKey); work.abort = undefined; }
+        }
       }
     }
     });

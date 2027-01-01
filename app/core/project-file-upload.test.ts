@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { streamProjectFile } from './project-file-upload.ts';
 import { prepareProjectStorage, setProjectStoragePolicyProvider, type ProjectStoragePolicy } from './project-storage-policy.ts';
 
@@ -17,6 +17,24 @@ test('uploads stream without a local size cap, commit atomically and never overw
   await assert.rejects(streamProjectFile(root,join(root,'large.bin'),Readable.from(['replacement'])),{code:'EEXIST'});
   assert.deepEqual(await readdir(root),['large.bin']);
 });
+
+test('aborting a stalled upload releases its stage without destroying the caller-owned input', { timeout: 5_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'pinory-stalled-upload-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = new PassThrough();
+  t.after(() => { source.destroy(); });
+  const controller = new AbortController();
+  const receiving = new Promise<void>(resolve => source.once('resume', resolve));
+  source.write(Buffer.from('partial'));
+  const writing = streamProjectFile(root, join(root, 'unfinished'), source, { signal: controller.signal });
+  const aborted = assert.rejects(writing, { name: 'AbortError' });
+  await receiving;
+  controller.abort();
+  await aborted;
+  assert.equal(source.destroyed, false);
+  assert.deepEqual(await readdir(root), []);
+});
+
 test('trusted upload limit counts actual bytes, cleans cancellation and never scans for project capacity', async t => {
   const root=await mkdtemp(join(tmpdir(),'pinory-quota-'));
   let policy: ProjectStoragePolicy = {maxUploadBytes:4,maxProjectBytes:100};

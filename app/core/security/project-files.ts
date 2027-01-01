@@ -30,6 +30,7 @@ import { bindExecutionFile } from "./execution-file-resource.ts";
 import { runProjectTask } from "../project-execution-gate.ts";
 import { captureReviewBefore, restoreReviewFile, reviewByteLimit, type ReviewBefore } from "../../../resources/extension-runtime/review-file-undo.ts";
 import { reviewUndo } from "../review-undo.ts";
+import { nativeFileChunks } from "../../../resources/extension-runtime/native-file-chunks.ts";
 
 const maxOutputBytes = 32 * 1024 * 1024;
 const workerTimeoutMs = 60_000;
@@ -88,7 +89,10 @@ export function createProjectFilesystemTools(options: {
             // Keep the portable identity there; only operation hooks bind to OS paths.
             const mappedInput = { ...input, path: resource.scope === "project" ? resource.path : hostPath };
             try {
-              const result = await execute(id, mappedInput, signal, onUpdate, { ...context, cwd: projectDir });
+              const delegated = isolated && (definition.name === "edit" || definition.name === "read" && !mimeType(hostPath));
+              const result = delegated
+                ? await operations.runIsolatedTextTool(definition.name, hostPath, nativeSystem ?? paths.displayPath(hostPath), mappedInput)
+                : await execute(id, mappedInput, signal, onUpdate, { ...context, cwd: projectDir });
               const projected=projectToolResult(definition.name, result, hostPath, paths, projectId, nativeSystem);
               const token=operations.checkpointToken();
               if(token)projected.details.reviewUndo=token;
@@ -138,6 +142,7 @@ class ProjectFilesystemOperations {
     return {
       access: path => this.invoke("access", path).then(() => undefined),
       readFile: path => this.readFile(path),
+      createReadStream: (path, { signal }) => nativeFileChunks(path, { signal }),
       detectImageMimeType: async path => mimeType(path)
     };
   }
@@ -201,18 +206,31 @@ class ProjectFilesystemOperations {
   }
 
   private async readFile(path: string): Promise<Buffer> {
-    const encoded = await this.invoke<string>("readFile", path);
-    return Buffer.from(encoded, "base64");
+    return this.isolated ? Buffer.from(await this.invoke<string>("readImage", path), "base64") : readFile(path);
   }
 
   private async writeFile(path: string, content: string): Promise<void> {
-    const bytes=Buffer.from(content), checkpoint=this.currentScope().checkpoint;
-    const result=await this.invoke<{before?:ReviewBefore}>("writeFile", path, { content: bytes.toString("base64"),checkpoint:!!checkpoint&&bytes.length<=reviewByteLimit });
-    if(checkpoint&&result?.before!==undefined){
-      try{checkpoint.token=reviewUndo.record(this.projectDir,this.sessionId!,checkpoint.path,checkpoint.call,result.before,bytes);}
-      catch{ /* Undo availability must not change the outcome of a completed write. */ }
-    }
+    const checkpoint = !!this.currentScope().checkpoint && Buffer.byteLength(content) <= reviewByteLimit;
+    const result = await this.invoke<{before?:ReviewBefore}>("writeFile", path, { content, checkpoint });
+    if (result?.before !== undefined) this.recordWrite(result.before, Buffer.from(content));
     this.currentScope().statCache.clear();
+  }
+
+  async runIsolatedTextTool(name: "read" | "edit", path: string, label: string, input: Record<string, unknown>) {
+    const { result, before, after } = await this.invoke<{ result: unknown; before?: ReviewBefore; after?: string }>(
+      name === "read" ? "readText" : "editText", path, {
+        label, offset: input.offset, limit: input.limit, edits: input.edits,
+        checkpoint: name === "edit" && !!this.currentScope().checkpoint,
+      });
+    if (before !== undefined && after !== undefined) this.recordWrite(before, Buffer.from(after));
+    return result;
+  }
+
+  private recordWrite(before: ReviewBefore, bytes: Buffer) {
+    const checkpoint = this.currentScope().checkpoint;
+    if (!checkpoint) return;
+    try { checkpoint.token = reviewUndo.record(this.projectDir, this.sessionId!, checkpoint.path, checkpoint.call, before, bytes); }
+    catch { /* Undo availability must not change the outcome of a completed write. */ }
   }
   checkpointToken(){return this.currentScope().checkpoint?.token;}
   undo(path:string,before:ReviewBefore,expected:string){return this.invoke("undoWrite",path,{before,expected});}
@@ -232,11 +250,10 @@ class ProjectFilesystemOperations {
       return await worker.request<T>({ ...extra, operation, path });
     }
 
-    if (operation === "readFile") return await readFile(resolvedHostPath) as T;
     if (operation === "writeFile") {
       await mkdir(resolve(resolvedHostPath, ".."), { recursive: true });
       const before=extra.checkpoint?captureReviewBefore(this.projectDir,resolvedHostPath):undefined;
-      await writeFile(resolvedHostPath, Buffer.from(String(extra.content), "base64"));
+      await writeFile(resolvedHostPath, String(extra.content), "utf8");
       return {before} as T;
     }
     if(operation==="undoWrite"){restoreReviewFile(this.projectDir,resolvedHostPath,extra.before as ReviewBefore,String(extra.expected));return true as T;}

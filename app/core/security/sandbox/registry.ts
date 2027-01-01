@@ -21,7 +21,8 @@ export function registerSandboxAdapter(adapter: SandboxAdapter): () => void {
   return () => { if (adapters.get(adapter.id) === adapter) adapters.delete(adapter.id); };
 }
 
-for (const adapter of [localAdapter, process.platform === "win32" ? windowsAdapter : nativeAdapter,
+for (const adapter of [process.platform === "win32" ? { ...windowsAdapter, id: localAdapter.id, label: localAdapter.label } : localAdapter,
+  process.platform === "win32" ? windowsAdapter : nativeAdapter,
   cgroupAdapter, namespaceAdapter, linuxAdapter, macosAdapter, dockerAdapter]) {
   if (!adapters.has(adapter.id)) registerSandboxAdapter(adapter);
 }

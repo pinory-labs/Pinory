@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
@@ -32,7 +33,7 @@ test("Bot can replay a source Agent's authorized login with real Chromium withou
   skip: !process.env.PINORY_TEST_SUPERVISOR_IMAGE && "Requires the real container runner and Chromium",
   timeout: 110_000,
 }, async () => {
-  const root = await mkdtemp(join(process.cwd(), ".test-output", "credential-browser-"));
+  const root = await mkdtemp(join(tmpdir(), "pinory-credential-browser-"));
   const engine = await resolveContainerEngineAsync();
   assert.ok(engine);
   const origin = "https://fixture.example.test";

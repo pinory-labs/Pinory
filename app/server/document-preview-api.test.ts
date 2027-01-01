@@ -79,7 +79,9 @@ test("preview follows App file policy, allows browser network, and closes indepe
     const nested=await(await open(join(folder,"zh-CN","index.html"),"zh-CN/index.html")).json();
     const css=new URL("../styles/site.css",origin+nested.url);
     assert.match(await(await request(css)).text(),/background:url/);
-    assert.equal(await(await request(new URL("../media/image.svg",css))).text(),'<svg/>');
+    const svg=await request(new URL("../media/image.svg",css));
+    assert.match(svg.headers.get("content-security-policy") ?? "", /^sandbox; default-src 'none'/);
+    assert.equal(await svg.text(),'<svg/>');
     const denied=await request(new URL("../../private.json",origin+nested.url));
     assert.ok(!denied.ok);assert.notEqual(await denied.text(),"private");
   }

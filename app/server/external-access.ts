@@ -3,23 +3,14 @@ import { currentRequestIdentity } from '../core/request-identity.ts';
 import { HttpError, readJsonBody, sessionImportBodyMaxBytes } from './http.ts';
 import { controlPlane } from '../core/control-plane/index.ts';
 import type { UiModelsConfig } from '../core/model-config.ts';
-import { readRawModelsConfigFile } from '../core/model-config-storage.ts';
 import { isExtensionHttpRoute } from './extension-http-routes.ts';
 
-/** Inherited credentials may be used by the broker, never disclosed to a hosted user. */
+/** The settings transport is write-only for all credential owners. */
 export function modelConfigForCaller<T extends UiModelsConfig>(config: T): T {
-  const hosted = currentRequestIdentity()?.provider === 'oidc' || config.scope === 'global' && config.canEditGlobalModels === false;
-  const local = hosted && config.scope === 'project' && config.projectPath ? readRawModelsConfigFile(config.projectPath) : undefined;
-  const record = (value: unknown): Record<string, any> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};
-  const groups = record(record(local?.pinory).capabilityModels);
   return { ...config,
-    providers: config.providers.map(provider => provider.source === 'account' ? { ...provider, apiKey: '' } : !hosted ? provider : ({ ...provider,
-      // A project override of a display name does not confer ownership of the inherited key.
-      apiKey: String(record(local?.providers[provider.name]).apiKey ?? ''), modelOverrides: undefined,
-    })),
-    capabilityModels: !hosted ? config.capabilityModels : Object.fromEntries(Object.entries(config.capabilityModels).map(([kind, group]) => [kind, { ...group,
-      models: group.models.map(model => { const own = (groups[kind]?.models ?? []).find((item: any) => item.id === model.id && (item.provider ?? '') === model.provider);
-        return { ...model, apiKey: typeof own?.apiKey === 'string' ? own.apiKey : '' }; }),
+    providers: config.providers.map(({ credentialRevision, ...provider }) => ({ ...provider, apiKey: '' })),
+    capabilityModels: Object.fromEntries(Object.entries(config.capabilityModels).map(([kind, group]) => [kind, { ...group,
+      models: group.models.map(model => ({ ...model, apiKey: '' })),
     }])) as UiModelsConfig['capabilityModels'],
   };
 }

@@ -216,7 +216,8 @@ test("the documented example packages, serves standard MCP resources and preserv
   cpSync(join(root, "docs/public/examples/notes-app"), source, { recursive: true }); mkdirSync(project);
   writeProjectRuntimeSettings(project, { executionMode: "host-unrestricted" });
   ensureAppUiDependencies(source);
-  execFileSync(process.execPath, ["build.mjs"], { cwd: source, windowsHide: true });
+  execFileSync(process.execPath, ["build.mjs"], { cwd: source, windowsHide: true,
+    env: { ...process.env, PINORY_SDK_ROOT: root } });
   const output = join(project, ".pi/apps", id); await packageApp(source, output, { installLocal: true });
   const resource = discoverAppResources(project).find(item => item.manifest.id === id); assert.equal(resource.error, undefined);
   const { fetchExtensionModule, disposeExtensionModules } = await import("../extension-module-host.ts");

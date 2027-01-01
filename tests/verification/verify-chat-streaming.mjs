@@ -94,6 +94,10 @@ async function streamResponses(response, round) {
   response.end("data: [DONE]\n\n");
 }
 const upstream = createServer(async (request, response) => {
+  if (request.headers.authorization !== "Bearer fixture") {
+    response.writeHead(401).end("Incorrect fixture credential");
+    return;
+  }
   const body = [];
   for await (const chunk of request) body.push(chunk);
   if (request.url.endsWith("/input_tokens")) {
@@ -172,6 +176,25 @@ try {
       ...(messageActions ? ["fixture-edit-before", "fixture-edit-send"].map(id => ({ ...fixtureChatModel, id, reasoning: true })) : [])] });
   await post("/api/models-config/capabilities", { projectId: registered.project.id, scope: "project",
     defaultChatModel: { provider: "fixture", modelId: "fixture" }, capabilityModels: {} });
+  if (process.argv.includes("--model-auth")) {
+    await post("/api/models-config/provider", { projectId: registered.project.id, scope: "project", name: "missing-key",
+      baseUrl: `http://127.0.0.1:${upstream.address().port}/v1`, api, apiKey: "",
+      models: [{ ...fixtureChatModel, id: "fixture" }] });
+    const agentUrl = `/api/agent/new?projectId=${encodeURIComponent(registered.project.id)}`;
+    const expectUnavailable = async (url, body) => {
+      const response = await fetch(origin + url, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
+      assert.equal(response.status, 409, await response.clone().text());
+      assert.match((await response.json()).error, /模型未配置可用的凭据/);
+    };
+    const started = await post(agentUrl, { cwd: project, provider: "fixture", modelId: "fixture", createOnly: true });
+    await expectUnavailable(agentUrl, { cwd: project, type: "prompt", message: "missing key in a new conversation",
+      provider: "missing-key", modelId: "fixture" });
+    await expectUnavailable(`/api/agent/${started.sessionId}?projectId=${encodeURIComponent(registered.project.id)}`,
+      { type: "prompt", message: "missing key when switching models", promptProvider: "missing-key", promptModelId: "fixture" });
+    assert.equal(rounds.length, 0, "Neither failed selection may reach the provider");
+    console.log("PASS missing credentials: new and existing conversations return HTTP 409 before a model request");
+  }
   await post("/api/workspace", { projectId: registered.project.id, action: "permission",
     source: { kind: "app", id: "pinory-files" }, category: "network", choice: "deny" });
   if (responses || idleHistory) {

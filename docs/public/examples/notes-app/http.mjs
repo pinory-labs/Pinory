@@ -17,5 +17,5 @@ export async function handleHttp({ context }) {
     else if (action === "save") { result = saveNote(context, input); await notifyNoteChanged(context); }
     else throw new Error("Unknown note action");
     response.writeHead(200, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ result }));
-  } catch (error) { response.writeHead(400, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: error.message })); }
+  } catch (error) { response.writeHead(error.code === "NOTE_CONFLICT" ? 409 : 400, { "content-type": "application/json; charset=utf-8" }).end(JSON.stringify({ error: error.message })); }
 }

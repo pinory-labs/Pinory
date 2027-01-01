@@ -50,7 +50,7 @@ export async function commitWorkspaceFile(request: ExecutionRequest, bytes: Uint
     return { status: "saved" as const, path: workspaceReference(references, path), version: fileVersion(bytes) };
   } finally { releaseExtensionLock(lease); }
 }
-function notifyWorkspaceFiles(projectDir:string,path:string){const projects=new Set([projectDir]);for(const resource of workspaceAccess.list(projectDir))if(isSameOrInsideDirectory(resource.path,path)||isSameOrInsideDirectory(path,resource.path))for(const participant of resource.participants)if(participant.state==='accepted')projects.add(participant.projectPath);for(const projectDir of projects)notifyExtensionDataChanged({projectDir,extensionId:"workspace",extensionKind:"plugin",sharedFiles:true});}
+export function notifyWorkspaceFiles(projectDir:string,path:string){const projects=new Set([projectDir]);for(const resource of workspaceAccess.list(projectDir))if(isSameOrInsideDirectory(resource.path,path)||isSameOrInsideDirectory(path,resource.path))for(const participant of resource.participants)if(participant.state==='accepted')projects.add(participant.projectPath);for(const projectDir of projects)notifyExtensionDataChanged({projectDir,extensionId:"workspace",extensionKind:"plugin",sharedFiles:true});}
 
 export async function workspaceFiles(projectDir: string, input: WorkspaceFileRequest, authorize: Authorize = enforceExecutionAsync, identity: Partial<ExecutionRequest> = {}) {
   const references = workspaceAccess.fileReferenceContext(projectDir, identity as WorkspaceFileIdentity);

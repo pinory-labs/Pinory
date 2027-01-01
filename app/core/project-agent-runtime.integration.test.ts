@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createAgentProvider } from "../../tests/fixtures/agent-provider.ts";
+import { assertAgentFixtureHome, createAgentProvider } from "../../tests/fixtures/agent-provider.ts";
 import { appHomeDir } from "./paths.ts";
 import { addProject, deleteProject } from "./project-store.ts";
 import { listSessions } from "./session-store.ts";
@@ -21,6 +21,7 @@ import { ExecutionRunner } from "./security/runner.ts";
 import { projectContainers } from "./security/sandbox/project-containers.ts";
 
 test("native Pi runtimes, streams and cooperation use separate Agent identities on one shared project", { timeout: 90_000 }, async () => {
+  assertAgentFixtureHome(appHomeDir);
   const root = mkdtempSync(join(tmpdir(), "pinory-agent-runtime-")), project = addProject(root);
   const provider = await createAgentProvider(appHomeDir);
   writeProjectRuntimeSettings(root, { executionMode: "host-unrestricted", approvalMode: "trusted" });
@@ -36,7 +37,7 @@ test("native Pi runtimes, streams and cooperation use separate Agent identities 
       assert.equal(session.owner.agentId, agentId); assert.ok(session.inner.getLastAssistantText()?.includes(agentId === first ? "甲的会话" : "乙的会话"));
       const file = await resolveSessionPath("same-runtime-id", root); assert.ok(file?.includes(agentId)); files.push(file!);
       assert.ok(getSessionReplayEvents("same-runtime-id").every(event => event.event.agentId === agentId));
-      assert.equal(listSessions(project.id)[0].agentId, agentId);
+      assert.equal((await listSessions(project.id))[0].agentId, agentId);
     })));
     assert.notEqual(files[0], files[1]); assert.equal(provider.requests.length, 2);
     const prompts = provider.requests.map(request => JSON.stringify(request.messages));
@@ -48,7 +49,7 @@ test("native Pi runtimes, streams and cooperation use separate Agent identities 
     const result = await manager.wait(task.id, caller);
     assert.equal(result.status, "completed", JSON.stringify(result)); assert.equal(result.results[0].agentId, other.id); assert.ok(result.results[0].usage.requests > 0);
     assert.equal(provider.requests.length, 3, "Status and identity operations must not call a model");
-    await inProjectAgent(root, other.id, async () => assert.equal(listSessions(project.id).length, 1, "Cooperation work does not flood the ordinary conversation list"));
+    await inProjectAgent(root, other.id, async () => assert.equal((await listSessions(project.id)).length, 1, "Cooperation work does not flood the ordinary conversation list"));
     const own = await manager.create(caller, { agents: [{ agentId: first }] }, "self-runtime-task", "另开临时工作会话");
     await manager.dispatch(own.id, caller, [{ key: "check", agentId: first, instruction: "独立核对并报告" }]);
     const ownResult = await manager.wait(own.id, caller);
@@ -59,7 +60,7 @@ test("native Pi runtimes, streams and cooperation use separate Agent identities 
       const ownFile = await resolveSessionPath(ownSession, root); assert.ok(ownFile);
       const entries = await getSessionEntries(ownFile!);
       assert.ok(entries.some(entry => entry.type === "custom" && entry.customType === "pinory.collaboration"));
-      assert.equal(listSessions(project.id).length, 1);
+      assert.equal((await listSessions(project.id)).length, 1);
       await manager.remove(own.id, undefined, project.id);
       assert.equal(await resolveSessionPath(ownSession, root), null);
       assert.ok(await resolveSessionPath(caller.sessionId, root));
@@ -94,6 +95,7 @@ test("native Pi runtimes, streams and cooperation use separate Agent identities 
 test("registered Agents execute concurrently in the same Docker project without per-Agent containers", {
   skip: !process.env.PINORY_TEST_SUPERVISOR_IMAGE ? "Set an isolated Supervisor test image" : false, timeout: 90_000,
 }, async () => {
+  assertAgentFixtureHome(appHomeDir);
   const root = mkdtempSync(join(tmpdir(), "pinory-multi-agent-docker-")), project = addProject(root);
   const first = defaultProjectAgentId(root), other = createProjectAgent(root, "核对", "读取共同文件").id;
   writeFileSync(join(root, "shared.txt"), "same-original");

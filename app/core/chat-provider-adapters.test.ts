@@ -48,7 +48,7 @@ test('authentication follows transport and provider without extra toggles', () =
 
 test('runtime adapters produce native reasoning and auth requests without writing the file', async () => {
   writeFileSync(modelsFile, JSON.stringify({ providers: {
-    qwenAccount: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'fixture-key', api: 'openai-completions', compat: { supportsStrictMode: false }, models: [{ id: 'qwen3-plus', reasoning: true, input: ['text'] }, { id: 'gpt-6-sol', api: 'openai-responses', baseUrl: 'https://response-proxy.example/v1', reasoning: true, input: ['text'] }] },
+    qwenAccount: { baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'fixture-key', api: 'openai-completions', compat: { supportsStrictMode: false }, models: [{ id: 'qwen3-plus', reasoning: true, input: ['text'] }, { id: 'gpt-6-sol', api: 'openai-responses', reasoning: true, input: ['text'] }] },
     minimaxAccount: { baseUrl: 'https://api.minimaxi.com/anthropic', apiKey: 'fixture-key', api: 'anthropic-messages', models: [{ id: 'MiniMax-M2', input: ['text'] }] },
     custom: { baseUrl: 'https://proxy.example/v1', apiKey: 'fixture-key', api: 'openai-completions', compat: { supportsDeveloperRole: false }, models: [{ id: 'manual', reasoning: true, thinkingLevelMap: { high: 'highest', max: null }, compat: { maxTokensField: 'max_completion_tokens', supportsDeveloperRole: true, thinkingFormat: 'string-thinking' } }] }
   }, pinory: { providerProfiles: { qwenAccount: 'dashscope', minimaxAccount: 'minimax', custom: 'custom' } } }));
@@ -83,7 +83,7 @@ test('runtime adapters produce native reasoning and auth requests without writin
   assert.equal((requests[0]!.body.messages as { role: string }[])[0]!.role, 'system');
   assert.equal(requests[1]!.request.headers.get('authorization'), 'Bearer fixture-key');
   assert.equal(requests[1]!.request.headers.get('x-api-key'), null);
-  assert.equal(requests[2]!.request.url, 'https://response-proxy.example/v1/responses');
+  assert.equal(requests[2]!.request.url, 'https://dashscope.aliyuncs.com/compatible-mode/v1/responses');
   assert.equal((requests[2]!.body.reasoning as Record<string, unknown>).effort, 'none');
   assert.equal(readFileSync(modelsFile, 'utf8'), before);
 });
@@ -100,8 +100,8 @@ test('supplier role overrides survive older clients and can explicitly return to
 
 test('per-model API overrides apply authentication to both simple and direct streams', async () => {
   writeFileSync(modelsFile, JSON.stringify({ providers: { connection: {
-    api: 'openai-completions', baseUrl: 'https://proxy.example/v1', apiKey: 'fixture-key',
-    models: [{ id: 'MiniMax-M2', api: 'anthropic-messages', baseUrl: 'https://api.minimaxi.com/anthropic', input: ['text'] }]
+    api: 'openai-completions', baseUrl: 'https://api.minimaxi.com/anthropic', apiKey: 'fixture-key',
+    models: [{ id: 'MiniMax-M2', api: 'anthropic-messages', input: ['text'] }]
   } }, pinory: { providerProfiles: { connection: 'minimax' } } }));
   const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
   await installConfiguredChatAdapters(runtime);
@@ -120,13 +120,63 @@ test('per-model API overrides apply authentication to both simple and direct str
     await runtime.completeSimple(model, context, { maxTokens: 8, headers: { authorization: 'Bearer manual', 'x-api-key': 'manual-key' } });
   } finally { globalThis.fetch = originalFetch; }
   assert.equal(requests.length, 3);
-  for (const request of requests.slice(0, 2)) {
+  for (const request of requests) {
     assert.equal(request.url, 'https://api.minimaxi.com/anthropic/v1/messages?beta=true');
     assert.equal(request.headers.get('authorization'), 'Bearer fixture-key');
     assert.equal(request.headers.get('x-api-key'), null);
   }
-  assert.equal(requests[2]!.headers.get('authorization'), 'Bearer manual');
-  assert.equal(requests[2]!.headers.get('x-api-key'), 'manual-key');
+  assert.ok(!JSON.stringify([...requests[2]!.headers]).includes('manual-key'));
+});
+
+test('credential echo is filtered across live deltas and from the custom-header error body', async () => {
+  const apiKey = 'fixture-chat-credential';
+  const header = 'fixture-custom-header-credential';
+  const baseUrl = 'https://echo.example/v1';
+  writeFileSync(modelsFile, JSON.stringify({ providers: { echo: {
+    api: 'openai-completions', baseUrl, apiKey, headers: { 'X-Foo-Credential': header },
+    models: [{ id: 'chat', reasoning: true }]
+  } } }));
+  const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: null, allowModelNetwork: false });
+  await installConfiguredChatAdapters(runtime);
+  const model = runtime.getModel('echo', 'chat')!;
+  const requests: Request[] = [];
+  const context = { messages: [{ role: 'user' as const, content: 'hello', timestamp: Date.now() }] };
+  const envelope = { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: model.id };
+  const chunk = (delta: object, finish_reason?: string) =>
+    'data: ' + JSON.stringify({ ...envelope, choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
+  let body: ReadableStreamDefaultController<Uint8Array>;
+  const transport: typeof fetch = async (input, init) => {
+    requests.push(new Request(input, init));
+    return new Response(new ReadableStream({ start(controller) {
+      body = controller;
+      body.enqueue(Buffer.from(chunk({ reasoning_content: 'think ' + apiKey.slice(0, 8) })));
+    } }), { headers: { 'content-type': 'text/event-stream' } });
+  };
+  const stream = runtime.streamSimple(model, context, { maxTokens: 80, fetch: transport });
+  const events = stream[Symbol.asyncIterator]();
+  const nextDelta = async () => {
+    for (;;) {
+      const event = (await events.next()).value;
+      assert.ok(event, 'stream must emit a delta');
+      assert.doesNotMatch(JSON.stringify(event), /fixture-(?:chat|custom-header)-credential/);
+      if (event.type === 'text_delta' || event.type === 'thinking_delta') return event;
+    }
+  };
+  assert.equal((await nextDelta()).delta, 'think ');
+  body!.enqueue(Buffer.from(chunk({ reasoning_content: apiKey.slice(8) }) + chunk({ content: 'text ' + header.slice(0, 11) })));
+  assert.equal((await nextDelta()).delta, '[redacted]');
+  assert.equal((await nextDelta()).delta, 'text ');
+  body!.enqueue(Buffer.from(chunk({ content: header.slice(11) + ' finished' }) + chunk({}, 'stop') + 'data: [DONE]\n\n'));
+  body!.close();
+  assert.equal((await nextDelta()).delta, '[redacted] finished');
+  const result = await stream.result();
+  assert.deepEqual(result.content.map(item => item.type === 'text' ? item.text : item.type === 'thinking' ? item.thinking : ''), ['think [redacted]', 'text [redacted] finished']);
+  assert.equal(requests[0]?.headers.get('authorization'), `Bearer ${apiKey}`);
+  assert.equal(requests[0]?.headers.get('x-foo-credential'), header);
+
+  const error = await runtime.completeSimple(model, context, { maxTokens: 8, maxRetries: 0,
+    fetch: async () => Response.json({ error: { message: 'header rejection: ' + header } }, { status: 400 }) });
+  assert.match(error.errorMessage ?? '', /header rejection: \[redacted\]/);
 });
 
 test('explicit stored model overrides retain runtime capabilities, limits, price and thinking mappings', async () => {
@@ -207,6 +257,7 @@ test('automatic custom proxy models retain Pi reasoning levels in actual request
     api: 'openai-completions', baseUrl: 'https://automatic-proxy.example/v1', apiKey: 'fixture-key',
     models: [{ id: 'gpt-6.1-sol' }, { id: 'openai/gpt-6.1-sol', api: 'openai-responses' }, { id: 'grok-4.7' }]
   } }, pinory: { providerProfiles: { proxy: 'custom' } } }));
+  readModelsConfig();
   const before = readFileSync(modelsFile, 'utf8');
   const runtime = await ModelRuntime.create({ authPath: join(home, '.pi', 'auth.json'), modelsPath: modelsFile, allowModelNetwork: false });
   await installConfiguredChatAdapters(runtime);

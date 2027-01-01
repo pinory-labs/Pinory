@@ -1,4 +1,5 @@
 import { botWorkerBuild } from "./bot-worker-build.mjs";
+import { buildAgentFilesystemWorker } from "./agent-filesystem-worker-build.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -10,7 +11,7 @@ process.chdir(root);
 const outputDir = resolve(root, "build/server");
 const manifestPath = resolve(outputDir, ".security-worker-build.json");
 const buildVersion = 3;
-const fixedInputs = ["scripts/build-security-worker.mjs", "scripts/bot-worker-build.mjs", "package.json", "pnpm-lock.yaml"];
+const fixedInputs = ["scripts/build-security-worker.mjs", "scripts/bot-worker-build.mjs", "scripts/agent-filesystem-worker-build.mjs", "package.json", "pnpm-lock.yaml"];
 
 const fileHash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 const readManifest = () => {
@@ -53,8 +54,10 @@ const bot = await build({
   ...botWorkerBuild,
   bundle: true, platform: "node", target: "node22", format: "esm", packages: "external", metafile: true,
 });
+const filesystem = await buildAgentFilesystemWorker("build");
 // Remove only obsolete chunks owned by this build, and only after success.
-const current = new Set([...Object.keys(result.metafile.outputs), ...Object.keys(bot.metafile.outputs)].map(file => resolve(root, file)));
+const builds = [result, bot, filesystem];
+const current = new Set(builds.flatMap(build => Object.keys(build.metafile.outputs)).map(file => resolve(root, file)));
 for (const file of readdirSync("build/server")) {
   if (!/^worker-.*\.mjs(?:\.map)?$/.test(file)) continue;
   const path = resolve(root, "build/server", file);
@@ -63,8 +66,11 @@ for (const file of readdirSync("build/server")) {
 
 const inputs = {};
 for (const file of fixedInputs) inputs[file] = fileHash(resolve(root, file));
-for (const file of [...Object.keys(result.metafile.inputs), ...Object.keys(bot.metafile.inputs)]) {
+for (const file of builds.flatMap(build => Object.keys(build.metafile.inputs))) {
   const relative = file.replaceAll("\\", "/");
+  // The lockfile identifies bundled dependencies; do not rehash the package
+  // store at development startup just because a worker ships its own tools.
+  if (relative.split("/").includes("node_modules")) continue;
   const path = resolve(root, relative);
   if (existsSync(path)) inputs[relative] = fileHash(path);
 }

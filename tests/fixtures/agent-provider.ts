@@ -1,10 +1,33 @@
 import { createServer } from "node:http";
-import { mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync, existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { disabledBuiltinExtensions } from "./extension-settings.ts";
+import { verificationTemp } from "../verification/context.mjs";
 
 type Message = { role: string; content: string | { type: string; text?: string }[] };
+
+function canonical(file: string): string {
+  return existsSync(file) ? realpathSync.native(file) : join(canonical(dirname(file)), relative(dirname(file), file));
+}
+
+export function assertAgentFixtureHome(home: string) {
+  const target = canonical(resolve(home));
+  const production = canonical(resolve(import.meta.dirname, "../../userdata"));
+  const under = (root: string, file: string) => {
+    const path = relative(root, file);
+    return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  };
+  const roots = [tmpdir(), process.env.PINORY_TEST_ROOT, verificationTemp()].filter((root): root is string => Boolean(root));
+  if (target === production || under(target, production) ||
+    !under(target, canonical(join(target, ".pi"))) ||
+    !roots.some(root => under(canonical(resolve(root)), target))) {
+    throw new Error("Agent provider fixtures require a disposable test home. Run the test via tests/run.mjs.");
+  }
+}
+
 export async function createAgentProvider(home: string, beforeReply?: (text: string) => Promise<void>) {
+  assertAgentFixtureHome(home);
   const requests: { messages: Message[] }[] = [];
   const server = createServer(async (request, response) => {
     try {

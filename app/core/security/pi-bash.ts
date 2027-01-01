@@ -22,6 +22,9 @@ export function createPinoryBashOperations(options: {
 }): BashOperations {
   return {
     exec: async (command, cwd, execution) => {
+      if (execution.timeout !== undefined && (!Number.isFinite(execution.timeout) || execution.timeout <= 0))
+        throw new Error("Command timeout must be a positive number of seconds");
+      const timeoutMs = execution.timeout === undefined ? undefined : Math.max(1, Math.ceil(execution.timeout * 1000));
       const resources = agentResources(options.skillFiles?.() ?? [], { agentDir: options.agentDir, projectDir: options.projectDir });
       const mappedProject = isDirectoryRestrictionEnabled(options.projectDir) ? options.projectDir : undefined;
       const mounts = [...new Map(agentCommandResourcePaths(command, cwd, resources, mappedProject).map(({ path }) => {
@@ -34,10 +37,13 @@ export function createPinoryBashOperations(options: {
         source: options.source,
         operation: "bash",
         command,
-        constraints: { cwd },
+        constraints: { cwd, timeoutMs },
         sessionId: options.sessionId,
         signal: execution.signal
       });
+      const allowedTimeout = authorization.result.snapshot.effectiveConstraints.timeoutMs;
+      if (timeoutMs !== undefined && allowedTimeout !== undefined && timeoutMs > allowedTimeout)
+        throw new Error(`Requested command timeout exceeds the allowed limit (${allowedTimeout / 1000} seconds).`);
       let launchAuthorization = authorization;
       const runtimeEnvironment: Record<string, string> = {};
       const runtimeMounts: Array<{ source: string; target: string }> = [];
@@ -75,24 +81,8 @@ export function createPinoryBashOperations(options: {
         return { executable: prepared.executable, script: scriptPath };
       }, mappedProject);
       const runner = new ExecutionRunner(getSecurityRuntime(options.projectDir).broker);
-      const controller = new AbortController();
-      let timedOut = false;
-      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-      const abortFromCaller = () => controller.abort();
-      if (execution.signal) {
-        if (execution.signal.aborted) controller.abort();
-        else execution.signal.addEventListener("abort", abortFromCaller, { once: true });
-      }
-      if (execution.timeout !== undefined && execution.timeout > 0) {
-        timeoutHandle = setTimeout(() => {
-          timedOut = true;
-          controller.abort();
-        }, execution.timeout * 1000);
-      }
-      try {
-        const request = { executable: executedCommand, cwd, shell: true as const };
-        const result = await runner.run({
-          ...request,
+      const result = await runner.run({
+          executable: executedCommand, cwd, shell: true,
           readOnlyMounts: [...mounts, ...runtimeMounts],
           writableMounts: dataMounts,
           dependencyUses,
@@ -101,16 +91,12 @@ export function createPinoryBashOperations(options: {
           authorization: launchAuthorization,
           env: Object.fromEntries(Object.entries({ ...createPinoryEnvironment(execution.env), ...runtimeEnvironment })
             .filter((entry): entry is [string, string] => entry[1] !== undefined)),
-          signal: controller.signal,
+          signal: execution.signal,
           onData: execution.onData
-        });
-        if (execution.signal?.aborted) throw new Error("aborted");
-        if (timedOut) throw new Error(`timeout:${execution.timeout}`);
-        return { exitCode: result.code };
-      } finally {
-        if (timeoutHandle) clearTimeout(timeoutHandle);
-        execution.signal?.removeEventListener("abort", abortFromCaller);
-      }
+      });
+      if (execution.signal?.aborted) throw new Error("aborted");
+      if (result.timedOut) throw new Error(`timeout:${result.timeoutMs / 1000}`);
+      return { exitCode: result.code };
     }
   };
 }

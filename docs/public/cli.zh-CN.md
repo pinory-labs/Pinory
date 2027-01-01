@@ -40,6 +40,12 @@ node scripts/pinory-cli.mjs --remote pinory-prod --deployment systemd --unit pin
 
 脚本加 `--json` 读取结构化结果，`logs --follow --json` 每行输出一个 JSON 事件。退出码 `0` 表示成功，`1` 表示服务、连接或检查失败，`2` 表示参数错误。`--timeout` 分别作用于服务管理命令和随后的就绪等待，每项默认 120 秒，可设为 100–300,000 毫秒。只读状态和诊断的单次探测最长 5 秒，持续跟踪日志不设总时限。
 
+## 内存诊断
+
+在 Pinory 服务环境中设置 `PINORY_MEMORY_DIAGNOSTICS=1` 后启动服务或重新创建容器。使用随附的 Compose 文件时，可写进 Compose 的 `.env` 文件或在启动命令的环境中设置。通过 `pinory logs --follow` 或 `docker compose logs -f pinory` 查看 `[Pinory] memory` 行。启动时采一次，之后每分钟一次。取消变量并重启服务或重新创建容器即可关闭。
+
+`rssBytes` 是 Pinory Node 进程的内存，包含工作线程，不包含子进程和 Docker 文件缓存。堆指标只统计主线程。`heapAfterObservedMajorGcBytes` 是 Node 报告自然发生的大规模垃圾回收后采到的近似值，首次报告前为 `null`。应比较正常使用后多次新的采样，不要单凭一次 RSS 偏高判断泄漏。历史读取计数分别记录文件头定位、索引扫描、分页读取和缓存估算占用。诊断不会强制触发回收、开启调试端口，也不记录路径或对话内容。
+
 宿主就绪仅说明它能接收请求；模型能否回答、Bot 任务是否成功、各扩展是否正常，需要分别验证。账号和项目设置仍在网页管理。日志可能含项目数据，请按项目权限处理。
 
 ## 核对本机登录模式

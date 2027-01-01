@@ -719,7 +719,8 @@ test("The actual Files App uses the same model tools in a Bot and never enters t
       extensions: { mode: "select", extensionIds: ["app:pinory-files", "app:pinory-starbreaker"] } });
     assert.ok(loadout.extensions.some(extension => extension.package?.id === "pinory-files"));
     const prefix = "mcp__app__pinory_files__main__files_";
-    const call = (name: string, args: Record<string, string>) =>
+    const operations = ["read", "write", "create", "delete"];
+    const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
       fauxAssistantMessage(workspaceCall(name, args), { stopReason: "toolUse" });
     let step = 0;
     const result = await executeBotAgent({ name: "Report", description: "", instructions: "",
@@ -734,9 +735,10 @@ test("The actual Files App uses the same model tools in a Bot and never enters t
         switch (step++) {
           case 0:
             assert.ok(!context.tools?.some(tool => tool.name === prefix + "read"));
-            return call("pinory_search_tools", { query: "files_read files_write files_create files_delete", server: "mcp__app__pinory_files__main" });
+            return call("pinory_search_tools", { query: "", names: operations.map(operation => `files.${operation}`),
+              server: "mcp__app__pinory_files__main" });
           case 1:
-            assert.match(text, new RegExp(prefix + "read"));
+            for (const operation of operations) assert.match(text, new RegExp(prefix + operation));
             assert.ok(!context.tools?.some(tool => /starbreaker|files_polish/.test(tool.name)));
             return call(prefix + "read", { path: "/workspace/reference/rules.txt" });
           case 2:
@@ -778,6 +780,7 @@ test("Bot uses native tools and package code to revise its own files without mod
   const foreign = randomUUID(), foreignTask = botTaskPath(foreign);
   await mkdir(foreignTask, { recursive: true });
   await writeFile(join(foreignTask, "secret.txt"), "unrelated");
+  const binaryBytes = 16 * 1024 * 1024;
   const fixture = Buffer.from(`
     import { existsSync, readFileSync, writeFileSync } from 'node:fs';
     export default pi => pi.registerTool({
@@ -792,6 +795,7 @@ test("Bot uses native tools and package code to revise its own files without mod
           throw new Error('original was writable');
         }
         writeFileSync('/workspace/output/report.txt', paths.map(path => readFileSync(path, 'utf8')).join(' '));
+        writeFileSync('/workspace/output/report.bin', Buffer.alloc(${binaryBytes}, 42));
         return { content: [{ type: 'text', text: 'Draft created' }] };
       }
     });
@@ -834,8 +838,11 @@ test("Bot uses native tools and package code to revise its own files without mod
           return fauxAssistantMessage("Delivered");
       }
     }));
-    assert.deepEqual(first.files.map(file => [file.name, Buffer.from(file.content).toString()]), [["report.txt", "delivered rules"]]);
-    const original = first.files[0]!, revision = AbortSignal.timeout(35_000);
+    assert.deepEqual(first.files.map(file => file.name).sort(), ["report.bin", "report.txt"]);
+    const binary = first.files.find(file => file.name === "report.bin")!;
+    assert.equal(binary.content.byteLength, binaryBytes);
+    assert.ok(Buffer.from(binary.content).equals(Buffer.alloc(binaryBytes, 42)));
+    const original = first.files.find(file => file.name === "report.txt")!, revision = AbortSignal.timeout(35_000);
     let copy = "", opened = 0;
     step = 0;
     const second = await executeBotAgent(version, {

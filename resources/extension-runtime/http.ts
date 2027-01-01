@@ -1,6 +1,15 @@
 /** Shared HTTP primitives; business handlers remain in their extension packages. */
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { extname } from "node:path";
+import { browserImageMimeType, svgImageMimeType } from "./browser-image-formats.ts";
+
+/** An SVG can also be navigated to as an active document; keep it image-only. */
+export function svgImageResponseHeaders(mimeType: string): OutgoingHttpHeaders {
+  return mimeType === svgImageMimeType ? {
+    "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
+    "X-Content-Type-Options": "nosniff"
+  } : {};
+}
 
 export class HttpError extends Error {
   readonly statusCode: number;
@@ -134,6 +143,8 @@ export function sendHtml(response: ServerResponse, statusCode: number, data: str
 }
 
 export function contentType(filePath: string): string {
+  const image = browserImageMimeType(filePath);
+  if (image) return image;
   switch (extname(filePath).toLowerCase()) {
     case ".txt":
     case ".log":
@@ -152,16 +163,6 @@ export function contentType(filePath: string): string {
       return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
     case ".zip":
       return "application/zip";
-    case ".jpg":
-    case ".jpeg":
-      return "image/jpeg";
-    case ".gif":
-      return "image/gif";
-    case ".avif": return "image/avif";
-    case ".ico": return "image/x-icon";
-    case ".bmp": return "image/bmp";
-    case ".webp":
-      return "image/webp";
     case ".mp3":
       return "audio/mpeg";
     case ".mp4":
@@ -183,10 +184,6 @@ export function contentType(filePath: string): string {
       return "text/css; charset=utf-8";
     case ".json":
       return "application/json; charset=utf-8";
-    case ".png":
-      return "image/png";
-    case ".svg":
-      return "image/svg+xml";
     default:
       return "application/octet-stream";
   }

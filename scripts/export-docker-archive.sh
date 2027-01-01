@@ -24,6 +24,8 @@ services:
   pinory:
     image: $image
     pull_policy: never
+    environment:
+      PINORY_MEMORY_DIAGNOSTICS: "\${PINORY_MEMORY_DIAGNOSTICS:-0}"
     ports:
       - "\${PINORY_PORT:-30143}:30143"
     volumes:

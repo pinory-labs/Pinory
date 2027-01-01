@@ -1,5 +1,5 @@
 diff --git a/dist/core/agent-session.d.ts b/dist/core/agent-session.d.ts
-index ee7b3d9..4de7a58 100644
+index ee7b3d92..83b95acc 100644
 --- a/dist/core/agent-session.d.ts
 +++ b/dist/core/agent-session.d.ts
 @@ -232,6 +232,8 @@ export interface TreeNavigationTarget {
@@ -12,9 +12,72 @@ index ee7b3d9..4de7a58 100644
      readonly sessionManager: SessionManager;
      readonly settingsManager: SettingsManager;
 diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
-index 0be74a1..6d2734c 100644
+index 0be74a1b..428f73b7 100644
 --- a/dist/core/agent-session.js
 +++ b/dist/core/agent-session.js
+@@ -44,7 +44,7 @@ import { buildSystemPrompt, buildSystemPromptSections, diffSystemPromptSections,
+ import { createLocalBashOperations } from "./tools/bash.js";
+ import { createAllToolDefinitions } from "./tools/index.js";
+ import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.js";
+-import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.js";
++import { combineUsage } from "./usage-totals.js";
+ import { findLatestResponse, getBranchSelection, getVirtualModelState, isVirtualModel, VIRTUAL_MODEL_STATE_ENTRY, } from "./virtual-models.js";
+ /**
+  * Stream functions that resolve auth through a given ModelRuntime themselves, such as the one
+@@ -335,7 +335,7 @@ export class AgentSession {
+     }
+     /** Record the live model and thinking level on the current branch, so a resume restores them. */
+     _recordSelection() {
+-        const branch = this.sessionManager.getBranch();
++        const branch = this.sessionManager.getBranchView("projection");
+         this._recordModelSelection(branch);
+         this._recordThinkingLevel(branch);
+     }
+@@ -490,7 +490,7 @@ export class AgentSession {
+     _exceedsCompactionThreshold(model, projection) {
+         if (model.contextWindow <= 0)
+             return false;
+-        return shouldCompact(estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens, model.contextWindow, this.settingsManager.getCompactionSettings(this.model));
++        return shouldCompact(estimateProjectedContextTokens(projection, this.sessionManager.getBranchView("projection")).tokens, model.contextWindow, this.settingsManager.getCompactionSettings(this.model));
+     }
+     async _compactBeforeNextAssistantResponse(context) {
+         const projection = this.sessionManager.buildSessionProjection();
+@@ -533,7 +533,7 @@ export class AgentSession {
+             // start a turn; extension messages can follow them, e.g. from before_agent_start.
+             const lastResponse = context.messages.findLastIndex((message) => message.role === "assistant");
+             const userTurn = context.messages.slice(lastResponse + 1).some((message) => message.role === "user");
+-            const state = getVirtualModelState(this.sessionManager.getBranch(), model.provider, model.id);
++            const state = getVirtualModelState(this.sessionManager.getBranchView("router"), model.provider, model.id);
+             const route = await this._modelRuntime.resolveModel(model, convertToLlm(context.messages), {
+                 reason: failed ? "retry" : userTurn ? "user" : "continuation",
+                 thinkingLevel,
+@@ -685,7 +685,7 @@ export class AgentSession {
+         return [...this.agent.peekQueuedMessages(), ...this._pendingCustomMessages];
+     }
+     _buildBoundaryContext(drafts, boundary) {
+-        const projection = this._createBoundaryPreviewManager(drafts).buildSessionProjection();
++        const projection = drafts.length ? this._createBoundaryPreviewManager(drafts).buildSessionProjection() : this.sessionManager.buildSessionProjection();
+         const pendingMessages = this._getPendingBoundaryMessages();
+         const llmMessages = convertToLlm(projection.messages);
+         const finalRole = llmMessages[llmMessages.length - 1]?.role;
+@@ -891,7 +891,7 @@ export class AgentSession {
+         const mapped = this._entryIdsByMessage.get(message);
+         if (mapped)
+             return mapped;
+-        for (const entry of [...this.sessionManager.getBranch()].reverse()) {
++        for (const entry of this.sessionManager.getBranchView("projection").reverse()) {
+             if (entry.type === "message" && entry.message === message)
+                 return entry.id;
+         }
+@@ -1477,7 +1477,7 @@ export class AgentSession {
+         // All system messages on the branch, including those before a compaction. Compaction snapshots
+         // are derived from these, so replaying them gives the current loadout.
+         const systemMessages = this.sessionManager
+-            .getBranch()
++            .getBranchView("tools")
+             .flatMap((entry) => (entry.type === "message" && entry.message.role === "system" ? [entry.message] : []));
+         // No recorded loadout: keep the current tools.
+         if (systemMessages.length === 0)
 @@ -2344,6 +2344,25 @@ export class AgentSession {
          const request = await this._getSummarizationRequestAuth(model, signal);
          return compact(preparation, request.model, request.apiKey, request.headers, customInstructions, signal, request.thinkingLevel, this.agent.streamFunction, request.env, this.settingsManager.getRetrySettings(), this._summarizationRetryCallbacks({ source: "compaction", reason }), undefined);
@@ -24,15 +87,15 @@ index 0be74a1..6d2734c 100644
 +        signal?.throwIfAborted();
 +        if (!this.settingsManager.getCompactionSettings(model).enabled)
 +            throw new Error("Input budget exceeded; auto-compaction disabled");
-+        const previousCompaction = getLatestCompactionEntry(this.sessionManager.getBranch())?.id;
++        const previousCompaction = getLatestCompactionEntry(this.sessionManager.getBranchView("projection"))?.id;
 +        const onAbort = () => this._autoCompactionAbortController?.abort();
 +        signal?.addEventListener("abort", onAbort, { once: true });
 +        try {
 +            const settings = this.settingsManager.getCompactionSettings(model);
-+            const wholeContext = summarizeAll || !prepareCompaction(this.sessionManager.getBranch(), settings);
++            const wholeContext = summarizeAll || !prepareCompaction(this.sessionManager.getBranchView("projection"), settings, false, this.sessionManager.buildSessionProjection());
 +            await this._runAutoCompaction("threshold", false, model, wholeContext);
 +            signal?.throwIfAborted();
-+            if (getLatestCompactionEntry(this.sessionManager.getBranch())?.id === previousCompaction)
++            if (getLatestCompactionEntry(this.sessionManager.getBranchView("projection"))?.id === previousCompaction)
 +                throw new Error("Input budget exceeded; compaction did not complete");
 +        } finally {
 +            signal?.removeEventListener("abort", onAbort);
@@ -41,26 +104,69 @@ index 0be74a1..6d2734c 100644
      _clearManualCompactionState() {
          this._compactionAbortController = undefined;
          this._resolveIdleWaitIfIdle();
-@@ -2376,7 +2395,9 @@ export class AgentSession {
+@@ -2375,8 +2394,11 @@ export class AgentSession {
+                 throw new Error(formatNoModelSelectedMessage());
              }
              const settings = this.settingsManager.getCompactionSettings(model);
-             const pathEntries = this.sessionManager.getBranch();
+-            const pathEntries = this.sessionManager.getBranch();
 -            const preparation = prepareCompaction(pathEntries, settings);
-+            const preparation = prepareCompaction(pathEntries, settings)
++            const pathEntries = this.sessionManager.getBranchView("projection");
++            const projection = this.sessionManager.buildSessionProjection();
++            const preparation = prepareCompaction(pathEntries, settings, false, projection)
 +                ?? (pathEntries[pathEntries.length - 1]?.type !== "compaction"
-+                    ? prepareCompaction(pathEntries, settings, true) : undefined);
++                    ? prepareCompaction(pathEntries, settings, true, projection) : undefined);
              if (!preparation) {
                  // Check why we can't compact
                  const lastEntry = pathEntries[pathEntries.length - 1];
-@@ -2430,6 +2451,7 @@ export class AgentSession {
+@@ -2387,10 +2409,12 @@ export class AgentSession {
+             }
+             let extensionCompaction;
+             if (this._extensionRunner.hasHandlers("session_before_compact")) {
++                const manager = this.sessionManager;
++                let fullBranch;
+                 const result = (await this._extensionRunner.emit({
+                     type: "session_before_compact",
+                     preparation,
+-                    branchEntries: pathEntries,
++                    get branchEntries() { return fullBranch ??= manager.getBranch(); },
+                     customInstructions,
+                     reason: "manual",
+                     willRetry: false,
+@@ -2430,12 +2454,12 @@ export class AgentSession {
              if (this._compactionAbortController.signal.aborted) {
                  throw new Error("Compaction cancelled");
              }
+-            this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
+-            const newEntries = this.sessionManager.getEntries();
 +            if (typeof summary !== "string" || !summary.trim()) throw new Error("Empty compaction summary; original context retained");
-             this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
-             const newEntries = this.sessionManager.getEntries();
++            const compactionId = this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
              this._refreshFinalizedContext();
-@@ -2654,8 +2676,7 @@ export class AgentSession {
+             const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
+             // Get the saved compaction entry for the extension event
+-            const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.summary === summary);
++            const savedCompactionEntry = this.sessionManager.getEntry(compactionId);
+             if (this._extensionRunner && savedCompactionEntry) {
+                 await this._extensionRunner.emit({
+                     type: "session_compact",
+@@ -2542,7 +2566,7 @@ export class AgentSession {
+         // Skip compaction checks if this assistant message is older than the latest
+         // compaction boundary. This prevents a stale pre-compaction usage/error
+         // from retriggering compaction on the first prompt after compaction.
+-        const compactionEntry = getLatestCompactionEntry(this.sessionManager.getBranch());
++        const compactionEntry = getLatestCompactionEntry(this.sessionManager.getBranchView("projection"));
+         const assistantIsFromBeforeCompaction = compactionEntry !== null && assistantMessage.timestamp <= new Date(compactionEntry.timestamp).getTime();
+         if (assistantIsFromBeforeCompaction) {
+             return false;
+@@ -2555,7 +2579,7 @@ export class AgentSession {
+         const assistantIsProjected = assistantEntryId === undefined ||
+             currentProjection.entries.some((entry) => entry.sourceEntry.id === assistantEntryId &&
+                 entry.messages.some((message) => message.role === "assistant"));
+-        const branch = this.sessionManager.getBranch();
++        const branch = this.sessionManager.getBranchView("projection");
+         const assistantIndex = assistantEntryId ? branch.findIndex((entry) => entry.id === assistantEntryId) : -1;
+         const entriesAfterAssistant = assistantIndex >= 0 ? branch.slice(assistantIndex + 1) : [];
+         const hasPostAssistantContextEdit = entriesAfterAssistant.some((entry) => entry.type === "context_edit");
+@@ -2654,8 +2678,7 @@ export class AgentSession {
       * @param willRetry Whether to continue the interrupted turn after overflow compaction
       * @returns Whether the post-run loop should call `agent.continue()`
       */
@@ -70,25 +176,137 @@ index 0be74a1..6d2734c 100644
          const settings = this.settingsManager.getCompactionSettings(model);
          let abortController;
          let started = false;
-@@ -2666,7 +2687,7 @@ export class AgentSession {
+@@ -2665,8 +2688,8 @@ export class AgentSession {
+             if (!model) {
                  return false;
              }
-             const pathEntries = this.sessionManager.getBranch();
+-            const pathEntries = this.sessionManager.getBranch();
 -            const preparation = prepareCompaction(pathEntries, settings);
-+            const preparation = prepareCompaction(pathEntries, settings, summarizeAll);
++            const pathEntries = this.sessionManager.getBranchView("projection");
++            const preparation = prepareCompaction(pathEntries, settings, summarizeAll, this.sessionManager.buildSessionProjection());
              if (!preparation) {
                  return false;
              }
-@@ -2719,6 +2740,7 @@ export class AgentSession {
+@@ -2677,10 +2700,12 @@ export class AgentSession {
+             abortController.signal.throwIfAborted();
+             let extensionCompaction;
+             if (this._extensionRunner.hasHandlers("session_before_compact")) {
++                const manager = this.sessionManager;
++                let fullBranch;
+                 const extensionResult = (await this._extensionRunner.emit({
+                     type: "session_before_compact",
+                     preparation,
+-                    branchEntries: pathEntries,
++                    get branchEntries() { return fullBranch ??= manager.getBranch(); },
+                     customInstructions: undefined,
+                     reason,
+                     willRetry,
+@@ -2719,12 +2744,12 @@ export class AgentSession {
                  details = compactResult.details;
              }
              abortController.signal.throwIfAborted();
+-            this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
+-            const newEntries = this.sessionManager.getEntries();
 +            if (typeof summary !== "string" || !summary.trim()) throw new Error("Empty compaction summary; original context retained");
-             this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
-             const newEntries = this.sessionManager.getEntries();
++            const compactionId = this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
              this._refreshFinalizedContext();
+             const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
+             // Get the saved compaction entry for the extension event
+-            const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.summary === summary);
++            const savedCompactionEntry = this.sessionManager.getEntry(compactionId);
+             if (this._extensionRunner && savedCompactionEntry) {
+                 await this._extensionRunner.emit({
+                     type: "session_compact",
+@@ -3579,49 +3604,11 @@ export class AgentSession {
+      * actually billed across the session.
+      */
+     getSessionStats() {
+-        let userMessages = 0;
+-        let assistantMessages = 0;
+-        let toolResults = 0;
+-        let totalMessages = 0;
+-        let toolCalls = 0;
+-        const usageTotals = createUsageTotals();
+-        for (const entry of this.sessionManager.getEntries()) {
+-            if (entry.type === "usage") {
+-                addUsageToTotals(usageTotals, entry.usage);
+-            }
+-            else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
+-                addUsageToTotals(usageTotals, entry.usage);
+-            }
+-            if (entry.type !== "message")
+-                continue;
+-            totalMessages++;
+-            const message = entry.message;
+-            if (message.role === "user") {
+-                userMessages++;
+-            }
+-            else if (message.role === "toolResult") {
+-                toolResults++;
+-                if (message.usage) {
+-                    addUsageToTotals(usageTotals, message.usage);
+-                }
+-            }
+-            else if (message.role === "assistant") {
+-                assistantMessages++;
+-                const assistantMsg = message;
+-                if (Array.isArray(assistantMsg.content)) {
+-                    toolCalls += assistantMsg.content.filter((c) => c.type === "toolCall").length;
+-                }
+-                addUsageToTotals(usageTotals, assistantMsg.usage);
+-            }
+-        }
++        const { usage: usageTotals, ...counts } = this.sessionManager.entryStatistics();
+         return {
+             sessionFile: this.sessionFile,
+             sessionId: this.sessionId,
+-            userMessages,
+-            assistantMessages,
+-            toolCalls,
+-            toolResults,
+-            totalMessages,
++            ...counts,
+             tokens: {
+                 input: usageTotals.input,
+                 output: usageTotals.output,
+@@ -3644,7 +3631,7 @@ export class AgentSession {
+         // We can only trust usage from an assistant that responded after the latest compaction.
+         // If no such assistant exists, context token count is unknown until the next LLM response.
+         const projection = this.sessionManager.buildSessionProjection();
+-        const branch = this.sessionManager.getBranch();
++        const branch = this.sessionManager.getBranchView("projection");
+         const latestCompaction = getLatestCompactionEntry(branch);
+         if (latestCompaction) {
+             const projectedAssistants = new Set(projection.entries.flatMap((entry) => entry.messages.some((message) => message.role === "assistant" &&
+@@ -3770,4 +3757,4 @@ export class AgentSession {
+         return this._extensionRunner;
+     }
+ }
+-//# sourceMappingURL=agent-session.js.map
+\ No newline at end of file
++//# sourceMappingURL=agent-session.js.map
+diff --git a/dist/core/cache-warmer.js b/dist/core/cache-warmer.js
+index 9312abf8..2582907f 100644
+--- a/dist/core/cache-warmer.js
++++ b/dist/core/cache-warmer.js
+@@ -219,7 +219,7 @@ export class CacheWarmer {
+         return undefined;
+     }
+     evaluate(run) {
+-        return evaluateCacheWarming(run.model, lastPromptTokens(this.sessionManager.getBranch()), run.phase);
++        return evaluateCacheWarming(run.model, lastPromptTokens(this.sessionManager.getBranchView("projection")), run.phase);
+     }
+ }
+ function formatDollars(value) {
+@@ -275,4 +275,4 @@ export function formatCacheWarmingUsage(totalCost, note) {
+     const cost = totalCost.toFixed(6).replace(/(\.\d{3}\d*?)0+$/, "$1");
+     return `Cache warmed${noteText}: $${cost}`;
+ }
+-//# sourceMappingURL=cache-warmer.js.map
+\ No newline at end of file
++//# sourceMappingURL=cache-warmer.js.map
 diff --git a/dist/core/compaction/compaction.d.ts b/dist/core/compaction/compaction.d.ts
-index 4c2a270..aea2fed 100644
+index 4c2a2703..cfc599d5 100644
 --- a/dist/core/compaction/compaction.d.ts
 +++ b/dist/core/compaction/compaction.d.ts
 @@ -17,7 +17,7 @@ export interface CompactionDetails {
@@ -116,12 +334,19 @@ index 4c2a270..aea2fed 100644
      settings: CompactionSettings;
  }
 -export declare function prepareCompaction(pathEntries: SessionEntry[], settings: CompactionSettings): CompactionPreparation | undefined;
-+export declare function prepareCompaction(pathEntries: SessionEntry[], settings: CompactionSettings, summarizeAll?: boolean): CompactionPreparation | undefined;
++export declare function prepareCompaction(pathEntries: SessionEntry[], settings: CompactionSettings, summarizeAll?: boolean, projected?: SessionProjection): CompactionPreparation | undefined;
  /**
   * Generate summaries for compaction using prepared data.
   * Returns CompactionResult - SessionManager adds uuid/parentUuid when saving.
+@@ -142,4 +143,4 @@ export declare function prepareCompaction(pathEntries: SessionEntry[], settings:
+  * @param sessionId - Optional routing session ID forwarded without enabling prompt caching
+  */
+ export declare function compact(preparation: CompactionPreparation, model: Model<any>, apiKey: string | undefined, headers?: Record<string, string>, customInstructions?: string, signal?: AbortSignal, thinkingLevel?: ThinkingLevel, streamFn?: StreamFn, env?: Record<string, string>, retry?: RetryPolicy, callbacks?: RetryCallbacks, sessionId?: string): Promise<CompactionResult>;
+-//# sourceMappingURL=compaction.d.ts.map
+\ No newline at end of file
++//# sourceMappingURL=compaction.d.ts.map
 diff --git a/dist/core/compaction/compaction.js b/dist/core/compaction/compaction.js
-index 495f1ad..8439880 100644
+index 495f1adb..eaf42eee 100644
 --- a/dist/core/compaction/compaction.js
 +++ b/dist/core/compaction/compaction.js
 @@ -455,6 +455,8 @@ ${UPDATE_SUMMARIZATION_INSTRUCTIONS}`;
@@ -245,17 +470,21 @@ index 495f1ad..8439880 100644
  function isProjectedTurnStart(entry) {
      if (entry.sourceEntry.type === "compaction")
          return false;
-@@ -609,8 +659,8 @@ function findProjectedCutPoint(entries, startIndex, endIndex, keepRecentTokens)
+@@ -609,11 +659,11 @@ function findProjectedCutPoint(entries, startIndex, endIndex, keepRecentTokens)
          isSplitTurn: !startsTurn && turnStartIndex !== -1,
      };
  }
 -export function prepareCompaction(pathEntries, settings) {
 -    if (pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
-+export function prepareCompaction(pathEntries, settings, summarizeAll = false) {
++export function prepareCompaction(pathEntries, settings, summarizeAll = false, projected) {
 +    if (!summarizeAll && pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
          return undefined;
      }
-     const projection = buildSessionProjection(pathEntries);
+-    const projection = buildSessionProjection(pathEntries);
++    const projection = projected ?? buildSessionProjection(pathEntries);
+     const projectedEntries = projection.entries;
+     const sourceEntries = projectedEntries.map((entry) => entry.sourceEntry);
+     // The newest compaction is projected first. Older compaction entries can still
 @@ -628,11 +678,13 @@ export function prepareCompaction(pathEntries, settings) {
      }
      const boundaryEnd = projectedEntries.length;
@@ -314,9 +543,11 @@ index 495f1ad..8439880 100644
 +    return summarizeNormally(conversationText, instructions, undefined, model,
 +        createSummarizationOptions(model, apiKey, headers, env, signal, thinkingLevel, sessionId), streamFn, retry, callbacks);
  }
- //# sourceMappingURL=compaction.js.map
+-//# sourceMappingURL=compaction.js.map
+\ No newline at end of file
++//# sourceMappingURL=compaction.js.map
 diff --git a/dist/core/compaction/utils.js b/dist/core/compaction/utils.js
-index 94da190..1b98e3f 100644
+index 94da1909..1b98e3f8 100644
 --- a/dist/core/compaction/utils.js
 +++ b/dist/core/compaction/utils.js
 @@ -117,7 +117,8 @@ export function serializeConversation(messages) {
@@ -329,11 +560,109 @@ index 94da190..1b98e3f 100644
                      const argsStr = Object.entries(args)
                          .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
                          .join(", ");
+diff --git a/dist/core/sdk.js b/dist/core/sdk.js
+index 0d86c876..0e9751c8 100644
+--- a/dist/core/sdk.js
++++ b/dist/core/sdk.js
+@@ -83,12 +83,13 @@ export async function createAgentSession(options = {}) {
+     // Check if session has existing data to restore
+     const existingSession = sessionManager.buildSessionContext();
+     const hasExistingSession = existingSession.messages.length > 0;
+-    const hasThinkingEntry = sessionManager.getBranch().some((entry) => entry.type === "thinking_level_change");
++    const branch = sessionManager.getBranchView("projection");
++    const hasThinkingEntry = branch.some((entry) => entry.type === "thinking_level_change");
+     let model = options.model;
+     let modelFallbackMessage;
+     // Assistant messages name the physical model that answered, so a virtual selection is only in
+     // model_change entries.
+-    const sessionModel = getBranchSelection(sessionManager.getBranch(), (provider, modelId) => modelRuntime.getModel(provider, modelId));
++    const sessionModel = getBranchSelection(branch, (provider, modelId) => modelRuntime.getModel(provider, modelId));
+     // If session has data, try to restore model from it
+     if (!model && hasExistingSession && sessionModel) {
+         const restoredModel = modelRuntime.getModel(sessionModel.provider, sessionModel.modelId);
+@@ -326,4 +327,4 @@ export async function createAgentSession(options = {}) {
+         modelFallbackMessage,
+     };
+ }
+-//# sourceMappingURL=sdk.js.map
+\ No newline at end of file
++//# sourceMappingURL=sdk.js.map
+diff --git a/dist/core/session-manager.d.ts b/dist/core/session-manager.d.ts
+index 36dd4d1f..49daaa8f 100644
+--- a/dist/core/session-manager.d.ts
++++ b/dist/core/session-manager.d.ts
+@@ -175,7 +175,7 @@ export interface SessionInfo {
+     firstMessage: string;
+     allMessagesText: string;
+ }
+-export type ReadonlySessionManager = Pick<SessionManager, "getCwd" | "getSessionDir" | "getSessionId" | "getSessionFile" | "getLeafId" | "getLeafEntry" | "getEntry" | "getLabel" | "getBranch" | "buildContextEntries" | "buildSessionProjection" | "getHeader" | "getEntries" | "getTree" | "getSessionName">;
++export type ReadonlySessionManager = Pick<SessionManager, "getCwd" | "getSessionDir" | "getSessionId" | "getSessionFile" | "getLeafId" | "getLeafEntry" | "getEntry" | "getLabel" | "getBranch" | "getBranchView" | "buildContextEntries" | "buildSessionProjection" | "getHeader" | "getEntries" | "getTree" | "getSessionName">;
+ export declare function assertValidSessionId(id: string): void;
+ /** Exported for testing */
+ export declare function migrateSessionEntries(entries: FileEntry[]): void;
+@@ -393,6 +393,42 @@ export declare class SessionManager {
+      * @param cwdOverride Optional cwd override instead of the session header cwd.
+      */
+     static open(path: string, sessionDir?: string, cwdOverride?: string): SessionManager;
++    /** Open the supplied current-format snapshot using native persistence. */
++    static openPreloaded(path: string, sessionDir: string, entries: FileEntry[]): SessionManager;
++    /** Pinory internal integration: immutable saved history plus Pi's native writable tail. */
++    static openArchived(path: string, sessionDir: string, archive: {
++        header: SessionHeader;
++        leafId: string | null;
++        labels: ReadonlyMap<string, { label: string; timestamp: string }>;
++        name: string | undefined;
++        size: number;
++        has(id: string): boolean;
++        get(id: string): SessionEntry | undefined;
++        contains(leaf: string, id: string): boolean;
++        branch(leaf: string, purpose?: "tools" | "router" | "collaboration"): SessionEntry[];
++        projectionBranch(leaf: string | null, tail: SessionEntry[]): SessionEntry[];
++        values(): IterableIterator<SessionEntry>;
++        stats: ReturnType<typeof SessionManager.accumulateEntryStatistics>;
++    }): SessionManager;
++    hasArchivedHistory(): boolean;
++    isOnBranch(id: string): boolean;
++    getBranchView(purpose: "projection" | "tools" | "router" | "collaboration"): SessionEntry[];
++    entriesInOrder(): IterableIterator<SessionEntry>;
++    liveEntries(): IterableIterator<SessionEntry>;
++    entryStatistics(): ReturnType<typeof SessionManager.accumulateEntryStatistics>;
++    static accumulateEntryStatistics(rows: Iterable<{ entry: SessionEntry; toolCalls?: number }>, initial?: {
++        userMessages: number; assistantMessages: number; toolResults: number; totalMessages: number; toolCalls: number;
++        usage: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
++    }, countDeferred?: (message: AssistantMessage) => number | undefined): {
++        userMessages: number; assistantMessages: number; toolResults: number; totalMessages: number; toolCalls: number;
++        usage: { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number };
++    };
++    /** Initial writes report their records and then a commit marker without a line. */
++    observePersistence?: () => ((bytes?: Buffer, entry?: FileEntry) => void) | undefined;
++    /** Read a tool-call count without hydrating an immutable history payload. */
++    countDeferredAssistantToolCalls?: (message: AssistantMessage) => number | undefined;
++    /** Identify history read by the projection in addition to its visible entries. */
++    observeProjectionRead?: (entry: SessionEntry) => void;
+     /**
+      * Continue the most recent session, or create new if none.
+      * @param cwd Working directory
+@@ -430,4 +466,4 @@ export declare class SessionManager {
+     static listAll(onProgress?: SessionListProgress, signal?: AbortSignal): Promise<SessionInfo[]>;
+     static listAll(sessionDir?: string, onProgress?: SessionListProgress, signal?: AbortSignal): Promise<SessionInfo[]>;
+ }
+-//# sourceMappingURL=session-manager.d.ts.map
+\ No newline at end of file
++//# sourceMappingURL=session-manager.d.ts.map
 diff --git a/dist/core/session-manager.js b/dist/core/session-manager.js
-index af9485d..b43e227 100644
+index af9485d5..2b36d69e 100644
 --- a/dist/core/session-manager.js
 +++ b/dist/core/session-manager.js
-@@ -199,7 +199,9 @@ export function sessionEntryToContextMessages(entry) {
+@@ -8,6 +8,7 @@ import { StringDecoder } from "string_decoder";
+ import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.js";
+ import { normalizePath, pathsEqual, resolvePath } from "../utils/paths.js";
+ import { createBranchSummaryMessage, createCompactionSummaryMessage, createCustomMessage, } from "./messages.js";
++import { addUsageToTotals, createUsageTotals } from "./usage-totals.js";
+ export const CURRENT_SESSION_VERSION = 3;
+ function createSessionId() {
+     return uuidv7();
+@@ -199,7 +200,9 @@ export function sessionEntryToContextMessages(entry) {
   * compaction entry. Older summarized entries are omitted.
   */
  export function buildContextEntries(entries, leafId, byId) {
@@ -344,7 +673,20 @@ index af9485d..b43e227 100644
      let compaction = null;
      for (const entry of path) {
          if (entry.type === "compaction") {
-@@ -255,13 +257,48 @@ export function projectContextEntry(entry, edit) {
+@@ -235,10 +238,11 @@ export function buildContextEntries(entries, leafId, byId) {
+  * Handles compaction and branch summaries along the path.
+  */
+ /** Project one entry into model-visible messages, applying its latest context edit if any. */
+-export function projectContextEntry(entry, edit) {
++export function projectContextEntry(entry, edit, onRead) {
+     const messages = sessionEntryToContextMessages(entry);
+     if (!edit)
+         return messages;
++    onRead?.(edit);
+     const replacement = edit.replacement;
+     if (replacement === null)
+         return [];
+@@ -255,13 +259,52 @@ export function projectContextEntry(entry, edit) {
          return { ...message, content };
      });
  }
@@ -352,7 +694,7 @@ index af9485d..b43e227 100644
 + * Use the selected branch and its edits, never the generated summary or another branch.
 + * The result occupies one fixed position, even after the turn subsequently finishes.
 + */
-+function openTurnRequest(path, checkpoint, edits) {
++function openTurnRequest(path, checkpoint, edits, onRead) {
 +    let beforeCut = checkpoint.firstKeptEntryId === checkpoint.id;
 +    const inputs = [];
 +    for (let i = path.indexOf(checkpoint) - 1; i >= 0; i--) {
@@ -360,10 +702,12 @@ index af9485d..b43e227 100644
 +        if (entry.type === "branch_summary") break;
 +        if (entry.type === "message") {
 +            const edit = edits.get(entry.id);
++            if (edit) onRead?.(edit);
 +            if (edit?.replacement !== null) {
 +                const message = entry.message;
 +                if (message.role === "assistant" && (message.stopReason === "stop" || message.stopReason === "aborted")) break;
 +                if (beforeCut && message.role === "user") {
++                    if (!edit) onRead?.(entry);
 +                    const content = edit ? edit.replacement.content : message.content;
 +                    const text = typeof content === "string" ? content : Array.isArray(content)
 +                        ? content.filter(block => block?.type === "text" && typeof block.text === "string").map(block => block.text).join("\n") : "";
@@ -384,8 +728,12 @@ index af9485d..b43e227 100644
 +        false, undefined, checkpoint.timestamp);
 +}
  /** Build provenance-preserving, compaction-aware model context. */
- export function buildSessionProjection(entries, leafId, byId) {
-     const path = buildSessionPath(entries, leafId, byId);
+-export function buildSessionProjection(entries, leafId, byId) {
+-    const path = buildSessionPath(entries, leafId, byId);
++export function buildSessionProjection(entries, leafId, byId, onRead) {
++    return projectSessionPath(buildSessionPath(entries, leafId, byId), onRead);
++}
++function projectSessionPath(path, onRead) {
      const { thinkingLevel, model } = getSessionContextSettings(path);
 -    const contextEntries = buildContextEntries(entries, leafId, byId);
 +    const contextEntries = contextEntriesOnPath(path);
@@ -395,20 +743,408 @@ index af9485d..b43e227 100644
          if (entry.type === "context_edit")
              edits.set(entry.targetId, entry);
      }
-@@ -274,6 +311,11 @@ export function buildSessionProjection(entries, leafId, byId) {
+@@ -272,8 +315,13 @@ export function buildSessionProjection(entries, leafId, byId) {
+         // at index zero contributes a checkpoint and summary.
+         messages: sourceEntry.type === "compaction" && index > 0
              ? []
-             : projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
+-            : projectContextEntry(sourceEntry, edits.get(sourceEntry.id)),
++            : projectContextEntry(sourceEntry, edits.get(sourceEntry.id), onRead),
      }));
 +    const checkpoint = projectedEntries[0];
 +    if (checkpoint?.sourceEntry.type === "compaction") {
-+        const request = openTurnRequest(path, checkpoint.sourceEntry, edits);
++        const request = openTurnRequest(path, checkpoint.sourceEntry, edits, onRead);
 +        if (request) checkpoint.messages.push(request);
 +    }
      return {
          entries: projectedEntries,
          messages: projectedEntries.flatMap((entry) => entry.messages),
+@@ -653,6 +701,7 @@ export class SessionManager {
+     flushed = false;
+     fileEntries = [];
+     byId = new Map();
++    archive;
+     labelsById = new Map();
+     labelTimestampsById = new Map();
+     leafId = null;
+@@ -685,6 +734,7 @@ export class SessionManager {
+         this._setSessionFile(sessionFile);
+     }
+     _setSessionFile(sessionFile, preloadedFileEntries) {
++        this.archive = undefined;
+         this.sessionFile = resolvePath(sessionFile);
+         if (existsSync(this.sessionFile)) {
+             const entries = preloadedFileEntries ?? loadEntriesFromFile(this.sessionFile);
+@@ -711,6 +761,7 @@ export class SessionManager {
+         }
+     }
+     newSession(options) {
++        this.archive = undefined;
+         if (options?.id !== undefined) {
+             assertValidSessionId(options.id);
+         }
+@@ -752,6 +803,7 @@ export class SessionManager {
+         this._buildIndex();
+     }
+     _buildIndex() {
++        this.archive = undefined;
+         this.byId.clear();
+         this.labelsById.clear();
+         this.labelTimestampsById.clear();
+@@ -826,22 +878,39 @@ export class SessionManager {
+         if (!this.flushed) {
+             if (!this._hasConversation())
+                 return;
++            const observer = this._persistenceObserver();
+             mkdirSync(dirname(this.sessionFile), { recursive: true });
+             const fd = openSync(this.sessionFile, "wx");
+             try {
+                 for (const e of this.fileEntries) {
+-                    writeFileSync(fd, `${JSON.stringify(e)}\n`);
++                    const line = `${JSON.stringify(e)}\n`;
++                    const bytes = observer ? Buffer.from(line) : undefined;
++                    writeFileSync(fd, bytes ?? line);
++                    this._notifyPersisted(observer, bytes, e);
+                 }
+             }
+             finally {
+                 closeSync(fd);
+             }
+             this.flushed = true;
++            this._notifyPersisted(observer);
+         }
+         else {
+-            appendFileSync(this.sessionFile, `${JSON.stringify(entry)}\n`);
++            const observer = this._persistenceObserver();
++            const line = `${JSON.stringify(entry)}\n`;
++            const bytes = observer ? Buffer.from(line) : undefined;
++            appendFileSync(this.sessionFile, bytes ?? line);
++            this._notifyPersisted(observer, bytes, entry);
+         }
+     }
++    _persistenceObserver() {
++        try { return this.observePersistence?.(); }
++        catch { return undefined; }
++    }
++    _notifyPersisted(observer, bytes, entry) {
++        try { observer?.(bytes, entry); }
++        catch { /* Observers cannot roll back successful writes. */ }
++    }
+     _appendEntry(entry) {
+         const previousLeafId = this.leafId;
+         this.fileEntries.push(entry);
+@@ -868,7 +937,7 @@ export class SessionManager {
+     appendMessage(message) {
+         const entry = {
+             type: "message",
+-            id: generateId(this.byId),
++            id: this._newEntryId(),
+             parentId: this.leafId,
+             timestamp: new Date().toISOString(),
+             message,
+@@ -880,7 +949,7 @@ export class SessionManager {
+     appendThinkingLevelChange(thinkingLevel) {
+         const entry = {
+             type: "thinking_level_change",
+-            id: generateId(this.byId),
++            id: this._newEntryId(),
+             parentId: this.leafId,
+             timestamp: new Date().toISOString(),
+             thinkingLevel,
+@@ -892,7 +961,7 @@ export class SessionManager {
+     appendModelChange(provider, modelId) {
+         const entry = {
+             type: "model_change",
+-            id: generateId(this.byId),
++            id: this._newEntryId(),
+             parentId: this.leafId,
+             timestamp: new Date().toISOString(),
+             provider,
+@@ -905,7 +974,7 @@ export class SessionManager {
+     appendUsage(kind, provider, model, usage, note) {
+         const entry = {
+             type: "usage",
+-            id: generateId(this.byId),
++            id: this._newEntryId(),
+             parentId: this.leafId,
+             timestamp: new Date().toISOString(),
+             kind,
+@@ -921,7 +990,7 @@ export class SessionManager {
+     appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromHook, usage) {
+         const timestamp = new Date().toISOString();
+         const systemMessage = getCurrentSystemMessage(this.buildSessionProjection().messages);
+-        const id = generateId(this.byId);
++        const id = this._newEntryId();
+         const entry = {
+             type: "compaction",
+             id,
+@@ -944,7 +1013,7 @@ export class SessionManager {
+             type: "custom",
+             customType,
+             data,
+-            id: generateId(this.byId),
++            id: this._newEntryId(),
+             parentId: this.leafId,
+             timestamp: new Date().toISOString(),
+         };
+@@ -956,7 +1025,7 @@ export class SessionManager {
+         const sanitizedName = name.replace(/[\r\n]+/g, " ").trim();
+         const entry = {
+             type: "session_info",
+-            id: generateId(this.byId),
++            id: this._newEntryId(),
+             parentId: this.leafId,
+             timestamp: new Date().toISOString(),
+             name: sanitizedName,
+@@ -975,7 +1044,7 @@ export class SessionManager {
+                 return entry.name?.trim() || undefined;
+             }
+         }
+-        return undefined;
++        return this.archive?.name;
+     }
+     /**
+      * Append a custom message entry (for extensions) that participates in LLM context.
+@@ -992,7 +1061,7 @@ export class SessionManager {
+             content,
+             display,
+             details,
+-            id: generateId(this.byId),
++            id: this._newEntryId(),
+             parentId: this.leafId,
+             timestamp: new Date().toISOString(),
+         };
+@@ -1007,10 +1076,10 @@ export class SessionManager {
+                 (typeof replacement.content !== "string" && !Array.isArray(replacement.content)))) {
+             throw new Error("Context edit replacement must be null or contain string/array content");
+         }
+-        const target = this.byId.get(targetId);
++        const target = this.getEntry(targetId);
+         if (!target)
+             throw new Error(`Entry ${targetId} not found`);
+-        if (!this.getBranch().some((entry) => entry.id === targetId)) {
++        if (!this.isOnBranch(targetId)) {
+             throw new Error(`Entry ${targetId} is not on the active branch`);
+         }
+         const editable = target.type === "custom_message" ||
+@@ -1028,7 +1097,7 @@ export class SessionManager {
+             : replacement;
+         const entry = {
+             type: "context_edit",
+-            id: generateId(this.byId),
++            id: this._newEntryId(),
+             parentId: this.leafId,
+             timestamp: new Date().toISOString(),
+             targetId,
+@@ -1044,17 +1113,29 @@ export class SessionManager {
+         return this.leafId;
+     }
+     getLeafEntry() {
+-        return this.leafId ? this.byId.get(this.leafId) : undefined;
++        return this.leafId ? this.getEntry(this.leafId) : undefined;
+     }
+     getEntry(id) {
+-        return this.byId.get(id);
++        return this.byId.get(id) ?? this.archive?.get(id);
++    }
++    _hasEntry(id) { return this.byId.has(id) || Boolean(this.archive?.has(id)); }
++    _newEntryId() { return generateId({ has: id => this._hasEntry(id) }); }
++    isOnBranch(targetId) {
++        let id = this.leafId;
++        while (id) {
++            if (id === targetId) return true;
++            const entry = this.byId.get(id);
++            if (!entry) return this.archive?.contains(id, targetId) ?? false;
++            id = entry.parentId;
++        }
++        return false;
+     }
+     /**
+      * Get all direct children of an entry.
+      */
+     getChildren(parentId) {
+         const children = [];
+-        for (const entry of this.byId.values()) {
++        for (const entry of this.entriesInOrder()) {
+             if (entry.parentId === parentId) {
+                 children.push(entry);
+             }
+@@ -1073,12 +1154,12 @@ export class SessionManager {
+      * Pass undefined or empty string to clear the label.
+      */
+     appendLabelChange(targetId, label) {
+-        if (!this.byId.has(targetId)) {
++        if (!this._hasEntry(targetId)) {
+             throw new Error(`Entry ${targetId} not found`);
+         }
+         const entry = {
+             type: "label",
+-            id: generateId(this.byId),
++            id: this._newEntryId(),
+             parentId: this.leafId,
+             timestamp: new Date().toISOString(),
+             targetId,
+@@ -1101,14 +1182,26 @@ export class SessionManager {
+      * Use buildSessionContext() to get the resolved messages for the LLM.
+      */
+     getBranch(fromId) {
++        return this._readBranch(fromId ?? this.leafId);
++    }
++    getBranchView(purpose) {
++        return this._readBranch(this.leafId, purpose);
++    }
++    hasArchivedHistory() { return this.archive !== undefined; }
++    _readBranch(startId, purpose) {
+         const path = [];
+-        const startId = fromId ?? this.leafId;
+-        let current = startId ? this.byId.get(startId) : undefined;
+-        while (current) {
++        let id = startId;
++        while (id) {
++            const current = this.byId.get(id);
++            if (!current) break;
+             path.push(current);
+-            current = current.parentId ? this.byId.get(current.parentId) : undefined;
++            id = current.parentId;
+         }
+         path.reverse();
++        if (this.archive) {
++            if (purpose === "projection") return this.archive.projectionBranch(id, path);
++            if (id) return [...this.archive.branch(id, purpose), ...path];
++        }
+         return path;
+     }
+     /**
+@@ -1116,14 +1209,14 @@ export class SessionManager {
+      * Uses tree traversal from current leaf.
+      */
+     buildContextEntries() {
+-        return buildContextEntries(this.getEntries(), this.leafId, this.byId);
++        return contextEntriesOnPath(this.getBranchView("projection"));
+     }
+     /**
+      * Build the session context (what gets sent to the LLM).
+      * Uses tree traversal from current leaf.
+      */
+     buildSessionProjection() {
+-        return buildSessionProjection(this.getEntries(), this.leafId, this.byId);
++        return projectSessionPath(this.getBranchView("projection"), this.observeProjectionRead);
+     }
+     buildSessionContext() {
+         const { messages, thinkingLevel, model } = this.buildSessionProjection();
+@@ -1138,7 +1231,7 @@ export class SessionManager {
+     }
+     /** Number of session entries (excludes header), without copying them like `getEntries()`. */
+     getEntryCount() {
+-        return this.byId.size;
++        return this.byId.size + (this.archive?.size ?? 0);
+     }
+     /**
+      * Get all session entries (excludes header). Returns a shallow copy.
+@@ -1146,7 +1239,42 @@ export class SessionManager {
+      * change the leaf pointer. Entries cannot be modified or deleted.
+      */
+     getEntries() {
+-        return this.fileEntries.filter((e) => e.type !== "session");
++        return [...this.entriesInOrder()];
++    }
++    *entriesInOrder() {
++        if (this.archive) yield* this.archive.values();
++        yield* this.liveEntries();
++    }
++    *liveEntries() {
++        for (const entry of this.fileEntries) if (entry.type !== "session") yield entry;
++    }
++    entryStatistics() {
++        const stats = this.archive?.stats;
++        const rows = function* (entries) {
++            for (const entry of entries) yield { entry };
++        };
++        return SessionManager.accumulateEntryStatistics(rows(this.liveEntries()), stats && { ...stats, usage: { ...stats.usage } }, this.countDeferredAssistantToolCalls);
++    }
++    static accumulateEntryStatistics(rows, stats = { userMessages: 0, assistantMessages: 0, toolResults: 0, totalMessages: 0,
++        toolCalls: 0, usage: createUsageTotals() }, countDeferred) {
++        for (const { entry, toolCalls } of rows) {
++            if (entry.type === "usage" || ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage))
++                addUsageToTotals(stats.usage, entry.usage);
++            if (entry.type !== "message") continue;
++            stats.totalMessages++;
++            const message = entry.message;
++            if (message.role === "user") stats.userMessages++;
++            else if (message.role === "toolResult") {
++                stats.toolResults++;
++                if (message.usage) addUsageToTotals(stats.usage, message.usage);
++            } else if (message.role === "assistant") {
++                stats.assistantMessages++;
++                const count = toolCalls ?? countDeferred?.(message);
++                stats.toolCalls += count ?? (Array.isArray(message.content) ? message.content.filter(c => c.type === "toolCall").length : 0);
++                addUsageToTotals(stats.usage, message.usage);
++            }
++        }
++        return stats;
+     }
+     /**
+      * Get the session as a tree structure. Returns a shallow defensive copy of all entries.
+@@ -1200,7 +1328,7 @@ export class SessionManager {
+      * are not modified or deleted.
+      */
+     branch(branchFromId) {
+-        if (!this.byId.has(branchFromId)) {
++        if (!this._hasEntry(branchFromId)) {
+             throw new Error(`Entry ${branchFromId} not found`);
+         }
+         this.leafId = branchFromId;
+@@ -1219,14 +1347,14 @@ export class SessionManager {
+      * context from the abandoned conversation path.
+      */
+     branchWithSummary(branchFromId, summary, details, fromHook, usage) {
+-        if (branchFromId !== null && !this.byId.has(branchFromId)) {
++        if (branchFromId !== null && !this._hasEntry(branchFromId)) {
+             throw new Error(`Entry ${branchFromId} not found`);
+         }
+         const fromId = this.leafId ?? "root";
+         this.leafId = branchFromId;
+         const entry = {
+             type: "branch_summary",
+-            id: generateId(this.byId),
++            id: this._newEntryId(),
+             parentId: branchFromId,
+             timestamp: new Date().toISOString(),
+             fromId,
+@@ -1385,6 +1513,25 @@ export class SessionManager {
+         const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
+         return new SessionManager(cwd, sessionDir, resolvedPath, true, undefined, preloadedFileEntries);
+     }
++    /** The caller supplies a verified snapshot in the current session format. */
++    static openPreloaded(path, sessionDir, entries) {
++        const header = entries[0];
++        if (header?.type !== "session" || header.version !== CURRENT_SESSION_VERSION || !existsSync(path)) {
++            throw new Error("Cannot open preloaded Pi session");
++        }
++        const cwd = getSessionHeaderCwd(header) ?? process.cwd();
++        return new SessionManager(cwd, sessionDir, resolvePath(path), true, undefined, entries);
++    }
++    static openArchived(path, sessionDir, archive) {
++        const manager = this.openPreloaded(path, sessionDir, [archive.header]);
++        manager.archive = archive;
++        manager.leafId = archive.leafId;
++        for (const [id, { label, timestamp }] of archive.labels) {
++            manager.labelsById.set(id, label);
++            manager.labelTimestampsById.set(id, timestamp);
++        }
++        return manager;
++    }
+     /**
+      * Continue the most recent session, or create new if none.
+      * @param cwd Working directory
+@@ -1566,4 +1713,4 @@ export class SessionManager {
+         }
+     }
+ }
+-//# sourceMappingURL=session-manager.js.map
+\ No newline at end of file
++//# sourceMappingURL=session-manager.js.map
 diff --git a/dist/core/tools/grep.d.ts b/dist/core/tools/grep.d.ts
-index 5155633..924e96c 100644
+index 51556331..c66a12d7 100644
 --- a/dist/core/tools/grep.d.ts
 +++ b/dist/core/tools/grep.d.ts
 @@ -34,6 +34,8 @@ export interface GrepOperations {
@@ -421,7 +1157,7 @@ index 5155633..924e96c 100644
      operations?: GrepOperations;
  }
 diff --git a/dist/core/tools/grep.js b/dist/core/tools/grep.js
-index 7ef0a0d..88b53b4 100644
+index 7ef0a0d2..bdf4b933 100644
 --- a/dist/core/tools/grep.js
 +++ b/dist/core/tools/grep.js
 @@ -181,6 +181,14 @@ export function createGrepToolDefinition(cwd, options) {
@@ -440,7 +1176,7 @@ index 7ef0a0d..88b53b4 100644
                              if (!limitHit) {
                                  pushLine(filePath, lineNumber, lineText, isMatch);
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 69cd52b..532eb79 100644
+index 69cd52b2..532eb79c 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -1,3 +1,4 @@
@@ -449,7 +1185,7 @@ index 69cd52b..532eb79 100644
  export { CONFIG_DIR_NAME, getAgentDir, getDocsPath, getExamplesPath, getPackageDir, getReadmePath, VERSION, } from "./config.ts";
  export { AgentSession, type AgentSessionConfig, type AgentSessionEvent, type AgentSessionEventListener, type ModelCycleResult, type ParsedSkillBlock, type PromptOptions, parseSkillBlock, type SessionStats, } from "./core/agent-session.ts";
 diff --git a/dist/index.js b/dist/index.js
-index 592c645..cff2863 100644
+index 592c6452..cff28636 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1,3 +1,4 @@
@@ -458,7 +1194,7 @@ index 592c645..cff2863 100644
  export { parseArgs } from "./cli/args.js";
  // Config paths
 diff --git a/package.json b/package.json
-index cb3276f..5911e6b 100644
+index cb3276fd..5911e6b2 100644
 --- a/package.json
 +++ b/package.json
 @@ -16,6 +16,10 @@

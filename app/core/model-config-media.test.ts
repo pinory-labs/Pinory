@@ -15,7 +15,7 @@ after(() => {
   rmSync(testHome, { recursive: true, force: true });
 });
 
-test("current capability configuration reads without mutation and preserves unrelated fields on save", () => {
+test("migration removes only credential fields, then reads without mutation and preserves unrelated fields on save", () => {
   mkdirSync(dirname(modelsFile), { recursive: true });
   const old = JSON.stringify({
     providers: { fixture: { apiKey: "fixture-key", headers: { "x-vendor": "keep" }, vendorField: 42, models: [] } },
@@ -34,13 +34,14 @@ test("current capability configuration reads without mutation and preserves unre
   assert.equal(model.transport?.referenceImageFormat, "url");
   const stored = JSON.parse(readFileSync(modelsFile, "utf8"));
   assert.equal(stored.pinory.capabilityModels.videoGeneration.models[0].vendorField, 9);
-  assert.equal(readFileSync(modelsFile, "utf8"), old);
+  const migrated = readFileSync(modelsFile, "utf8");
+  assert.doesNotMatch(migrated, /fixture-key|x-vendor/);
   readModelsConfig();
-  assert.equal(readFileSync(modelsFile, "utf8"), old);
-  assert.deepEqual(readdirSync(dirname(modelsFile)), ["models.json"]);
+  assert.equal(readFileSync(modelsFile, "utf8"), migrated);
+  assert.deepEqual(readdirSync(dirname(modelsFile)), ["models.json", "pinory"]);
   saveCapabilityModelsConfig({ capabilityModels: first.capabilityModels });
   const saved = JSON.parse(readFileSync(modelsFile, "utf8"));
-  assert.deepEqual(saved.providers, JSON.parse(old).providers);
+  assert.deepEqual(saved.providers, { fixture: { vendorField: 42, models: [] } });
   assert.deepEqual(saved.unrelated, { keep: true });
   assert.equal(saved.pinory.otherSetting, 7);
   assert.equal(saved.pinory.capabilityModels.videoGeneration.groupSetting, true);

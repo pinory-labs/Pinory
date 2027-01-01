@@ -2,7 +2,7 @@
 
 **English** · [简体中文](extension-background.zh-CN.md)
 
-Enabling an extension and enabling its background operation are separate choices. Keep the ordinary foreground functionality usable when background execution is off. A page being visible, a heartbeat or an open MCP connection is not evidence of active business work.
+**Enable** allows the current project to use the extension. **Auto-run** allows its declared `projectServices` to start for schedules or listeners without opening a page. Keep ordinary foreground functionality usable when Auto-run is off. A visible page, a heartbeat or an open MCP connection is not evidence of active business work.
 
 ```json
 {"enabled":true,"backgroundEnabled":true}

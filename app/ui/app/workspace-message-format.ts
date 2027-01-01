@@ -3,7 +3,7 @@ import type { ExecutionMode } from "../../shared/execution-mode.ts";
 import { cacheStatus } from "../../shared/cache-usage.ts";
 import { thinkingLevels } from "./constants.ts";
 import { normalizeRuntimeMessageRole, shouldParseMessageTextMedia } from "./message-flow.ts";
-import { isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkdownMediaUrl, splitMarkdownMediaBlocks } from "./markdown-media.ts";
+import { imageMimeTypesByExtension, isImageMediaPath, isVideoMediaPath, mediaBlockDedupeKey, normalizeMarkdownMediaUrl, splitMarkdownMediaBlocks } from "./markdown-media.ts";
 import { stripPromptMetadataBlocks } from "./prompt-metadata.ts";
 import { splitExplicitThinkingBlocks } from "./thinking-blocks.ts";
 import { isAbortMessage } from "../../shared/abort-message.ts";
@@ -313,20 +313,6 @@ export function messageImageMimeType(block: ImageMessageBlock, path: string): st
   return extension ? imageMimeTypesByExtension[extension] ?? "" : "";
 }
 
-export const imageMimeTypesByExtension: Record<string, string> = {
-  avif: "image/avif",
-  bmp: "image/bmp",
-  gif: "image/gif",
-  heic: "image/heic",
-  heif: "image/heif",
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  png: "image/png",
-  tif: "image/tiff",
-  tiff: "image/tiff",
-  webp: "image/webp"
-};
-
 export function messageImageSrc(block: ImageMessageBlock, projectId?: string, projectPath?: string, mode?: ExecutionMode): string {
   if (block.source?.type === "url") {
     return resolveMediaUrl(block.source.url ?? "", projectId, projectPath, mode);
@@ -500,8 +486,13 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// Browser-only formats must not change the prompt's media manifest or inputs.
+export function isPromptImageReferencePath(path: string): boolean {
+  return /\.(?:png|jpe?g|gif|webp|bmp|tiff?|heic|heif|avif)(?:[?#].*)?$/i.test(path.trim());
+}
+
 export function promptImageReferencePaths(text: string): string[] {
-  return promptFileReferencePaths(text).filter(isImageMediaPath);
+  return promptFileReferencePaths(text).filter(isPromptImageReferencePath);
 }
 
 export function displayPromptFileBlocks(text: string): string {
@@ -598,7 +589,7 @@ export function extractRecentMediaReferencesFromText(text: string): RecentMediaR
     if (!rawPath) continue;
     const apiPath = readFileDownloadPath(rawPath);
     const path = apiPath || rawPath;
-    if (isImageMediaPath(path)) {
+    if (isPromptImageReferencePath(path)) {
       refs.push({ kind: "image", path, name: basenameForDisplay(path) });
     } else if (isVideoMediaPath(path)) {
       refs.push({ kind: "video", path, name: basenameForDisplay(path) });

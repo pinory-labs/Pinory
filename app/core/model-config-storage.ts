@@ -5,6 +5,7 @@ import type { ModelsConfigFile, StoredPinoryConfig } from "./model-config.ts";
 import { globalModelsFile, resourcesDir } from "./paths.ts";
 import { pathInside } from "./security/resources.ts";
 import type { JsonValue } from "./types.ts";
+import { assertModelDeclarationPath, ModelConnectionSecrets } from "./model-connection-secrets.ts";
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 
 export function mergeModelsConfig(globalConfig: ModelsConfigFile, projectConfig: ModelsConfigFile): ModelsConfigFile {
@@ -66,18 +67,28 @@ export function mergeConfigValues(base: unknown, override: unknown): unknown {
 }
 
 export function readRawModelsConfigFile(filePath = globalModelsFile): Record<string, unknown> & { providers: Record<string, unknown> } {
+  const packaged = pathInside(resourcesDir, filePath);
+  if (!packaged) assertModelDeclarationPath(filePath);
   if (!existsSync(filePath)) return { providers: {} };
-  const parsed = JSON.parse(stripJsonComments(stripBom(readFileSync(filePath, "utf8")))) as unknown;
+  const text = readFileSync(filePath, "utf8");
+  let parsed: unknown;
+  try { parsed = JSON.parse(stripJsonComments(stripBom(text))); }
+  catch { throw new Error(`Invalid model configuration JSON: ${filePath}`); }
   if (!isRecord(parsed)) throw new Error("models.json 顶层必须是对象");
   if (!isRecord(parsed.providers)) throw new Error("models.json 缺少 providers 对象");
   const config = { ...parsed, providers: parsed.providers };
+  const secrets = new ModelConnectionSecrets(filePath);
+  if (!packaged) return secrets.read(config, clean => writeJsonAtomic(filePath, clean));
+  secrets.assertPublic(config);
   return config;
 }
 
 export function writeModelsConfigFile(config: ModelsConfigFile | Record<string, unknown>, filePath = globalModelsFile): void {
   if (pathInside(resourcesDir, filePath)) throw new Error("System model configuration is read-only; write the global or project configuration instead");
+  assertModelDeclarationPath(filePath);
   mkdirSync(dirname(filePath), { recursive: true });
-  writeJsonAtomic(filePath, config);
+  if (!isRecord(config.providers)) throw new Error("models.json 缺少 providers 对象");
+  new ModelConnectionSecrets(filePath).write({ ...config, providers: config.providers }, clean => writeJsonAtomic(filePath, clean));
 }
 
 function stripJsonComments(value: string): string {

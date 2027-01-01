@@ -8,9 +8,9 @@ import { defaultProjectAgentId, inProjectAgent, updateProjectAgent } from "../pr
 import { withRequestIdentity, type RequestIdentity } from "../request-identity.ts";
 import { withSecurityContext } from "../security/context.ts";
 import { openAppConnection, closeAppConnection } from "./service.ts";
-import { appUiScope, appUiCatalog, appUiNavigation, withAppUiOrigin, openAgentAppUi, closeAgentAppUi, acknowledgeAppUi } from "./ui-navigation.ts";
+import { appUiScope, appUiCatalog, appUiNavigation, withAppUiOrigin, openAgentAppUi, closeAgentAppUi, requestAgentAppView, acknowledgeAppUi } from "./ui-navigation.ts";
 
-test("Agent UI opening respects package selection and authenticated foreground authority", async () => {
+test("Agent App navigation respects package selection and authenticated foreground authority", async () => {
   const root = mkdtempSync(join(tmpdir(), "pinory-ui-authority-")), project = addProject(root);
   const installation = join(root, ".pi", "apps", "fixture");
   mkdirSync(installation, { recursive: true });
@@ -30,9 +30,13 @@ test("Agent UI opening respects package selection and authenticated foreground a
       const run = (operation: () => Promise<unknown>, extra = {}) => withSecurityContext({ projectDir: root, sessionId: "chat", ...extra }, operation);
       await assert.rejects(run(() => openAgentAppUi(root, "fixture", "main")), /没有前台界面来源/);
       await assert.rejects(run(() => closeAgentAppUi(root, "fixture", "main")), /没有前台界面来源/);
+      for (const action of ["status", "reload"] as const)
+        await assert.rejects(run(() => requestAgentAppView(root, "fixture", "main", action)), /没有前台界面来源/);
       await withAppUiOrigin(scope, async () => {
         await assert.rejects(run(() => openAgentAppUi(root, "fixture", "main")), /未启用/);
         await assert.rejects(run(() => closeAgentAppUi(root, "fixture", "main")), /未启用/);
+        for (const action of ["status", "reload"] as const)
+          await assert.rejects(run(() => requestAgentAppView(root, "fixture", "main", action)), /未启用/);
         updateProjectAgent(root, agentId, { extensions: { mode: "select", extensionIds: ["app:fixture"] } });
         assert.deepEqual(appUiCatalog(root).map(app => `${app.packageId}:${app.viewId}`), ["fixture:main"]);
         await assert.rejects(run(() => openAgentAppUi(root, "fixture", "main"), { background: true }), /没有前台界面来源/);

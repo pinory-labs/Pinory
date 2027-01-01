@@ -351,12 +351,18 @@ test("MCP subscription POST streams allow reload while ordinary requests retain 
   await disposeExtensionModules(f.packagePath);
 });
 
-test("explicit draft discard affects only the initiating view and failures restore its context", async () => {
+test("explicit draft discard exempts only its view and leaves live context intact", async () => {
   const f = fixture("drafts", "app"); let stops = 0;
-  setExtensionLifecycleCoordinator({ async assertReloadable() {}, async stop() { stops++; }, async refresh() {}, async restore() {} });
   const one = openAppConnection(f.projectDir, "test", "fixture:main"), two = openAppConnection(f.projectDir, "test", "fixture:main");
   const first = getAppConnection(one.token), second = getAppConnection(two.token);
   first.context = { structuredContent: { dirty: true, draft: "first" } }; second.context = { structuredContent: { dirty: true } };
+  setExtensionLifecycleCoordinator({
+    async assertReloadable(options) {
+      assert.equal(options.discardDraftForViewId, one.instanceId);
+      assert.equal((first.context.structuredContent as Record<string, unknown>).dirty, true);
+    },
+    async stop() { stops++; }, async refresh() {}, async restore() {},
+  });
   await assert.rejects(reloadAppInstance(f.projectDir, one.instanceId, true), /未保存/);
   assert.equal((first.context.structuredContent as any).dirty, true); assert.equal(stops, 0);
   second.context = {};

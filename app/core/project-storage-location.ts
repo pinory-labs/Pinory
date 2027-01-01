@@ -4,6 +4,7 @@ import { appHomeDir } from "./paths.ts";
 
 const projectId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const managedStorageRoot = resolve(appHomeDir, "project-storage");
+const appFileStageName = "private.app-transfers";
 
 export function managedStorageLocation(root: string, id: string) {
   if (!projectId.test(id)) throw new Error("项目存储标识无效");
@@ -12,9 +13,20 @@ export function managedStorageLocation(root: string, id: string) {
 }
 
 export function managedStorageId(workspace: string): string | undefined {
+  return storageId(managedStorageRoot, workspace);
+}
+
+function storageId(root: string, workspace: string): string | undefined {
   const id = basename(dirname(workspace));
-  if (projectId.test(id) && pathKey(workspace) === pathKey(managedStorageLocation(managedStorageRoot, id).workspace))
+  if (projectId.test(id) && pathKey(workspace) === pathKey(managedStorageLocation(root, id).workspace))
     return id;
+}
+
+/** Managed projects stage inside their quota volume, but outside the workspace mount. */
+export function appFileStagingLocation(workspace: string, home = appHomeDir) {
+  const storage = basename(managedStorageRoot);
+  const id = storageId(join(home, storage), workspace);
+  return { root: home, parts: id ? [storage, id, appFileStageName] : [storage, appFileStageName] };
 }
 
 export function isPrivateManagedStoragePath(path: string): boolean {

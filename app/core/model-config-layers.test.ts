@@ -9,7 +9,7 @@ const home = mkdtempSync(join(tmpdir(), "pinory-model-layers-"));
 const project = mkdtempSync(join(tmpdir(), "pinory-model-project-"));
 process.env.PINORY_HOME = home;
 const { closeControlPlane, controlPlane } = await import('./control-plane/index.ts');
-const { catalogConnectionKey, readModelsConfig, readEffectiveModelConfiguration, saveProviderConfig, selectModelScope, modelRuntimeOptions, useProjectModelLogin } = await import("./model-config.ts");
+const { catalogConnectionKey, readModelsConfig, readEffectiveModelConfiguration, saveProviderConfig, saveCapabilityModelsConfig, selectModelScope, modelRuntimeOptions, useProjectModelLogin } = await import("./model-config.ts");
 const { resourcesDir } = await import("./paths.ts");
 const globalModels = join(home, ".pi", "models.json");
 const projectModels = join(project, ".pi", "models.json");
@@ -141,8 +141,11 @@ test("Pi resolves OAuth from its owner, without copying credentials or switching
     writeFileSync(globalPath, "{}");
     assert.equal(readModelsConfig(project).providers[0]?.connectionUnavailable, true);
     writeFileSync(globalPath, JSON.stringify(global));
-    writeFileSync(projectPath, JSON.stringify(own));
+    const legacy = join(project, ".pi", "auth.json");
+    writeFileSync(legacy, JSON.stringify(own));
     useProjectModelLogin(project, "anthropic");
+    assert.equal(existsSync(legacy), false);
+    await installConfiguredChatAdapters(runtime, project);
     const ownedProvider = JSON.parse(readFileSync(projectModels, "utf8")).providers.anthropic;
     assert.equal(ownedProvider.authConnectionId, ownedProvider.connectionId);
     assert.equal((await runtime.getAuth("anthropic"))?.auth.apiKey, "test-project");
@@ -153,7 +156,7 @@ test("Pi resolves OAuth from its owner, without copying credentials or switching
     assert.notEqual((await runtime.getAuth("anthropic"))?.auth.apiKey, "test-global");
     writeFileSync(projectPath, JSON.stringify(own));
     await selectModelScope(project, "global");
-    assert.deepEqual(JSON.parse(readFileSync(projectPath, "utf8")), { unrelated: own.unrelated });
+    assert.deepEqual(JSON.parse(readFileSync(projectPath, "utf8")), {});
     assert.deepEqual(JSON.parse(readFileSync(globalPath, "utf8")), global);
   } finally {
     rmSync(globalPath, { force: true });
@@ -239,7 +242,7 @@ test('the editor and chat runtime honor the same strict override and retain inde
   const provider = readModelsConfig(project).providers.find(item => item.name === 'fixture')!;
   assert.equal(provider.models[0]!.strictTools, true);
   provider.models[0]!.strictTools = false;
-  saveProviderConfig(provider, projectModels, project);
+  saveProviderConfig({ ...provider, apiKey: 'fixture' }, projectModels, project);
   const saved = JSON.parse(readFileSync(projectModels, 'utf8')).providers.fixture;
   assert.deepEqual(saved.modelOverrides, { 'gemini-4-fixture': { compat: { [key]: false }, maxTokens: 3000 } });
   assert.equal(readModelsConfig().providers.find(item => item.name === 'fixture')!.models[0]!.strictTools, true);
@@ -288,8 +291,11 @@ test('capability model destinations cannot borrow host credentials for a differe
   const write = (model: object) => writeFileSync(projectModels, JSON.stringify({ providers: {}, pinory: { capabilityModels: { imageGeneration: { models: [model] } } } }));
   write(capability);
   assert.equal(readModelsConfig(project).capabilityModels.imageGeneration.models[0]?.apiKey, '');
-  write({ ...capability, apiKey: 'project-owned' });
-  assert.equal(readModelsConfig(project).capabilityModels.imageGeneration.models[0]?.apiKey, 'project-owned');
+  const { capabilityModels } = readModelsConfig(project);
+  capabilityModels.imageGeneration.models[0]!.apiKey = 'project-owned';
+  saveCapabilityModelsConfig({ capabilityModels }, projectModels, project);
+  assert.equal(readModelsConfig(project).capabilityModels.imageGeneration.models[0]?.credentialConfigured, true);
+  assert.equal(readModelsConfig(project).capabilityModels.imageGeneration.models[0]?.apiKey, '');
   write({ ...capability, baseUrl: 'https://supplier.example/v1/' });
   assert.equal(readModelsConfig(project).providers.length, 0);
 });
@@ -304,7 +310,8 @@ test('deleting the last project model does not reactivate a global account', asy
   deleteProviderConfig('shared', projectModels, project);
   assert.equal(readModelsConfig(project).scope, 'project');
   assert.deepEqual(readModelsConfig(project).providers, []);
-  assert.equal(readModelsConfig().providers[0]?.apiKey, 'global-key');
+  assert.equal(readModelsConfig().providers[0]?.credentialConfigured, true);
+  assert.equal(readModelsConfig().providers[0]?.apiKey, '');
   const path = modelAuthPath();
   writeFileSync(path, JSON.stringify({ openrouter: { type: "api_key", key: "global-only" } }));
   try {
@@ -367,7 +374,7 @@ test('personal binding is not host management; explicit choices survive empty ca
     assert.equal(view.scopeMode, "managed");
     assert.throws(() => selectModelScope(project, 'global'), /账号托管模式只能保存当前项目/);
     assert.deepEqual(JSON.parse(readFileSync(projectSettings, 'utf8')), { ...settings, defaultProvider: 'mine', defaultModel: 'local' });
-    assert.deepEqual(JSON.parse(readFileSync(projectModels, 'utf8')), { providers: { mine: { apiKey: 'project-only' } }, pinory: {
+    assert.deepEqual(JSON.parse(readFileSync(projectModels, 'utf8')), { providers: { mine: {} }, pinory: {
       chatModelPreferences: { ...account, mine: { local: { name: 'private' } } }, providerProfiles: { mine: 'custom' }, capabilityModels: { textToSpeech: { models: [{ id: 'local' }] } }
     } });
     assert.equal(readFileSync(globalModels, 'utf8').includes('project-only'), false);

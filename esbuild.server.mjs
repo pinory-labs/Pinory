@@ -1,4 +1,5 @@
 import { botWorkerBuild } from "./scripts/bot-worker-build.mjs";
+import { buildAgentFilesystemWorker } from "./scripts/agent-filesystem-worker-build.mjs";
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
@@ -78,6 +79,7 @@ await build({
   sourcemap: false,
   logLevel: "info"
 });
+await buildAgentFilesystemWorker(buildDir);
 
 for (const arch of ["x64", "arm64"]) {
   const directory = join(buildDir, `security/windows-job/win32-${arch}`);

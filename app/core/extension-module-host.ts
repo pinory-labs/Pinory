@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { type IncomingMessage, type ServerResponse } from "node:http";
+import { type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -431,7 +431,7 @@ export async function createExtensionModuleService(options: {
   return service;
 }
 
-/** Pass the standard request through; the package implements its own MCP/HTTP protocol. */
+/** Pass business HTTP data through; the package implements its own protocol. */
 export async function fetchExtensionModule(operation: ModuleOperation, request: Request, onPrepared?: () => void): Promise<Response> {
   const signal = operation.context.signal ? AbortSignal.any([request.signal, operation.context.signal]) : request.signal;
   signal.throwIfAborted();
@@ -480,10 +480,19 @@ export async function fetchExtensionModule(operation: ModuleOperation, request: 
   }
 }
 
+function extensionBusinessHeaders(headers: IncomingHttpHeaders) {
+  // The worker receives a host-bound request context, never browser session
+  // cookies or the credentials that admitted the request to Core.
+  return Object.fromEntries(Object.entries(headers).filter(([name]) =>
+    name !== "cookie" && name !== "proxy-authorization" && !name.startsWith("x-pinory-")));
+}
+
 export async function forwardExtensionHttp(operation: ModuleOperation, request: IncomingMessage, response: ServerResponse, url: URL,
   onPrepared?: () => void): Promise<void> {
   const headers = new Headers();
-  for (const [name, value] of Object.entries(request.headers)) if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+  for (const [name, value] of Object.entries(extensionBusinessHeaders(request.headers))) {
+    if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(", ") : value);
+  }
   const body = request.method === "GET" || request.method === "HEAD" ? undefined : Readable.toWeb(request) as ReadableStream<Uint8Array>;
   const controller = new AbortController();
   response.once("close", () => { if (!response.writableFinished) controller.abort(); });
@@ -492,6 +501,7 @@ export async function forwardExtensionHttp(operation: ModuleOperation, request: 
     const webRequest = new Request(url.href, { method: request.method, headers, body,
       ...(body ? { duplex: "half" } : {}), signal } as RequestInit);
     const result = await fetchExtensionModule(operation, webRequest, onPrepared);
+    result.headers.delete("set-cookie");
     response.writeHead(result.status, result.statusText, Object.fromEntries(result.headers));
     if (!result.body) response.end();
     else await pipeline(Readable.fromWeb(result.body as import("node:stream/web").ReadableStream), response);
@@ -512,7 +522,9 @@ export async function forwardExtensionWebSocket(operation: ModuleOperation, requ
     prepared = await prepare({ ...operation, context: { ...operation.context, signal } }, url.href, true);
     const { slot, worker, id } = prepared;
     slot.responses.add(id); clearIdle(slot, false);
-    const result = await worker.rpc.call<{ headers: Record<string, string | string[] | undefined> }>("extension.socket.open", { id, headers: request.headers }, { signal, timeoutMs: 20_000 });
+    const result = await worker.rpc.call<{ headers: Record<string, string | string[] | undefined> }>("extension.socket.open", {
+      id, headers: extensionBusinessHeaders(request.headers)
+    }, { signal, timeoutMs: 20_000 });
     signal.throwIfAborted();
     const headers = Object.entries(result.headers).filter(([name, value]) => value !== undefined
       && ["upgrade", "connection", "sec-websocket-accept", "sec-websocket-protocol", "sec-websocket-extensions"].includes(name.toLowerCase()));

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { extractMessage } from "../../core/session-message-projection.ts";
-import { createDisplayBlocks, formatAttachmentsForPrompt, messageDisplayBlocks, normalizeEventMessage, promptImageReferencePaths } from "./workspace-message-format.ts";
+import { createDisplayBlocks, extractRecentMediaReferencesFromText, formatAttachmentsForPrompt, messageDisplayBlocks, normalizeEventMessage, promptImageReferencePaths } from "./workspace-message-format.ts";
 
 const internalImage = { type: "text", text: `![图片](<.pi/media-cache/${"a".repeat(24)}.jpg>)` };
 const messageText = "请查看\n<file name=\"Attachments/参考图 &amp; 2.jpg\">参考图路径</file>\n<file name=\"Attachments/清单.txt\">@secret.png</file>";
@@ -32,6 +32,15 @@ test("all explicit project image sources are previewed regardless of their paren
   assert.ok(message);
   assert.deepEqual(messageDisplayBlocks(message).flatMap(block => block.type === "image" ? [block.source?.url] : []),
     ["Attachments/参考图 & 2.jpg", "Assets/图一.png", "Attachments/图二.png"]);
+});
+
+test("new browser formats do not change prompt image selection", () => {
+  const names = ["Attachments/diagram.svg", "Attachments/favicon.ico", "Attachments/picture.avif"];
+  const references = names.map(name => `<file name="${name}">Image</file>`).join("\n");
+  assert.deepEqual(promptImageReferencePaths(references), [names[2]]);
+  assert.deepEqual(createDisplayBlocks(references)?.flatMap(block => block.type === "image" ? [block.source?.url] : []), names);
+  const recentText = [...names, "Attachments/previous.jpeg"].map(name => `\`${name}\``).join("\n");
+  assert.deepEqual(extractRecentMediaReferencesFromText(recentText).map(ref => ref.path), ["Attachments/previous.jpeg"]);
 });
 
 test("private project paths never substitute for a user image, but ordinary and remote Markdown images still render", () => {

@@ -48,7 +48,7 @@ export class LinuxFileProtocols {
 
   /** A lease belongs to actual execution, not a browser tab or saved source.
    * Source/access generations share a connection, never an authorization. */
-  async acquire(source: ProtocolSource, owner: Owner, signal?: AbortSignal): Promise<NativeSourceLease> {
+  async acquire(source: ProtocolSource, owner: Owner, signal?: AbortSignal, credential?: ProtocolCredential): Promise<NativeSourceLease> {
     signal?.throwIfAborted(); this.assertOpen(); validateSource(source, this.options.allowInsecure);
     if(this.revocations.has(source.id))throw failure('SOURCE_CLOSING','共享来源正在撤销');
     if ((this.cooldown.get(source.id) ?? 0) > Date.now()) throw failure('SOURCE_OFFLINE', '共享来源暂时离线，请稍后重试');
@@ -67,7 +67,7 @@ export class LinuxFileProtocols {
         if (this.mounts.size >= this.options.capacity) throw failure('SOURCE_BUSY', '共享连接已满，请稍后重试');
         entry = { key, source: { ...source }, path: '', directory: '', owners: new Map(), ready: Promise.resolve(), controller: new AbortController() };
         this.mounts.set(key, entry);
-        entry.setup = this.connect(entry);
+        entry.setup = this.connect(entry, credential);
         entry.ready = entry.setup.catch(async error => {
           this.cooldown.set(source.id, Date.now() + 2_000); this.trimCooldown();
           await this.retire(entry!); throw error;
@@ -157,13 +157,13 @@ export class LinuxFileProtocols {
     })().catch(error => { this.closing = undefined; throw error; });
   }
 
-  private async connect(entry: Mount) {
+  private async connect(entry: Mount, suppliedCredential?: ProtocolCredential) {
     assertLinux();
     const controller = entry.controller, timer = setTimeout(() => controller.abort(failure('SOURCE_TIMEOUT','共享连接超时')), this.options.connectMs);
     try {
-      const credential = entry.source.credentialRef
+      const credential = suppliedCredential ?? (entry.source.credentialRef
         ? await cancellable(this.options.credentials?.(entry.source.credentialRef, controller.signal) ?? Promise.reject(new Error('Source credential provider unavailable')), controller.signal)
-        : undefined;
+        : undefined);
       if (credential) validateCredential(credential);
       controller.signal.throwIfAborted();
       const address=fileServerAddress(entry.source.url);

@@ -25,7 +25,7 @@ SDK 只开放清单允许的数据与操作。`@pinory/theme-ui` 提供可选的
 
 ## 使用内置主题
 
-内置主题也用这套 SDK。默认主题在中间工作区用标签切换设置、应用和预览，切换时保留草稿。两个主题在手机上都可以左右滑动底栏，查看常用和已打开的应用。安装到主屏幕的 Web App 从左侧拉出目录，从右侧拉出应用对话和辅助栏。沉浸式应用会隐藏底栏，返回工作区后恢复。
+内置主题也用这套 SDK。默认主题在中间工作区用标签切换设置、应用和预览，切换时保留草稿。两个主题在手机上都可以左右滑动底栏，查看常用和已打开的应用。安装到主屏幕的 Web App 从左侧拉出目录。使用应用时，点底栏的对话按钮打开右侧抽屉；有预览、审核或扩展面板时，可以在同一个抽屉里切换。沉浸式应用会隐藏底栏，返回工作区后恢复。
 
 在元栖桌面，有权限时点左上角的项目名切换或管理项目。点助手这一行回到最近一次对话；点行尾的历史图标展开会话列表，可以浏览、搜索和翻页，不会切换助手。
 
@@ -35,7 +35,7 @@ SDK 只开放清单允许的数据与操作。`@pinory/theme-ui` 提供可选的
 
 选中会话后，对话停在右边。聊天、预览和扩展面板各有自己的标签。拖动分隔线调宽，点「弹出为窗口」让聊天独立显示，拖到屏幕右边缘可以重新停放。双击浮窗标题栏最大化或还原。点底部 Dock 中的前台应用可最小化，再点恢复。聊天最小化后保留助手按钮，关闭聊天窗口后按钮消失。
 
-在「应用」里固定应用后，可以把图标拖到桌面空位。用键盘时，选中图标后按 `Alt` 加方向键开始移动，继续按方向键调整，`Enter` 保存，`Esc` 取消。手机上点底栏「会话列表」打开左侧抽屉，那里也能查看全部应用、固定常用应用。使用应用时点「当前对话」打开右侧聊天抽屉。
+在「应用」里固定应用后，可以把图标拖到桌面空位。用键盘时，选中图标后按 `Alt` 加方向键开始移动，继续按方向键调整，`Enter` 保存，`Esc` 取消。手机上点底栏「会话列表」打开左侧抽屉，那里也能查看全部应用、固定常用应用。
 
 有多个交互组件、状态相互关联的复杂主题，推荐用 React。简单主题用原生 HTML、CSS 和 JavaScript 就够了。两种做法使用同一套 SDK，主题不共享宿主的 React 实例。
 
@@ -108,6 +108,8 @@ npm run build
 | `SidebarDivider` | 可选的侧栏上下分隔线。传入本地化的 `label`、25 到 75 的 `share` 和 `onResize(share)`。支持拖动和键盘调整；由主题应用返回的比例，并自行决定是否保存。 |
 | `DirectoryBrand`、`directoryControls(snapshot)`、`useDirectoryMenus(menu)` | 可选的侧栏组合辅助。`DirectoryBrand` 显示 SDK 提供的品牌图；`directoryControls` 把侧栏快照转为控件属性，尚无数据时返回 `undefined`；`useDirectoryMenus` 为配套控件处理菜单收起，并返回设置菜单 `<details>` 的引用。 |
 | `WorkspaceTabs`、`PanelTabs`、`ChatToolbar`、`ChatStatistics` | 可选的应用标签、辅助栏标签和聊天工具栏。会话导入导出等界面可作为 React 子节点传入。 |
+| `ProjectProcessManagerControl` | 可选的现成任务按钮和面板。默认 `presentation="host"`，面板能可靠地盖过宿主绘制的聊天和 App 表面，并采用当前主题调色板。设置 `presentation="theme"` 后，共享面板显示在主题画面里并使用主题 CSS，但仍可能被宿主表面盖住。 |
+| `ProjectProcessManager` | 可选的受控面板。主题可复用 SDK 布局，同时自行提供文字、操作和状态接线。 |
 
 包内样式也提供上述工作区控件的基础排版。主题可以覆盖或替换这些样式；导入样式文件不代表必须使用任何组件。
 
@@ -172,7 +174,20 @@ new WorkspacePages().start(({ page }) => <PhoneLayout page={page}/>);
 | `panels` | `panels.list()`、`select(id)`，对可关闭项调用 `close(id)`。要显示预览项还要声明 `previews`。 |
 | `previews` | `previews.list()`、`select(id)`、`close(id)`、`retry(id)`、`move(id,"workspace" \| "auxiliary")`。提供名称和加载状态，不提供文件内容和路径。 |
 | `system` | `system.status()`、`image("brand")`、`system.refresh()`、`system.homeScreen()`、`system.approvals()`。最后一项只能打开宿主审批面板，不能同意授权。 |
+| `processes` | 声明此范围后可读取 `snapshot.processes`，并调用 `processes.state()`、`open(presentation?)`、`close()`、`toggle(id)`、`stop(id)`、`next()` 和 `first()`。`open()` 为主题自绘界面启动采样；`open("host")` 请求宿主在其他工作区表面之上显示通用任务管理器。关闭或浏览器页面隐藏后停止采样。宿主会将每次请求限定在当前项目，并重新验证停止句柄。 |
 | 无需声明 | `settings.pages()`、`settings.status()`、`settings.open(id)`、`settings.close()`、`views.show(id)`、`views.close(id)`。 |
+
+`snapshot.processes` 提供管理器状态、进程行、资源采样和展开的分组 ID，不提供主机路径或原始进程句柄。主题可以调用 `open()` 后用数据自绘，也可以选用 `ProjectProcessManagerControl`。默认 `presentation="host"` 能让面板盖过宿主表面，并采用当前主题调色板。`presentation="theme"` 会在主题画面里显示共享面板，使用主题 CSS，但仍可能被宿主表面盖住。要完全自定义面板，可直接使用任务数据和操作。宿主不会把主题 iframe 中任意 CSS 加载到宿主页面。
+
+```jsx
+import { ProjectProcessManagerControl, sdk } from "@pinory/theme-ui";
+
+function ProcessManagerButton({ page }) {
+  return <ProjectProcessManagerControl sdk={sdk} state={page.snapshot.processes}
+    sessionId={page.snapshot.sessions.find(item => item.active)?.id}
+    className="process-manager-trigger" presentation="host" />;
+}
+```
 
 自绘侧栏时声明 `directory` 和所需的数据权限，订阅 `snapshot.directoryControls`，也可用 `directory.state()` 读取。数据不包含项目路径、编辑草稿或原始报错。复用 React 控件时，把快照交给 `directoryControls`，从返回值中取需要的 `sidebar`、`agents`、`conversations` 或 `apps` 属性。布局和交互由主题决定。也可以使用 `directory` 挂载区直接显示完整的宿主侧栏。
 

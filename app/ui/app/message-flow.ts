@@ -1,5 +1,6 @@
 import { isActiveMediaTaskSummary, type MediaTaskSummary } from "../../shared/media-task-summary.ts";
 import { isAbortMessage } from "../../shared/abort-message.ts";
+import type { AssistantTimelineBlock } from "./conversation-turn.ts";
 import type { ChatMessage, ChatMessageBlock, MessagePage } from "./types";
 
 export type ClientTurnIds = {
@@ -138,14 +139,14 @@ export function messageKey(message: ChatMessage): string {
   return message.entryId || message.id;
 }
 
-export function mergeToolResultMediaBlocks(
-  assistantBlocks: readonly ChatMessageBlock[],
+export function mergeToolResultMediaBlocks<T extends AssistantTimelineBlock>(
+  assistantBlocks: readonly T[],
   toolResultBlocks: (toolCallId: string) => ChatMessageBlock[] | undefined
-): ChatMessageBlock[] {
-  const merged: ChatMessageBlock[] = [];
+): Array<T | Extract<ChatMessageBlock, { type: "image" | "video" }>> {
+  const merged: Array<T | Extract<ChatMessageBlock, { type: "image" | "video" }>> = [];
   const seenMedia = new Set<string>();
-  const push = (block: ChatMessageBlock) => {
-    const key = mediaBlockKey(block);
+  const push = (block: typeof merged[number]) => {
+    const key = block.type === "compaction" || block.type === "modelRecovery" ? undefined : mediaBlockKey(block);
     if (key && seenMedia.has(key)) return;
     if (key) seenMedia.add(key);
     merged.push(block);
@@ -169,6 +170,11 @@ export function messageIdentityMatches(left: ChatMessage, right: ChatMessage): b
   if (left.role !== right.role) return false;
   if (messagesMatchByClientId(left, right)) return true;
   if (messageKey(left) === messageKey(right)) return true;
+  // The terminal event can repeat an error-only assistant with a new event ID.
+  if (left.role === "assistant" && left.stopReason === "error" && right.stopReason === "error"
+    && (!left.entryId || !right.entryId) && left.timestamp && left.timestamp === right.timestamp
+    && left.provider === right.provider && left.model === right.model
+    && left.errorMessage === right.errorMessage) return true;
   if (left.toolCallId || right.toolCallId) return Boolean(left.toolCallId && left.toolCallId === right.toolCallId);
   const leftCalls = assistantToolCallIds(left), rightCalls = assistantToolCallIds(right);
   if (leftCalls.length || rightCalls.length) {

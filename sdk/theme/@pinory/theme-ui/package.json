@@ -22,6 +22,7 @@
     "DirectoryControls.jsx",
     "WorkspaceTabs.tsx",
     "PanelTabs.tsx",
+    "ProjectProcessManager.tsx",
     "react.jsx",
     "navigation.jsx",
     "navigation.css"

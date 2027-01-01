@@ -236,6 +236,7 @@ export function createModelSettingsController(options: {
     function resetCapabilityConnection(model: CapabilityModelConfig, kind: ModelCapabilityKind) {
         model.baseUrl = '';
         model.apiKey = '';
+        model.clearApiKey = model.credentialConfigured === true;
         model.protocolMode = 'auto';
         model.api = capabilityProtocolRecommendation(kind, model);
         resetCapabilityModelDetails(model);
@@ -378,7 +379,8 @@ export function createModelSettingsController(options: {
         const entries = catalogEntries.get(), pending = pendingCatalogIds.get();
         return fetchedProviderModelIds.get().filter(id => id.toLowerCase().includes(query)).map(id => {
             const entry = entries.get(id);
-            return { id, kind: entry?.kind, pending: pending.has(id), canChat: entry?.kind === 'chat' || !entry?.model.apiKey };
+            return { id, kind: entry?.kind, pending: pending.has(id), canChat: entry?.kind === 'chat'
+                || !(entry?.model.apiKey || entry?.model.credentialConfigured && !entry?.model.clearApiKey) };
         });
     });
     function editModelType(target: ModelManagerTab) {
@@ -415,7 +417,7 @@ export function createModelSettingsController(options: {
             for (const { id, source } of changes) {
                 if (source?.kind === target) continue;
                 const capability = source && source.kind !== 'chat' ? source.model : undefined;
-                if (target === 'chat' && capability?.apiKey) continue;
+                if (target === 'chat' && (capability?.apiKey || capability?.credentialConfigured && !capability.clearApiKey)) continue;
                 const pending = !source || catalogAdditions.get(source.model) === id;
                 if (source) {
                     if (!pending && !target) continue;
@@ -592,6 +594,8 @@ export function createModelSettingsController(options: {
             api: model.api ?? capabilityApiOptions[kind][0]?.id ?? "",
             baseUrl: model.baseUrl ?? "",
             apiKey: model.apiKey ?? "",
+            credentialConfigured: model.credentialConfigured,
+            clearApiKey: model.clearApiKey,
             authHeader: model.authHeader ?? false,
             input: model.input && model.input.length > 0 ? [...model.input] : defaultCapabilityInput(kind),
             output: model.output && model.output.length > 0 ? [...model.output] : defaultCapabilityOutput(kind),
@@ -848,6 +852,8 @@ export function createModelSettingsController(options: {
             return;
         model.baseUrl = "";
         model.apiKey = "";
+        model.credentialConfigured = undefined;
+        model.clearApiKey = undefined;
         model.authHeader = provider.authHeader;
         model.api = recommendedCapabilityApi(kind, provider);
         model.protocolMode = "auto";
@@ -1331,7 +1337,7 @@ export function createModelSettingsController(options: {
         modelSettings.providerNameDraft = provider.name;
         modelSettings.providerDisplayNameDraft = provider.displayName;
         modelSettings.providerBaseUrl = provider.baseUrl;
-        modelSettings.providerApiKey = provider.apiKey;
+        modelSettings.providerApiKey = "";
         modelSettings.providerApiType = provider.api || "openai-completions";
         modelSettings.providerProfileDraft = providerProfile(provider).id;
         modelSettings.providerAuthHeader = provider.authHeader;
@@ -1417,7 +1423,8 @@ export function createModelSettingsController(options: {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ baseUrl: modelSettings.providerBaseUrl, apiKey: modelSettings.providerApiKey, api: modelSettings.providerApiType,
-                    saved: !modelSettings.providerApiKey && !!modelSettings.selectedProviderName && modelSettings.providerNameDraft === modelSettings.selectedProviderName,
+                    saved: !modelSettings.providerApiKey
+                        && !!modelSettings.selectedProviderName && modelSettings.providerNameDraft === modelSettings.selectedProviderName,
                     projectId: workspace.activeProjectId, configScope: modelSettings.modelConfigScope, provider: modelSettings.selectedProviderName })
             });
             if (!response.ok) {
@@ -1479,7 +1486,7 @@ export function createModelSettingsController(options: {
             const savedModel = provider?.models.find(item => item.id === model.id);
             const saved = provider && savedModel && (provider.source === 'account' ||
                 provider.name === modelSettings.providerNameDraft
-                && provider.baseUrl === modelSettings.providerBaseUrl && provider.apiKey === modelSettings.providerApiKey
+                && provider.baseUrl === modelSettings.providerBaseUrl && !modelSettings.providerApiKey
                 && provider.api === modelSettings.providerApiType && providerProfile(provider).id === modelSettings.providerProfileDraft
                 && provider.authHeader === modelSettings.providerAuthHeader
                 && (provider.developerRoleMode ?? (provider.supportsDeveloperRole ? 'inherit' : 'unsupported')) === modelSettings.providerDeveloperRoleMode
@@ -1691,10 +1698,21 @@ export function createModelSettingsController(options: {
         }
     }
     async function saveTypedModels() {
-        const chatDirty = isChatModelConfigDirty.get();
-        const success = isCapabilityModelConfigDirty.get() ? await saveCapabilityModels(chatDirty) : await saveModelProvider();
+        const success = await saveModelSettings();
         if (success) modelSettings.movedModelType = false;
         return success;
+    }
+    async function saveModelSettings(): Promise<boolean> {
+        const chatDirty = isChatModelConfigDirty.get();
+        const capabilityDirty = isCapabilityModelConfigDirty.get();
+        if (chatDirty && capabilityDirty && selectedModelProviderSource.get() !== 'account')
+            return await saveCapabilityModels(true) === true;
+        if (chatDirty) {
+            const current = requestContext();
+            if (!await saveModelProvider() || !current()) return false;
+        }
+        if (capabilityDirty || scopeDirty.get()) return await saveCapabilityModels() === true;
+        return true;
     }
     async function saveCapabilityModels(includeProvider = false, restoreDefaults = false) {
         if (modelSettings.isSavingCapabilityModels || modelSettings.isSavingModelProvider || modelSettings.isDeletingModelProvider || modelSettings.isLoadingModelScope) return;

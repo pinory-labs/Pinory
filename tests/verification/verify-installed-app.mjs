@@ -27,6 +27,9 @@ const scenario = flags.has('--scenario') ? JSON.parse(readFileSync(resolve(flags
 assert.ok(Array.isArray(scenario.steps) && scenario.steps.length <= 200, 'Scenario requires at most 200 steps');
 const viewport = scenario.viewport ?? { width: 1280, height: 900 };
 assert.ok([viewport.width, viewport.height].every(value => Number.isInteger(value) && value >= 240 && value <= 4000), 'Invalid viewport');
+const initialData = scenario.initialData;
+if (initialData) assert.ok(typeof initialData.api === 'string' && typeof initialData.pendingSelector === 'string'
+  && (initialData.operation === undefined || typeof initialData.operation === 'string'), 'Invalid initial data assertion');
 const allowed = new Set(['click', 'fill', 'select', 'check', 'visible', 'hidden', 'text', 'value', 'count']);
 for (const step of scenario.steps) {
   assert.ok(allowed.has(step.action) && step.target && typeof step.target === 'object', 'Invalid scenario action');
@@ -42,7 +45,7 @@ const auth = {
   ...(process.env.PINORY_VERIFY_COOKIE ? { cookie: process.env.PINORY_VERIFY_COOKIE } : {})
 };
 const report = { passed: false, correlationId: randomUUID(), mode: scenario.steps.length ? 'scenario' : 'mount-only', projectId: flags.get('--project'), key: flags.get('--key'), viewport, steps: [], pageErrors: [], resourceFailures: [] };
-let browser, page, connection, origin, server;
+let browser, page, connection, origin, server, releaseInitialData;
 let phase = 'project-lookup';
 async function captureDiagnostics() {
   if (!page) return;
@@ -64,11 +67,14 @@ try {
   const collect = path => { for (const entry of readdirSync(path, { withFileTypes: true })) {
     const file = join(path, entry.name); if (entry.isDirectory()) collect(file); else assets.set('/' + relative(join(directory, 'web'), file).replaceAll('\\', '/'), file);
   } }; collect(join(directory, 'web'));
+  const upstreamRequest = request => {
+    const url = new URL(request.url, target), send = url.protocol === 'https:' ? httpsRequest : httpRequest;
+    return send(url, { method: request.method, headers: { ...request.headers, ...auth, host: target.host, origin: target.origin } });
+  };
   server = createServer(async (request, response) => {
     if (/^\/api\/apps(?:\/|\?|$)/.test(request.url)) {
-      const url = new URL(request.url, target), send = url.protocol === 'https:' ? httpsRequest : httpRequest;
-      const headers = { ...request.headers, ...auth, host: target.host, origin: target.origin };
-      const upstream = send(url, { method: request.method, headers }, incoming => {
+      const upstream = upstreamRequest(request);
+      upstream.once('response', incoming => {
         response.writeHead(incoming.statusCode ?? 502, incoming.headers); void pipeline(incoming, response).catch(() => {});
       });
       upstream.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end(); });
@@ -81,6 +87,27 @@ try {
     if (!file) { response.writeHead(404).end(); return; }
     response.writeHead(200, { 'content-type': file.endsWith('.css') ? 'text/css' : 'text/javascript' }).end(readFileSync(file));
   });
+  server.on('upgrade', (request, socket, head) => {
+    if (request.url !== '/api/apps/events/ws') { socket.destroy(); return; }
+    const upstream = upstreamRequest(request);
+    socket.on('error', () => socket.destroy());
+    socket.once('close', () => upstream.destroy());
+    upstream.on('error', () => socket.destroy());
+    upstream.once('response', response => { response.resume(); socket.destroy(); });
+    upstream.once('upgrade', (response, peer, buffered) => {
+      if (socket.destroyed) { peer.destroy(); return; }
+      peer.on('error', () => peer.destroy());
+      peer.once('close', () => socket.destroy());
+      socket.once('close', () => peer.destroy());
+      let headers = `HTTP/1.1 ${response.statusCode} ${response.statusMessage}\r\n`;
+      for (let i = 0; i < response.rawHeaders.length; i += 2) headers += `${response.rawHeaders[i]}: ${response.rawHeaders[i + 1]}\r\n`;
+      socket.write(headers + '\r\n');
+      if (buffered.length) socket.write(buffered);
+      if (head.length) peer.write(head);
+      socket.pipe(peer).pipe(socket);
+    });
+    upstream.end();
+  });
   await new Promise(done => server.listen(0, '127.0.0.1', done)); origin = `http://127.0.0.1:${server.address().port}`;
   const executablePath = verificationBrowserExecutable();
   phase = 'browser-launch';
@@ -92,6 +119,14 @@ try {
   }
   page.on('pageerror', error => report.pageErrors.push({ type: error.name }));
   page.on('response', response => { if (response.status() >= 400) report.resourceFailures.push({ status: response.status(), route: new URL(response.url()).pathname, correlationId: response.headers()['x-request-id'] }); });
+  if (initialData) {
+    const gate = new Promise(resolve => { releaseInitialData = resolve; });
+    await page.route(url => url.origin === origin && url.pathname.endsWith('/_api/' + initialData.api)
+      && (initialData.operation === undefined || url.searchParams.get('operation') === initialData.operation), async route => {
+      await gate;
+      await route.continue();
+    }, { times: 1 });
+  }
   phase = 'resource-load';
   await page.goto(origin); await page.waitForFunction(() => window.fixture);
   await page.evaluate(session => { window.fixture.state.sessionId = session ?? ''; }, flags.get('--session'));
@@ -103,6 +138,13 @@ try {
   await expect(frame.locator('body')).not.toBeEmpty({ timeout: 30000 });
   phase = 'handshake';
   await page.waitForFunction(() => window.fixture.state.views[0]?.ready === true, undefined, { timeout: 30000 });
+  if (initialData) {
+    phase = 'initial-data';
+    await expect(frame.locator(initialData.pendingSelector)).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('.app-host-status')).toHaveCount(0, { timeout: 10000 });
+    releaseInitialData();
+    report.inlineLoading = true;
+  }
   for (let i = 0; i < scenario.steps.length; i++) {
     const step = scenario.steps[i], target = step.target;
     phase = ['text', 'value', 'count'].includes(step.action) ? 'business-result' : 'ui-action';
@@ -133,6 +175,7 @@ try {
   report.failure = { type: error?.name ?? 'Error', phase, reasonCode: `APP_VERIFY_${phase.replaceAll('-', '_').toUpperCase()}_FAILED`, step: report.steps.find(step => !step.passed)?.index ?? 'mount' };
   process.exitCode = 1;
 } finally {
+  releaseInitialData?.();
   await page?.screenshot({ path: join(output, 'app.png'), fullPage: true }).catch(() => {});
   if (connection?.instanceId) await page?.evaluate(id => window.fixture.close(id), connection.instanceId).catch(() => {});
   await browser?.close(); server?.closeAllConnections(); if (server?.listening) await new Promise(done => server.close(done));

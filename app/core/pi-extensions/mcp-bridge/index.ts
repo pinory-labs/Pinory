@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openResultDirectory } from "../../project-temp-results.ts";
 import { resultDay, resultDirectory, resultRetention } from "../../project-temp-layout.ts";
@@ -647,12 +647,23 @@ function writeMcpResultArtifact(
     serverName: value.serverName,
     toolName: value.toolName
   });
-  const payload = `${metadata.slice(0, -1)},"result":${serializedResult}}\n`;
   const directory = openResultDirectory(cwd, "mcp-results", true);
   const target = join(directory.path, fileName);
   const temporary = join(directory.path, `.${fileName}.${process.pid}.tmp`);
   try {
-    writeFileSync(temporary, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    const fd = openSync(temporary, "wx", 0o600);
+    try {
+      // Avoid a second full-size string or UTF-8 buffer when saving the artifact.
+      writeFileSync(fd, `${metadata.slice(0, -1)},"result":`);
+      for (let start = 0; start < serializedResult.length;) {
+        let end = Math.min(start + 1024 * 1024, serializedResult.length);
+        const last = serializedResult.charCodeAt(end - 1), next = serializedResult.charCodeAt(end);
+        if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end++;
+        writeFileSync(fd, serializedResult.slice(start, end));
+        start = end;
+      }
+      writeFileSync(fd, "}\n");
+    } finally { closeSync(fd); }
     renameSync(temporary, target);
   } catch (error) {
     rmSync(temporary, { force: true });
@@ -673,16 +684,19 @@ function extractMcpResultText(result: McpModelToolResult): string {
 }
 
 function truncateUtf8HeadTail(value: string, maxBytes: number): string {
-  const source = Buffer.from(value, "utf8");
-  if (source.length <= maxBytes) return value;
+  if (value.length <= maxBytes && Buffer.byteLength(value, "utf8") <= maxBytes) return value;
   if (maxBytes <= 0) return "";
   const notice = "\n... excerpt shortened ...\n";
   const noticeBytes = Buffer.byteLength(notice, "utf8");
-  if (maxBytes <= noticeBytes) return source.subarray(0, maxBytes).toString("utf8");
+  // UTF-8 uses at least one byte per code unit. Include one extra unit so
+  // slicing the source cannot change a surrogate pair at the byte boundary.
+  const head = (bytes: number) => Buffer.from(value.slice(0, bytes + 1), "utf8").subarray(0, bytes).toString("utf8");
+  if (maxBytes <= noticeBytes) return head(maxBytes);
   const contentBytes = maxBytes - noticeBytes;
   const headBytes = Math.ceil(contentBytes / 2);
   const tailBytes = contentBytes - headBytes;
-  return `${source.subarray(0, headBytes).toString("utf8")}${notice}${source.subarray(source.length - tailBytes).toString("utf8")}`;
+  const tail = Buffer.from(value.slice(-(tailBytes + 1)), "utf8");
+  return `${head(headBytes)}${notice}${tail.subarray(tail.length - tailBytes).toString("utf8")}`;
 }
 
 function formatByteCount(value: number): string {

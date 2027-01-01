@@ -1,4 +1,6 @@
 import type { ChatMessageBlock, ChatThinkingContent, ChatToolCallContent } from "./types";
+import type { AssistantTimelineBlock, AssistantTimelineEvent } from "./conversation-turn";
+import type { ModelFailureDetail } from "./model-failure";
 import { botApiUrl } from "./bot-client.ts";
 import { defaultInterfaceLanguage, interfaceText, type InterfaceMessage, type UiText } from "./interface-catalogs.ts";
 
@@ -36,6 +38,11 @@ export type AssistantProcessEntry =
       kind: "thinkingGroup";
       key: string;
       blocks: ChatThinkingContent[];
+    }
+  | {
+      kind: AssistantTimelineEvent["type"];
+      key: string;
+      message: AssistantTimelineEvent["message"];
     };
 
 export type AssistantProcessViewEntry =
@@ -49,6 +56,18 @@ export type AssistantProcessViewEntry =
       key: string;
       thoughts: string[];
       active: boolean;
+    }
+  | {
+      kind: "compaction";
+      key: string;
+      detail: string;
+      time: string;
+    }
+  | {
+      kind: "modelRecovery";
+      key: string;
+      failure: ModelFailureDetail;
+      time: string;
     };
 
 export type ToolActivityState = "running" | "waiting" | "completed" | "failed" | "cancelled" | "timedOut";
@@ -144,11 +163,33 @@ export type AssistantTurnProcessLayout = {
   firstMessageId: string | null;
   finalIndex: number;
   itemIndexesByMessageId: ReadonlyMap<string, readonly number[]>;
+  disclosureKeysByMessageId: ReadonlyMap<string, readonly (string | number)[]>;
   latestTool: { messageId: string; itemKey: string; entryKey: string | null } | null;
 };
 
+export function isTimelineEventGroup(item: AssistantDisplayItem): boolean {
+  return item.kind === "processGroup" && item.entries.every(entry => entry.kind === "compaction" || entry.kind === "modelRecovery");
+}
+
 function isProcessItem(item: AssistantDisplayItem): boolean {
   return item.kind === "processGroup" || item.kind === "toolGroup";
+}
+
+function replyBoundary(items: readonly AssistantDisplayItem[]): number {
+  let leadingEventIndex = -1;
+  let lastProcessIndex = -1;
+  let sawReply = false;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]!;
+    if (isTimelineEventGroup(item)) {
+      if (!sawReply) leadingEventIndex = index;
+    } else if (isProcessItem(item)) {
+      lastProcessIndex = index;
+    } else if (item.kind === "block" && (item.block.type !== "text" || item.block.phase !== "commentary")) {
+      sawReply = true;
+    }
+  }
+  return Math.max(lastProcessIndex, leadingEventIndex);
 }
 
 export function shouldShowAssistantReplyDivider(items: readonly AssistantDisplayItem[], index: number): boolean {
@@ -159,10 +200,7 @@ export function shouldShowAssistantReplyDivider(items: readonly AssistantDisplay
 }
 
 export function assistantFinalReplyIndex(items: readonly AssistantDisplayItem[]): number {
-  let lastProcessIndex = -1;
-  items.forEach((candidate, candidateIndex) => {
-    if (isProcessItem(candidate)) lastProcessIndex = candidateIndex;
-  });
+  const lastProcessIndex = replyBoundary(items);
 
   const explicitFinalIndex = items.findIndex((candidate, candidateIndex) => (
     candidate.kind === "block"
@@ -173,18 +211,23 @@ export function assistantFinalReplyIndex(items: readonly AssistantDisplayItem[])
   if (explicitFinalIndex >= 0) {
     return explicitFinalIndex > 0 ? explicitFinalIndex : -1;
   }
-  return lastProcessIndex >= 0 && lastProcessIndex + 1 < items.length ? lastProcessIndex + 1 : -1;
+  return lastProcessIndex < 0 ? -1
+    : items.findIndex((item, index) => index > lastProcessIndex && item.kind === "block");
 }
 
 export function buildAssistantTurnProcessLayout(entries: readonly AssistantTurnDisplayEntry[]): AssistantTurnProcessLayout {
   const flattenedItems: AssistantDisplayItem[] = [];
   const itemIndexesByMessageId = new Map<string, readonly number[]>();
+  const disclosureKeysByMessageId = new Map<string, readonly (string | number)[]>();
   let latestTool: AssistantTurnProcessLayout["latestTool"] = null;
+  let disclosureIndex = 0;
 
   for (const entry of entries) {
+    const disclosureKeys: (string | number)[] = [];
     const indexes = entry.items.map((item) => {
       const index = flattenedItems.length;
       flattenedItems.push(item);
+      disclosureKeys.push(isTimelineEventGroup(item) ? item.key : disclosureIndex++);
       if (item.kind === "toolGroup") latestTool = { messageId: entry.messageId, itemKey: item.key, entryKey: null };
       if (item.kind === "processGroup") {
         for (let partIndex = item.entries.length - 1; partIndex >= 0; partIndex--) {
@@ -197,12 +240,14 @@ export function buildAssistantTurnProcessLayout(entries: readonly AssistantTurnD
       return index;
     });
     itemIndexesByMessageId.set(entry.messageId, indexes);
+    disclosureKeysByMessageId.set(entry.messageId, disclosureKeys);
   }
 
   return {
     firstMessageId: entries[0]?.messageId ?? null,
     finalIndex: assistantFinalReplyIndex(flattenedItems),
     itemIndexesByMessageId,
+    disclosureKeysByMessageId,
     latestTool
   };
 }
@@ -215,10 +260,7 @@ export function liveToolPreview(items: readonly ToolActivityItem[]): readonly To
 
 /** Select the whole final answer, rather than the first stored tool iteration. */
 export function assistantFinalReplyBlocks(items: readonly AssistantDisplayItem[]): ChatMessageBlock[] {
-  let lastProcessIndex = -1;
-  items.forEach((item, index) => {
-    if (isProcessItem(item)) lastProcessIndex = index;
-  });
+  const lastProcessIndex = replyBoundary(items);
   const explicitFinalIndex = items.findIndex((item, index) => (
     index > lastProcessIndex
       && item.kind === "block"
@@ -251,13 +293,13 @@ function isUnboundableTool(block: ChatToolCallContent): boolean {
   return unboundableToolNames.has(block.toolName.trim().toLowerCase());
 }
 
-export function groupAssistantDisplayBlocks(blocks: readonly ChatMessageBlock[]): AssistantDisplayItem[] {
+export function groupAssistantDisplayBlocks(blocks: readonly AssistantTimelineBlock[]): AssistantDisplayItem[] {
   const items: AssistantDisplayItem[] = [];
   let pendingProcess: AssistantProcessEntry[] = [];
 
   const flushProcess = () => {
     if (pendingProcess.length === 0) return;
-    const first = pendingProcess[0];
+    const first = pendingProcess.find(entry => entry.kind === "toolGroup" || entry.kind === "thinkingGroup") ?? pendingProcess[0];
     items.push({
       kind: "processGroup",
       key: `process:${first?.key ?? items.length}`,
@@ -292,7 +334,13 @@ export function groupAssistantDisplayBlocks(blocks: readonly ChatMessageBlock[])
     });
   };
 
-  blocks.forEach((block, index) => {
+  let blockIndex = 0;
+  for (const block of blocks) {
+    if (block.type === "compaction" || block.type === "modelRecovery") {
+      pendingProcess.push({ kind: block.type, key: `${block.type}:${block.message.id}`, message: block.message });
+      continue;
+    }
+    const index = blockIndex++;
     if (block.type === "toolCall") {
       if (isUnboundableTool(block)) {
         flushProcess();
@@ -301,20 +349,20 @@ export function groupAssistantDisplayBlocks(blocks: readonly ChatMessageBlock[])
           key: `tools:${block.toolCallId || block.toolName || index}`,
           blocks: [block]
         });
-        return;
+        continue;
       }
       appendTool(block, index);
-      return;
+      continue;
     }
 
     if (block.type === "thinking") {
       appendThinking(block, index);
-      return;
+      continue;
     }
 
     flushProcess();
     items.push({ kind: "block", key: `${block.type}:${index}`, block, index });
-  });
+  }
   flushProcess();
 
   return items;

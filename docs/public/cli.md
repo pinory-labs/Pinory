@@ -40,6 +40,12 @@ Locally, automatic selection checks for a container, the Windows launcher, a con
 
 Use `--json` for scripts; `logs --follow --json` writes one JSON event per line. Exit codes: `0` success, `1` service, transport or diagnostic failure, `2` invalid arguments. `--timeout` sets the service-manager command and subsequent readiness wait budgets separately (default 120 seconds each, range 100–300,000 ms). Read-only status and diagnostic probes are capped at five seconds. Following logs has no overall timeout.
 
+## Memory diagnostics
+
+Set `PINORY_MEMORY_DIAGNOSTICS=1` in the Pinory service environment and start or recreate the service. For the Compose file bundled with Pinory, set it in the Compose `.env` file or the launching shell. Read the `[Pinory] memory` lines with `pinory logs --follow` or `docker compose logs -f pinory`. Pinory emits one sample at startup and then once per minute. Unset the variable and restart or recreate the service to turn sampling off.
+
+`rssBytes` covers the Pinory Node process including its worker threads; it does not measure child processes or Docker file cache. The heap fields describe the main thread. `heapAfterObservedMajorGcBytes` is an approximate sample taken when Node reports a natural major collection (`null` before the first such report). Compare several fresh samples after normal use rather than treating a single high RSS as a leak. The history counters distinguish header lookup, index scans, page reads, and estimated cache weight. The sampler does not trigger garbage collection, open a debug port, or record paths or conversation text.
+
 A healthy response means the host is accepting requests. It does not prove a model can answer, a Bot job succeeded, or every extension is healthy. Treat log output as project-sensitive data.
 
 ## Check the local account mode

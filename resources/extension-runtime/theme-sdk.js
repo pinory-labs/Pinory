@@ -143,6 +143,15 @@
         branch: (id, summarize) => invoke("chat.branch", id, { summarize }),
         thinking: level => invoke("chat.thinking", level),
       },
+      processes: {
+        state: () => snapshot.processes,
+        open: presentation => invoke("processes.open", "", { presentation }),
+        close: () => invoke("processes.close"),
+        toggle: id => invoke("processes.toggle", id),
+        stop: id => invoke("processes.stop", id),
+        next: () => invoke("processes.next"),
+        first: () => invoke("processes.first"),
+      },
       capabilities: {
         browse: () => invoke("capabilities.browse"), directory: () => snapshot.capabilities,
         toggle: id => invoke("capabilities.toggle", id),

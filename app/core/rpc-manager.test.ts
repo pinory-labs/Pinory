@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +12,8 @@ import type { AgentSessionLike, ModelLike } from "./pi-types.ts";
 import { extensionDataSegments } from "../../resources/extension-runtime/extension-data.ts";
 import { currentSecurityContext } from "./security/context.ts";
 import { pathKey } from "./path-utils.ts";
+import { disabledBuiltinExtensions } from "../../tests/fixtures/extension-settings.ts";
+import { beginUserWait } from "./user-wait.ts";
 
 test("source abort reaches asynchronous settlement work through the host operation signal", { timeout: 5000 }, async () => {
   let entered!: () => void, observed: AbortSignal | undefined;
@@ -30,6 +33,60 @@ test("source abort reaches asynchronous settlement work through the host operati
     await wrapper.send({ type: "abort" }); await work;
     assert.equal(observed!.aborted, true);
   } finally { await wrapper.destroy(); }
+});
+
+test("retained cancellation signals do not keep closed sessions alive", {
+  skip: typeof globalThis.gc !== "function", timeout: 15_000
+}, async () => {
+  async function retire(action: "finish" | "abort" | "close") {
+    let entered!: (signal: AbortSignal) => void, finish!: () => void;
+    const ready = new Promise<AbortSignal>(resolve => { entered = resolve; });
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    const inner = {
+      sessionId: `retire-${action}`, isStreaming: false, isCompacting: false,
+      sessionManager: { getCwd: () => process.cwd() },
+      extensionRunner: { hasHandlers: () => false },
+      async prompt() {
+        const signal = currentSecurityContext()?.signal;
+        assert.ok(signal);
+        signal.addEventListener("abort", finish, { once: true });
+        entered(signal);
+        try { await done; } finally { signal.removeEventListener("abort", finish); }
+      },
+      async abort() {},
+      dispose() {}
+    } as unknown as AgentSessionLike;
+    const session = new AgentSessionWrapper(inner);
+    const ref = new WeakRef(session);
+    const work = session.send({ type: "prompt", message: "Run the fixture" });
+    const signal = await ready;
+    try {
+      if (action === "finish") finish();
+      else if (action === "abort") await session.send({ type: "abort" });
+      else await session.destroy();
+      await work;
+    } finally {
+      finish();
+      await session.destroy();
+    }
+    // Simulate a transport that outlives the request and still owns its signal.
+    return { ref, signal };
+  }
+
+  for (const action of ["finish", "abort", "close"] as const) {
+    const { ref, signal } = await retire(action);
+    for (let i = 0; i < 5; i++) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      globalThis.gc!();
+    }
+    assert.equal(ref.deref(), undefined, `${action}: transport must not keep the closed session alive`);
+    assert.equal(signal.aborted, action !== "finish");
+    if (signal.aborted) {
+      assert.ok(signal.reason instanceof Error);
+      assert.equal(signal.reason.message, action === "abort" ? "Agent 工作已取消" : "Agent 会话已关闭");
+      assert.match(signal.reason.stack ?? "", /AgentSessionWrapper\.abortPrompts/);
+    }
+  }
 });
 
 test("a hung Pi shutdown is bounded and still disposes the session exactly once", { timeout: 8000 }, async () => {
@@ -210,18 +267,77 @@ test("prompting ignores a legacy Pinory compaction limit and leaves automatic co
   }
 });
 
-test("App callers cannot reuse a runtime awaiting reset and join an existing replacement start", async () => {
-  const registry = globalThis.__piSessions, locks = globalThis.__piStartLocks;
-  let destroyed = false;
-  const stale = { isAlive: () => true, shouldReloadBeforeCommand: () => true, destroy: async () => { destroyed = true; } } as unknown as AgentSessionWrapper;
-  const fresh = {} as AgentSessionWrapper;
-  globalThis.__piSessions = new Map([[`${process.platform === "win32" ? process.cwd().toLowerCase() : process.cwd()}\0default\0cleared-app-session`, stale]]);
-  globalThis.__piStartLocks = new Map([[`${process.platform === "win32" ? process.cwd().toLowerCase() : process.cwd()}\0default\0cleared-app-session`, Promise.resolve({ session: fresh, realSessionId: "cleared-app-session" })]]);
+test("reopening one session waits for its retiring runtime and shares a single replacement", { timeout: 15_000 }, async t => {
+  const project = mkdtempSync(join(tmpdir(), "pinory-rpc-reopen-"));
+  mkdirSync(join(project, ".pi"));
+  writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify(disabledBuiltinExtensions()));
+  const id = randomUUID();
+  const open = () => startRpcSession(id, "", project, [], { newSessionId: id });
+  const { session: original } = await open();
+  for (let i = 0; i < 5; i++) assert.equal((await open()).session, original);
+
+  let entered!: () => void, release!: () => void;
+  const shutdownEntered = new Promise<void>(resolve => { entered = resolve; });
+  const shutdownGate = new Promise<void>(resolve => { release = resolve; });
+  const runner = original.inner.extensionRunner;
+  t.mock.method(runner, "hasHandlers", (name: string) => name === "session_shutdown");
+  t.mock.method(runner, "emit", async () => { entered(); await shutdownGate; });
+  const createSettings = t.mock.method(SettingsManager, "create");
+  const retired = original.invalidateForReload();
+  const reopen = [open(), open(), open()];
   try {
-    const resumed = await startRpcSession("cleared-app-session", "", process.cwd());
-    assert.equal(destroyed, true);
-    assert.equal(resumed.session, fresh);
-  } finally { globalThis.__piSessions = registry; globalThis.__piStartLocks = locks; }
+    await shutdownEntered;
+    assert.equal(original.isAlive(), false);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(createSettings.mock.callCount(), 0, "replacement must not initialize before shutdown completes");
+    release();
+    await retired;
+
+    const [{ session: replacement }, ...others] = await Promise.all(reopen);
+    assert.notEqual(replacement, original);
+    assert.ok(replacement.isAlive());
+    for (const { session } of others) assert.equal(session, replacement);
+    assert.equal((await open()).session, replacement, "retiring the old runtime must not unregister the replacement");
+    assert.equal(createSettings.mock.callCount(), 1);
+  } finally {
+    release();
+    const results = await Promise.allSettled(reopen);
+    await Promise.allSettled([retired, ...results.flatMap(result =>
+      result.status === "fulfilled" ? [result.value.session.destroy()] : [])]);
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test("replacement runtime does not retain its retired predecessor", {
+  skip: typeof globalThis.gc !== "function", timeout: 15_000
+}, async t => {
+  const project = mkdtempSync(join(tmpdir(), "pinory-rpc-collect-"));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  mkdirSync(join(project, ".pi"));
+  writeFileSync(join(project, ".pi", "settings.json"), JSON.stringify(disabledBuiltinExtensions()));
+  const id = randomUUID();
+  const open = () => startRpcSession(id, "", project, [], { newSessionId: id });
+  const replace = async () => {
+    const { session } = await open();
+    const predecessor = new WeakRef(session);
+    const retired = session.invalidateForReload();
+    const { session: replacement } = await open();
+    await retired;
+    assert.notEqual(replacement, session);
+    return { predecessor, replacement };
+  };
+
+  const { predecessor, replacement } = await replace();
+  try {
+    for (let i = 0; i < 5; i++) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      globalThis.gc!();
+    }
+    assert.equal(predecessor.deref() === undefined, true, "retired runtime must be collectible while its replacement remains live");
+    assert.ok(replacement.isAlive());
+  } finally {
+    await replacement.destroy();
+  }
 });
 
 test("acknowledges a slow prompt only after its user message ends, before generation finishes", async (t) => {
@@ -749,6 +865,40 @@ test("idle cleanup waits for an active tool turn to finish", async (t) => {
   }
 });
 
+test("large runtimes expire sooner without treating status reads as work", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let disposeCount = 0;
+  const inner = {
+    sessionId: "large-idle-session",
+    sessionFile: "",
+    isIdle: true,
+    sessionManager: { getCwd: () => process.cwd(), getEntries: () => [] },
+    getSessionStats: () => ({}),
+    extensionRunner: { hasHandlers: () => false },
+    subscribe: () => () => undefined,
+    dispose: () => { disposeCount++; }
+  } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner, undefined, undefined, { isLarge: true, isStale: () => false });
+  session.start();
+  try {
+    for (let i = 0; i < 3; i++) {
+      t.mock.timers.tick(30_000);
+      await session.send({ type: "get_session_stats" });
+    }
+    assert.equal(disposeCount, 0);
+    const release = session.holdRuntime(false);
+    t.mock.timers.tick(30_000);
+    assert.equal(disposeCount, 0, "an occupied runtime cannot retire");
+    release();
+    t.mock.timers.tick(15_000);
+    await Promise.resolve();
+    assert.equal(disposeCount, 1, "retire promptly once the expired runtime is no longer occupied");
+  } finally {
+    await session.destroy();
+    t.mock.timers.reset();
+  }
+});
+
 test("idle cleanup keeps a detached media task session alive", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const previousRegistry = globalThis.__pinoryMediaTaskRegistries;
@@ -790,6 +940,27 @@ test("idle cleanup keeps a detached media task session alive", async (t) => {
     await session.destroy();
     t.mock.timers.reset();
   }
+});
+
+test("idle cleanup respects extension leases and user waits without extending other sessions", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const inner = { sessionId: "waiting-session", isIdle: true, extensionRunner: { hasHandlers: () => false },
+    subscribe: () => () => {}, dispose() {} } as unknown as AgentSessionLike;
+  const session = new AgentSessionWrapper(inner);
+  session.start();
+  const release = session.holdRuntime();
+  const answer = beginUserWait({ sessionId: session.sessionId, projectDir: session.owner.projectDir });
+  const unrelated = beginUserWait({ sessionId: session.sessionId, projectDir: join(session.owner.projectDir, "another") });
+  try {
+    t.mock.timers.tick(600_000);
+    assert.equal(session.isAlive(), true);
+    release();
+    t.mock.timers.tick(600_000);
+    assert.equal(session.isAlive(), true);
+    answer();
+    t.mock.timers.tick(600_000);
+    assert.equal(session.isAlive(), false);
+  } finally { release(); answer(); unrelated(); await session.destroy(); }
 });
 
 test("destroys sessions that finish starting during a global reset", async () => {
@@ -900,8 +1071,9 @@ test("project resource refresh invalidates only sessions from the affected proje
     extensionRunner: { hasHandlers() { return false; } },
     dispose: onDispose
   } as unknown as AgentSessionLike);
-  const first = create("first", "F:/projects/first", () => { firstDisposed += 1; });
-  const second = create("second", "F:/projects/second", () => { secondDisposed += 1; });
+  const projects = join(tmpdir(), "pinory-resource-refresh");
+  const first = create("first", join(projects, "first"), () => { firstDisposed += 1; });
+  const second = create("second", join(projects, "second"), () => { secondDisposed += 1; });
   const starting = create("starting", first.owner.projectDir, () => { firstDisposed += 1; });
   const key = (session: AgentSessionWrapper) => `${pathKey(session.owner.projectDir)}\0${session.owner.agentId}\0${session.sessionId}`;
   globalThis.__piSessions = new Map([[key(first), first], [key(second), second]]);

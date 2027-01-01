@@ -1,5 +1,17 @@
 import {setTimeout as delay} from 'node:timers/promises';
 
+/** Reopen a reset connection once for a read, inside the caller's existing deadline. */
+export async function retryServiceRead<T>(method: string, request: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  try { return await request(); }
+  catch (error) {
+    const cause = (error as { cause?: { code?: string } } | undefined)?.cause?.code;
+    if (method !== 'GET' || signal.aborted || (cause !== 'ECONNRESET' && cause !== 'UND_ERR_SOCKET')) throw error;
+    await delay(200, undefined, { signal });
+    return request();
+  }
+}
+
 /** Only retry the idempotent range read, and only if the origin gives a short explicit retry interval. */
 export async function readMarketRange(request:()=>Promise<Response>, signal:AbortSignal) {
   for(let attempt=0;;attempt++){

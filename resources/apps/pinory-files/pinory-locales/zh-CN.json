@@ -92,6 +92,7 @@
     "filesApp": "文件应用",
     "fileSaved": "已保存 {v1}。",
     "fileSavedAs": "已另存为 {path}",
+    "fileSaveProgress": "正在保存副本（{percent}%）…",
     "filesClientPending": "文件应用连接尚未初始化",
     "filesNotReady": "文件应用尚未就绪",
     "folderItems": "当前目录文件",

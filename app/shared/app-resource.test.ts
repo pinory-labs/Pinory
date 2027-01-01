@@ -25,6 +25,16 @@ test("declared external sockets remain explicit without widening the App's busin
   assert.ok(!connects.includes("wss://pinory.example"));
 });
 
+test("only standard hosted views can connect to the exact file transfer route", () => {
+  const origin = "https://pinory.example", base = `${origin}/api/apps/assets/package/`;
+  const business = `${origin}/api/apps/view/current/`;
+  const policy = (fileTransfers: boolean) => renderAppResource("<head></head>", base, {}, business, undefined, { fileTransfers })
+    .match(/connect-src ([^;]+)/)![1]!.split(" ");
+  assert.deepEqual(policy(true), [...policy(false), `${origin}/api/apps/file-content`]);
+  assert.ok(!policy(false).some(token => token.includes("file-content")));
+  assert.ok(!policy(true).includes(origin));
+});
+
 test("computation permissions are independent and do not grant URL workers or JS eval", () => {
   const base = "https://pinory.example/assets/app/";
   for (const requiredCapabilities of [[], ["wasm"], ["dedicatedWorker"], ["wasm", "dedicatedWorker"]] as const) {

@@ -16,6 +16,7 @@ import { runProjectTask } from "../../project-execution-gate.ts";
 import { dependencyImageSourceRoot } from "./extension-data-storage.ts";
 
 const runtime = { name: "docker" as const, executable: "docker" };
+const directoryStat = () => ({ isDirectory: () => true, isSymbolicLink: () => false });
 function parseLabels(args: string[]): Record<string, string> {
   const labels: Record<string, string> = {};
   for (let index = 0; index < args.length - 1; index++) {
@@ -54,7 +55,7 @@ test("Supervisor restores exact hidden sources through consumed bind-fd descript
   ];
   const deferred = ["/workspace/.pi", dependencyImageSourceRoot, "/pinory/packages", "/pinory/resources"];
   const plan = supervisorMountPlan(mounts.map(mount => ({ ...mount, access: "read" as const })), deferred,
-    { existsSync: () => true, statSync: () => ({ isDirectory: () => true }), lstatSync });
+    { existsSync: () => true, statSync: directoryStat, lstatSync: directoryStat });
   assert.deepEqual(plan.sourcePaths, [
     "/workspace/.pi/data/app.cashier", `${dependencyImageSourceRoot}/cashier/dependencies`,
     "/pinory/resources/apps/cashier", `${dependencyImageSourceRoot}/cashier/dependencies/node/hash/package/node_modules`
@@ -82,13 +83,23 @@ test("Supervisor restores exact hidden sources through consumed bind-fd descript
 
 test("Supervisor masks visible resources without creating absent private roots", () => {
   const filesystem = { existsSync: (path: string) => ["/host/project", "/host/project/.pi", "/workspace"].includes(path),
-    statSync: () => ({ isDirectory: () => true }), lstatSync };
+    statSync: directoryStat, lstatSync: directoryStat };
   const plan = supervisorMountPlan([{ source: "/host/project", target: "/workspace", access: "read" }],
     ["/workspace/.pi", dependencyImageSourceRoot], filesystem);
   assert.ok(plan.arguments.some((arg, index) => arg === "--tmpfs" && plan.arguments[index + 1] === "/workspace/.pi"),
     "a private path visible through a projected mount is still hidden");
   assert.ok(!plan.arguments.includes(dependencyImageSourceRoot),
     "a missing optional volume does not require writes into the read-only root");
+});
+
+test("Supervisor masks an existing private file without hiding the rest of its directory", () => {
+  const target = "/workspace/.pi/auth.json";
+  const stat = (path: string) => ({ isDirectory: () => path !== target, isSymbolicLink: () => false });
+  const plan = supervisorMountPlan([{ source: "/workspace", target: "/workspace", access: "write" }], [target],
+    { existsSync: () => true, statSync: stat, lstatSync: stat });
+  const index = plan.arguments.indexOf("/dev/null");
+  assert.ok(index > 0);
+  assert.deepEqual(plan.arguments.slice(index - 1, index + 2), ["--ro-bind", "/dev/null", target]);
 });
 
 test("Supervisor pins writable mount ancestors even when project configuration is visible", () => {
@@ -124,7 +135,7 @@ test("Supervisor gives repeated source aliases independent consumed descriptors"
     { source, target: source, access: "read" },
     { source, target: "/workspace/home/.pi/AGENTS.md", access: "read" }
   ], ["/pinory/global-agent", "/workspace/home/.pi"], {
-    existsSync: () => true, statSync: () => ({ isDirectory: () => false }), lstatSync
+    existsSync: () => true, statSync: () => ({ isDirectory: () => false }), lstatSync: directoryStat
   });
   assert.deepEqual(plan.sourcePaths, [source, source]);
   const descriptors = plan.arguments.flatMap((value, index) => value === "--ro-bind-fd" ? [plan.arguments[index + 1]] : []);
@@ -139,7 +150,7 @@ test("Supervisor prepares a shared target directory once without merging any fil
   })), ["/pinory/resources", masked], {
     existsSync: path => path === "/pinory/resources",
     statSync: () => ({ isDirectory: () => false }),
-    lstatSync,
+    lstatSync: directoryStat,
   });
 
   assert.deepEqual(plan.sourcePaths, sources);
@@ -169,7 +180,7 @@ test("Supervisor configuration stays standalone after release bundling for root 
     for (const uid of [0, 65532]) for (const network of ["allow", "deny"]) {
       const writes = new Map<string, string>();
       let descriptor = 10;
-      const filesystem = { existsSync: () => true, statSync: () => ({ isDirectory: () => true }),
+      const filesystem = { existsSync: () => true, statSync: directoryStat, lstatSync: directoryStat,
         mkdirSync() {}, chmodSync() {}, openSync: () => descriptor++,
         writeFileSync: (path: string, value: string) => { writes.set(path, String(value)); } };
       const configure = runInNewContext(program + "\n(async value => { policy = value; await configure(); return { args, safe }; })", {

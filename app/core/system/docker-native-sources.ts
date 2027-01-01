@@ -10,6 +10,7 @@ import { WorkerRpc } from '../security/worker-rpc.ts';
 import { createProtocolCredential, type ProtocolCredential } from './file-protocol.ts';
 import type { NativeExecutionSources, NativeSourceBinding } from './native-source-view.ts';
 import { createSharedFileReference } from '../../../resources/extension-runtime/file-references.mjs';
+import { BinaryFileError, staleBinaryFile } from '../security/binary-storage.ts';
 
 type Publisher = { ready: Promise<{ url: string; credential: ProtocolCredential }>; users: number; name: string;
   engine: ContainerEngine; child?: ChildProcess; idle?: ReturnType<typeof setTimeout>; closing?: Promise<void> };
@@ -39,6 +40,7 @@ export class DockerNativeSources implements NativeExecutionSources {
   onRevoke?: () => Promise<void>;
   private readonly bindings = new Map<string, { source: NativeSourceBinding; release(): Promise<void> }>();
   private readonly pending = new Map<string, Promise<string>>();
+  private readonly downloads = new Set<AbortController>();
   private session?: Session;
   private closed = false;
   private nativeViewUsed = false;
@@ -49,7 +51,19 @@ export class DockerNativeSources implements NativeExecutionSources {
   contains(id:string,revision:number){return !this.closed&&this.bindings.get(id)?.source.revision===revision;}
   usesCredentialProvider(provider:string){return [...this.bindings.values()].some(item=>item.source.protocol?.credentialProvider===provider);}
   /** Stop new mounts before task termination; report whether trusted unmount cleanup is needed. */
-  beginClose(): boolean { this.closed = true; return this.nativeViewUsed; }
+  beginClose(): boolean {
+    this.closed = true;
+    for (const download of this.downloads) download.abort();
+    return this.nativeViewUsed;
+  }
+  private async manager() {
+    const session = this.session ??= await sessionFor(this.options);
+    if (this.closed) { scheduleSessionClose(session); throw new Error('Execution owner has stopped'); }
+    session.owners.set(this.id, this);
+    clearTimeout(session.idle);
+    this.nativeViewUsed = true;
+    return session;
+  }
   stop() { return this.onRevoke?.() ?? this.options.stop(); }
   mount(source: NativeSourceBinding, signal?: AbortSignal): Promise<string> {
     if (this.closed) return Promise.reject(new Error('Execution owner has stopped'));
@@ -66,12 +80,8 @@ export class DockerNativeSources implements NativeExecutionSources {
       try {
         signal?.throwIfAborted();
         if (this.closed) throw new Error('Execution owner has stopped');
-        this.session ??= await sessionFor(this.options);
-        if (this.closed) throw new Error('Execution owner has stopped');
-        this.session.owners.set(this.id, this);
-        clearTimeout(this.session.idle);
-        this.nativeViewUsed = true;
-        await this.session.rpc.call('connect', { owner: this.id, source: { id: source.id, revision: source.revision,
+        const session = await this.manager();
+        await session.rpc.call('connect', { owner: this.id, source: { id: source.id, revision: source.revision,
           access: source.access, url: publication.url, ...(source.protocol?.hostKey?{hostKey:source.protocol.hostKey}:{}),
           ...(publication.credential?{credentialRef: source.id + ':' + source.revision + ':' + source.access + ':' + (source.protocol?.credentialGeneration??0)}:{}) },
           credential: publication.credential }, { signal, timeoutMs: 12_000 });
@@ -106,9 +116,70 @@ export class DockerNativeSources implements NativeExecutionSources {
     await this.mount(source,signal);
     return this.session!.rpc.call('files',{owner:this.id,id:source.id,revision:source.revision,input},{signal,timeoutMs:15_000});
   }
+  async download(source: NativeSourceBinding, path: string, signal: AbortSignal) {
+    const protocol = source.protocol;
+    if (!protocol || this.closed) throw new Error('Execution owner has stopped');
+    signal.throwIfAborted();
+    const assertCurrent = protocol.assertCurrent;
+    assertCurrent?.();
+    const stop = new AbortController();
+    this.downloads.add(stop);
+    const combined = AbortSignal.any([signal, stop.signal]);
+    const file = { owner: this.id, id: randomUUID() };
+    let session: Session | undefined, closing: Promise<void> | undefined;
+    const close = () => closing ??= (async () => {
+      // Keep the owner registered on failure so close() can still release all
+      // of its protocol resources before the project container lease ends.
+      if (session && !session.failed) await session.rpc.call('download.close', file, { timeoutMs: 10_000 });
+      this.downloads.delete(stop);
+      if (session && this.session === session && !this.closed && !this.downloads.size && !this.bindings.size && !this.pending.size) {
+        session.owners.delete(this.id);
+        this.session = undefined;
+        scheduleSessionClose(session);
+      }
+    })();
+    const call = async <T>(method: string, data = {}) => {
+      combined.throwIfAborted();
+      try { return await session!.rpc.call<T>(method, { ...file, ...data }, { signal: combined, timeoutMs: 12_000 }); }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'FILE_VERSION_CONFLICT') throw staleBinaryFile();
+        if (code === 'FILE_TRANSFER_BUSY' || code === 'SOURCE_BUSY') throw new BinaryFileError(429, 'FILE_TRANSFER_BUSY', '服务器文件下载繁忙，请稍后重试');
+        if (['ENOENT', 'ELOOP', 'ENOTDIR', 'FILE_NOT_AVAILABLE'].includes(code ?? ''))
+          throw new BinaryFileError(404, 'FILE_NOT_AVAILABLE', '服务器文件不存在或不可读取');
+        combined.throwIfAborted();
+        throw new BinaryFileError(502, 'FILE_SOURCE_UNAVAILABLE', '无法读取服务器文件，请检查连接、访问权限及服务器公钥后重试');
+      }
+    };
+    try {
+      session = await this.manager();
+      assertCurrent?.();
+      const { size } = await call<{ size: number }>('download.open', {
+        source: { id: source.id, revision: source.revision, access: 'read', url: protocol.url, hostKey: protocol.hostKey,
+          ...(protocol.credential ? { credentialRef: `${source.id}:${source.revision}:read:${protocol.credentialGeneration}` } : {}) },
+        path, credential: protocol.credential,
+      });
+      if (!Number.isSafeInteger(size) || size < 0) throw new Error('Invalid protocol file size');
+      return {
+        size, close,
+        verify: async () => { await call('download.verify'); },
+        async read(buffer: Buffer, offset: number, length: number, position: number) {
+          const data = await call<string>('download.read', { position, length });
+          if (typeof data !== 'string' || data.length > Math.ceil(length / 3) * 4) throw new Error('Invalid protocol file block');
+          const bytes = Buffer.from(data, 'base64');
+          if (bytes.length > length) throw new Error('Invalid protocol file length');
+          return { bytesRead: bytes.copy(buffer, offset) };
+        },
+      };
+    } catch (error) {
+      try { await close(); }
+      catch (cleanup) { console.warn('[Pinory] Could not close a server download', (cleanup as Error).name); }
+      throw error;
+    }
+  }
   /** Called only after the actual task/descendants have stopped. */
   close(): Promise<void> {
-    this.closed = true;
+    this.beginClose();
     return this.closing ??= (async () => {
       await Promise.allSettled(this.pending.values());
       if (this.session) {
@@ -124,6 +195,7 @@ export class DockerNativeSources implements NativeExecutionSources {
         if (!owners?.size) sourceOwners.delete(id);
       }
       this.bindings.clear();
+      this.downloads.clear();
     })().catch(error => { this.closing = undefined; throw error; });
   }
 }
@@ -215,7 +287,8 @@ async function sessionFor(options: Options): Promise<Session> {
   return session;
 }
 function scheduleSessionClose(session: Session) {
-  if (session.owners.size || session.failed) return;
+  if (session.owners.size) return;
+  if (session.failed) { void closeSession(session).catch(() => {}); return; }
   clearTimeout(session.idle);
   session.idle = setTimeout(() => {
     if (session.owners.size) return;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -20,29 +20,42 @@ test("isolated filesystem worker enforces roots and supports the Pi file operati
   await writeFile(outsideFile, "outside");
   const workerClient = startWorker(root, false);
   try {
-    assert.equal(Buffer.from(await workerClient.request({ operation: "readFile", path: source }), "base64").toString("utf8"),
-      "first line\nneedle here\nlast line\n");
+    const text = await workerClient.request({ operation: "readText", path: source, offset: 2, limit: 1 });
+    assert.match(text.result.content[0].text, /^needle here\n/);
+    assert.ok(!text.result.content[0].text.includes("first line"));
     assert.deepEqual(await workerClient.request({ operation: "readdir", path: join(root, "docs") }), [{ name: "note.txt", isDirectory: false }]);
     assert.deepEqual(await workerClient.request({ operation: "glob", path: root, pattern: "**/*.txt", ignore: ["**/node_modules/**"], limit: 10 }), [source]);
     const grep = await workerClient.request({ operation: "grep", path: root, pattern: "needle", context: 1 });
     assert.equal(grep.count, 1);
     assert.match(grep.text, /note\.txt:2: needle here/);
-    await assert.rejects(workerClient.request({ operation: "writeFile", path: source, content: Buffer.from("blocked").toString("base64") }), /Write access was not authorized/);
+    await assert.rejects(workerClient.request({ operation: "writeFile", path: source, content: "blocked" }), /Write access was not authorized/);
+    await assert.rejects(workerClient.request({ operation: "editText", path: source, edits: [] }), /Write access was not authorized/);
     await assert.rejects(workerClient.request({ operation: "undoWrite", path: source }), /Write access was not authorized/);
-    await assert.rejects(workerClient.request({ operation: "readFile", path: outsideFile }), /outside the authorized filesystem roots/);
+    await assert.rejects(workerClient.request({ operation: "readText", path: outsideFile }), /outside the authorized filesystem roots/);
+    const large = join(root, "large.txt"), handle = await open(large, "w");
+    try {
+      await handle.write("visible first line\n");
+      await handle.truncate(40 * 1024 * 1024);
+    } finally { await handle.close(); }
+    const first = await workerClient.request({ operation: "readText", path: large, limit: 1 });
+    assert.match(first.result.content[0].text, /^visible first line\n/);
+    assert.ok(JSON.stringify(first).length < 1024, "Worker returns the requested text, not the 40 MiB original");
   } finally {
     await workerClient.close();
   }
 
   const writableWorker = startWorker(root, true);
   try {
-    await writableWorker.request({ operation: "writeFile", path: join(root, "new", "result.txt"), content: Buffer.from("written").toString("base64") });
+    await writableWorker.request({ operation: "writeFile", path: join(root, "new", "result.txt"), content: "written" });
     assert.equal(await readFile(join(root, "new", "result.txt"), "utf8"), "written");
     const original = await readFile(source);
-    const content = Buffer.from("edited");
-    const { before } = await writableWorker.request({ operation: "writeFile", path: source, content: content.toString("base64"), checkpoint:true });
+    const { before, after, result } = await writableWorker.request({ operation: "editText", path: source,
+      edits: [{ oldText: "needle here", newText: "edited here" }], checkpoint: true });
     assert.equal(before, original.toString("base64"));
-    const expected = createHash("sha256").update(content).digest("hex");
+    assert.match(result.content[0].text, /Successfully replaced/);
+    assert.equal(after, "first line\nedited here\nlast line\n");
+    assert.equal(await readFile(source, "utf8"), after);
+    const expected = createHash("sha256").update(after).digest("hex");
     await assert.rejects(writableWorker.request({ operation: "undoWrite", path: outsideFile, before, expected }), /outside the authorized/);
     await writableWorker.request({ operation: "undoWrite", path: source, before, expected });
     assert.deepEqual(await readFile(source), original);

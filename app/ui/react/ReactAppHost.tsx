@@ -7,7 +7,7 @@ import { z } from "zod/v4";
 import { renderAppResource, renderAppRuntimeProbe } from "../../shared/app-resource";
 import type { AppConnection, AppHostEvent, AppFileDelivery, AppFileHandoffOpen, AppPresentation, AppRuntimeDeclaration, AppRuntimeSnapshot, AppSharePrompt, AppDocumentOpen } from "../../shared/apps";
 import { isAppRuntimeSnapshot, missingRequiredRuntimeCapabilities } from "../../../resources/extension-runtime/app-runtime-contract";
-import type { AppOpenTarget, PlatformCapabilities, PlatformFile } from "../../../resources/extension-runtime/platform-contract";
+import type { AppOpenTarget, PlatformCapabilities } from "../../../resources/extension-runtime/platform-contract";
 import { AppEventUnavailable, watchAppEventChannel } from "../app/app-events";
 import { getAppBackState, setAppBackState, browserCapabilities, setLaunchDialog, registerAppBack } from "../app/app-platform";
 import { servePackagedAssets } from "../app/app-asset-bridge";
@@ -21,6 +21,8 @@ import { observeHostKeyboard, readHostKeyboardState } from "../app/keyboard-stat
 import { observeLayout } from "../app/observe-layout";
 import { createAppRuntimeLifecycle, type AppRuntimeLifecycleContext, type AppRuntimePauseReason } from "../../../resources/extension-runtime/app-runtime-lifecycle";
 import { defaultAppCallTimeoutMs } from "../../../resources/extension-runtime/app-operation";
+import { appDraftCloseReplySchema, appDraftPrepareMethod, appDraftReleaseMethod, appDraftStateMethod, appDraftStateSchema, type AppDraftState } from "../../../resources/extension-runtime/app-draft";
+import type { AppDraftView } from "../app/app-workspace-controller";
 import { createHostThemeContext, type HostThemeContext } from "../../../resources/extension-runtime/app-theme";
 import { WorkspaceAppAppearance } from "./workspace-appearance";
 import { extensionLanguage, useExtensionLanguage } from "../app/extension-language";
@@ -42,6 +44,7 @@ type ReactAppHostProps = {
   unavailable?: boolean;
   operationError?: string;
   transition?: "refresh" | "reload";
+  discardOnReload?: boolean;
   platform?: "desktop" | "mobile";
   presentation?: AppPresentation;
   runtime?: AppRuntimeDeclaration;
@@ -61,6 +64,7 @@ type ReactAppHostProps = {
   onEventChannelReady?: (connection: AppConnection, signal: AbortSignal) => void;
   onAgentWork?: (work: Record<string, unknown>) => void;
   onDirty?: (dirty: boolean) => void;
+  onDraft?: (token: string, state: AppDraftState, view: AppDraftView) => void;
   onReload?: () => void;
   onRefresh?: () => void;
   onClearSession?: () => void;
@@ -396,12 +400,15 @@ export function ReactAppHost(props: ReactAppHostProps) {
       latest.current.onClose?.();
       if (!latest.current.dirty) await teardownRuntime();
     };
-    const chooseFile = async (mode: "open" | "save", args: Record<string, unknown>, requestSignal: AbortSignal) => {
-      if (fileSignal.current) throw new Error(currentInterfaceText()("finishCurrentFileAction"));
+    const chooseFile = async (mode: "open" | "save", requestSignal: AbortSignal, suggestedName?: string) => {
       await exitBrowserFullscreen();
       requestSignal.throwIfAborted();
+      if (fileSignal.current) throw new Error(currentInterfaceText()("finishCurrentFileAction"));
       return new Promise<unknown>(resolve => {
+        let settled = false;
         const finish = (value: unknown) => {
+          if (settled) return;
+          settled = true;
           requestSignal.removeEventListener("abort", onAbort);
           fileSignal.current = undefined;
           setFileRequest(undefined);
@@ -409,7 +416,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
         };
         const onAbort = () => finish({ status: "cancelled" });
         fileSignal.current = requestSignal;
-        setFileRequest({ mode, file: args.file as PlatformFile | undefined, accept: typeof args.accept === "string" ? args.accept : undefined, resolve: finish });
+        setFileRequest({ mode, suggestedName, resolve: finish });
         requestSignal.addEventListener("abort", onAbort, { once: true });
       });
     };
@@ -597,7 +604,10 @@ export function ReactAppHost(props: ReactAppHostProps) {
             },
             event: event => {
               if (event.type === "dependency-preparation") receivedPreparation = true;
-              if (event.type === "invalidated" && latest.current.transition) expectedInvalidation = true;
+              if (event.type === "invalidated" && latest.current.transition) {
+                expectedInvalidation = true;
+                callbacks.current.onInvalidated?.(currentInterfaceText()("appUpdateNeedsReload"));
+              }
               void notify(event).catch(caught => setError(caught instanceof Error ? caught.message : String(caught)));
             },
           });
@@ -737,15 +747,15 @@ export function ReactAppHost(props: ReactAppHostProps) {
               placement: args.placement==="workspace" || args.placement==="auxiliary" ? args.placement : undefined } as AppDocumentOpen, requestSignal,
               params.name === "pinory.files.preview" && args.handler==="self" ? connection.current.definition.key : undefined));
           }
-          if (params.name === "pinory.files.save" && args.file && typeof args.file === "object" && typeof (args.file as { path?: unknown }).path === "string") {
-            const file = args.file as { path: string; version?: string; contentBase64?: string };
-            if (!file.version) throw new Error(currentInterfaceText()("appSaveNeedsVersion"));
-            return result(await request("platform", { action: "files", operation: "save", path: file.path, contentBase64: file.contentBase64, expectedVersion: file.version }, requestSignal));
+          if (params.name === "pinory.files.selectReference") return result(await chooseFile("open", requestSignal));
+          if (params.name === "pinory.files.selectDestination") {
+            const name = args.name;
+            if (typeof name !== "string" || !name.trim() || name.length > 255 || /[/\\\x00-\x1f]/.test(name) || name === "." || name === "..")
+              throw new Error(currentInterfaceText()("fileNameInvalid"));
+            return result(await chooseFile("save", requestSignal, name));
           }
-          if (["pinory.files.open", "pinory.files.save", "pinory.files.saveAs"].includes(params.name)) {
-            return result(await chooseFile(params.name === "pinory.files.open" ? "open" : "save", args, requestSignal));
-          }
-          if (params.name === "pinory.files.read") return result(await request("platform", { action: "files", operation: "read", path: args.path }, requestSignal));
+          if (params.name === "pinory.files.binary") return result(await request("platform", { action: "files.binary", operation: args.mode, path: args.path, version: args.version }, requestSignal));
+          if (params.name === "pinory.files.stat") return result(await request("platform", { action: "files.stat", path: args.path }, requestSignal));
           if (params.name === "pinory.files.locations") return result(await request("platform", { action: "files", operation: "locations" }, requestSignal));
           if (params.name === "pinory.delivery.schedule") {
             return result(await request("platform", { action: "delivery.schedule", input: args }, requestSignal));
@@ -842,7 +852,7 @@ export function ReactAppHost(props: ReactAppHostProps) {
         };
         nextBridge.onupdatemodelcontext = async (params, extra) => {
           modelContext = params as Record<string, unknown>;
-          latest.current.onDirty?.(Boolean((params.structuredContent as Record<string, unknown> | undefined)?.dirty));
+          if (!signal.aborted) latest.current.onDirty?.(Boolean((params.structuredContent as Record<string, unknown> | undefined)?.dirty));
           await request("ui", { context: params }, extra.mcpReq.signal);
           return {};
         };
@@ -858,6 +868,15 @@ export function ReactAppHost(props: ReactAppHostProps) {
         });
         nextBridge.setNotificationHandler("pinory/notifications/loading", { params: z.object({ loading: z.boolean() }) }, params => {
           if (!signal.aborted) setDataLoading(params.loading);
+        });
+        const draftView: AppDraftView = {
+          signal,
+          prepare: async (params, requestSignal) => (await nextBridge.request({ method: appDraftPrepareMethod, params }, appDraftCloseReplySchema,
+            { signal: requestSignal, timeout: Math.max(1, params.expiresAt - Date.now()) })).status,
+          release: requestId => { if (!signal.aborted) void nextBridge.notification({ method: appDraftReleaseMethod, params: { requestId } }).catch(() => {}); },
+        };
+        nextBridge.setNotificationHandler(appDraftStateMethod, { params: appDraftStateSchema }, state => {
+          if (!signal.aborted) latest.current.onDraft?.(connection.current.token, state, draftView);
         });
         nextBridge.oninitialized = () => {
           clearInitializationTimer();
@@ -899,7 +918,8 @@ export function ReactAppHost(props: ReactAppHostProps) {
           };
           frame.current.addEventListener("load", loaded, { once: true, signal });
         }
-        frame.current.srcdoc = renderAppResource(content.text, assetBase.href, content._meta?.ui, new URL(connection.current.sourceUrl, location.origin).href, runtime, true);
+        frame.current.srcdoc = renderAppResource(content.text, assetBase.href, content._meta?.ui,
+          new URL(connection.current.sourceUrl, location.origin).href, runtime, { assetTransport: true, fileTransfers: !latest.current.delivery });
       } catch (caught) {
         if (!mounted.current || signal.aborted) return;
         fail(caught);
@@ -931,7 +951,9 @@ export function ReactAppHost(props: ReactAppHostProps) {
 
   return (
     <section ref={hostSurface} className={`app-host${dark ? " dark" : ""}${showMobileControls ? " mobile-app-immersive" : ""}`} style={{ width: "100%", height: "100%" }} aria-busy={Boolean(transition || !preparation?.failure && (preparation || dataLoading || status === "starting" || status === "reconnecting"))}>
-      {transition ? <span className="app-host-status" role="status">{transition === "reload" ? text("reloadingApp") : text("refreshingAppView")}</span>
+      {transition ? <span className="app-host-status" role="status">{text(transition === "reload"
+        ? props.discardOnReload && props.dirty ? "reloadingAppWithoutSaving" : "reloadingApp"
+        : "refreshingAppView")}</span>
         : preparation?.failure && !invalidated ? <span className="app-host-error app-preparation-error" role="alert">
           {preparationFailureMessage(text, preparation.failure, preparation)}
           {(props.onRefresh || props.onReload) && <button type="button" onClick={props.onRefresh ?? props.onReload}>{text("retryAction")}</button>}

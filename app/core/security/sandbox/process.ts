@@ -51,7 +51,7 @@ export async function startManagedProcess(context: SandboxStartContext, command:
   } catch (error) {
     terminateProcessTree(child);
     await control.cleanup().catch(() => {});
-    await waitForChildExit(child, 5000);
+    await waitForChildExit(child, 5000).catch(() => {});
     throw error;
   } finally { context.signal?.removeEventListener("abort", abort); }
   const cleanup = retryableCleanup(() => control.cleanup());
@@ -101,12 +101,19 @@ export function terminateProcessTree(child: ChildProcess): void {
 }
 
 export function createProcessGroupControl(pid: number): PlatformProcessControl {
+  const signal = (name: NodeJS.Signals) => {
+    try { process.kill(-pid, name); return true; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+      throw error;
+    }
+  };
   return {
     cleanup: async () => {
       if (process.platform === "win32") return;
-      try { process.kill(-pid, "SIGTERM"); } catch { return; }
+      if (!signal("SIGTERM")) return;
       await new Promise((resolveCleanup) => setTimeout(resolveCleanup, 100));
-      try { process.kill(-pid, "SIGKILL"); } catch { /* group already exited */ }
+      signal("SIGKILL");
     }
   };
 }
@@ -125,10 +132,18 @@ export function findPowerShell(): string | undefined {
 
 export function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-  return new Promise((resolveExit) => {
-    const timer = setTimeout(resolveExit, timeoutMs);
-    child.once("close", () => { clearTimeout(timer); resolveExit(); });
-    child.once("error", () => { clearTimeout(timer); resolveExit(); });
+  if (processStates.get(child as SandboxProcess)?.error) return Promise.resolve();
+  return new Promise((resolveExit, rejectExit) => {
+    const clear = () => {
+      clearTimeout(timer);
+      child.off("exit", exited);
+      child.off("error", failed);
+    };
+    const exited = () => { clear(); resolveExit(); };
+    const failed = (error: Error) => { clear(); child.pid ? rejectExit(error) : resolveExit(); };
+    const timer = setTimeout(() => { clear(); rejectExit(new Error("Process did not exit before the cleanup deadline")); }, timeoutMs);
+    child.once("exit", exited);
+    child.once("error", failed);
   });
 }
 

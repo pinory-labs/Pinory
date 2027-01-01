@@ -1,8 +1,9 @@
 import { prepareProjectStorage } from '../project-storage-policy.ts';
 import { mergeProjectEnvironmentMounts, projectEnvironmentMounts } from "./sandbox/project-environment.ts";
 import { projectMountTarget } from "./sandbox/mount-identity.ts";
-import { agentDir, resourcesDir, runtimeDir } from "../paths.ts";
+import { agentDir, buildDir, resourcesDir, runtimeDir } from "../paths.ts";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ExecutionPathContext } from "./execution-path-context.ts";
 import { executionFileBinding } from "./execution-file-resource.ts";
@@ -69,6 +70,7 @@ export type CommandExecutionResult = {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  timeoutMs: number;
   truncated: boolean;
   backend: RunnerBackend;
   durationMs: number;
@@ -82,6 +84,8 @@ export type ManagedExecutionProcess = {
   requestId: string;
   backend: RunnerBackend;
   startedAt: number;
+  timeoutMs?: number;
+  wasStopped?: () => boolean;
   /** Trusted lifecycle owners may supply their cleanup/activity adapter. Not exposed over RPC. */
   control?: ProcessControl;
   /** Stop the process tree and release the platform controller. */
@@ -152,21 +156,32 @@ export class ExecutionRunner {
     const roots = native ? [native.path] : request.paths.fileWorkerRoots(effective.roots ?? []);
     if (!roots.length) throw new Error("Filesystem execution has no authorized roots");
     const policy = Buffer.from(JSON.stringify({ roots, projectRoot:request.paths.executionPath(projectDir), writable: grant.capability === "fs.write" && !effective.readOnly })).toString("base64url");
-      const launch: CommandExecutionRequest = { executable: "node",
-        arguments: ["/pinory/resources/extension-runtime/agent-filesystem-worker.mjs", policy],
-        cwd: projectDir, authorization, signal: request.signal };
+    const workerDir = resolve(buildDir, "server");
+    const entry = resolve(workerDir, "agent-filesystem-worker.mjs");
+    const backend = resolveBackend(effective.runner ?? "restricted-local", effective, projectDir);
+    if (!existsSync(entry)) throw new RunnerUnavailableError(backend, "请先构建 security-worker 运行代码");
+    const mapped = getSandboxAdapter(backend).layout.filesystem === "mapped";
+    const target = mapped ? "/pinory/worker" : workerDir;
+    const launch: CommandExecutionRequest = {
+      executable: "node",
+      arguments: [mapped ? `${target}/agent-filesystem-worker.mjs` : entry, policy],
+      readOnlyMounts: [{ source: workerDir, target }],
+      cwd: projectDir, authorization, signal: request.signal
+    };
     this.fileExecutions.add(launch);
     return await this.start(launch);
   }
 
   private async runInTask(request: CommandExecutionRequest): Promise<CommandExecutionResult> {
     const managed = await this.start(request);
+    const timeoutMs = managed.timeoutMs ?? 300_000;
+    managed.control?.update({ timeoutMs });
     const principal = request.authorization?.request.principal ?? request.principal;
-    return await collectProcess(managed.child, {
+    const result = await collectProcess(managed.child, {
       requestId: managed.requestId,
       backend: managed.backend,
       startedAt: managed.startedAt,
-      timeoutMs: request.authorization?.result.snapshot.effectiveConstraints.timeoutMs ?? request.constraints?.timeoutMs ?? 300_000,
+      timeoutMs,
       maxOutputBytes: request.authorization?.result.snapshot.effectiveConstraints.maxOutputBytes ?? request.constraints?.maxOutputBytes ?? 4 * 1024 * 1024,
       cleanup: managed.cleanup,
       terminate: managed.terminate,
@@ -180,7 +195,7 @@ export class ExecutionRunner {
         resource: { kind: "command" as const, executable: request.executable, arguments: request.arguments ?? [], cwd: request.cwd }
       };
       this.broker.record({
-        type: result.timedOut ? "failed" : result.code === 0 ? "completed" : "failed",
+        type: result.timedOut || managed.wasStopped?.() ? "failed" : result.code === 0 ? "completed" : "failed",
         requestId: managed.requestId,
         principal,
         capability: capability.capability,
@@ -189,9 +204,11 @@ export class ExecutionRunner {
         runner: managed.backend,
         pid: managed.processPid ?? managed.child.pid,
         durationMs: result.durationMs,
-        errorCode: result.timedOut ? "TIMEOUT" : result.code === 0 ? undefined : `EXIT_${result.code ?? "SIGNAL"}`
+        errorCode: result.timedOut ? "TIMEOUT" : managed.wasStopped?.() ? "STOPPED" : result.code === 0 ? undefined : `EXIT_${result.code ?? "SIGNAL"}`
       });
     }, request.signal, request.onData);
+    if (managed.wasStopped?.()) throw Object.assign(new Error("Command stopped by request"), { code: "PROCESS_STOPPED" });
+    return result;
   }
 
   async start(request: CommandExecutionRequest): Promise<ManagedExecutionProcess> {
@@ -325,25 +342,27 @@ export class ExecutionRunner {
     observeProcess(child);
     let managed: ManagedExecutionProcess;
     const cleanup = retryableCleanup(async () => {
-      await execution.cleanup();
+      try { await execution.cleanup(); } catch (error) { managed.control?.cleanupFailed(); throw error; }
       releaseDependencies();
       request.signal?.removeEventListener("abort", abort);
       managedExecutions.delete(managed);
       managed.control?.unregister();
     });
     const terminate = retryableCleanup(async () => {
-      await execution.terminate();
+      try { await execution.terminate(); } catch (error) { managed.control?.cleanupFailed(); throw error; }
       await cleanup();
     });
     const abort = () => { void terminate().catch(() => {}); };
-    managed = { child, processPid, nativeSources: execution.nativeSources, requestId, backend, startedAt, cleanup, terminate };
+    let stopped = false;
+    managed = { child, processPid, nativeSources: execution.nativeSources, requestId, backend, startedAt,
+      timeoutMs: constraints.timeoutMs ?? 300_000, wasStopped: () => stopped, cleanup, terminate };
     const extension = [...principal.chain].reverse().find(ref => ref.kind === "app" || ref.kind === "plugin");
     if (projectDir) managed.control = processManager.register({ projectDir, kind: "command", label: capability.operation,
-      backend, startedAt, target: execution.processTarget ?? (adapter.layout.filesystem === "host"
+      backend, startedAt, sessionId: principal.sessionId, target: execution.processTarget ?? (adapter.layout.filesystem === "host"
         ? { kind: "native", pid: processPid ?? child.pid } : { kind: "runtime" }),
       ...(extension ? { extension: { kind: extension.kind as "app" | "plugin", id: extension.id } } : {}),
       activity: () => ({ busy: child.exitCode === null && child.signalCode === null }),
-      stop: terminate });
+      stop: () => { stopped = true; return terminate(); } });
     managedExecutions.set(managed, projectDir ? projectIdentity(projectDir) : undefined);
     request.signal?.addEventListener("abort", abort, { once: true });
     if (request.signal?.aborted) { await terminate(); request.signal.throwIfAborted(); }
@@ -407,14 +426,19 @@ function collectProcess(
     const abortSignal = signal ?? options.signal;
     if (abortSignal?.aborted) onAbort();
     else abortSignal?.addEventListener("abort", onAbort, { once: true });
-    child.once("error", async (error) => {
+    // A descendant can keep the root's output pipes open after it exits.
+    // Retire the execution boundary on exit, then finish draining on close.
+    const onExit = () => { timeout.dispose(); void options.cleanup().catch(rejectPromise); };
+    child.once("exit", onExit);
+    const onError = async (error: Error) => {
       if (settled) return;
       settled = true;
       timeout.dispose();
       abortSignal?.removeEventListener("abort", onAbort);
       try { await options.cleanup(); } catch { /* preserve the process error */ }
       rejectPromise(error);
-    });
+    };
+    child.once("error", onError);
     const onClose = async (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
       settled = true;
@@ -429,6 +453,7 @@ function collectProcess(
           stdout,
           stderr,
           timedOut,
+          timeoutMs: options.timeoutMs,
           truncated,
           backend: options.backend,
           durationMs: Date.now() - options.startedAt
@@ -442,8 +467,9 @@ function collectProcess(
     child.once("close", onClose);
     child.stdout?.resume();
     const state = processStates.get(child);
-    if (state?.error) { settled = true; timeout.dispose(); abortSignal?.removeEventListener("abort", onAbort); void options.cleanup().then(() => rejectPromise(state.error), () => rejectPromise(state.error)); }
+    if (state?.error) void onError(state.error);
     else if (state?.closed) setImmediate(() => { void onClose(...state.closed!); });
+    else if (child.exitCode !== null || child.signalCode !== null) onExit();
   });
 }
 

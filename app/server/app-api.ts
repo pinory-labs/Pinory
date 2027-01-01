@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { handlePlatformApi } from "./platform-api.ts";
-import { appUiScope, acknowledgeAppUi } from "../core/apps/ui-navigation.ts";
+import { appUiScope, acknowledgeAppUi, claimAgentAppReload } from "../core/apps/ui-navigation.ts";
+import { isAppUiCloseStatus, isAppUiReloadStatus, isAppUiViewState } from "../shared/app-ui-navigation.ts";
 import { inProjectAgent } from "../core/project-agents.ts";
 import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -25,6 +26,7 @@ import { HttpError } from "./http.ts";
 import { ExecutionPolicyError } from "../core/execution-policy.ts";
 import { AppPreparationBlocked } from "../core/extension-preparation-events.ts";
 import { appCatalogChanges } from "../core/apps/catalog-changes.ts";
+import { isBundledInstallation } from "../core/builtin-trust.ts";
 
 export type AppPackageChange = { projectDir: string; packageId: string; path: string; scope: "project" | "global"; backgroundOnly?: boolean };
 
@@ -68,16 +70,17 @@ export async function handleAppApi(options: {
     if (url.pathname === "/api/apps/ui-navigation" && request.method === "POST") {
       const body = await options.readBody(request);
       const project = options.findProject(typeof body.projectId === "string" ? body.projectId : "");
+      const status = body.status, view = body.view;
       if (!project || typeof body.agentId !== "string" || typeof body.sessionId !== "string" || typeof body.requestId !== "string"
         || body.instanceId !== undefined && typeof body.instanceId !== "string" || body.error !== undefined && typeof body.error !== "string"
-        || body.status !== undefined && !["closed", "already_closed", "confirmation_required"].includes(body.status as string)) {
+        || status !== undefined && !isAppUiCloseStatus(status) && !isAppUiReloadStatus(status) || view !== undefined && !isAppUiViewState(view)) {
         json(400, { error: "App 界面回执参数不正确" }); return true;
       }
       const accepted = inProjectAgent(project.path, body.agentId, () => {
         const scope = appUiScope(body.sessionId as string, body.clientId);
         if (!scope) throw new HttpError(400, "App 界面回执缺少有效的界面来源");
         return acknowledgeAppUi(scope, { requestId: body.requestId as string, instanceId: body.instanceId as string | undefined,
-          status: body.status as "closed" | "already_closed" | "confirmation_required" | undefined, error: body.error as string | undefined });
+          status, view, error: body.error as string | undefined });
       });
       json(accepted ? 200 : 409, { accepted }); return true;
     }
@@ -92,15 +95,24 @@ export async function handleAppApi(options: {
         json(404, { error: "Project not found" }); return true;
       }
       const definition = connection.view.definition;
+      const apiId = decodeURIComponent(http[2]!);
       admitted = true;
       const lifetime = createRequestLifetime(request, response);
       try {
         await runAppOperation(connection.token, "http", lifetime.signal, async done => {
           try {
-            await callExtensionHttpApi({ projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
+            const signal = AbortSignal.any([connection.controller.signal, lifetime.signal]);
+            const sharedPath = url.searchParams.get("path");
+            if ((request.method === "GET" || request.method === "HEAD") && apiId === "files" && (http[3] ?? "/") === "/"
+              && url.searchParams.get("operation") === "download" && sharedPath && /^pinory-share:\/\//i.test(sharedPath)
+              && connection.packageId === "pinory-files"
+              && isBundledInstallation("app", connection.packageId, connection.installedPath)) {
+              const { sendFilesAppSharedDownload } = await import("./app-binary-file-api.ts");
+              await sendFilesAppSharedDownload({ request, response, connection, path: sharedPath,
+                inline: url.searchParams.get("inline") === "1", signal, lifetime });
+            } else await callExtensionHttpApi({ projectDir: connection.projectDir, extensionKind: "app", extensionId: connection.packageId,
               appConnectionId: connection.id,
-              apiId: decodeURIComponent(http[2]!), request, response, url, businessPath: http[3] ?? "/",
-              signal: AbortSignal.any([connection.controller.signal, lifetime.signal]),
+              apiId, request, response, url, businessPath: http[3] ?? "/", signal,
               resetTimeout: lifetime.resetTimeout,
               boundary: { dataScopes: definition.dataScopes },
               onResourcesChanged: () => options.onResourcesChanged?.({ id: connection.projectId, path: connection.projectDir }) ?? Promise.resolve() });
@@ -311,7 +323,14 @@ export async function handleAppApi(options: {
       json(200, { result });
     }
     else if (url.pathname === "/api/apps/diagnostics") { const connection = getAppConnection(token); json(200, appDiagnostics(connection.projectDir, connection.id)); }
-    else if (url.pathname === "/api/apps/reload") { const connection = getAppConnection(token); json(200, await reloadAppInstance(connection.projectDir, connection.id, body.discardDirty === true)); }
+    else if (url.pathname === "/api/apps/reload") {
+      const connection = getAppConnection(token);
+      const discardDirty = body.discardDirty === true;
+      const initiatingSessionId = body.origin === undefined ? undefined : claimAgentAppReload(connection, body.origin);
+      if (body.origin !== undefined && !initiatingSessionId)
+        throw new HttpError(409, "App 重载请求已失效或与发起窗口不匹配");
+      json(200, await reloadAppInstance(connection.projectDir, connection.id, discardDirty, initiatingSessionId));
+    }
     else if (url.pathname === "/api/apps/file-handoff") {
       const connection = getAppConnection(token);
       const source = connection.view.definition;

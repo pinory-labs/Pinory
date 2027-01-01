@@ -93,10 +93,13 @@ try {
     }
     for (let run = 0; run < 4; run++) {
       const bootResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/bootstrap");
+      const sessionsResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/sessions");
       if (!run) await page.goto(`${origin}/?projectId=${project.id}`, { waitUntil: "commit" });
       else await page.reload({ waitUntil: "commit" });
       await page.waitForFunction(() => window.pinoryTimings?.visible);
-      assert.equal((await (await bootResponse).json()).sessions.length, project.id === "many" ? sessionCount : 0);
+      assert.equal((await (await bootResponse).json()).sessions.length, 0,
+        "ordinary startup keeps session enumeration out of bootstrap");
+      assert.equal((await (await sessionsResponse).json()).sessions.length, project.id === "many" ? sessionCount : 0);
       const result = await page.evaluate(() => {
         const resource = (r) => ({ name: new URL(r.name).pathname, start: Math.round(r.startTime),
           send: Math.round(r.requestStart), headers: Math.round(r.responseStart), end: Math.round(r.responseEnd), wireBytes: r.transferSize });

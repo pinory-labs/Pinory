@@ -14,4 +14,6 @@ Start with the caller. A UI iframe, a managed Node backend, an independent HTTP 
 
 Choose the public operation that covers the task: file access, Agent work, inference, user interaction, activities, managed commands, scheduling or data locking. For exact HTTP method names and arguments, see the [Host API method table](extension-backends.md) and its [OpenAPI schema](schemas/host-api-v1.openapi.json). Some Node helpers have no HTTP equivalent; do not synthesize an endpoint from a JavaScript method name.
 
+For original files in an App page, use [`client.files`](app-platform.md#large-files): `select`, `stat`, `read`, `save` and `saveAs`. `stat` returns authorized metadata only. Full reads use sequential bounded ranges with cumulative progress; the SDK does not cache the complete file. Explicit range reads stay single-request operations.
+
 Use [UI interfaces](app-platform.md) for page-only functions and [background services](extension-background.md) for long-running work. Credentials use the separate [secret provider contract](secrets.md). Backends cannot elevate themselves by supplying a project path, extension ID or principal in a request body.

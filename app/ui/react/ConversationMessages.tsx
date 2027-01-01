@@ -1,3 +1,4 @@
+import { ChevronDown, CircleAlert } from "lucide-react";
 import { memo, useEffect, useState } from "react";
 import type { ChatMessage } from "../app/types";
 import type { ConversationActions, ConversationBlockView, ConversationMessageView } from "../app/conversation-view";
@@ -100,12 +101,6 @@ const ConversationMessage = memo(function ConversationMessage({ row, actions, te
       <span>{message.time ?? ""}</span>
     </div>
   </>;
-  else if (message.role === "system" && row.compact) body = <div className="compact-marker">
-    <span className="compact-marker-line" /><div className="compact-marker-pill">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4m-4 10-7 7M21 3l-7 7" /></svg>
-      <strong>{text("contextSummarized")}</strong>{row.compactText && <span title={row.compactText}>{row.compactText}</span>}{message.time && <em>{message.time}</em>}
-    </div><span className="compact-marker-line" />
-  </div>;
   else if (message.role === "tool") body = <>
     <div className="assistant-meta"><span>{row.header}</span>{message.time && <span>{message.time}</span>}</div>
     <ToolActivityGroup items={row.toolItems} onToggle={actions.onToggleTool} />
@@ -113,23 +108,28 @@ const ConversationMessage = memo(function ConversationMessage({ row, actions, te
   else body = <>
     {row.header !== null && <div className="assistant-meta"><span>{row.header}</span></div>}
     <div className="assistant-content">
-      {message.role === "assistant" ? <>
+      {message.role === "assistant" || row.standaloneProcess ? <>
         {row.completedProcess && <button className="assistant-completed-process" type="button" aria-expanded={row.completedProcess.expanded} onClick={() => actions.onExpandProcess(message)}>
           <strong>{row.completedProcess.label}</strong><svg className="assistant-completed-process-chevron" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 2 6.5 5 3.5 8" /></svg>
         </button>}
         {row.items.map((item, index) => <div key={item.key} className="assistant-display-item" style={item.visible ? undefined : { display: "none" }}>
           {item.divider && <div className="assistant-reply-divider" role="separator" aria-label={text("finalReply")}><span>{text("finalReply")}</span></div>}
           {item.kind === "toolGroup" ? <ToolActivityGroup items={item.items} onToggle={actions.onToggleTool} />
-            : item.kind === "processGroup" ? <AssistantProcessGroup active={item.active} entries={item.entries} expanded={item.expanded} liveToolEntryKey={item.liveToolEntryKey}
+            : item.kind === "processGroup" ? <AssistantProcessGroup active={item.active} entries={item.entries} expanded={item.expanded} inline={item.inline} liveToolEntryKey={item.liveToolEntryKey}
               onExpand={expanded => actions.onExpandProcessGroup(message, index, expanded)} onToggle={actions.onToggleTool} />
               : <MessageBlock view={item.content} message={message} actions={actions} text={text} />}
         </div>)}
       </> : message.text && <p className="message-text">{message.text}</p>}
       {row.error && <details className="assistant-error-block"><summary>
-        <span className="assistant-error-state" aria-hidden="true"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 4.8v3.8M8 11.2h.01" /></svg></span>
-        <strong>{row.error.title}</strong><span className="assistant-error-preview">{row.error.detail}</span>
-        <svg className="assistant-error-chevron" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" /></svg>
-      </summary><pre>{row.error.detail}</pre></details>}
+        <CircleAlert size={14} className="assistant-error-state" aria-hidden="true" />
+        <strong>{row.error.title}</strong>
+        <ChevronDown className="assistant-error-chevron" aria-hidden="true" />
+      </summary><ol className="assistant-error-attempts">
+        {row.error.attempts.map((attempt, index) => <li key={index}>
+          <div className="assistant-error-model">{[attempt.reason, attempt.model].filter(Boolean).join(" · ")}</div>
+          <pre className="assistant-error-detail">{attempt.detail}</pre>
+        </li>)}
+      </ol></details>}
     </div>
     {row.footer && <div className="assistant-footer">
       {row.footer.label && <span>{row.footer.label}</span>}

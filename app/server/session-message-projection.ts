@@ -1,11 +1,13 @@
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { dirname } from "node:path";
+import type { SessionEntry, SessionManager, buildSessionContext } from "@earendil-works/pi-coding-agent";
 import { mediaTaskCustomType } from "../core/media-task-registry.ts";
+import { projectSessionTreeForTransport } from "../core/history-images.ts";
 import { compactionMessage, normalizeRpcMessages } from "../core/session-message-projection.ts";
 import { resolveSessionEntryPath } from "../core/session-path.ts";
 import { isAbortMessage } from "../shared/abort-message.ts";
 import type { JsonValue, UiMessage, UiMessagePage } from "../core/types.ts";
 import { compactSkillInvocationContent } from "../shared/skill-invocation.ts";
-import { withTranscript } from "../core/transcript-index.ts";
+import { TranscriptIndexError, withTranscript } from "../core/transcript-index.ts";
 import { recordedSystemPrompt } from "../core/recorded-system-prompt.ts";
 
 export function normalizeSessionPathMessages(entries: SessionEntry[], leafId: string | null | undefined, contextMessages: unknown[]): UiMessage[] {
@@ -137,19 +139,57 @@ function pageRange(total: number, cursor: string | undefined, requested: number 
   return { start: Math.max(0, end - clampInteger(requested ?? total, 1, max)), end };
 }
 
+type PiStore = { SessionManager: typeof SessionManager; buildSessionContext: typeof buildSessionContext };
+type TreeSnapshot = { kind: "tree"; leafId: string | null; tree: JsonValue };
+
+export function piSessionProjection(pi: PiStore, file: string, requestedLeaf: string | null | undefined, includeTree: boolean) {
+  const manager = pi.SessionManager.open(file, dirname(file)), entries = manager.getEntries();
+  const leafId = requestedLeaf === undefined ? manager.getLeafId() ?? entries.at(-1)?.id ?? null : requestedLeaf;
+  const context = pi.buildSessionContext(entries, leafId), header = manager.getHeader();
+  return {
+    kind: "messages" as const, leafId, tree: includeTree ? projectSessionTreeForTransport(manager.getTree()) as JsonValue : null,
+    header: header ? { id: header.id, cwd: header.cwd ?? "", timestamp: header.timestamp } : null,
+    sessionName: manager.getSessionName() ?? "",
+    contextSettings: { systemPrompt: recordedSystemPrompt(context.messages), thinkingLevel: context.thinkingLevel, model: context.model },
+    pathProjection: prepareSessionPathMessageProjection(entries, leafId, context.messages),
+  };
+}
+
+export function piTreeSnapshot(pi: PiStore, file: string): TreeSnapshot {
+  const manager = pi.SessionManager.open(file, dirname(file));
+  return { kind: "tree", leafId: manager.getLeafId() ?? manager.getEntries().at(-1)?.id ?? null,
+    tree: projectSessionTreeForTransport(manager.getTree()) as JsonValue };
+}
+
 /** Only the chat view needs a page. Export, editing and agent execution still use Pi's full transcript. */
 export function indexedChatProjection(file: string, leaf: string | null | undefined, cursor: string | undefined,
-  limit: number | undefined, max: number, buildContext: typeof import("@earendil-works/pi-coding-agent").buildSessionContext) {
+  limit: number | undefined, max: number, buildContext: typeof buildSessionContext) {
   return withTranscript(file, describeEntry, ({ header, branch: findBranch, sessionInfo, read }) => {
     const branch = findBranch(leaf);
-    if (!branch) return;
-    const { start, end } = pageRange(branch.total, cursor, limit, max);
-    const page = branch.page(start, end);
-    if (page.length !== end - start) return;
+    const title = sessionInfo();
+    const info = title && read([title])[0];
+    const sessionName = info?.type === "session_info" ? info.name?.trim() ?? "" : "";
+    if (!branch) {
+      const context = buildContext([]);
+      return { kind: "messages" as const, leafId: leaf ?? null, tree: null,
+        header: { id: header.id, cwd: header.cwd ?? "", timestamp: header.timestamp }, sessionName,
+        pathProjection: prepareSessionPathMessageProjection([], null, []),
+        contextSettings: { systemPrompt: null, thinkingLevel: context.thinkingLevel, model: null } };
+    }
+    const { start: requestedStart, end } = pageRange(branch.total, cursor, limit, max);
+    const available = branch.page(requestedStart, end);
+    if (available.length !== end - requestedStart) throw new TranscriptIndexError("repair");
+    // Keep the newest contiguous part of the requested page; the cursor still reaches the rest.
+    let bytes = 0, first = available.length;
+    while (first) {
+      const next = available[first - 1]!.length;
+      if (bytes && bytes + next > 8 * 1024 * 1024) break;
+      bytes += next; first--;
+    }
+    const page = available.slice(first), start = requestedStart + first;
     const checkpoint = branch.last("compaction");
     const assistant = branch.last("assistant");
     const model = branch.last("model_change");
-    const title = sessionInfo();
     // Pi folds all system deltas since the last checkpoint, including section removals.
     const required = new Map(page.map(row => [row.start, row]));
     for (const row of [branch.first("user"), branch.last("thinking_level_change"), checkpoint,
@@ -186,16 +226,82 @@ export function indexedChatProjection(file: string, leaf: string | null | undefi
     const projection = prepareSessionPathMessageProjection(subset, undefined, context.messages);
     const ids = new Set(page.map(row => row.id));
     projection.candidates = projection.candidates.filter(c => ids.has(c.entryId));
-    if (projection.candidates.length !== page.length) return;
+    if (projection.candidates.length !== page.length) throw new TranscriptIndexError("repair");
+    if (projection.firstMessage) projection.firstMessage = projection.firstMessage.slice(0, 512);
     projection.window = { start, total: branch.total };
-    const info = title && read([title])[0];
     return {
       kind: "messages" as const, leafId: leaf ?? branch.leafId, header: { id: header.id, cwd: header.cwd ?? "", timestamp: header.timestamp },
-      tree: null, sessionName: info?.type === "session_info" ? info.name?.trim() ?? "" : "", pathProjection: projection,
+      tree: null, sessionName, pathProjection: projection,
       contextSettings: { systemPrompt: recordedSystemPrompt(context.messages), thinkingLevel: context.thinkingLevel,
         model: context.model ? { ...context.model } : null }
     };
   });
+}
+
+/** Link offsets first, then read only branch points, leaves, and sibling timestamps. */
+export function indexedTreeSnapshot(file: string): TreeSnapshot | undefined {
+  return withTranscript(file, describeEntry, ({ entries, leafId, read }) => {
+    type Pointer = Parameters<typeof read>[0][number];
+    type Link = { row: Pointer; children: Link[] };
+    type Node = { entry: JsonValue; children: Node[]; skipped?: number };
+    const links = new Map<string, Link>(), roots: Link[] = [], tree: Node[] = [];
+    for (const row of entries()) {
+      const link: Link = { row, children: [] };
+      const parent = row.parentId === null ? undefined : links.get(row.parentId);
+      (parent?.children ?? roots).push(link);
+      links.set(row.id, link);
+    }
+    const pending = [{ links: roots, target: tree, sort: false }];
+    while (pending.length) {
+      const group = pending.pop()!;
+      const rows = group.sort && group.links.length > 1
+        ? group.links.map(link => ({ link, time: Date.parse(read([link.row])[0]!.timestamp) }))
+          .sort((a, b) => a.time - b.time).map(item => item.link)
+        : group.links;
+      for (let link of rows) {
+        let skipped = 0;
+        while (link.children.length === 1) { link = link.children[0]!; skipped++; }
+        const node: Node = { entry: treeEntry(read([link.row])[0]!), children: [], ...(skipped ? { skipped } : {}) };
+        group.target.push(node);
+        if (link.children.length) pending.push({ links: link.children, target: node.children, sort: true });
+      }
+    }
+    return { kind: "tree", leafId: leafId(), tree };
+  });
+}
+
+function treeEntry(entry: SessionEntry): JsonValue {
+  const { id, parentId, type, timestamp } = entry;
+  const base = { id, parentId, type, timestamp };
+  if (entry.type === "message") {
+    const { role, content } = entry.message as { role: string; content?: unknown };
+    return { ...base, message: { role, content: shortTreeText(Array.isArray(content) ? content : [content]) } };
+  }
+  if (entry.type === "compaction" || entry.type === "branch_summary") return { ...base, summary: shortTreeText([entry.summary]) };
+  if ("customType" in entry) return { ...base, customType: entry.customType };
+  return base;
+}
+
+function shortTreeText(parts: unknown[]) {
+  let text = "", space = false;
+  for (const item of parts) {
+    const part = typeof item === "string" ? item
+      : isRecord(item) && typeof item.text === "string" ? item.text
+      : isRecord(item) && typeof item.content === "string" ? item.content : "";
+    for (const char of part) {
+      if (/\s/u.test(char)) { space = Boolean(text); continue; }
+      text += (space ? " " : "") + char; space = false;
+      if (text.length > 40) return text;
+    }
+    space = Boolean(text);
+  }
+  return text;
+}
+
+export function windowSessionProjection(source: SessionPathMessageProjection, cursor?: string, limit?: number, max = 1000): SessionPathMessageProjection {
+  const total = source.candidates.length, { start, end } = pageRange(total, cursor, limit, max);
+  return { ...source, candidates: source.candidates.slice(start, end), firstMessage: source.firstMessage?.slice(0, 512),
+    window: { start, total } };
 }
 
 export function prepareSessionPathMessageProjection(
@@ -263,8 +369,9 @@ export function projectSessionPathMessagePage(
 ): { messagePage: UiMessagePage; entryIds?: string[]; firstMessage?: string } {
   const { candidates, mediaPathByToolCallId } = projection;
   const total = projection.window?.total ?? candidates.length;
-  const { start, end } = pageRange(total, requestedCursor, requestedLimit, maxLimit);
-  const selected = projection.window ? candidates : candidates.slice(start, end);
+  const range = pageRange(total, requestedCursor, requestedLimit, maxLimit);
+  const start = projection.window?.start ?? range.start;
+  const selected = projection.window ? candidates : candidates.slice(start, range.end);
   const pageMessages = selected.flatMap((candidate, index) => {
     const message = candidate.converted ?? normalizeSessionEntryMessage(candidate.source, candidate.entryId, mediaPathByToolCallId);
     if (!message) return [];

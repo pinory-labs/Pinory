@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathInside } from "../resources.ts";
+import { agentDir, hostStateDir } from "../../paths.ts";
+import { nativeCanonicalPath, pathInside } from "../resources.ts";
 import type { ExecutionConstraints } from "../types.ts";
 import { RunnerUnavailableError, type SandboxAdapter, type SandboxStartContext } from "./types.ts";
 import { hostLayout } from "./native.ts";
@@ -44,6 +45,12 @@ export function buildMacSandboxProfile(cwd: string | undefined, constraints: Exe
   }
   const packagePath = constraints.extensionStorage?.packagePath;
   if (packagePath && (!projectDir || !pathInside(projectDir, packagePath))) lines.push(`(deny file-write* (subpath "${quote(resolve(packagePath))}"))`);
+  // Apply credential denials after the broad workspace and explicit mount grants.
+  for (const path of [hostStateDir, resolve(agentDir, "auth.json"), resolve(agentDir, "models.json"),
+    ...(projectDir ? [resolve(projectDir, ".pi", "auth.json")] : [])]) {
+    for (const target of new Set([path, nativeCanonicalPath(path)]))
+      lines.push(`(deny file-read* file-write* (subpath "${quote(target)}"))`);
+  }
   if (constraints.network === "proxy") throw new RunnerUnavailableError("macos-sandbox", "未配置代理网络边界");
   if (constraints.network === "allow") lines.push("(allow network*)");
   return lines.join(" ");

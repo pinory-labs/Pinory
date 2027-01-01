@@ -2,6 +2,7 @@ import { access, mkdir, readFile, readdir, realpath, stat, writeFile } from "nod
 import { createInterface } from "node:readline";
 import path from "node:path";
 import { captureReviewBefore, restoreReviewFile, reviewByteLimit } from "./review-file-undo.ts";
+import { nativeFileChunks } from "./native-file-chunks.ts";
 
 const policyArgument = process.argv[2];
 if (!policyArgument) throw new Error("Filesystem worker policy is missing");
@@ -13,6 +14,7 @@ const api = path;
 const roots = [...new Set(policy.roots.map(root => api.resolve(root)))];
 const maximumEntries = 10_000;
 const maximumTextBytes = 32 * 1024 * 1024;
+const maximumImageBytes = 23 * 1024 * 1024;
 
 function inside(root, target) {
   const relative = api.relative(root, target);
@@ -99,15 +101,20 @@ async function filesUnder(root, { ignore = [], limit = maximumEntries } = {}) {
 
 async function run(request) {
   const operation = request.operation;
-  const target = await authorizePath(request.path, { write: ["mkdir","writeFile","undoWrite"].includes(operation) });
+  const target = await authorizePath(request.path, { write: ["mkdir","writeFile","editText","undoWrite"].includes(operation) });
   if (operation === "access") { await access(target); return true; }
-  if (operation === "readFile") return (await readFile(target)).toString("base64");
+  if (operation === "readText" || operation === "editText") return runTextTool(operation, target, request);
+  if (operation === "readImage") {
+    const image = await readToolBuffer(target, maximumImageBytes);
+    return image.toString("base64");
+  }
   if (operation === "writeFile") {
-    const content = Buffer.from(String(request.content ?? ""), "base64");
-    if (content.byteLength > maximumTextBytes) throw Object.assign(new Error("File exceeds the write size limit"), { code: "EFBIG" });
+    if (typeof request.content !== "string") throw new TypeError("Text content is required");
+    const content = request.content;
     await mkdir(api.dirname(target), { recursive: true });
-    const before = policy.projectRoot && request.checkpoint && content.length<=reviewByteLimit ? captureReviewBefore(policy.projectRoot,target) : undefined;
-    await writeFile(target, content);
+    const before = policy.projectRoot && request.checkpoint && Buffer.byteLength(content) <= reviewByteLimit
+      ? captureReviewBefore(policy.projectRoot, target) : undefined;
+    await writeFile(target, content, "utf8");
     return request.checkpoint ? { before } : true;
   }
   if(operation==="undoWrite" && policy.projectRoot){restoreReviewFile(policy.projectRoot,target,request.before,request.expected);return true;}
@@ -126,6 +133,48 @@ async function run(request) {
   }
   if (operation === "grep") return await grep(target, request);
   throw Object.assign(new Error(`Unsupported filesystem operation: ${operation}`), { code: "EINVAL" });
+}
+
+async function readToolBuffer(file, budget) {
+  const info = await stat(file);
+  const tooLarge = () => Object.assign(new Error("This tool cannot return or edit the whole file in memory; use a native command to process it."), { code: "EFBIG" });
+  if (info.isFile() && info.size > budget) throw tooLarge();
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of nativeFileChunks(file)) {
+    size += chunk.length;
+    if (size > budget) throw tooLarge();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+async function runTextTool(operation, target, request) {
+  const { createReadToolDefinition, createEditToolDefinition } = await import("./agent-filesystem-text-tools.ts");
+  const cwd = policy.projectRoot ?? process.cwd();
+  const label = typeof request.label === "string" ? request.label : api.relative(cwd, target);
+  // Pi's path is for tool output. Every actual operation uses the authorized target.
+  const operations = {
+    access: () => access(target),
+    readFile: () => readToolBuffer(target, maximumTextBytes),
+  };
+  if (operation === "readText") {
+    const tool = createReadToolDefinition(cwd, {
+      operations: { ...operations, createReadStream: (_path, options) => nativeFileChunks(target, options) },
+    });
+    return { result: await tool.execute(String(request.id), { path: label, offset: request.offset, limit: request.limit }) };
+  }
+  let before, after;
+  const tool = createEditToolDefinition(cwd, { operations: { ...operations, writeFile: async (_path, content) => {
+    await authorizePath(target, { write: true });
+    if (policy.projectRoot && request.checkpoint && Buffer.byteLength(content) <= reviewByteLimit) {
+      before = captureReviewBefore(policy.projectRoot, target);
+      if (before !== undefined) after = content;
+    }
+    await writeFile(target, content, "utf8");
+  } } });
+  const result = await tool.execute(String(request.id), { path: label, edits: request.edits });
+  return { result, before, after };
 }
 
 async function grep(target, request) {

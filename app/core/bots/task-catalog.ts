@@ -22,7 +22,7 @@ export const deliveryScheduleCommand = z.discriminatedUnion("action", [
 const accounts = new BotAccountPlatform(), invocation = new BotInvocationTransport();
 
 /** Account-backed plans use the caller's own account and current project. */
-export async function taskCatalog(projectId: string, input: z.infer<typeof deliveryScheduleCommand>) {
+export async function taskCatalog(projectId: string, input: z.infer<typeof deliveryScheduleCommand>, signal?: AbortSignal) {
   const policy = workspaceShellPolicy();
   if (!policy.externalBots && !policy.hostedBots) {
     if (input.action === "list") return { enabled: false, targets: [], tasks: [], runs: [] };
@@ -32,10 +32,11 @@ export async function taskCatalog(projectId: string, input: z.infer<typeof deliv
   const scope = digest([plane.identity.instanceId, projectId]);
   const pushTargets = () => policy.hostedBots && actor?.provider === "oidc"
     ? new BotRepository(plane.database).hostedTaskTargets(projectId, actor.userId) : [];
-  const externalTargets = async () => (await accounts.directory()).filter(row =>
+  const externalTargets = async () => (await accounts.directory(undefined, signal)).filter(row =>
     row.shortcut && row.service_state === "live" && (row.source === "purchase" || row.accepted_at));
   if (input.action === "list") {
-    const [records, directory] = await Promise.allSettled([accounts.taskCatalog(scope), externalTargets()]);
+    const [records, directory] = await Promise.allSettled([accounts.taskCatalog(scope, "GET", undefined, signal), externalTargets()]);
+    signal?.throwIfAborted();
     const authored = pushTargets();
     return { enabled: true,
       targets: [

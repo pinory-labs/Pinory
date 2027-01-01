@@ -1,4 +1,5 @@
 import { permissionCategory } from "../../shared/permission-categories.ts";
+import { resourceUninstallCapability } from "../../shared/extension-uninstall.ts";
 import type { Grant } from "./security-approvals";
 import { permissionSetting } from "../../shared/permission-settings.ts";
 import { interfaceText, defaultInterfaceLanguage, type InterfaceLanguage } from "./interface-catalogs.ts";
@@ -19,7 +20,8 @@ export function groupPermissionGrants(grants: Grant[], locale: InterfaceLanguage
     const category = grant.category ?? permissionCategory(grant.capability) ?? grant.capability;
     const setting = permissionSetting(category);
     const action = grant.credentialAction?.definition;
-    const permissionKey = action ? `credential-action:${grant.id}` : `${grant.effect ?? "allow"}:${setting?.id ?? category}`;
+    const operation = grant.capability === resourceUninstallCapability ? `:${grant.operation ?? ""}` : "";
+    const permissionKey = action ? `credential-action:${grant.id}` : `${grant.effect ?? "allow"}:${setting?.id ?? category}${operation}`;
     const permission = group.permissions.find(item => item.key === permissionKey);
     if (permission) permission.grants.push(grant);
     else group.permissions.push({ key: permissionKey, category: setting?.id ?? category, grants: [grant] });

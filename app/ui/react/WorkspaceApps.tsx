@@ -108,6 +108,7 @@ onClose={() => { void v.closeApp(tab.definition.key); }}
 onReady={() => { tab.connection && v.markAppReady(tab.connection.token, tab.viewRevision ?? 0); }}
 onStartupError={message => { tab.connection && v.markAppReady(tab.connection.token, tab.viewRevision ?? 0, message); }}
 onDirty={event => { v.setAppDirty(tab.id, event); }}
+onDraft={(token, state, view) => v.setAppDraft(token, tab.viewRevision ?? 0, state, view)}
 onInvalidated={event => { tab.connection && v.handleAppInvalidated(tab.connection, event); }}
 onConnectionRecovered={v.replaceAppConnection}
 onDetails={event => { void v.showAppDetails(event, tab.definition.key); }}

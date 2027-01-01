@@ -11,6 +11,7 @@ import { spawn } from "node:child_process";
 import { createDefaultSecurityPolicy } from "./policy.ts";
 import type { SecurityAuditEvent } from "./types.ts";
 import { beginUserWait } from "../user-wait.ts";
+import { processManager } from "../process-manager.ts";
 
 function setup() {
   const root = mkdtempSync(join(tmpdir(), "pinory-runner-lifecycle-"));
@@ -33,18 +34,18 @@ test("short-lived commands preserve stdout, stderr, argument escaping and exit s
   } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
 
-test("Windows Job termination kills the target and a detached descendant", { skip: process.platform !== "win32" }, async () => {
+test("Windows local Runner stop reclaims the target and a detached descendant", { skip: process.platform !== "win32" }, async () => {
   const { root, runner, principal } = setup();
   let managed: Awaited<ReturnType<ExecutionRunner["start"]>> | undefined;
   try {
-    managed = await runner.start({ executable: process.execPath, cwd: root, principal,
+    managed = await runner.start({ executable: process.execPath, cwd: root, principal, constraints: { runner: "local" },
       arguments: ["-e", "const {spawn}=require('node:child_process'); const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'}); process.stdout.write(JSON.stringify([process.pid,c.pid])+'\\n'); setInterval(()=>{},1000)"] });
     const pids = await new Promise<number[]>((resolvePids, reject) => {
       const timer = setTimeout(() => reject(new Error("Fixture did not start")), 5000);
       managed!.child.stdout.once("data", chunk => { clearTimeout(timer); resolvePids(JSON.parse(String(chunk))); });
     });
-    await managed.terminate();
-    for (let attempt = 0; attempt < 30 && pids.some(alive); attempt++) await new Promise(resolveWait => setTimeout(resolveWait, 50));
+    assert.equal(managed.backend, "local");
+    assert.equal((await processManager.stop(root, managed.control!.id, true)).status, "stopped");
     assert.deepEqual(pids.map(alive), [false, false]);
   } finally { await managed?.terminate(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
 });
@@ -63,6 +64,50 @@ test("timeout returns a completed failure and releases the process controller", 
     assert.equal(failed?.errorCode, "TIMEOUT");
     assert.equal(failed?.pid, started.pid);
   } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test("a finished root reclaims descendants holding its output pipes without waiting for the command limit", async () => {
+  const { root, runner, principal } = setup();
+  const script = `const {spawn}=require('node:child_process');const child=spawn(process.execPath,
+    ['-e','setInterval(()=>{},1000)'],{stdio:'inherit'});child.unref();console.log(child.pid);`;
+  try {
+    const result = await runner.run({ executable: process.execPath, cwd: root, principal,
+      constraints: { timeoutMs: 15_000 }, arguments: ["-e", script] });
+    assert.equal(result.code, 0);
+    assert.equal(result.timedOut, false);
+    const pid = Number(result.stdout.trim());
+    assert.ok(Number.isInteger(pid) && pid > 0);
+    for (let attempt = 0; attempt < 30 && alive(pid); attempt++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(alive(pid), false);
+    assert.equal(processManager.list(root).total, 0);
+  } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); }
+});
+
+test("stopping one busy command reports cancellation without stopping its neighbour", async () => {
+  const { root, runner, principal } = setup();
+  const control = new AbortController();
+  try {
+    const requests = ["one", "two"].map(sessionId => {
+      let complete!: () => void;
+      const ready = new Promise<void>(resolve => { complete = resolve; });
+      const result = runner.run({ executable: process.execPath, cwd: root, principal,
+        reason: sessionId, signal: control.signal, arguments: ["-e", "console.log('ready');setInterval(()=>{},1000)"], onData: complete });
+      void result.catch(() => {});
+      return { ready, result };
+    });
+    await Promise.all(requests.map(request => request.ready));
+    const [one, two] = processManager.workspaceList(root).processes;
+    assert.ok(one && two);
+    await processManager.stop(root, one.id, true);
+    const settled = await Promise.race(requests.map(request => request.result.catch(error => error.code)));
+    assert.equal(settled, "PROCESS_STOPPED");
+    assert.deepEqual(processManager.workspaceList(root).processes.map(row => row.id), [two.id]);
+    control.abort();
+    await Promise.allSettled(requests.map(request => request.result));
+  } finally {
+    control.abort();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });
 
 test("command execution budget pauses during its session's human input wait", async () => {

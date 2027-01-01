@@ -8,6 +8,7 @@ export type Capability =
   | "fs.read"
   | "fs.write"
   | "fs.share"
+  | "resource.uninstall"
   | "project.config"
   | "process.exec"
   | "process.shell"

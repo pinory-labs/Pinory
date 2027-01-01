@@ -5,14 +5,14 @@ import { dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { sessionListMetadata, flushSessionMetadata, forgetSessionMetadata, forgetProjectSessionMetadata } from "./session-metadata.ts";
+import { sessionListMetadata, flushSessionMetadata, forgetSessionMetadata, forgetProjectSessionMetadata, sessionMetadataStats } from "./session-metadata.ts";
 
 test("a complete small transcript needs no disk index and an edit replaces its cached title", async () => {
   const dir = mkdtempSync(join(tmpdir(), "pinory-complete-")), file = join(dir, "short.jsonl");
   let samples = 0;
   const read = (name: string) => sessionListMetadata(file, () => { samples++; return { name }; }, () => assert.fail("unnecessary repair"), undefined, true);
   try {
-    writeFileSync(file, "first"); assert.equal(read("first").name, "first");
+    writeFileSync(file, "first".repeat(16_384)); assert.equal(read("first").name, "first");
     assert.equal(read("unused").name, "first"); assert.equal(samples, 1);
     appendFileSync(file, "second"); assert.equal(read("second").name, "second");
     await flushSessionMetadata();
@@ -54,6 +54,11 @@ test("list returns a bounded sample immediately, then caches the exact latest ti
     assert.equal(refreshed, 1);
     assert.equal(sessionListMetadata(file, sample, () => refreshed++).name, "Older title");
     assert.equal(samples, 1);
+    const bytes = sessionMetadataStats().scannedBytes;
+    appendFileSync(file, JSON.stringify({ type: "message", text: "another message" }) + "\n");
+    sessionListMetadata(file, sample, () => refreshed++); await flushSessionMetadata();
+    assert.equal(sessionListMetadata(file, sample, () => refreshed++).name, "Older title");
+    assert.ok(sessionMetadataStats().scannedBytes - bytes < 32 * 1024, "an ordinary append never repeats the multi-MiB title scan");
     appendFileSync(file, JSON.stringify({ type: "session_info", name: "Newest title" }) + "\n");
     sessionListMetadata(file, sample, () => refreshed++); await flushSessionMetadata();
     assert.equal(sessionListMetadata(file, sample, () => refreshed++).name, "Newest title");

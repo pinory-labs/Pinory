@@ -92,6 +92,7 @@
     "filesApp": "Files",
     "fileSaved": "Saved {v1}.",
     "fileSavedAs": "Saved as {path}.",
+    "fileSaveProgress": "Saving copy ({percent}%)...",
     "filesClientPending": "The Files app is not connected yet.",
     "filesNotReady": "The Files app is not ready yet.",
     "folderItems": "Items in current folder",

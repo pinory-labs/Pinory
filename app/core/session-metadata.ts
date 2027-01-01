@@ -6,12 +6,15 @@ import { readJsonFile, writeJsonAtomic } from "./json-file.ts";
 import type { SessionFileInfo } from "./session-store.ts";
 import { isSameOrInsideDirectory } from "./path-utils.ts";
 
-type Entry = { stamp: string; info: SessionFileInfo };
+type Checkpoint = { file: string; bytes: number; edge: string };
+type Entry = { stamp: string; info: SessionFileInfo; checkpoint?: Checkpoint };
 export type SessionMetadataStats = Pick<import("node:fs").Stats, "size" | "mtimeMs" | "ctimeMs">;
 const cache = new Map<string, Entry>();
-const pending = new Map<string, { stamp: string; size: number; info: SessionFileInfo; onRefresh: () => void }>();
+const pending = new Map<string, { stamp: string; size: number; info: SessionFileInfo; previous?: Entry; onRefresh: () => void }>();
 const queue: string[] = [];
 let active = 0;
+let scannedBytes = 0;
+export const sessionMetadataStats = () => ({ entries: cache.size, pending: pending.size, active, scannedBytes });
 const stamp = (s: { size: number; mtimeMs: number; ctimeMs: number }) => `${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
 const fileFor = (file: string) => join(dirname(dirname(file)), "session-index", createHash("sha256").update(file).digest("hex") + ".json");
 function remember(file: string, entry: Entry): void {
@@ -21,12 +24,12 @@ function remember(file: string, entry: Entry): void {
 
 /** Lists never scan an entire transcript on the request thread. Exact reads for
  * session operations still use the original reader; this is a disposable UI index. */
-export function sessionListMetadata(file: string, sample: () => SessionFileInfo, onRefresh: () => void, knownStats?: SessionMetadataStats, completeSmallSample = false): SessionFileInfo {
+export function sessionListMetadata(file: string, sample: () => SessionFileInfo, onRefresh: () => void, knownStats?: SessionMetadataStats, completeSample = false): SessionFileInfo {
   const stats = knownStats ?? statSync(file), revision = stamp(stats);
   let old = cache.get(file);
   // A short, fully read transcript is already its own index. Avoid a sidecar
-  // lookup, a second pass and a disk write for a few lines of conversation.
-  if (completeSmallSample && stats.size <= 8192) {
+  // lookup, a second pass and a disk write when the sample already covers it.
+  if (completeSample) {
     if (old?.stamp === revision) return old.info;
     const info = sample();
     info.firstMessage = info.firstMessage?.slice(0, 512);
@@ -46,7 +49,7 @@ export function sessionListMetadata(file: string, sample: () => SessionFileInfo,
   info.firstMessage = info.firstMessage?.slice(0, 512);
   if (!info.name && old && stats.size > Number(old.stamp.split(":")[0])) info.name = old.info.name;
   if (!pending.has(file)) {
-    pending.set(file, { stamp: revision, size: stats.size, info, onRefresh }); queue.push(file); pump();
+    pending.set(file, { stamp: revision, size: stats.size, info, previous: old, onRefresh }); queue.push(file); pump();
   }
   return info;
 }
@@ -57,10 +60,10 @@ function pump(): void {
     if (!work) continue;
     active++;
     const current = () => pending.get(file) === work;
-    void latestName(file, work.size, current).then(async name => {
+    void latestName(file, work.size, current, work.previous).then(async result => {
       const stats = await stat(file);
       if (!current() || stamp(stats) !== work.stamp) return;
-      const entry = { stamp: work.stamp, info: { ...work.info, name } };
+      const entry = { stamp: work.stamp, info: { ...work.info, name: result.name }, checkpoint: result.checkpoint };
       remember(file, entry);
       writeJsonAtomic(fileFor(file), entry);
     }).catch(() => { /* Missing/changing histories are repaired on the next list request. */ })
@@ -71,23 +74,39 @@ function pump(): void {
   }
 }
 
-async function latestName(file: string, size: number, current: () => boolean): Promise<string | undefined> {
+async function latestName(file: string, size: number, current: () => boolean, previous?: Entry) {
   const fd = await open(file, "r"), marker = Buffer.from('"session_info"');
   let position = size, carry: Buffer = Buffer.alloc(0);
+  const read = async (start: number, length: number) => {
+    const data = Buffer.allocUnsafe(length);
+    const { bytesRead } = await fd.read(data, 0, data.length, start);
+    scannedBytes += bytesRead;
+    return data.subarray(0, bytesRead);
+  };
+  const boundary = async (end: number) => {
+    const n = Math.min(end, 4096);
+    const head = await read(0, n), tail = await read(end - n, n);
+    return tail.at(-1) === 10 ? createHash("sha256").update(head).update(tail).digest("hex") : undefined;
+  };
   try {
-    while (position > 0 && current()) {
-      const start = Math.max(0, position - 64 * 1024), chunk = Buffer.alloc(position - start);
-      await fd.read(chunk, 0, chunk.length, start);
+    const handle = await fd.stat(), identity = `${handle.dev}:${handle.ino}:${handle.birthtimeMs}`;
+    const old = previous?.checkpoint;
+    const append = old && typeof old.edge === "string" && Number.isSafeInteger(old.bytes) && old.bytes > 0
+      && old.file === identity && size > old.bytes && await boundary(old.bytes) === old.edge;
+    const edge = await boundary(size), checkpoint = edge ? { file: identity, bytes: size, edge } : undefined;
+    const stop = append ? old.bytes : 0;
+    while (position > stop && current()) {
+      const start = Math.max(stop, position - 64 * 1024), chunk = await read(start, position - start);
       const searchable = Buffer.concat([chunk, carry]);
       let offset = searchable.lastIndexOf(marker, chunk.length - 1);
       while (offset >= 0) {
-        const at = start + offset, from = Math.max(0, at - 8192), data = Buffer.alloc(Math.min(size - from, 272 * 1024));
-        const { bytesRead } = await fd.read(data, 0, data.length, from);
-        const bytes = data.subarray(0, bytesRead), before = bytes.lastIndexOf(10, at - from - 1), after = bytes.indexOf(10, at - from + marker.length);
-        if ((before >= 0 || from === 0) && (after >= 0 || from + bytesRead === size)) {
+        const at = start + offset, from = Math.max(0, at - 8192);
+        const bytes = await read(from, Math.min(size - from, 272 * 1024));
+        const before = bytes.lastIndexOf(10, at - from - 1), after = bytes.indexOf(10, at - from + marker.length);
+        if ((before >= 0 || from === 0) && (after >= 0 || from + bytes.length === size)) {
           try {
             const value = JSON.parse(bytes.subarray(before + 1, after >= 0 ? after : bytes.length).toString("utf8"));
-            if (value.type === "session_info" && typeof value.name === "string") return value.name;
+            if (value.type === "session_info" && typeof value.name === "string") return { name: value.name as string, checkpoint };
           } catch { /* Not a complete session_info record. */ }
         }
         if (offset === 0) break;
@@ -95,8 +114,8 @@ async function latestName(file: string, size: number, current: () => boolean): P
       }
       carry = chunk.subarray(0, marker.length - 1); position = start;
     }
+    return { name: append ? previous?.info.name : undefined, checkpoint };
   } finally { await fd.close(); }
-  return undefined;
 }
 
 export async function flushSessionMetadata(): Promise<void> {

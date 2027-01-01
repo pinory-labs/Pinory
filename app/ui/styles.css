@@ -402,6 +402,14 @@ button > svg {
   border-left-color: #334155;
 }
 
+.app-shell.dark .assistant-process-summary {
+  color: var(--textMuted, #94a3b8);
+}
+
+.app-shell.dark .assistant-process-summary-label {
+  color: var(--text, #e2e8f0);
+}
+
 .app-shell.dark .tool-activity-item.expanded {
   background: rgba(51, 65, 85, 0.42);
 }
@@ -432,7 +440,7 @@ button > svg {
   background: rgba(248, 113, 113, 0.08);
 }
 
-.app-shell.dark .assistant-error-block pre {
+.app-shell.dark .assistant-error-detail {
   color: #d6deea;
   background: #121923;
   border-color: #263244;
@@ -2461,75 +2469,6 @@ button.message-file-link { display: inline; border: 0; padding: 0; background: t
   width: 100%;
 }
 
-.compact-marker-message {
-  align-self: stretch;
-  width: 100%;
-  margin: 14px 0 18px;
-}
-
-.compact-marker {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
-  gap: 10px;
-  align-items: center;
-  width: 100%;
-}
-
-.compact-marker-line {
-  height: 1px;
-  background: linear-gradient(90deg, rgba(148, 163, 184, 0), rgba(148, 163, 184, 0.45));
-}
-
-.compact-marker-line:last-child {
-  background: linear-gradient(90deg, rgba(148, 163, 184, 0.45), rgba(148, 163, 184, 0));
-}
-
-.compact-marker-pill {
-  display: inline-flex;
-  min-width: 0;
-  gap: 7px;
-  align-items: center;
-  max-width: min(680px, 100%);
-  padding: 5px 10px;
-  color: #475569;
-  background: #f3f6fa;
-  border: 1px solid #dce3ec;
-  border-radius: 999px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.compact-marker-pill svg {
-  flex: 0 0 auto;
-  width: 13px;
-  height: 13px;
-  fill: none;
-  stroke: var(--ui-text-muted);
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 2;
-}
-
-.compact-marker-pill strong {
-  flex-shrink: 0;
-  color: #334155;
-  font-weight: 500;
-}
-
-.compact-marker-pill span {
-  min-width: 0;
-  overflow: hidden;
-  max-width: min(420px, 48vw);
-  text-overflow: ellipsis;
-}
-
-.compact-marker-pill em {
-  flex-shrink: 0;
-  color: #94a3b8;
-  font-style: normal;
-}
-
 .assistant-meta {
   display: flex;
   align-items: center;
@@ -2952,7 +2891,8 @@ button.message-file-link { display: inline; border: 0; padding: 0; background: t
   list-style: none;
 }
 
-.assistant-error-block summary::-webkit-details-marker {
+.assistant-error-block summary::-webkit-details-marker,
+.assistant-process-recovery summary::-webkit-details-marker {
   display: none;
 }
 
@@ -2962,40 +2902,14 @@ button.message-file-link { display: inline; border: 0; padding: 0; background: t
 }
 
 .assistant-error-state {
-  display: grid;
   flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  place-items: center;
-  color: #dc2626;
-}
-
-.assistant-error-state svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.6;
 }
 
 .assistant-error-block strong {
-  flex: 0 0 auto;
+  min-width: 0;
   font-size: 12px;
   font-weight: 500;
-}
-
-.assistant-error-preview {
-  flex: 1 1 auto;
-  max-width: min(480px, 48vw);
-  min-width: 0;
-  overflow: hidden;
-  color: #9f4d4d;
-  font-family: Consolas, "Cascadia Mono", monospace;
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .assistant-error-chevron {
@@ -3007,25 +2921,30 @@ button.message-file-link { display: inline; border: 0; padding: 0; background: t
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.6;
-  opacity: 0;
-  transition: opacity 120ms ease, transform 120ms ease;
-}
-
-.assistant-error-block summary:is(:hover, :focus-visible) .assistant-error-chevron, .assistant-error-block[open] .assistant-error-chevron {
   opacity: 0.8;
+  transition: transform 120ms ease;
 }
 
-.assistant-error-block[open] .assistant-error-chevron {
+:is(.assistant-error-block, .assistant-process-recovery)[open] .assistant-error-chevron {
   transform: rotate(180deg);
 }
 
-.assistant-error-block[open] .assistant-error-preview {
-  display: none;
+.assistant-error-attempts {
+  display: grid;
+  gap: 6px;
+  margin: 3px 0 0;
+  padding-inline-start: 25px;
 }
 
-.assistant-error-block pre {
+.assistant-error-model {
+  color: var(--textMuted, var(--ui-text-muted));
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+
+.assistant-error-detail {
   max-height: 180px;
-  margin: 2px 0 0 26px;
+  margin: 2px 0 0;
   overflow: auto;
   padding: 7px 9px;
   color: #4b5563;
@@ -3310,6 +3229,56 @@ button.message-file-link { display: inline; border: 0; padding: 0; background: t
   margin-left: 8px;
   padding: 4px 0 5px 11px;
   border-left: 1px solid #dbe3ec;
+}
+
+.assistant-process-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 0 8px;
+  min-width: 0;
+  padding: 2px 0;
+  color: var(--textMuted, var(--ui-text-muted));
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.assistant-process-summary-label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  color: var(--text, var(--ui-text));
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.assistant-process-summary-detail {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.assistant-process-summary time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.assistant-process-recovery summary {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  cursor: pointer;
+  list-style: none;
+}
+
+.assistant-process-recovery .assistant-process-summary-label {
+  flex: 0 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.assistant-process-recovery .assistant-process-summary-label svg {
+  flex: none;
 }
 
 .message-actions svg,
@@ -5599,33 +5568,6 @@ textarea {
 .app-shell.dark .message-history-gate button:hover {
   color: #f8fafc;
   background: #2c3d56;
-}
-
-.app-shell.dark .compact-marker-line {
-  background: linear-gradient(90deg, rgba(100, 116, 139, 0), rgba(100, 116, 139, 0.55));
-}
-
-.app-shell.dark .compact-marker-line:last-child {
-  background: linear-gradient(90deg, rgba(100, 116, 139, 0.55), rgba(100, 116, 139, 0));
-}
-
-.app-shell.dark .compact-marker-pill {
-  color: #b8c2d1;
-  background: #202b3c;
-  border-color: #34445b;
-  box-shadow: none;
-}
-
-.app-shell.dark .compact-marker-pill svg {
-  stroke: #94a3b8;
-}
-
-.app-shell.dark .compact-marker-pill strong {
-  color: #e2e8f0;
-}
-
-.app-shell.dark .compact-marker-pill em {
-  color: #8091aa;
 }
 
 .app-shell.dark .compact-status-popover {
@@ -9136,6 +9078,7 @@ textarea {
   color: var(--ui-text);
   background: var(--ui-surface);
 }
+.workspace .settings-page:focus { outline: none; }
 .pinory-settings.settings-page { display: flex; flex-direction: column; }
 .settings-page-header { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; padding: 10px 16px; border-bottom: 1px solid var(--ui-border); }
 .settings-page-header button { flex: 0 0 auto; display: grid; place-items: center; width: 32px; height: 32px; padding: 6px; border-radius: var(--ui-radius-control); background: transparent; color: var(--ui-text-muted); }

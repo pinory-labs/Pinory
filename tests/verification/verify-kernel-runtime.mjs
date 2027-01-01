@@ -175,7 +175,7 @@ try {
       };
     }, { origin, projectId: registered.project.id });
     const chat = page.locator(".message-list");
-    const internalRows = chat.locator(".system-message:not(.compact-marker-message)");
+    const internalRows = chat.locator(".system-message");
     const screenshots = process.argv[2] && !process.argv[2].startsWith("--") ? join(dirname(resolve(process.argv[2])), "screenshots") : undefined;
     const screenshot = async name => {
       if (screenshots) { mkdirSync(screenshots, { recursive: true }); await page.screenshot({ path: join(screenshots, name + ".png") }); }

@@ -160,6 +160,7 @@ async function render(c, request, signal) {
   } else if (c.mimeType.startsWith("image/")) {
     const image = document.createElement("img");
     image.alt = c.name;
+    image.addEventListener("error", () => showMessage("previewFailed"), { once: true, signal });
     image.src = c.url;
     const zoom = document.createElement("button");
     zoom.type = "button";

@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildSessionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { setTimeout as delay } from "node:timers/promises";
+import { SessionManager, buildSessionContext, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { closeAgentStateAt, projectAgentState } from "../core/agent-state.ts";
+import { projectSessionTreeForTransport } from "../core/history-images.ts";
 import { recordedSystemPrompt } from "../core/recorded-system-prompt.ts";
 import { forgetTranscript, reconcileTranscripts, withTranscript } from "../core/transcript-index.ts";
 import { indexedChatProjection, prepareSessionPathMessageProjection, projectSessionPathMessagePage } from "./session-message-projection.ts";
 import { TranscriptReader } from "./transcript-reader.ts";
+import { SessionHistory } from "./session-history.ts";
+import type { SessionTreeNode } from "../ui/app/types.ts";
 
 test("indexed history matches Pi across branches, appends, image references, rewrites and removal", t => {
   const dir = mkdtempSync(join(tmpdir(), "pinory-transcript-"));
@@ -70,15 +74,16 @@ test("indexed history matches Pi across branches, appends, image references, rew
   assert.equal(duringAppend?.leafId, "staged", "concurrent append returns the page for the original file size");
   assert.equal(count(), initial * 2, "a changed file does not publish partially updated offsets");
   check(file, "next"); assert.equal(count(), initial * 2 + 2);
-  const duringRewrite = indexedChatProjection(file, undefined, undefined, 1, 1000, (...args) => {
+  assert.throws(() => indexedChatProjection(file, undefined, undefined, 1, 1000, (...args) => {
     entries.splice(-2);
     writeFileSync(file, encode());
     return buildSessionContext(...args);
-  });
-  assert.equal(duringRewrite, undefined, "a rewritten file cannot return the old page");
+  }), /index: changed/, "a rewritten file cannot return the old page");
   check(file, "b"); assert.equal(count(), initial * 2);
   forgetTranscript(file); assert.equal(count(), initial);
   check(file, "b"); assert.equal(count(), initial * 2);
+  reconcileTranscripts(dir, "a", []);
+  assert.equal(count(), initial * 2, "a file omitted from an older directory snapshot retains its live index");
   rmSync(file); reconcileTranscripts(dir, "a", []); assert.equal(count(), initial);
   rmSync(other); reconcileTranscripts(dir, "b", []); assert.equal(count(), 0);
   assert.equal(db.prepare("SELECT 1 FROM transcript_files").get(), undefined);
@@ -132,8 +137,8 @@ test("a legacy index upgrades by offset; deep pages do not rescan JSONL and appe
   assert.equal(page(entry => { seen.push(entry.id); return { tag: "user", visible: true }; })?.total, 6001);
   assert.deepEqual(seen, ["tail"]);
   appendFileSync(file, "{broken line}\n");
-  assert.equal(indexedChatProjection(file, undefined, undefined, 5, 100, buildSessionContext), undefined,
-    "malformed records are left to Pi's recovery path");
+  assert.equal(indexedChatProjection(file, undefined, undefined, 5, 100, buildSessionContext)?.pathProjection.window?.total, 6001,
+    "an isolated malformed line does not force a full transcript read");
 });
 
 test("the history Worker reads only the selected branch and releases the project before deletion", async t => {
@@ -156,4 +161,112 @@ test("the history Worker reads only the selected branch and releases the project
   await assert.rejects(load(), /history reader is busy/);
   assert.deepEqual((await older)?.pathProjection.candidates.map(item => item.entryId), ["u"]);
   await removal;
+});
+
+test("a stale offset is rebuilt in the worker and branch navigation keeps Pi's order and labels", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pinory-transcript-repair-"));
+  const history = new SessionHistory();
+  t.after(async () => { await history.close(); closeAgentStateAt(join(dir, ".pi", "pinory")); rmSync(dir, { recursive: true, force: true }); });
+  const sessions = join(dir, ".pi", "agents", "a", "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const file = join(sessions, "repair.jsonl"), timestamp = new Date(0).toISOString();
+  const message = (id: string, parentId: string | null, text: string, time = timestamp) => ({
+    id, type: "message", parentId, timestamp: time, message: { role: "user", content: text, timestamp: Date.parse(time) },
+  });
+  const rows = [{ type: "session", version: 3, cwd: dir, id: "repair", timestamp },
+    message("start", null, "x".repeat(320 * 1024)), message("fork", "start", "root of branches"),
+    message("later", "fork", "second branch ".repeat(20), "2026-01-03T00:00:00.000Z"),
+    message("earlier", "fork", "first branch", "2026-01-02T00:00:00.000Z"),
+    message("tip", "earlier", "leaf of first branch")];
+  const bytes = rows.map(row => JSON.stringify(row) + "\n").join("");
+  writeFileSync(file, bytes);
+  await history.chat(file, "tip", undefined, 1, 100);
+  projectAgentState(dir).prepare("UPDATE transcript_entries SET length=length-1 WHERE entry_id='tip'").run();
+  const restored = await history.chat(file, "tip", undefined, 1, 100);
+  assert.deepEqual(restored.pathProjection.candidates.map(row => row.entryId), ["tip"]);
+  assert.equal(history.stats().reader.retries, 1);
+  assert.equal(history.stats().reader.compatibilityReads, 0);
+  projectAgentState(dir).prepare("DELETE FROM transcript_entries WHERE position=0").run();
+  const withoutHeader = await history.chat(file, "tip", undefined, 1, 100);
+  assert.equal(withoutHeader.header?.id, "repair");
+  assert.equal(history.stats().reader.compatibilityReads, 0, "a missing index header is rebuilt without Pi's full reader");
+  const actual = (await history.tree(file)).tree as SessionTreeNode[];
+  const expected = projectSessionTreeForTransport(SessionManager.open(file).getTree()) as SessionTreeNode[];
+  const rowsForUi = (nodes: SessionTreeNode[]): unknown[] => nodes.map(({ entry, skipped, children }) => [
+    entry.id, entry.message?.role, typeof entry.message?.content === "string" ? entry.message.content.replace(/\s+/g, " ").trim().slice(0, 41) : "",
+    skipped, rowsForUi(children),
+  ]);
+  assert.deepEqual(rowsForUi(actual), rowsForUi(expected));
+  assert.ok(JSON.stringify(actual).length < 4096);
+  assert.equal(readFileSync(file, "utf8"), bytes, "repair must not change session data");
+});
+
+test("history reads report a session removed after lookup as not found", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pinory-missing-session-"));
+  const history = new SessionHistory();
+  t.after(async () => { await history.close(); rmSync(dir, { recursive: true, force: true }); });
+  const file = join(dir, "removed.jsonl");
+  await assert.rejects(history.chat(file, undefined, undefined, 20, 100), error =>
+    error instanceof Error && "statusCode" in error && error.statusCode === 404);
+  await assert.rejects(history.tree(file), error =>
+    error instanceof Error && "statusCode" in error && error.statusCode === 404);
+  await assert.rejects(history.full(file), error =>
+    error instanceof Error && "statusCode" in error && error.statusCode === 404);
+});
+
+test("large pages stay contiguous across cold reads, scrolling and project changes", { timeout: 60_000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pinory-history-memory-"));
+  const history = new SessionHistory(), measureIdle = process.env.PINORY_TEST_LARGE_HISTORY === "1";
+  t.after(async () => { await history.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  const one = 1024 * 1024, rows = measureIdle ? 234 : 12, timestamp = new Date(0).toISOString();
+  function makeFile(project: string, length: number) {
+    const sessions = join(project, ".pi", "agents", "a", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    const file = join(sessions, "history.jsonl"), fd = openSync(file, "w");
+    const write = (row: object) => writeSync(fd, JSON.stringify(row) + "\n");
+    const text = "tool output ".repeat(Math.floor(one / 12));
+    try {
+      write({ type: "session", version: 3, id: "history", cwd: project, timestamp });
+      write({ type: "message", id: "first", parentId: null, timestamp, message: { role: "user", timestamp: 1, content: "first" } });
+      for (let i = 0; i < length; i++) write({
+        type: "message", id: `tool-${i}`, parentId: i ? `tool-${i - 1}` : "first", timestamp,
+        message: { role: "toolResult", toolCallId: `call-${i}`, toolName: "read", timestamp: i + 2, content: [{ type: "text", text }] },
+      });
+      write({ type: "message", id: "last", parentId: `tool-${length - 1}`, timestamp, message: { role: "user", timestamp: length + 2, content: "last" } });
+    } finally { closeSync(fd); }
+    return file;
+  }
+  const file = makeFile(join(dir, "one"), rows), other = makeFile(join(dir, "two"), 1);
+  const baseline = process.memoryUsage();
+  let peak = baseline.rss;
+  const sample = setInterval(() => { peak = Math.max(peak, process.memoryUsage.rss()); }, 20);
+  t.after(() => clearInterval(sample));
+  const page = async (path: string, cursor?: string) => {
+    const { pathProjection } = await history.chat(path, undefined, cursor, 200, 1000);
+    return projectSessionPathMessagePage(pathProjection, cursor, 200, 1000).messagePage;
+  };
+  let cursor: string | undefined, last = rows + 3;
+  for (let pass = 0; pass < 3; pass++) {
+    const result = await page(file, cursor);
+    assert.equal(result.total, rows + 2);
+    assert.equal(result.messages.at(-1)?.seq, last - 1);
+    assert.ok(result.messages.length < 10, "large records reduce the page count, not the available history");
+    assert.ok(result.messages.reduce((sum, row) => sum + row.text.length, 0) <= 8 * one);
+    cursor = result.nextCursor;
+    if (!cursor) break;
+    last = Number(cursor);
+    assert.equal((await page(other)).messages.at(-1)?.entryId, "last");
+  }
+  assert.equal((await history.tree(file)).leafId, "last");
+  const stats = history.stats();
+  assert.equal(stats.reader.builds, 2);
+  assert.ok(stats.reader.scannedBytes > rows * one && stats.reader.scannedBytes < (rows + 2) * one);
+  assert.equal(stats.reader.compatibilityReads, 0);
+  assert.ok(stats.cache.estimatedBytes < 4096);
+  if (measureIdle) {
+    await delay(21_000);
+    assert.equal(history.stats().reader.workerActive, 0);
+    const idle = process.memoryUsage(), mib = (value: number) => Math.round(value / one);
+    t.diagnostic(`RSS: ${mib(baseline.rss)} MiB before, ${mib(peak)} MiB peak, ${mib(idle.rss)} MiB idle. Main heap: ${mib(baseline.heapUsed)} -> ${mib(idle.heapUsed)} MiB.`);
+  }
 });

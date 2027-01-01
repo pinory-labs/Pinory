@@ -95,17 +95,19 @@ export function planExtensionUninstall(options: UninstallContext): ExtensionUnin
 
 export async function uninstallExtension(options: UninstallContext & {
   resourceId: string; scope: "global" | "project"; deleteDataPaths?: string[];
+  validatePlan?: (plan: ExtensionUninstallPlan) => void;
+  beforeCommit?: () => void;
 }) {
   const plan = planExtensionUninstall(options);
   const selected = [...new Set(options.deleteDataPaths ?? [])];
-  const validate = () => {
-    const current = planExtensionUninstall(options);
+  const validate = (current: ExtensionUninstallPlan) => {
     if (current.resourceId !== options.resourceId || current.scope !== options.scope)
       throw new ExtensionUninstallConflictError("Extension installation changed; reopen the uninstall dialog");
     if (selected.some(path => !current.dataDirectories.some(item => pathKey(item.path) === pathKey(path))))
       throw new ExtensionUninstallSelectionError("Data deletion is limited to the listed extension data directories");
+    options.validatePlan?.(current);
   };
-  validate();
+  validate(plan);
   const dataPaths = selected.map(path => plan.dataDirectories.find(item => pathKey(item.path) === pathKey(path))!.path);
   const projects = plan.scope === "global"
     ? [...new Map([options.projectDir, ...options.projects.map(project => project.path)].map(path => [pathKey(path), path])).values()]
@@ -123,6 +125,6 @@ export async function uninstallExtension(options: UninstallContext & {
   const reserve = () => reserveExtensionDependencyChanges(stores.flatMap(store => store.removalSlots()));
   const transaction = await removeManagedResource({ projectDir: options.projectDir, kind: plan.kind, scope: plan.scope,
     resourceId: plan.resourceId, targetPath: plan.targetPath, dataPaths: [...dataPaths, ...dependencyPaths],
-    validate: () => { validate(); validateDependencies(); }, reserveRemoval: reserve });
+    validate: () => { validate(planExtensionUninstall(options)); validateDependencies(); }, reserveRemoval: reserve, beforeCommit: options.beforeCommit });
   return { plan, transaction };
 }

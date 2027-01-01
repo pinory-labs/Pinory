@@ -8,14 +8,15 @@ import { verificationTemp as tmpdir } from "./context.mjs";
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { chromium } from 'playwright';
 import { ownerClient, provisionProjects, saveVerificationLanguage } from './control-plane.mjs';
-import { verificationBrowserExecutable } from './context.mjs';
+import { verificationBrowserLaunchOptions } from './context.mjs';
 
 // Build first. All upstream requests go to an isolated local fixture.
 const tempBase = resolve(tmpdir());
 const root = mkdtempSync(join(tempBase, 'pi-model-settings-ui-'));
 const project = join(root, 'project');
 const screenshots = process.env.PINORY_SCREENSHOT_DIR;
-const chromePath = verificationBrowserExecutable();
+const runtime = resolve(process.env.PINORY_VERIFICATION_RELEASE ?? ".");
+const globalKeyOnly = process.argv.includes("--global-key");
 let child, browser, page;
 let catalogAvailable = true;
 const upstreamRequests = [];
@@ -59,18 +60,23 @@ try {
     { id: 'models-isolated', name: '隔离项目', summary: '', path: isolated, executionMode: 'project-isolated' },
   ]);
   const modelsFile = join(project, '.pi', 'models.json');
-  writeFileSync(modelsFile, JSON.stringify({ providers: {
+  const declarations = { providers: {
     fixture: { name: '工作账号', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'fixture-key', models: [{ id: 'fixture-reasoner' }, { id: 'gpt-6.1-sol' }] },
     other: { name: '备用账号', api: 'openai-completions', baseUrl: upstreamOrigin + '/v1', apiKey: 'other-fixture-key', models: [{ id: 'plain-chat' }] }
   }, pinory: { providerProfiles: { fixture: 'custom', other: 'custom' }, capabilityModels: {
     imageGeneration: { defaultModel: 'fixture/fixture-image', models: [{ id: 'fixture-image', name: '图片模型', provider: 'fixture', api: 'openai-images', protocolMode: 'auto', defaults: { size: '1024x1024', quality: 'low' } }] },
     textToSpeech: { defaultModel: 'fixture/fixture-speech', models: [{ id: 'fixture-speech', name: '语音模型', provider: 'fixture', api: 'openai-audio-speech', protocolMode: 'auto' }] }
-  } } }));
-  writeFileSync(join(project, '.pi', 'settings.json'), JSON.stringify({ custom: 'preserved', defaultProvider: 'fixture', defaultModel: 'fixture-reasoner' }));
+  } } };
+  if (globalKeyOnly) {
+    delete declarations.providers.fixture.apiKey;
+    writeFileSync(join(root, '.pi', 'models.json'), JSON.stringify(declarations));
+  } else writeFileSync(modelsFile, JSON.stringify(declarations));
+  writeFileSync(join(project, '.pi', 'settings.json'), JSON.stringify(globalKeyOnly ? { custom: 'preserved' }
+    : { custom: 'preserved', defaultProvider: 'fixture', defaultModel: 'fixture-reasoner' }));
   const socket = createServer(); socket.listen(0, '127.0.0.1'); await once(socket, 'listening');
   const port = socket.address().port; await new Promise(done => socket.close(done));
   const origin = 'http://127.0.0.1:' + port;
-  child = spawn(process.execPath, ['build/server/server.js'], { env: { ...process.env, PINORY_HOME: root, PINORY_RUNTIME_HOME: join(root, 'runtime-home'), PINORY_PORT: String(port), PINORY_HOST: '127.0.0.1', PINORY_SECRET_BROKER_URL: origin }, stdio: ['ignore', 'pipe', 'pipe'] });
+  child = spawn(process.execPath, [join(runtime, 'build/server/server.js')], { cwd: runtime, env: { ...process.env, PINORY_HOME: root, PINORY_RUNTIME_HOME: join(root, 'runtime-home'), PINORY_PORT: String(port), PINORY_HOST: '127.0.0.1', PINORY_SECRET_BROKER_URL: origin }, stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise((ready, reject) => {
     let output = '';
     const timer = setTimeout(() => reject(new Error('Isolated UI startup timed out')), 15000);
@@ -81,8 +87,9 @@ try {
   });
   const authenticated = await ownerClient(origin);
   await saveVerificationLanguage(origin, authenticated, "zh-CN");
-  browser = await chromium.launch({ headless: true, ...(chromePath ? { executablePath: chromePath } : {}) });
-  page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const viewport = { width: 1440, height: 1000 };
+  browser = await chromium.launch(verificationBrowserLaunchOptions(viewport));
+  page = await browser.newPage({ viewport, locale: "zh-CN" });
   await authenticated.addBrowserSession(page.context());
   await page.addInitScript(() => localStorage.setItem('pinory.activeProjectId', 'models-ui-project'));
   page.setDefaultTimeout(10000);
@@ -106,13 +113,56 @@ try {
     return result;
   };
   const screenshot = async name => { if (screenshots) { mkdirSync(screenshots, { recursive: true }); await manager.screenshot({ path: join(screenshots, name + '.png') }); } };
-  await page.goto(origin);
+  const openModelSettings = async view => {
+    await view.locator("main[data-workspace-layout]").waitFor();
+    const theme = view.frameLocator("iframe.workspace-frontend").frameLocator("iframe");
+    const entry = theme.locator("#settings, #tab-settings").filter({ visible: true }).first();
+    const directory = theme.locator("#directory");
+    const sidebar = theme.locator(".sidebar-footer").getByRole("button", { name: "模型", exact: true });
+    const fallback = view.locator(".sidebar-footer").getByRole("button", { name: "模型", exact: true });
+    const target = await Promise.any(Object.entries({ entry, sidebar, fallback, directory })
+      .map(([name, locator]) => locator.waitFor().then(() => name)));
+    if (target === "entry") {
+      await entry.click();
+      const navigation = theme.getByRole("navigation", { name: "设置页面导航" });
+      await navigation.waitFor();
+      const selector = navigation.getByLabel("选择设置", { exact: true });
+      if (await selector.isVisible()) await selector.click();
+      await navigation.getByRole("button", { name: "模型", exact: true }).click();
+    } else {
+      if (target === "directory") await directory.click();
+      await (target === "fallback" ? fallback : sidebar).click();
+    }
+  };
+  await page.goto(origin + '/?projectId=models-ui-project');
   await page.locator('main.workspace').waitFor();
   if (screenshots) { mkdirSync(screenshots, { recursive: true }); await page.screenshot({ path: join(screenshots, 'pinory-settings-desktop.png') }); }
-  await page.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
+  await openModelSettings(page);
+  await manager.waitFor();
   await supplier().click();
+  if (globalKeyOnly) {
+    assert.equal(await manager.getByRole('checkbox', { name: '跟随全局模型配置' }).isChecked(), true);
+    const key = 'fixture-global-written-in-browser';
+    await manager.getByLabel('API Key', { exact: true }).fill(key);
+    await manager.getByRole('button', { name: '默认用途与工具', exact: true }).click();
+    await manager.getByLabel('默认聊天模型', { exact: true }).selectOption('other:plain-chat');
+    const saved = await save('typed-models');
+    const check = config => {
+      const provider = config.providers.find(item => item.name === 'fixture');
+      assert.equal(provider.credentialConfigured, true);
+      assert.equal(provider.apiKey, '');
+      assert.equal(config.defaultChatModel.provider, 'other');
+      assert.ok(!JSON.stringify(config).includes(key));
+    };
+    check(saved.config);
+    const isolatedConfig = await (await page.request.get(origin + '/api/models-config?projectId=models-isolated')).json();
+    check(isolatedConfig);
+    assert.equal(isolatedConfig.canEditGlobalModels, false);
+    assert.deepEqual(errors, []);
+    console.log('PASS: saving from Defaults writes the global provider credential and default together; no key is returned to the isolated project.');
+  } else {
   await page.setViewportSize({ width: 390, height: 844 });
-  const globalScope = manager.getByRole('checkbox', { name: '使用全局模型配置' });
+  const globalScope = manager.getByRole('checkbox', { name: '跟随全局模型配置' });
   assert.equal(await globalScope.isChecked(), false);
   async function checkScopeLayout(view) {
     const sidebar = view.locator('.model-manager-sidebar');
@@ -146,7 +196,7 @@ try {
   const unsaved = () => manager.locator('.settings-page-footer .dialog-status').filter({ hasText: '有未保存的修改' });
   const reopen = async () => {
     const loaded = page.waitForResponse(response => response.url().includes('/api/models-config') && response.request().method() === 'GET');
-    await page.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
+    await openModelSettings(page);
     assert.equal((await loaded).status(), 200);
     await supplier().click();
   };
@@ -552,8 +602,8 @@ try {
     });
     await isolatedView.route('**/*', route => route.request().url().startsWith(origin) || route.request().url().startsWith('data:') ? route.continue() : route.abort());
     await isolatedView.goto(origin);
-    await isolatedView.locator('.sidebar-footer').getByRole('button', { name: '模型', exact: true }).click();
-    const source = isolatedView.getByRole('checkbox', { name: /使用全局模型配置\s*只读/ });
+    await openModelSettings(isolatedView);
+    const source = isolatedView.getByRole('checkbox', { name: /跟随全局模型配置\s*只读/ });
     await isolatedView.locator('.model-provider-tree').getByText('Shared fixture', { exact: true }).waitFor();
     await source.waitFor();
     assert.equal(await source.isChecked(), true);
@@ -571,12 +621,14 @@ try {
   assert.equal(toggle.status(), 200, await toggle.text());
   assert.deepEqual((await toggle.json()).config.projectDisabledCapabilityTools, ['textToSpeech']);
   const globalConfig = await (await page.request.get(origin + '/api/models-config?projectId=models-ui-project')).json();
-  assert.equal(globalConfig.providers.find(p => p.name === globalProvider.name)?.apiKey, 'global-only-key');
+  assert.equal(globalConfig.providers.find(p => p.name === globalProvider.name)?.apiKey, '');
+  assert.equal(globalConfig.providers.find(p => p.name === globalProvider.name)?.credentialConfigured, true);
   await globalScope.click();
   await page.waitForFunction(() => !document.querySelector('.model-scope-toggle input')?.checked);
   await save('selection');
   assert.equal(JSON.parse(readFileSync(modelsFile, 'utf8')).pinory.modelScope, 'project');
   console.log('PASS: unsaved provider/chat/capability/default/tool edits discarded after confirmation on close, Escape and return; new drafts discarded, failed saves stay unsaved, saved edits persist, further edits clear saved feedback; automatic proxy reasoning, navigation, model tests, defaults, cached fallback, model-based compaction settings; no page errors.');
+  }
 } catch (error) {
   if (page) console.error((await page.locator('.model-settings-dialog').innerText().catch(() => '')).slice(0, 4000));
   throw error;

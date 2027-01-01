@@ -158,6 +158,20 @@ test("finds one fold boundary without regrouping the existing process items", ()
   assert.deepEqual(items.map((item) => item.kind), ["block", "processGroup", "block"]);
 });
 
+test("a summary-only group does not move a reply boundary or renumber a tool disclosure", () => {
+  const summary = { type: "compaction" as const, message: { id: "compaction-1", role: "system" as const, text: "", compaction: {} } };
+  const tool = { type: "toolCall" as const, toolCallId: "read", toolName: "read", input: {} };
+  const answer = { type: "text" as const, text: "Done.", phase: "final_answer" as const };
+  const trailing = groupAssistantDisplayBlocks([tool, answer, summary]);
+  assert.equal(assistantFinalReplyIndex(trailing), 1);
+  assert.deepEqual(assistantFinalReplyBlocks(trailing), [answer]);
+
+  const intro = { type: "text" as const, text: "Before.", phase: "commentary" as const };
+  const without = buildAssistantTurnProcessLayout([{ messageId: "row", items: groupAssistantDisplayBlocks([intro, tool, answer]) }]);
+  const withSummary = buildAssistantTurnProcessLayout([{ messageId: "row", items: groupAssistantDisplayBlocks([summary, intro, tool, answer]) }]);
+  assert.equal(without.disclosureKeysByMessageId.get("row")?.[1], withSummary.disclosureKeysByMessageId.get("row")?.[2]);
+});
+
 test("keeps an early final phase inside the process when later tool work continues", () => {
   const items = groupAssistantDisplayBlocks([
     { type: "text", text: "premature result", phase: "final_answer" },

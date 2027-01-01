@@ -8,6 +8,7 @@ export { SidebarDivider } from "./SidebarDivider.tsx";
 export { DirectoryBrand, directoryControls, useDirectoryMenus } from "./DirectoryControls.jsx";
 export { WorkspaceTabs } from "./WorkspaceTabs.tsx";
 export { PanelTabs } from "./PanelTabs.tsx";
+export { ProjectProcessManager, ProjectProcessManagerControl } from "./ProjectProcessManager.tsx";
 export {
   activeTab,
   AppRail,

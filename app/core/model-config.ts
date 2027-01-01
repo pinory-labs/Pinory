@@ -18,7 +18,8 @@ import { modelCatalogReader } from "./model-catalog-cache.ts";
 import { readChatModelMetadata } from './chat-model-metadata.ts';
 import { readSettingsRecord } from "./extension-settings.ts";
 import { writeJsonAtomic } from "./json-file.ts";
-import { modelAuthPath, modelCredentialTypes, ProjectModelCredentials } from "./model-credentials.ts";
+import { migrateProjectModelAuth, modelAuthPath, modelCredentialTypes, ProjectModelCredentials } from "./model-credentials.ts";
+import { isLiteralProjectModelValue } from "./model-connection-secrets.ts";
 import { mergeConfigValues,mergeModelsConfig,readRawModelsConfigFile,writeModelsConfigFile } from "./model-config-storage.ts";
 import { resolveTemplateConfigValue,strictToolCompatKey,supportedApis } from "./model-config-values.ts";
 import { globalModelsFile,globalSettingsFile,resourceSettingsFile,systemModelsFile } from "./paths.ts";
@@ -96,6 +97,8 @@ export type UiModelConfigProvider = {
   baseUrl: string;
   api: string;
   apiKey: string;
+  credentialConfigured?: boolean;
+  credentialRevision?: string;
   authHeader: boolean;
   supportsDeveloperRole: boolean;
   developerRoleMode?: UiDeveloperRoleMode;
@@ -135,6 +138,8 @@ export type UiCapabilityModelConfig = CapabilityModelDetails & {
   api: string;
   baseUrl: string;
   apiKey: string;
+  credentialConfigured?: boolean;
+  clearApiKey?: boolean;
   credentialSource?: "global";
   authHeader: boolean;
   input: string[];
@@ -203,6 +208,7 @@ type StoredProviderConfig = {
   name?: string;
   baseUrl?: string;
   apiKey?: string;
+  credentialRevision?: string;
   credentialSource?: "global";
   api?: string;
   headers?: Record<string, string>;
@@ -237,6 +243,7 @@ export type SaveProviderInput = {
   baseUrl: string;
   api: string;
   apiKey: string;
+  clearApiKey?: boolean;
   credentialSource?: "global";
   authHeader?: boolean;
   supportsDeveloperRole?: boolean;
@@ -261,6 +268,7 @@ function localModelLayer(config: ModelsConfigFile): ModelsConfigFile {
 function readProjectModelState(projectDir: string) {
   const path = projectModelsFile(projectDir);
   const raw = readRawModelsConfigFile(path);
+  migrateProjectModelAuth(projectDir);
   const pinory = isRecord(raw.pinory) ? raw.pinory : {};
   const settingsPath = join(projectDir, '.pi', 'settings.json');
   const settings = readSettingsRecord(settingsPath);
@@ -281,14 +289,18 @@ export function activeModelScope(projectDir: string): ModelConfigScope {
 }
 
 export function modelOwnerOptions(projectDir?: string) {
+  if (projectDir) migrateProjectModelAuth(projectDir);
   return {
-    authPath: modelAuthPath(projectDir), modelsPath: projectDir ? projectModelsFile(projectDir) : globalModelsFile,
+    authPath: modelAuthPath(projectDir), modelsPath: null,
     allowModelNetwork: false, refreshOnCreate: false
   };
 }
 
 export function modelRuntimeOptions(projectDir?: string, scope: ModelConfigScope = projectDir ? activeModelScope(projectDir) : 'global') {
-  if (!projectDir || scope === "global" && !controlPlane().identity.managed) return modelOwnerOptions();
+  if (!projectDir || scope === "global" && !controlPlane().identity.managed) {
+    readRawModelsConfigFile(globalModelsFile);
+    return { ...modelOwnerOptions(), modelsPath: globalModelsFile };
+  }
   const options = modelOwnerOptions(projectDir);
   if (controlPlane().identity.managed || !existsSync(modelAuthPath())) return options;
   const inherited = () => {
@@ -301,6 +313,16 @@ export function modelRuntimeOptions(projectDir?: string, scope: ModelConfigScope
       .map(([name]) => name));
   };
   return { ...options, credentials: new ProjectModelCredentials(projectDir, inherited) };
+}
+
+export function migrateModelCredentials(projectDir?: string) {
+  if (projectDir) {
+    readRawModelsConfigFile(projectModelsFile(projectDir));
+    migrateProjectModelAuth(projectDir, true);
+  } else {
+    readRawModelsConfigFile(systemModelsFile);
+    readRawModelsConfigFile(globalModelsFile);
+  }
 }
 
 /** A project login replaces the reference, including after the user signs out again. */
@@ -330,7 +352,7 @@ export function selectModelScope(projectDir: string, scope: ModelConfigScope) {
 export function resetProjectModels(projectDir: string) {
   const { path, raw, pinory, localDefault, routing, settings, managed } = readProjectModelState(projectDir);
   const credentials = modelCredentialTypes(modelAuthPath(projectDir));
-  const owned = Object.keys(raw.providers).filter(name => !name.startsWith("account_") && credentials.has(name));
+  const owned = [...credentials.keys()];
   raw.providers = Object.fromEntries(Object.entries(raw.providers).filter(([name]) => name.startsWith("account_")));
   delete pinory.providerProfiles;
   delete pinory.capabilityModels;
@@ -417,7 +439,7 @@ class ProjectConnections {
       const original = owner.modelOverrides?.[id];
       return [id, isRecord(original) && original.headers && isRecord(override) ? { ...override, headers: original.headers } : override];
     }));
-    return { ...item, apiKey: owner.apiKey, headers: owner.headers, modelOverrides,
+    return { ...item, apiKey: owner.apiKey, credentialRevision: owner.credentialRevision, headers: owner.headers, modelOverrides,
       models: item.models?.map(model => ({ ...model, headers: models.get(model.id)?.headers })) };
   }
 
@@ -635,7 +657,9 @@ export function catalogConnectionKey(projectDir: string, scope: ModelConfigScope
   if (model && !model.apiKey && provider?.credentialSource === "global" && model.credentialSource !== "global") return "";
   const target = resolveModelConnection(view && { ...view, apiKey: provider?.apiKey }, model, capability);
   if (target.baseUrl !== baseUrl.trim().replace(/\/+$/, "") || target.api !== api) return "";
-  return target.apiKey;
+  if (model && !model.apiKey && provider?.baseUrl && target.baseUrl !== provider.baseUrl.replace(/\/+$/, ""))
+    throw new Error("This media endpoint requires its own API key");
+  return resolveTemplateConfigValue(target.apiKey) ?? "";
 }
 
 function readDefaultChatModelFromSettings(settingsPath: string): { provider: string; modelId: string } | null {
@@ -696,6 +720,9 @@ export function saveProviderConfig(input: SaveProviderInput, targetPath = global
   const api = input.api.trim();
   const baseUrl = input.baseUrl.trim();
   const apiKeyInput = input.apiKey.trim();
+  if (targetPath !== globalModelsFile && apiKeyInput && !isLiteralProjectModelValue(apiKeyInput))
+    throw new Error("Project model credentials must be literal values");
+  if (input.clearApiKey && apiKeyInput) throw new Error("Choose either to replace or to remove the API key");
   const models = input.models
     .map((model) => ({
       id: model.id.trim(),
@@ -734,12 +761,13 @@ export function saveProviderConfig(input: SaveProviderInput, targetPath = global
   const parentProvider = parentConfig.providers[providerName];
   const localCompat = mergeProviderCompat(existing?.compat, input.supportsDeveloperRole, input.developerRoleMode, !!parentProvider);
   const effectiveCompat = mergeConfigValues(parentProvider?.compat, localCompat) as JsonValue | undefined;
-  const sameTarget = existing && originalName === providerName && existing.baseUrl === baseUrl && existing.api === api;
-  const sameEndpoint = existing && existing.baseUrl === baseUrl && existing.api === api;
-  const apiKey = sameEndpoint && (!apiKeyInput || existing.apiKey === apiKeyInput)
+  const sameEndpoint = existing && existing.baseUrl === baseUrl && existing.api === api
+    && Boolean(existing.authHeader) === Boolean(input.authHeader ?? existing.authHeader);
+  const sameTarget = sameEndpoint && originalName === providerName;
+  const apiKey = input.clearApiKey ? undefined : sameEndpoint && (!apiKeyInput || existing.apiKey === apiKeyInput)
     ? existing.apiKey
     : apiKeyInput || (sameTarget ? existing.apiKey : undefined);
-  const inherit = !apiKey && sameTarget && existing?.credentialSource === "global";
+  const inherit = !input.clearApiKey && !apiKey && sameTarget && existing?.credentialSource === "global";
   if (originalName && originalName !== providerName) {
     delete config.providers[originalName];
   }
@@ -752,7 +780,7 @@ export function saveProviderConfig(input: SaveProviderInput, targetPath = global
     baseUrl,
     api,
     apiKey,
-    requiresAuth: !apiKey && (existing?.requiresAuth || !!existing?.apiKey) || undefined,
+    requiresAuth: !apiKey && (input.clearApiKey || existing?.requiresAuth || !!existing?.apiKey) || undefined,
     credentialSource: inherit ? "global" : undefined,
     connectionId: targetPath === globalModelsFile ? (sameTarget && existing.connectionId || randomUUID())
       : inherit ? existing?.connectionId : sameTarget ? existing?.connectionId : existing?.authConnectionId ? randomUUID() : undefined,
@@ -793,6 +821,8 @@ export function saveProviderConfig(input: SaveProviderInput, targetPath = global
   }]));
   if (originalName !== providerName) delete preferences[originalName];
   config.pinory = { ...config.pinory, providerProfiles: profiles, chatModelPreferences: preferences };
+  if (!sameEndpoint && existing) for (const group of Object.values(config.pinory.capabilityModels ?? {}))
+    for (const model of group.models ?? []) if (model.provider === originalName && !model.baseUrl) delete model.apiKey;
   if (input.capabilityModels) applyCapabilityGroups(config, input.capabilityModels);
   if (originalName !== providerName) {
     for (const group of Object.values(config.pinory.capabilityModels ?? {})) {
@@ -941,7 +971,9 @@ function toUiProvider(providerName: string, providerConfig: StoredProviderConfig
     displayName: providerConfig.name ?? providerName,
     baseUrl: providerConfig.baseUrl ?? "",
     api: providerConfig.api ?? "openai-completions",
-    apiKey: providerConfig.credentialSource === "global" ? "" : providerConfig.apiKey ?? "",
+    apiKey: "",
+    credentialConfigured: Boolean(providerConfig.apiKey),
+    credentialRevision: providerConfig.credentialRevision,
     authHeader: providerConfig.authHeader ?? false,
     supportsDeveloperRole: readSupportsDeveloperRole(providerConfig.compat),
     developerRoleMode: readDeveloperRoleMode(providerConfig.compat),
@@ -1028,7 +1060,8 @@ function toUiCapabilityModel(kind: UiModelCapabilityKind, model: StoredCapabilit
     ...(model.credentialSource === "global" ? { credentialSource: "global" as const } : {}),
     api,
     baseUrl: model.baseUrl ?? "",
-    apiKey: model.credentialSource === "global" ? "" : model.apiKey ?? "",
+    apiKey: "",
+    credentialConfigured: Boolean(model.apiKey),
     authHeader: model.authHeader ?? false,
     input: normalizeStringList(model.input, defaultCapabilityInput[kind]),
     output: normalizeStringList(model.output, defaultCapabilityOutput[kind]),
@@ -1049,8 +1082,17 @@ function fromUiCapabilityGroups(value: UiModelCapabilityGroups, previous?: unkno
         const stored = normalizeCapabilityModelForStore(kind, model);
         const existing = previousModels.find(item => item.id === model.id && (item.provider ?? "") === model.provider);
         if (!stored) return null;
-        const inherit = existing?.credentialSource === "global" && !stored.apiKey;
-        return { ...existing, ...stored, credentialSource: inherit ? "global" as const : undefined,
+        if (stored.apiKey && !isLiteralProjectModelValue(stored.apiKey))
+          throw new Error("Media model credentials must be literal values");
+        if (model.clearApiKey && stored.apiKey) throw new Error("Choose either to replace or to remove the API key");
+        const sameTarget = existing && (existing.baseUrl || undefined) === stored.baseUrl && existing.api === stored.api
+          && Boolean(existing.authHeader) === Boolean(stored.authHeader)
+          && (existing.protocolMode ?? "manual") === (stored.protocolMode ?? "manual")
+          && JSON.stringify(existing.transport) === JSON.stringify(stored.transport);
+        const inherit = !model.clearApiKey && sameTarget && existing?.credentialSource === "global" && !stored.apiKey;
+        return { ...existing, ...stored, connectionUnavailable: undefined,
+          apiKey: !model.clearApiKey ? stored.apiKey || (sameTarget ? readOptionalString(existing?.apiKey) : undefined) : undefined,
+          credentialSource: inherit ? "global" as const : undefined,
           connectionId: inherit || !existing?.credentialSource ? readOptionalString(existing?.connectionId) : undefined };
       })
       .filter((model) => model !== null);
@@ -1125,6 +1167,7 @@ function normalizeStoredCapabilityModel(value: Record<string, unknown>, kind: Ui
   if (!id) return null;
   return {
     id,
+    connectionUnavailable: value.connectionUnavailable === true || undefined,
     connectionId: readOptionalString(value.connectionId),
     name: readOptionalString(value.name),
     provider: readOptionalString(value.provider),
@@ -1172,6 +1215,7 @@ function normalizeStoredProvider(value: Record<string, unknown>): StoredProvider
     name: readOptionalString(value.name),
     baseUrl: readOptionalString(value.baseUrl),
     apiKey: readOptionalString(value.apiKey),
+    credentialRevision: readOptionalString(value.credentialRevision),
     credentialSource: value.credentialSource === "global" ? "global" : undefined,
     api: readOptionalString(value.api),
     headers: readStringRecord(value.headers),

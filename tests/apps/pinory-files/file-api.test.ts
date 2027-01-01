@@ -15,9 +15,13 @@ import { markExtensionPackage } from "../../../app/core/extension-code.ts";
 import { resourceAppsDir } from "../../../app/core/paths.ts";
 import { setSourcePermission } from "../../../app/core/security/permission-settings.ts";
 import { addProject } from "../../../app/core/project-store.ts";
+import { appHomeDir } from "../../../app/core/paths.ts";
+import { assertAgentFixtureHome } from "../../fixtures/agent-provider.ts";
 import { flushSecurityAuditLogs } from "../../../app/core/security/audit.ts";
 import { clearSecurityRuntime } from "../../../app/core/security/runtime.ts";
 import { createFileAccess } from "../../../resources/apps/pinory-files/runtime/file-access.ts";
+import { createSharedFileReference } from "../../../resources/extension-runtime/file-references.mjs";
+import type { PinoryHostApi } from "../../../resources/extension-runtime/pinory-host.ts";
 
 test("Files uploads leave shared chat attachments intact and the unused temporary upload route is absent", async () => {
   const projectDir = mkdtempSync(join(tmpdir(), "pinory-upload-ownership-"));
@@ -42,6 +46,12 @@ test("Files uploads leave shared chat attachments intact and the unused temporar
     const download = await fetch(base + "/?operation=download&path=uploaded.txt");
     assert.equal(download.status, 200);
     assert.equal(await download.text(), "App upload");
+    writeFileSync(join(projectDir, "active.html"), "<script>document.body.textContent='active'</script>");
+    const inline = await fetch(base + "/?operation=download&inline=1&path=active.html");
+    assert.equal(inline.status, 200);
+    assert.match(inline.headers.get("content-security-policy") ?? "", /^sandbox;/);
+    assert.equal(inline.headers.get("x-content-type-options"), "nosniff");
+    assert.match(await inline.text(), /<script>/);
     const json = '{"name":"ordinary-file","enabled":true}\n';
     const raw = await fetch(base + "/?operation=upload&name=settings.json&directory=&mimeType=application%2Fjson", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: json
@@ -58,6 +68,7 @@ test("Files uploads leave shared chat attachments intact and the unused temporar
 });
 
 test("Files HTTP gates project configuration while preserving outer boundaries and shared permissions", async()=>{
+  assertAgentFixtureHome(appHomeDir);
   const root=mkdtempSync(join(tmpdir(),"pinory-files-sharing-")),projectDir=join(root,"project"),shared=join(root,"shared");
   mkdirSync(projectDir);mkdirSync(shared);mkdirSync(join(projectDir,".pi","pinory"),{recursive:true});writeFileSync(join(shared,"quote.md"),"base\n");
   writeFileSync(join(root, "host-control.sqlite"), 'host-owned');
@@ -137,6 +148,24 @@ test("Files HTTP gates project configuration while preserving outer boundaries a
     assert.equal(remove.status, 200, await remove.text());
     let directory=await(await read("directory",shareRoot)).json();assert.equal(directory.canWrite,false,JSON.stringify(directory));assert.equal(directory.entries[0].canWrite,false,JSON.stringify(directory));assert.equal(directory.entries[0].canDelete,false,JSON.stringify(directory));
     assert.equal(directory.entries[0].path,shareFile,"the Files App lists a stable reference, not a host or container path");
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 16"><rect width="24" height="16"/></svg>';
+    writeFileSync(join(projectDir, "figure.svg"), svg);
+    writeFileSync(join(shared, "figure.svg"), svg);
+    writeFileSync(join(shared, "photo.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64"));
+    for (const path of ["figure.svg", workspaceAccess.fileReference(projectDir, join(shared, "figure.svg"), identity)]) {
+      const image = await (await read("preview", path)).json();
+      assert.equal(image.kind, "image");
+      assert.equal(image.mime, "image/svg+xml");
+      assert.equal(image.imagePreviewBlocked, false);
+      const response = await fetch(`${origin}/?operation=download&inline=1&path=${encodeURIComponent(path)}`);
+      if (path !== "figure.svg") { assert.equal(response.status, 501, "only the live Core view delivers shared originals"); continue; }
+      assert.equal(response.headers.get("content-type"), "image/svg+xml");
+      assert.match(response.headers.get("content-security-policy") ?? "", /^sandbox;/);
+      assert.equal(await response.text(), svg);
+    }
+    const sharedPng = workspaceAccess.fileReference(projectDir, join(shared, "photo.png"), identity);
+    const raster = await (await read("preview", sharedPng)).json();
+    assert.deepEqual([raster.width, raster.height, raster.imagePreviewBlocked], [1, 1, false]);
     const preview=await(await read("preview",shareFile)).json();assert.equal(preview.canWrite,false);
     assert.equal((await save(preview.revision,"denied")).status,400);assert.equal(readFileSync(join(shared,"quote.md"),"utf8"),"base\n");
     const edit=await saveAccepted(projectDir,{...resource,participants:[{projectId:registeredProject.id,projectPath:projectDir,access:"edit"}]});
@@ -155,7 +184,7 @@ test("Files HTTP gates project configuration while preserving outer boundaries a
     assert.equal(uploadResponse.status,200,await uploadResponse.clone().text());
     const uploaded=await uploadResponse.json() as {path:string};
     assert.equal(readFileSync(join(shared,"uploaded.txt"),"utf8"),"uploaded to original");
-    const download=await read("download",uploaded.path);assert.equal(download.status,200);assert.equal(await download.text(),"uploaded to original");
+    assert.equal((await read("download",uploaded.path)).status,501);
 
     writeFileSync(join(projectDir,"move-into-share.txt"),"move original");
     const moveIntoShare=await fetch(origin+'/?operation=move',{method:"POST",headers:{"content-type":"application/json"},
@@ -179,6 +208,36 @@ test("Files HTTP gates project configuration while preserving outer boundaries a
     assert.equal((await read("directory",shareRoot)).status,400);
     assert.equal((await read("preview",shareFile)).status,400);
   }finally{server.closeAllConnections();await new Promise<void>(done=>server.close(()=>done()));await flushSecurityAuditLogs();clearSecurityRuntime(projectDir);rmSync(root,{recursive:true,force:true});}
+});
+
+test("shared media preview and its revision use metadata rather than copying the video", async () => {
+  const path = createSharedFileReference("34f4a3ed-161a-4c04-ae4b-752e5bea9b61", "large.mp4");
+  const actions: string[] = [];
+  const size = 64 * 1024 * 1024;
+  const server = createServer((request, response) => {
+    void handleFileApi({ request, response, url: new URL(request.url!, "http://localhost"), project: { id: "fixture", path: tmpdir() },
+      access: async () => { throw new Error("Shared references must use bound permissions"); },
+      onProjectFilesChanged: async () => {},
+      files: {
+        request: async input => {
+          actions.push(input.action);
+          if (input.action === "stat") return { name: "large.mp4", size, modifiedAt: "2026-12-20", canWrite: false };
+          if (input.action === "inspect") return { entries: [{ path, canRead: true, canWrite: false }] };
+          throw new Error("Unexpected content read");
+        },
+      } as PinoryHostApi["files"],
+    });
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  try {
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const request = (operation: string) => fetch(`${origin}/?${new URLSearchParams({ path, operation })}`);
+    const preview = await (await request("preview")).json();
+    assert.equal(preview.kind, "video");
+    assert.equal(preview.size, size);
+    assert.deepEqual(await (await request("revision")).json(), { revision: preview.revision, canWrite: false });
+    assert.deepEqual(actions, ["stat", "inspect", "stat"]);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 });
 
 test('shared directory and search use the authorized result without a second inspect RPC', async () => {
